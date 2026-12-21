@@ -38,11 +38,11 @@ async function main() {
       'language-server',
       'bin.cjs',
     )
-    const isolatedStdlib = path.join(
+    const isolatedStdlib = fs.realpathSync(path.join(
       isolatedServer,
       'language-server',
       'stdlib',
-    )
+    ))
     const environment = { ...process.env }
     delete environment.NODE_PATH
     delete environment.NAPI_RS_FORCE_WASI
@@ -69,12 +69,12 @@ async function main() {
       initialized.capabilities,
       'Language server did not return initialization capabilities.',
     )
-    session.notify('initialized', {})
-    await waitForStderr(
-      () => session.stderr(),
-      output => output.includes('[tsp-language-server] native backend: native'),
-      'native backend startup',
+    assert.equal(
+      initialized.serverInfo?.name,
+      'tsp-lsp',
+      'The bundled server is not the Rust language server.',
     )
+    session.notify('initialized', {})
 
     const uri = 'file:///server-smoke.tsp'
     session.notify('textDocument/didOpen', {
@@ -101,12 +101,6 @@ async function main() {
       ).href,
       'Definition did not resolve to the bundled standard library.',
     )
-    assert.doesNotMatch(
-      session.stderr(),
-      /Unable to load tsp-native|native backend: wasm32-/u,
-      'The isolated server did not use the packaged native binding.',
-    )
-
     await session.request(3, 'shutdown')
     session.notify('exit')
     const exitCode = await session.closed
@@ -122,7 +116,6 @@ async function main() {
     fs.rmSync(temporaryRoot, { recursive: true, force: true })
   }
 }
-
 function createSession(serverProcess) {
   let buffer = Buffer.alloc(0)
   let stderr = ''
@@ -230,15 +223,4 @@ function createSession(serverProcess) {
       `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
     )
   }
-}
-
-async function waitForStderr(read, predicate, description) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate(read())) {
-      return
-    }
-    await new Promise(resolve => setTimeout(resolve, 50))
-  }
-  throw new Error(`Timed out waiting for ${description}.\n${read()}`)
 }

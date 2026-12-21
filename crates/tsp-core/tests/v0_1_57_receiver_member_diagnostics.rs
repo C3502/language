@@ -148,7 +148,6 @@ defaulted.defaulted()
 
 const text = "text"
 const length: Int = text.length
-const units = text.codeUnits()
 "#,
     );
 }

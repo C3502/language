@@ -3,9 +3,8 @@ import { defineConfig } from 'vite-plus'
 export default defineConfig({
   pack: {
     entry: {
-      'index': 'src/index.ts',
-      'bin': 'src/bin.ts',
-      'diagnostics-worker': 'src/diagnostics-worker.ts',
+      index: 'src/index.ts',
+      bin: 'src/bin.ts',
     },
     format: ['cjs'],
     platform: 'node',
@@ -13,25 +12,23 @@ export default defineConfig({
     clean: true,
     sourcemap: true,
     dts: true,
-    deps: {
-      alwaysBundle: [
-        /^vscode-languageserver(?:-|\/|$)/,
-      ],
-      onlyBundle: false,
-    },
   },
   run: {
     tasks: {
+      'rust:lsp:build': {
+        command: 'cargo build --locked -p tsp-lsp --bin tsp-lsp',
+        cache: false,
+      },
       'build': 'vp pack',
       'check': 'tsc --noEmit',
+      'build:browser': {
+        command:
+          'vp pack src/browser.ts src/browser-worker.ts --no-config --format esm --platform browser --out-dir dist --no-clean --sourcemap --dts',
+        dependsOn: ['tsp-native#build:wasm:threadless'],
+      },
       'test': {
         command: 'vp test run',
-        dependsOn: ['tsp-native#build', 'build'],
-      },
-      'bench:editor': {
-        command: 'node tests/editor-performance.mjs',
-        dependsOn: ['tsp-native#build:native', 'build'],
-        cache: false,
+        dependsOn: ['rust:lsp:build', 'build'],
       },
     },
   },

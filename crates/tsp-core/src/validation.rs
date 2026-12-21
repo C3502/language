@@ -3245,25 +3245,6 @@ impl LocalHeritage<'_> {
                 .iter()
                 .any(|parameter| parameter.name.name == name)
         };
-        if !class
-            .members
-            .iter()
-            .any(|member| matches!(member.kind, ClassMemberKind::Constructor(_)))
-        {
-            if let Some((name, span)) = class.extends.as_ref().and_then(class_heritage_name) {
-                let private = self.classes.get(name.as_str()).is_some_and(|base| {
-                    base.members.iter().any(|member| matches!(&member.kind,
-                        ClassMemberKind::Constructor(ctor) if ctor.modifiers.access == Some(AccessModifier::Private)))
-                });
-                if !binds(&name) && private {
-                    diagnostics.push(Diagnostic::error_with_code(
-                        span,
-                        "inaccessible-constructor",
-                        format!("implicit constructor cannot call private constructor of `{name}`"),
-                    ));
-                }
-            }
-        }
         for contract in &class.implements {
             let TypeNodeKind::Named { name, arguments } = &contract.kind else {
                 continue;

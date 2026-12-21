@@ -233,6 +233,40 @@ Console.log(
 }
 
 #[test]
+fn runs_classes_with_implicit_protected_super_and_private_factories() {
+    assert_run(
+        r#"
+class Base {
+  protected constructor() {}
+
+  label(): String {
+    return "base"
+  }
+}
+
+class Child extends Base {
+  label(): String {
+    return super.label() + "-child"
+  }
+}
+
+class PrivateBox {
+  private constructor(public value: Int) {}
+
+  static create(value: Int): PrivateBox {
+    return new PrivateBox(value)
+  }
+}
+
+const child = new Child()
+const box = PrivateBox.create(7)
+Console.log(child.label() + "|" + box.value)
+"#,
+        "base-child|7\n",
+    );
+}
+
+#[test]
 fn runs_constant_and_tagged_enums() {
     assert_run(
         r#"
@@ -792,8 +826,6 @@ for (const [key, value] of map) { entries += key + value }
 let values = ""
 for (const value of set) { values += value }
 const array = [1, 2, 3]
-let units = 0
-for (const unit of "A💡".codeUnits()) { units += 1 }
 let points = ""
 for (const point of "ab".iterator()) { points += point }
 const parsed = await JSON.parse("{\"a\": 2}")
@@ -809,13 +841,13 @@ controller.abort()
 let timed = false
 await new Promise<void>((resolve) => { setTimeout(() => { timed = true; resolve() }, 1) })
 Console.log(
-  entries + "|" + values + "|" + array.length + "|" + units + "|" + points + "|" + parsed.a + "|" +
+  entries + "|" + values + "|" + array.length + "|" + points + "|" + parsed.a + "|" +
   text + "|" + bytes[1] + "|" + view.getInt8(0) + "|" + all.length + "|" + all[1] + "|" +
   settled[0].value + "|" + settled[1].reason.message + "|" + raced + "|" + controller.signal.aborted + "|" + timed + "|" +
   new RegExp("a+").test("caa") + "|" + Math.floor(2.9) + "|" + Ordering.Less + "|" + (2 < 3)
 )
 "#,
-        "a1b2|123|3|3|ab|2|[1,2]|2|7|3|2|4|boom|9|true|true|true|2|0|true\n",
+        "a1b2|123|3|ab|2|[1,2]|2|7|3|2|4|boom|9|true|true|true|2|0|true\n",
     );
 }
 

@@ -3,7 +3,27 @@
   "type": "commonjs",
   "version": "0.1.62",
   "private": true,
-  "description": "TypeScript language server for TSP, backed by the Rust parser.",
+  "description": "Thin stdio launcher for the Rust TSP language server.",
+  "exports": {
+    ".": {
+      "browser": {
+        "types": "./dist/browser.d.mts",
+        "default": "./dist/browser.mjs"
+      },
+      "types": "./dist/index.d.cts",
+      "node": "./dist/index.cjs",
+      "default": "./dist/index.cjs"
+    },
+    "./bin": "./dist/bin.cjs",
+    "./browser": {
+      "types": "./dist/browser.d.mts",
+      "default": "./dist/browser.mjs"
+    },
+    "./browser-worker": {
+      "types": "./dist/browser-worker.d.mts",
+      "default": "./dist/browser-worker.mjs"
+    }
+  },
   "main": "./dist/index.cjs",
   "types": "./dist/index.d.cts",
   "bin": {
@@ -16,9 +36,8 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "tsp-native": "workspace:*",
-    "vscode-languageserver": "11.0.2",
-    "vscode-languageserver-textdocument": "1.0.16"
+    "tsp-native-wasm32-wasip1": "workspace:*",
+    "vscode-jsonrpc": "^10.0.2"
   },
   "devDependencies": {
     "@types/node": "^22.0.0"

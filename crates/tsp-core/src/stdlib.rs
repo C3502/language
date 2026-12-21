@@ -588,24 +588,6 @@ const SET_CONTRACT: StdTypeContract = StdTypeContract {
 const STRING_MEMBERS: &[StdMember] = &[
     StdMember::property("length", "readonly length: Int", "Int", true),
     StdMember::method(
-        "codeUnits",
-        "codeUnits(): Iterable<Int>",
-        &[],
-        "Iterable<Int>",
-    ),
-    StdMember::method(
-        "codePoints",
-        "codePoints(): Iterable<String>",
-        &[],
-        "Iterable<String>",
-    ),
-    StdMember::method(
-        "graphemes",
-        "graphemes(): Iterable<String>",
-        &[],
-        "Iterable<String>",
-    ),
-    StdMember::method(
         "iterator",
         "iterator(): Iterator<String>",
         &[],

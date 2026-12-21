@@ -64,7 +64,7 @@ enum Direction { Up = 0, Down = 1 }
 
 - 恢复 `type` 不可变类型别名声明，删除 `keyof` 类型运算符；不引入 `interface Name = T`。`typeof` 仅保留类型位置的静态类型提取；运行时 typeof 删除。
 - `type` 声明分为两种纯编译期形式，均不创建名义身份或运行时实体：
-  - 纯类型别名：`type Name<Params> = TypeExpr`，与 TypeScript 严格一致，不允许 `: Bound` 返回约束。
+  - 纯类型别名：`type Name<Params> = TypeExpr`，与 TypeScript 严格一致，不允许 `: Bound` 返回约束，也不允许将 object type literal 直接作为别名结果，例如 `type Name = { ... }`；对象契约必须使用 `interface`。
   - 类型计算块：`type Name<Params>[: Bound] { ... }`，取代原类型计算接口；所有类型级控制流均位于类型计算块内，不提供 `= match (...)` 简写。
 - 类型计算块直接在块体中使用 `return` 返回类型；每次实例化只返回一个类型，允许不同控制流路径各有 return。所有正常路径必须返回类型，不允许隐式返回；`return never` 合法，不可达代码报错。
 - 类型计算块内部仅允许单行局部 `type Local = T` 别名（禁止嵌套类型计算块），支持 `if`/`else`、三元表达式、`match`/`yield`；禁止类型级循环、异常或异步，不支持类型级 `const`/`let` 和赋值。
@@ -1138,6 +1138,7 @@ const values: Array<Int> = [1, 2, 3]
     - 实例方法：`exec(text: String): Optional<RegExp.Match>`、`test(text: String): Boolean`、`toString(): String`。
   - **`String`**：
     - 属性与迭代：`readonly length: Int`、`iterator(): Iterator<String>`；
+    - 不提供 `codeUnits()` / `codePoints()` / `graphemes()`；默认字符串迭代与 `iterator()` 已覆盖码点遍历。
     - 静态方法：`static fromCharCode(...codeUnits: Int[]): String`、`static fromCodePoint(...codePoints: Int[]): String`、`static raw(template: String.RawTemplate, ...substitutions: unknown[]): String`；
     - 实例方法：`at(index?: Int): Optional<String>`、`charAt(index?: Int): String`、`charCodeAt(index?: Int): Optional<Int>`、`codePointAt(index?: Int): Optional<Int>`、`startsWith`、`endsWith`、`includes`、`indexOf`、`lastIndexOf`、`isWellFormed`、`slice`、`substring`、`concat`、`repeat`、`padStart`、`padEnd`、`trim`、`trimStart`、`trimEnd`、`toLowerCase`、`toUpperCase`、`normalize(form?: "NFC" | "NFD" | "NFKC" | "NFKD")`、`toWellFormed`、`toString`、`search(pattern: RegExp): Int`、`match(pattern: RegExp): Optional<Array<String> | RegExp.Match>`、`matchAll(pattern: RegExp): Iterator<RegExp.Match>`、`replace`、`replaceAll`、`split`（`search`、`match`、`matchAll` 仅接受已编译的 `RegExp`）。
   - **`Error`**：`constructor(message?: String, cause?: Error)`、4 个可写字段（`name: String`、`message: String`、`cause?: Optional<Error>`、`stack?: Optional<String>`）与 `toString(): String`。

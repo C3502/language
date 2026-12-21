@@ -11,10 +11,56 @@ use tsp::{
     Architecture, CheckPhase, CompilationTarget, Diagnostic, EvaluationPhase, Platform, Span,
 };
 use tsp_lsp::analysis::{self, Declaration, ExportBinding, OutlineSymbol, SemanticTokenType};
+use tsp_lsp::Server;
 
 #[napi]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
+}
+
+#[napi]
+pub struct LspSession {
+    server: Server,
+}
+
+impl Default for LspSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[napi]
+impl LspSession {
+    #[napi(constructor)]
+    pub fn new() -> Self {
+        Self {
+            server: Server::new(),
+        }
+    }
+
+    #[napi]
+    pub fn handle_message(&mut self, message: String) -> napi::Result<Vec<String>> {
+        let message = serde_json::from_str::<Value>(&message)
+            .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+        self.server
+            .handle_message(message)
+            .into_iter()
+            .map(|response| {
+                serde_json::to_string(&response)
+                    .map_err(|error| napi::Error::from_reason(error.to_string()))
+            })
+            .collect()
+    }
+
+    #[napi]
+    pub fn set_virtual_file(&mut self, uri: String, source: String) -> bool {
+        self.server.set_virtual_file(&uri, source)
+    }
+
+    #[napi]
+    pub fn remove_virtual_file(&mut self, uri: String) -> bool {
+        self.server.remove_virtual_file(&uri)
+    }
 }
 
 #[napi]

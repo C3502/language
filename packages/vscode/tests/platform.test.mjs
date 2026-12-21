@@ -33,7 +33,8 @@ const expectedMatrixTargets = [
   'linux-x64',
   'win32-arm64',
   'win32-x64',
-]
+  'web',
+].sort()
 
 it('native package names map to current vsce targets', () => {
   const expectedMappings = {
@@ -58,6 +59,7 @@ it('native package names map to current vsce targets', () => {
       `${nativePackage} must be declared as an optional native dependency`,
     )
   }
+  assert.ok(Targets.has('web'), 'web must be accepted by @vscode/vsce')
   assert.equal(
     vscodeTargetFromPlatform('tsp-native-linux-arm-musleabihf'),
     undefined,
@@ -110,14 +112,23 @@ it('exposes the evaluation target to the language client', () => {
   assert.deepEqual(evaluation.enum, ['compile-time', 'runtime'])
   assert.equal(evaluation.default, 'runtime')
 
-  const extension = fs.readFileSync(
-    path.join(packageRoot, 'src', 'extension.ts'),
+  const nodePlatform = fs.readFileSync(
+    path.join(packageRoot, 'src', 'node-platform.ts'),
     'utf8',
   )
-  assert.match(extension, /get<string>\('evaluation'\)/u)
-  assert.match(extension, /findCompilationTarget\(workspaceFolders\)/u)
-  assert.match(extension, /mergeCompilationTargets\(/u)
-  assert.match(extension, /initializationOptions: readCompilationTarget\(\)/u)
+  assert.match(nodePlatform, /get<string>\('evaluation'\)/u)
+  assert.match(nodePlatform, /findCompilationTarget\(workspaceFolders\)/u)
+  assert.match(nodePlatform, /mergeCompilationTargets\(/u)
+  assert.match(nodePlatform, /initializationOptions,/u)
+
+  const browserPlatform = fs.readFileSync(
+    path.join(packageRoot, 'src', 'browser-platform.ts'),
+    'utf8',
+  )
+  assert.match(browserPlatform, /vscode-languageclient\/browser/u)
+  assert.match(browserPlatform, /VIRTUAL_SCHEME = 'tsp'/u)
+  assert.match(browserPlatform, /VIRTUAL_AUTHORITY = 'workspace'/u)
+  assert.match(browserPlatform, /new Worker\(/u)
 })
 
 it('activates for TSP documents without package scripts', () => {
@@ -143,6 +154,11 @@ it('CI VSIX matrix matches native packages and target binaries', () => {
 
   assert.deepEqual(targets, expectedMatrixTargets)
   for (const entry of matrix) {
+    if (entry.target === 'web') {
+      assert.equal(entry.web, 'true')
+      assert.ok(Targets.has('web'))
+      continue
+    }
     assert.equal(vscodeTargetFromPlatform(entry.native_package), entry.target)
     assert.ok(Targets.has(entry.target))
     assert.ok(
@@ -193,7 +209,7 @@ it('release artifact manifest matches CI platform matrices', () => {
 
   assertArtifactSet(releaseArtifacts.cli, expectedCli, 'CLI', 25)
   assertArtifactSet(releaseArtifacts.napi, expectedNapi, 'NAPI', 25)
-  assertArtifactSet(releaseArtifacts.vsix, expectedVsix, 'VSIX', 9)
+  assertArtifactSet(releaseArtifacts.vsix, expectedVsix, 'VSIX', 10)
   assert.deepEqual(releaseArtifacts.support, ['tsp-native-loader'])
 })
 

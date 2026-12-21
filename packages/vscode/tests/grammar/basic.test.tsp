@@ -18,6 +18,13 @@
 //                                        ^^^^ keyword.control.import.tsp
 //                                             ^^^^^^^^^^ string.quoted.double.tsp
 
+  import type { Account } from "./models"
+//^^^^^^ keyword.control.import.tsp
+//       ^^^^ storage.type.type.tsp
+//              ^^^^^^^ entity.name.type.tsp
+//                        ^^^^ keyword.control.import.tsp
+//                             ^^^^^^^^^^ string.quoted.double.tsp
+
   function choose(flag: Boolean): Boolean { return flag }
 //^^^^^^^^ storage.type.function.tsp
 //         ^^^^^^ entity.name.function.tsp

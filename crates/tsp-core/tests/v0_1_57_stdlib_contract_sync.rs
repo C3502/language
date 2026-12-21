@@ -339,8 +339,8 @@ fn confirmed_contract_signatures_match_the_spec() {
     assert_eq!(string.index_read, Some("String"));
     for name in ["codeUnits", "codePoints", "graphemes"] {
         assert!(
-            string.members.iter().any(|member| member.name == name),
-            "String.{name} must be declared"
+            !string.members.iter().any(|member| member.name == name),
+            "String.{name} must not be declared"
         );
     }
 

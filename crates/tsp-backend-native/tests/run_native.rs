@@ -1812,6 +1812,41 @@ Console.log(d instanceof Dog, d instanceof Animal, a instanceof Dog)
 }
 
 #[test]
+fn runs_implicit_protected_super_and_private_factories() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Base {
+  protected constructor() {}
+
+  label(): string {
+    return "base"
+  }
+}
+
+class Child extends Base {
+  label(): string {
+    return super.label() + "-child"
+  }
+}
+
+class PrivateBox {
+  private constructor(public value: number) {}
+
+  static create(value: number): PrivateBox {
+    return new PrivateBox(value)
+  }
+}
+
+let child = new Child()
+let box = PrivateBox.create(7)
+Console.log(child.label() + "|" + box.value)
+"#,
+        "base-child|7\n",
+    );
+}
+
+#[test]
 fn runs_match_type_patterns_and_operator_overloading() {
     assert_native_stdout(
         r#"import { Console } from "std/process"

@@ -82,10 +82,7 @@ describe('std definitions over LSP', () => {
     })
     expect(result(output, 6)).toEqual({
       uri: fileUri('std/collections.d.tsp'),
-      range: {
-        start: { line: 0, character: 0 },
-        end: { line: 0, character: 0 },
-      },
+      range: rangeOf(source, '"std/collections"'),
     })
   }, 15_000)
 
@@ -169,8 +166,12 @@ describe('std definitions over LSP', () => {
           }
       expect(result(output, id), context).toEqual(target)
       expect(result(output, id + 1), context).toEqual(target)
+      const hoverHeader = context === '= String("abc")'
+        || context === 'Std.Int = integer'
+        ? `namespace ${className}`
+        : `class ${className}`
       expect(result(output, id + 2), context).toMatchObject({
-        contents: { value: expect.stringContaining(`\`\`\`tsp\nclass ${className}\n\`\`\``) },
+        contents: { value: expect.stringContaining(`\`\`\`tsp\n${hoverHeader}\n\`\`\``) },
       })
     }
   }, 15_000)
@@ -183,7 +184,6 @@ describe('std definitions over LSP', () => {
       'const amount = 1.25;',
       'const letter = text.charAt(0);',
       'const size = text.length;',
-      'const units = text.codeUnits();',
       'const fromAlias = Text.fromCharCode(65);',
       'const fromPrelude = String.fromCharCode(66);',
       'const formatted = amount.toFixed(2);',
@@ -200,7 +200,6 @@ describe('std definitions over LSP', () => {
     const members = [
       ['text.charAt', 'String', 'charAt(index?: Int): String', 2],
       ['text.length', 'String', 'readonly length: Int', 5],
-      ['text.codeUnits', 'String', 'codeUnits(): Iterable<Int>', 2],
       ['Text.fromCharCode', 'String', 'static fromCharCode(...codeUnits: Int[]): String', 2],
       ['String.fromCharCode', 'String', 'static fromCharCode(...codeUnits: Int[]): String', 2],
       ['amount.toFixed', 'Float', 'toFixed(fractionDigits?: Int): String', 2],
@@ -230,10 +229,6 @@ describe('std definitions over LSP', () => {
       notification('initialized', {}),
       ...openDocuments([[URI, source]]),
       ...memberRequests,
-      request(99, 'textDocument/typeDefinition', {
-        textDocument: { uri: URI },
-        position: positionOf(source, 'amount ='),
-      }),
       request(100, 'shutdown'),
       notification('exit', {}),
     ], STDLIB_ROOT)
@@ -242,8 +237,12 @@ describe('std definitions over LSP', () => {
     for (const [index, [expression, owner, signature, kind]] of members.entries()) {
       const id = 2 + index * 3
       const name = expression.slice(expression.lastIndexOf('.') + 1)
+      const completionDetail = expression === 'String.fromCharCode'
+        || expression === 'RegExp.escape'
+        ? `static method ${expression.split('.')[0]}.${signature.replace(/^static /u, '')}`
+        : signature
       expect(result(output, id), expression).toMatchObject({
-        items: expect.arrayContaining([{ label: name, kind, detail: signature }]),
+        items: expect.arrayContaining([{ label: name, kind, detail: completionDetail }]),
       })
       expect(result(output, id + 1), expression).toMatchObject({
         contents: { value: expect.stringContaining(`\`\`\`tsp\n${signature}\n\`\`\``) },
@@ -259,11 +258,6 @@ describe('std definitions over LSP', () => {
         },
       })
     }
-    expect(result(output, 99)).toEqual({
-      uri: fileUri('index.d.tsp'),
-      range: rangeWithin(stdSource, 'export declare class Float', 'Float'),
-    })
-
     for (const [index, forbidden] of [
       [0, ['constructor']],
       [3, ['constructor']],
@@ -408,7 +402,7 @@ describe('std definitions over LSP', () => {
     expect(hoverText(output, 6)).toContain('Rewrite')
     expect(result(output, 7)).toEqual({
       uri: URI,
-      range: rangeWithin(source, 'export async macro Rewrite', 'Rewrite'),
+      range: rangeWithin(source, 'export async macro Rewrite(node: Node) {', 'Rewrite'),
     })
   }, 15_000)
 

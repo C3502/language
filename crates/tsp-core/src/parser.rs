@@ -1617,7 +1617,9 @@ impl Parser {
         let name = self.expect_identifier()?;
         let type_parameters = self.parse_type_parameters()?;
         let (return_type, body, needs_terminator) = if self.eat_punct(Punctuation::Assign) {
-            (None, TypeAliasBody::Alias(self.parse_type_node()?), true)
+            let type_node = self.parse_type_node()?;
+            self.reject_object_type_alias(type_node.span, &type_node.kind)?;
+            (None, TypeAliasBody::Alias(type_node), true)
         } else if self.eat_punct(Punctuation::Colon) {
             let return_type = self.parse_type_node()?;
             if self.check_punct(Punctuation::Assign) {
@@ -2005,6 +2007,7 @@ impl Parser {
         }
         self.expect_punct(Punctuation::Assign, "expected `=` in the type alias")?;
         let type_node = self.parse_type_node()?;
+        self.reject_object_type_alias(type_node.span, &type_node.kind)?;
         self.finish_member()?;
         let span = Span::new(start, self.previous().span.end);
         Ok(TypeAliasDeclaration {
@@ -2015,6 +2018,24 @@ impl Parser {
             return_type: None,
             body: TypeAliasBody::Alias(type_node),
         })
+    }
+
+    fn reject_object_type_alias(&self, span: Span, kind: &TypeNodeKind) -> ParseResult<()> {
+        let mut kind = kind;
+        loop {
+            match kind {
+                TypeNodeKind::Object(_) => {
+                    return Err(Diagnostic::error(
+                        span,
+                        "object type literals cannot be used as type aliases; use an interface declaration",
+                    ));
+                }
+                TypeNodeKind::Parenthesized(inner) | TypeNodeKind::Readonly(inner) => {
+                    kind = &inner.kind;
+                }
+                _ => return Ok(()),
+            }
+        }
     }
 
     fn parse_type_computation_if_statement(&mut self) -> ParseResult<TypeComputationIfStatement> {

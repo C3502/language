@@ -1,8 +1,11 @@
 use crate::server::uri::path_to_file_uri;
 use std::collections::{HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, File};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{LazyLock, OnceLock};
 use tsp::stdlib_sources;
 
@@ -38,6 +41,7 @@ pub struct StdNamespaceMember {
     pub kind: DeclarationKind,
     pub span: tsp::Span,
     pub full_span: tsp::Span,
+    pub return_type: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -321,12 +325,24 @@ pub fn file(specifier: &str) -> Option<&'static StdFile> {
 
 pub fn file_path(specifier: &str) -> Option<StdFilePath> {
     let file = file(specifier)?;
-    let path = standard_library_path(specifier)?;
-    let source = fs::read_to_string(&path).unwrap_or_else(|_| file.source.to_owned());
-    Some(StdFilePath {
-        uri: path_to_file_uri(&path),
-        source,
-    })
+    #[cfg(target_arch = "wasm32")]
+    {
+        let path = virtual_stdlib_path(specifier)?;
+        return Some(StdFilePath {
+            uri: path_to_file_uri(&path),
+            source: file.source.to_owned(),
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = standard_library_path(specifier)?;
+        let source = fs::read_to_string(&path).unwrap_or_else(|_| file.source.to_owned());
+        Some(StdFilePath {
+            uri: path_to_file_uri(&path),
+            source,
+        })
+    }
 }
 
 pub fn file_uri(specifier: &str) -> Option<String> {
@@ -345,12 +361,30 @@ pub fn range_json(specifier: &str, span: tsp::Span) -> Option<serde_json::Value>
 }
 
 pub fn std_definition_uri(module: &str, _path: &[&str]) -> String {
-    let specifier = if module == "std" { "std/index" } else { module };
-    let path = standard_library_path(module)
-        .unwrap_or_else(|| PathBuf::from(format!("{specifier}.d.tsp")));
-    path_to_file_uri(&path)
+    #[cfg(target_arch = "wasm32")]
+    {
+        return file_uri(module).unwrap_or_else(|| {
+            let specifier = if module == "std" { "std/index" } else { module };
+            format!("tsp://stdlib/{specifier}.d.tsp")
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let specifier = if module == "std" { "std/index" } else { module };
+        let path = standard_library_path(module)
+            .unwrap_or_else(|| PathBuf::from(format!("{specifier}.d.tsp")));
+        path_to_file_uri(&path)
+    }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn virtual_stdlib_path(specifier: &str) -> Option<PathBuf> {
+    let relative = stdlib_module_path(specifier)?;
+    Some(PathBuf::from("/__tsp_virtual__/stdlib").join(relative))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn standard_library_path(specifier: &str) -> Option<PathBuf> {
     file(specifier)?;
     let relative = stdlib_module_path(specifier)?;
@@ -360,6 +394,7 @@ fn standard_library_path(specifier: &str) -> Option<PathBuf> {
     cached_stdlib_dir().ok().map(|root| root.join(relative))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stdlib_module_path(specifier: &str) -> Option<PathBuf> {
     match specifier {
         "std" => Some(PathBuf::from("index.d.tsp")),
@@ -369,6 +404,17 @@ fn stdlib_module_path(specifier: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn stdlib_module_path(specifier: &str) -> Option<PathBuf> {
+    match specifier {
+        "std" => Some(PathBuf::from("index.d.tsp")),
+        specifier => specifier
+            .strip_prefix("std/")
+            .map(|module| PathBuf::from(format!("{module}.d.tsp"))),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn configured_stdlib_dir() -> Option<PathBuf> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -385,6 +431,7 @@ fn configured_stdlib_dir() -> Option<PathBuf> {
     .clone()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cached_stdlib_dir() -> std::io::Result<PathBuf> {
     static DIRS: LazyLock<Result<PathBuf, String>> = LazyLock::new(|| {
         let root = std::env::temp_dir()
@@ -418,6 +465,7 @@ fn cached_stdlib_dir() -> std::io::Result<PathBuf> {
         .map_err(|error| std::io::Error::other(error.clone()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sources_fingerprint() -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -464,12 +512,16 @@ fn collect_declarations(
         };
         let mut push_declaration = |declaration: Declaration| {
             if let Some(namespace) = owner {
+                let return_type = (declaration.kind == DeclarationKind::Function)
+                    .then(|| function_return_type(source, declaration.full_span))
+                    .flatten();
                 output.namespace_members.push(StdNamespaceMember {
                     namespace: namespace.to_owned(),
                     name: declaration.name.clone(),
                     kind: declaration.kind,
                     span: declaration.name_span,
                     full_span: declaration.full_span,
+                    return_type,
                 });
             } else if !matches!(declaration.kind, DeclarationKind::Namespace) {
                 output.declarations.push(declaration);
@@ -596,6 +648,7 @@ fn collect_declarations(
                             kind: DeclarationKind::Namespace,
                             span: segment.span,
                             full_span: namespace.span,
+                            return_type: None,
                         });
                     }
                 } else {
@@ -821,6 +874,20 @@ fn member_return_type(source: &str, span: tsp::Span, kind: StdTypeMemberKind) ->
             .split_once(':')
             .map(|(_, return_type)| return_type.trim().to_owned()),
     }
+}
+
+fn function_return_type(source: &str, span: tsp::Span) -> Option<String> {
+    source
+        .get(span.start.min(source.len())..span.end.min(source.len()))
+        .and_then(|signature| signature.rsplit_once("):"))
+        .map(|(_, return_type)| {
+            return_type
+                .split('{')
+                .next()
+                .unwrap_or(return_type)
+                .trim()
+                .to_owned()
+        })
 }
 
 fn push_member_name(

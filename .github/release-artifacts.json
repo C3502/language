@@ -62,7 +62,8 @@
     "vsix-alpine-x64",
     "vsix-alpine-arm64",
     "vsix-win32-x64",
-    "vsix-win32-arm64"
+    "vsix-win32-arm64",
+    "vsix-web"
   ],
   "support": [
     "tsp-native-loader"

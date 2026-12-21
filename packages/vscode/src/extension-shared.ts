@@ -1,0 +1,297 @@
+import type { ResolvedCompilationTarget } from './config'
+import * as vscode from 'vscode'
+
+export interface LanguageClientLike {
+  start(): Promise<void>
+  stop(): Promise<void>
+  setTrace(trace: number): Promise<void>
+  sendNotification(method: string, params?: unknown): Promise<void>
+}
+
+export interface CreatedLanguageClient {
+  client: LanguageClientLike
+  description: string
+  dispose?(): void
+}
+
+export interface ExtensionPlatform {
+  createClient(
+    context: vscode.ExtensionContext,
+    initializationOptions: ResolvedCompilationTarget,
+    outputChannel: vscode.LogOutputChannel,
+    traceOutputChannel: vscode.LogOutputChannel,
+  ): Promise<CreatedLanguageClient>
+  readCompilationTarget(): Promise<ResolvedCompilationTarget>
+  notifyWatchedFile(
+    uri: vscode.Uri,
+    type: vscode.FileChangeType,
+  ): Promise<{ uri: string }>
+  isTspConfig(uri: vscode.Uri): boolean
+  shouldRestartForConfiguration(event: vscode.ConfigurationChangeEvent): boolean
+}
+
+let activeClient: LanguageClientLike | undefined
+let activeClientDisposer: (() => void) | undefined
+let outputChannel: vscode.LogOutputChannel | undefined
+let traceOutputChannel: vscode.LogOutputChannel | undefined
+let statusBarItem: vscode.StatusBarItem | undefined
+let platform: ExtensionPlatform | undefined
+let restarting = false
+let languageServerState: LanguageServerState = 'stopped'
+let languageServerError: string | undefined
+
+const WATCHED_FILE_PATTERNS = [
+  '**/*.tsp',
+  '**/tspconfig.json',
+  '**/tspconfig.jsonc',
+] as const
+
+export type LanguageServerState = 'stopped' | 'starting' | 'running' | 'failed'
+
+export interface TspExtensionApi {
+  getLanguageServerStatus(): LanguageServerStatus
+}
+
+export interface LanguageServerStatus {
+  state: LanguageServerState
+  error?: string
+}
+
+export async function activateExtension(
+  context: vscode.ExtensionContext,
+  extensionPlatform: ExtensionPlatform,
+): Promise<TspExtensionApi> {
+  platform = extensionPlatform
+  outputChannel = vscode.window.createOutputChannel('TSP Language Server', {
+    log: true,
+  })
+  traceOutputChannel = vscode.window.createOutputChannel(
+    'TSP Language Server Trace',
+    { log: true },
+  )
+  statusBarItem = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    90,
+  )
+  statusBarItem.command = 'tsp.showServerOutput'
+  statusBarItem.show()
+
+  context.subscriptions.push(
+    outputChannel,
+    traceOutputChannel,
+    statusBarItem,
+    ...watchProjectFiles(),
+    vscode.commands.registerCommand('tsp.restartServer', () =>
+      restartServer(context)),
+    vscode.commands.registerCommand('tsp.showServerOutput', () =>
+      outputChannel?.show(true)),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (platform?.shouldRestartForConfiguration(event)) {
+        void restartServer(context)
+      }
+      if (event.affectsConfiguration('tsp.trace.server')) {
+        void updateTraceLevel(activeClient)
+      }
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      void restartServer(context)
+    }),
+  )
+
+  await startServer(context)
+
+  return {
+    getLanguageServerStatus: () => ({
+      state: languageServerState,
+      ...(languageServerError ? { error: languageServerError } : {}),
+    }),
+  }
+}
+
+function watchProjectFiles(): vscode.Disposable[] {
+  return WATCHED_FILE_PATTERNS.map((pattern) => {
+    const watcher = vscode.workspace.createFileSystemWatcher(pattern)
+    watcher.onDidCreate(uri =>
+      void notifyWatchedFile(uri, vscode.FileChangeType.Created))
+    watcher.onDidChange(uri =>
+      void notifyWatchedFile(uri, vscode.FileChangeType.Changed))
+    watcher.onDidDelete(uri =>
+      void notifyWatchedFile(uri, vscode.FileChangeType.Deleted))
+    return watcher
+  })
+}
+
+async function notifyWatchedFile(
+  uri: vscode.Uri,
+  type: vscode.FileChangeType,
+): Promise<void> {
+  const currentPlatform = platform
+  const client = activeClient
+  if (!currentPlatform || !client || languageServerState !== 'running') {
+    return
+  }
+
+  try {
+    const virtualFile = await currentPlatform.notifyWatchedFile(uri, type)
+    await client.sendNotification('workspace/didChangeWatchedFiles', {
+      changes: [{
+        uri: virtualFile.uri,
+        type,
+      }],
+    })
+    if (currentPlatform.isTspConfig(uri)) {
+      await refreshConfiguration(client)
+    }
+  }
+  catch (error) {
+    log(`Failed to forward watched file ${uri.toString()}: ${formatError(error)}`)
+  }
+}
+
+export async function deactivateExtension(): Promise<void> {
+  languageServerState = 'stopped'
+  languageServerError = undefined
+  const client = activeClient
+  activeClient = undefined
+  const disposeClient = activeClientDisposer
+  activeClientDisposer = undefined
+  if (client) {
+    await client.stop()
+  }
+  disposeClient?.()
+}
+
+async function startServer(context: vscode.ExtensionContext): Promise<void> {
+  const currentPlatform = platform
+  if (!currentPlatform || !outputChannel || !traceOutputChannel) {
+    languageServerState = 'failed'
+    languageServerError = 'The TSP language server platform was not initialized.'
+    return
+  }
+
+  languageServerState = 'starting'
+  languageServerError = undefined
+  setStatus('$(sync~spin) TSP', 'Starting TSP language server')
+
+  try {
+    const initializationOptions = await currentPlatform.readCompilationTarget()
+    const created = await currentPlatform.createClient(
+      context,
+      initializationOptions,
+      outputChannel,
+      traceOutputChannel,
+    )
+    activeClient = created.client
+    activeClientDisposer = created.dispose
+    log(`Starting TSP language server through ${created.description}`)
+    await created.client.start()
+    languageServerState = 'running'
+    await updateTraceLevel(created.client)
+    setStatus('$(check) TSP', 'TSP language server is running')
+    log('TSP language server started')
+  }
+  catch (error) {
+    const message = formatError(error)
+    languageServerState = 'failed'
+    languageServerError = message
+    setStatus('$(error) TSP', 'TSP language server failed to start')
+    log(`Failed to start TSP language server: ${message}`)
+    void vscode.window
+      .showErrorMessage(
+        `TSP language server failed to start: ${message}`,
+        'Show Output',
+        'Open Settings',
+      )
+      .then((selection) => {
+        if (selection === 'Show Output') {
+          outputChannel?.show(true)
+        }
+        else if (selection === 'Open Settings') {
+          void vscode.commands.executeCommand(
+            'workbench.action.openSettings',
+            'tsp.server.path',
+          )
+        }
+      })
+  }
+}
+
+async function restartServer(context: vscode.ExtensionContext): Promise<void> {
+  if (restarting) {
+    return
+  }
+  restarting = true
+  try {
+    const client = activeClient
+    const disposeClient = activeClientDisposer
+    activeClient = undefined
+    activeClientDisposer = undefined
+    if (client) {
+      log('Stopping TSP language server')
+      await client.stop()
+    }
+    disposeClient?.()
+    await startServer(context)
+  }
+  catch (error) {
+    log(`Failed to restart TSP language server: ${formatError(error)}`)
+  }
+  finally {
+    restarting = false
+  }
+}
+
+async function refreshConfiguration(client: LanguageClientLike): Promise<void> {
+  const currentPlatform = platform
+  if (!currentPlatform) {
+    return
+  }
+  try {
+    await client.sendNotification('workspace/didChangeConfiguration', {
+      settings: {
+        tsp: await currentPlatform.readCompilationTarget(),
+      },
+    })
+  }
+  catch (error) {
+    log(`Failed to refresh TSP configuration: ${formatError(error)}`)
+  }
+}
+
+async function updateTraceLevel(
+  client: LanguageClientLike | undefined,
+): Promise<void> {
+  if (!client) {
+    return
+  }
+  const configured = vscode.workspace
+    .getConfiguration('tsp')
+    .get<string>('trace.server', 'off')
+  const trace = configured === 'verbose'
+    ? 2
+    : configured === 'messages'
+      ? 1
+      : 0
+  try {
+    await client.setTrace(trace)
+  }
+  catch (error) {
+    log(`Failed to update TSP trace level: ${formatError(error)}`)
+  }
+}
+
+function setStatus(text: string, tooltip?: string): void {
+  if (!statusBarItem) {
+    return
+  }
+  statusBarItem.text = text
+  statusBarItem.tooltip = tooltip ?? 'TSP language server'
+}
+
+function log(message: string): void {
+  outputChannel?.appendLine(`[${new Date().toISOString()}] ${message}`)
+}
+
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}

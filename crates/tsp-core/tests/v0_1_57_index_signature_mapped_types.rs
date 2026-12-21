@@ -384,8 +384,7 @@ fn keeps_mapped_types_consistent_with_interface_and_class_shapes() {
 
 type Keys = "a" | "b"
 type Flags = { [K in Keys]: Boolean }
-type AliasShape = { a: Boolean; b: Boolean }
-interface FlagShape {
+interface AliasShape {
   a: Boolean
   b: Boolean
 }
@@ -398,11 +397,11 @@ function aliasToMapped(alias: AliasShape): Flags {
   return alias
 }
 
-function mappedToInterface(flags: Flags): FlagShape {
+function mappedToInterface(flags: Flags): AliasShape {
   return flags
 }
 
-function interfaceToMapped(shape: FlagShape): Flags {
+function interfaceToMapped(shape: AliasShape): Flags {
   return shape
 }
 "#,

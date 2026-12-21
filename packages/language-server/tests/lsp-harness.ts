@@ -30,6 +30,7 @@ export class LspSession {
   private readonly pending = new Map<number, (message: JsonRpcMessage) => void>()
   private nextId = 1
   readonly stderr: string[] = []
+  readonly notifications: JsonRpcMessage[] = []
 
   constructor() {
     this.child = child_process.spawn(process.execPath, [SERVER_PATH], {
@@ -70,6 +71,8 @@ export class LspSession {
           this.pending.delete(message.id)
           resolve(message)
         }
+      } else if (message.method) {
+        this.notifications.push(message)
       }
     }
   }
@@ -98,9 +101,9 @@ export class LspSession {
     })
   }
 
-  async initialize(): Promise<void> {
+  async initialize(capabilities: unknown = {}): Promise<void> {
     await this.request('initialize', {
-      capabilities: {},
+      capabilities,
       processId: process.pid,
       rootUri: null,
     })
@@ -125,11 +128,19 @@ export class LspSession {
   }
 
   async hover(uri: string, position: LspPosition): Promise<string | undefined> {
+    const result = await this.hoverResult(uri, position)
+    return result?.contents?.value
+  }
+
+  async hoverResult(uri: string, position: LspPosition): Promise<any> {
     const message = await this.request('textDocument/hover', {
       textDocument: { uri },
       position,
     })
-    return message.result?.contents?.value
+    if (message.error) {
+      throw new Error(`hover failed: ${JSON.stringify(message.error)}`)
+    }
+    return message.result
   }
 
   async definition(uri: string, position: LspPosition): Promise<any> {

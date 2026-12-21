@@ -19,7 +19,15 @@ export default defineConfig({
   },
   run: {
     tasks: {
-      'build': 'vp pack',
+      'build': {
+        command: 'vp pack',
+        dependsOn: ['tsp-language-server#build'],
+      },
+      'build:browser': {
+        command:
+          'vp pack src/extension.browser.ts --format esm --platform browser --out-dir dist --no-clean --sourcemap && vp pack src/browser-worker.ts --format esm --platform browser --target esnext --out-dir dist --no-clean --sourcemap --no-dts && node scripts/copy-browser-assets.mjs',
+        dependsOn: ['tsp-language-server#build:browser'],
+      },
       'watch': 'vp pack --watch',
       'check': 'tsc --noEmit',
       'test': {
@@ -31,7 +39,7 @@ export default defineConfig({
           'vp test run tests/config.test.ts',
           'node tests/server-smoke.mjs',
         ],
-        dependsOn: ['build', 'bundle'],
+        dependsOn: ['build', 'build:browser', 'bundle'],
       },
       'test:server': {
         command: 'node tests/server-smoke.mjs',
@@ -50,23 +58,36 @@ export default defineConfig({
       'test:platform': 'vp test run tests/platform.test.mjs',
       'bundle': {
         command: 'node scripts/bundle-server.mjs',
-        dependsOn: ['tsp-native#build', 'tsp-language-server#build'],
+        dependsOn: [
+          'tsp-language-server#rust:lsp:build',
+          'tsp-native#build',
+          'tsp-language-server#build',
+        ],
       },
       'bundle:dev': {
         command: 'node scripts/bundle-server.mjs --no-wasi',
-        dependsOn: ['tsp-native#build:native:dev', 'tsp-language-server#build'],
+        dependsOn: [
+          'tsp-language-server#rust:lsp:build',
+          'tsp-native#build:native:dev',
+          'tsp-language-server#build',
+        ],
       },
       'package': {
         command: 'node scripts/package-vsix.mjs',
         dependsOn: [
           'tsp-native#build',
           'build',
+          'tsp-language-server#rust:lsp:build',
           'tsp-language-server#build',
         ],
       },
       'package:platform': {
         command: 'node scripts/package-vsix.mjs',
         dependsOn: ['build', 'tsp-language-server#build'],
+      },
+      'package:web': {
+        command: 'node scripts/package-vsix.mjs --target web',
+        dependsOn: ['build:browser'],
       },
     },
   },

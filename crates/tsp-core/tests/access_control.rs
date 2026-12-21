@@ -315,6 +315,41 @@ class Box {
 }
 
 #[test]
+fn enforces_visibility_for_implicit_super_constructors() {
+    assert_code(
+        r#"
+class MyInt extends Int {}
+new MyInt()
+"#,
+        "inaccessible-constructor",
+    );
+    assert_code(
+        r#"
+const MyInt = class extends Int {}
+new MyInt()
+"#,
+        "inaccessible-constructor",
+    );
+    resolve_ok(
+        r#"
+class Base {
+  protected constructor() {}
+}
+
+class Derived extends Base {}
+new Derived()
+
+class PublicBase {
+  constructor() {}
+}
+
+class PublicDerived extends PublicBase {}
+new PublicDerived()
+"#,
+    );
+}
+
+#[test]
 fn enforces_private_static_members_and_super_calls() {
     resolve_ok(
         r#"

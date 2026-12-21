@@ -30,6 +30,10 @@ export default defineConfig({
       'rust:fmt': 'cargo fmt --all',
       'rust:fmt:check': 'cargo fmt --all -- --check',
       'rust:build': 'cargo build --workspace --all-targets',
+      'rust:lsp:build': {
+        command: 'cargo build --locked -p tsp-lsp --bin tsp-lsp',
+        cache: false,
+      },
       'rust:cli:build': {
         command: 'cargo build --locked --release -p tsp-cli --bin tsp',
         cache: false,

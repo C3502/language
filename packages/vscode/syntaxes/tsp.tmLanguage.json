@@ -584,7 +584,7 @@
           }
         },
         {
-          "name": "meta.type.alias.declaration.tsp",
+          "contentName": "meta.type.alias.declaration.tsp",
           "begin": "\\b(type)[ \\t]+((?!\\$\\{)[\\p{L}_$][\\p{L}\\p{N}_$]*)(?=[ \\t]*(?:<[^>\\n]*>)?[ \\t]*(?:=(?!=)|\\{|:))",
           "beginCaptures": {
             "1": {

@@ -74,27 +74,21 @@ fn exposes_required_collection_and_string_members() {
     let string = contract("String");
     assert_eq!(string.specifier, "std");
     assert_eq!(string.index_read, Some("String"));
-    for name in ["length", "codeUnits", "codePoints", "graphemes", "iterator"] {
+    for name in ["length", "iterator"] {
         assert!(
             string.members.iter().any(|member| member.name == name),
             "missing String.{name}"
         );
     }
+    for name in ["codeUnits", "codePoints", "graphemes"] {
+        assert!(
+            !string.members.iter().any(|member| member.name == name),
+            "String.{name} must not be declared"
+        );
+    }
     assert_eq!(
         member("String", "length", false).signature,
         "readonly length: Int"
-    );
-    assert_eq!(
-        member("String", "codeUnits", false).return_type,
-        Some("Iterable<Int>")
-    );
-    assert_eq!(
-        member("String", "codePoints", false).return_type,
-        Some("Iterable<String>")
-    );
-    assert_eq!(
-        member("String", "graphemes", false).return_type,
-        Some("Iterable<String>")
     );
 }
 

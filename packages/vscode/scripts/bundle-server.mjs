@@ -17,6 +17,14 @@ const languageServerRoot = path.join(
   'language-server',
   'dist',
 )
+const browserWasm = path.join(
+  repositoryRoot,
+  'packages',
+  'native',
+  'npm',
+  'wasm32-wasip1',
+  'tsp-native.wasm32-wasip1.wasm',
+)
 const nativeRoot = path.join(repositoryRoot, 'packages', 'native')
 const requestedPlatformPackage
   = readOption('--platform') ?? inferHostPlatformPackage()
@@ -37,8 +45,26 @@ assertNoStdlibRuntimeImports(languageServerRoot)
 fs.rmSync(serverRoot, { recursive: true, force: true })
 fs.mkdirSync(serverRoot, { recursive: true })
 
+const extensionDist = path.join(packageRoot, 'dist')
+if (isFile(browserWasm) && fs.existsSync(extensionDist)) {
+  fs.copyFileSync(
+    browserWasm,
+    path.join(extensionDist, path.basename(browserWasm)),
+  )
+}
+
 const targetLanguageServer = path.join(serverRoot, 'language-server')
 fs.cpSync(languageServerRoot, targetLanguageServer, { recursive: true })
+
+const rustServer = findRustServerBinary()
+const bundledRustServer = path.join(
+  targetLanguageServer,
+  path.basename(rustServer),
+)
+fs.copyFileSync(rustServer, bundledRustServer)
+if (process.platform !== 'win32') {
+  fs.chmodSync(bundledRustServer, 0o755)
+}
 
 const bundledStdlib = path.join(targetLanguageServer, 'stdlib')
 fs.mkdirSync(bundledStdlib, { recursive: true })
@@ -189,7 +215,7 @@ if (requestedPlatformPackage && !copied.has(requestedPlatformPackage)) {
 }
 
 console.log(
-  `Bundled language-server -> ${targetLanguageServer}\nBundled tsp-native root loader and ${copied.size} platform/runtime packages -> ${targetNative}`,
+  `Bundled ${path.basename(rustServer)} and language-server -> ${targetLanguageServer}\nBundled tsp-native root loader and ${copied.size} platform/runtime packages -> ${targetNative}`,
 )
 
 function resolvePackageSource(from, name) {
@@ -204,6 +230,44 @@ function resolvePackageSource(from, name) {
     }
   }
   return resolvePackageDirectory(from, name)
+}
+
+function findRustServerBinary() {
+  const configured = readOption('--rust-binary') ?? process.env.TSP_LSP_PATH
+  const candidates = [
+    configured,
+    path.resolve(repositoryRoot, 'target', 'debug', 'tsp-lsp'),
+    path.resolve(repositoryRoot, 'target', 'debug', 'tsp-lsp.exe'),
+    path.resolve(repositoryRoot, 'target', 'debug', 'tsp'),
+    path.resolve(repositoryRoot, 'target', 'debug', 'tsp.exe'),
+    path.resolve(repositoryRoot, 'target', 'release', 'tsp-lsp'),
+    path.resolve(repositoryRoot, 'target', 'release', 'tsp-lsp.exe'),
+    path.resolve(repositoryRoot, 'target', 'release', 'tsp'),
+    path.resolve(repositoryRoot, 'target', 'release', 'tsp.exe'),
+    ...targetBinaryCandidates(),
+  ].filter(Boolean)
+  const found = candidates.find(isFile)
+  if (!found) {
+    throw new Error(
+      'Missing Rust LSP binary. Build `tsp-lsp` or `tsp-cli`, or pass `--rust-binary <path>`.',
+    )
+  }
+  return found
+}
+
+function targetBinaryCandidates() {
+  const targetRoot = path.join(repositoryRoot, 'target')
+  if (!fs.existsSync(targetRoot)) {
+    return []
+  }
+  return fs.readdirSync(targetRoot, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .flatMap(entry => [
+      path.join(targetRoot, entry.name, 'release', 'tsp-lsp'),
+      path.join(targetRoot, entry.name, 'release', 'tsp-lsp.exe'),
+      path.join(targetRoot, entry.name, 'release', 'tsp'),
+      path.join(targetRoot, entry.name, 'release', 'tsp.exe'),
+    ])
 }
 
 function resolvePackageDirectory(from, name) {

@@ -692,6 +692,7 @@ pub struct StdNamespaceMemberInfo {
     pub kind: crate::stdlib_files::DeclarationKind,
     pub span: Span,
     pub full_span: Span,
+    pub return_type: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -874,6 +875,7 @@ pub struct ModuleSpecifierAt {
     pub value: String,
     pub prefix: String,
     pub span: Span,
+    pub full_span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2129,6 +2131,7 @@ impl Analysis {
             kind: member.kind,
             span: member.span,
             full_span: member.full_span,
+            return_type: member.return_type.clone(),
         })
     }
 
@@ -2529,6 +2532,38 @@ impl Analysis {
                 active_parameter: call.active_parameter,
             });
         }
+        if call.member {
+            let receiver_type = call
+                .receiver
+                .as_deref()
+                .and_then(|receiver| self.signature_receiver_container(receiver, offset))
+                .or_else(|| {
+                    self.member_receivers
+                        .iter()
+                        .find(|site| site.property == call.name_span && !site.is_path)
+                        .and_then(|site| site.type_name.clone())
+                });
+            let is_static = call
+                .receiver
+                .as_deref()
+                .is_some_and(|receiver| self.receiver_is_static(receiver, offset));
+            if let Some(container) = receiver_type {
+                let signatures = self.member_signatures_for_container(
+                    &container,
+                    &call.name,
+                    is_static,
+                    offset,
+                    &mut HashSet::new(),
+                );
+                if !signatures.is_empty() {
+                    return Some(SignatureHelp {
+                        signatures,
+                        active_signature: 0,
+                        active_parameter: call.active_parameter,
+                    });
+                }
+            }
+        }
         let declaration_index = if call.member {
             let container = call
                 .receiver
@@ -2607,6 +2642,78 @@ impl Analysis {
             return None;
         }
         signature_help_for_signatures(&call, signatures)
+    }
+
+    fn receiver_is_static(&self, receiver: &str, offset: usize) -> bool {
+        if matches!(receiver, "this" | "super") {
+            return self
+                .member_context_at(offset)
+                .is_some_and(|context| context.is_static);
+        }
+        let Some(ResolvedPath::Declaration(index)) = self.resolve_path(receiver, offset) else {
+            return false;
+        };
+        self.declarations.get(index).is_some_and(|declaration| {
+            matches!(
+                declaration.kind,
+                SymbolKind::Class | SymbolKind::Interface | SymbolKind::Enum
+            )
+        })
+    }
+
+    fn member_signatures_for_container(
+        &self,
+        container: &str,
+        member_name: &str,
+        is_static: bool,
+        offset: usize,
+        seen: &mut HashSet<String>,
+    ) -> Vec<Signature> {
+        let owner = container
+            .split('<')
+            .next()
+            .unwrap_or(container)
+            .rsplit('.')
+            .next()
+            .unwrap_or(container);
+        if !seen.insert(owner.to_owned()) {
+            return Vec::new();
+        }
+
+        let signatures = self
+            .signatures
+            .iter()
+            .filter(|signature| {
+                signature.member
+                    && signature.name == member_name
+                    && signature.container.as_deref() == Some(owner)
+                    && self
+                        .declarations
+                        .get(signature.declaration_index)
+                        .is_some_and(|declaration| declaration.is_static == is_static)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if !signatures.is_empty() {
+            return signatures;
+        }
+
+        let Some(class_index) = self.class_declaration_named(owner, offset) else {
+            return Vec::new();
+        };
+        let Some(base_type) = self
+            .declarations
+            .get(class_index)
+            .and_then(|declaration| declaration.base_type.as_deref())
+        else {
+            return Vec::new();
+        };
+        split_top_level_types(base_type, '&')
+            .into_iter()
+            .flat_map(|base| {
+                self.member_signatures_for_container(&base, member_name, is_static, offset, seen)
+            })
+            .collect()
     }
 
     pub fn overload_signatures(&self, declaration_index: usize) -> Vec<Signature> {
@@ -3006,6 +3113,18 @@ impl Analysis {
             .map(|(index, _)| index)
     }
 
+    pub fn enclosing_this_declaration(&self, offset: usize) -> Option<usize> {
+        self.declarations
+            .iter()
+            .enumerate()
+            .filter(|(_, declaration)| {
+                matches!(declaration.kind, SymbolKind::Class | SymbolKind::Interface)
+                    && declaration.full_span.contains(offset)
+            })
+            .min_by_key(|(_, declaration)| declaration.full_span.len())
+            .map(|(index, _)| index)
+    }
+
     pub fn class_declaration_named(&self, name: &str, offset: usize) -> Option<usize> {
         self.lexical_candidates(name, offset)
             .into_iter()
@@ -3374,6 +3493,48 @@ fn std_contract_for_type_name(
     (contract.specifier == specifier).then_some(contract)
 }
 
+fn std_namespace_member_return_type(
+    declarations: &[Declaration],
+    receiver: &str,
+    member_name: &str,
+    offset: usize,
+) -> Option<String> {
+    let segments = receiver.split('.').collect::<Vec<_>>();
+    let (module, namespace) = match segments.as_slice() {
+        [name] => {
+            let declaration = declarations.iter().rev().find(|declaration| {
+                declaration.lexical
+                    && declaration.name == *name
+                    && declaration.scope.contains(offset)
+                    && declaration.import_kind != Some(ImportKind::Namespace)
+            })?;
+            let module = declaration
+                .import_source
+                .as_deref()
+                .filter(|module| tsp_stdlib::is_std_specifier(module))?;
+            (module, declaration.imported_name.as_deref().unwrap_or(name))
+        }
+        [namespace, member] => {
+            let declaration = declarations.iter().rev().find(|declaration| {
+                declaration.lexical
+                    && declaration.name == *namespace
+                    && declaration.scope.contains(offset)
+                    && declaration.import_kind == Some(ImportKind::Namespace)
+            })?;
+            let module = declaration
+                .import_source
+                .as_deref()
+                .filter(|module| tsp_stdlib::is_std_specifier(module))?;
+            (module, *member)
+        }
+        _ => return None,
+    };
+    let file = crate::stdlib_files::file(module)?;
+    file.namespace_member(namespace, member_name)?
+        .return_type
+        .clone()
+}
+
 fn std_contract_member_completion_kind(member: tsp_stdlib::StdMember) -> u8 {
     match member.kind {
         tsp_stdlib::StdMemberKind::Method => 2,
@@ -3597,17 +3758,34 @@ pub fn std_context_completions(source: &str, offset: usize) -> Option<Vec<Comple
     None
 }
 
-pub fn module_specifier_at(source: &str, offset: usize) -> Option<ModuleSpecifierAt> {
+pub fn offset_inside_string_or_comment(source: &str, offset: usize) -> bool {
     let target = offset.min(source.len());
     if !source.is_char_boundary(target) {
-        return None;
+        return false;
     }
 
     let mut quote = None;
-    let mut quote_start = 0usize;
+    let mut line_comment = false;
+    let mut block_comment = false;
     let mut escaped = false;
-    for (index, character) in source[..target].char_indices() {
-        if let Some(active_quote) = quote {
+    let mut index = 0;
+    while index < target {
+        let character = source[index..]
+            .chars()
+            .next()
+            .expect("index is a character boundary");
+        let next = source[index + character.len_utf8()..].chars().next();
+
+        if line_comment {
+            if matches!(character, '\r' | '\n') {
+                line_comment = false;
+            }
+        } else if block_comment {
+            if character == '*' && next == Some('/') {
+                block_comment = false;
+                index += 1;
+            }
+        } else if let Some(active_quote) = quote {
             if escaped {
                 escaped = false;
             } else if character == '\\' {
@@ -3615,11 +3793,80 @@ pub fn module_specifier_at(source: &str, offset: usize) -> Option<ModuleSpecifie
             } else if character == active_quote {
                 quote = None;
             }
+        } else if character == '/' && next == Some('/') {
+            line_comment = true;
+            index += 1;
+        } else if character == '/' && next == Some('*') {
+            block_comment = true;
+            index += 1;
+        } else if matches!(character, '"' | '\'' | '`') {
+            quote = Some(character);
+        }
+        index += character.len_utf8();
+    }
+
+    quote.is_some() || line_comment || block_comment
+}
+
+pub fn module_specifier_at(source: &str, offset: usize) -> Option<ModuleSpecifierAt> {
+    let target = offset.min(source.len());
+    if !source.is_char_boundary(target) {
+        return None;
+    }
+
+    let mut quote = None;
+    let mut quote_start = 0;
+    let mut line_comment = false;
+    let mut block_comment = false;
+    let mut escaped = false;
+    let mut index = 0;
+    while index < target {
+        let character = source[index..]
+            .chars()
+            .next()
+            .expect("index is a character boundary");
+        let next = source[index + character.len_utf8()..].chars().next();
+
+        if line_comment {
+            if matches!(character, '\r' | '\n') {
+                line_comment = false;
+            }
+        } else if block_comment {
+            if character == '*' && next == Some('/') {
+                block_comment = false;
+                index += 1;
+            }
+        } else if let Some(active_quote) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == active_quote || matches!(character, '\r' | '\n') {
+                quote = None;
+            }
+        } else if character == '/' && next == Some('/') {
+            line_comment = true;
+            index += 1;
+        } else if character == '/' && next == Some('*') {
+            block_comment = true;
+            index += 1;
         } else if matches!(character, '"' | '\'') {
             quote = Some(character);
             quote_start = index;
+            escaped = false;
+        }
+        index += character.len_utf8();
+    }
+
+    if quote.is_none() && !line_comment && !block_comment {
+        if let Some(character) = source[target..].chars().next() {
+            if matches!(character, '"' | '\'') {
+                quote = Some(character);
+                quote_start = target;
+            }
         }
     }
+
     let quote = quote?;
     if !matches!(
         module_reference_keyword(&source[..quote_start]),
@@ -3629,39 +3876,101 @@ pub fn module_specifier_at(source: &str, offset: usize) -> Option<ModuleSpecifie
     }
 
     let content_start = quote_start + quote.len_utf8();
-    let mut content_end = target;
-    let mut closed = false;
+    let mut close_start = None;
     let mut escaped = false;
-    for (relative, character) in source[target..].char_indices() {
+    for (relative, character) in source[content_start..].char_indices() {
         if escaped {
             escaped = false;
         } else if character == '\\' {
             escaped = true;
         } else if character == quote {
-            closed = true;
+            close_start = Some(content_start + relative);
             break;
         } else if matches!(character, '\r' | '\n') {
             break;
         }
-        content_end = target + relative + character.len_utf8();
     }
-    if target < content_start || target > content_end {
+
+    let Some(close_start) = close_start else {
+        if target < content_start {
+            return None;
+        }
+        let prefix = source.get(content_start..target)?.to_owned();
+        return Some(ModuleSpecifierAt {
+            value: prefix.clone(),
+            prefix,
+            span: Span::new(content_start, target),
+            full_span: Span::new(quote_start, target),
+        });
+    };
+    if target > close_start {
         return None;
     }
 
-    let prefix = source.get(content_start..target)?.to_owned();
-    let value = if closed {
-        content_end = content_end.max(target);
-        source.get(content_start..content_end)?.to_owned()
-    } else {
-        content_end = target;
-        prefix.clone()
-    };
+    let full_end = close_start + quote.len_utf8();
+    let prefix_end = target.min(close_start).max(content_start);
     Some(ModuleSpecifierAt {
-        value,
-        prefix,
-        span: Span::new(content_start, content_end),
+        value: source.get(content_start..close_start)?.to_owned(),
+        prefix: source.get(content_start..prefix_end)?.to_owned(),
+        span: Span::new(content_start, close_start),
+        full_span: Span::new(quote_start, full_end),
     })
+}
+
+pub fn annotation_at_sign_at(source: &str, offset: usize) -> bool {
+    let target = offset.min(source.len());
+    if !source.is_char_boundary(target) {
+        return false;
+    }
+    if source.as_bytes().get(target) != Some(&b'@') {
+        return false;
+    };
+
+    !offset_inside_string_or_comment(source, target)
+}
+
+pub fn annotation_name_span_at(source: &str, offset: usize) -> Option<Span> {
+    let target = offset.min(source.len());
+    if !source.is_char_boundary(target) {
+        return None;
+    }
+    let Ok(tokens) = lexer::tokenize(source) else {
+        return None;
+    };
+
+    for (index, token) in tokens.iter().enumerate() {
+        if !matches!(token.kind, TokenKind::Punctuation(Punctuation::At)) {
+            continue;
+        }
+        let Some(name) = tokens.get(index + 1) else {
+            continue;
+        };
+        if !matches!(name.kind, TokenKind::Identifier | TokenKind::Keyword(_)) {
+            continue;
+        }
+
+        let mut end = name.span.end;
+        let mut cursor = index + 2;
+        while matches!(
+            tokens.get(cursor).map(|token| &token.kind),
+            Some(TokenKind::Punctuation(Punctuation::Dot))
+        ) {
+            let Some(segment) = tokens.get(cursor + 1) else {
+                break;
+            };
+            if !matches!(segment.kind, TokenKind::Identifier | TokenKind::Keyword(_)) {
+                break;
+            }
+            end = segment.span.end;
+            cursor += 2;
+        }
+
+        if name.span.start <= target && target <= end {
+            return Some(Span::new(name.span.start, end));
+        }
+    }
+
+    None
 }
 
 fn module_reference_keyword(before_quote: &str) -> Option<&str> {
@@ -3822,9 +4131,7 @@ fn receiver_before_token(tokens: &[lexer::Token], dot_index: usize) -> Option<St
         end = before;
     }
     segments.reverse();
-    if segments.is_empty()
-        || (segments.len() == 1 && matches!(segments[0].as_str(), "this" | "super"))
-    {
+    if segments.is_empty() {
         None
     } else {
         Some(segments.join("."))
@@ -3991,7 +4298,10 @@ pub(crate) fn receiver_start(source: &str, prefix_start: usize) -> usize {
 }
 
 pub(crate) fn completion_receiver(source: &str, prefix_start: usize) -> (bool, Option<String>) {
-    let before_prefix = source[..prefix_start].trim_end();
+    let line_start = source[..prefix_start.min(source.len())]
+        .rfind('\n')
+        .map_or(0, |index| index + 1);
+    let before_prefix = source[line_start..prefix_start].trim_end();
     if !before_prefix.ends_with('.') {
         return (false, None);
     }
@@ -4006,11 +4316,11 @@ pub(crate) fn completion_receiver(source: &str, prefix_start: usize) -> (bool, O
         .strip_suffix('?')
         .unwrap_or(before_dot)
         .trim_end();
-    let start = word_prefix_start(source, before_dot.len());
+    let start = word_prefix_start(before_dot, before_dot.len());
     if start == before_dot.len() {
         (true, None)
     } else {
-        (true, Some(source[start..before_dot.len()].to_owned()))
+        (true, Some(before_dot[start..].to_owned()))
     }
 }
 
@@ -4037,6 +4347,213 @@ pub fn annotation_completion_prefix(source: &str, offset: usize) -> Option<Strin
     before_prefix
         .ends_with('@')
         .then(|| source[prefix_start..offset].to_owned())
+}
+
+pub fn builtin_annotation_completions(prefix: &str) -> Vec<Completion> {
+    BUILTIN_ANNOTATIONS
+        .iter()
+        .chain(BUILTIN_MACROS)
+        .filter(|name| name.starts_with(prefix))
+        .map(|name| {
+            let (kind, detail) = if is_builtin_meta_annotation(name) {
+                (
+                    SymbolKind::Annotation.completion_kind(),
+                    "imported meta annotation from `std`".to_owned(),
+                )
+            } else {
+                (
+                    SymbolKind::Macro.completion_kind(),
+                    "imported compiler macro from `std`".to_owned(),
+                )
+            };
+            Completion {
+                label: (*name).to_owned(),
+                kind,
+                detail,
+            }
+        })
+        .collect()
+}
+
+pub fn prelude_member_completions(source: &str, offset: usize) -> Option<Vec<Completion>> {
+    let prefix_start = word_prefix_start(source, offset);
+    let (member, receiver) = completion_receiver(source, prefix_start);
+    let receiver = receiver?;
+    if !member {
+        return None;
+    }
+
+    let prefix = &source[prefix_start..offset.min(source.len())];
+    let file = crate::stdlib_files::file("std")?;
+    let (owner, is_static) = if tsp_stdlib::PRELUDE_VALUES.contains(&receiver.as_str()) {
+        (receiver.clone(), true)
+    } else {
+        (
+            declared_type_before_offset(source, &receiver, offset)?,
+            false,
+        )
+    };
+    let mut seen = HashSet::new();
+    let mut completions = Vec::new();
+
+    for member in file
+        .type_members(&owner)
+        .iter()
+        .filter(|member| member.is_static == is_static && member.name.starts_with(prefix))
+    {
+        if !seen.insert(member.name.clone()) {
+            continue;
+        }
+        let kind = if member.kind == crate::stdlib_files::StdTypeMemberKind::Method {
+            2
+        } else {
+            5
+        };
+        let detail = if member.kind == crate::stdlib_files::StdTypeMemberKind::Method {
+            format!(
+                "static method {}.{}",
+                owner,
+                member.signature.trim_start_matches("static ").trim()
+            )
+        } else {
+            format!(
+                "{}property {}.{}",
+                if member.readonly { "readonly " } else { "" },
+                owner,
+                member.signature.trim_start_matches("static ").trim()
+            )
+        };
+        completions.push(Completion {
+            label: member.name.clone(),
+            kind,
+            detail,
+        });
+    }
+
+    if !is_static {
+        completions.sort_by(|left, right| left.label.cmp(&right.label));
+        return Some(completions);
+    }
+
+    for member in file.namespace_members(&owner) {
+        if !member.name.starts_with(prefix)
+            || !matches!(
+                member.kind,
+                crate::stdlib_files::DeclarationKind::Class
+                    | crate::stdlib_files::DeclarationKind::Interface
+                    | crate::stdlib_files::DeclarationKind::TypeAlias
+                    | crate::stdlib_files::DeclarationKind::Enum
+            )
+            || !seen.insert(member.name.clone())
+        {
+            continue;
+        }
+        completions.push(Completion {
+            label: member.name.clone(),
+            kind: std_namespace_member_completion_kind(member.kind),
+            detail: format!(
+                "{} {}.{}",
+                std_namespace_member_kind_label(member.kind),
+                owner,
+                member.name
+            ),
+        });
+    }
+
+    completions.sort_by(|left, right| left.label.cmp(&right.label));
+    Some(completions)
+}
+
+pub fn local_completions(source: &str, offset: usize) -> Vec<Completion> {
+    let prefix_start = word_prefix_start(source, offset);
+    if completion_receiver(source, prefix_start).0
+        || annotation_completion_prefix(source, offset).is_some()
+    {
+        return Vec::new();
+    }
+    let prefix = &source[prefix_start..offset.min(source.len())];
+    if prefix.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut completions = Vec::new();
+    for line in source[..offset.min(source.len())].lines() {
+        for (keyword, kind) in [
+            ("function", SymbolKind::Function),
+            ("macro", SymbolKind::Macro),
+            ("annotation", SymbolKind::Annotation),
+            ("class", SymbolKind::Class),
+            ("interface", SymbolKind::Interface),
+            ("enum", SymbolKind::Enum),
+            ("const", SymbolKind::Variable),
+            ("let", SymbolKind::Variable),
+            ("var", SymbolKind::Variable),
+            ("type", SymbolKind::TypeAlias),
+        ] {
+            let Some(keyword_end) = line.find(keyword).map(|index| index + keyword.len()) else {
+                continue;
+            };
+            let before = &line[..keyword_end - keyword.len()];
+            if before
+                .chars()
+                .last()
+                .is_some_and(|character| character.is_alphanumeric() || character == '_')
+            {
+                continue;
+            }
+            let rest = line[keyword_end..].trim_start();
+            let name_end = rest
+                .find(|character: char| {
+                    !(character.is_alphanumeric() || character == '_' || character == '$')
+                })
+                .unwrap_or(rest.len());
+            let name = &rest[..name_end];
+            if name.is_empty() || !name.starts_with(prefix) || !seen.insert(name.to_owned()) {
+                continue;
+            }
+            completions.push(Completion {
+                label: name.to_owned(),
+                kind: kind.completion_kind(),
+                detail: format!("{keyword} {name}"),
+            });
+        }
+    }
+    completions.sort_by(|left, right| left.label.cmp(&right.label));
+    completions
+}
+
+fn declared_type_before_offset(source: &str, receiver: &str, offset: usize) -> Option<String> {
+    for line in source[..offset.min(source.len())].lines() {
+        let mut search_from = 0;
+        while let Some(relative) = line[search_from..].find(receiver) {
+            let start = search_from + relative;
+            let end = start + receiver.len();
+            let boundary_before = line[..start].chars().next_back().is_none_or(|character| {
+                !(character.is_alphanumeric() || character == '_' || character == '$')
+            });
+            let boundary_after = line[end..].chars().next().is_none_or(|character| {
+                !(character.is_alphanumeric() || character == '_' || character == '$')
+            });
+            if boundary_before && boundary_after {
+                let rest = line[end..].trim_start();
+                if let Some(rest) = rest.strip_prefix(':') {
+                    let type_name = rest
+                        .trim_start()
+                        .split(|character: char| {
+                            character.is_whitespace()
+                                || matches!(character, '<' | '[' | '|' | '=' | ';' | ',' | ')')
+                        })
+                        .next()
+                        .unwrap_or_default();
+                    if !type_name.is_empty() {
+                        return Some(type_name.to_owned());
+                    }
+                }
+            }
+            search_from = end;
+        }
+    }
+    None
 }
 
 fn fallback_words(source: &str) -> Vec<Word> {
@@ -4075,10 +4592,13 @@ fn fallback_words(source: &str) -> Vec<Word> {
 }
 
 fn receiver_before_offset(source: &str, word_start: usize) -> Option<String> {
+    let line_start = source[..word_start.min(source.len())]
+        .rfind('\n')
+        .map_or(0, |index| index + 1);
     let mut end = word_start;
     let mut segments = Vec::new();
     loop {
-        let before = source[..end].trim_end();
+        let before = source[line_start..end].trim_end();
         let Some(before_dot) = before.strip_suffix('.') else {
             break;
         };
@@ -4087,12 +4607,12 @@ fn receiver_before_offset(source: &str, word_start: usize) -> Option<String> {
             .strip_suffix('?')
             .unwrap_or(before_dot)
             .trim_end();
-        let start = word_prefix_start(source, before_dot.len());
+        let start = word_prefix_start(before_dot, before_dot.len());
         if start == before_dot.len() {
             break;
         }
-        segments.push(source[start..before_dot.len()].to_owned());
-        end = start;
+        segments.push(before_dot[start..].to_owned());
+        end = line_start + start;
     }
     segments.reverse();
     if segments.is_empty()
@@ -5415,6 +5935,46 @@ impl<'source> IndexBuilder<'source> {
                 .and_then(|type_name| awaited_value_type(&type_name)),
             ExpressionKind::Parenthesized(inner) => self.inferred_expression_type(inner),
             ExpressionKind::As { type_node, .. } => type_name(Some(type_node)),
+            ExpressionKind::This => self
+                .declarations
+                .iter()
+                .rev()
+                .find(|declaration| {
+                    matches!(declaration.kind, SymbolKind::Class | SymbolKind::Interface)
+                        && declaration.full_span.contains(expression.span.start)
+                })
+                .map(|declaration| declaration.name.clone()),
+            ExpressionKind::Super => self
+                .declarations
+                .iter()
+                .rev()
+                .find(|declaration| {
+                    matches!(declaration.kind, SymbolKind::Class | SymbolKind::Interface)
+                        && declaration.full_span.contains(expression.span.start)
+                })
+                .and_then(|declaration| declaration.base_type.clone()),
+            ExpressionKind::Member {
+                object, property, ..
+            } => {
+                let object_type = self.inferred_expression_type(object);
+                let path_type = expression_path_name(object, self.source).and_then(|path| {
+                    let declaration_index =
+                        self.class_declaration_index(&path, object.span.start)?;
+                    self.declarations
+                        .get(declaration_index)
+                        .filter(|declaration| declaration.kind == SymbolKind::Class)
+                        .map(|declaration| declaration.name.clone())
+                });
+                let is_static = path_type.is_some();
+                let receiver_type = path_type.or(object_type)?;
+                self.member_value_type(
+                    &receiver_type,
+                    &property.name,
+                    is_static,
+                    expression.span.start,
+                    &mut HashSet::new(),
+                )
+            }
             ExpressionKind::New {
                 callee,
                 type_arguments,
@@ -5428,6 +5988,44 @@ impl<'source> IndexBuilder<'source> {
                 Some(render_type_path(&name, &arguments))
             }
             ExpressionKind::Call { callee, .. } => {
+                if let ExpressionKind::Member {
+                    object, property, ..
+                } = &callee.kind
+                {
+                    if let Some(receiver) = expression_path_name(object, self.source) {
+                        if let Some(return_type) = std_namespace_member_return_type(
+                            &self.declarations,
+                            &receiver,
+                            &property.name,
+                            expression.span.start,
+                        ) {
+                            return Some(return_type);
+                        }
+                    }
+                    let object_type = self.inferred_expression_type(object);
+                    let path_type = expression_path_name(object, self.source).and_then(|path| {
+                        let declaration_index =
+                            self.class_declaration_index(&path, object.span.start)?;
+                        self.declarations
+                            .get(declaration_index)
+                            .filter(|declaration| declaration.kind == SymbolKind::Class)
+                            .map(|declaration| declaration.name.clone())
+                    });
+                    let is_static = path_type.is_some();
+                    let receiver_type = path_type.or(object_type);
+                    if let Some(receiver_type) = receiver_type {
+                        if let Some(return_type) = self.member_return_type(
+                            &receiver_type,
+                            &property.name,
+                            is_static,
+                            expression.span.start,
+                            &mut HashSet::new(),
+                        ) {
+                            return Some(return_type);
+                        }
+                    }
+                }
+
                 let name = expression_path_name(callee, self.source)?;
                 let name = name.rsplit('.').next().unwrap_or(&name);
                 if let Some((_, return_type)) = ast_function(name) {
@@ -5518,6 +6116,121 @@ impl<'source> IndexBuilder<'source> {
             }
             _ => None,
         }
+    }
+
+    fn member_return_type(
+        &self,
+        receiver_type: &str,
+        member_name: &str,
+        is_static: bool,
+        offset: usize,
+        seen: &mut HashSet<String>,
+    ) -> Option<String> {
+        let receiver_type = receiver_type
+            .split('<')
+            .next()
+            .unwrap_or(receiver_type)
+            .rsplit('.')
+            .next()
+            .unwrap_or(receiver_type);
+        let declaration_index = self.class_declaration_index(receiver_type, offset)?;
+        let key = format!("{declaration_index}:{member_name}:{is_static}");
+        if !seen.insert(key) {
+            return None;
+        }
+
+        if let Some(signature) = self.signatures.iter().rev().find(|signature| {
+            signature.member
+                && signature.name == member_name
+                && signature.container.as_deref() == Some(receiver_type)
+                && self
+                    .declarations
+                    .get(signature.declaration_index)
+                    .is_some_and(|declaration| declaration.is_static == is_static)
+        }) {
+            if let Some(return_type) = &signature.return_type {
+                return Some(return_type.clone());
+            }
+        }
+
+        let declaration = self.declarations.get(declaration_index)?;
+        let base_type = declaration.base_type.as_deref()?;
+        for base in split_top_level_types(base_type, '&') {
+            if let Some(return_type) =
+                self.member_return_type(&base, member_name, is_static, offset, seen)
+            {
+                return Some(return_type);
+            }
+        }
+        None
+    }
+
+    fn member_value_type(
+        &self,
+        receiver_type: &str,
+        member_name: &str,
+        is_static: bool,
+        offset: usize,
+        seen: &mut HashSet<String>,
+    ) -> Option<String> {
+        let receiver_type = receiver_type
+            .split('<')
+            .next()
+            .unwrap_or(receiver_type)
+            .rsplit('.')
+            .next()
+            .unwrap_or(receiver_type);
+        let declaration_index = self.class_declaration_index(receiver_type, offset)?;
+        if !seen.insert(format!("{declaration_index}:{member_name}:{is_static}")) {
+            return None;
+        }
+
+        if let Some((member_index, declaration)) =
+            self.declarations
+                .iter()
+                .enumerate()
+                .find(|(_, declaration)| {
+                    declaration.member
+                        && declaration.container.as_deref() == Some(receiver_type)
+                        && declaration.name == member_name
+                        && declaration.is_static == is_static
+                })
+        {
+            if let Some(type_name) = &declaration.type_name {
+                return Some(type_name.clone());
+            }
+            if let Some(signature) = self
+                .signatures
+                .iter()
+                .rev()
+                .find(|signature| signature.declaration_index == member_index)
+            {
+                if let Some(return_type) = &signature.return_type {
+                    return Some(return_type.clone());
+                }
+            }
+        }
+
+        let declaration = self.declarations.get(declaration_index)?;
+        let base_type = declaration.base_type.as_deref()?;
+        split_top_level_types(base_type, '&')
+            .into_iter()
+            .find_map(|base| self.member_value_type(&base, member_name, is_static, offset, seen))
+    }
+
+    fn class_declaration_index(&self, name: &str, offset: usize) -> Option<usize> {
+        let name = name.rsplit('.').next().unwrap_or(name);
+        self.declarations
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, declaration)| {
+                declaration.kind == SymbolKind::Class
+                    && declaration.lexical
+                    && declaration.name == name
+                    && declaration.scope.contains(offset)
+            })
+            .map(|(index, _)| index)
     }
 
     fn set_binding_type(
@@ -6563,11 +7276,14 @@ impl<'source> IndexBuilder<'source> {
                     .types
                     .get(&EditorTypeSite::Receiver(object.span))
                     .cloned();
+                let inferred = checked
+                    .clone()
+                    .or_else(|| self.inferred_expression_type(object));
                 if !is_path || checked.is_some() {
                     self.member_receivers.push(MemberReceiver {
                         property: property.span,
                         expression: object.span,
-                        type_name: checked.or_else(|| self.inferred_expression_type(object)),
+                        type_name: inferred,
                         is_path,
                     });
                 }
@@ -7016,11 +7732,6 @@ impl<'source> IndexBuilder<'source> {
                     .join(", ")
             )
         };
-        let bound = type_alias
-            .return_type
-            .as_ref()
-            .map(|return_type| format!(": {}", self.slice(return_type.span)))
-            .unwrap_or_default();
         match &type_alias.body {
             TypeAliasBody::Alias(type_node) => format!(
                 "type {}{} = {}",
@@ -7028,10 +7739,85 @@ impl<'source> IndexBuilder<'source> {
                 parameters,
                 self.slice(type_node.span)
             ),
-            TypeAliasBody::Computation(_) => format!(
-                "type {}{}{} {{ ... }}",
-                type_alias.name.name, parameters, bound
-            ),
+            TypeAliasBody::Computation(block) => {
+                let bound = type_alias
+                    .return_type
+                    .as_ref()
+                    .map(|return_type| self.slice(return_type.span))
+                    .or_else(|| self.inferred_type_computation_bound(block));
+                let bound = bound.map_or_else(String::new, |bound| format!(": {bound}"));
+                format!(
+                    "type {}{}{} {{ ... }}",
+                    type_alias.name.name, parameters, bound
+                )
+            }
+        }
+    }
+
+    fn inferred_type_computation_bound(&self, block: &TypeComputationBlock) -> Option<String> {
+        let mut returns = Vec::new();
+        self.collect_type_computation_returns(block, &mut returns);
+        returns.retain(|return_type| !return_type.is_empty());
+        let had_return = !returns.is_empty();
+        let mut unique_returns = Vec::new();
+        for return_type in returns {
+            if !unique_returns.contains(&return_type) {
+                unique_returns.push(return_type);
+            }
+        }
+        unique_returns.retain(|return_type| return_type != "never");
+        if unique_returns.len() == 1 {
+            return unique_returns.pop();
+        }
+        if unique_returns.len() > 1 {
+            return Some(unique_returns.join(" | "));
+        }
+        had_return.then(|| "never".to_owned())
+    }
+
+    fn collect_type_computation_returns(
+        &self,
+        block: &TypeComputationBlock,
+        returns: &mut Vec<String>,
+    ) {
+        for statement in &block.statements {
+            match statement {
+                TypeComputationStatement::Return(return_type) => {
+                    returns.push(self.slice(return_type.type_node.span));
+                }
+                TypeComputationStatement::If(if_statement) => {
+                    self.collect_type_computation_returns(&if_statement.then_branch, returns);
+                    if let Some(else_branch) = &if_statement.else_branch {
+                        self.collect_type_computation_statement_returns(else_branch, returns);
+                    }
+                }
+                TypeComputationStatement::Block(block) => {
+                    self.collect_type_computation_returns(block, returns);
+                }
+                TypeComputationStatement::TypeAlias(_) => {}
+            }
+        }
+    }
+
+    fn collect_type_computation_statement_returns(
+        &self,
+        statement: &TypeComputationStatement,
+        returns: &mut Vec<String>,
+    ) {
+        match statement {
+            TypeComputationStatement::If(if_statement) => {
+                self.collect_type_computation_returns(&if_statement.then_branch, returns);
+                if let Some(else_branch) = &if_statement.else_branch {
+                    self.collect_type_computation_statement_returns(else_branch, returns);
+                }
+            }
+            TypeComputationStatement::Block(block) => {
+                self.collect_type_computation_returns(block, returns);
+            }
+            TypeComputationStatement::Return(return_type) => {
+                returns.push(self.slice(return_type.type_node.span));
+            }
+            TypeComputationStatement::TypeAlias(_) => {}
         }
     }
 

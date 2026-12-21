@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use tsp_lsp::analysis;
 use tsp_lsp::server::Server;
 
 const URI: &str = "file:///completion-and-hover.tsp";
@@ -11,12 +12,24 @@ fn open(source: &str) -> Server {
 }
 
 fn open_at(uri: &str, source: &str) -> Server {
+    open_at_with_definition_links(uri, source, false)
+}
+
+fn open_at_with_definition_links(uri: &str, source: &str, link_support: bool) -> Server {
     let mut server = Server::new();
     server.handle_message(json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
-        "params": {"capabilities": {}}
+        "params": {
+            "capabilities": {
+                "textDocument": {
+                    "definition": {
+                        "linkSupport": link_support
+                    }
+                }
+            }
+        }
     }));
     let _ = open_existing(&mut server, uri, source);
     server
@@ -80,6 +93,25 @@ fn completion_labels(server: &mut Server, source: &str, offset: usize) -> Vec<St
         .unwrap_or_default()
 }
 
+fn completion_labels_at(
+    server: &mut Server,
+    uri: &str,
+    source: &str,
+    offset: usize,
+) -> Vec<String> {
+    request_at(server, uri, "textDocument/completion", source, offset)
+        .pointer("/result/items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("label").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn hover_text(server: &mut Server, source: &str, offset: usize) -> String {
     request(server, "textDocument/hover", source, offset)
         .pointer("/result/contents/value")
@@ -125,6 +157,186 @@ fn assert_definition_in_std(server: &mut Server, source: &str, marker: &str) {
 }
 
 #[test]
+fn module_completion_triggers_after_quotes_and_ignores_ordinary_strings() {
+    let directory = std::env::temp_dir().join(format!(
+        "tsp-lsp-module-completion-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&directory).expect("create module completion directory");
+    let main_path = directory.join("main.tsp");
+    let dep_path = directory.join("dep.tsp");
+    let uri = format!("file://{}", main_path.to_string_lossy());
+    let source = concat!(
+        "import xxx from \"\"\n",
+        "import {} from ''\n",
+        "const msg = \"\""
+    );
+    fs::write(&main_path, source).expect("write main module");
+    fs::write(
+        &dep_path,
+        "/** Local dependency documentation. */\n\nexport const value = 1\n",
+    )
+    .expect("write dependency module");
+
+    let mut server = open_at(&uri, source);
+    let double_quote_offset = source.find("\"\"").expect("double quote string") + 1;
+    let double_quote_labels = completion_labels_at(&mut server, &uri, source, double_quote_offset);
+    assert_contains(&double_quote_labels, &["std", "std/process", "./dep"]);
+    let double_quote_completion = request_at(
+        &mut server,
+        &uri,
+        "textDocument/completion",
+        source,
+        double_quote_offset,
+    );
+    let dep_item = double_quote_completion
+        .pointer("/result/items")
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().find(|item| item["label"] == "./dep"))
+        .expect("relative module completion");
+    assert_eq!(
+        dep_item
+            .pointer("/documentation/value")
+            .and_then(Value::as_str),
+        Some("Local dependency documentation.")
+    );
+    assert_eq!(
+        dep_item
+            .pointer("/textEdit/newText")
+            .and_then(Value::as_str),
+        Some("./dep")
+    );
+
+    let single_quote_offset = source.find("''").expect("single quote string") + 1;
+    let single_quote_labels = completion_labels_at(&mut server, &uri, source, single_quote_offset);
+    assert_contains(&single_quote_labels, &["std", "std/process", "./dep"]);
+
+    let ordinary_string_offset = source.rfind("\"\"").expect("ordinary string") + 1;
+    assert!(completion_labels_at(&mut server, &uri, source, ordinary_string_offset).is_empty());
+
+    fs::remove_dir_all(directory).expect("remove module completion directory");
+}
+
+#[test]
+fn module_definition_and_hover_cover_the_complete_quoted_specifier() {
+    let directory = std::env::temp_dir().join(format!(
+        "tsp-lsp-module-definition-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&directory).expect("create module definition directory");
+    let main_path = directory.join("main.tsp");
+    let dependency_path = directory.join("cli-smoke.tsp");
+    let uri = format!("file://{}", main_path.to_string_lossy());
+    let source = "import value from './cli-smoke'";
+    fs::write(&main_path, source).expect("write main module");
+    fs::write(&dependency_path, "export const value = 1\n").expect("write dependency module");
+
+    let mut server = open_at_with_definition_links(&uri, source, true);
+    let quote_start = source.find('\'').expect("opening quote");
+    let quote_end = source.rfind('\'').expect("closing quote");
+    let specifier = "'./cli-smoke'";
+    let expected_range = json!({
+        "start": {"line": 0, "character": quote_start},
+        "end": {"line": 0, "character": quote_end + 1}
+    });
+    for offset in [
+        quote_start,
+        source.find("./cli-smoke").expect("specifier"),
+        source.find('/').expect("slash"),
+        source.find("cli").expect("cli"),
+        source.find('-').expect("hyphen"),
+        source.find("smoke").expect("smoke"),
+        quote_end,
+    ] {
+        let definition = request_at(&mut server, &uri, "textDocument/definition", source, offset);
+        assert_eq!(
+            definition.pointer("/result/0/originSelectionRange"),
+            Some(&expected_range),
+            "definition did not return a complete LocationLink for {specifier}: {definition}"
+        );
+        assert_eq!(
+            definition.pointer("/result/0/targetUri"),
+            Some(&Value::String(format!(
+                "file://{}",
+                dependency_path.to_string_lossy()
+            )))
+        );
+        assert!(definition.pointer("/result/0/targetRange").is_some());
+        assert!(definition
+            .pointer("/result/0/targetSelectionRange")
+            .is_some());
+    }
+
+    for offset in [
+        quote_start,
+        source.find("./cli-smoke").expect("specifier"),
+        source.find('/').expect("slash"),
+        source.find("cli").expect("cli"),
+        source.find('-').expect("hyphen"),
+        source.find("smoke").expect("smoke"),
+        quote_end,
+    ] {
+        let hover = request_at(&mut server, &uri, "textDocument/hover", source, offset);
+        assert_eq!(hover.pointer("/result/range"), Some(&expected_range));
+    }
+
+    fs::remove_dir_all(directory).expect("remove module definition directory");
+}
+
+#[test]
+fn annotation_at_sign_is_not_navigable_or_hoverable() {
+    let source = "annotation Test {}\n@Test class Example {}";
+    let mut server = open(source);
+    let at_offset = source.rfind('@').expect("annotation at sign");
+    let name_offset = at_offset + 1;
+    for method in [
+        "textDocument/definition",
+        "textDocument/typeDefinition",
+        "textDocument/hover",
+    ] {
+        let result = request(&mut server, method, source, at_offset);
+        assert_eq!(
+            result.pointer("/result"),
+            Some(&Value::Null),
+            "{method} at @ should return null: {result}"
+        );
+    }
+
+    let definition = request(&mut server, "textDocument/definition", source, name_offset);
+    assert_eq!(
+        definition.pointer("/result/uri").and_then(Value::as_str),
+        Some(URI)
+    );
+
+    let hover = request(&mut server, "textDocument/hover", source, name_offset);
+    assert!(hover.pointer("/result/contents").is_some(), "{hover}");
+}
+
+#[test]
+fn annotation_name_definition_links_exclude_the_at_sign() {
+    let source = "annotation Test {}\n@Test class Example {}";
+    let mut server = open_at_with_definition_links(URI, source, true);
+    let name_offset = source.rfind('@').expect("annotation at sign") + 1;
+    let definition = request(&mut server, "textDocument/definition", source, name_offset);
+    assert_eq!(
+        definition.pointer("/result/0/originSelectionRange/start/character"),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        definition.pointer("/result/0/originSelectionRange/end/character"),
+        Some(&json!(5))
+    );
+}
+
+#[test]
 fn value_position_namespace_receiver_completes_only_namespace_members() {
     let source = concat!(
         "import { Identifier } from \"std/ast\";\n",
@@ -165,6 +377,447 @@ fn instance_receiver_completes_interface_members() {
         ],
     );
     assert_missing(&labels, &["create"]);
+}
+
+#[test]
+fn class_members_complete_for_inherited_instances_and_chained_factory_calls() {
+    let source = concat!(
+        "class Base {\n",
+        "  baseValue: Int;\n",
+        "  baseMethod(): String { return \"base\" }\n",
+        "}\n",
+        "class Value extends Base {\n",
+        "  value: Int;\n",
+        "  next(): Value { return this }\n",
+        "}\n",
+        "class Factory {\n",
+        "  static create(): Value { return new Value() }\n",
+        "}\n",
+        "const value = Factory.create().next()\n",
+        "Factory.create().next().\n",
+        "value.baseMethod()",
+    );
+    let mut server = open(source);
+    let marker = "Factory.create().next().";
+    let offset = source.find(marker).expect("chain marker") + marker.len();
+    let labels = completion_labels(&mut server, source, offset);
+    assert_contains(&labels, &["baseMethod", "baseValue", "next", "value"]);
+    assert_missing(&labels, &["create", "constructor"]);
+}
+
+#[test]
+fn chained_member_completion_works_inside_class_methods() {
+    let source = concat!(
+        "class Nested {\n",
+        "  next(): Nested { return this }\n",
+        "  visible(): String { return \"visible\" }\n",
+        "}\n",
+        "class Chain {\n",
+        "  field: Nested = new Nested()\n",
+        "  next(): Chain { return this }\n",
+        "  visible(): String { return \"visible\" }\n",
+        "  read(): String { return this.next(). }\n",
+        "  readField(): String { return this.field.next(). }\n",
+        "}\n",
+    );
+    let mut server = open(source);
+    for marker in ["this.next().", "this.field.next()."] {
+        let offset = source.find(marker).expect("method chain") + marker.len();
+        let labels = completion_labels(&mut server, source, offset);
+        assert_contains(&labels, &["next", "visible"]);
+        assert_missing(&labels, &["constructor"]);
+    }
+}
+
+#[test]
+fn chained_completion_works_for_imported_factory_members() {
+    let source = concat!(
+        "import { Identifier } from \"std/ast\"\n",
+        "Identifier.create(\"name\").",
+    );
+    let mut server = open(source);
+    let labels = completion_labels(&mut server, source, source.len());
+    assert_contains(&labels, &["getName", "getSourcePosition", "toString"]);
+    assert_missing(&labels, &["create", "constructor"]);
+}
+
+#[test]
+fn class_static_and_instance_completion_are_separated_for_parse_factories() {
+    let source = concat!(
+        "class MyInt extends Int {\n",
+        "  private constructor() {}\n",
+        "  static parse(value: String): MyInt { return MyInt.parse(value) as MyInt }\n",
+        "}\n",
+        "Console.log(MyInt.parse(\"1\").)",
+    );
+    let mut server = open(source);
+    let offset = source.rfind('.').expect("member dot") + 1;
+    let labels = completion_labels(&mut server, source, offset);
+    assert_contains(&labels, &["toString", "toFloat", "toInt32"]);
+    assert_missing(&labels, &["parse", "constructor"]);
+}
+
+#[test]
+fn class_private_constructor_diagnostics_reach_lsp_clients() {
+    let source = concat!(
+        "class Base {\n",
+        "  private constructor() {}\n",
+        "}\n",
+        "class Child extends Base {}\n",
+        "new Child()\n",
+    );
+    let mut server = Server::new();
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+    }));
+    let notifications = open_existing(&mut server, URI, source);
+    let diagnostics = notifications
+        .iter()
+        .filter(|message| message["method"] == "textDocument/publishDiagnostics")
+        .flat_map(|message| {
+            message
+                .pointer("/params/diagnostics")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "inaccessible-constructor"),
+        "expected inaccessible constructor diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn class_member_completion_respects_private_and_protected_visibility() {
+    let source = concat!(
+        "class Base {\n",
+        "  private secret(): String { return \"secret\" }\n",
+        "  protected inherited(): String { return \"inherited\" }\n",
+        "  public visible(): String { return \"visible\" }\n",
+        "}\n",
+        "class Child extends Base {\n",
+        "  read(): String { return this. }\n",
+        "}\n",
+        "const child: Child = new Child()\n",
+        "child.",
+    );
+    let mut server = open(source);
+
+    let inside_offset = source.find("this.").expect("this member marker") + "this.".len();
+    let inside_labels = completion_labels(&mut server, source, inside_offset);
+    assert_contains(&inside_labels, &["inherited", "visible"]);
+    assert_missing(&inside_labels, &["secret", "constructor"]);
+
+    let outside_offset = source.rfind("child.").expect("child member marker") + "child.".len();
+    let outside_labels = completion_labels(&mut server, source, outside_offset);
+    assert_contains(&outside_labels, &["visible"]);
+    assert_missing(&outside_labels, &["secret", "inherited", "constructor"]);
+}
+
+#[test]
+fn class_members_support_hover_definition_signature_references_and_rename() {
+    let source = concat!(
+        "class Base {\n",
+        "  visible(): String { return \"visible\" }\n",
+        "}\n",
+        "class Child extends Base {\n",
+        "  read(): String { return this.visible() }\n",
+        "}\n",
+        "const child: Child = new Child()\n",
+        "child.visible()\n",
+    );
+    let mut server = open(source);
+
+    let call_offset = source.rfind("child.visible").expect("child member call") + "child.".len();
+    let hover = hover_text(&mut server, source, call_offset);
+    assert!(hover.contains("visible(): String"), "{hover}");
+
+    let definition = request(&mut server, "textDocument/definition", source, call_offset);
+    assert_eq!(
+        definition.pointer("/result/range/start"),
+        Some(&json!({ "line": 1, "character": 2 }))
+    );
+
+    let signature = request(
+        &mut server,
+        "textDocument/signatureHelp",
+        source,
+        source.rfind("child.visible(").expect("signature call") + "child.visible(".len(),
+    );
+    assert!(
+        signature
+            .pointer("/result/signatures/0/label")
+            .and_then(Value::as_str)
+            .is_some_and(|label| label.contains("visible(): String")),
+        "{signature}"
+    );
+
+    let declaration_offset = source.find("visible").expect("member declaration");
+    let references = request(
+        &mut server,
+        "textDocument/references",
+        source,
+        declaration_offset,
+    );
+    assert_eq!(
+        references
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(3)
+    );
+
+    let rename = server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {
+                    "line": position(source, declaration_offset).0,
+                    "character": position(source, declaration_offset).1
+                },
+                "newName": "shown"
+            }
+        }))
+        .into_iter()
+        .next()
+        .expect("rename response");
+    assert_eq!(
+        rename
+            .pointer("/result/changes")
+            .and_then(|changes| changes.get(URI))
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(3)
+    );
+}
+
+#[test]
+fn chained_class_members_support_navigation_and_signature_help() {
+    let source = concat!(
+        "class Base {\n",
+        "  visible(value: String): String { return value }\n",
+        "}\n",
+        "class Value extends Base {\n",
+        "  next(): Value { return this }\n",
+        "  readSuper(): String { return super.visible(\"super\") }\n",
+        "}\n",
+        "class Factory {\n",
+        "  static create(): Value { return new Value() }\n",
+        "}\n",
+        "Factory.create().next().visible(\"value\")\n",
+    );
+    let mut server = open(source);
+
+    let visible = source.rfind("visible(").expect("chained visible member");
+    let hover = hover_text(&mut server, source, visible);
+    assert!(hover.contains("visible(value: String): String"), "{hover}");
+
+    let definition = request(&mut server, "textDocument/definition", source, visible);
+    assert_eq!(
+        definition.pointer("/result/range/start"),
+        Some(&json!({ "line": 1, "character": 2 }))
+    );
+
+    let signature = request(
+        &mut server,
+        "textDocument/signatureHelp",
+        source,
+        visible + "visible(".len(),
+    );
+    assert!(
+        signature
+            .pointer("/result/signatures/0/label")
+            .and_then(Value::as_str)
+            .is_some_and(|label| label.contains("visible(value: String): String")),
+        "{signature}"
+    );
+
+    let declaration = source.find("visible(").expect("visible declaration");
+    let references = request(&mut server, "textDocument/references", source, declaration);
+    assert_eq!(
+        references
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(3)
+    );
+
+    let rename = server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {
+                    "line": position(source, declaration).0,
+                    "character": position(source, declaration).1
+                },
+                "newName": "shown"
+            }
+        }))
+        .into_iter()
+        .next()
+        .expect("rename response");
+    assert_eq!(
+        rename
+            .pointer("/result/changes")
+            .and_then(|changes| changes.get(URI))
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(3)
+    );
+
+    let super_offset = source.find("super.visible").expect("super member marker") + "super.".len();
+    let super_labels = completion_labels(&mut server, source, super_offset);
+    assert_contains(&super_labels, &["visible"]);
+    assert_missing(&super_labels, &["constructor", "next"]);
+}
+
+#[test]
+fn class_lsp_matrix_covers_types_hierarchies_highlights_and_call_hierarchy() {
+    let source = concat!(
+        "class Base {\n",
+        "  visible(): String { return \"visible\" }\n",
+        "}\n",
+        "class Child extends Base {\n",
+        "  read(): String { return this.visible() }\n",
+        "}\n",
+        "const child: Child = new Child()\n",
+        "function run(): String { return child.read() }\n",
+        "run()\n",
+        "child.visible()\n",
+    );
+    let mut server = open(source);
+
+    let type_definition = request(
+        &mut server,
+        "textDocument/typeDefinition",
+        source,
+        source.find("child.read").expect("child read"),
+    );
+    assert_eq!(
+        type_definition.pointer("/result/range/start"),
+        Some(&json!({ "line": 3, "character": 6 }))
+    );
+
+    let highlights = request(
+        &mut server,
+        "textDocument/documentHighlight",
+        source,
+        source.rfind("visible").expect("visible call"),
+    );
+    assert!(
+        highlights
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.len() >= 3),
+        "{highlights}"
+    );
+
+    let prepare_rename = request(
+        &mut server,
+        "textDocument/prepareRename",
+        source,
+        source.find("visible").expect("visible declaration"),
+    );
+    assert_eq!(
+        prepare_rename.pointer("/result/placeholder"),
+        Some(&json!("visible"))
+    );
+
+    let implementation = request(
+        &mut server,
+        "textDocument/implementation",
+        source,
+        source.find("Base").expect("base declaration"),
+    );
+    assert_eq!(
+        implementation.pointer("/result/0/range/start/line"),
+        Some(&json!(3))
+    );
+
+    let type_hierarchy = request(
+        &mut server,
+        "textDocument/prepareTypeHierarchy",
+        source,
+        source.find("Child").expect("child declaration"),
+    );
+    let type_hierarchy_item = type_hierarchy
+        .pointer("/result/0")
+        .cloned()
+        .expect("type hierarchy item");
+    assert_eq!(type_hierarchy_item.get("name"), Some(&json!("Child")));
+    let supertypes = server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "typeHierarchy/supertypes",
+            "params": {"item": type_hierarchy_item}
+        }))
+        .into_iter()
+        .next()
+        .expect("supertype response");
+    assert_eq!(supertypes.pointer("/result/0/name"), Some(&json!("Base")));
+
+    let call_hierarchy = request(
+        &mut server,
+        "textDocument/prepareCallHierarchy",
+        source,
+        source.find("read").expect("read declaration"),
+    );
+    let call_hierarchy_item = call_hierarchy
+        .pointer("/result/0")
+        .cloned()
+        .expect("call hierarchy item");
+    assert_eq!(call_hierarchy_item.get("name"), Some(&json!("read")));
+
+    let outgoing = server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "callHierarchy/outgoingCalls",
+            "params": {"item": call_hierarchy_item}
+        }))
+        .into_iter()
+        .next()
+        .expect("outgoing call response");
+    assert_eq!(
+        outgoing.pointer("/result/0/to/name"),
+        Some(&json!("visible"))
+    );
+
+    let folding = request(
+        &mut server,
+        "textDocument/foldingRange",
+        source,
+        source.len(),
+    );
+    assert!(
+        folding
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.len() >= 2),
+        "{folding}"
+    );
+
+    let semantic_tokens = request(&mut server, "textDocument/semanticTokens/full", source, 0);
+    assert!(
+        semantic_tokens
+            .pointer("/result/data")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty()),
+        "{semantic_tokens}"
+    );
 }
 
 #[test]
@@ -292,6 +945,56 @@ fn hover_at_the_import_site_shows_the_merged_declarations() {
 }
 
 #[test]
+fn hover_for_type_computation_shows_an_inferred_return_bound() {
+    let source = concat!(
+        "type Hello {\n",
+        "  return String\n",
+        "}\n",
+        "type Branch {\n",
+        "  if (true) {\n",
+        "    return String\n",
+        "  } else {\n",
+        "    return Int\n",
+        "  }\n",
+        "}\n",
+        "type Explicit: Error {\n",
+        "  return Error\n",
+        "}\n",
+    );
+    let mut server = open(source);
+
+    let hello_hover = hover_text(
+        &mut server,
+        source,
+        source.find("Hello").expect("Hello declaration"),
+    );
+    assert!(
+        hello_hover.contains("type Hello: String { ... }"),
+        "{hello_hover}"
+    );
+
+    let branch_hover = hover_text(
+        &mut server,
+        source,
+        source.find("Branch").expect("Branch declaration"),
+    );
+    assert!(
+        branch_hover.contains("type Branch: String | Int { ... }"),
+        "{branch_hover}"
+    );
+
+    let explicit_hover = hover_text(
+        &mut server,
+        source,
+        source.find("Explicit").expect("Explicit declaration"),
+    );
+    assert!(
+        explicit_hover.contains("type Explicit: Error { ... }"),
+        "{explicit_hover}"
+    );
+}
+
+#[test]
 fn hover_for_a_namespace_member_shows_the_function_signature() {
     let source = concat!(
         "import { Identifier } from \"std/ast\";\n",
@@ -349,6 +1052,77 @@ fn definition_follows_the_value_and_type_position() {
 
     assert_ne!(value_line, type_line);
     assert!(value_line > type_line);
+}
+
+#[test]
+fn definition_for_this_targets_the_enclosing_class_or_interface() {
+    let class_source = concat!(
+        "class Box {\n",
+        "  value: Int;\n",
+        "  read(): Int {\n",
+        "    return this.value;\n",
+        "  }\n",
+        "}\n",
+    );
+    let this_offset = class_source.find("this").expect("class this");
+    let mut server = open(class_source);
+    let definition = request(
+        &mut server,
+        "textDocument/definition",
+        class_source,
+        this_offset,
+    );
+    assert_eq!(
+        definition.pointer("/result/uri").and_then(Value::as_str),
+        Some(URI)
+    );
+    assert_eq!(
+        definition.pointer("/result/range/start"),
+        Some(&json!({ "line": 0, "character": 6 }))
+    );
+    assert_eq!(
+        definition.pointer("/result/range/end"),
+        Some(&json!({ "line": 0, "character": 9 }))
+    );
+
+    let member_offset = class_source
+        .find("this.value")
+        .map(|offset| offset + "this.".len())
+        .expect("class member");
+    let member_definition = request(
+        &mut server,
+        "textDocument/definition",
+        class_source,
+        member_offset,
+    );
+    assert_eq!(
+        member_definition.pointer("/result/range/start"),
+        Some(&json!({ "line": 1, "character": 2 }))
+    );
+
+    let interface_source = concat!(
+        "interface Contract {\n",
+        "  read(): Contract {\n",
+        "    return this;\n",
+        "  }\n",
+        "}\n",
+    );
+    let this_offset = interface_source.find("this").expect("interface this");
+    let mut server = open(interface_source);
+    let definition = request(
+        &mut server,
+        "textDocument/definition",
+        interface_source,
+        this_offset,
+    );
+    assert_eq!(
+        definition.pointer("/result/range/start"),
+        Some(&json!({ "line": 0, "character": 10 }))
+    );
+    assert_eq!(
+        definition.pointer("/result/range/end"),
+        Some(&json!({ "line": 0, "character": 18 }))
+    );
 }
 
 #[test]
@@ -523,6 +1297,28 @@ fn completion_performance_stays_within_the_millisecond_budget() {
             "import completion took {import:?}"
         );
     }
+}
+
+#[test]
+fn fallback_prelude_completion_survives_other_incomplete_member_lines() {
+    let source = concat!(
+        "const integer: Int = 1\n",
+        "const floating: Float = 1.25\n",
+        "const expression: RegExp = null as RegExp\n",
+        "Int.\n",
+        "Float.\n",
+        "RegExp.\n",
+    );
+    let offset = source.find("Float.").unwrap() + "Float.".len();
+    let labels = analysis::prelude_member_completions(source, offset)
+        .unwrap()
+        .into_iter()
+        .map(|completion| completion.label)
+        .collect::<Vec<_>>();
+    assert!(
+        labels.iter().any(|label| label == "getEpsilon"),
+        "{labels:?}"
+    );
 }
 
 #[test]

@@ -1032,43 +1032,8 @@ function %current_fn_targ_d%(index) {
     if (typeof nativeRegExpEscape === "function") return nativeRegExpEscape(value);
     return value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
   });
-  patch(g.String.prototype, "codeUnits", function () {
-    let index = 0;
-    const text = this;
-    return make_iter({
-      next() {
-        if (index >= text.length) return { done: true, value: void 0 };
-        return { done: false, value: text.charCodeAt(index++) };
-      },
-      return() {},
-    });
-  });
-  patch(g.String.prototype, "codePoints", function () {
-    let index = 0;
-    const text = this;
-    return make_iter({
-      next() {
-        if (index >= text.length) return { done: true, value: void 0 };
-        const point = text.codePointAt(index);
-        const chunk = g.String.fromCodePoint(point);
-        index += chunk.length;
-        return { done: false, value: chunk };
-      },
-      return() {},
-    });
-  });
-  patch(g.String.prototype, "graphemes", function () {
-    const items = [];
-    if (typeof g.Intl !== "undefined" && typeof g.Intl.Segmenter === "function") {
-      const segmenter = new g.Intl.Segmenter(void 0, { granularity: "grapheme" });
-      for (const part of segmenter.segment(this)) items.push(part.segment);
-    } else {
-      for (const character of this) items.push(character);
-    }
-    return make_iter(items[g.Symbol.iterator]());
-  });
   patch(g.String.prototype, "iterator", function () {
-    return this.codePoints();
+    return make_iter(this[g.Symbol.iterator]());
   });
   replace(g.Array.prototype, "at", function (index) {
     return nativeArrayAt.call(this, asNumber(index));

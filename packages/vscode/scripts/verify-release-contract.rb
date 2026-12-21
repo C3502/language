@@ -99,7 +99,7 @@ vsix_targets = matrix_targets(vsix_job)
 
 error('build-cli must contain exactly 24 matrix targets') unless cli_targets.length == 24
 error('build-native must contain exactly 24 matrix targets') unless native_targets.length == 24
-error('package-vscode must contain exactly 9 targets') unless vsix_targets.length == 9
+error('package-vscode must contain exactly 10 targets') unless vsix_targets.length == 10
 error('build-cli targets must be unique') unless cli_targets.uniq.length == cli_targets.length
 error('build-native targets must be unique') unless native_targets.uniq.length == native_targets.length
 error('package-vscode targets must be unique') unless vsix_targets.uniq.length == vsix_targets.length
@@ -132,7 +132,7 @@ end
 
 error('cli manifest must contain 25 entries') unless manifest['cli']&.length == 25
 error('napi manifest must contain 25 entries') unless manifest['napi']&.length == 25
-error('vsix manifest must contain 9 entries') unless manifest['vsix']&.length == 9
+error('vsix manifest must contain 10 entries') unless manifest['vsix']&.length == 10
 error('support must be exactly ["tsp-native-loader"]') unless manifest['support'] == ['tsp-native-loader']
 
 cargo_manifest = File.read(File.join(ROOT, 'Cargo.toml'))
@@ -424,6 +424,11 @@ vsix_entries.each do |entry|
   native_package = entry['native_package']
   native_binary = entry['native_binary']
 
+  if target == 'web'
+    error('Web VSIX matrix entry must set web: true') unless entry['web'] == true
+    next
+  end
+
   unless native_targets.include?(rust_target)
     error("VSIX #{target} uses #{rust_target}, which is not in build-native")
   end
@@ -544,4 +549,4 @@ unless $errors.empty?
   exit 1
 end
 
-puts 'Release workflow contract passed: 25 CLI (9 native smoke, 16 build-only), 25 NAPI, 9 VSIX.'
+puts 'Release workflow contract passed: 25 CLI (9 native smoke, 16 build-only), 25 NAPI, 10 VSIX.'

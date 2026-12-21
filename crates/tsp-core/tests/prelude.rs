@@ -242,7 +242,6 @@ const value: Text = Std.String(42)
 const character: String = value.charAt(0)
 const length: Int = "abc".length
 const indexed: String = "abc"[0]
-const units: Iterable<Int> = value.codeUnits()
 const decoded: String = Text.fromCharCode(65)
 const decodedInNamespace: String = Std.String.fromCodePoint(65)
 const formatted: String = (1.25).toFixed(1)

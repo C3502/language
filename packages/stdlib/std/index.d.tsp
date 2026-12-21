@@ -45,7 +45,7 @@ import type { Promise } from "std/async"
  * Fixed-width integer types live in `namespace Int`.
  * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-numbers-and-dates
  */
-export declare class Int implements Addition<Int>, Subtraction<Int>, Multiplication<Int>, Division<Int>, Remainder<Int>, Exponentiation<Int>, BitwiseAnd<Int>, BitwiseOr<Int>, BitwiseXor<Int>, LeftShift<Int, Int>, RightShift<Int, Int>, UnsignedRightShift<Int, Int>, Positive<Int>, Negation<Int>, BitwiseNot<Int>, Equatable<Int>, Comparable<Int>, Hashable {
+export declare class Int implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
   /**
    * Blocks construction with `new`; integer values remain primitive.
    */
@@ -280,7 +280,7 @@ export namespace Int {
    * Fixed-width signed 8-bit integer in the range -128 through 127. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class Int8 implements Addition<Int8>, Subtraction<Int8>, Multiplication<Int8>, Division<Int8>, Remainder<Int8>, Exponentiation<Int8>, BitwiseAnd<Int8>, BitwiseOr<Int8>, BitwiseXor<Int8>, LeftShift<Int, Int8>, RightShift<Int, Int8>, UnsignedRightShift<Int, Int8>, Positive<Int8>, Negation<Int8>, BitwiseNot<Int8>, Equatable<Int8>, Comparable<Int8>, Hashable {
+  export declare class Int8 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; Int8 values remain primitive.
      */
@@ -513,7 +513,7 @@ export namespace Int {
    * Fixed-width signed 16-bit integer in the range -32768 through 32767. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class Int16 implements Addition<Int16>, Subtraction<Int16>, Multiplication<Int16>, Division<Int16>, Remainder<Int16>, Exponentiation<Int16>, BitwiseAnd<Int16>, BitwiseOr<Int16>, BitwiseXor<Int16>, LeftShift<Int, Int16>, RightShift<Int, Int16>, UnsignedRightShift<Int, Int16>, Positive<Int16>, Negation<Int16>, BitwiseNot<Int16>, Equatable<Int16>, Comparable<Int16>, Hashable {
+  export declare class Int16 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; Int16 values remain primitive.
      */
@@ -746,7 +746,7 @@ export namespace Int {
    * Fixed-width signed 32-bit integer in the range -2147483648 through 2147483647. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class Int32 implements Addition<Int32>, Subtraction<Int32>, Multiplication<Int32>, Division<Int32>, Remainder<Int32>, Exponentiation<Int32>, BitwiseAnd<Int32>, BitwiseOr<Int32>, BitwiseXor<Int32>, LeftShift<Int, Int32>, RightShift<Int, Int32>, UnsignedRightShift<Int, Int32>, Positive<Int32>, Negation<Int32>, BitwiseNot<Int32>, Equatable<Int32>, Comparable<Int32>, Hashable {
+  export declare class Int32 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; Int32 values remain primitive.
      */
@@ -979,7 +979,7 @@ export namespace Int {
    * Fixed-width unsigned 8-bit integer in the range 0 through 255. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class UInt8 implements Addition<UInt8>, Subtraction<UInt8>, Multiplication<UInt8>, Division<UInt8>, Remainder<UInt8>, Exponentiation<UInt8>, BitwiseAnd<UInt8>, BitwiseOr<UInt8>, BitwiseXor<UInt8>, LeftShift<Int, UInt8>, RightShift<Int, UInt8>, UnsignedRightShift<Int, UInt8>, Positive<UInt8>, Negation<UInt8>, BitwiseNot<UInt8>, Equatable<UInt8>, Comparable<UInt8>, Hashable {
+  export declare class UInt8 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; UInt8 values remain primitive.
      */
@@ -1212,7 +1212,7 @@ export namespace Int {
    * Fixed-width unsigned 16-bit integer in the range 0 through 65535. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class UInt16 implements Addition<UInt16>, Subtraction<UInt16>, Multiplication<UInt16>, Division<UInt16>, Remainder<UInt16>, Exponentiation<UInt16>, BitwiseAnd<UInt16>, BitwiseOr<UInt16>, BitwiseXor<UInt16>, LeftShift<Int, UInt16>, RightShift<Int, UInt16>, UnsignedRightShift<Int, UInt16>, Positive<UInt16>, Negation<UInt16>, BitwiseNot<UInt16>, Equatable<UInt16>, Comparable<UInt16>, Hashable {
+  export declare class UInt16 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; UInt16 values remain primitive.
      */
@@ -1445,7 +1445,7 @@ export namespace Int {
    * Fixed-width unsigned 32-bit integer in the range 0 through 4294967295. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class UInt32 implements Addition<UInt32>, Subtraction<UInt32>, Multiplication<UInt32>, Division<UInt32>, Remainder<UInt32>, Exponentiation<UInt32>, BitwiseAnd<UInt32>, BitwiseOr<UInt32>, BitwiseXor<UInt32>, LeftShift<Int, UInt32>, RightShift<Int, UInt32>, UnsignedRightShift<Int, UInt32>, Positive<UInt32>, Negation<UInt32>, BitwiseNot<UInt32>, Equatable<UInt32>, Comparable<UInt32>, Hashable {
+  export declare class UInt32 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; UInt32 values remain primitive.
      */
@@ -1678,7 +1678,7 @@ export namespace Int {
    * Fixed-width unsigned 64-bit integer in the range 0 through 18446744073709551615. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class UInt64 implements Addition<UInt64>, Subtraction<UInt64>, Multiplication<UInt64>, Division<UInt64>, Remainder<UInt64>, Exponentiation<UInt64>, BitwiseAnd<UInt64>, BitwiseOr<UInt64>, BitwiseXor<UInt64>, LeftShift<Int, UInt64>, RightShift<Int, UInt64>, UnsignedRightShift<Int, UInt64>, Positive<UInt64>, Negation<UInt64>, BitwiseNot<UInt64>, Equatable<UInt64>, Comparable<UInt64>, Hashable {
+  export declare class UInt64 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; UInt64 values remain primitive.
      */
@@ -1915,7 +1915,7 @@ export namespace Int {
  * Fixed-width floating-point types live in `namespace Float`.
  * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-number-objects
  */
-export declare class Float implements Addition<Float>, Subtraction<Float>, Multiplication<Float>, Division<Float>, Remainder<Float>, Exponentiation<Float>, Positive<Float>, Negation<Float>, Equatable<Float>, Comparable<Float>, Hashable {
+export declare class Float implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, Positive, Negation, Equatable, Comparable, Hashable {
   /**
    * Blocks construction with `new`; floating-point values remain primitive.
    */
@@ -2129,7 +2129,7 @@ export namespace Float {
    * binary32 precision, and conversion traps are reported through the same
    * rules as `Float`.
    */
-  export declare class Float32 implements Addition<Float32>, Subtraction<Float32>, Multiplication<Float32>, Division<Float32>, Remainder<Float32>, Exponentiation<Float32>, Positive<Float32>, Negation<Float32>, Equatable<Float32>, Comparable<Float32>, Hashable {
+  export declare class Float32 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, Positive, Negation, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; Float32 values remain primitive.
      */
@@ -2327,7 +2327,7 @@ export namespace Float {
  * The primitive boolean type. Construction and functional conversion are
  * intentionally unavailable; boolean values remain primitive.
  */
-export declare class Boolean implements LogicalNot, Equatable<Boolean>, Hashable {
+export declare class Boolean implements LogicalNot, Equatable, Hashable {
   /**
    * Blocks construction with `new`; boolean values remain primitive.
    */
@@ -2627,7 +2627,7 @@ export namespace RegExp {
  * string values remain primitive and methods operate directly on them.
  * @see https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-string-objects
  */
-export declare class String implements Addition<String, String>, Equatable<String>, Comparable<String>, Hashable, IndexReadable<Int, String>, Iterable<String> {
+export declare class String implements Addition, Equatable, Comparable, Hashable, IndexReadable<Int, String>, Iterable<String> {
   /**
    * Blocks construction with `new`; string values remain primitive.
    */
@@ -2637,26 +2637,6 @@ export declare class String implements Addition<String, String>, Equatable<Strin
    * Count of UTF-16 code units. A supplementary code point contributes two units.
    */
   readonly length: Int
-
-  /**
-   * Exposes the underlying code units, including the individual halves of surrogate pairs.
-   * @returns A sequence of integers in `0x0000` through `0xFFFF` in source order.
-   */
-  codeUnits(): Iterable<Int>
-
-  /**
-   * Groups each surrogate pair into a single string and preserves any unpaired unit.
-   * @returns The same sequence of strings as default string iteration.
-   */
-  codePoints(): Iterable<String>
-
-  /**
-   * Segments text into user-perceived characters.
-   * @returns Grapheme-cluster substrings in source order, without normalization.
-   * @example The base letter and combining accent in `"e\u0301"` form one cluster.
-   * @see https://www.unicode.org/reports/tr29/
-   */
-  graphemes(): Iterable<String>
 
   /**
    * Starts default string iteration at the beginning.

@@ -1,5 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
+const VIRTUAL_PATH_ROOT: &str = "/__tsp_virtual__";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PathUriStyle {
     Posix,
@@ -71,7 +73,50 @@ pub(super) fn file_uri_path(uri: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn file_uri_path_for_style(uri: &str, style: PathUriStyle) -> Option<PathBuf> {
+    if uri
+        .split_once(':')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("tsp"))
+    {
+        return parse_virtual_uri(uri);
+    }
     Some(PathBuf::from(parse_file_uri(uri)?.to_path_string(style)))
+}
+
+pub(super) fn is_virtual_path(path: &Path) -> bool {
+    path.to_string_lossy() == VIRTUAL_PATH_ROOT
+        || path
+            .to_string_lossy()
+            .starts_with(&format!("{VIRTUAL_PATH_ROOT}/"))
+}
+
+fn parse_virtual_uri(uri: &str) -> Option<PathBuf> {
+    let (_, rest) = uri.split_once(':')?;
+    let rest = rest.strip_prefix("//")?;
+    let rest = rest.split(['?', '#']).next()?;
+    let (authority, path) = if let Some(path) = rest.strip_prefix('/') {
+        ("", path)
+    } else if let Some((authority, path)) = rest.split_once('/') {
+        (authority, path)
+    } else {
+        (rest, "")
+    };
+    let authority = percent_decode(authority)?;
+    let path = percent_decode(path)?;
+    if authority.is_empty() && path.is_empty() {
+        return None;
+    }
+
+    let mut result = PathBuf::from(VIRTUAL_PATH_ROOT);
+    if !authority.is_empty() {
+        result.push(authority);
+    }
+    for component in path.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            continue;
+        }
+        result.push(component);
+    }
+    (result != Path::new(VIRTUAL_PATH_ROOT)).then_some(result)
 }
 
 fn parse_file_uri(uri: &str) -> Option<FileUriPath> {
@@ -187,7 +232,25 @@ fn hex_digit(byte: u8) -> Option<u8> {
 }
 
 pub(crate) fn path_to_file_uri(path: &Path) -> String {
+    if let Some(uri) = virtual_path_to_uri(path) {
+        return uri;
+    }
     path_to_file_uri_with_style(path, PathUriStyle::native())
+}
+
+fn virtual_path_to_uri(path: &Path) -> Option<String> {
+    let path = path.to_string_lossy();
+    let relative = path.strip_prefix(&format!("{VIRTUAL_PATH_ROOT}/"))?;
+    let (authority, rest) = relative.split_once('/').unwrap_or((relative, ""));
+    if authority.is_empty() {
+        return None;
+    }
+    let mut uri = format!("tsp://{}", percent_encode_authority(authority));
+    if !rest.is_empty() {
+        uri.push('/');
+        uri.push_str(&percent_encode_path(rest));
+    }
+    Some(uri)
 }
 
 pub(super) fn path_to_file_uri_with_style(path: &Path, style: PathUriStyle) -> String {

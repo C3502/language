@@ -396,6 +396,8 @@ fn rejects_confirmed_removed_and_invalid_forms() {
         "value is Int",
         "declare module \"missing\" {}",
         "const value = value instanceof getType()",
+        "type Shape = {}",
+        "type Shape = { value: Int }",
     ] {
         assert!(
             parse(source).is_err(),
@@ -409,8 +411,6 @@ fn inline_constructor_types_report_ordinary_syntax_errors() {
     for (source, token) in [
         ("type Factory = new () => Box", "new"),
         ("type Factory = new <T>(value: T) => Box<T>", "new"),
-        ("type Factory = { new (): Box }", "("),
-        ("type Factory = { new <T>(value: T): Box<T> }", "<"),
     ] {
         let errors = tsp::parse_syntax(source).expect_err(source);
         let [error] = errors.as_slice() else {

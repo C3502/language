@@ -2378,9 +2378,6 @@ impl Emitter {
                 if matches!(
                     property.name.as_str(),
                     "iterator"
-                        | "codeUnits"
-                        | "codePoints"
-                        | "graphemes"
                         | "entries"
                         | "keys"
                         | "values"

@@ -3,10 +3,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 import {
-  findCompilationTarget,
   mergeCompilationTargets,
   parseCompilationTarget,
 } from '../src/config'
+import { findCompilationTarget } from '../src/config-node'
 
 describe('tspconfig parsing', () => {
   it('accepts comments, trailing commas, and nested target shapes', () => {

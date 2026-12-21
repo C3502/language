@@ -287,6 +287,7 @@ jobs:
             test_skip_reason: x64 Ubuntu runner cannot execute AArch64 GNU binaries.
           - host: ubuntu-latest
             target: armv7-unknown-linux-gnueabihf
+            core: true
             zig: true
             glibc: '2.17'
             zig_target: armv7-unknown-linux-gnueabihf.2.17
@@ -328,6 +329,7 @@ jobs:
             test: true
           - host: ubuntu-latest
             target: aarch64-unknown-linux-musl
+            core: true
             zig: true
             test: false
             test_skip_reason: x64 Ubuntu runner cannot execute AArch64 musl binaries.
@@ -1084,6 +1086,7 @@ jobs:
     name: VSIX ${{ matrix.target }}
     needs:
       - check
+      - build-cli
       - build-native
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1136,6 +1139,8 @@ jobs:
             rust_target: aarch64-pc-windows-msvc
             npm_dir: win32-arm64-msvc
             native_binary: tsp-native.win32-arm64-msvc.node
+          - target: web
+            web: true
     steps:
       - uses: actions/checkout@v7
 
@@ -1148,46 +1153,81 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.web == true
+        with:
+          targets: wasm32-wasip1
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Download native binding
+        if: matrix.web != true
         uses: actions/download-artifact@v8
         with:
           name: bindings-${{ matrix.rust_target }}
           path: packages/native/npm/${{ matrix.npm_dir }}
 
       - name: Download threaded WASI binding
+        if: matrix.web != true
         uses: actions/download-artifact@v8
         with:
           name: bindings-wasm32-wasip1-threads
           path: packages/native/npm/wasm32-wasi
 
       - name: Download threadless WASI binding
+        if: matrix.web != true
         uses: actions/download-artifact@v8
         with:
           name: bindings-wasm32-wasip1
           path: packages/native/npm/wasm32-wasip1
 
       - name: Download native loader
+        if: matrix.web != true
         uses: actions/download-artifact@v8
         with:
           name: tsp-native-loader
           path: packages/native
 
+      - name: Download Rust language server binary
+        if: matrix.web != true
+        uses: actions/download-artifact@v8
+        with:
+          name: tsp-cli-${{ matrix.rust_target }}
+          path: target/${{ matrix.rust_target }}/release
+
       - name: Package VSIX
-        run: >-
-          pnpm exec vp run tsp-vscode#package:platform
-          --platform ${{ matrix.native_package }}
-          --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          if [[ "${{ matrix.web }}" == "true" ]]; then
+            pnpm exec vp run tsp-vscode#package:web
+          else
+            pnpm exec vp run tsp-vscode#package:platform \
+              --platform "${{ matrix.native_package }}" \
+              --target "${{ matrix.target }}"
+          fi
 
       - name: Verify VSIX layout
+        if: matrix.web != true
         run: |
           vsix="packages/vscode/tsp-vscode-${{ matrix.target }}.vsix"
           unzip -l "$vsix" | grep -Fq "server/native/node_modules/${{ matrix.native_package }}/${{ matrix.native_binary }}"
           unzip -p "$vsix" extension.vsixmanifest | grep -Fq 'TargetPlatform="${{ matrix.target }}"'
           unzip -l "$vsix" | grep -Fq "server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasm32-wasi.wasm"
           unzip -l "$vsix" | grep -Fq "server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasm32-wasip1.wasm"
+          rust_server="server/language-server/tsp"
+          if [[ "${{ matrix.target }}" == win32-* ]]; then
+            rust_server="${rust_server}.exe"
+          fi
+          rust_server_lsp="server/language-server/tsp-lsp"
+          if [[ "${{ matrix.target }}" == win32-* ]]; then
+            rust_server_lsp="${rust_server_lsp}.exe"
+          fi
+          if ! unzip -l "$vsix" | grep -Fq "$rust_server" \
+            && ! unzip -l "$vsix" | grep -Fq "$rust_server_lsp"; then
+            echo "VSIX is missing the Rust language server binary" >&2
+            exit 1
+          fi
           native_count="$(unzip -l "$vsix" | grep -Ec 'server/native/node_modules/tsp-native-[^/]+/[^/]+\.node$')"
           test "$native_count" -eq 1
           server_chunks="$(unzip -Z1 "$vsix" | grep -E '^extension/server/language-server/server-[^/]+\.cjs$' || true)"
@@ -1198,6 +1238,19 @@ jobs:
           fi
           if unzip -Z1 "$vsix" | grep -Fq '.napi-rs-filesystem-transaction'; then
             echo "VSIX contains incomplete napi filesystem transaction files" >&2
+            exit 1
+          fi
+
+      - name: Verify Web VSIX layout
+        if: matrix.web == true
+        run: |
+          vsix="packages/vscode/tsp-vscode-web.vsix"
+          unzip -p "$vsix" extension.vsixmanifest | grep -Fq 'TargetPlatform="web"'
+          unzip -l "$vsix" | grep -Fq "extension/dist/extension.browser.mjs"
+          unzip -l "$vsix" | grep -Fq "extension/dist/browser-worker.mjs"
+          unzip -l "$vsix" | grep -Fq "extension/dist/tsp-native.wasm32-wasip1.wasm"
+          if unzip -Z1 "$vsix" | grep -Eq '^extension/server/|\.node$'; then
+            echo "Web VSIX contains Node-only server files" >&2
             exit 1
           fi
 

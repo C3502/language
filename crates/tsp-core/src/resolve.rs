@@ -10695,7 +10695,40 @@ impl Resolver {
         ));
     }
 
+    fn check_implicit_super_constructor_access(
+        &mut self,
+        class_name: &str,
+        extends: Option<&ClassHeritage>,
+        span: Span,
+    ) {
+        let Some(base) = extends.and_then(|heritage| match heritage {
+            ClassHeritage::Type(type_node) => self.canonical_type_node_name(type_node),
+            ClassHeritage::Expression(expression) => {
+                direct_identifier(expression).map(|identifier| identifier.name.clone())
+            }
+        }) else {
+            return;
+        };
+        let current = if class_name.is_empty() {
+            base.as_str()
+        } else {
+            class_name
+        };
+        self.check_constructor_access_in_context(&base, true, Some(current), span);
+    }
+
     fn check_constructor_access(&mut self, class_name: &str, is_super: bool, span: Span) {
+        let current = self.class_context().map(|context| context.name.clone());
+        self.check_constructor_access_in_context(class_name, is_super, current.as_deref(), span);
+    }
+
+    fn check_constructor_access_in_context(
+        &mut self,
+        class_name: &str,
+        is_super: bool,
+        current: Option<&str>,
+        span: Span,
+    ) {
         let Some(info) = self.classes.get(class_name) else {
             return;
         };
@@ -10713,14 +10746,11 @@ impl Resolver {
             return;
         }
 
-        let current = self.class_context().map(|context| context.name.clone());
         let allowed = if is_super {
             access == MemberAccess::Protected
-                && current
-                    .as_deref()
-                    .is_some_and(|current| self.class_derives_from(current, class_name))
+                && current.is_some_and(|current| self.class_derives_from(current, class_name))
         } else {
-            current.as_deref() == Some(class_name)
+            current == Some(class_name)
         };
         if allowed {
             return;
@@ -32394,6 +32424,20 @@ impl Resolver {
             &class.implements,
             &class.members,
         );
+        if !class
+            .members
+            .iter()
+            .any(|member| matches!(member.kind, ClassMemberKind::Constructor(_)))
+        {
+            let span = class
+                .extends
+                .as_ref()
+                .map_or(class.name.span, |heritage| match heritage {
+                    ClassHeritage::Type(type_node) => type_node.span,
+                    ClassHeritage::Expression(expression) => expression.span,
+                });
+            self.check_implicit_super_constructor_access(&canonical, class.extends.as_ref(), span);
+        }
         self.push_scope();
         self.bind_callable_type_parameters(&class.type_parameters, Some(&descriptor_owner));
         for index in 0..class.type_parameters.len() {
@@ -32428,6 +32472,21 @@ impl Resolver {
                 &class.implements,
                 &class.members,
             );
+        }
+        if !class
+            .members
+            .iter()
+            .any(|member| matches!(member.kind, ClassMemberKind::Constructor(_)))
+        {
+            let class_name = class.name.as_ref().map_or("", |name| name.name.as_str());
+            let span = class
+                .extends
+                .as_ref()
+                .map_or(class.span, |heritage| match heritage {
+                    ClassHeritage::Type(type_node) => type_node.span,
+                    ClassHeritage::Expression(expression) => expression.span,
+                });
+            self.check_implicit_super_constructor_access(class_name, class.extends.as_ref(), span);
         }
         self.bind_callable_type_parameters(&class.type_parameters, None);
         self.resolve_type_parameters(&class.type_parameters);

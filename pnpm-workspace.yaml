@@ -1,6 +1,5 @@
 minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeExclude:
-  - vscode-languageserver@11.0.2
   - vscode-languageclient@12.0.0
 
 trustPolicy: no-downgrade

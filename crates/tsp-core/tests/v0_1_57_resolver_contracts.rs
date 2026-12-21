@@ -126,24 +126,6 @@ let typedPromise: Promise<Int, CustomError>
 }
 
 #[test]
-fn string_traversal_methods_have_distinct_iteration_types() {
-    resolve_ok(
-        r#"
-const text = "a"
-for (const unit of text.codeUnits()) {
-  const code: Int = unit
-}
-for (const point of text.codePoints()) {
-  const value: String = point
-}
-for (const cluster of text.graphemes()) {
-  const value: String = cluster
-}
-"#,
-    );
-}
-
-#[test]
 fn logical_not_protocol_is_used_through_unary_operators() {
     resolve_ok(
         r#"

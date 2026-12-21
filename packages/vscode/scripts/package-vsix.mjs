@@ -15,17 +15,20 @@ const packageRoot = path.resolve(
   '..',
 )
 const platform = readOption('--platform') ?? inferHostPlatformPackage()
-if (!platform) {
+const target = readOption('--target') ?? (platform
+  ? vscodeTargetFromPlatform(platform)
+  : undefined)
+const web = target === 'web'
+
+if (!platform && !web) {
   throw new Error(
     'Unable to infer the host platform; pass it with --platform.',
   )
 }
 
-const target
-  = readOption('--target') ?? vscodeTargetFromPlatform(platform)
 if (!target) {
   throw new Error(
-    `No VS Code target is available for ${platform}. Pass a supported --target explicitly.`,
+    `No VS Code target is available for ${platform ?? 'web'}. Pass a supported --target explicitly.`,
   )
 }
 const requestedOutput = readOption('--out')
@@ -33,11 +36,16 @@ const output = requestedOutput
   ? path.resolve(packageRoot, requestedOutput)
   : path.join(packageRoot, `tsp-vscode-${target}.vsix`)
 
-run(process.execPath, [
-  path.join(packageRoot, 'scripts', 'bundle-server.mjs'),
-  '--platform',
-  platform,
-])
+if (web) {
+  fs.rmSync(path.join(packageRoot, 'server'), { recursive: true, force: true })
+}
+else {
+  run(process.execPath, [
+    path.join(packageRoot, 'scripts', 'bundle-server.mjs'),
+    '--platform',
+    platform,
+  ])
+}
 
 const vsce = resolveBin('vsce')
 run(vsce, [

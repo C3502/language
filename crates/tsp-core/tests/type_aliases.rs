@@ -117,6 +117,27 @@ type Exclude<T, U> {
 }
 
 #[test]
+fn rejects_object_type_literals_as_type_alias_results() {
+    for source in [
+        "type Shape = {}",
+        "type Shape = { value: Int }",
+        "type Shape = ({ value: Int })",
+        "type Shape = readonly { value: Int }",
+        "type Outer<T> {\n  type Shape = { value: T }\n  return Shape\n}",
+    ] {
+        let diagnostics = parse_error_messages(source);
+        assert!(
+            diagnostics.iter().any(|message| {
+                message.contains(
+                    "object type literals cannot be used as type aliases; use an interface declaration"
+                )
+            }),
+            "unexpected diagnostics for {source}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
 fn rejects_local_type_aliases_inside_interfaces() {
     let messages = parse_error_messages(
         r#"

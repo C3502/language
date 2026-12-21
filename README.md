@@ -1,8 +1,8 @@
 # TSP compiler frontend
 
 这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.65 的
-`Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析和静态检查实现；Node
-语言服务器通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。
+`Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析、静态检查和 LSP 实现。
+Node 启动薄层负责代理 `crates/tsp-lsp`，VS Code 扩展再消费该语言服务器。
 当前实现覆盖词法、语法、名称解析、类型检查、编译期宏执行、标准库身份表、
 LSP、跨平台 CLI，以及可输出 Node.js ES module 的最小 JavaScript 后端。
 
@@ -163,10 +163,8 @@ node hello.mjs
 
 ## 语言服务
 
-编辑器中的语言服务器位于 `packages/language-server`，通过 `tsp-native` 的
-napi-rs 绑定复用 `tsp-core` 的解析和名称解析，以及 `tsp-lsp` 的轻量分析索引。
-它支持原生 `.node` 后端，并在不可用时回退到 WASI。`crates/tsp-lsp` 仍保留为
-Rust 参考实现和 CLI 入口。当前支持：
+编辑器中的语言服务器位于 `crates/tsp-lsp`。`packages/language-server` 只负责
+启动该 Rust LSP 并转发 stdio，VS Code 扩展使用同一份 Rust 协议实现。当前支持：
 
 - 增量文本同步：`didOpen`、`didChange`（range 编辑）、`didSave`、`didClose`。
 - 发布解析期和名称解析期诊断，诊断包含稳定错误码和阶段元数据，错误范围转换为
@@ -251,6 +249,7 @@ pnpm exec vp run tsp-vscode#package
 pnpm exec vp run tsp-vscode#package:platform \
   --platform tsp-native-linux-x64-gnu \
   --target linux-x64
+pnpm exec vp run tsp-vscode#package:web
 ```
 
 在 VS Code 中按 `F5` 会执行 `TSP: Prepare Extension` 任务并启动扩展开发宿主。
@@ -259,8 +258,10 @@ pnpm exec vp run tsp-vscode#package:platform \
 smoke test，其余交叉目标只验证产物格式与平台元数据。CLI 与 NAPI 覆盖相同的 25 个
 发布目标，包括 macOS（含 universal）、Windows、Linux、FreeBSD、Android、
 OpenHarmony 和 WASI。CLI 在 9 个目标上执行原生 smoke test，其余 16 个目标记录
-跳过原因。随后生成九个平台的 VSIX artifact，并在
-CI 中校验归档布局与二进制架构。独立的 `vscode-e2e` 任务在 Ubuntu/Xvfb 中启动
+跳过原因。随后生成九个平台的 VSIX artifact 和一个 Web VSIX，并在
+CI 中校验归档布局与二进制架构。`package:web` 生成
+`tsp-vscode-web.vsix`，使用浏览器入口、模块 Worker 和 WASI Rust LSP，
+不依赖 Node.js 原生扩展宿主。独立的 `vscode-e2e` 任务在 Ubuntu/Xvfb 中启动
 真实 VS Code Extension Host，验证扩展激活、语言服务器启动、诊断和补全。
 
 扩展运行时最低要求 VS Code 1.101（扩展宿主 Node.js 22.15.1），WASI 回退要求
@@ -290,7 +291,7 @@ CI artifact 命名为 `tsp-cli-<target>`，macOS 额外提供
 `tsp-cli-universal-apple-darwin`。Android CLI 使用 NDK API 24 链接，OpenHarmony
 CLI 使用 OpenHarmony SDK 链接。WASI CLI 提供 `wasm32-wasip1` 和
 `wasm32-wasip1-threads` 两种构建，后者需要支持 WASI 线程的运行时。发布工作流复用
-CI 产物，先校验 `.github/release-artifacts.json` 中固定的 25 个 CLI、25 个 NAPI、9 个 VSIX
+CI 产物，先校验 `.github/release-artifacts.json` 中固定的 25 个 CLI、25 个 NAPI、10 个 VSIX
 和 native loader 的完整集合与格式，再生成 `SHA256SUMS` 并创建 GitHub Release；
 任何缺失、架构不符或依赖不合规的产物都会阻止发布。
 
@@ -324,7 +325,7 @@ cargo run -p tsp-cli -- lsp
   `signatureHelp()` 和 UTF-16 位置转换为 JS 可消费的 JSON。
 - `packages/native`：napi-rs 根加载器、类型声明和跨目标测试；
   `packages/native/npm/*` 分别发布原生 `.node` 平台包和 WASI 平台包。
-- `packages/language-server`：基于 `vscode-languageserver` 的 Node LSP 实现。
+- `packages/language-server`：定位并启动 `crates/tsp-lsp` 的 Node 薄层。
 - `packages/vscode`：VS Code 扩展与内置语言服务器打包逻辑。
 - `tools/eslint`：工作区 ESLint 配置与 TypeScript 6 API 兼容层。
 

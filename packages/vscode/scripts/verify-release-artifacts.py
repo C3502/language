@@ -328,7 +328,7 @@ class Verifier:
         for kind, expected, prefix in (
             ("cli", len(RELEASE_TARGETS), "tsp-cli-"),
             ("napi", len(RELEASE_TARGETS), "bindings-"),
-            ("vsix", 9, "vsix-"),
+            ("vsix", 10, "vsix-"),
         ):
             value = manifest.get(kind)
             if not isinstance(value, list):
@@ -361,7 +361,10 @@ class Verifier:
 
         expected_cli = {f"tsp-cli-{target}" for target in RELEASE_TARGETS}
         expected_napi = {f"bindings-{target}" for target in RELEASE_TARGETS}
-        expected_vsix = {f"vsix-{target}" for target in VSIX_PLATFORMS}
+        expected_vsix = {
+            *{f"vsix-{target}" for target in VSIX_PLATFORMS},
+            "vsix-web",
+        }
         self.require(len(RELEASE_TARGETS) == 25, "release target table must contain 25 targets")
         self.require(
             len(set(RELEASE_TARGETS)) == len(RELEASE_TARGETS),
@@ -393,7 +396,7 @@ class Verifier:
             {"wasm32-wasip1-threads", "wasm32-wasip1"} <= set(RELEASE_TARGETS),
             "release target table must include both WASI targets",
         )
-        self.require(len(VSIX_PLATFORMS) == 9, "vsix target table must contain 9 platforms")
+        self.require(len(VSIX_PLATFORMS) == 9, "native VSIX target table must contain 9 platforms")
 
         for kind, expected in (
             ("cli", expected_cli),
@@ -753,6 +756,9 @@ class Verifier:
         self.error(f"{label}: WASI artifact must not contain native .node files")
 
     def verify_vsix(self, path: Path, target: str) -> None:
+        if target == "web":
+            self.verify_web_vsix(path)
+            return
         mapping = VSIX_PLATFORMS.get(target)
         if mapping is None:
             self.error(f"{path}: unknown VSIX target {target!r}")
@@ -905,6 +911,71 @@ class Verifier:
                             f"{path.name}/{package_name}/{native_binary}",
                             check_glibc=spec.glibc is not None,
                         )
+        except (OSError, zipfile.BadZipFile) as error:
+            self.error(f"{path}: cannot read VSIX: {error}")
+
+    def verify_web_vsix(self, path: Path) -> None:
+        try:
+            with zipfile.ZipFile(path) as archive:
+                if archive.testzip() is not None:
+                    self.error(f"{path}: corrupt ZIP payload")
+                    return
+                names = set(archive.namelist())
+                required = {
+                    "extension.vsixmanifest",
+                    "[Content_Types].xml",
+                    "extension/package.json",
+                    "extension/dist/extension.browser.mjs",
+                    "extension/dist/browser-worker.mjs",
+                    "extension/dist/tsp-native.wasm32-wasip1.wasm",
+                    "extension/language-configuration.json",
+                    "extension/syntaxes/tsp.tmLanguage.json",
+                }
+                missing = sorted(required - names)
+                if missing:
+                    self.error(f"{path}: missing web files: {', '.join(missing)}")
+
+                if any(name.startswith("extension/server/") for name in names):
+                    self.error(f"{path}: web VSIX must not contain the Node language server")
+                if any(name.endswith(".node") for name in names):
+                    self.error(f"{path}: web VSIX must not contain native .node files")
+
+                if "extension.vsixmanifest" in names:
+                    manifest = archive.read("extension.vsixmanifest").decode(
+                        "utf-8", errors="replace"
+                    )
+                    if 'TargetPlatform="web"' not in manifest:
+                        self.error(f"{path}: extension.vsixmanifest does not target web")
+
+                browser_name = "extension/dist/extension.browser.mjs"
+                if browser_name in names:
+                    browser = archive.read(browser_name).decode(
+                        "utf-8", errors="replace"
+                    )
+                    if re.search(
+                        r"node:(?:fs|path|process|child_process)",
+                        browser,
+                    ):
+                        self.error(f"{path}: browser entry imports a Node builtin")
+                    if re.search(r"from ['\"]jsonc-parser", browser):
+                        self.error(f"{path}: browser entry has an external jsonc-parser import")
+
+                worker_name = "extension/dist/browser-worker.mjs"
+                if worker_name in names:
+                    worker = archive.read(worker_name).decode(
+                        "utf-8", errors="replace"
+                    )
+                    if re.search(r"^\s*import\s.+from ['\"][^./]", worker, re.MULTILINE):
+                        self.error(f"{path}: browser worker has an external import")
+                    if not re.search(
+                        r"new URL\([\"']\./tsp-native\.wasm32-wasip1\.wasm",
+                        worker,
+                    ):
+                        self.error(f"{path}: browser worker does not load the bundled WASM")
+
+                wasm_name = "extension/dist/tsp-native.wasm32-wasip1.wasm"
+                if wasm_name in names and not is_wasm(archive.read(wasm_name)):
+                    self.error(f"{path}: {wasm_name} is not a WASM module")
         except (OSError, zipfile.BadZipFile) as error:
             self.error(f"{path}: cannot read VSIX: {error}")
 

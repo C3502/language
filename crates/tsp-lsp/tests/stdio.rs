@@ -1333,7 +1333,7 @@ fn serves_semantic_token_types_at_declaration_positions() {
         "    Red = 0,\n",
         "    Blue,\n",
         "  }\n",
-        "  type Pair<T> = { first: T; second: T };\n",
+        "  interface Pair<T> { first: T; second: T }\n",
         "  function paint(shape: Circle<Int>): void {}\n",
         "}\n",
     );
@@ -1409,7 +1409,7 @@ fn serves_semantic_token_types_at_declaration_positions() {
     assert_token(20, "Color", 3);
     assert_token(21, "Red", 11);
     assert_token(22, "Blue", 11);
-    assert_token(24, "Pair", 4);
+    assert_token(24, "Pair", 2);
     assert_token(24, "T", 5);
     assert_token(24, "first", 10);
     assert_token(24, "second", 10);
@@ -1850,8 +1850,11 @@ fn serves_namespace_factory_hover_and_definitions_over_stdio() {
 #[test]
 fn serves_ast_macro_hover_and_navigation_over_stdio() {
     let root = repo_root();
-    let test_source = fs::read_to_string(root.join("crates/tsp-core/examples/test.tsp"))
-        .expect("read examples/test.tsp");
+    let test_source = format!(
+        "{}\nimport {{ useMacroContext }} from \"std/ast\"\nimport type {{ FunctionDeclaration, Node }} from \"std/ast\"\n",
+        fs::read_to_string(root.join("crates/tsp-core/examples/test.tsp"))
+            .expect("read examples/test.tsp")
+    );
     let ast_source =
         fs::read_to_string(root.join("stdlib/std/ast.d.tsp")).expect("read real ast.d.tsp");
     let test_uri = "file:///ast-macro-example.tsp";
@@ -2065,7 +2068,10 @@ fn performance_regression_on_test_example_and_real_ast_stdlib() {
     let root = repo_root();
     let test_path = root.join("crates/tsp-core/examples/test.tsp");
     let ast_path = root.join("stdlib/std/ast.d.tsp");
-    let test_source = fs::read_to_string(&test_path).expect("read examples/test.tsp");
+    let test_source = format!(
+        "{}\nimport {{ Identifier }} from \"std/ast\"\nimport type {{ Node }} from \"std/ast\"\nconst identifier = Identifier.create(\"test\")\n",
+        fs::read_to_string(&test_path).expect("read examples/test.tsp")
+    );
     let ast_source = fs::read_to_string(&ast_path).expect("read real ast.d.tsp");
     let test_uri = file_uri(&test_path);
     let ast_uri = file_uri(&ast_path);
