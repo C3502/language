@@ -523,7 +523,7 @@ const ARRAY_CONTRACT: StdTypeContract = StdTypeContract {
     name: "Array",
     type_parameters: &["T"],
     index_read: Some("T"),
-    bases: &["IndexReadable", "IndexWritable"],
+    bases: &["IndexReadable", "IndexWritable", "ReadonlyArray"],
     members: ARRAY_MEMBERS,
 };
 
@@ -555,7 +555,7 @@ const MAP_CONTRACT: StdTypeContract = StdTypeContract {
     name: "Map",
     type_parameters: &["K", "V"],
     index_read: Some("Optional<V>"),
-    bases: &[],
+    bases: &["ReadonlyMap"],
     members: MAP_MEMBERS,
 };
 
@@ -581,7 +581,7 @@ const SET_CONTRACT: StdTypeContract = StdTypeContract {
     name: "Set",
     type_parameters: &["T"],
     index_read: None,
-    bases: &[],
+    bases: &["ReadonlySet"],
     members: SET_MEMBERS,
 };
 
@@ -600,7 +600,14 @@ const STRING_CONTRACT: StdTypeContract = StdTypeContract {
     name: "String",
     type_parameters: &[],
     index_read: Some("String"),
-    bases: &[],
+    bases: &[
+        "Addition",
+        "Equatable",
+        "Comparable",
+        "Hashable",
+        "IndexReadable",
+        "Iterable",
+    ],
     members: STRING_MEMBERS,
 };
 
@@ -629,6 +636,7 @@ const ERROR_MEMBERS: &[StdMember] = &[
         "constructor(message?: String, cause?: Error)",
         &["message?: String", "cause?: Error"],
     ),
+    StdMember::method("toString", "toString(): String", &[], "String"),
 ];
 
 const ERROR_CONTRACT: StdTypeContract = StdTypeContract {
@@ -638,6 +646,338 @@ const ERROR_CONTRACT: StdTypeContract = StdTypeContract {
     index_read: None,
     bases: &[],
     members: ERROR_MEMBERS,
+};
+
+const INDEXED_ARRAY_SOURCE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "IndexedArraySource",
+    type_parameters: &["T"],
+    index_read: Some("T"),
+    bases: &["IndexReadable"],
+    members: &[StdMember::property(
+        "length",
+        "readonly length: Int",
+        "Int",
+        true,
+    )],
+};
+
+const READONLY_ARRAY_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "ReadonlyArray",
+    type_parameters: &["T"],
+    index_read: Some("T"),
+    bases: &["IndexedArraySource", "Iterable"],
+    members: &[],
+};
+
+const READONLY_MAP_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "ReadonlyMap",
+    type_parameters: &["K", "V"],
+    index_read: Some("Optional<V>"),
+    bases: &["IndexReadable", "ReadonlySetLike", "Iterable"],
+    members: &[],
+};
+
+const READONLY_SET_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "ReadonlySet",
+    type_parameters: &["T"],
+    index_read: None,
+    bases: &["ReadonlySetLike", "Iterable"],
+    members: &[],
+};
+
+const READONLY_SET_LIKE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "ReadonlySetLike",
+    type_parameters: &["T"],
+    index_read: None,
+    bases: &[],
+    members: &[],
+};
+
+const INT_MEMBERS: &[StdMember] = &[
+    StdMember::static_method("getMinValue", "getMinValue(): Int", &[], "Int"),
+    StdMember::static_method("getMaxValue", "getMaxValue(): Int", &[], "Int"),
+    StdMember::static_method(
+        "parse",
+        "parse(text: String, radix?: Int): Promise<Int, Error>",
+        &["text: String", "radix?: Int"],
+        "Promise<Int, Error>",
+    ),
+    StdMember::method(
+        "toString",
+        "toString(radix?: Int): String",
+        &["radix?: Int"],
+        "String",
+    ),
+    StdMember::method("toFloat", "toFloat(): Float", &[], "Float"),
+    StdMember::method("toInt8", "toInt8(): Int.Int8", &[], "Int.Int8"),
+    StdMember::method("toInt16", "toInt16(): Int.Int16", &[], "Int.Int16"),
+    StdMember::method("toInt32", "toInt32(): Int.Int32", &[], "Int.Int32"),
+    StdMember::method("toUInt8", "toUInt8(): Int.UInt8", &[], "Int.UInt8"),
+    StdMember::method("toUInt16", "toUInt16(): Int.UInt16", &[], "Int.UInt16"),
+    StdMember::method("toUInt32", "toUInt32(): Int.UInt32", &[], "Int.UInt32"),
+    StdMember::method("toUInt64", "toUInt64(): Int.UInt64", &[], "Int.UInt64"),
+    StdMember::method("add", "add(operand: Int): Int", &["operand: Int"], "Int"),
+    StdMember::method(
+        "subtract",
+        "subtract(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "multiply",
+        "multiply(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "divide",
+        "divide(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "remainder",
+        "remainder(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "exponentiate",
+        "exponentiate(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "bitwiseAnd",
+        "bitwiseAnd(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "bitwiseOr",
+        "bitwiseOr(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "bitwiseXor",
+        "bitwiseXor(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "leftShift",
+        "leftShift(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "rightShift",
+        "rightShift(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "unsignedRightShift",
+        "unsignedRightShift(operand: Int): Int",
+        &["operand: Int"],
+        "Int",
+    ),
+    StdMember::method("positive", "positive(): Int", &[], "Int"),
+    StdMember::method("negate", "negate(): Int", &[], "Int"),
+    StdMember::method("bitwiseNot", "bitwiseNot(): Int", &[], "Int"),
+    StdMember::method(
+        "equals",
+        "equals(operand: Int): Boolean",
+        &["operand: Int"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "compareTo",
+        "compareTo(operand: Int): Ordering",
+        &["operand: Int"],
+        "Ordering",
+    ),
+    StdMember::method("hashCode", "hashCode(): Int", &[], "Int"),
+];
+
+const INT_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Int",
+    type_parameters: &[],
+    index_read: None,
+    bases: &[
+        "Addition",
+        "Subtraction",
+        "Multiplication",
+        "Division",
+        "Remainder",
+        "Exponentiation",
+        "BitwiseAnd",
+        "BitwiseOr",
+        "BitwiseXor",
+        "LeftShift",
+        "RightShift",
+        "UnsignedRightShift",
+        "Positive",
+        "Negation",
+        "BitwiseNot",
+        "Equatable",
+        "Comparable",
+        "Hashable",
+    ],
+    members: INT_MEMBERS,
+};
+
+const FLOAT_MEMBERS: &[StdMember] = &[
+    StdMember::static_method("getEpsilon", "getEpsilon(): Float", &[], "Float"),
+    StdMember::static_method("getMinValue", "getMinValue(): Float", &[], "Float"),
+    StdMember::static_method("getMaxValue", "getMaxValue(): Float", &[], "Float"),
+    StdMember::static_method("getNaN", "getNaN(): Float", &[], "Float"),
+    StdMember::static_method(
+        "getPositiveInfinity",
+        "getPositiveInfinity(): Float",
+        &[],
+        "Float",
+    ),
+    StdMember::static_method(
+        "getNegativeInfinity",
+        "getNegativeInfinity(): Float",
+        &[],
+        "Float",
+    ),
+    StdMember::static_method(
+        "parse",
+        "parse(text: String): Promise<Float, Error>",
+        &["text: String"],
+        "Promise<Float, Error>",
+    ),
+    StdMember::method("isFinite", "isFinite(): Boolean", &[], "Boolean"),
+    StdMember::method("isNaN", "isNaN(): Boolean", &[], "Boolean"),
+    StdMember::method("isInteger", "isInteger(): Boolean", &[], "Boolean"),
+    StdMember::method(
+        "toExponential",
+        "toExponential(fractionDigits?: Int): String",
+        &["fractionDigits?: Int"],
+        "String",
+    ),
+    StdMember::method(
+        "toFixed",
+        "toFixed(fractionDigits?: Int): String",
+        &["fractionDigits?: Int"],
+        "String",
+    ),
+    StdMember::method(
+        "toPrecision",
+        "toPrecision(precision?: Int): String",
+        &["precision?: Int"],
+        "String",
+    ),
+    StdMember::method(
+        "toString",
+        "toString(radix?: Int): String",
+        &["radix?: Int"],
+        "String",
+    ),
+    StdMember::method("toInt", "toInt(): Int", &[], "Int"),
+    StdMember::method(
+        "add",
+        "add(operand: Float): Float",
+        &["operand: Float"],
+        "Float",
+    ),
+    StdMember::method(
+        "subtract",
+        "subtract(operand: Float): Float",
+        &["operand: Float"],
+        "Float",
+    ),
+    StdMember::method(
+        "multiply",
+        "multiply(operand: Float): Float",
+        &["operand: Float"],
+        "Float",
+    ),
+    StdMember::method(
+        "divide",
+        "divide(operand: Float): Float",
+        &["operand: Float"],
+        "Float",
+    ),
+    StdMember::method(
+        "remainder",
+        "remainder(operand: Float): Float",
+        &["operand: Float"],
+        "Float",
+    ),
+    StdMember::method(
+        "exponentiate",
+        "exponentiate(operand: Float): Float",
+        &["operand: Float"],
+        "Float",
+    ),
+    StdMember::method("positive", "positive(): Float", &[], "Float"),
+    StdMember::method("negate", "negate(): Float", &[], "Float"),
+    StdMember::method(
+        "equals",
+        "equals(operand: Float): Boolean",
+        &["operand: Float"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "compareTo",
+        "compareTo(operand: Float): Ordering",
+        &["operand: Float"],
+        "Ordering",
+    ),
+    StdMember::method("hashCode", "hashCode(): Int", &[], "Int"),
+];
+
+const FLOAT_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Float",
+    type_parameters: &[],
+    index_read: None,
+    bases: &[
+        "Addition",
+        "Subtraction",
+        "Multiplication",
+        "Division",
+        "Remainder",
+        "Exponentiation",
+        "Positive",
+        "Negation",
+        "Equatable",
+        "Comparable",
+        "Hashable",
+    ],
+    members: FLOAT_MEMBERS,
+};
+
+const BOOLEAN_MEMBERS: &[StdMember] = &[
+    StdMember::method("toString", "toString(): String", &[], "String"),
+    StdMember::method("not", "not(): Boolean", &[], "Boolean"),
+    StdMember::method(
+        "equals",
+        "equals(operand: Boolean): Boolean",
+        &["operand: Boolean"],
+        "Boolean",
+    ),
+    StdMember::method("hashCode", "hashCode(): Int", &[], "Int"),
+];
+
+const BOOLEAN_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Boolean",
+    type_parameters: &[],
+    index_read: None,
+    bases: &["LogicalNot", "Equatable", "Hashable"],
+    members: BOOLEAN_MEMBERS,
 };
 
 const ABORT_SIGNAL_MEMBERS: &[StdMember] = &[
@@ -1118,8 +1458,16 @@ pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
     MAP_CONTRACT,
     SET_CONTRACT,
     STRING_CONTRACT,
+    INT_CONTRACT,
+    FLOAT_CONTRACT,
+    BOOLEAN_CONTRACT,
     OBJECT_CONTRACT,
     ERROR_CONTRACT,
+    INDEXED_ARRAY_SOURCE_CONTRACT,
+    READONLY_ARRAY_CONTRACT,
+    READONLY_MAP_CONTRACT,
+    READONLY_SET_CONTRACT,
+    READONLY_SET_LIKE_CONTRACT,
     ABORT_CONTROLLER_CONTRACT,
     ABORT_SIGNAL_CONTRACT,
     PROMISE_CONTRACT,
@@ -1175,9 +1523,9 @@ const STD_EXPORTS: &[StdExport] = &[
 ];
 
 const TYPES_EXPORTS: &[StdExport] = &[
-    StdExport::type_and_value_with_arity("Optional", 1, 1),
-    StdExport::type_and_value_with_arity("Nullable", 1, 1),
-    StdExport::type_and_value_with_arity("Nullish", 1, 1),
+    StdExport::type_only_with_arity("Optional", 1, 1),
+    StdExport::type_only_with_arity("Nullable", 1, 1),
+    StdExport::type_only_with_arity("Nullish", 1, 1),
     StdExport::type_only_with_arity("NonNullable", 1, 1),
     StdExport::type_only_with_arity("Exclude", 2, 2),
     StdExport::type_only_with_arity("Extract", 2, 2),
@@ -1187,7 +1535,7 @@ const TYPES_EXPORTS: &[StdExport] = &[
     StdExport::type_only_with_arity("Constructor", 1, 2),
     StdExport::type_only_with_arity("InstanceType", 1, 1),
     StdExport::type_only_with_arity("ConstructorParameters", 1, 1),
-    StdExport::type_and_value_with_arity("Awaitable", 1, 2),
+    StdExport::type_only_with_arity("Awaitable", 1, 2),
     StdExport::type_only_with_arity("Awaited", 1, 1),
     StdExport::type_only_with_arity("AwaitedError", 1, 1),
     StdExport::type_only_with_arity("Disposable", 0, 1),

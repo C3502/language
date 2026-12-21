@@ -127,7 +127,7 @@ fn awaitable_and_intersection_arguments_are_covariant() {
         r#"
 import { Error } from "std"
 
-import { Awaitable } from "std/types"
+import type { Awaitable } from "std/types"
 
 class Base {}
 class Derived extends Base {}

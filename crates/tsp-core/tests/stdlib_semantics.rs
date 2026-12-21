@@ -284,14 +284,14 @@ fn standard_library_table_matches_confirmed_exports() {
     }
 
     for (specifier, name, type_arguments) in [
-        ("std", "Optional", (1, 1)),
-        ("std", "Nullable", (1, 1)),
-        ("std", "Nullish", (1, 1)),
-        ("std/async", "Awaitable", (1, 2)),
+        ("std/types", "Optional", (1, 1)),
+        ("std/types", "Nullable", (1, 1)),
+        ("std/types", "Nullish", (1, 1)),
+        ("std/types", "Awaitable", (1, 2)),
     ] {
         let export = stdlib::export(specifier, name).expect("type alias export exists");
-        assert_eq!(export.kind, StdExportKind::TypeAndValue);
-        assert!(export.has_value());
+        assert_eq!(export.kind, StdExportKind::Type);
+        assert!(!export.has_value());
         assert!(export.has_type());
         assert_eq!(export.type_arguments, Some(type_arguments));
         assert!(export.enum_members.is_none());
@@ -345,8 +345,11 @@ fn standard_library_table_matches_confirmed_exports() {
         assert!(export.has_value());
     }
 
-    assert_eq!(stdlib::export_has_value("std", "Optional"), Some(true));
-    assert_eq!(stdlib::export_has_type("std", "Optional"), Some(true));
+    assert_eq!(
+        stdlib::export_has_value("std/types", "Optional"),
+        Some(false)
+    );
+    assert_eq!(stdlib::export_has_type("std/types", "Optional"), Some(true));
     assert_eq!(
         stdlib::export_has_value("std/async", "setTimeout"),
         Some(true)
@@ -358,8 +361,8 @@ fn standard_library_table_matches_confirmed_exports() {
     assert_eq!(stdlib::export_has_value("std", "Missing"), None);
     assert_eq!(stdlib::export_has_type("std", "Missing"), None);
     for name in ["Optional", "Nullable", "Nullish"] {
-        let export = stdlib::export("std", name).expect("std union alias export");
-        assert_eq!(export.kind, StdExportKind::TypeAndValue);
+        let export = stdlib::export("std/types", name).expect("std union alias export");
+        assert_eq!(export.kind, StdExportKind::Type);
         assert_eq!(export.type_arguments, Some((1, 1)));
         assert!(stdlib::enum_members("std", name).is_none());
     }

@@ -191,24 +191,9 @@ fn confirmed_generic_export_arities_are_stable() {
         StdExportKind::Type,
         Some((0, 0)),
     );
-    assert_export(
-        "std/types",
-        "Optional",
-        StdExportKind::TypeAndValue,
-        Some((1, 1)),
-    );
-    assert_export(
-        "std/types",
-        "Nullable",
-        StdExportKind::TypeAndValue,
-        Some((1, 1)),
-    );
-    assert_export(
-        "std/types",
-        "Nullish",
-        StdExportKind::TypeAndValue,
-        Some((1, 1)),
-    );
+    assert_export("std/types", "Optional", StdExportKind::Type, Some((1, 1)));
+    assert_export("std/types", "Nullable", StdExportKind::Type, Some((1, 1)));
+    assert_export("std/types", "Nullish", StdExportKind::Type, Some((1, 1)));
     assert_export(
         "std/types",
         "NonNullable",
@@ -250,12 +235,7 @@ fn confirmed_generic_export_arities_are_stable() {
         StdExportKind::TypeAndValue,
         Some((1, 2)),
     );
-    assert_export(
-        "std/types",
-        "Awaitable",
-        StdExportKind::TypeAndValue,
-        Some((1, 2)),
-    );
+    assert_export("std/types", "Awaitable", StdExportKind::Type, Some((1, 2)));
     assert_export("std/types", "Awaited", StdExportKind::Type, Some((1, 1)));
     assert_export(
         "std/types",
@@ -264,6 +244,42 @@ fn confirmed_generic_export_arities_are_stable() {
         Some((1, 1)),
     );
     assert_export("std/types", "Disposable", StdExportKind::Type, Some((0, 1)));
+}
+
+#[test]
+fn type_only_core_aliases_resolve_as_types_and_reject_value_imports() {
+    let accepted = tsp::check(
+        r#"
+import type { Awaitable, Nullable, Nullish, Optional } from "std/types"
+
+const optional: Optional<Int> = undefined
+const nullable: Nullable<Int> = null
+const nullish: Nullish<Int> = optional
+type Ready = Awaitable<Int>
+"#,
+    );
+    assert!(
+        accepted.diagnostics.is_empty(),
+        "type-only aliases should resolve in type positions: {:?}",
+        accepted.diagnostics
+    );
+
+    let rejected = tsp::check(
+        r#"
+import { Optional } from "std/types"
+type Value = Optional<Int>
+"#,
+    );
+    assert!(
+        rejected.diagnostics.iter().any(|diagnostic| {
+            diagnostic
+                .diagnostic
+                .message
+                .contains("`Optional` is a type-only export")
+        }),
+        "value imports of type-only aliases should be rejected: {:?}",
+        rejected.diagnostics
+    );
 }
 
 #[ignore = "legacy test superseded by updated language-design.md"]
@@ -301,6 +317,8 @@ fn confirmed_enum_members_and_values_match_the_spec() {
             Some((1, 1))
         };
         assert_eq!(export.type_arguments, expected_type_arguments);
+        assert_eq!(export.kind, StdExportKind::Type);
+        assert!(!export.has_value());
         assert!(enum_members("std/types", name).is_none());
     }
     let retention =
@@ -355,6 +373,7 @@ fn confirmed_contract_signatures_match_the_spec() {
     assert!(contract_member(error, "cause", false).is_some());
     assert!(contract_member(error, "stack", false).is_some());
     assert!(contract_member(error, "constructor", false).is_some());
+    assert_method_signature("Error", "toString", false, "toString(): String");
     assert_method_signature("LogicalNot", "not", false, "not(): Boolean");
 
     let generator = type_contract_for_export("std/collections", "Generator").unwrap();
@@ -383,7 +402,10 @@ fn confirmed_contract_signatures_match_the_spec() {
     assert_method_signature("Disposable", "dispose", false, "dispose(): R");
 
     let array = type_contract_for_export("std/collections", "Array").unwrap();
-    assert_eq!(array.bases, ["IndexReadable", "IndexWritable"]);
+    assert_eq!(
+        array.bases,
+        ["IndexReadable", "IndexWritable", "ReadonlyArray"]
+    );
     assert_eq!(array.index_read, Some("T"));
     let length = contract_member(array, "length", false).unwrap().1;
     assert_eq!(length.signature, "readonly length: Int");
@@ -395,6 +417,80 @@ fn confirmed_contract_signatures_match_the_spec() {
         false,
         "set(index: Index, value: Value): void",
     );
+
+    let map = type_contract_for_export("std/collections", "Map").unwrap();
+    assert_eq!(map.bases, ["ReadonlyMap"]);
+    let set = type_contract_for_export("std/collections", "Set").unwrap();
+    assert_eq!(set.bases, ["ReadonlySet"]);
+
+    let string = type_contract_for_export("std", "String").unwrap();
+    assert_eq!(
+        string.bases,
+        [
+            "Addition",
+            "Equatable",
+            "Comparable",
+            "Hashable",
+            "IndexReadable",
+            "Iterable"
+        ]
+    );
+
+    let int = type_contract_for_export("std", "Int").unwrap();
+    assert_eq!(
+        int.bases,
+        [
+            "Addition",
+            "Subtraction",
+            "Multiplication",
+            "Division",
+            "Remainder",
+            "Exponentiation",
+            "BitwiseAnd",
+            "BitwiseOr",
+            "BitwiseXor",
+            "LeftShift",
+            "RightShift",
+            "UnsignedRightShift",
+            "Positive",
+            "Negation",
+            "BitwiseNot",
+            "Equatable",
+            "Comparable",
+            "Hashable"
+        ]
+    );
+    assert_method_signature("Int", "toString", false, "toString(radix?: Int): String");
+    assert_method_signature("Int", "hashCode", false, "hashCode(): Int");
+
+    let float = type_contract_for_export("std", "Float").unwrap();
+    assert_eq!(
+        float.bases,
+        [
+            "Addition",
+            "Subtraction",
+            "Multiplication",
+            "Division",
+            "Remainder",
+            "Exponentiation",
+            "Positive",
+            "Negation",
+            "Equatable",
+            "Comparable",
+            "Hashable"
+        ]
+    );
+    assert_method_signature(
+        "Float",
+        "toExponential",
+        false,
+        "toExponential(fractionDigits?: Int): String",
+    );
+    assert_method_signature("Float", "toInt", false, "toInt(): Int");
+
+    let boolean = type_contract_for_export("std", "Boolean").unwrap();
+    assert_eq!(boolean.bases, ["LogicalNot", "Equatable", "Hashable"]);
+    assert_method_signature("Boolean", "toString", false, "toString(): String");
 
     let awaitable = export("std/types", "Awaitable").unwrap();
     assert_eq!(awaitable.type_arguments, Some((1, 2)));
