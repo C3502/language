@@ -28,10 +28,11 @@ export default defineConfig({
       },
       'build:browser': {
         command: BROWSER_BUILD_COMMAND,
-        dependsOn: ['tsp-language-server#build:browser'],
+        dependsOn: ['build', 'tsp-language-server#build:browser'],
       },
       'build:browser:bundle': {
         command: BROWSER_BUILD_COMMAND,
+        dependsOn: ['build'],
       },
       'watch': 'vp pack --watch',
       'check': 'tsc --noEmit',
@@ -88,7 +89,7 @@ export default defineConfig({
       },
       'package:platform': {
         command: 'node scripts/package-vsix.mjs',
-        dependsOn: ['build', 'build:browser:bundle', 'tsp-language-server#build'],
+        dependsOn: ['build:browser:bundle', 'tsp-language-server#build'],
       },
       'package:web': {
         command: 'node scripts/package-vsix.mjs --target web',
