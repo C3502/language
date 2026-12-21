@@ -404,8 +404,16 @@ impl Server {
     }
 
     fn did_change(&mut self, params: Value) -> Vec<Value> {
-        let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+        let Some(text_document) = params.get("textDocument").and_then(Value::as_object) else {
+            return malformed_notification("textDocument/didChange requires a textDocument object");
+        };
+        let Some(uri) = text_document.get("uri").and_then(Value::as_str) else {
             return malformed_notification("textDocument/didChange requires textDocument.uri");
+        };
+        let Some(version) = text_document.get("version").and_then(Value::as_i64) else {
+            return malformed_notification(
+                "textDocument/didChange requires an integer textDocument.version",
+            );
         };
         let Some(changes) = params.get("contentChanges").and_then(Value::as_array) else {
             return malformed_notification(
@@ -424,12 +432,7 @@ impl Server {
 
         let document = self.documents.get_mut(uri).expect("document checked above");
         document.text = updated_text;
-        if let Some(version) = params
-            .pointer("/textDocument/version")
-            .and_then(Value::as_i64)
-        {
-            document.version = version;
-        }
+        document.version = version;
         let previous_project_signature = document.project_signature;
         let previous_parse_valid = document.parse_valid;
         document.reparse(self.compilation_target);
@@ -6500,18 +6503,23 @@ fn strict_position_offset(
 fn apply_content_changes(source: &str, changes: &[Value]) -> Option<String> {
     let mut updated = source.to_owned();
     for change in changes {
+        let change = change.as_object()?;
         let text = change.get("text")?.as_str()?;
-        if let Some(range) = change.get("range") {
-            let line_index = LineIndex::new(&updated);
-            let start = strict_position_offset(&updated, &line_index, range.get("start"))?;
-            let end = strict_position_offset(&updated, &line_index, range.get("end"))?;
-            if start > end {
-                return None;
-            }
-            updated.replace_range(start..end, text);
-        } else {
-            updated = text.to_owned();
+        if let Some(range_length) = change.get("rangeLength") {
+            range_length.as_u64()?;
         }
+        let Some(range) = change.get("range") else {
+            updated = text.to_owned();
+            continue;
+        };
+        let range = range.as_object()?;
+        let line_index = LineIndex::new(&updated);
+        let start = strict_position_offset(&updated, &line_index, range.get("start"))?;
+        let end = strict_position_offset(&updated, &line_index, range.get("end"))?;
+        if start > end {
+            return None;
+        }
+        updated.replace_range(start..end, text);
     }
     Some(updated)
 }

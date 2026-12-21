@@ -6,6 +6,7 @@ const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
     let mut content_length = None;
     let mut read_any_header = false;
+    let mut invalid_content_length = None;
 
     loop {
         let mut line = String::new();
@@ -33,14 +34,18 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
             ));
         };
         if name.eq_ignore_ascii_case("Content-Length") {
-            let length = value.trim().parse::<usize>().map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("invalid Content-Length: {error}"),
-                )
-            })?;
-            content_length = Some(length);
+            match value.trim().parse::<usize>() {
+                Ok(length) => content_length = Some(length),
+                Err(error) => {
+                    invalid_content_length
+                        .get_or_insert_with(|| format!("invalid Content-Length: {error}"));
+                }
+            }
         }
+    }
+
+    if let Some(message) = invalid_content_length {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
 
     let length = content_length.ok_or_else(|| {
@@ -126,5 +131,44 @@ mod tests {
         let mut cursor = Cursor::new(encoded);
         assert_eq!(read_message(&mut cursor).unwrap(), Some(message));
         assert_eq!(read_message(&mut cursor).unwrap(), None);
+    }
+
+    #[test]
+    fn recovers_after_missing_or_invalid_content_length() {
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        let mut valid_frame = Vec::new();
+        write_message(&mut valid_frame, &message).unwrap();
+
+        for malformed_headers in [
+            b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n".as_slice(),
+            b"Content-Length: invalid\r\nContent-Type: application/json\r\n\r\n".as_slice(),
+        ] {
+            let mut input = malformed_headers.to_vec();
+            input.extend_from_slice(&valid_frame);
+            let mut cursor = Cursor::new(input);
+
+            assert_eq!(
+                read_message(&mut cursor).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+            assert_eq!(read_message(&mut cursor).unwrap(), Some(message.clone()));
+            assert_eq!(read_message(&mut cursor).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn consumes_the_rest_of_an_invalid_content_length_header() {
+        let message = json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"});
+        let mut valid_frame = Vec::new();
+        write_message(&mut valid_frame, &message).unwrap();
+        let mut input = b"Content-Length: invalid\r\nX-Unknown: value\r\n\r\n".to_vec();
+        input.extend_from_slice(&valid_frame);
+
+        let mut cursor = Cursor::new(input);
+        assert_eq!(
+            read_message(&mut cursor).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert_eq!(read_message(&mut cursor).unwrap(), Some(message));
     }
 }

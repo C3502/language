@@ -242,6 +242,118 @@ fn rejects_malformed_did_change_and_keeps_serving() {
 }
 
 #[test]
+fn rejects_invalid_did_change_shapes_atomically() {
+    let source = "const value = \"😀\";\n";
+    let messages = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": URI},
+                "contentChanges": [{"text": "const value = 2;\n"}]
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": URI, "version": 2},
+                "contentChanges": [{"text": 12}]
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": URI, "version": 2},
+                "contentChanges": [{
+                    "range": null,
+                    "text": "const value = 2;\n"
+                }]
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": URI, "version": 2},
+                "contentChanges": [{
+                    "range": {
+                        "start": {"line": 0, "character": 16},
+                        "end": {"line": 0, "character": 18}
+                    },
+                    "text": "ok"
+                }]
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": 0, "character": 7}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ];
+
+    let output = run_session(messages);
+    let log_messages = output
+        .iter()
+        .filter(|message| message.get("method") == Some(&json!("window/logMessage")))
+        .collect::<Vec<_>>();
+    assert_eq!(log_messages.len(), 4);
+    assert!(log_messages.iter().all(|message| {
+        message
+            .pointer("/params/message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| message.contains("didChange"))
+    }));
+
+    let hover = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(2)))
+        .expect("hover response after invalid didChange shapes");
+    assert!(hover
+        .pointer("/result/contents/value")
+        .and_then(Value::as_str)
+        .is_some_and(|value| value.contains("value")));
+
+    let shutdown = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(3)))
+        .expect("shutdown response");
+    assert_eq!(shutdown.get("result"), Some(&Value::Null));
+}
+
+#[test]
 fn serves_signature_help_for_unfinished_calls() {
     let messages = vec![
         json!({
