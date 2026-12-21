@@ -3075,11 +3075,19 @@ impl Document {
             } else {
                 masked_source
             };
-            let analysis = if use_raw_source {
-                Analysis::new(&analysis_source, &source_file)
+            let analysis_file = if use_raw_source {
+                &source_file
             } else {
-                Analysis::new(&analysis_source, &filtered.source_file)
+                &filtered.source_file
             };
+            let mut types = EditorTypes::new();
+            let _ = tsp::check::check_editor_source(
+                analysis_file,
+                &analysis_source,
+                target,
+                &mut types,
+            );
+            let analysis = Analysis::with_types(&analysis_source, analysis_file, &types);
             return Some((analysis_source.clone(), analysis));
         }
 
@@ -3103,11 +3111,15 @@ impl Document {
         } else {
             masked_source
         };
-        let analysis = if use_raw_source {
-            Analysis::new(&analysis_source, &source_file)
+        let analysis_file = if use_raw_source {
+            &source_file
         } else {
-            Analysis::new(&analysis_source, &filtered.source_file)
+            &filtered.source_file
         };
+        let mut types = EditorTypes::new();
+        let _ =
+            tsp::check::check_editor_source(analysis_file, &analysis_source, target, &mut types);
+        let analysis = Analysis::with_types(&analysis_source, analysis_file, &types);
         Some((analysis_source.clone(), analysis))
     }
 

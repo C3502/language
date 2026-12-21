@@ -1574,3 +1574,31 @@ fn inactive_target_spans_report_hints_for_platform_and_architecture() {
         .collect::<Vec<_>>();
     assert_eq!(inactive_lines, [1, 3], "{diagnostics:?}");
 }
+
+#[test]
+fn member_completion_uses_inferred_function_return_type() {
+    let source = concat!(
+        "class Box { count: Number = 0 }\n",
+        "function choose(flag: Boolean) {\n",
+        "  if (flag) { return new Box() }\n",
+        "  return new Box()\n",
+        "}\n",
+        "const count = choose(true).count\n",
+    );
+    let offset = source.find("choose(true).").expect("member access") + "choose(true).".len();
+    let mut server = open(source);
+    let labels = completion_labels(&mut server, source, offset);
+    assert_contains(&labels, &["count"]);
+
+    let incomplete = concat!(
+        "class Box { count: Number = 0 }\n",
+        "function choose(flag: Boolean) {\n",
+        "  if (flag) { return new Box() }\n",
+        "  return new Box()\n",
+        "}\n",
+        "const value = choose(true).\n",
+    );
+    let mut server = open(incomplete);
+    let labels = completion_labels(&mut server, incomplete, incomplete.len() - 1);
+    assert_contains(&labels, &["count"]);
+}
