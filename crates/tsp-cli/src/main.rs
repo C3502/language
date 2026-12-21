@@ -359,8 +359,16 @@ fn run_build(entry: &str, output: Option<&str>, emit: &str, target: CompilationT
     }
 
     let result = match emit {
-        "js" => tsp_backend_js::emit_project(".", &path),
-        "native" => tsp_backend_native::emit_project(".", &path),
+        "js" => tsp_backend_js::emit_project_with_options(
+            ".",
+            &path,
+            &tsp_backend_js::EmitOptions { target },
+        ),
+        "native" => tsp_backend_native::emit_project_with_options(
+            ".",
+            &path,
+            &tsp_backend_native::EmitOptions { target },
+        ),
         _ => unreachable!("clap selects the emit backend"),
     };
     match result {

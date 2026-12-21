@@ -56,8 +56,12 @@ pub fn has_relative_runtime_imports(source_file: &ast::SourceFile) -> bool {
 pub fn load_module_graph(
     entry_path: &Path,
     entry_file: ast::SourceFile,
+    target: tsp::CompilationTarget,
 ) -> Result<Vec<LoadedModule>, Vec<Diagnostic>> {
-    let mut loader = ModuleLoader::default();
+    let mut loader = ModuleLoader {
+        target,
+        ..ModuleLoader::default()
+    };
     let norm_entry = canonical_or_normalise(entry_path);
     loader.visit(norm_entry, Some(entry_file))?;
     loader.finalize();
@@ -100,6 +104,7 @@ pub fn tree_shake_loaded_modules(modules: &[LoadedModule]) -> Vec<LoadedModule> 
 
 #[derive(Default)]
 struct ModuleLoader {
+    target: tsp::CompilationTarget,
     path_to_id: BTreeMap<PathBuf, usize>,
     visiting: BTreeSet<PathBuf>,
     ordered: Vec<LoadedModule>,
@@ -136,7 +141,7 @@ impl ModuleLoader {
 
         let source_file = match preloaded {
             Some(sf) => sf,
-            None => tsp::expand_path(&path)?,
+            None => tsp::expand_project_with_target(".", &path, self.target)?,
         };
 
         let specs = collect_relative_specifiers(&source_file);

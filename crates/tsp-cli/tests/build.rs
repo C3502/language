@@ -161,3 +161,49 @@ fn build_replaces_an_existing_output_file() {
         "temporary files left behind: {leftovers:?}"
     );
 }
+
+#[test]
+fn build_emits_only_declarations_matching_the_requested_target() {
+    let root = temporary_project();
+    fs::write(
+        root.join("targeted.tsp"),
+        r#"import { Console } from "std/process"
+import { Platform, PlatformTarget } from "std"
+
+@Platform(PlatformTarget.Windows)
+function label(): String {
+  return "windows"
+}
+
+@Platform(PlatformTarget.Linux)
+function label(): String {
+  return "linux"
+}
+
+Console.log(label())
+"#,
+    )
+    .expect("write target-specific entry");
+
+    let output = build(
+        &root,
+        &[
+            "targeted.tsp",
+            "--platform",
+            "linux",
+            "--architecture",
+            "x64",
+            "--evaluation",
+            "runtime",
+            "-o",
+            "targeted.mjs",
+        ],
+    );
+    let generated = fs::read_to_string(root.join("targeted.mjs"));
+    let _ = fs::remove_dir_all(&root);
+
+    assert!(output.status.success(), "{output:?}");
+    let generated = generated.expect("targeted build should write output");
+    assert!(generated.contains("\"linux\""), "{generated}");
+    assert!(!generated.contains("\"windows\""), "{generated}");
+}

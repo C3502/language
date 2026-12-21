@@ -32,8 +32,18 @@ use crate::mir::{
 };
 
 /// Options for native code emission.
-#[derive(Debug, Clone, Default)]
-pub struct EmitOptions {}
+#[derive(Debug, Clone, Copy)]
+pub struct EmitOptions {
+    pub target: tsp::CompilationTarget,
+}
+
+impl Default for EmitOptions {
+    fn default() -> Self {
+        Self {
+            target: tsp::CompilationTarget::default(),
+        }
+    }
+}
 
 /// Emits portable LLVM IR for an in-memory source file.
 pub fn emit_module(source: &str, path: &Path) -> Result<String, Vec<Diagnostic>> {
@@ -58,7 +68,10 @@ pub fn emit_module_with_options(
                     ),
                 )]);
             }
-            (tsp::expand_path(path)?, true)
+            (
+                tsp::expand_project_with_target(".", path, _options.target)?,
+                true,
+            )
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (tsp::expand(source)?, false),
         Err(error) => {
@@ -70,7 +83,7 @@ pub fn emit_module_with_options(
         }
     };
     if file_backed && crate::modules::has_relative_runtime_imports(&source_file) {
-        let loaded = crate::modules::load_module_graph(path, source_file)?;
+        let loaded = crate::modules::load_module_graph(path, source_file, _options.target)?;
         return emit_loaded_modules(&loaded, _options);
     }
     emit_source_file(&source_file, _options)
@@ -81,9 +94,18 @@ pub fn emit_project(
     root: impl AsRef<Path>,
     entry: impl AsRef<Path>,
 ) -> Result<String, Vec<Diagnostic>> {
+    emit_project_with_options(root, entry, &EmitOptions::default())
+}
+
+/// Emits a native project for a specific compilation target.
+pub fn emit_project_with_options(
+    root: impl AsRef<Path>,
+    entry: impl AsRef<Path>,
+    options: &EmitOptions,
+) -> Result<String, Vec<Diagnostic>> {
     let source_path = normalise_and_resolve(root.as_ref(), entry.as_ref(), entry.as_ref())?;
     let source = read_source_file(&source_path)?;
-    emit_module(&source, &source_path)
+    emit_module_with_options(&source, &source_path, options)
 }
 
 fn read_source_file(path: &Path) -> Result<String, Vec<Diagnostic>> {

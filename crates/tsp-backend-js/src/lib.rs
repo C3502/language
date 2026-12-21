@@ -99,8 +99,18 @@ const JS_RESERVED_WORDS: &[&str] = &[
 const JS_UNBINDABLE_NAMES: &[&str] = &["arguments", "eval"];
 
 /// Options for JavaScript emission.
-#[derive(Debug, Clone, Default)]
-pub struct EmitOptions {}
+#[derive(Debug, Clone, Copy)]
+pub struct EmitOptions {
+    pub target: tsp::CompilationTarget,
+}
+
+impl Default for EmitOptions {
+    fn default() -> Self {
+        Self {
+            target: tsp::CompilationTarget::default(),
+        }
+    }
+}
 
 /// Emits a JavaScript module for an in-memory source file.
 pub fn emit_module(source: &str, path: &Path) -> Result<String, Vec<Diagnostic>> {
@@ -125,7 +135,7 @@ pub fn emit_module_with_options(
                     ),
                 )]);
             }
-            tsp::expand_path(path)?
+            tsp::expand_project_with_target(".", path, _options.target)?
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => tsp::expand(source)?,
         Err(error) => {
@@ -180,6 +190,15 @@ pub fn emit_project(
     root: impl AsRef<Path>,
     entry: impl AsRef<Path>,
 ) -> Result<String, Vec<Diagnostic>> {
+    emit_project_with_options(root, entry, &EmitOptions::default())
+}
+
+/// Emits a bundled JavaScript project for a specific compilation target.
+pub fn emit_project_with_options(
+    root: impl AsRef<Path>,
+    entry: impl AsRef<Path>,
+    options: &EmitOptions,
+) -> Result<String, Vec<Diagnostic>> {
     let root = root.as_ref();
     let entry = entry.as_ref();
     let entry_path = if entry.is_absolute() {
@@ -189,7 +208,7 @@ pub fn emit_project(
     };
     let mut loaded = Vec::new();
     let mut visited = BTreeSet::new();
-    load_module_graph(&entry_path, &mut visited, &mut loaded)?;
+    load_module_graph(&entry_path, options.target, &mut visited, &mut loaded)?;
     let entry_canonical = std::fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
     let modules_map: BTreeMap<PathBuf, SourceFile> = loaded
         .iter()
@@ -333,6 +352,7 @@ struct LoadedModule {
 
 fn load_module_graph(
     path: &Path,
+    target: tsp::CompilationTarget,
     visited: &mut BTreeSet<PathBuf>,
     out: &mut Vec<LoadedModule>,
 ) -> Result<(), Vec<Diagnostic>> {
@@ -340,7 +360,7 @@ fn load_module_graph(
     if !visited.insert(canonical.clone()) {
         return Ok(());
     }
-    let source_file = tsp::expand_path(path)?;
+    let source_file = tsp::expand_project_with_target(".", path, target)?;
     let base = canonical.parent().unwrap_or(Path::new(".")).to_path_buf();
     for source in relative_sources(&source_file) {
         let Some(dep) = resolve_module_path(&base, &source) else {
@@ -350,7 +370,7 @@ fn load_module_graph(
                 format!("failed to resolve module {source} from {}", path.display()),
             )]);
         };
-        load_module_graph(&dep, visited, out)?;
+        load_module_graph(&dep, target, visited, out)?;
     }
     out.push(LoadedModule {
         path: canonical,
