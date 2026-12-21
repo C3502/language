@@ -29,7 +29,7 @@ function handleMessage(message: Message): string[] {
   if (!('method' in message)) {
     return session.handleMessage(JSON.stringify(message))
   }
-  const methodMessage = message as Message & { method: string; params?: unknown }
+  const methodMessage = message as Message & { method: string, params?: unknown }
   if (methodMessage.method === 'tsp/setVirtualFile') {
     return virtualFileResponse(
       methodMessage,
