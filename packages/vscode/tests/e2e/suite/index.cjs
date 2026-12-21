@@ -249,7 +249,7 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
     'querying TSP quick fixes',
   )
   const quickFix = codeActions.find(action =>
-    action.title === 'Add `type` to import',
+    action.title === 'Add `type` to standard library import',
   )
   assert.ok(
     quickFix,
@@ -258,7 +258,7 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
     }`,
   )
   assert.ok(quickFix.edit, 'Quick fix did not include a WorkspaceEdit.')
-  log('quick fix received: Add `type` to import')
+  log('quick fix received: Add `type` to standard library import')
 
   const astDeclaration = vscode.Uri.joinPath(
     extensionUri,
