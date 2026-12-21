@@ -26,6 +26,8 @@ pub struct MirModule {
     pub value_kinds: BTreeMap<String, MirValueKind>,
     /// Inferred return value kind of each declared function.
     pub function_return_kinds: BTreeMap<String, MirValueKind>,
+    /// Inferred return class of each declared function, when it returns an instance.
+    pub function_return_classes: BTreeMap<String, String>,
     /// Inferred parameter value kinds of each declared function.
     pub function_param_kinds: BTreeMap<String, Vec<MirValueKind>>,
     /// Declared parameter count of each declared function (including rest).
@@ -917,6 +919,7 @@ impl MirBuilder {
         self.module.expression_class_names = std::mem::take(&mut self.expression_class_names);
         self.module.value_kinds = std::mem::take(&mut self.local_value_kinds);
         self.module.function_return_kinds = std::mem::take(&mut self.function_return_kinds);
+        self.module.function_return_classes = std::mem::take(&mut self.function_return_classes);
         self.module.function_param_kinds = std::mem::take(&mut self.function_param_kinds);
         self.module.function_param_counts = std::mem::take(&mut self.function_param_counts);
         self.module.function_has_rest = std::mem::take(&mut self.function_has_rest);
@@ -1602,6 +1605,7 @@ impl MirBuilder {
         // Pre-register built-in `Error` hierarchy so `class MyError extends Error`,
         // `new Error("msg")`, and `catch (e: Error)` work natively.
         self.register_builtin_errors();
+        self.register_string_iterator();
         self.register_overloads(&source_file.statements);
         self.preregister_declarations(&source_file.statements, None);
         let statements = self.lower_statements(&source_file.statements);
@@ -1615,6 +1619,7 @@ impl MirBuilder {
 
     fn lower_loaded_modules(&mut self, modules: &[crate::modules::LoadedModule]) -> LowerResult {
         self.register_builtin_errors();
+        self.register_string_iterator();
         let entry_idx = modules.len().saturating_sub(1);
         for (idx, loaded) in modules.iter().enumerate() {
             let is_entry = idx == entry_idx;
@@ -1932,8 +1937,11 @@ impl MirBuilder {
                 fields: fields.clone(),
                 field_kinds: field_kinds.clone(),
                 field_classes: BTreeMap::new(),
-                methods: BTreeMap::new(),
-                vtable_methods: Vec::new(),
+                methods: BTreeMap::from([(
+                    "toString".to_owned(),
+                    (0, "Error$toString".to_owned(), MirValueKind::String, None),
+                )]),
+                vtable_methods: vec!["Error$toString".to_owned()],
                 getters: BTreeMap::new(),
                 setters: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
@@ -2000,6 +2008,75 @@ impl MirBuilder {
                         expression: store_cause,
                     },
                 ],
+                span: None,
+            }));
+        self.register_builtin_method("Error$toString", "Error_toString", MirValueKind::String);
+    }
+
+    fn register_string_iterator(&mut self) {
+        let name = "$StringIterator";
+        self.class_order.push(name.to_owned());
+        self.classes.insert(
+            name.to_owned(),
+            ClassLayout {
+                class_id: self.class_order.len() as i64,
+                name: name.to_owned(),
+                parent_name: None,
+                parent_id: 0,
+                fields: BTreeMap::from([("text".to_owned(), 0), ("byte".to_owned(), 1)]),
+                field_kinds: BTreeMap::new(),
+                field_classes: BTreeMap::new(),
+                methods: BTreeMap::from([(
+                    "next".to_owned(),
+                    (
+                        0,
+                        "$StringIterator$next".to_owned(),
+                        MirValueKind::Unknown,
+                        None,
+                    ),
+                )]),
+                vtable_methods: vec!["$StringIterator$next".to_owned()],
+                getters: BTreeMap::new(),
+                setters: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                static_methods: BTreeMap::new(),
+                static_getters: BTreeMap::new(),
+                static_setters: BTreeMap::new(),
+                ctor_fn: String::new(),
+                implemented_interfaces: Vec::new(),
+                type_params: Vec::new(),
+                hashable: false,
+            },
+        );
+        self.register_builtin_method(
+            "$StringIterator$next",
+            "StringIterator_next",
+            MirValueKind::Unknown,
+        );
+    }
+
+    fn register_builtin_method(&mut self, name: &str, op: &str, kind: MirValueKind) {
+        let receiver = self.expression_id(MirExpression::Local {
+            name: "$this".to_owned(),
+        });
+        let result = self.stdlib_make_call(op.to_owned(), vec![receiver], kind, None);
+        self.function_param_counts.insert(name.to_owned(), 1);
+        self.function_has_rest.insert(name.to_owned(), false);
+        self.module
+            .statements
+            .push(MirStatement::FunctionDecl(MirFunctionDecl {
+                name: name.to_owned(),
+                parameters: vec!["$this".to_owned()],
+                parameters_optional: vec![false],
+                has_rest: false,
+                is_async: false,
+                type_parameters: Vec::new(),
+                captures: Vec::new(),
+                boxed_locals: BTreeSet::new(),
+                return_type: String::new(),
+                body: vec![MirStatement::Return {
+                    value: Some(result),
+                }],
                 span: None,
             }));
     }
@@ -5906,7 +5983,14 @@ impl MirBuilder {
             }
         }
 
-        self.declare_local(item.clone(), LocalKind::Mutable);
+        let item_kind = if self.infer_expr_value_kind(iterable) == MirValueKind::String
+            || iterator_class.as_deref() == Some("$StringIterator")
+        {
+            MirValueKind::String
+        } else {
+            MirValueKind::Unknown
+        };
+        self.declare_local_with_kind(item.clone(), LocalKind::Mutable, item_kind);
         let mut tail_body = Vec::new();
         if let Some(arr_pat) = destructure_pattern {
             let item_ref = self.expression_id(MirExpression::Local { name: item.clone() });
@@ -8812,7 +8896,9 @@ impl MirBuilder {
                         (MirValueKind::Float, None)
                     }
                     "Object_is" | "Array_isArray" => (MirValueKind::Boolean, None),
-                    "String_fromCharCode" | "String_fromCodePoint" => (MirValueKind::String, None),
+                    "String_fromCharCode" | "String_fromCodePoint" | "String_raw" => {
+                        (MirValueKind::String, None)
+                    }
                     "JSON_stringify" => (MirValueKind::String, None),
                     "Array_from" | "Array_of" => (MirValueKind::Array, None),
                     "Int_getMinValue" | "Int_getMaxValue" => (MirValueKind::Int, None),
@@ -8894,13 +8980,38 @@ impl MirBuilder {
                 }
             };
         let method = property.name.as_str();
+        let receiver_kind = self.infer_expr_value_kind(obj);
+        if let Some(op) = primitive_binary_protocol_operator(receiver_kind, method) {
+            let [ast::CallArgument::Expression(operand)] = arguments else {
+                return None;
+            };
+            let right = self.lower_expression(operand);
+            self.adapt_numeric_literal(right, receiver_kind);
+            return Some(self.expression_id(MirExpression::Binary {
+                op: op.to_owned(),
+                left: obj,
+                right,
+            }));
+        }
+        if let Some(op) = primitive_unary_protocol_operator(receiver_kind, method) {
+            if arguments.is_empty() {
+                return Some(self.expression_id(MirExpression::Unary {
+                    op: op.to_owned(),
+                    operand: obj,
+                }));
+            }
+            return None;
+        }
         let result_kind = match receiver_name {
             "String" => match method {
-                "length" | "indexOf" | "lastIndexOf" => MirValueKind::Int,
+                "length" | "indexOf" | "lastIndexOf" | "compareTo" | "hashCode" => {
+                    MirValueKind::Int
+                }
+                "iterator" => MirValueKind::Unknown,
                 "charCodeAt" | "codePointAt" => MirValueKind::Unknown,
                 "includes" | "startsWith" | "endsWith" => MirValueKind::Boolean,
-                "isWellFormed" => MirValueKind::Boolean,
-                "charAt" | "at" | "slice" | "substring" | "toLowerCase" | "toUpperCase"
+                "isWellFormed" | "equals" => MirValueKind::Boolean,
+                "get" | "charAt" | "at" | "slice" | "substring" | "toLowerCase" | "toUpperCase"
                 | "trim" | "trimStart" | "trimEnd" | "repeat" | "padStart" | "padEnd"
                 | "replace" | "replaceAll" | "concat" | "toString" | "toWellFormed" => {
                     MirValueKind::String
@@ -8925,7 +9036,7 @@ impl MirBuilder {
             },
             "Int" => match method {
                 "toString" => MirValueKind::String,
-                "toInt" => MirValueKind::Int,
+                "toInt" | "compareTo" | "hashCode" => MirValueKind::Int,
                 "toFloat" => MirValueKind::Float,
                 "toInt8" | "toInt16" | "toInt32" | "toUInt8" | "toUInt16" | "toUInt32"
                 | "toUInt64" => MirValueKind::Int,
@@ -8933,12 +9044,14 @@ impl MirBuilder {
             },
             "Float" => match method {
                 "isFinite" | "isNaN" | "isInteger" => MirValueKind::Boolean,
+                "compareTo" | "hashCode" => MirValueKind::Int,
                 "toExponential" | "toFixed" | "toPrecision" | "toString" => MirValueKind::String,
                 "toInt" => MirValueKind::Int,
                 "toFloat" | "toFloat32" => MirValueKind::Float,
                 _ => return None,
             },
             "Boolean" => match method {
+                "hashCode" => MirValueKind::Int,
                 "toString" => MirValueKind::String,
                 _ => return None,
             },
@@ -8997,7 +9110,11 @@ impl MirBuilder {
             ("Array", "toReversed" | "toSorted" | "toSpliced") => None,
             _ => None,
         };
-        Some(self.stdlib_make_call(op, args, result_kind, stdkind))
+        let call = self.stdlib_make_call(op, args, result_kind, stdkind);
+        if (receiver_name, method) == ("String", "iterator") {
+            self.expression_class_names[call.0] = Some("$StringIterator".to_owned());
+        }
+        Some(call)
     }
 
     fn try_lower_operator_overload(
@@ -9143,6 +9260,36 @@ impl MirBuilder {
         let index = self.destructure_counter;
         self.destructure_counter += 1;
         format!("$match_subject_{index}")
+    }
+}
+
+fn primitive_binary_protocol_operator(kind: MirValueKind, method: &str) -> Option<&'static str> {
+    use MirValueKind::{Boolean, Float, Int, String};
+    match (kind, method) {
+        (Int | Float | Boolean, "equals") => Some("=="),
+        (Int | Float | String, "add") => Some("+"),
+        (Int | Float, "subtract") => Some("-"),
+        (Int | Float, "multiply") => Some("*"),
+        (Int | Float, "divide") => Some("/"),
+        (Int | Float, "remainder") => Some("%"),
+        (Int | Float, "exponentiate") => Some("**"),
+        (Int, "bitwiseAnd") => Some("&"),
+        (Int, "bitwiseOr") => Some("|"),
+        (Int, "bitwiseXor") => Some("^"),
+        (Int, "leftShift") => Some("<<"),
+        (Int, "rightShift") => Some(">>"),
+        (Int, "unsignedRightShift") => Some(">>>"),
+        _ => None,
+    }
+}
+
+fn primitive_unary_protocol_operator(kind: MirValueKind, method: &str) -> Option<&'static str> {
+    match (kind, method) {
+        (MirValueKind::Int | MirValueKind::Float, "positive") => Some("+"),
+        (MirValueKind::Int | MirValueKind::Float, "negate") => Some("-"),
+        (MirValueKind::Int, "bitwiseNot") => Some("~"),
+        (MirValueKind::Boolean, "not") => Some("!"),
+        _ => None,
     }
 }
 

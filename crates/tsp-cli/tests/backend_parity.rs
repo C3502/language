@@ -308,6 +308,24 @@ main()
 }
 
 #[test]
+fn parity_string_raw_templates() {
+    assert_parity(
+        "string-raw",
+        r#"import { Console } from "std/process"
+
+class Template {
+  constructor(public raw: String[]) {}
+}
+
+let template = new Template(["a\\n", "b", "c"])
+Console.log(String.raw(template, 7, true))
+Console.log(String.raw(template, "x"))
+"#,
+        "a\\n7btruec\na\\nxbc\n",
+    );
+}
+
+#[test]
 fn parity_floating_point_arithmetic() {
     assert_parity(
         "floats",
@@ -2181,8 +2199,14 @@ e.name = "Custom"
 e.message = "changed"
 e.cause = undefined
 Console.log(e.name, e.message, e.toString(), e.cause == undefined)
+e.name = ""
+Console.log("[" + e.toString() + "]")
+e.message = ""
+Console.log("[" + e.toString() + "]")
+e.name = "Custom"
+Console.log(e.toString(), new Error().toString())
 "#,
-        "true true true\na💡\nouter Error Error: outer\ntrue root\nCustom changed Custom: changed true\n",
+        "true true true\na💡\nouter Error Error: outer\ntrue root\nCustom changed Custom: changed true\n[changed]\n[]\nCustom Error\n",
     );
 }
 

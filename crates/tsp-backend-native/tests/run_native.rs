@@ -162,6 +162,165 @@ Console.log(
 }
 
 #[test]
+fn formats_string_raw_templates_and_substitutions() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import type { IndexedArraySource } from "std/collections"
+
+class Template {
+  constructor(public raw: String[]) {}
+}
+
+let template = new Template(["a\\n", "b", "c"])
+Console.log(String.raw(template, 7, true))
+Console.log(String.raw(template, "x"))
+
+class Source implements IndexedArraySource<String> {
+  constructor(private values: String[]) {}
+
+  get length(): Int {
+    return this.values.length
+  }
+
+  get(index: Int): String {
+    return this.values[index]
+  }
+}
+
+class SourceTemplate {
+  constructor(public raw: Source) {}
+}
+
+let sourceTemplate = new SourceTemplate(new Source(["x", "y"]))
+Console.log(String.raw(sourceTemplate, 9))
+"#,
+        "a\\n7btruec\na\\nxbc\nx9y\n",
+    );
+}
+
+#[test]
+fn calls_int_and_boolean_protocols_on_primitives() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Ordering } from "std/operator"
+
+function receiver(): Int {
+  Console.log("receiver")
+  return 7
+}
+function operand(): Int {
+  Console.log("operand")
+  return 2
+}
+
+Console.log(receiver().add(operand()).subtract(3).multiply(5).divide(2).remainder(4).exponentiate(3))
+Console.log((85).bitwiseAnd(15), (80).bitwiseOr(5), (85).bitwiseXor(15))
+Console.log((1).leftShift(10), (-16).rightShift(2), (-16).unsignedRightShift(2))
+Console.log((5).positive(), (5).negate(), (5).bitwiseNot())
+Console.log((7).equals(7), (7).equals(2), (7).hashCode() == (7).hashCode())
+Console.log((-1).compareTo(1) == Ordering.Less, (1).compareTo(1) == Ordering.Equal, (2).compareTo(1) == Ordering.Greater)
+Console.log(true.not(), false.not().not(), true.equals(false), false.equals(false))
+Console.log(true.hashCode() == true.not().not().hashCode())
+"#,
+        "receiver\noperand\n27\n5 85 90\n1024 -4 4611686018427387900\n5 -5 -6\ntrue false true\ntrue true true\nfalse false false true\ntrue\n",
+    );
+}
+
+#[test]
+fn calls_float_protocols_with_ieee_equality_and_ordering() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Ordering } from "std/operator"
+
+let nan = Float.getNaN()
+let infinity = Float.getPositiveInfinity()
+let zero = 0.0
+let negative = zero.negate()
+Console.log((1.5).add(2.5).subtract(1).multiply(2.5).divide(1.5).remainder(3.0).exponentiate(2.0))
+Console.log(nan.equals(nan), nan == nan, zero.equals(negative), zero.hashCode() == negative.hashCode())
+Console.log((1.0).divide(negative).equals(Float.getNegativeInfinity()))
+Console.log(nan.compareTo(infinity) == Ordering.Unordered, infinity.compareTo(nan) == Ordering.Unordered)
+Console.log(zero.compareTo(negative) == Ordering.Equal, infinity.compareTo(negative) == Ordering.Greater)
+Console.log((1.5).positive().compareTo(2) == Ordering.Less, nan < zero, nan >= zero)
+"#,
+        "4\nfalse false true true\ntrue\ntrue true\ntrue true\ntrue false false\n",
+    );
+}
+
+#[test]
+fn calls_string_protocols_with_utf16_order_and_code_point_iteration() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { IteratorResult } from "std/collections"
+import { Ordering } from "std/operator"
+
+let text = "A".add("é😀")
+let same = String.fromCodePoint(65, 233, 128512)
+Console.log(text.equals(same), text.equals("Aé"), text.hashCode() == same.hashCode())
+Console.log(text.get(1), text[1], "".compareTo(text) == Ordering.Less)
+Console.log("😀".compareTo("\ue000") == Ordering.Less, "😀" < "\ue000", text.compareTo(same) == Ordering.Equal)
+let one = text.iterator()
+let two = text.iterator()
+const first = (): String => {
+  return match (one.next()) {
+    IteratorResult.Yield(value) => value,
+    IteratorResult.Done(_) => "done",
+  }
+}
+Console.log(first(), first())
+let rest = ""
+for (const value of one) {
+  rest = rest.add(value)
+}
+Console.log(rest, first(), first())
+let replay = ""
+for (const value of two) {
+  replay = replay.add("[").add(value).add("]")
+}
+Console.log(replay)
+Console.log(match ("".iterator().next()) {
+  IteratorResult.Yield(_) => "unexpected",
+  IteratorResult.Done(_) => "done"
+})
+"#,
+        "true false true\né é true\ntrue true true\nA é\n😀 done done\n[A][é][😀]\ndone\n",
+    );
+}
+
+#[test]
+fn formats_error_with_current_fields_and_preserves_cause() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Derived extends Error {
+  constructor(cause: Error) {
+    super("derived", cause)
+    this.name = ""
+  }
+}
+function format(error: Error): String {
+  return error.toString()
+}
+
+let cause = new Error("root")
+let error = new Error("outer", cause)
+Console.log(format(error), error.cause == cause)
+error.name = ""
+Console.log("[" + error.toString() + "]")
+error.message = ""
+Console.log("[" + error.toString() + "]")
+error.name = "Custom"
+Console.log(format(error), format(new Error()))
+let child = new Derived(cause)
+Console.log(format(child), child.cause == cause)
+error.cause = undefined
+Console.log(error.cause == undefined)
+"#,
+        "Error: outer true\n[outer]\n[]\nCustom Error\nderived true\ntrue\n",
+    );
+}
+
+#[test]
 fn dispatches_top_level_function_overloads_without_duplicate_symbols() {
     assert_native_stdout(
         r#"import { Console } from "std/process"

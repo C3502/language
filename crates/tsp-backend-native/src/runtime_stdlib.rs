@@ -289,6 +289,110 @@ entry:
   ret i64 %step
 }
 
+; Valid supplementary scalars sort after U+D7FF and before U+E000 in UTF-16.
+; Within each of those groups, scalar order is the same as UTF-16 order.
+define internal i64 @tsp_utf16_sort_key(i64 %point) {
+entry:
+  %above_surrogates = icmp uge i64 %point, 57344
+  %bmp = icmp ule i64 %point, 65535
+  %shift = and i1 %above_surrogates, %bmp
+  %shifted = add i64 %point, 1114112
+  %key = select i1 %shift, i64 %shifted, i64 %point
+  ret i64 %key
+}
+
+; Return -1, 0 or 1. Both inputs satisfy native's NUL-terminated UTF-8 ABI.
+define internal i32 @tsp_string_compare_utf16(ptr %left, ptr %right) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next_i, %advance ]
+  %left_ptr = getelementptr inbounds i8, ptr %left, i64 %i
+  %right_ptr = getelementptr inbounds i8, ptr %right, i64 %i
+  %a = call i64 @tsp_utf8_code_point(ptr %left_ptr, i64 0)
+  %b = call i64 @tsp_utf8_code_point(ptr %right_ptr, i64 0)
+  %same = icmp eq i64 %a, %b
+  br i1 %same, label %equal, label %ordered
+ordered:
+  %ak = call i64 @tsp_utf16_sort_key(i64 %a)
+  %bk = call i64 @tsp_utf16_sort_key(i64 %b)
+  %less = icmp ult i64 %ak, %bk
+  %result = select i1 %less, i32 -1, i32 1
+  ret i32 %result
+equal:
+  %end = icmp eq i64 %a, 0
+  br i1 %end, label %done, label %advance
+advance:
+  %width = call i64 @tsp_utf8_width(ptr %left_ptr, i64 0)
+  %next_i = add i64 %i, %width
+  br label %loop
+done:
+  ret i32 0
+}
+
+define internal i64 @tsp_string_hash(ptr %text) {
+entry:
+  br label %loop
+loop:
+  %cursor = phi ptr [ %text, %entry ], [ %next, %advance ]
+  %hash = phi i64 [ 0, %entry ], [ %updated, %advance ]
+  %byte = load i8, ptr %cursor
+  %end = icmp eq i8 %byte, 0
+  br i1 %end, label %done, label %advance
+advance:
+  %word = zext i8 %byte to i64
+  %scaled = mul i64 %hash, 31
+  %updated = add i64 %scaled, %word
+  %next = getelementptr inbounds i8, ptr %cursor, i64 1
+  br label %loop
+done:
+  ret i64 %hash
+}
+
+; The cursor stores the original string and its byte offset. Each step walks
+; one code point without rescanning the string from the beginning.
+@.tsp_string_iterator_done = private constant [2 x i64] [i64 1, i64 0]
+
+define internal i64 @tsp_string_iterator_new(ptr %text, i64 %class_id, ptr %vtable) {
+entry:
+  %cursor = call ptr @tsp_alloc(i64 32)
+  store i64 %class_id, ptr %cursor
+  %vt = getelementptr inbounds i64, ptr %cursor, i64 1
+  store ptr %vtable, ptr %vt
+  %source = getelementptr inbounds i64, ptr %cursor, i64 2
+  store ptr %text, ptr %source
+  %offset = getelementptr inbounds i64, ptr %cursor, i64 3
+  store i64 0, ptr %offset
+  %word = ptrtoint ptr %cursor to i64
+  ret i64 %word
+}
+
+define internal i64 @tsp_string_iterator_next(i64 %word) {
+entry:
+  %cursor = inttoptr i64 %word to ptr
+  %source = getelementptr inbounds i64, ptr %cursor, i64 2
+  %text = load ptr, ptr %source
+  %offset = getelementptr inbounds i64, ptr %cursor, i64 3
+  %i = load i64, ptr %offset
+  %start = getelementptr inbounds i8, ptr %text, i64 %i
+  %byte = load i8, ptr %start
+  %end = icmp eq i8 %byte, 0
+  br i1 %end, label %done, label %yield
+done:
+  ret i64 ptrtoint (ptr @.tsp_string_iterator_done to i64)
+yield:
+  %width = call i64 @tsp_utf8_width(ptr %start, i64 0)
+  %point = call ptr @tsp_string_new_len(ptr %start, i64 %width)
+  %next = add i64 %i, %width
+  store i64 %next, ptr %offset
+  %result = call ptr @tsp_alloc(i64 16)
+  store i64 0, ptr %result
+  %payload = getelementptr inbounds i64, ptr %result, i64 1
+  store ptr %point, ptr %payload
+  %result_word = ptrtoint ptr %result to i64
+  ret i64 %result_word
+}
+
 define internal ptr @tsp_utf8_encode(i64 %cp) {
 entry:
   %one = icmp ule i64 %cp, 127
@@ -462,6 +566,79 @@ append:
 done:
   %result = load ptr, ptr %out
   ret ptr %result
+}
+
+define internal ptr @tsp_string_raw(
+  ptr %raw,
+  i64 %raw_mode,
+  ptr %length_thunk,
+  ptr %get_thunk,
+  ptr %substitutions
+) {
+entry:
+  %substitution_len = load i64, ptr %substitutions
+  %result = alloca ptr
+  %index = alloca i64
+  store ptr @.tsp_empty_str, ptr %result
+  store i64 0, ptr %index
+  %is_array = icmp eq i64 %raw_mode, 1
+  br i1 %is_array, label %array_length, label %source_length
+array_length:
+  %array_raw_len = load i64, ptr %raw
+  br label %have_length
+source_length:
+  %length_args = alloca [1 x i64]
+  %length_receiver = getelementptr inbounds i64, ptr %length_args, i64 0
+  %raw_word_for_length = ptrtoint ptr %raw to i64
+  store i64 %raw_word_for_length, ptr %length_receiver
+  %source_raw_len = call i64 %length_thunk(ptr null, i64 1, ptr %length_receiver)
+  br label %have_length
+have_length:
+  %raw_len = phi i64 [ %array_raw_len, %array_length ], [ %source_raw_len, %source_length ]
+  br label %loop
+loop:
+  %i = load i64, ptr %index
+  %more = icmp slt i64 %i, %raw_len
+  br i1 %more, label %append_raw, label %done
+append_raw:
+  %raw_offset = add i64 %i, 1
+  br i1 %is_array, label %array_value, label %source_value
+array_value:
+  %array_slot = getelementptr inbounds i64, ptr %raw, i64 %raw_offset
+  %array_word = load i64, ptr %array_slot
+  br label %have_value
+source_value:
+  %get_args = alloca [2 x i64]
+  %get_receiver = getelementptr inbounds i64, ptr %get_args, i64 0
+  %raw_word_for_get = ptrtoint ptr %raw to i64
+  store i64 %raw_word_for_get, ptr %get_receiver
+  %index_arg = getelementptr inbounds i64, ptr %get_args, i64 1
+  store i64 %i, ptr %index_arg
+  %source_word = call i64 %get_thunk(ptr null, i64 2, ptr %get_receiver)
+  br label %have_value
+have_value:
+  %raw_word = phi i64 [ %array_word, %array_value ], [ %source_word, %source_value ]
+  %raw_text = inttoptr i64 %raw_word to ptr
+  %current = load ptr, ptr %result
+  %with_raw = call ptr @tsp_string_concat(ptr %current, ptr %raw_text)
+  store ptr %with_raw, ptr %result
+  %has_substitution = icmp slt i64 %i, %substitution_len
+  br i1 %has_substitution, label %append_substitution, label %advance
+append_substitution:
+  %sub_offset = add i64 %i, 1
+  %sub_slot = getelementptr inbounds i64, ptr %substitutions, i64 %sub_offset
+  %sub_word = load i64, ptr %sub_slot
+  %sub_text = inttoptr i64 %sub_word to ptr
+  %with_substitution = call ptr @tsp_string_concat(ptr %with_raw, ptr %sub_text)
+  store ptr %with_substitution, ptr %result
+  br label %advance
+advance:
+  %next = add i64 %i, 1
+  store i64 %next, ptr %index
+  br label %loop
+done:
+  %joined = load ptr, ptr %result
+  ret ptr %joined
 }
 
 define internal ptr @tsp_string_code_unit_string(ptr %s, i64 %idx) {
