@@ -28,6 +28,7 @@ enum CliCommand {
         entry: String,
         output: Option<String>,
         emit: String,
+        target: CompilationTarget,
     },
     Lsp,
 }
@@ -50,7 +51,8 @@ fn main() -> ExitCode {
             entry,
             output,
             emit,
-        } => run_build(&entry, output.as_deref(), &emit),
+            target,
+        } => run_build(&entry, output.as_deref(), &emit, target),
         CliCommand::Lsp => run_lsp(),
     }
 }
@@ -94,6 +96,7 @@ where
                 .get_one::<String>("emit")
                 .expect("clap provides the default backend")
                 .clone(),
+            target: target_from_matches(matches),
         }),
         Some(("lsp", _)) => Ok(CliCommand::Lsp),
         _ => unreachable!("clap requires a known subcommand"),
@@ -158,7 +161,8 @@ fn cli() -> ClapCommand {
                         .value_name("backend")
                         .default_value("js")
                         .value_parser(["js", "native"]),
-                ),
+                )
+                .args(target_arguments()),
         )
         .subcommand(ClapCommand::new("lsp").about("Run the TSP language server over stdio"))
 }
@@ -328,7 +332,7 @@ fn run_lsp() -> ExitCode {
     }
 }
 
-fn run_build(entry: &str, output: Option<&str>, emit: &str) -> ExitCode {
+fn run_build(entry: &str, output: Option<&str>, emit: &str, target: CompilationTarget) -> ExitCode {
     debug_assert!(
         emit == "js" || emit == "native",
         "clap restricts --emit to the supported backends"
@@ -350,7 +354,7 @@ fn run_build(entry: &str, output: Option<&str>, emit: &str) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Err(exit_code) = check_build_project(entry, &path, &source) {
+    if let Err(exit_code) = check_build_project(entry, &path, &source, target) {
         return exit_code;
     }
 
@@ -434,9 +438,13 @@ fn link_native_llvm_ir(llvm_ir: &str, output: &Path) -> ExitCode {
 /// Runs the full frontend pipeline over the entry and its transitive
 /// dependencies before any code is generated, so a build never emits output
 /// for a project that `tsp check` would reject.
-fn check_build_project(entry: &str, path: &Path, source: &str) -> Result<(), ExitCode> {
-    let (files, load_errors) =
-        check_project_files_with_target(&[path.to_path_buf()], CompilationTarget::default());
+fn check_build_project(
+    entry: &str,
+    path: &Path,
+    source: &str,
+    target: CompilationTarget,
+) -> Result<(), ExitCode> {
+    let (files, load_errors) = check_project_files_with_target(&[path.to_path_buf()], target);
 
     let mut failed = !load_errors.is_empty();
     for diagnostic in &load_errors {
@@ -839,6 +847,7 @@ mod tests {
                 entry: "app.tsp".to_owned(),
                 output: None,
                 emit: "js".to_owned(),
+                target: CompilationTarget::default(),
             }
         );
         assert_eq!(
@@ -847,6 +856,31 @@ mod tests {
                 entry: "app.tsp".to_owned(),
                 output: Some("app.mjs".to_owned()),
                 emit: "js".to_owned(),
+                target: CompilationTarget::default(),
+            }
+        );
+        assert_eq!(
+            parse_arguments([
+                "tsp",
+                "build",
+                "app.tsp",
+                "--platform",
+                "linux",
+                "--architecture",
+                "arm64",
+                "--evaluation",
+                "compile-time",
+            ])
+            .unwrap(),
+            CliCommand::Build {
+                entry: "app.tsp".to_owned(),
+                output: None,
+                emit: "js".to_owned(),
+                target: CompilationTarget {
+                    platform: Platform::Linux,
+                    architecture: Architecture::ARM64,
+                    evaluation: EvaluationPhase::CompileTime,
+                },
             }
         );
         assert!(parse_arguments(["tsp", "build", "app.tsp", "--emit", "wasm"]).is_err());
