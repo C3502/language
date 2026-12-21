@@ -83,6 +83,19 @@ Console.log("Hello, world!")
 }
 
 #[test]
+fn supports_standard_library_alias_and_namespace_imports() {
+    let source = r#"import { Console as Log } from "std/process"
+import * as Process from "std/process"
+import * as Standard from "std"
+
+Log.log(Process.Console === Log, Standard.Int.getMaxValue().toString())
+"#;
+    let javascript = emit_module(source, std::path::Path::new("std-imports.tsp"))
+        .expect("standard-library aliases should emit");
+    assert_node_stdout(&javascript, "true 9223372036854775807\n");
+}
+
+#[test]
 fn runs_hello_world_when_globals_are_shadowed() {
     let source = r#"import { Console } from "std/process"
 
@@ -768,7 +781,7 @@ fn runs_dynamic_import_of_a_module_only_referenced_dynamically() {
             "import { Console } from \"std/process\"\n",
             "import { Promise } from \"std/async\"\n",
             "async function main(): Promise<void, Error> {\n",
-            "  const lazy = await import(\"./lazy\")\n",
+            "  const lazy = await import(\"./\" + \"lazy\")\n",
             "  Console.log(lazy.value.toString() + \"|\" + lazy.greet(\"tsp\"))\n",
             "}\n",
             "main()\n",

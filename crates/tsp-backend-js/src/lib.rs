@@ -681,9 +681,9 @@ fn collect_dynamic_import_from_expression(
     use tsp::ast::ExpressionKind;
     match &expression.kind {
         ExpressionKind::Import(import) => {
-            if let ExpressionKind::StringLiteral(literal) = &import.argument.kind {
-                if literal.value.starts_with('.') && !out.contains(&literal.value) {
-                    out.push(literal.value.clone());
+            if let Some(source) = static_string_expression(&import.argument) {
+                if source.starts_with('.') && !out.contains(&source) {
+                    out.push(source);
                 }
             }
             collect_dynamic_import_from_expression(&import.argument, out);
@@ -835,6 +835,35 @@ fn collect_dynamic_import_from_expression(
         | ExpressionKind::Super
         | ExpressionKind::Quote(_)
         | ExpressionKind::Annotation(_) => {}
+    }
+}
+
+fn static_string_expression(expression: &tsp::ast::Expression) -> Option<String> {
+    use tsp::ast::{BinaryOperator, ExpressionKind};
+
+    match &expression.kind {
+        ExpressionKind::StringLiteral(literal) => Some(literal.value.clone()),
+        ExpressionKind::Parenthesized(inner)
+        | ExpressionKind::As {
+            expression: inner, ..
+        } => static_string_expression(inner),
+        ExpressionKind::Binary {
+            left,
+            operator: BinaryOperator::Add,
+            right,
+        } => Some(format!(
+            "{}{}",
+            static_string_expression(left)?,
+            static_string_expression(right)?
+        )),
+        ExpressionKind::Template(template) if template.expressions.is_empty() => Some(
+            template
+                .quasis
+                .iter()
+                .map(|quasi| quasi.raw.as_str())
+                .collect(),
+        ),
+        _ => None,
     }
 }
 

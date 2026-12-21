@@ -585,19 +585,34 @@ impl Emitter {
             self.emit_local_module_binding(source, declaration);
             return;
         }
-        if declaration.default_import.is_some() {
+        let standard_library = source == crate::PROCESS_MODULE
+            || source == "std"
+            || source == "std/index"
+            || source == "std/operator"
+            || source == "std/collections"
+            || source == "std/async"
+            || source == "std/binary"
+            || source == "std/utils";
+        if !standard_library && declaration.default_import.is_some() {
             self.unsupported(declaration.span, "默认导入");
             return;
         }
-        if declaration.namespace_import.is_some() {
+        if !standard_library && declaration.namespace_import.is_some() {
             self.unsupported(declaration.span, "命名空间导入");
             return;
         }
-        if declaration.named_imports.is_empty() {
+        if declaration.named_imports.is_empty()
+            && declaration.default_import.is_none()
+            && declaration.namespace_import.is_none()
+        {
             self.unsupported(declaration.span, "空的具名导入列表");
             return;
         }
         if source == crate::PROCESS_MODULE {
+            if let Some(namespace) = &declaration.namespace_import {
+                self.check_binding_name(namespace);
+                self.line(&format!("const {} = {{ Console }};", namespace.name));
+            }
             for specifier in &declaration.named_imports {
                 if specifier.is_type_only {
                     continue;
@@ -618,7 +633,8 @@ impl Emitter {
                 }
                 if let Some(local) = &specifier.local {
                     if local.name != "Console" {
-                        self.unsupported(specifier.span, "重命名 \u{60}Console\u{60} 导入");
+                        self.check_binding_name(local);
+                        self.line(&format!("const {} = Console;", local.name));
                     }
                 }
             }
@@ -718,6 +734,29 @@ impl Emitter {
                 return;
             }
         };
+        if declaration.default_import.is_some() {
+            self.unsupported(declaration.span, "标准库默认导入");
+            return;
+        }
+        if let Some(namespace) = &declaration.namespace_import {
+            self.check_binding_name(namespace);
+            match module {
+                crate::PROCESS_MODULE => {
+                    self.line(&format!("const {} = {{ Console }};", namespace.name));
+                }
+                "std/operator" => {
+                    let ordering = self.need(ORDERING);
+                    self.line(&format!(
+                        "const {} = {{ Ordering: {ordering} }};",
+                        namespace.name
+                    ));
+                }
+                _ => {
+                    let std = self.need(STD);
+                    self.line(&format!("const {} = {std};", namespace.name));
+                }
+            }
+        }
         if module == "std/operator"
             && !declaration.named_imports.is_empty()
             && declaration.named_imports.iter().all(|specifier| {
@@ -2587,15 +2626,18 @@ impl Emitter {
             // Bundled modules are already evaluated in dependency order and
             // bound to their module variable, so a literal relative dynamic
             // import resolves to that namespace without re-evaluation.
-            if let ExpressionKind::StringLiteral(literal) = &import.argument.kind {
-                if literal.value.starts_with('.') {
-                    let module_var = self.relative_module_var(&literal.value);
+            if let Some(source) = crate::static_string_expression(&import.argument) {
+                if source.starts_with('.') {
+                    let module_var = self.relative_module_var(&source);
                     if module_var != "void 0" {
                         return format!("Promise.resolve({module_var})");
                     }
                 }
             }
-            self.unsupported(span, "打包模式下的动态 import 表达式（需要字面量相对路径）");
+            self.unsupported(
+                span,
+                "打包模式下的动态 import 表达式（需要编译期常量相对路径）",
+            );
             return "Promise.resolve(void 0)".to_owned();
         }
         // Single-file emission: defer to the host's native dynamic import,
