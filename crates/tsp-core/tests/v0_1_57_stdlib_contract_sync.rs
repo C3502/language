@@ -410,13 +410,8 @@ fn confirmed_contract_signatures_match_the_spec() {
     let length = contract_member(array, "length", false).unwrap().1;
     assert_eq!(length.signature, "readonly length: Int");
     assert!(length.readonly);
-    assert_method_signature("Array", "get", false, "get(index: Index): Output");
-    assert_method_signature(
-        "Array",
-        "set",
-        false,
-        "set(index: Index, value: Value): void",
-    );
+    assert_method_signature("Array", "get", false, "get(index: Int): T");
+    assert_method_signature("Array", "set", false, "set(index: Int, value: T): void");
 
     let map = type_contract_for_export("std/collections", "Map").unwrap();
     assert_eq!(map.bases, ["ReadonlyMap"]);
