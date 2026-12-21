@@ -943,6 +943,26 @@ function %current_fn_targ_d%(index) {
       parse(text) { return parseFloatPromise(text, g.Math.fround); },
     },
   };
+  const hashString = (text) => {
+    let hash = 0n;
+    for (let index = 0; index < text.length; index += 1) {
+      hash = %int%.normalize(hash * 31n + BigInt(text.charCodeAt(index)));
+    }
+    return hash;
+  };
+  const hashFloat = (value) => {
+    if (g.Number.isNaN(value) || value === 0) return 0n;
+    const buffer = new g.ArrayBuffer(8);
+    const view = new g.DataView(buffer);
+    view.setFloat64(0, value, true);
+    const bits = view.getBigUint64(0, true);
+    return %int%.normalize(bits ^ (bits >> 32n));
+  };
+  const compare = (left, right) => {
+    if (left < right) return 0;
+    if (left > right) return 2;
+    return 1;
+  };
   const nativeBigIntToString = g.BigInt.prototype.toString;
   const nativeNumberToExponential = g.Number.prototype.toExponential;
   const nativeNumberToFixed = g.Number.prototype.toFixed;
@@ -950,6 +970,7 @@ function %current_fn_targ_d%(index) {
   const nativeNumberToString = g.Number.prototype.toString;
   const nativeStringFromCharCode = g.String.fromCharCode;
   const nativeStringFromCodePoint = g.String.fromCodePoint;
+  const nativeStringRaw = g.String.raw;
   const nativeStringCharAt = g.String.prototype.charAt;
   const nativeStringCharCodeAt = g.String.prototype.charCodeAt;
   const nativeStringCodePointAt = g.String.prototype.codePointAt;
@@ -982,8 +1003,30 @@ function %current_fn_targ_d%(index) {
   const nativeMathClz32 = g.Math.clz32;
   const nativeRegExpEscape = g.RegExp.escape;
   replace(g.BigInt.prototype, "toString", function (radix) {
-    return nativeBigIntToString.call(this, radix === void 0 ? void 0 : asNumber(radix));
+    const base = radix === void 0 ? void 0 : asNumber(radix);
+    if (base !== void 0 && (!g.Number.isInteger(base) || base < 2 || base > 36)) {
+      %trap%("radix must be between 2 and 36");
+    }
+    return nativeBigIntToString.call(this, base);
   });
+  replace(g.BigInt.prototype, "add", function (operand) { return %int%.binary("+", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "subtract", function (operand) { return %int%.binary("-", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "multiply", function (operand) { return %int%.binary("*", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "divide", function (operand) { return %int%.binary("/", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "remainder", function (operand) { return %int%.binary("%", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "exponentiate", function (operand) { return %int%.binary("**", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "bitwiseAnd", function (operand) { return %int%.binary("&", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "bitwiseOr", function (operand) { return %int%.binary("|", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "bitwiseXor", function (operand) { return %int%.binary("^", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "leftShift", function (operand) { return %int%.binary("<<", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "rightShift", function (operand) { return %int%.binary(">>", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "unsignedRightShift", function (operand) { return %int%.binary(">>>", g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "positive", function () { return g.BigInt(this); });
+  replace(g.BigInt.prototype, "negate", function () { return %int%.negate(g.BigInt(this)); });
+  replace(g.BigInt.prototype, "bitwiseNot", function () { return %int%.normalize(~g.BigInt(this)); });
+  replace(g.BigInt.prototype, "equals", function (operand) { return g.BigInt(this) === operand; });
+  replace(g.BigInt.prototype, "compareTo", function (operand) { return compare(g.BigInt(this), operand); });
+  replace(g.BigInt.prototype, "hashCode", function () { return g.BigInt(this); });
   replace(g.BigInt.prototype, "toFloat", function () { return g.Number(this); });
   replace(g.BigInt.prototype, "toInt", function () { return %int%.convert(this, %int%.MIN, %int%.MAX, "Int"); });
   replace(g.BigInt.prototype, "toInt8", function () { return %int%.convert(this, -128n, 127n, "Int8"); });
@@ -996,17 +1039,84 @@ function %current_fn_targ_d%(index) {
   replace(g.Number.prototype, "isFinite", function () { return g.Number.isFinite(this); });
   replace(g.Number.prototype, "isNaN", function () { return g.Number.isNaN(this); });
   replace(g.Number.prototype, "isInteger", function () { return g.Number.isInteger(this); });
-  replace(g.Number.prototype, "toExponential", function (digits) { return nativeNumberToExponential.call(this, digits === void 0 ? void 0 : asNumber(digits)); });
-  replace(g.Number.prototype, "toFixed", function (digits) { return nativeNumberToFixed.call(this, digits === void 0 ? void 0 : asNumber(digits)); });
-  replace(g.Number.prototype, "toPrecision", function (digits) { return nativeNumberToPrecision.call(this, digits === void 0 ? void 0 : asNumber(digits)); });
-  replace(g.Number.prototype, "toString", function (radix) { return nativeNumberToString.call(this, radix === void 0 ? void 0 : asNumber(radix)); });
+  replace(g.Number.prototype, "toExponential", function (digits) {
+    const value = g.Number(this);
+    const fractionDigits = digits === void 0 ? void 0 : asNumber(digits);
+    if (fractionDigits !== void 0 && g.Number.isFinite(value) &&
+        (!g.Number.isInteger(fractionDigits) || fractionDigits < 0 || fractionDigits > 100)) {
+      %trap%("fractionDigits must be between 0 and 100");
+    }
+    return nativeNumberToExponential.call(value, fractionDigits);
+  });
+  replace(g.Number.prototype, "toFixed", function (digits) {
+    const value = g.Number(this);
+    const fractionDigits = digits === void 0 ? void 0 : asNumber(digits);
+    if (fractionDigits !== void 0 && g.Number.isFinite(value) &&
+        (!g.Number.isInteger(fractionDigits) || fractionDigits < 0 || fractionDigits > 100)) {
+      %trap%("fractionDigits must be between 0 and 100");
+    }
+    return nativeNumberToFixed.call(value, fractionDigits);
+  });
+  replace(g.Number.prototype, "toPrecision", function (digits) {
+    const value = g.Number(this);
+    const precision = digits === void 0 ? void 0 : asNumber(digits);
+    if (precision !== void 0 && g.Number.isFinite(value) &&
+        (!g.Number.isInteger(precision) || precision < 1 || precision > 100)) {
+      %trap%("precision must be between 1 and 100");
+    }
+    return nativeNumberToPrecision.call(value, precision);
+  });
+  replace(g.Number.prototype, "toString", function (radix) {
+    const base = radix === void 0 ? void 0 : asNumber(radix);
+    if (base !== void 0 && (!g.Number.isInteger(base) || base < 2 || base > 36)) {
+      %trap%("radix must be between 2 and 36");
+    }
+    return nativeNumberToString.call(this, base);
+  });
+  replace(g.Number.prototype, "add", function (operand) { return g.Number(this) + operand; });
+  replace(g.Number.prototype, "subtract", function (operand) { return g.Number(this) - operand; });
+  replace(g.Number.prototype, "multiply", function (operand) { return g.Number(this) * operand; });
+  replace(g.Number.prototype, "divide", function (operand) { return g.Number(this) / operand; });
+  replace(g.Number.prototype, "remainder", function (operand) { return g.Number(this) % operand; });
+  replace(g.Number.prototype, "exponentiate", function (operand) { return g.Number(this) ** operand; });
+  replace(g.Number.prototype, "positive", function () { return +g.Number(this); });
+  replace(g.Number.prototype, "negate", function () { return -g.Number(this); });
+  replace(g.Number.prototype, "equals", function (operand) { return g.Number(this) === operand; });
+  replace(g.Number.prototype, "compareTo", function (operand) {
+    const value = g.Number(this);
+    if (g.Number.isNaN(value) || g.Number.isNaN(operand)) return 3;
+    return compare(value, operand);
+  });
+  replace(g.Number.prototype, "hashCode", function () { return hashFloat(g.Number(this)); });
   replace(g.Number.prototype, "toInt", function () {
     if (!g.Number.isFinite(this) || this < -9223372036854775808 || this >= 9223372036854775808) %trap%("Float is outside the Int range");
     return g.BigInt(g.Math.trunc(this));
   });
   replace(g.Number.prototype, "toFloat32", function () { return g.Math.fround(this); });
   replace(g.String, "fromCharCode", function (...values) { return nativeStringFromCharCode(...values.map(asNumber)); });
-  replace(g.String, "fromCodePoint", function (...values) { return nativeStringFromCodePoint(...values.map(asNumber)); });
+  replace(g.String, "fromCodePoint", function (...values) {
+    const codePoints = values.map(asNumber);
+    for (const codePoint of codePoints) {
+      if (!g.Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
+        %trap%("invalid Unicode code point");
+      }
+    }
+    return nativeStringFromCodePoint(...codePoints);
+  });
+  replace(g.String, "raw", function (template, ...substitutions) {
+    if (typeof nativeStringRaw === "function") {
+      return nativeStringRaw.call(g.String, template, ...substitutions);
+    }
+    const raw = template === null || template === void 0 ? void 0 : template.raw;
+    if (raw === null || raw === void 0) %trap%("String.raw requires a template with raw segments");
+    let result = "";
+    const count = g.Math.max(0, raw.length);
+    for (let index = 0; index < count; index += 1) {
+      result += g.String(raw[index]);
+      if (index + 1 < count && index < substitutions.length) result += g.String(substitutions[index]);
+    }
+    return result;
+  });
   replace(g.String.prototype, "charAt", function (index) {
     return nativeStringCharAt.call(this, index === void 0 ? void 0 : asNumber(index));
   });
@@ -1055,8 +1165,19 @@ function %current_fn_targ_d%(index) {
     return nativeStringAt.call(this, asNumber(index));
   });
   replace(g.String.prototype, "repeat", function (count) {
-    return nativeStringRepeat.call(this, asNumber(count));
+    const copies = asNumber(count);
+    if (!g.Number.isFinite(copies) || copies < 0) %trap%("repeat count must be nonnegative");
+    return nativeStringRepeat.call(this, copies);
   });
+  replace(g.String.prototype, "add", function (operand) { return g.String(this) + operand; });
+  replace(g.String.prototype, "equals", function (operand) { return g.String(this) === operand; });
+  replace(g.String.prototype, "compareTo", function (operand) {
+    return compare(g.String(this), operand);
+  });
+  replace(g.String.prototype, "hashCode", function () { return hashString(g.String(this)); });
+  replace(g.Boolean.prototype, "not", function () { return !this.valueOf(); });
+  replace(g.Boolean.prototype, "equals", function (operand) { return this.valueOf() === operand; });
+  replace(g.Boolean.prototype, "hashCode", function () { return this.valueOf() ? 1n : 0n; });
   replace(g.RegExp, "parse", function (pattern, flags) {
     try {
       return TSPPromise.resolve(new g.RegExp(pattern, flags));

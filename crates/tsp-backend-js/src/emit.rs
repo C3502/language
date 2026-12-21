@@ -2582,8 +2582,10 @@ impl Emitter {
                 if reserved_word(&identifier.name) {
                     self.reserved_reference(identifier.span, &identifier.name);
                 }
-                if matches!(identifier.name.as_str(), "Int" | "Float" | "RegExp")
-                    && !self.existing_values.contains(&identifier.name)
+                if matches!(
+                    identifier.name.as_str(),
+                    "Int" | "Float" | "String" | "Boolean" | "RegExp"
+                ) && !self.existing_values.contains(&identifier.name)
                     && !self.is_locally_bound(&identifier.name)
                 {
                     let std = self.need(STD);
@@ -2835,6 +2837,25 @@ impl Emitter {
                         | "toExponential"
                         | "toFixed"
                         | "toPrecision"
+                        | "add"
+                        | "subtract"
+                        | "multiply"
+                        | "divide"
+                        | "remainder"
+                        | "exponentiate"
+                        | "bitwiseAnd"
+                        | "bitwiseOr"
+                        | "bitwiseXor"
+                        | "leftShift"
+                        | "rightShift"
+                        | "unsignedRightShift"
+                        | "positive"
+                        | "negate"
+                        | "not"
+                        | "bitwiseNot"
+                        | "equals"
+                        | "compareTo"
+                        | "hashCode"
                 ) {
                     self.need(STD);
                 }
