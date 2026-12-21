@@ -19,6 +19,7 @@ mod runtime_collections;
 mod runtime_stdlib;
 mod runtime_stdlib_extra;
 mod runtime_stdlib_more;
+mod runtime_unicode_norm;
 
 pub use emit::{
     emit_module, emit_module_with_options, emit_project, emit_project_with_options, EmitOptions,

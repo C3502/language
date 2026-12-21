@@ -16,6 +16,7 @@ pub(crate) fn runtime_helpers() -> String {
     out.push_str(crate::runtime_stdlib_more::stdlib_more_runtime_ir());
     out.push_str(crate::runtime_collections::stdlib_collections_runtime_ir());
     out.push_str(crate::runtime_stdlib_extra::stdlib_extra_runtime_ir());
+    out.push_str(crate::runtime_unicode_norm::stdlib_unicode_norm_ir());
     out.push_str(&crate::runtime_binary::stdlib_binary_json_ir());
     out
 }
@@ -150,6 +151,7 @@ finish:
 @.tsp_invalid_float_str = private unnamed_addr constant [26 x i8] c"Trap: invalid float parse\00"
 @.tsp_invalid_regexp_str = private unnamed_addr constant [27 x i8] c"Trap: invalid RegExp parse\00"
 @.tsp_trap_cast_str = private unnamed_addr constant [18 x i8] c"Trap: failed cast\00"
+@.tsp_trap_generator_str = private unnamed_addr constant [27 x i8] c"Trap: generator reentrancy\00"
 
 define internal void @tsp_trap(ptr %msg) {
 entry:
@@ -157,6 +159,12 @@ entry:
   %safe = select i1 %is_null, ptr @.tsp_trap_oob_str, ptr %msg
   call i32 @puts(ptr %safe)
   call void @exit(i32 1)
+  unreachable
+}
+
+define internal void @tsp_generator_trap_reentrant() {
+entry:
+  call void @tsp_trap(ptr @.tsp_trap_generator_str)
   unreachable
 }
 
