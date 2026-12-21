@@ -438,7 +438,401 @@ fn relative_sources(source_file: &SourceFile) -> Vec<String> {
     for statement in &source_file.statements {
         collect_sources_from_statement(statement, &mut out);
     }
+    collect_dynamic_import_sources(&source_file.statements, &mut out);
+    out.dedup();
     out
+}
+
+/// Collects relative specifiers from literal `import("...")` expressions so
+/// dynamic-only modules are loaded and bundled like static dependencies.
+/// Non-literal arguments are left for the emitter to diagnose.
+fn collect_dynamic_import_sources(statements: &[Statement], out: &mut Vec<String>) {
+    for statement in statements {
+        collect_dynamic_import_from_statement(statement, out);
+    }
+}
+
+fn collect_dynamic_import_from_block(block: &tsp::ast::BlockStatement, out: &mut Vec<String>) {
+    collect_dynamic_import_sources(&block.statements, out);
+}
+
+fn collect_dynamic_import_from_parameters(
+    parameters: &[tsp::ast::Parameter],
+    out: &mut Vec<String>,
+) {
+    for parameter in parameters {
+        if let Some(default) = &parameter.default_value {
+            collect_dynamic_import_from_expression(default, out);
+        }
+    }
+}
+
+fn collect_dynamic_import_from_class_members(
+    members: &[tsp::ast::ClassMember],
+    out: &mut Vec<String>,
+) {
+    for member in members {
+        match &member.kind {
+            tsp::ast::ClassMemberKind::Field(field) => {
+                if let Some(initializer) = &field.initializer {
+                    collect_dynamic_import_from_expression(initializer, out);
+                }
+            }
+            tsp::ast::ClassMemberKind::Method(method) => {
+                collect_dynamic_import_from_parameters(&method.parameters, out);
+                collect_dynamic_import_from_block(&method.body, out);
+            }
+            tsp::ast::ClassMemberKind::Getter(accessor)
+            | tsp::ast::ClassMemberKind::Setter(accessor) => {
+                collect_dynamic_import_from_parameters(&accessor.parameters, out);
+                if let Some(body) = &accessor.body {
+                    collect_dynamic_import_from_block(body, out);
+                }
+            }
+            tsp::ast::ClassMemberKind::Constructor(constructor) => {
+                collect_dynamic_import_from_parameters(&constructor.parameters, out);
+                collect_dynamic_import_from_block(&constructor.body, out);
+            }
+            tsp::ast::ClassMemberKind::StaticBlock(block) => {
+                collect_dynamic_import_from_block(&block.body, out);
+            }
+            tsp::ast::ClassMemberKind::IndexSignature(_) => {}
+        }
+    }
+}
+
+fn collect_dynamic_import_from_for_each(
+    binding: &tsp::ast::ForEachBinding,
+    expression: &tsp::ast::Expression,
+    body: &Statement,
+    out: &mut Vec<String>,
+) {
+    match binding {
+        tsp::ast::ForEachBinding::Variable(variable) => {
+            for declaration in &variable.declarations {
+                if let Some(initializer) = &declaration.initializer {
+                    collect_dynamic_import_from_expression(initializer, out);
+                }
+            }
+        }
+        tsp::ast::ForEachBinding::Expression(binding_expression) => {
+            collect_dynamic_import_from_expression(binding_expression, out);
+        }
+    }
+    collect_dynamic_import_from_expression(expression, out);
+    collect_dynamic_import_from_statement(body, out);
+}
+
+fn collect_dynamic_import_from_statement(statement: &Statement, out: &mut Vec<String>) {
+    use tsp::ast::StatementKind;
+    match &statement.kind {
+        StatementKind::Function(function) => {
+            collect_dynamic_import_from_parameters(&function.parameters, out);
+            collect_dynamic_import_from_block(&function.body, out);
+        }
+        StatementKind::Class(class) => {
+            collect_dynamic_import_from_class_members(&class.members, out);
+        }
+        StatementKind::Enum(enumeration) => {
+            for member in &enumeration.members {
+                if let Some(initializer) = &member.initializer {
+                    collect_dynamic_import_from_expression(initializer, out);
+                }
+            }
+        }
+        StatementKind::Namespace(namespace) => {
+            collect_dynamic_import_sources(&namespace.body, out);
+        }
+        StatementKind::DeclareGlobal(global) => {
+            collect_dynamic_import_sources(&global.body, out);
+        }
+        StatementKind::Variable(variable) => {
+            for declaration in &variable.declarations {
+                if let Some(initializer) = &declaration.initializer {
+                    collect_dynamic_import_from_expression(initializer, out);
+                }
+            }
+        }
+        StatementKind::Return(return_statement) => {
+            if let Some(argument) = &return_statement.argument {
+                collect_dynamic_import_from_expression(argument, out);
+            }
+        }
+        StatementKind::If(if_statement) => {
+            collect_dynamic_import_from_expression(&if_statement.condition, out);
+            collect_dynamic_import_from_statement(&if_statement.then_branch, out);
+            if let Some(else_branch) = &if_statement.else_branch {
+                collect_dynamic_import_from_statement(else_branch, out);
+            }
+        }
+        StatementKind::While(while_statement) => {
+            collect_dynamic_import_from_expression(&while_statement.condition, out);
+            collect_dynamic_import_from_statement(&while_statement.body, out);
+        }
+        StatementKind::DoWhile(do_while) => {
+            collect_dynamic_import_from_expression(&do_while.condition, out);
+            collect_dynamic_import_from_statement(&do_while.body, out);
+        }
+        StatementKind::For(for_statement) => {
+            match &for_statement.initializer {
+                Some(tsp::ast::ForInitializer::Variable(variable)) => {
+                    for declaration in &variable.declarations {
+                        if let Some(initializer) = &declaration.initializer {
+                            collect_dynamic_import_from_expression(initializer, out);
+                        }
+                    }
+                }
+                Some(tsp::ast::ForInitializer::Expression(expression)) => {
+                    collect_dynamic_import_from_expression(expression, out);
+                }
+                None => {}
+            }
+            if let Some(condition) = &for_statement.condition {
+                collect_dynamic_import_from_expression(condition, out);
+            }
+            if let Some(update) = &for_statement.update {
+                collect_dynamic_import_from_expression(update, out);
+            }
+            collect_dynamic_import_from_statement(&for_statement.body, out);
+        }
+        StatementKind::ForIn(for_in) => {
+            collect_dynamic_import_from_for_each(
+                &for_in.binding,
+                &for_in.expression,
+                &for_in.body,
+                out,
+            );
+        }
+        StatementKind::ForOf(for_of) => {
+            collect_dynamic_import_from_for_each(
+                &for_of.binding,
+                &for_of.expression,
+                &for_of.body,
+                out,
+            );
+        }
+        StatementKind::Try(try_statement) => {
+            collect_dynamic_import_from_block(&try_statement.body, out);
+            for clause in &try_statement.catch_clauses {
+                if let Some(parameter) = &clause.parameter {
+                    if let Some(guard) = &parameter.guard {
+                        collect_dynamic_import_from_expression(guard, out);
+                    }
+                }
+                collect_dynamic_import_from_block(&clause.body, out);
+            }
+            if let Some(finally_body) = &try_statement.finally_body {
+                collect_dynamic_import_from_block(finally_body, out);
+            }
+        }
+        StatementKind::Using(using) => {
+            for declaration in &using.declarations {
+                collect_dynamic_import_from_expression(&declaration.initializer, out);
+            }
+        }
+        StatementKind::Block(block) => collect_dynamic_import_from_block(block, out),
+        StatementKind::Expression(expression_statement) => {
+            collect_dynamic_import_from_expression(&expression_statement.expression, out);
+        }
+        StatementKind::Export(export) => match &export.kind {
+            tsp::ast::ExportKind::Declaration(inner)
+            | tsp::ast::ExportKind::DefaultDeclaration(inner) => {
+                collect_dynamic_import_from_statement(inner, out);
+            }
+            tsp::ast::ExportKind::DefaultExpression(expression) => {
+                collect_dynamic_import_from_expression(expression, out);
+            }
+            tsp::ast::ExportKind::Named { .. } | tsp::ast::ExportKind::All { .. } => {}
+        },
+        StatementKind::Import(_)
+        | StatementKind::Interface(_)
+        | StatementKind::TypeAlias(_)
+        | StatementKind::Annotation(_)
+        | StatementKind::Macro(_)
+        | StatementKind::Break(_)
+        | StatementKind::Continue(_)
+        | StatementKind::Empty => {}
+    }
+}
+
+fn collect_dynamic_import_from_arguments(
+    arguments: &[tsp::ast::CallArgument],
+    out: &mut Vec<String>,
+) {
+    for argument in arguments {
+        match argument {
+            tsp::ast::CallArgument::Expression(expression) => {
+                collect_dynamic_import_from_expression(expression, out);
+            }
+            tsp::ast::CallArgument::Spread(spread) => {
+                collect_dynamic_import_from_expression(&spread.argument, out);
+            }
+        }
+    }
+}
+
+fn collect_dynamic_import_from_expression(
+    expression: &tsp::ast::Expression,
+    out: &mut Vec<String>,
+) {
+    use tsp::ast::ExpressionKind;
+    match &expression.kind {
+        ExpressionKind::Import(import) => {
+            if let ExpressionKind::StringLiteral(literal) = &import.argument.kind {
+                if literal.value.starts_with('.') && !out.contains(&literal.value) {
+                    out.push(literal.value.clone());
+                }
+            }
+            collect_dynamic_import_from_expression(&import.argument, out);
+        }
+        ExpressionKind::ArrayLiteral(elements) => {
+            for element in elements {
+                match element {
+                    tsp::ast::ArrayElement::Expression(element) => {
+                        collect_dynamic_import_from_expression(element, out);
+                    }
+                    tsp::ast::ArrayElement::Spread(spread) => {
+                        collect_dynamic_import_from_expression(&spread.argument, out);
+                    }
+                    tsp::ast::ArrayElement::Hole => {}
+                }
+            }
+        }
+        ExpressionKind::Parenthesized(inner) => {
+            collect_dynamic_import_from_expression(inner, out);
+        }
+        ExpressionKind::Unary { operand, .. } | ExpressionKind::Update { operand, .. } => {
+            collect_dynamic_import_from_expression(operand, out);
+        }
+        ExpressionKind::Binary { left, right, .. } => {
+            collect_dynamic_import_from_expression(left, out);
+            collect_dynamic_import_from_expression(right, out);
+        }
+        ExpressionKind::InstanceOf { value, .. } => {
+            collect_dynamic_import_from_expression(value, out);
+        }
+        ExpressionKind::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            collect_dynamic_import_from_expression(condition, out);
+            collect_dynamic_import_from_expression(when_true, out);
+            collect_dynamic_import_from_expression(when_false, out);
+        }
+        ExpressionKind::Assignment { target, value, .. } => {
+            collect_dynamic_import_from_expression(target, out);
+            collect_dynamic_import_from_expression(value, out);
+        }
+        ExpressionKind::Call {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        } => {
+            collect_dynamic_import_from_expression(callee, out);
+            collect_dynamic_import_from_arguments(arguments, out);
+            if let Some(trailing) = trailing_closure {
+                collect_dynamic_import_from_parameters(&trailing.parameters, out);
+                match &trailing.body {
+                    tsp::ast::ArrowFunctionBody::Block(block) => {
+                        collect_dynamic_import_from_block(block, out)
+                    }
+                    tsp::ast::ArrowFunctionBody::Expression(expression) => {
+                        collect_dynamic_import_from_expression(expression, out)
+                    }
+                }
+            }
+        }
+        ExpressionKind::Member { object, .. } | ExpressionKind::Index { object, .. } => {
+            collect_dynamic_import_from_expression(object, out);
+            if let ExpressionKind::Index { index, .. } = &expression.kind {
+                collect_dynamic_import_from_expression(index, out);
+            }
+        }
+        ExpressionKind::New {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        } => {
+            collect_dynamic_import_from_expression(callee, out);
+            collect_dynamic_import_from_arguments(arguments, out);
+            if let Some(trailing) = trailing_closure {
+                collect_dynamic_import_from_parameters(&trailing.parameters, out);
+                match &trailing.body {
+                    tsp::ast::ArrowFunctionBody::Block(block) => {
+                        collect_dynamic_import_from_block(block, out)
+                    }
+                    tsp::ast::ArrowFunctionBody::Expression(expression) => {
+                        collect_dynamic_import_from_expression(expression, out)
+                    }
+                }
+            }
+        }
+        ExpressionKind::Await(inner) => collect_dynamic_import_from_expression(inner, out),
+        ExpressionKind::Yield(yield_expression) => {
+            if let Some(argument) = &yield_expression.argument {
+                collect_dynamic_import_from_expression(argument, out);
+            }
+        }
+        ExpressionKind::Arrow(arrow) => {
+            collect_dynamic_import_from_parameters(&arrow.parameters, out);
+            match &arrow.body {
+                tsp::ast::ArrowFunctionBody::Block(block) => {
+                    collect_dynamic_import_from_block(block, out)
+                }
+                tsp::ast::ArrowFunctionBody::Expression(expression) => {
+                    collect_dynamic_import_from_expression(expression, out)
+                }
+            }
+        }
+        ExpressionKind::Function(function) => {
+            collect_dynamic_import_from_parameters(&function.parameters, out);
+            collect_dynamic_import_from_block(&function.body, out);
+        }
+        ExpressionKind::Class(class) => {
+            if let Some(tsp::ast::ClassHeritage::Expression(expression)) = &class.extends {
+                collect_dynamic_import_from_expression(expression, out);
+            }
+            collect_dynamic_import_from_class_members(&class.members, out);
+        }
+        ExpressionKind::As { expression, .. } => {
+            collect_dynamic_import_from_expression(expression, out);
+        }
+        ExpressionKind::Match(match_expression) => {
+            collect_dynamic_import_from_expression(&match_expression.subject, out);
+            for arm in &match_expression.arms {
+                if let Some(guard) = &arm.guard {
+                    collect_dynamic_import_from_expression(guard, out);
+                }
+                match &arm.body {
+                    tsp::ast::MatchArmBody::Expression(expression) => {
+                        collect_dynamic_import_from_expression(expression, out);
+                    }
+                    tsp::ast::MatchArmBody::Block(block) => {
+                        collect_dynamic_import_from_block(block, out)
+                    }
+                }
+            }
+        }
+        ExpressionKind::Template(template) => {
+            for expression in &template.expressions {
+                collect_dynamic_import_from_expression(expression, out);
+            }
+        }
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::IntLiteral(_)
+        | ExpressionKind::FloatLiteral(_)
+        | ExpressionKind::StringLiteral(_)
+        | ExpressionKind::BooleanLiteral(_)
+        | ExpressionKind::NullLiteral
+        | ExpressionKind::UndefinedLiteral
+        | ExpressionKind::This
+        | ExpressionKind::Super
+        | ExpressionKind::Quote(_)
+        | ExpressionKind::Annotation(_) => {}
+    }
 }
 
 fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>> {

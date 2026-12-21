@@ -2517,10 +2517,7 @@ impl Emitter {
                 &class.implements,
                 &class.members,
             ),
-            ExpressionKind::Import(_) => {
-                self.unsupported(expression.span, "动态 import 表达式");
-                "void 0".to_owned()
-            }
+            ExpressionKind::Import(import) => self.emit_dynamic_import(expression.span, import),
             ExpressionKind::As {
                 expression: inner,
                 type_node,
@@ -2562,6 +2559,27 @@ impl Emitter {
                 "void 0".to_owned()
             }
         }
+    }
+
+    fn emit_dynamic_import(&mut self, span: Span, import: &tsp::ast::ImportExpression) -> String {
+        if self.bundle.is_some() {
+            // Bundled modules are already evaluated in dependency order and
+            // bound to their module variable, so a literal relative dynamic
+            // import resolves to that namespace without re-evaluation.
+            if let ExpressionKind::StringLiteral(literal) = &import.argument.kind {
+                if literal.value.starts_with('.') {
+                    let module_var = self.relative_module_var(&literal.value);
+                    if module_var != "void 0" {
+                        return format!("Promise.resolve({module_var})");
+                    }
+                }
+            }
+            self.unsupported(span, "打包模式下的动态 import 表达式（需要字面量相对路径）");
+            return "Promise.resolve(void 0)".to_owned();
+        }
+        // Single-file emission: defer to the host's native dynamic import,
+        // which resolves the specifier relative to this module.
+        format!("import({})", self.emit_expression(&import.argument))
     }
 
     fn emit_assignment_target(&mut self, expression: &Expression) -> String {

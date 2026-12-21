@@ -726,6 +726,43 @@ fn runs_bundled_multi_file_projects() {
 }
 
 #[test]
+fn runs_dynamic_import_of_a_module_only_referenced_dynamically() {
+    let dir = std::env::temp_dir().join(format!(
+        "tsp-backend-js-dynamic-import-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create fixture directory");
+    std::fs::write(
+        dir.join("lazy.tsp"),
+        "export const value: Int = 7\nexport function greet(name: String): String { return \"hi \" + name }\n",
+    )
+    .expect("write lazy module");
+    std::fs::write(
+        dir.join("main.tsp"),
+        concat!(
+            "import { Console } from \"std/process\"\n",
+            "import { Promise } from \"std/async\"\n",
+            "async function main(): Promise<void, Error> {\n",
+            "  const lazy = await import(\"./lazy\")\n",
+            "  Console.log(lazy.value.toString() + \"|\" + lazy.greet(\"tsp\"))\n",
+            "}\n",
+            "main()\n",
+        ),
+    )
+    .expect("write main module");
+    let javascript = emit_project(&dir, "main.tsp").unwrap_or_else(|diagnostics| {
+        let _ = std::fs::remove_dir_all(&dir);
+        panic!("project emission failed: {diagnostics:#?}");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_node_stdout(&javascript, "7|hi tsp\n");
+}
+
+#[test]
 fn runs_operator_overloading_protocols() {
     assert_run(
         r#"

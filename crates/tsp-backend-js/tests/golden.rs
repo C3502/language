@@ -356,19 +356,13 @@ fn rejects_unsupported_statement() {
 }
 
 #[test]
-fn rejects_unsupported_expression() {
-    let diagnostics = emit_module(
+fn emits_dynamic_import_as_host_dynamic_import_for_single_files() {
+    let emitted = emit_module(
         "const module = import(\"./runtime\")\n",
-        Path::new("new-expression.tsp"),
+        Path::new("dynamic-import.tsp"),
     )
-    .unwrap_err();
-
-    assert_eq!(diagnostics[0].code.as_deref(), Some("backend-unsupported"));
-    assert!(
-        diagnostics[0].message.contains("import"),
-        "{}",
-        diagnostics[0].message
-    );
+    .expect("single-file dynamic import should emit a host import()");
+    assert!(emitted.contains("import(\"./runtime\")"), "{emitted}");
 }
 
 #[test]
