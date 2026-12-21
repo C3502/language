@@ -29,22 +29,23 @@ function handleMessage(message: Message): string[] {
   if (!('method' in message)) {
     return session.handleMessage(JSON.stringify(message))
   }
-  if (message.method === 'tsp/setVirtualFile') {
+  const methodMessage = message as Message & { method: string; params?: unknown }
+  if (methodMessage.method === 'tsp/setVirtualFile') {
     return virtualFileResponse(
-      message,
+      methodMessage,
       session.setVirtualFile(
-        stringParameter(message.params, 'uri'),
-        stringParameter(message.params, 'source'),
+        stringParameter(methodMessage.params, 'uri'),
+        stringParameter(methodMessage.params, 'source'),
       ),
     )
   }
-  if (message.method === 'tsp/removeVirtualFile') {
+  if (methodMessage.method === 'tsp/removeVirtualFile') {
     return virtualFileResponse(
-      message,
-      session.removeVirtualFile(stringParameter(message.params, 'uri')),
+      methodMessage,
+      session.removeVirtualFile(stringParameter(methodMessage.params, 'uri')),
     )
   }
-  return session.handleMessage(JSON.stringify(message))
+  return session.handleMessage(JSON.stringify(methodMessage))
 }
 
 function virtualFileResponse(message: Message, result: boolean): string[] {
