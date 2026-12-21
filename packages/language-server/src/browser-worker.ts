@@ -26,6 +26,9 @@ reader.listen((message) => {
 })
 
 function handleMessage(message: Message): string[] {
+  if (!('method' in message)) {
+    return session.handleMessage(JSON.stringify(message))
+  }
   if (message.method === 'tsp/setVirtualFile') {
     return virtualFileResponse(
       message,

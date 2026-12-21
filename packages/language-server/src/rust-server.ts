@@ -55,7 +55,7 @@ interface RustServer {
 function resolveRustServer(): RustServer | undefined {
   for (const variable of RUST_SERVER_ENVIRONMENT_VARIABLES) {
     const configured = process.env[variable]?.trim()
-    if (configured && isFile(configured)) {
+    if (configured && isFilePath(configured)) {
       return {
         path: configured,
         cli: path.basename(configured).replace(/\.exe$/u, '') === 'tsp',
@@ -77,8 +77,12 @@ function resolveRustServer(): RustServer | undefined {
 }
 
 function isFile(candidate: { path: string }): boolean {
+  return isFilePath(candidate.path)
+}
+
+function isFilePath(candidate: string): boolean {
   try {
-    return fs.statSync(candidate.path).isFile()
+    return fs.statSync(candidate).isFile()
   }
   catch {
     return false
@@ -93,6 +97,9 @@ function cliArguments(input: string[]): {
   const args = ['lsp']
   for (let index = 0; index < input.length; index += 1) {
     const argument = input[index]
+    if (argument === undefined) {
+      continue
+    }
     if (argument === '--stdlib-dir') {
       const directory = input[index + 1]
       if (directory !== undefined) {
