@@ -405,45 +405,30 @@ impl Server {
 
     fn did_change(&mut self, params: Value) -> Vec<Value> {
         let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
-            return Vec::new();
+            return malformed_notification("textDocument/didChange requires textDocument.uri");
         };
-        let Some(document) = self.documents.get_mut(uri) else {
-            return Vec::new();
-        };
-
         let Some(changes) = params.get("contentChanges").and_then(Value::as_array) else {
-            return Vec::new();
+            return malformed_notification(
+                "textDocument/didChange requires an array contentChanges",
+            );
         };
         if changes.is_empty() {
-            return Vec::new();
+            return malformed_notification("textDocument/didChange requires at least one change");
         }
+        let Some(document) = self.documents.get(uri) else {
+            return Vec::new();
+        };
+        let Some(updated_text) = apply_content_changes(&document.text, changes) else {
+            return malformed_notification("textDocument/didChange contains an invalid change");
+        };
 
+        let document = self.documents.get_mut(uri).expect("document checked above");
+        document.text = updated_text;
         if let Some(version) = params
             .pointer("/textDocument/version")
             .and_then(Value::as_i64)
         {
             document.version = version;
-        }
-        for change in changes {
-            let Some(text) = change.get("text").and_then(Value::as_str) else {
-                continue;
-            };
-            if let Some(range) = change.get("range") {
-                let line_index = LineIndex::new(&document.text);
-                let Some(start) = position_offset(&document.text, &line_index, range.get("start"))
-                else {
-                    continue;
-                };
-                let Some(end) = position_offset(&document.text, &line_index, range.get("end"))
-                else {
-                    continue;
-                };
-                if start <= end && end <= document.text.len() {
-                    document.text.replace_range(start..end, text);
-                }
-            } else {
-                document.text = text.to_owned();
-            }
         }
         let previous_project_signature = document.project_signature;
         let previous_parse_valid = document.parse_valid;
@@ -6500,6 +6485,47 @@ fn position_offset(text: &str, line_index: &LineIndex, position: Option<&Value>)
     Some(line_index.offset(text, line, character))
 }
 
+fn strict_position_offset(
+    text: &str,
+    line_index: &LineIndex,
+    position: Option<&Value>,
+) -> Option<usize> {
+    let position = position?;
+    let line = usize::try_from(position.get("line")?.as_u64()?).ok()?;
+    let character = usize::try_from(position.get("character")?.as_u64()?).ok()?;
+    let offset = line_index.offset(text, line, character);
+    (line_index.position(text, offset) == (line, character)).then_some(offset)
+}
+
+fn apply_content_changes(source: &str, changes: &[Value]) -> Option<String> {
+    let mut updated = source.to_owned();
+    for change in changes {
+        let text = change.get("text")?.as_str()?;
+        if let Some(range) = change.get("range") {
+            let line_index = LineIndex::new(&updated);
+            let start = strict_position_offset(&updated, &line_index, range.get("start"))?;
+            let end = strict_position_offset(&updated, &line_index, range.get("end"))?;
+            if start > end {
+                return None;
+            }
+            updated.replace_range(start..end, text);
+        } else {
+            updated = text.to_owned();
+        }
+    }
+    Some(updated)
+}
+
+fn malformed_notification(message: &str) -> Vec<Value> {
+    vec![notification(
+        "window/logMessage",
+        json!({
+            "type": 1,
+            "message": message,
+        }),
+    )]
+}
+
 fn append_std_documentation(module: &str, offset: usize, markdown: &mut String) {
     let Some(file) = stdlib_files::file(module) else {
         return;
@@ -7991,7 +8017,10 @@ mod tests {
         file_uri_path, file_uri_path_for_style, path_to_file_uri, path_to_file_uri_with_style,
         PathUriStyle,
     };
-    use super::{scan_dynamic_import_literals, Server};
+    use super::{
+        apply_content_changes, scan_dynamic_import_literals, strict_position_offset, Server,
+    };
+    use crate::text::LineIndex;
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use std::fs;
@@ -8932,6 +8961,140 @@ customAnnotated()
             .pointer("/result/contents/value")
             .and_then(Value::as_str)
             .is_some_and(|value| value.contains("value")));
+    }
+
+    #[test]
+    fn rejects_malformed_content_changes_atomically() {
+        let mut server = Server::new();
+        let uri = "file:///malformed-change.tsp";
+        let source = "const value = 1;\n";
+        open_document(&mut server, uri, source);
+
+        let malformed = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": uri, "version": 2},
+                "contentChanges": [
+                    {"text": "const value = 2;\n"},
+                    {
+                        "range": {
+                            "start": {"line": 99, "character": 0},
+                            "end": {"line": 99, "character": 0}
+                        },
+                        "text": ""
+                    }
+                ]
+            }
+        }));
+        assert_eq!(
+            malformed[0].pointer("/method"),
+            Some(&json!("window/logMessage"))
+        );
+        assert_eq!(
+            server
+                .documents
+                .get(uri)
+                .map(|document| document.text.as_str()),
+            Some(source)
+        );
+        assert_eq!(
+            server.documents.get(uri).map(|document| document.version),
+            Some(1)
+        );
+
+        let malformed = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": uri, "version": 3},
+                "contentChanges": [
+                    {
+                        "range": {
+                            "start": {"line": 0, "character": 16},
+                            "end": {"line": 0, "character": 15}
+                        },
+                        "text": ""
+                    }
+                ]
+            }
+        }));
+        assert_eq!(
+            malformed[0].pointer("/method"),
+            Some(&json!("window/logMessage"))
+        );
+        assert_eq!(
+            server
+                .documents
+                .get(uri)
+                .map(|document| document.text.as_str()),
+            Some(source)
+        );
+        assert_eq!(
+            server.documents.get(uri).map(|document| document.version),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn validates_utf16_change_positions_without_clamping() {
+        let source = "const value = \"😀\";\n";
+        let line_index = LineIndex::new(source);
+        let emoji = source.find('😀').expect("emoji");
+
+        assert_eq!(
+            strict_position_offset(
+                source,
+                &line_index,
+                Some(&json!({"line": 0, "character": 15}))
+            ),
+            Some(emoji)
+        );
+        assert_eq!(
+            strict_position_offset(
+                source,
+                &line_index,
+                Some(&json!({"line": 0, "character": 16}))
+            ),
+            None
+        );
+        assert_eq!(
+            strict_position_offset(
+                source,
+                &line_index,
+                Some(&json!({"line": 0, "character": 17}))
+            ),
+            Some(emoji + '😀'.len_utf8())
+        );
+        assert_eq!(
+            strict_position_offset(
+                source,
+                &line_index,
+                Some(&json!({"line": 0, "character": 999}))
+            ),
+            None
+        );
+        assert_eq!(
+            strict_position_offset(
+                source,
+                &line_index,
+                Some(&json!({"line": 1, "character": 0}))
+            ),
+            Some(source.len())
+        );
+        assert_eq!(
+            apply_content_changes(
+                source,
+                &[json!({
+                    "range": {
+                        "start": {"line": 0, "character": 15},
+                        "end": {"line": 0, "character": 17}
+                    },
+                    "text": "ok"
+                })]
+            ),
+            Some("const value = \"ok\";\n".to_owned())
+        );
     }
 
     #[test]
