@@ -267,6 +267,79 @@ Console.log(counter.value + ":" + (first === second).toString())
 }
 
 #[test]
+fn binds_interface_default_methods_per_instance_and_keeps_each_method_identity() {
+    assert_run(
+        r#"
+interface Labelled {
+  label(): String {
+    return this.prefix
+  }
+}
+
+class Item implements Labelled {
+  constructor(public prefix: String) {}
+}
+
+const first = new Item("first")
+const second = new Item("second")
+const firstLabel = first.label
+const sameFirstLabel = first.label
+const secondLabel = second.label
+Console.log(
+  firstLabel() + ":" + (firstLabel === sameFirstLabel).toString() + ":" +
+  (firstLabel === secondLabel).toString()
+)
+"#,
+        "first:true:false\n",
+    );
+}
+
+#[test]
+fn refreshes_a_cached_binding_when_an_instance_method_changes() {
+    assert_run(
+        r#"
+class Counter {
+  increment(): String {
+    return "class"
+  }
+}
+
+const counter = new Counter()
+const original = counter.increment
+counter.increment = () => "replacement"
+const replacement = counter.increment
+Console.log(
+  original() + ":" + replacement() + ":" + (original === replacement).toString()
+)
+"#,
+        "class:replacement:false\n",
+    );
+}
+
+#[test]
+fn evaluates_an_optional_method_receiver_once_during_extraction() {
+    assert_run(
+        r#"
+class Counter {
+  increment(): String {
+    return "ok"
+  }
+}
+
+let calls = 0
+function make(): Counter {
+  calls += 1
+  return new Counter()
+}
+
+const increment = make()?.increment
+Console.log(calls.toString() + ":" + increment())
+"#,
+        "1:ok\n",
+    );
+}
+
+#[test]
 fn runs_classes_with_implicit_protected_super_and_private_factories() {
     assert_run(
         r#"
@@ -1048,5 +1121,47 @@ Console.log("a", 2, true)
 Console.log("x", undefined, null)
 "#,
         "\na\na 2 true\nx undefined null\n",
+    );
+}
+
+#[test]
+fn runs_anonymous_generator_function_expression() {
+    assert_run(
+        r#"
+const values = function* (): Generator<Int> {
+  yield 1
+  yield 2
+}
+let text = ""
+for (const value of values()) {
+  text += value
+}
+Console.log(text)
+"#,
+        "12\n",
+    );
+}
+
+#[test]
+fn preserves_custom_length_properties_while_wrapping_builtin_lengths() {
+    assert_run(
+        r#"
+import { Uint8Array } from "std/binary"
+
+class Box {
+  length: Int = 7
+}
+const box = new Box()
+const text = "abc"
+const array = [1, 2, 3]
+const bytes = new Uint8Array(2)
+Console.log(
+  (box.length === 7).toString() + "|" +
+  (text.length.toString() === "3").toString() + "|" +
+  (array.length.toString() === "3").toString() + "|" +
+  (bytes.length.toString() === "2").toString()
+)
+"#,
+        "true|true|true|true\n",
     );
 }

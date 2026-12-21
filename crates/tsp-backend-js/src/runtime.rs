@@ -609,10 +609,15 @@ function %current_fn_targ_d%(index) {
       methods = new %global%.Map();
       cache.set(object, methods);
     }
-    let bound = methods.get(key);
+    let bindings = methods.get(key);
+    if (bindings === undefined) {
+      bindings = new %global%.Map();
+      methods.set(key, bindings);
+    }
+    let bound = bindings.get(value);
     if (bound === undefined) {
       bound = value.bind(object);
-      methods.set(key, bound);
+      bindings.set(value, bound);
     }
     return bound;
   };

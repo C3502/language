@@ -46,6 +46,7 @@ pub(crate) struct Emitter {
     namespace_scopes: Vec<NamespaceScope>,
     live_bindings: HashMap<String, String>,
     local_scopes: Vec<BTreeSet<String>>,
+    length_receivers: Vec<BTreeSet<String>>,
     match_yield: bool,
     temp_counter: usize,
     operators_enabled: bool,
@@ -114,6 +115,7 @@ impl Emitter {
             namespace_scopes: Vec::new(),
             live_bindings: HashMap::new(),
             local_scopes: Vec::new(),
+            length_receivers: vec![BTreeSet::new()],
             match_yield: false,
             temp_counter: 0,
             operators_enabled,
@@ -411,10 +413,87 @@ impl Emitter {
 
     fn push_local_scope(&mut self, names: BTreeSet<String>) {
         self.local_scopes.push(names);
+        self.length_receivers.push(BTreeSet::new());
     }
 
     fn pop_local_scope(&mut self) {
         self.local_scopes.pop();
+        self.length_receivers.pop();
+    }
+
+    fn register_length_receiver(&mut self, pattern: &BindingPattern, receiver: bool) {
+        if !receiver {
+            return;
+        }
+        if let BindingPattern::Identifier(identifier) = pattern {
+            if let Some(scope) = self.length_receivers.last_mut() {
+                scope.insert(identifier.name.clone());
+            }
+        }
+    }
+
+    fn intrinsic_length_type(&self, name: &str) -> bool {
+        !self.class_names.contains(name)
+            && matches!(
+                name,
+                "String"
+                    | "string"
+                    | "Array"
+                    | "ReadonlyArray"
+                    | "array"
+                    | "TypedArray"
+                    | "Int8Array"
+                    | "Uint8Array"
+                    | "Uint8ClampedArray"
+                    | "Int16Array"
+                    | "Uint16Array"
+                    | "Int32Array"
+                    | "Uint32Array"
+                    | "Float16Array"
+                    | "Float32Array"
+                    | "Float64Array"
+            )
+    }
+
+    fn type_has_intrinsic_length(&self, type_node: &TypeNode) -> bool {
+        match &type_node.kind {
+            TypeNodeKind::Named { name, .. } => self.intrinsic_length_type(&name.name),
+            TypeNodeKind::Qualified { name, .. } => name
+                .segments
+                .last()
+                .is_some_and(|segment| self.intrinsic_length_type(&segment.name)),
+            TypeNodeKind::Array(_) | TypeNodeKind::Tuple(_) => true,
+            TypeNodeKind::Readonly(inner)
+            | TypeNodeKind::Parenthesized(inner)
+            | TypeNodeKind::Optional(inner) => self.type_has_intrinsic_length(inner),
+            TypeNodeKind::Union(types) => types
+                .iter()
+                .all(|item| self.type_has_intrinsic_length(item)),
+            _ => false,
+        }
+    }
+
+    fn expression_has_intrinsic_length(&self, expression: &Expression) -> bool {
+        match &expression.kind {
+            ExpressionKind::Parenthesized(inner)
+            | ExpressionKind::As {
+                expression: inner, ..
+            } => self.expression_has_intrinsic_length(inner),
+            ExpressionKind::StringLiteral(_) | ExpressionKind::Template(_) => true,
+            ExpressionKind::ArrayLiteral(_) => true,
+            ExpressionKind::New { callee, .. } => match &callee.kind {
+                ExpressionKind::Identifier(identifier) => {
+                    self.intrinsic_length_type(&identifier.name)
+                }
+                _ => false,
+            },
+            ExpressionKind::Identifier(identifier) => self
+                .length_receivers
+                .iter()
+                .rev()
+                .any(|scope| scope.contains(&identifier.name)),
+            _ => false,
+        }
     }
 
     fn render_identifier(&self, name: &str) -> String {
@@ -1152,6 +1231,16 @@ impl Emitter {
             ));
             self.indent += 1;
             self.push_local_scope(function_scope);
+            for parameter in &declaration.parameters {
+                self.register_length_receiver(
+                    &parameter.pattern,
+                    parameter.is_rest
+                        || parameter
+                            .type_node
+                            .as_ref()
+                            .is_some_and(|type_node| self.type_has_intrinsic_length(type_node)),
+                );
+            }
             let captured = self.capture(self.indent + 1, |this| {
                 let saved = this.match_yield;
                 this.match_yield = false;
@@ -1180,6 +1269,16 @@ impl Emitter {
         ));
         self.indent += 1;
         self.push_local_scope(function_scope);
+        for parameter in &declaration.parameters {
+            self.register_length_receiver(
+                &parameter.pattern,
+                parameter.is_rest
+                    || parameter
+                        .type_node
+                        .as_ref()
+                        .is_some_and(|type_node| self.type_has_intrinsic_length(type_node)),
+            );
+        }
         let saved = self.match_yield;
         self.match_yield = false;
         self.emit_statement_list(&declaration.body.statements, false);
@@ -1270,6 +1369,17 @@ impl Emitter {
         let prefix = if exported { "export " } else { "" };
         for declarator in &declaration.declarations {
             let pattern = self.emit_binding_pattern(&declarator.pattern);
+            self.register_length_receiver(
+                &declarator.pattern,
+                declarator
+                    .type_node
+                    .as_ref()
+                    .is_some_and(|type_node| self.type_has_intrinsic_length(type_node))
+                    || declarator
+                        .initializer
+                        .as_ref()
+                        .is_some_and(|expression| self.expression_has_intrinsic_length(expression)),
+            );
             match &declarator.initializer {
                 Some(initializer) => {
                     let value = match declarator.type_node.as_ref() {
@@ -2190,15 +2300,38 @@ impl Emitter {
     fn emit_function_expression(&mut self, expression: &FunctionExpression) -> String {
         let parameters = self.emit_parameters(&expression.parameters, false);
         let outer = self.indent;
+        let mut function_scope = BTreeSet::new();
+        collect_parameter_names(&expression.parameters, &mut function_scope);
+        collect_declared_names(&expression.body.statements, &mut function_scope);
+        self.push_local_scope(function_scope);
+        for parameter in &expression.parameters {
+            self.register_length_receiver(
+                &parameter.pattern,
+                parameter.is_rest
+                    || parameter
+                        .type_node
+                        .as_ref()
+                        .is_some_and(|type_node| self.type_has_intrinsic_length(type_node)),
+            );
+        }
+        let wrapper = self.need(if expression.is_async { ASYNC_GEN } else { GEN });
         let body = self.capture(outer + 1, |this| {
             let saved = this.match_yield;
             this.match_yield = false;
             this.emit_statement_list(&expression.body.statements, false);
             this.match_yield = saved;
         });
-        let async_prefix = if expression.is_async { "async " } else { "" };
+        self.pop_local_scope();
+        let inner_async = if expression.is_async { "async " } else { "" };
+        let inner = self.fresh("__tsp_generator");
         format!(
-            "({async_prefix}function({parameters}) {{\n{body}{}}})",
+            "(function({parameters}) {{\n\
+             {}const {inner} = ({inner_async}function* () {{\n{body}{}}})();\n\
+             {}return {wrapper}({inner});\n\
+             {}}})",
+            "  ".repeat(outer + 1),
+            "  ".repeat(outer + 1),
+            "  ".repeat(outer + 1),
             "  ".repeat(outer)
         )
     }
@@ -2416,6 +2549,8 @@ impl Emitter {
                 property,
                 optional,
             } => {
+                let intrinsic_length =
+                    property.name == "length" && self.expression_has_intrinsic_length(object);
                 let is_super = matches!(object.kind, ExpressionKind::Super);
                 let object = self.emit_expression(object);
                 if matches!(
@@ -2463,7 +2598,7 @@ impl Emitter {
                 ) {
                     self.need(STD);
                 }
-                if property.name == "length" {
+                if intrinsic_length {
                     let global = self.need(GLOBAL);
                     return format!("{global}.BigInt({object}.length)");
                 }
@@ -2478,8 +2613,9 @@ impl Emitter {
                     let bind_method = self.need(BIND_METHOD);
                     let key = js_string(&property.name);
                     if *optional {
+                        let value = self.fresh("__tsp_method_object");
                         return format!(
-                            "({object} == null ? void 0 : {bind_method}({object}, {key}))"
+                            "(({value}) => ({value} == null ? void 0 : {bind_method}({value}, {key})))({object})"
                         );
                     }
                     return format!("{bind_method}({object}, {key})");
