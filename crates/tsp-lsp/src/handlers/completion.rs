@@ -1,0 +1,181 @@
+//! Completion handler: member access after `.` and lexical scope completion.
+
+use std::collections::HashSet;
+
+use serde_json::{json, Value};
+use tsp_sema::{ModuleId, SemanticModel, SymbolKind};
+
+use crate::handlers::{position_param, uri_param};
+use crate::position::LineIndex;
+use crate::workspace::Workspace;
+
+const KEYWORDS: &[&str] = &[
+    "abstract",
+    "as",
+    "async",
+    "await",
+    "break",
+    "catch",
+    "class",
+    "const",
+    "constructor",
+    "continue",
+    "declare",
+    "default",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "get",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "match",
+    "namespace",
+    "new",
+    "null",
+    "of",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "return",
+    "set",
+    "static",
+    "super",
+    "this",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "undefined",
+    "unknown",
+    "using",
+    "void",
+    "while",
+    "yield",
+];
+
+/// Handles `textDocument/completion`.
+pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
+    let Some(uri) = uri_param(params) else {
+        return completion_list(Vec::new());
+    };
+    let Some(position) = position_param(params) else {
+        return completion_list(Vec::new());
+    };
+    let Some(path) = workspace.path(uri).map(str::to_string) else {
+        return completion_list(Vec::new());
+    };
+    let text = workspace.text(uri).unwrap_or_default().to_string();
+    let offset = LineIndex::new(&text).offset(&text, position);
+
+    let Some(model) = workspace.analysis(uri) else {
+        return completion_list(Vec::new());
+    };
+    let Some(module) = model.modules().iter().find(|module| module.path == path) else {
+        return completion_list(Vec::new());
+    };
+    let source_id = module.source_id;
+
+    if let Some(expression_offset) = member_access_offset(&text, offset) {
+        let Some(ty) = model.type_at(source_id, expression_offset) else {
+            return completion_list(Vec::new());
+        };
+        let items = model
+            .members_of_type(ty)
+            .into_iter()
+            .map(|member| {
+                let kind = if member.is_method { 2 } else { 5 };
+                json!({
+                    "label": member.name,
+                    "kind": kind,
+                    "detail": model.display_type(member.ty),
+                })
+            })
+            .collect();
+        return completion_list(items);
+    }
+
+    completion_list(lexical_completions(model, module.id))
+}
+
+fn completion_list(items: Vec<Value>) -> Value {
+    json!({
+        "isIncomplete": false,
+        "items": items,
+    })
+}
+
+/// Returns the byte offset of the expression before a trailing `.` or `?.`.
+fn member_access_offset(text: &str, offset: u32) -> Option<u32> {
+    let prefix = text.get(..offset as usize)?;
+    let trimmed = prefix.trim_end_matches(char::is_whitespace);
+    let before_dot = trimmed.strip_suffix('.')?;
+    let before_dot = before_dot.trim_end_matches(char::is_whitespace);
+    let before_dot = before_dot.strip_suffix('?').unwrap_or(before_dot);
+    let (index, _) = before_dot.char_indices().last()?;
+    Some(index as u32)
+}
+
+fn lexical_completions(model: &SemanticModel, module: ModuleId) -> Vec<Value> {
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+
+    for symbol_id in model.visible_symbols_in_module(module) {
+        let symbol = model.symbols().symbol(symbol_id);
+        if !seen.insert(symbol.name.clone()) {
+            continue;
+        }
+        let mut item = json!({
+            "label": symbol.name,
+            "kind": completion_kind(symbol.kind),
+        });
+        if let Some(ty) = model.type_of_symbol(symbol_id) {
+            item["detail"] = json!(model.display_type(ty));
+        }
+        items.push(item);
+    }
+
+    for &name in tsp_sema::stdlib::PRELUDE_NAMES {
+        if seen.insert(name.to_string()) {
+            items.push(json!({
+                "label": name,
+                "kind": 7,
+            }));
+        }
+    }
+
+    for &keyword in KEYWORDS {
+        items.push(json!({
+            "label": keyword,
+            "kind": 14,
+        }));
+    }
+
+    items
+}
+
+fn completion_kind(kind: SymbolKind) -> u32 {
+    match kind {
+        SymbolKind::Class => 7,
+        SymbolKind::Interface => 8,
+        SymbolKind::Enum => 13,
+        SymbolKind::EnumMember => 20,
+        SymbolKind::Function => 3,
+        SymbolKind::Namespace => 9,
+        SymbolKind::TypeAlias | SymbolKind::TypeBlock | SymbolKind::TypeParameter => 25,
+        SymbolKind::Variable(_) | SymbolKind::Parameter => 6,
+        SymbolKind::Annotation | SymbolKind::Macro => 3,
+    }
+}

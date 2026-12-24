@@ -1,0 +1,20 @@
+//! LSP request handlers, split by feature area.
+
+pub mod completion;
+pub mod diagnostics;
+pub mod navigation;
+pub mod symbols;
+
+use serde_json::Value;
+
+use crate::position::Position;
+
+/// Extracts `params.textDocument.uri`.
+pub fn uri_param(params: &Value) -> Option<&str> {
+    params.pointer("/textDocument/uri").and_then(Value::as_str)
+}
+
+/// Extracts `params.position`.
+pub fn position_param(params: &Value) -> Option<Position> {
+    params.get("position").and_then(Position::from_json)
+}

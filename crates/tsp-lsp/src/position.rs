@@ -1,0 +1,282 @@
+//! UTF-16 position conversion and URI/path helpers for the TSP language server.
+//!
+//! LSP positions are zero-based `(line, character)` pairs where `character`
+//! counts UTF-16 code units. The compiler works with UTF-8 byte offsets, so
+//! this module is the single translation layer between the two worlds,
+//! including surrogate pairs for characters outside the Basic Multilingual
+//! Plane.
+
+use serde_json::{json, Value};
+use tsp_diagnostics::Span;
+
+/// A zero-based LSP position measured in UTF-16 code units.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Position {
+    pub line: u32,
+    pub character: u32,
+}
+
+impl Position {
+    pub const fn new(line: u32, character: u32) -> Self {
+        Self { line, character }
+    }
+
+    /// Reads an LSP position from a JSON object.
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let line = u32::try_from(value.get("line")?.as_u64()?).ok()?;
+        let character = u32::try_from(value.get("character")?.as_u64()?).ok()?;
+        Some(Self { line, character })
+    }
+
+    /// Serializes this position as a JSON object.
+    pub fn to_json(self) -> Value {
+        json!({ "line": self.line, "character": self.character })
+    }
+}
+
+/// A half-open LSP range.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub start: Position,
+    pub end: Position,
+}
+
+impl Range {
+    pub const fn new(start: Position, end: Position) -> Self {
+        Self { start, end }
+    }
+
+    /// Serializes this range as a JSON object.
+    pub fn to_json(self) -> Value {
+        json!({
+            "start": self.start.to_json(),
+            "end": self.end.to_json(),
+        })
+    }
+}
+
+/// Precomputed line starts for byte-offset to UTF-16 position lookup.
+pub struct LineIndex {
+    line_starts: Vec<u32>,
+}
+
+impl LineIndex {
+    /// Builds a line index for `text`.
+    pub fn new(text: &str) -> Self {
+        let mut line_starts = vec![0];
+        line_starts.extend(
+            text.bytes()
+                .enumerate()
+                .filter(|&(_, byte)| byte == b'\n')
+                .map(|(index, _)| (index + 1) as u32),
+        );
+        Self { line_starts }
+    }
+
+    /// Converts a UTF-8 byte offset into an LSP position.
+    pub fn position(&self, text: &str, offset: u32) -> Position {
+        let offset = clamp_boundary(text, offset) as usize;
+        let line = self
+            .line_starts
+            .partition_point(|&start| start as usize <= offset)
+            .saturating_sub(1);
+        let line_start = self.line_starts[line] as usize;
+        let character = text[line_start..offset].encode_utf16().count() as u32;
+        Position::new(line as u32, character)
+    }
+
+    /// Converts an LSP position into a UTF-8 byte offset.
+    pub fn offset(&self, text: &str, position: Position) -> u32 {
+        let Some(&line_start) = self.line_starts.get(position.line as usize) else {
+            return text.len() as u32;
+        };
+        let line_start = line_start as usize;
+        let mut utf16 = 0u32;
+        for (index, ch) in text[line_start..].char_indices() {
+            if ch == '\n' || utf16 >= position.character {
+                return (line_start + index) as u32;
+            }
+            utf16 += ch.len_utf16() as u32;
+        }
+        text.len() as u32
+    }
+
+    /// Converts a byte range in `text` into an LSP range.
+    pub fn range(&self, text: &str, start: u32, end: u32) -> Range {
+        Range::new(self.position(text, start), self.position(text, end))
+    }
+
+    /// Converts a compiler [`Span`] whose bytes belong to `text` to a range.
+    pub fn span_range(&self, text: &str, span: Span) -> Range {
+        self.range(text, span.start, span.end)
+    }
+}
+
+fn clamp_boundary(text: &str, offset: u32) -> u32 {
+    let mut offset = (offset as usize).min(text.len());
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset as u32
+}
+
+/// Converts an LSP document URI into the canonical path used by `tsp-sema`.
+///
+/// `file://` URIs map to decoded absolute disk paths, `tsp://stdlib/...` URIs
+/// map to embedded standard-library module paths, and other `tsp://` URIs map
+/// into the virtual `/...` workspace namespace.
+pub fn uri_to_path(uri: &str) -> String {
+    if let Some(rest) = uri.strip_prefix("file://") {
+        let path = if let Some(local) = rest.strip_prefix("localhost/") {
+            format!("/{local}")
+        } else {
+            rest.to_string()
+        };
+        return percent_decode(&path);
+    }
+    if let Some(rest) = uri.strip_prefix("tsp://stdlib/") {
+        return percent_decode(rest);
+    }
+    if let Some(rest) = uri.strip_prefix("tsp://") {
+        let decoded = percent_decode(rest);
+        if decoded.starts_with('/') {
+            return decoded;
+        }
+        return format!("/{decoded}");
+    }
+    percent_decode(uri)
+}
+
+/// Converts a canonical module path into an LSP document URI.
+pub fn path_to_uri(path: &str, is_stdlib: bool) -> String {
+    if is_stdlib {
+        return format!("tsp://stdlib/{}", percent_encode(path));
+    }
+    if path.starts_with('/') {
+        return format!("file://{}", percent_encode(path));
+    }
+    format!("tsp://workspace/{}", percent_encode(path))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+            {
+                out.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if is_uri_unreserved(byte) {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(hex_digit(byte >> 4));
+            out.push(hex_digit(byte & 0x0f));
+        }
+    }
+    out
+}
+
+fn is_uri_unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':')
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn hex_digit(value: u8) -> char {
+    char::from(b"0123456789ABCDEF"[value as usize])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_offsets_round_trip() {
+        let text = "let a = 1;\nlet b = 2;\n";
+        let index = LineIndex::new(text);
+        let position = index.position(text, 11);
+        assert_eq!(position, Position::new(1, 0));
+        assert_eq!(index.offset(text, position), 11);
+        assert_eq!(index.position(text, 15), Position::new(1, 4));
+    }
+
+    #[test]
+    fn chinese_characters_use_utf16_units() {
+        let text = "let 名字 = 1;";
+        let index = LineIndex::new(text);
+        // "let " is 4 bytes; each CJK character is 1 UTF-16 code unit.
+        let name_start = index.position(text, 4);
+        assert_eq!(name_start, Position::new(0, 4));
+        assert_eq!(index.offset(text, Position::new(0, 4)), 4);
+        let equals = text.find('=').unwrap() as u32;
+        assert_eq!(index.position(text, equals), Position::new(0, 7));
+        assert_eq!(index.offset(text, Position::new(0, 7)), equals);
+    }
+
+    #[test]
+    fn emoji_surrogate_pairs_are_two_utf16_units() {
+        let text = "let s = \"😀x\";";
+        let index = LineIndex::new(text);
+        let x_offset = text.find('x').unwrap() as u32;
+        let position = index.position(text, x_offset);
+        let prefix = &text[..x_offset as usize];
+        assert_eq!(position.character as usize, prefix.encode_utf16().count());
+        assert_eq!(index.offset(text, position), x_offset);
+    }
+
+    #[test]
+    fn offsets_inside_multibyte_characters_snap_to_boundary() {
+        let text = "a中b";
+        let index = LineIndex::new(text);
+        assert_eq!(index.position(text, 2), Position::new(0, 1));
+        assert_eq!(index.position(text, 3), Position::new(0, 1));
+        assert_eq!(index.position(text, 4), Position::new(0, 2));
+    }
+
+    #[test]
+    fn uris_round_trip_disk_and_virtual_paths() {
+        assert_eq!(
+            uri_to_path("file:///tmp/a%20b/main.tsp"),
+            "/tmp/a b/main.tsp"
+        );
+        assert_eq!(
+            uri_to_path("tsp://workspace/main.tsp"),
+            "/workspace/main.tsp"
+        );
+        assert_eq!(
+            uri_to_path("tsp://stdlib/std/index.d.tsp"),
+            "std/index.d.tsp"
+        );
+        assert_eq!(
+            path_to_uri("/tmp/a b/main.tsp", false),
+            "file:///tmp/a%20b/main.tsp"
+        );
+        assert_eq!(
+            path_to_uri("std/index.d.tsp", true),
+            "tsp://stdlib/std/index.d.tsp"
+        );
+    }
+}
