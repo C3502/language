@@ -1,0 +1,784 @@
+//! End-to-end tests for the JavaScript backend.
+//!
+//! Every test compiles real TSP source through semantic analysis, Core IR
+//! lowering, and JavaScript emission, then runs the generated ES module with
+//! the real `node` binary and checks its observable behavior.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tsp_sema::{MemoryFs, SemanticModel};
+
+static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+/// Result of executing a generated ES module with Node.js.
+struct NodeRun {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+impl NodeRun {
+    fn stdout_lines(&self) -> Vec<&str> {
+        self.stdout.lines().collect()
+    }
+}
+
+/// Returns a unique temporary path with `extension` under the OS temp dir.
+fn unique_temp_path(stem: &str, extension: &str) -> PathBuf {
+    let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+    std::env::temp_dir().join(format!(
+        "tsp-js-e2e-{}-{id}-{stem}.{extension}",
+        std::process::id()
+    ))
+}
+
+fn assert_model_clean(model: &SemanticModel) {
+    assert!(
+        !model.has_errors(),
+        "unexpected semantic errors: {:#?}",
+        model.diagnostics()
+    );
+}
+
+/// Compiles one TSP source file into an ES module.
+fn compile_source(source: &str) -> String {
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    assert_model_clean(&model);
+    let output = tsp_backend_js::compile_model(&model);
+    assert!(
+        !output.diagnostics.has_errors(),
+        "unexpected lowering errors: {:#?}",
+        output.diagnostics
+    );
+    output.code
+}
+
+/// Compiles a TSP source string and runs the emitted module with Node.js.
+fn run_source(source: &str) -> NodeRun {
+    run_js(&compile_source(source))
+}
+
+fn run_js(code: &str) -> NodeRun {
+    let path = unique_temp_path("program", "mjs");
+    fs::write(&path, code).expect("failed to write generated module");
+    let output = Command::new("node")
+        .arg(&path)
+        .output()
+        .expect("failed to execute node; is Node.js installed?");
+    let _ = fs::remove_file(&path);
+    NodeRun {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// Compiles a multi-module in-memory project and runs it with Node.js.
+fn run_memory_project(entry: &str, files: &[(&str, &str)]) -> NodeRun {
+    let mut fs = MemoryFs::new();
+    for (path, text) in files {
+        fs.add(*path, *text);
+    }
+    let model = SemanticModel::analyze_project(entry, &fs);
+    assert_model_clean(&model);
+    let output = tsp_backend_js::compile_model(&model);
+    assert!(
+        !output.diagnostics.has_errors(),
+        "unexpected lowering errors: {:#?}",
+        output.diagnostics
+    );
+    run_js(&output.code)
+}
+
+/// Returns the workspace root so CLI tests can invoke `cargo run`.
+fn workspace_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates directory")
+        .parent()
+        .expect("workspace root")
+}
+
+/// Runs the `tsp` CLI through `cargo run` from the workspace root.
+fn run_cli(args: &[&str]) -> Output {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    Command::new(cargo)
+        .current_dir(workspace_root())
+        .args(["run", "-q", "-p", "tsp-cli", "--"])
+        .args(args)
+        .output()
+        .expect("failed to execute cargo run for tsp-cli")
+}
+
+// ----------------------------------------------------------------------
+// 1. Integer and float arithmetic
+// ----------------------------------------------------------------------
+
+#[test]
+fn int_arithmetic_truncates_toward_zero_and_float_uses_ieee754() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process";
+
+function half(): Int { return 7 / 2; }
+function negativeHalf(): Int { return -7 / 2; }
+function remainder(): Int { return 7 % 2; }
+function shifted(): Int { return 1 << 3; }
+function masked(): Int { return 255 & 15; }
+function sum(): Float { return 1.5 + 2.25; }
+function quotient(): Float { return 1.0 / 4.0; }
+function infinity(): Float { return 1.0 / 0.0; }
+function nanValue(): Float { return 0.0 / 0.0; }
+
+Console.info(half().toString());
+Console.info(negativeHalf().toString());
+Console.info(remainder().toString());
+Console.info(shifted().toString());
+Console.info(masked().toString());
+Console.info(sum().toString() + "|" + sum().toFixed(2));
+Console.info(quotient().toString());
+Console.info(infinity().toString());
+Console.info(nanValue().toString());
+Console.info(Int.getMaxValue().toString());
+Console.info(Int.getMinValue().toString());
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec![
+            "3",
+            "-3",
+            "1",
+            "8",
+            "15",
+            "3.75|3.75",
+            "0.25",
+            "Infinity",
+            "NaN",
+            "9223372036854775807",
+            "-9223372036854775808",
+        ]
+    );
+}
+
+// ----------------------------------------------------------------------
+// 2. Static overloads
+// ----------------------------------------------------------------------
+
+#[test]
+fn overloaded_functions_dispatch_by_static_argument_type() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process";
+
+function format(value: Int): String {
+  return "int:" + value.toString();
+}
+
+function format(value: String): String {
+  return "str:" + value;
+}
+
+function run(): String {
+  return format(7) + "|" + format("x");
+}
+
+Console.info(run());
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout, "int:7|str:x\n");
+}
+
+// ----------------------------------------------------------------------
+
+#[test]
+fn operator_protocol_addition_calls_user_defined_add() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process";
+import type { Addition } from "std/operator";
+
+class Vec2 implements Addition<Vec2, Vec2> {
+  x: Int = 0;
+  y: Int = 0;
+
+  constructor(x: Int, y: Int) {
+    this.x = x;
+    this.y = y;
+  }
+
+  add(operand: Vec2): Vec2 {
+    return Vec2(this.x + operand.x, this.y + operand.y);
+  }
+}
+
+function sum(): Vec2 {
+  const a = Vec2(1, 2);
+  const b = Vec2(3, 4);
+  return a + b;
+}
+
+function main(): void {
+  const c = sum();
+  Console.info((c.x * 10 + c.y).toString());
+}
+
+main();
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout, "46\n");
+}
+
+// ----------------------------------------------------------------------
+// 4. Classes, inheritance, interface defaults, stable method binding
+// ----------------------------------------------------------------------
+
+#[test]
+fn class_inheritance_default_methods_and_stable_method_binding() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process";
+
+interface Greeter {
+  default greeting(): String { return "hello"; }
+  label(): String;
+}
+
+class Animal {
+  name: String;
+
+  constructor(name: String) {
+    this.name = name;
+  }
+
+  speak(): String {
+    return "woof";
+  }
+}
+
+class Dog extends Animal implements Greeter {
+  constructor(name: String) {
+    super(name);
+  }
+
+  label(): String {
+    return this.name;
+  }
+}
+
+class Counter {
+  value: Int = 0;
+
+  constructor(value: Int) {
+    this.value = value;
+  }
+
+  inc(): Int {
+    this.value = this.value + 1;
+    return this.value;
+  }
+}
+
+function stableBinding(): Boolean {
+  const counter = Counter(10);
+  return counter.inc === counter.inc;
+}
+
+const dog = new Dog("Rex");
+Console.info(dog.greeting() + " " + dog.label() + " " + dog.speak());
+Console.info("stable=" + stableBinding().toString());
+Console.info("inc=" + Counter(41).inc().toString());
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec!["hello Rex woof", "stable=true", "inc=42"]
+    );
+}
+
+// ----------------------------------------------------------------------
+// 5. Tagged enums and match
+// ----------------------------------------------------------------------
+
+#[test]
+fn tagged_enums_and_match_support_payloads_guards_and_or_patterns() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process";
+
+enum Option { Some(Int), None() }
+
+function unwrap(option: Option): Int {
+  return match (option) {
+    Option.Some(value) => value + 1,
+    Option.None() => -1
+  };
+}
+
+function small(value: Int): Int {
+  return match (value) {
+    (1 || 2) => 10,
+    _ => 20
+  };
+}
+
+function guarded(value: Int): Int {
+  return match (value) {
+    n if (n > 10) => n + 1,
+    _ => 0
+  };
+}
+
+Console.info(unwrap(Option.Some(42)).toString() + "," + unwrap(Option.None()).toString());
+Console.info(small(1).toString() + "," + small(2).toString() + "," + small(3).toString());
+Console.info(guarded(11).toString() + "," + guarded(5).toString());
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["43,-1", "10,10,20", "12,0"]);
+}
+
+// ----------------------------------------------------------------------
+// 6. `using` disposal
+// ----------------------------------------------------------------------
+
+#[test]
+fn using_disposes_in_lifo_order_on_normal_exit_and_early_return() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process";
+
+let log: String = "";
+
+class Resource {
+  name: String;
+
+  constructor(name: String) {
+    this.name = name;
+  }
+
+  dispose(): void {
+    log = log + this.name;
+  }
+}
+
+function scoped(): String {
+  using first = new Resource("a");
+  using second = new Resource("b");
+  return "done";
+}
+
+function early(): String {
+  using first = new Resource("x");
+  using second = new Resource("y");
+  return "early";
+}
+
+function report(): void {
+  Console.info(scoped() + ":" + log);
+  Console.info(early() + ":" + log);
+}
+
+report();
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["done:ba", "early:bayx"]);
+}
+
+// ----------------------------------------------------------------------
+// 7. Closures and captures
+// ----------------------------------------------------------------------
+
+#[test]
+fn trailing_closure_and_arrow_capture_outer_bindings() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process";
+
+interface Thunk {
+  (): Int;
+}
+
+function apply(value: Int, thunk: Thunk): Int {
+  return value + thunk();
+}
+
+function trailing(): Int {
+  const x = 5;
+  return apply(10) { x + 1 };
+}
+
+function arrow(): Int {
+  const x = 7;
+  const thunk: Thunk = () => x + 1;
+  return thunk();
+}
+
+function mutate(): Int {
+  let total = 0;
+  const bump: Thunk = (): Int => {
+    total += 2;
+    return total;
+  };
+  bump();
+  return bump();
+}
+
+Console.info(trailing().toString() + "," + arrow().toString() + "," + mutate().toString());
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout, "16,8,4\n");
+}
+
+// ----------------------------------------------------------------------
+// 8. Async / await and promises
+// ----------------------------------------------------------------------
+
+#[test]
+fn async_await_promise_resolution_rejection_and_finally() {
+    let run = run_source(
+        r#"
+import { Promise } from "std/async";
+import { Console } from "std/process";
+import { Error } from "std";
+
+async function produce(): Promise<Int, never> {
+  return 21;
+}
+
+async function double(): Promise<Int, never> {
+  const value = await produce();
+  return value * 2;
+}
+
+async function fail(): Promise<Int, Error> {
+  return await Promise.reject(new Error("boom"));
+}
+
+async function run(): Promise<void, never> {
+  const value = await double();
+  Console.info("double=" + value.toString());
+  const promise = Promise.resolve(5);
+  const five = await promise;
+  Console.info("five=" + five.toString());
+  let log = "";
+  try {
+    await fail();
+    Console.info("not-reached");
+  } catch ((e: Error)) {
+    log = log + "caught";
+  } finally {
+    log = log + ":finally";
+  }
+  Console.info(log);
+}
+
+await run();
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec!["double=42", "five=5", "caught:finally"]
+    );
+}
+
+// ----------------------------------------------------------------------
+// 9. Traps cannot be swallowed by user catch blocks
+// ----------------------------------------------------------------------
+
+fn probe_trap(body: &str) -> NodeRun {
+    let source = format!(
+        r#"
+import {{ Console }} from "std/process";
+import {{ Promise }} from "std/async";
+
+{body}
+
+async function main(): Promise<void, never> {{
+  await Promise.resolve();
+  Console.info("before");
+  try {{
+    const value = probe();
+    Console.info("caught" + value.toString());
+  }} catch (e) {{
+    Console.info("caught");
+  }}
+  Console.info("after");
+}}
+
+await main();
+"#
+    );
+    run_source(&source)
+}
+
+#[test]
+fn integer_overflow_and_division_by_zero_traps_escape_user_catch() {
+    let overflow = probe_trap("function probe(): Int { return 9223372036854775807 + 1; }");
+    assert!(!overflow.success, "overflow trap must terminate node");
+    assert!(
+        overflow.stderr.contains("integer overflow"),
+        "{}",
+        overflow.stderr
+    );
+    assert_eq!(overflow.stdout, "before\n");
+    assert!(!overflow.stdout.contains("caught"));
+    assert!(!overflow.stdout.contains("after"));
+
+    let division = probe_trap("function probe(): Int { const zero = 0; return 1 / zero; }");
+    assert!(
+        !division.success,
+        "division-by-zero trap must terminate node"
+    );
+    assert!(
+        division.stderr.contains("division by zero"),
+        "{}",
+        division.stderr
+    );
+    assert_eq!(division.stdout, "before\n");
+    assert!(!division.stdout.contains("caught"));
+
+    let min_div_minus_one = probe_trap(
+        "function probe(): Int { const minimum = -9223372036854775807 - 1; return minimum / -1; }",
+    );
+    assert!(
+        !min_div_minus_one.success,
+        "MIN / -1 trap must terminate node"
+    );
+    assert!(
+        min_div_minus_one.stderr.contains("integer overflow"),
+        "{}",
+        min_div_minus_one.stderr
+    );
+    assert_eq!(min_div_minus_one.stdout, "before\n");
+}
+
+// ----------------------------------------------------------------------
+// 10. Arrays, bounds checks, and for..of
+// ----------------------------------------------------------------------
+
+#[test]
+fn array_bounds_trap_and_for_of_iteration() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process";
+import type { Array } from "std/collections";
+
+function sum(): Int {
+  const xs: Array<Int> = [1, 2, 3];
+  let total = 0;
+  for (const x of xs) {
+    total += x;
+  }
+  return total;
+}
+
+function count(): Int {
+  const xs: Array<Int> = [1, 2, 3, 4];
+  return xs.length;
+}
+
+function iterate(): String {
+  const xs: Array<Int> = [5, 6];
+  let out = "";
+  for (const x of xs) {
+    out = out + x.toString();
+  }
+  return out;
+}
+
+function lookup(index: Int): Int {
+  const xs: Array<Int> = [10, 20];
+  return xs[index];
+}
+
+function main(): void {
+  Console.info("sum=" + sum().toString());
+  Console.info("len=" + count().toString());
+  Console.info("iter=" + iterate());
+  Console.info("first=" + lookup(0).toString());
+  Console.info("oob=" + lookup(2).toString());
+}
+
+main();
+"#,
+    );
+
+    assert!(!run.success, "out-of-bounds index must trap");
+    assert_eq!(
+        run.stdout_lines(),
+        vec!["sum=6", "len=4", "iter=56", "first=10"]
+    );
+    assert!(run.stderr.contains("index out of bounds"), "{}", run.stderr);
+}
+
+// ----------------------------------------------------------------------
+// 11. Console formatting
+// ----------------------------------------------------------------------
+
+#[test]
+fn console_output_never_leaks_bigint_suffixes() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process";
+
+const big: Int = 9007199254740993;
+Console.info("n=" + big.toString());
+Console.info("small=" + (40 + 2).toString());
+Console.warn("warn=" + Int.getMinValue().toString());
+Console.error("error=" + (6 * 7).toString());
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["n=9007199254740993", "small=42"]);
+    assert!(!run.stdout.contains("n\n"));
+    assert!(
+        run.stderr.contains("warn=-9223372036854775808"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("error=42"), "{}", run.stderr);
+}
+
+// ----------------------------------------------------------------------
+// 12. Multi-module projects
+// ----------------------------------------------------------------------
+
+#[test]
+fn multi_module_project_bundles_imports_and_exports() {
+    let run = run_memory_project(
+        "/project/main.tsp",
+        &[
+            (
+                "/project/main.tsp",
+                r#"
+import { Console } from "std/process";
+import { double, base } from "./util";
+
+Console.info((double(base) + 1).toString());
+"#,
+            ),
+            (
+                "/project/util.tsp",
+                r#"
+import { Console } from "std/process";
+
+Console.info("util-ready");
+
+export const base: Int = 10;
+
+export function double(value: Int): Int {
+  return value * 2;
+}
+"#,
+            ),
+        ],
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["util-ready", "21"]);
+}
+
+// ----------------------------------------------------------------------
+// 13. CLI build and run
+// ----------------------------------------------------------------------
+
+#[test]
+fn tsp_cli_builds_and_runs_programs_and_reports_errors() {
+    let dir = unique_temp_path("cli", "dir");
+    fs::create_dir_all(&dir).expect("failed to create temp dir");
+    let source_path = dir.join("program.tsp");
+    let output_path = dir.join("program.mjs");
+    fs::write(
+        &source_path,
+        r#"
+import { Console } from "std/process";
+
+function answer(): Int {
+  return 40 + 2;
+}
+
+Console.info("answer=" + answer().toString());
+"#,
+    )
+    .expect("failed to write TSP source");
+
+    let source = source_path.to_string_lossy().into_owned();
+    let output = output_path.to_string_lossy().into_owned();
+
+    let build = run_cli(&["build", &source, "-o", &output]);
+    assert!(
+        build.status.success(),
+        "tsp build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let code = fs::read_to_string(&output_path).expect("tsp build did not write output");
+    assert!(code.contains("__tsp_init_module_"), "{code}");
+    assert!(code.contains("answer="), "{code}");
+
+    let node = Command::new("node")
+        .arg(&output_path)
+        .output()
+        .expect("failed to run node on built output");
+    assert!(
+        node.status.success(),
+        "{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&node.stdout), "answer=42\n");
+
+    let stdout_build = run_cli(&["build", &source]);
+    assert!(stdout_build.status.success());
+    assert!(
+        String::from_utf8_lossy(&stdout_build.stdout).contains("function answer()"),
+        "tsp build without -o should print the module to stdout"
+    );
+
+    let run = run_cli(&["run", &source]);
+    assert!(
+        run.status.success(),
+        "tsp run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "answer=42\n");
+
+    let bad_path = dir.join("broken.tsp");
+    fs::write(&bad_path, "function broken(: Int { return 1; }\n").expect("failed to write bad TSP");
+    let bad_source = bad_path.to_string_lossy().into_owned();
+    let bad_build = run_cli(&["build", &bad_source]);
+    assert!(!bad_build.status.success(), "invalid TSP must fail");
+    assert!(
+        String::from_utf8_lossy(&bad_build.stderr).contains("error"),
+        "{}",
+        String::from_utf8_lossy(&bad_build.stderr)
+    );
+
+    let bad_target = run_cli(&["build", &source, "--target", "wasm"]);
+    assert!(!bad_target.status.success(), "unsupported target must fail");
+    assert!(
+        String::from_utf8_lossy(&bad_target.stderr).contains("unsupported"),
+        "{}",
+        String::from_utf8_lossy(&bad_target.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

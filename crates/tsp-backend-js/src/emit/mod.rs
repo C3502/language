@@ -1,0 +1,277 @@
+//! Orchestration for emitting one lowered `CoreProgram` as an ES module.
+//!
+//! [`JsEmitter`] owns the shared state (output buffer, indentation, name
+//! tables, scope stack) and exposes small helpers used by the declaration,
+//! statement, and expression emitters in the sibling modules.
+
+use std::collections::{HashMap, HashSet};
+
+use tsp_ir::ir::{ClassId, CoreProgram, CoreStmt, EnumId, FuncId, GlobalId, LocalId};
+use tsp_sema::SymbolId;
+
+use crate::runtime::RUNTIME_JS;
+
+mod decl;
+mod expr;
+mod names;
+mod stmt;
+
+pub(crate) use self::names::{property_access, ProgramNames};
+
+/// Emits the complete ES module source for `program`.
+pub(crate) fn emit_program(program: &CoreProgram) -> String {
+    let mut emitter = JsEmitter::new(program);
+    emitter.run();
+    emitter.out
+}
+
+/// Describes the class and member that own a method function.
+#[derive(Clone)]
+pub(crate) struct MethodOwner {
+    pub(crate) class: ClassId,
+    pub(crate) name: String,
+    pub(crate) is_static: bool,
+}
+
+/// Mutable emission state shared by every emitter submodule.
+pub(crate) struct JsEmitter<'a> {
+    pub(crate) program: &'a CoreProgram,
+    pub(crate) out: String,
+    pub(crate) indent: usize,
+    pub(crate) names: ProgramNames,
+    pub(crate) interface_ids: Vec<SymbolId>,
+    pub(crate) method_owners: HashMap<FuncId, MethodOwner>,
+    pub(crate) module_order: Vec<usize>,
+    pub(crate) scopes: Vec<stmt::LocalScope>,
+    pub(crate) assigned_locals: HashSet<LocalId>,
+}
+
+impl<'a> JsEmitter<'a> {
+    fn new(program: &'a CoreProgram) -> Self {
+        let mut class_owned = HashSet::new();
+        let mut method_owners = HashMap::new();
+        for class in &program.classes {
+            for &constructor in &class.constructors {
+                class_owned.insert(constructor);
+            }
+            for method in class.methods.iter().chain(class.default_methods.iter()) {
+                class_owned.insert(method.func);
+                method_owners.insert(
+                    method.func,
+                    MethodOwner {
+                        class: class.id,
+                        name: method.name.clone(),
+                        is_static: method.is_static,
+                    },
+                );
+            }
+        }
+        let closure_funcs = expr::collect_closures(program);
+        let names = ProgramNames::build(program, &class_owned, &closure_funcs);
+        let module_order = module_init_order(program);
+
+        let mut interface_ids = Vec::new();
+        for class in &program.classes {
+            for symbol in &class.interfaces {
+                if !interface_ids.iter().any(|existing| existing == symbol) {
+                    interface_ids.push(*symbol);
+                }
+            }
+        }
+
+        Self {
+            program,
+            out: String::new(),
+            indent: 0,
+            names,
+            interface_ids,
+            method_owners,
+            module_order,
+            scopes: Vec::new(),
+            assigned_locals: HashSet::new(),
+        }
+    }
+
+    fn run(&mut self) {
+        self.out.push_str(RUNTIME_JS);
+        self.out.push('\n');
+
+        decl::emit_enums(self);
+        decl::emit_constructors(self);
+        decl::emit_free_functions(self);
+        decl::emit_classes(self);
+        decl::emit_global_declarations(self);
+        decl::emit_modules(self);
+        decl::emit_entry_exports(self);
+    }
+
+    /// Rescans `stmts` for assigned locals before emitting a new function
+    /// body, so bindings that lowering rewrites (such as compiler-generated
+    /// catch flags) are declared with `let` even when marked immutable.
+    pub(crate) fn begin_body(&mut self, stmts: &[CoreStmt]) {
+        self.assigned_locals.clear();
+        self.note_body(stmts);
+    }
+
+    /// Adds every local assigned by `stmts` (including inline closure bodies)
+    /// to the current body's assigned-local set.
+    pub(crate) fn note_body(&mut self, stmts: &[CoreStmt]) {
+        self.assigned_locals
+            .extend(stmt::collect_assigned_locals(self.program, stmts));
+    }
+
+    /// Returns whether `local` is assigned anywhere in the current body.
+    pub(crate) fn local_is_assigned(&self, local: LocalId) -> bool {
+        self.assigned_locals.contains(&local)
+    }
+
+    /// Appends one line at the current indentation level.
+    pub(crate) fn line(&mut self, text: &str) {
+        for _ in 0..self.indent {
+            self.out.push_str("  ");
+        }
+        self.out.push_str(text);
+        self.out.push('\n');
+    }
+
+    /// Appends an empty line for visual separation between declarations.
+    pub(crate) fn blank_line(&mut self) {
+        self.out.push('\n');
+    }
+
+    pub(crate) fn indent(&mut self) {
+        self.indent += 1;
+    }
+
+    pub(crate) fn dedent(&mut self) {
+        self.indent = self.indent.saturating_sub(1);
+    }
+
+    /// Runs `body` against a temporary buffer and returns everything it wrote,
+    /// which lets multi-line expressions such as closures be embedded inline.
+    pub(crate) fn capture_lines(&mut self, body: impl FnOnce(&mut Self)) -> String {
+        let mut buffer = String::new();
+        std::mem::swap(&mut self.out, &mut buffer);
+        body(self);
+        std::mem::swap(&mut self.out, &mut buffer);
+        buffer
+    }
+
+    pub(crate) fn class_name(&self, id: ClassId) -> String {
+        self.names
+            .classes
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("__tsp_missing_class_{}", id.0))
+    }
+
+    pub(crate) fn enum_name(&self, id: EnumId) -> String {
+        self.names
+            .enums
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("__tsp_missing_enum_{}", id.0))
+    }
+
+    pub(crate) fn global_name(&self, id: GlobalId) -> String {
+        self.names
+            .globals
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("__tsp_missing_global_{}", id.0))
+    }
+
+    /// Resolves a function handle to a JavaScript expression. Declared
+    /// functions and constructors use their top-level names; methods fall back
+    /// to their owning class member.
+    pub(crate) fn function_reference(&self, id: FuncId) -> String {
+        if let Some(name) = self.names.functions.get(&id) {
+            return name.clone();
+        }
+        if let Some(owner) = self.method_owners.get(&id) {
+            let class_name = self.class_name(owner.class);
+            let target = if owner.is_static {
+                class_name
+            } else {
+                format!("{class_name}.prototype")
+            };
+            return property_access(&target, &owner.name);
+        }
+        format!("__tsp_missing_function_{}", id.0)
+    }
+
+    /// The owning class name for `super` expressions, or `null` at top level.
+    pub(crate) fn current_class_name(&self) -> String {
+        match self.current_class() {
+            Some(class) => self.class_name(class),
+            None => "null".to_string(),
+        }
+    }
+
+    /// Returns the stable numeric id used for an interface symbol at runtime.
+    pub(crate) fn interface_id(&mut self, symbol: &SymbolId) -> usize {
+        if let Some(index) = self
+            .interface_ids
+            .iter()
+            .position(|existing| existing == symbol)
+        {
+            return index;
+        }
+        self.interface_ids.push(*symbol);
+        self.interface_ids.len() - 1
+    }
+
+    /// Whether `id` is emitted as a top-level function declaration.
+    pub(crate) fn is_top_level_function(&self, id: FuncId) -> bool {
+        self.names.functions.contains_key(&id) && !self.is_constructor(id)
+    }
+
+    /// Whether `id` is one of the constructor functions attached to a class.
+    pub(crate) fn is_constructor(&self, id: FuncId) -> bool {
+        self.program
+            .classes
+            .iter()
+            .any(|class| class.constructors.contains(&id))
+    }
+}
+
+/// Computes module initialization order: imported modules before importers,
+/// starting from the entry module.
+pub(crate) fn module_init_order(program: &CoreProgram) -> Vec<usize> {
+    let mut order = Vec::new();
+    let mut visited = vec![false; program.modules.len()];
+    if let Some(entry) = program
+        .modules
+        .iter()
+        .position(|module| module.id == program.entry)
+    {
+        visit_module(program, entry, &mut visited, &mut order);
+    }
+    for index in 0..program.modules.len() {
+        visit_module(program, index, &mut visited, &mut order);
+    }
+    order
+}
+
+fn visit_module(program: &CoreProgram, index: usize, visited: &mut [bool], order: &mut Vec<usize>) {
+    if visited[index] {
+        return;
+    }
+    visited[index] = true;
+    let module = &program.modules[index];
+    if !module.is_stdlib {
+        for import in &module.imports {
+            let Some(dependency) = &import.module else {
+                continue;
+            };
+            if let Some(dependency_index) = program
+                .modules
+                .iter()
+                .position(|candidate| &candidate.id == dependency)
+            {
+                visit_module(program, dependency_index, visited, order);
+            }
+        }
+    }
+    order.push(index);
+}
