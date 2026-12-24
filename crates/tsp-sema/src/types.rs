@@ -1,0 +1,298 @@
+//! Pass 2: type, annotation, and type-level match reference resolution.
+//!
+//! Resolves named types (including qualified paths such as `Int.Int32`),
+//! annotation names and arguments, type computation blocks, and `infer`
+//! bindings. Resolved symbols are recorded in `type_refs`; failures produce
+//! explicit `cannot find type` / `cannot find annotation` diagnostics.
+
+use std::collections::HashSet;
+
+use tsp_diagnostics::Diagnostic;
+use tsp_syntax::ast::{
+    Annotation, Ident, NodeId, QualifiedName, TypeKind, TypeMatch, TypeMatchArmBody,
+    TypeMatchBlock, TypeMatchBlockItem, TypeMatchPattern, TypeNode, TypeQuery, TypeReference,
+};
+
+use crate::collect::declare_type_alias;
+use crate::resolve::Resolver;
+use crate::symbol::{ScopeId, ScopeKind, SymbolId};
+
+impl Resolver<'_> {
+    // ------------------------------------------------------------------
+    // Annotations and types
+    // ------------------------------------------------------------------
+
+    /// Resolves annotation names and their argument expressions.
+    pub(crate) fn resolve_annotations(&mut self, annotations: &[Annotation], scope: ScopeId) {
+        for annotation in annotations {
+            if self
+                .lookup_qualified(scope, &annotation.name, false)
+                .is_none()
+            {
+                let display = display_qualified(&annotation.name);
+                self.diagnostics.push(
+                    Diagnostic::error(format!("cannot find annotation `{display}`"))
+                        .with_code("E2008")
+                        .with_primary(annotation.name.span, "annotation not found"),
+                );
+            }
+            if let Some(arguments) = &annotation.arguments {
+                for argument in arguments {
+                    self.resolve_expr(&argument.expr, scope);
+                }
+            }
+        }
+    }
+
+    /// Resolves every name occurring inside `ty`.
+    pub(crate) fn resolve_type(&mut self, ty: &TypeNode, scope: ScopeId) {
+        match &ty.kind {
+            TypeKind::Conditional {
+                check,
+                extends,
+                true_type,
+                false_type,
+            } => {
+                self.resolve_type(check, scope);
+                let extends_scope = self.scope_with_infer(extends, scope);
+                self.resolve_type(extends, extends_scope);
+                self.resolve_type(true_type, extends_scope);
+                self.resolve_type(false_type, scope);
+            }
+            TypeKind::Union(items) | TypeKind::Intersection(items) => {
+                for item in items {
+                    self.resolve_type(item, scope);
+                }
+            }
+            TypeKind::Readonly(inner) | TypeKind::Array(inner) | TypeKind::Paren(inner) => {
+                self.resolve_type(inner, scope);
+            }
+            TypeKind::IndexedAccess { object, index } => {
+                self.resolve_type(object, scope);
+                self.resolve_type(index, scope);
+            }
+            TypeKind::Reference(reference) => {
+                self.resolve_type_reference(reference, scope, Some(ty.id));
+            }
+            TypeKind::Tuple(elements) => {
+                for element in elements {
+                    self.resolve_type(&element.ty, scope);
+                }
+            }
+            TypeKind::Literal(_) | TypeKind::Keyword(_) => {}
+            TypeKind::TypeQuery(query) => {
+                if let TypeQuery::QualifiedName(name) = query {
+                    self.resolve_qualified_value(name, ty.id, scope);
+                }
+            }
+            TypeKind::Infer { name, constraint } => {
+                let symbol = self
+                    .symbols
+                    .lookup_type(scope, &name.name)
+                    .unwrap_or_else(|| self.bind_type_parameter(scope, name));
+                self.type_refs.insert(ty.id, symbol);
+                if let Some(constraint) = constraint {
+                    self.resolve_type(constraint, scope);
+                }
+            }
+            TypeKind::Match(type_match) => self.resolve_type_match(type_match, scope),
+        }
+    }
+
+    /// Resolves a named type reference and its type arguments.
+    pub(crate) fn resolve_type_reference(
+        &mut self,
+        reference: &TypeReference,
+        scope: ScopeId,
+        node: Option<NodeId>,
+    ) {
+        match self.lookup_qualified(scope, &reference.name, true) {
+            Some(symbol) => {
+                if let Some(node) = node {
+                    self.type_refs.insert(node, symbol);
+                }
+            }
+            None => {
+                let display = display_qualified(&reference.name);
+                self.diagnostics.push(
+                    Diagnostic::error(format!("cannot find type `{display}`"))
+                        .with_code("E2009")
+                        .with_primary(reference.name.span, "not found in this scope"),
+                );
+            }
+        }
+        for argument in &reference.type_args {
+            self.resolve_type(argument, scope);
+        }
+    }
+
+    /// Resolves a type-level `match` expression, binding `infer` names per arm.
+    pub(crate) fn resolve_type_match(&mut self, type_match: &TypeMatch, scope: ScopeId) {
+        self.resolve_type(&type_match.scrutinee, scope);
+        for arm in &type_match.arms {
+            let arm_scope = self.symbols.add_scope(Some(scope), ScopeKind::MatchArm);
+            if let TypeMatchPattern::Type(pattern) = &arm.pattern {
+                self.bind_infer_names(pattern, arm_scope);
+                self.resolve_type(pattern, arm_scope);
+            }
+            match &arm.body {
+                TypeMatchArmBody::Type(ty) => self.resolve_type(ty, arm_scope),
+                TypeMatchArmBody::Block(block) => self.resolve_type_match_block(block, arm_scope),
+            }
+        }
+    }
+
+    fn resolve_type_match_block(&mut self, block: &TypeMatchBlock, parent: ScopeId) {
+        let scope = self.symbols.add_scope(Some(parent), ScopeKind::TypeBlock);
+        for item in &block.items {
+            if let TypeMatchBlockItem::TypeAlias(alias) = item {
+                declare_type_alias(
+                    self.symbols,
+                    self.diagnostics,
+                    self.module,
+                    scope,
+                    &alias.name,
+                    false,
+                    None,
+                );
+            }
+        }
+        for item in &block.items {
+            match item {
+                TypeMatchBlockItem::TypeAlias(alias) => {
+                    self.resolve_type_alias_stmt(alias, scope);
+                }
+                TypeMatchBlockItem::Return(return_stmt) => {
+                    self.resolve_return(return_stmt, scope);
+                }
+                TypeMatchBlockItem::Match(nested) => self.resolve_type_match(nested, scope),
+                TypeMatchBlockItem::Yield { ty, .. } => self.resolve_type(ty, scope),
+            }
+        }
+        if let Some(tail) = &block.tail {
+            self.resolve_type(tail, scope);
+        }
+    }
+
+    /// Creates a child scope for `infer` names when `ty` introduces any.
+    fn scope_with_infer(&mut self, ty: &TypeNode, parent: ScopeId) -> ScopeId {
+        let mut names = Vec::new();
+        collect_infer_names(ty, &mut names);
+        if names.is_empty() {
+            return parent;
+        }
+        let scope = self.symbols.add_scope(Some(parent), ScopeKind::TypeParams);
+        self.bind_infers(&names, scope);
+        scope
+    }
+
+    fn bind_infer_names(&mut self, ty: &TypeNode, scope: ScopeId) {
+        let mut names = Vec::new();
+        collect_infer_names(ty, &mut names);
+        self.bind_infers(&names, scope);
+    }
+
+    fn bind_infers(&mut self, names: &[&Ident], scope: ScopeId) {
+        for name in names {
+            if !name.name.is_empty()
+                && self
+                    .symbols
+                    .lookup_type_in_scope(scope, &name.name)
+                    .is_none()
+            {
+                self.bind_type_parameter(scope, name);
+            }
+        }
+    }
+
+    /// Follows a qualified path; `type_only` selects the type namespace for
+    /// the first segment (type references) or values with type fallback
+    /// (annotations).
+    fn lookup_qualified(
+        &self,
+        scope: ScopeId,
+        name: &QualifiedName,
+        type_only: bool,
+    ) -> Option<SymbolId> {
+        let first = name.parts.first()?;
+        let symbol = if type_only {
+            self.symbols.lookup_type(scope, &first.name)?
+        } else {
+            self.symbols
+                .lookup_value(scope, &first.name)
+                .or_else(|| self.symbols.lookup_type(scope, &first.name))?
+        };
+        let mut seen = HashSet::new();
+        let mut symbol = symbol;
+        seen.insert(symbol);
+        for part in &name.parts[1..] {
+            symbol = self
+                .symbols
+                .lookup_member_in_namespace(symbol, &part.name)?;
+            if !seen.insert(symbol) {
+                return None;
+            }
+        }
+        Some(symbol)
+    }
+}
+
+fn display_qualified(name: &QualifiedName) -> String {
+    name.parts
+        .iter()
+        .map(|part| part.name.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn collect_infer_names<'a>(ty: &'a TypeNode, out: &mut Vec<&'a Ident>) {
+    match &ty.kind {
+        TypeKind::Infer { name, constraint } => {
+            out.push(name);
+            if let Some(constraint) = constraint {
+                collect_infer_names(constraint, out);
+            }
+        }
+        TypeKind::Conditional {
+            check,
+            extends,
+            true_type,
+            false_type,
+        } => {
+            collect_infer_names(check, out);
+            collect_infer_names(extends, out);
+            collect_infer_names(true_type, out);
+            collect_infer_names(false_type, out);
+        }
+        TypeKind::Union(items) | TypeKind::Intersection(items) => {
+            for item in items {
+                collect_infer_names(item, out);
+            }
+        }
+        TypeKind::Readonly(inner) | TypeKind::Array(inner) | TypeKind::Paren(inner) => {
+            collect_infer_names(inner, out);
+        }
+        TypeKind::IndexedAccess { object, index } => {
+            collect_infer_names(object, out);
+            collect_infer_names(index, out);
+        }
+        TypeKind::Reference(reference) => {
+            for argument in &reference.type_args {
+                collect_infer_names(argument, out);
+            }
+        }
+        TypeKind::Tuple(elements) => {
+            for element in elements {
+                collect_infer_names(&element.ty, out);
+            }
+        }
+        TypeKind::Match(type_match) => {
+            for arm in &type_match.arms {
+                if let TypeMatchPattern::Type(pattern) = &arm.pattern {
+                    collect_infer_names(pattern, out);
+                }
+            }
+        }
+        TypeKind::Literal(_) | TypeKind::Keyword(_) | TypeKind::TypeQuery(_) => {}
+    }
+}

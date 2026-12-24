@@ -21,6 +21,15 @@ fn main() -> ExitCode {
             ),
         )
         .subcommand(
+            Command::new("check")
+                .about("Resolve names and report semantic errors for a TSP file")
+                .arg(
+                    Arg::new("file")
+                        .required(true)
+                        .help("Path to the source file"),
+                ),
+        )
+        .subcommand(
             Command::new("parse")
                 .about("Parse a TSP source file")
                 .arg(
@@ -46,6 +55,7 @@ fn main() -> ExitCode {
 
     match command {
         "lex" => lex_file(Path::new(file)),
+        "check" => check_file(Path::new(file)),
         "parse" => parse_file(Path::new(file), sub.get_flag("debug-ast")),
         _ => unreachable!("clap only accepts known subcommands"),
     }
@@ -117,6 +127,33 @@ fn parse_file(path: &Path, debug_ast: bool) -> ExitCode {
     if debug_ast {
         println!("{:#?}", result.file);
     }
+    ExitCode::SUCCESS
+}
+
+/// Resolves names for `path`, reporting diagnostics or a concise summary.
+fn check_file(path: &Path) -> ExitCode {
+    let analysis = match tsp_sema::analyze_disk_file(path) {
+        Ok(analysis) => analysis,
+        Err(error) => {
+            eprintln!("error: failed to read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if analysis.diagnostics.has_errors() {
+        eprintln!(
+            "{}",
+            render_all(&analysis.diagnostics.clone().into_vec(), &analysis.sources)
+        );
+        return ExitCode::FAILURE;
+    }
+
+    println!(
+        "checked {}: {} module(s), {} symbol(s), 0 errors",
+        path.display(),
+        analysis.modules.len(),
+        analysis.symbols.symbol_count()
+    );
     ExitCode::SUCCESS
 }
 

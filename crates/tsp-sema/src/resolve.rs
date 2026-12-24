@@ -1,0 +1,436 @@
+//! Pass 2: scope creation, statement traversal, and control-flow labels.
+//!
+//! Imports and module-level declarations were established in Pass 1. This
+//! module walks every module, creates block/function/type scopes, predeclares
+//! block-level declarations for hoisting, binds parameters and patterns, and
+//! tracks loop labels. Type, expression, and pattern references are resolved
+//! by [`crate::references`].
+
+use std::collections::HashMap;
+
+use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use tsp_syntax::ast::{
+    BlockStmt, Declaration, DeclareGlobalDeclaration, ForInStmt, ForOfStmt, ForStmt, ForTarget,
+    Ident, ModuleItem, NamespaceDeclaration, NamespaceItem, NodeId, ReturnStmt, ReturnValue,
+    Statement, StmtKind, TypeAliasStmt, TypeBlockItem, TypeDeclaration, VariableDeclaration,
+};
+
+use crate::collect::{
+    declare_binding_pattern, declare_block_statement, declare_type_alias, BindingDecl,
+};
+use crate::module_graph::{LoadedModule, ModuleGraph, ModuleId};
+use crate::symbol::{namespace_scope_for, ScopeId, ScopeKind, SymbolId, SymbolKind, SymbolTable};
+
+pub(crate) struct LoopContext {
+    label: Option<String>,
+    statement: NodeId,
+}
+
+/// Owns per-analysis mutable resolution state and reference maps.
+pub(crate) struct Resolver<'a> {
+    pub(crate) symbols: &'a mut SymbolTable,
+    pub(crate) diagnostics: &'a mut DiagnosticBag,
+    pub(crate) module: ModuleId,
+    pub(crate) value_refs: HashMap<NodeId, SymbolId>,
+    pub(crate) type_refs: HashMap<NodeId, SymbolId>,
+    pub(crate) loop_targets: HashMap<NodeId, NodeId>,
+    pub(crate) loop_stack: Vec<LoopContext>,
+}
+
+/// Resolves every module, placing the entry module last so its `NodeId` keys
+/// remain visible in the output maps even though each file numbers nodes
+/// independently.
+pub(crate) fn resolve_modules(
+    symbols: &mut SymbolTable,
+    diagnostics: &mut DiagnosticBag,
+    graph: &ModuleGraph,
+    module_scopes: &HashMap<ModuleId, ScopeId>,
+) -> (
+    HashMap<NodeId, SymbolId>,
+    HashMap<NodeId, SymbolId>,
+    HashMap<NodeId, NodeId>,
+) {
+    let mut order: Vec<ModuleId> = graph.iter().map(|module| module.id).collect();
+    order.retain(|id| *id != graph.entry);
+    order.push(graph.entry);
+
+    let mut resolver = Resolver {
+        symbols,
+        diagnostics,
+        module: ModuleId(0),
+        value_refs: HashMap::new(),
+        type_refs: HashMap::new(),
+        loop_targets: HashMap::new(),
+        loop_stack: Vec::new(),
+    };
+    for module_id in order {
+        resolver.module = module_id;
+        let module = graph.module(module_id);
+        resolver.resolve_module(module, module_scopes[&module_id]);
+    }
+    (
+        resolver.value_refs,
+        resolver.type_refs,
+        resolver.loop_targets,
+    )
+}
+
+impl Resolver<'_> {
+    fn resolve_module(&mut self, module: &LoadedModule, scope: ScopeId) {
+        for item in &module.ast.items {
+            match item {
+                ModuleItem::Import(declaration) => {
+                    self.resolve_annotations(&declaration.annotations, scope);
+                }
+                ModuleItem::Export(declaration) => {
+                    self.resolve_annotations(&declaration.annotations, scope);
+                }
+                ModuleItem::ExportDefault(declaration) => {
+                    self.resolve_annotations(&declaration.annotations, scope);
+                    self.resolve_expr(&declaration.expr, scope);
+                }
+                ModuleItem::Statement(statement) => self.resolve_statement(statement, scope),
+            }
+        }
+    }
+
+    fn resolve_statement(&mut self, statement: &Statement, scope: ScopeId) {
+        self.resolve_annotations(&statement.annotations, scope);
+        match &statement.kind {
+            StmtKind::Block(block) => self.resolve_block(block, scope),
+            StmtKind::Variable(variable) => {
+                if let Some(ty) = &variable.ty {
+                    self.resolve_type(ty, scope);
+                }
+                if let Some(default) = &variable.default {
+                    self.resolve_expr(default, scope);
+                }
+            }
+            StmtKind::TypeAlias(alias) => self.resolve_type_alias_stmt(alias, scope),
+            StmtKind::If(if_stmt) => {
+                self.resolve_expr(&if_stmt.condition, scope);
+                self.resolve_branch(&if_stmt.then_branch, scope);
+                if let Some(else_branch) = &if_stmt.else_branch {
+                    self.resolve_branch(else_branch, scope);
+                }
+            }
+            StmtKind::While(while_stmt) => {
+                self.with_loop(
+                    scope,
+                    while_stmt.label.as_ref(),
+                    statement.id,
+                    |this, loop_scope| {
+                        this.resolve_expr(&while_stmt.condition, loop_scope);
+                        this.resolve_branch(&while_stmt.body, loop_scope);
+                    },
+                );
+            }
+            StmtKind::DoWhile(do_stmt) => {
+                self.with_loop(
+                    scope,
+                    do_stmt.label.as_ref(),
+                    statement.id,
+                    |this, loop_scope| {
+                        this.resolve_branch(&do_stmt.body, loop_scope);
+                        this.resolve_expr(&do_stmt.condition, loop_scope);
+                    },
+                );
+            }
+            StmtKind::For(for_stmt) => self.resolve_for(for_stmt, statement.id, scope),
+            StmtKind::ForIn(for_in) => self.resolve_for_in(for_in, statement.id, scope),
+            StmtKind::ForOf(for_of) => self.resolve_for_of(for_of, statement.id, scope),
+            StmtKind::Return(return_stmt) => self.resolve_return(return_stmt, scope),
+            StmtKind::Break(break_stmt) => {
+                self.resolve_jump(
+                    statement.id,
+                    break_stmt.label.as_ref(),
+                    "break",
+                    break_stmt.span,
+                );
+            }
+            StmtKind::Continue(continue_stmt) => {
+                self.resolve_jump(
+                    statement.id,
+                    continue_stmt.label.as_ref(),
+                    "continue",
+                    continue_stmt.span,
+                );
+            }
+            StmtKind::Try(try_stmt) => {
+                self.resolve_block(&try_stmt.body, scope);
+                for catch in &try_stmt.catches {
+                    let catch_scope = self.symbols.add_scope(Some(scope), ScopeKind::Catch);
+                    if let Some(pattern) = &catch.pattern {
+                        self.bind_pattern(pattern, catch_scope);
+                    }
+                    if let Some(guard) = &catch.guard {
+                        self.resolve_expr(guard, catch_scope);
+                    }
+                    self.resolve_block(&catch.body, catch_scope);
+                }
+                if let Some(finally) = &try_stmt.finally {
+                    self.resolve_block(finally, scope);
+                }
+            }
+            StmtKind::Expr(expr) => self.resolve_expr(expr, scope),
+            StmtKind::Decl(declaration) => self.resolve_declaration(declaration, scope),
+        }
+    }
+
+    fn with_loop<F>(&mut self, parent: ScopeId, label: Option<&Ident>, statement: NodeId, body: F)
+    where
+        F: FnOnce(&mut Self, ScopeId),
+    {
+        let loop_scope = self.symbols.add_scope(Some(parent), ScopeKind::Block);
+        self.loop_stack.push(LoopContext {
+            label: label.map(|label| label.name.clone()),
+            statement,
+        });
+        body(self, loop_scope);
+        self.loop_stack.pop();
+    }
+
+    fn resolve_branch(&mut self, statement: &Statement, parent: ScopeId) {
+        if let StmtKind::Block(block) = &statement.kind {
+            self.resolve_block(block, parent);
+            return;
+        }
+        let scope = self.symbols.add_scope(Some(parent), ScopeKind::Block);
+        declare_block_statement(
+            self.symbols,
+            self.diagnostics,
+            self.module,
+            scope,
+            statement,
+        );
+        self.resolve_statement(statement, scope);
+    }
+
+    pub(crate) fn resolve_block(&mut self, block: &BlockStmt, parent: ScopeId) {
+        let scope = self.symbols.add_scope(Some(parent), ScopeKind::Block);
+        for statement in &block.statements {
+            declare_block_statement(
+                self.symbols,
+                self.diagnostics,
+                self.module,
+                scope,
+                statement,
+            );
+        }
+        for statement in &block.statements {
+            self.resolve_statement(statement, scope);
+        }
+    }
+
+    fn resolve_for(&mut self, for_stmt: &ForStmt, statement: NodeId, scope: ScopeId) {
+        self.with_loop(
+            scope,
+            for_stmt.label.as_ref(),
+            statement,
+            |this, loop_scope| {
+                if let Some(init) = &for_stmt.init {
+                    this.resolve_for_target(init, loop_scope);
+                }
+                if let Some(condition) = &for_stmt.condition {
+                    this.resolve_expr(condition, loop_scope);
+                }
+                if let Some(update) = &for_stmt.update {
+                    this.resolve_expr(update, loop_scope);
+                }
+                this.resolve_branch(&for_stmt.body, loop_scope);
+            },
+        );
+    }
+
+    fn resolve_for_each(
+        &mut self,
+        label: Option<&Ident>,
+        statement: NodeId,
+        target: &ForTarget,
+        iterable: &tsp_syntax::ast::Expr,
+        body: &Statement,
+        scope: ScopeId,
+    ) {
+        self.with_loop(scope, label, statement, |this, loop_scope| {
+            this.resolve_for_target(target, loop_scope);
+            this.resolve_expr(iterable, loop_scope);
+            this.resolve_branch(body, loop_scope);
+        });
+    }
+
+    fn resolve_for_in(&mut self, for_in: &ForInStmt, statement: NodeId, scope: ScopeId) {
+        self.resolve_for_each(
+            for_in.label.as_ref(),
+            statement,
+            &for_in.target,
+            &for_in.iterable,
+            &for_in.body,
+            scope,
+        );
+    }
+
+    fn resolve_for_of(&mut self, for_of: &ForOfStmt, statement: NodeId, scope: ScopeId) {
+        self.resolve_for_each(
+            for_of.label.as_ref(),
+            statement,
+            &for_of.target,
+            &for_of.iterable,
+            &for_of.body,
+            scope,
+        );
+    }
+
+    fn resolve_for_target(&mut self, target: &ForTarget, scope: ScopeId) {
+        match target {
+            ForTarget::Variable(declaration) => {
+                self.resolve_variable_declaration(declaration, scope);
+            }
+            ForTarget::Expr(expr) => self.resolve_expr(expr, scope),
+        }
+    }
+
+    fn resolve_variable_declaration(&mut self, declaration: &VariableDeclaration, scope: ScopeId) {
+        declare_binding_pattern(
+            self.symbols,
+            self.diagnostics,
+            scope,
+            &declaration.pattern,
+            BindingDecl {
+                module: self.module,
+                kind: SymbolKind::Variable(declaration.kind),
+                decl_node: None,
+                is_exported: false,
+            },
+        );
+        if let Some(ty) = &declaration.ty {
+            self.resolve_type(ty, scope);
+        }
+        if let Some(default) = &declaration.default {
+            self.resolve_expr(default, scope);
+        }
+    }
+
+    fn resolve_jump(
+        &mut self,
+        statement: NodeId,
+        label: Option<&Ident>,
+        keyword: &str,
+        span: Span,
+    ) {
+        if let Some(label) = label {
+            let Some(target) = self
+                .loop_stack
+                .iter()
+                .rev()
+                .find(|context| context.label.as_deref() == Some(label.name.as_str()))
+            else {
+                self.diagnostics.push(
+                    Diagnostic::error(format!("unknown label `{}`", label.name))
+                        .with_code("E2007")
+                        .with_primary(label.span, "unknown loop label"),
+                );
+                return;
+            };
+            self.loop_targets.insert(statement, target.statement);
+            return;
+        }
+        match self.loop_stack.last() {
+            Some(target) => {
+                self.loop_targets.insert(statement, target.statement);
+            }
+            None => self.diagnostics.push(
+                Diagnostic::error(format!("`{keyword}` outside of a loop"))
+                    .with_code("E2007")
+                    .with_primary(span, format!("`{keyword}` is not inside a loop")),
+            ),
+        }
+    }
+
+    fn resolve_declaration(&mut self, declaration: &Declaration, scope: ScopeId) {
+        match declaration {
+            Declaration::Class(class) => self.resolve_class(class, scope),
+            Declaration::Interface(interface) => self.resolve_interface(interface, scope),
+            Declaration::Enum(enumeration) => self.resolve_enum(enumeration, scope),
+            Declaration::TypeBlock(type_block) => self.resolve_type_declaration(type_block, scope),
+            Declaration::Function(function) => self.resolve_function(function, scope),
+            Declaration::Namespace(namespace) => self.resolve_namespace(namespace, scope),
+            Declaration::Annotation(annotation) => self.resolve_annotation_decl(annotation, scope),
+            Declaration::Macro(macro_declaration) => self.resolve_macro(macro_declaration, scope),
+            Declaration::DeclareGlobal(global) => self.resolve_declare_global(global, scope),
+        }
+    }
+
+    fn resolve_declare_global(&mut self, global: &DeclareGlobalDeclaration, scope: ScopeId) {
+        for statement in &global.statements {
+            self.resolve_statement(statement, scope);
+        }
+    }
+
+    fn resolve_namespace(&mut self, namespace: &NamespaceDeclaration, scope: ScopeId) {
+        self.resolve_annotations(&namespace.annotations, scope);
+        let namespace_scope =
+            namespace_scope_for(self.symbols, scope, &namespace.name).unwrap_or(scope);
+        for item in &namespace.items {
+            match item {
+                NamespaceItem::Import(declaration) => {
+                    self.resolve_annotations(&declaration.annotations, namespace_scope);
+                }
+                NamespaceItem::Export(declaration) => {
+                    self.resolve_annotations(&declaration.annotations, namespace_scope);
+                }
+                NamespaceItem::Statement(statement) => {
+                    self.resolve_statement(statement, namespace_scope);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn resolve_type_alias_stmt(&mut self, alias: &TypeAliasStmt, scope: ScopeId) {
+        let type_scope = self.resolve_type_params(&alias.type_params, scope);
+        self.resolve_type(&alias.ty, type_scope);
+    }
+
+    fn resolve_type_declaration(&mut self, declaration: &TypeDeclaration, scope: ScopeId) {
+        self.resolve_annotations(&declaration.annotations, scope);
+        let type_scope = self.resolve_type_params(&declaration.type_params, scope);
+        if let Some(ty) = &declaration.ty {
+            self.resolve_type(ty, type_scope);
+        }
+        let block_scope = self
+            .symbols
+            .add_scope(Some(type_scope), ScopeKind::TypeBlock);
+        for item in &declaration.block.items {
+            if let TypeBlockItem::TypeAlias(alias) = item {
+                declare_type_alias(
+                    self.symbols,
+                    self.diagnostics,
+                    self.module,
+                    block_scope,
+                    &alias.name,
+                    false,
+                    None,
+                );
+            }
+        }
+        for item in &declaration.block.items {
+            self.resolve_type_block_item(item, block_scope);
+        }
+    }
+
+    fn resolve_type_block_item(&mut self, item: &TypeBlockItem, scope: ScopeId) {
+        match item {
+            TypeBlockItem::TypeAlias(alias) => self.resolve_type_alias_stmt(alias, scope),
+            TypeBlockItem::Return(return_stmt) => self.resolve_return(return_stmt, scope),
+            TypeBlockItem::Match(type_match) => self.resolve_type_match(type_match, scope),
+        }
+    }
+
+    pub(crate) fn resolve_return(&mut self, return_stmt: &ReturnStmt, scope: ScopeId) {
+        if let Some(value) = &return_stmt.value {
+            match value {
+                ReturnValue::Expr(expr) => self.resolve_expr(expr, scope),
+                ReturnValue::Type(ty) => self.resolve_type(ty, scope),
+            }
+        }
+    }
+}
