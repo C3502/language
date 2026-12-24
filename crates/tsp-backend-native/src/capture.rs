@@ -425,15 +425,18 @@ fn scan_expr_for_closures(
         ast::ExpressionKind::Match(m) => {
             scan_expr_for_closures(&m.subject, visible, captured);
             for arm in &m.arms {
+                let mut arm_visible = visible.clone();
+                collect_pattern_bindings(&arm.pattern, &mut arm_visible);
                 if let Some(guard) = &arm.guard {
-                    scan_expr_for_closures(guard, visible, captured);
+                    scan_expr_for_closures(guard, &arm_visible, captured);
                 }
                 match &arm.body {
                     ast::MatchArmBody::Expression(e) => {
-                        scan_expr_for_closures(e, visible, captured)
+                        scan_expr_for_closures(e, &arm_visible, captured)
                     }
                     ast::MatchArmBody::Block(block) => {
-                        scan_statements_for_closures(&block.statements, visible, captured);
+                        collect_statement_decls(&block.statements, &mut arm_visible);
+                        scan_statements_for_closures(&block.statements, &arm_visible, captured);
                     }
                 }
             }

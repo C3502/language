@@ -14,6 +14,7 @@
     { "include": "#heritage" },
     { "include": "#quote" },
     { "include": "#new-expressions" },
+    { "include": "#type-cast" },
     { "include": "#keywords" },
     { "include": "#type-nullish" },
     { "include": "#constants" },
@@ -149,15 +150,23 @@
       "patterns": [
         {
           "name": "meta.annotation.tsp",
-          "match": "(@)([\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\s*\\.\\s*[\\p{L}_$][\\p{L}\\p{N}_$]*)*)",
-          "captures": {
+          "begin": "(@)(?=[\\p{L}_$])",
+          "beginCaptures": {
             "1": {
               "name": "punctuation.decorator.tsp"
-            },
-            "2": {
-              "name": "entity.name.function.decorator.tsp"
             }
-          }
+          },
+          "end": "(?=[^\\p{L}\\p{N}_$\\s.]|\\s+(?!\\.)|\\s*$)",
+          "patterns": [
+            {
+              "name": "punctuation.accessor.tsp",
+              "match": "\\."
+            },
+            {
+              "name": "entity.name.function.decorator.tsp",
+              "match": "[\\p{L}_$][\\p{L}\\p{N}_$]*"
+            }
+          ]
         }
       ]
     },
@@ -268,6 +277,7 @@
         { "include": "#type-annotation" },
         { "include": "#enum-members" },
         { "include": "#types" },
+        { "include": "#qualified-type" },
         { "include": "#member-access" },
         { "include": "#operators" },
         { "include": "#punctuation" },
@@ -359,6 +369,7 @@
             { "include": "#type-generic" },
             { "include": "#type-body" },
             { "include": "#types" },
+            { "include": "#qualified-type" },
             { "include": "#member-access" },
             { "include": "#operators" },
             { "include": "#punctuation" },
@@ -392,6 +403,7 @@
             { "include": "#type-generic" },
             { "include": "#type-body" },
             { "include": "#types" },
+            { "include": "#qualified-type" },
             { "include": "#member-access" },
             { "include": "#operators" },
             { "include": "#punctuation" },
@@ -438,6 +450,7 @@
         { "include": "#heritage" },
         { "include": "#quote" },
         { "include": "#new-expressions" },
+        { "include": "#type-cast" },
         { "include": "#keywords" },
         { "include": "#type-nullish" },
         { "include": "#constants" },
@@ -585,13 +598,10 @@
         },
         {
           "contentName": "meta.type.alias.declaration.tsp",
-          "begin": "\\b(type)[ \\t]+((?!\\$\\{)[\\p{L}_$][\\p{L}\\p{N}_$]*)(?=[ \\t]*(?:<[^>\\n]*>)?[ \\t]*(?:=(?!=)|\\{|:))",
+          "begin": "\\b(type)[ \\t]+(?=(?!\\$\\{)[\\p{L}_$][\\p{L}\\p{N}_$]*(?:[ \\t]*\\.[ \\t]*[\\p{L}_$][\\p{L}\\p{N}_$]*)*(?:[ \\t]*<[^>\\n]*>)?[ \\t]*(?:=(?!=)|\\{|:))",
           "beginCaptures": {
             "1": {
               "name": "storage.type.type.tsp"
-            },
-            "2": {
-              "name": "entity.name.type.tsp"
             }
           },
           "end": "(?=;|$)",
@@ -607,6 +617,7 @@
             { "include": "#type-nullish" },
             { "include": "#constants" },
             { "include": "#enum-members" },
+            { "include": "#qualified-type" },
             { "include": "#member-access" },
             { "include": "#type-generic" },
             { "include": "#type-body" },
@@ -620,15 +631,23 @@
         },
         {
           "name": "meta.type.declaration.tsp",
-          "match": "\\b(class|interface|enum|annotation|namespace)\\s+((?!\\$\\{)[\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\s*\\.\\s*[\\p{L}_$][\\p{L}\\p{N}_$]*)*)",
-          "captures": {
+          "begin": "\\b(class|interface|enum|annotation|namespace)\\s+(?=(?!\\$\\{)[\\p{L}_$])",
+          "beginCaptures": {
             "1": {
               "name": "storage.type.tsp"
-            },
-            "2": {
-              "name": "entity.name.type.tsp"
             }
-          }
+          },
+          "end": "(?=[^\\p{L}\\p{N}_$\\s.]|\\s+(?!\\.)|\\s*$)",
+          "patterns": [
+            {
+              "name": "punctuation.accessor.tsp",
+              "match": "\\."
+            },
+            {
+              "name": "entity.name.type.tsp",
+              "match": "[\\p{L}_$][\\p{L}\\p{N}_$]*"
+            }
+          ]
         },
         {
           "name": "meta.variable.declaration.tsp",
@@ -752,6 +771,7 @@
         { "include": "#heritage" },
         { "include": "#quote" },
         { "include": "#new-expressions" },
+        { "include": "#type-cast" },
         { "include": "#keywords" },
         { "include": "#type-nullish" },
         { "include": "#constants" },
@@ -786,15 +806,24 @@
     "new-expressions": {
       "patterns": [
         {
-          "match": "\\b(new)\\s+([\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\.[\\p{L}_$][\\p{L}\\p{N}_$]*)*)",
-          "captures": {
+          "name": "meta.new-expression.tsp",
+          "begin": "\\b(new)\\s+(?=[\\p{L}_$])",
+          "beginCaptures": {
             "1": {
               "name": "keyword.operator.new.tsp"
-            },
-            "2": {
-              "name": "entity.name.type.tsp"
             }
-          }
+          },
+          "end": "(?=[^\\p{L}\\p{N}_$\\s.]|\\s+(?!\\.)|\\s*$)",
+          "patterns": [
+            {
+              "name": "punctuation.accessor.tsp",
+              "match": "\\."
+            },
+            {
+              "name": "entity.name.type.tsp",
+              "match": "[\\p{L}_$][\\p{L}\\p{N}_$]*"
+            }
+          ]
         }
       ]
     },
@@ -893,6 +922,38 @@
               "name": "variable.other.property.tsp"
             }
           }
+        }
+      ]
+    },
+    "qualified-type": {
+      "patterns": [
+        {
+          "match": "(\\.)(\\s*)([\\p{L}_$][\\p{L}\\p{N}_$]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.tsp"
+            },
+            "3": {
+              "name": "entity.name.type.tsp"
+            }
+          }
+        }
+      ]
+    },
+    "type-cast": {
+      "patterns": [
+        {
+          "name": "meta.type.cast.tsp",
+          "begin": "\\b(as)\\s+(?=[\\p{L}_$\\[({])",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.import.tsp"
+            }
+          },
+          "end": "(?=[,;=){}\\]\\n]|$)",
+          "patterns": [
+            { "include": "#type-expression" }
+          ]
         }
       ]
     },

@@ -1,5 +1,6 @@
 use self::uri::{file_uri_path, is_virtual_path, normalize_path, path_to_file_uri};
 use crate::analysis::{self, Analysis, OutlineSymbol, StdDefinition};
+use crate::i18n::Locale;
 use crate::protocol::{error_response, notification, read_message, response, write_message};
 use crate::stdlib_files;
 use crate::text::LineIndex;
@@ -57,6 +58,7 @@ pub struct Server {
     exit_requested: bool,
     initialized: bool,
     exit_without_shutdown: bool,
+    locale: Locale,
 }
 
 impl Default for Server {
@@ -86,6 +88,7 @@ impl Server {
             exit_requested: false,
             initialized: false,
             exit_without_shutdown: false,
+            locale: Locale::default(),
         }
     }
 
@@ -267,6 +270,7 @@ impl Server {
         match method {
             "initialize" => {
                 self.initialized = true;
+                self.locale = Locale::from_lsp_locale(params.get("locale").and_then(Value::as_str));
                 if let Some(target) =
                     compilation_target_from_config(params.get("initializationOptions"))
                 {
@@ -332,7 +336,7 @@ impl Server {
             "textDocument/documentHighlight" => self.respond(id, self.document_highlights(params)),
             "textDocument/foldingRange" => self.respond(id, self.folding_ranges(params)),
             "textDocument/selectionRange" => self.respond(id, self.selection_ranges(params)),
-            "textDocument/documentLink" => self.respond(id, self.document_links(params)),
+            "textDocument/documentLink" => self.respond(id, Ok(json!([]))),
             "textDocument/completion" => self.respond(id, self.completion(params)),
             "textDocument/signatureHelp" => self.respond(id, self.signature_help(params)),
             "textDocument/inlayHint" => {
@@ -1384,15 +1388,14 @@ impl Server {
             .as_ref()
             .and_then(|analysis| analysis.std_word_info(word))
         {
-            let value = if let (Some(enum_name), Some(enum_member)) =
+            let value = if let Some(member) = info.qualified_enum_member.as_ref() {
+                std_qualified_enum_member_markdown(&info.module, member)
+            } else if let (Some(enum_name), Some(enum_member)) =
                 (info.enum_name.as_deref(), info.enum_member)
             {
                 std_enum_member_markdown(&info.module, enum_name, &enum_member)
             } else if let Some(member) = info.ast_member.as_ref() {
-                format!(
-                    "method `{}.{}`\n\nReturn type: `{}`",
-                    member.contract_name, member.signature, member.return_type
-                )
+                ast_member_markdown(member)
             } else if let Some(member) = info.prelude_member.as_ref() {
                 std_prelude_member_markdown(member)
             } else if let Some(member) = info.namespace_member.as_ref() {
@@ -1464,7 +1467,7 @@ impl Server {
             }));
         }
         let Some(documentation) = (!word.member)
-            .then(|| analysis::keyword_documentation(&word.text))
+            .then(|| analysis::keyword_documentation_for(&word.text, self.locale))
             .flatten()
         else {
             return Ok(Value::Null);
@@ -1614,7 +1617,10 @@ impl Server {
         let analysis = document.analysis.as_ref()?;
         let info = analysis.std_word_info(word)?;
         if word.member {
-            let span = if let (Some(enum_name), Some(member)) =
+            let span = if let Some(member) = info.qualified_enum_member.as_ref() {
+                stdlib_files::file(&info.module)?
+                    .enum_member_span(&member.enum_name, &member.member_name)?
+            } else if let (Some(enum_name), Some(member)) =
                 (info.enum_name.as_deref(), info.enum_member)
             {
                 stdlib_files::file(&info.module)?.enum_member_span(enum_name, member.name)?
@@ -1639,21 +1645,36 @@ impl Server {
         let file = stdlib_files::file(module)?;
         let interface =
             file.has_declaration_of_kind(export.name, stdlib_files::DeclarationKind::Interface);
+        let enumeration =
+            file.has_declaration_of_kind(export.name, stdlib_files::DeclarationKind::Enum);
         let namespace =
             file.has_declaration_of_kind(export.name, stdlib_files::DeclarationKind::Namespace);
-        if !(interface && namespace) {
+        let interface_and_namespace = interface && namespace;
+        let enum_and_namespace = enumeration && namespace;
+        if !(interface_and_namespace || enum_and_namespace) {
             return None;
         }
         let type_position = analysis::is_type_position(&document.text, word.span.start);
         let (preferred, fallback) = if type_position {
-            (
-                stdlib_files::DeclarationKind::Interface,
-                stdlib_files::DeclarationKind::Namespace,
-            )
+            if interface_and_namespace {
+                (
+                    stdlib_files::DeclarationKind::Interface,
+                    stdlib_files::DeclarationKind::Namespace,
+                )
+            } else {
+                (
+                    stdlib_files::DeclarationKind::Enum,
+                    stdlib_files::DeclarationKind::Namespace,
+                )
+            }
         } else {
             (
                 stdlib_files::DeclarationKind::Namespace,
-                stdlib_files::DeclarationKind::Interface,
+                if interface_and_namespace {
+                    stdlib_files::DeclarationKind::Interface
+                } else {
+                    stdlib_files::DeclarationKind::Enum
+                },
             )
         };
         let span = file
@@ -1839,39 +1860,6 @@ impl Server {
         Ok(Value::Array(ranges))
     }
 
-    fn document_links(&self, params: Value) -> Result<Value, String> {
-        let Some(document) = self.document_for_params(&params) else {
-            return Ok(json!([]));
-        };
-        let Ok(source_file) = document.parse_syntax() else {
-            return Ok(json!([]));
-        };
-        let mut links = Vec::new();
-        let mut static_links: Vec<(String, Span)> = Vec::new();
-        collect_static_module_links(&source_file.statements, &mut static_links);
-        let dynamic_links: Vec<(String, Span)> = scan_dynamic_import_literals(&document.text)
-            .into_iter()
-            .map(|(s, span)| (s.to_owned(), span))
-            .collect();
-        let all_links: Vec<(String, Span)> =
-            static_links.into_iter().chain(dynamic_links).collect();
-        for (source, span) in all_links {
-            let Some(target) = self.module_target(&document.uri, &source) else {
-                continue;
-            };
-            let ((start_line, start_character), (end_line, end_character)) =
-                document.line_index.range(&document.text, span);
-            links.push(json!({
-                "range": {
-                    "start": { "line": start_line, "character": start_character },
-                    "end": { "line": end_line, "character": end_character }
-                },
-                "target": target,
-            }));
-        }
-        Ok(Value::Array(links))
-    }
-
     fn completion(&self, params: Value) -> Result<Value, String> {
         let Some(document) = self.document_for_params(&params) else {
             return Ok(json!({"isIncomplete": false, "items": []}));
@@ -1921,13 +1909,18 @@ impl Server {
                 .into_iter()
                 .map(|completion| {
                     let label = completion.label;
+                    let new_text = if !specifier.closed && !label.ends_with('/') {
+                        format!("{label}{}", specifier.quote)
+                    } else {
+                        label.clone()
+                    };
                     let mut item = json!({
                         "label": label.clone(),
                         "kind": completion.kind,
                         "detail": completion.detail,
                         "textEdit": {
                             "range": document.range_json(specifier.span),
-                            "newText": label
+                            "newText": new_text
                         }
                     });
                     if let Some(documentation) =
@@ -1964,6 +1957,7 @@ impl Server {
             })
             .map(|analysis| (document.analysis_source.clone(), analysis))
             .or_else(|| document.completion_analysis(offset, self.compilation_target));
+        let mut auto_workspace: Option<SemanticWorkspace> = None;
         let completions = if let Some((analysis_source, completion_analysis)) = completion {
             let snapshot = SymbolSnapshot::new(
                 document.uri.clone(),
@@ -1972,7 +1966,7 @@ impl Server {
                 completion_analysis.clone(),
             );
             let workspace = self.semantic_workspace_with_override(Some(snapshot));
-            workspace
+            let completions = workspace
                 .snapshot(&document.uri)
                 .map(|snapshot| {
                     workspace
@@ -1993,7 +1987,9 @@ impl Server {
                             )
                         })
                 })
-                .unwrap_or_else(|| completion_analysis.completions(&analysis_source, offset))
+                .unwrap_or_else(|| completion_analysis.completions(&analysis_source, offset));
+            auto_workspace = Some(workspace);
+            completions
         } else {
             annotation_fallback
                 .clone()
@@ -2049,116 +2045,46 @@ impl Server {
             .text
             .get(prefix_start..offset.min(document.text.len()))
             .unwrap_or("");
-        if !annotation_context
-            && !prefix.is_empty()
-            && !analysis::completion_receiver(&document.text, prefix_start).0
-        {
+        if !prefix.is_empty() && !analysis::completion_receiver(&document.text, prefix_start).0 {
+            let auto_workspace = auto_workspace.unwrap_or_else(|| {
+                self.semantic_workspace_with_override(document.snapshot.as_deref().cloned())
+            });
+            let auto_items = crate::auto_import::completion_items(
+                &auto_workspace,
+                &document.uri,
+                &document.text,
+                &document.line_index,
+                offset,
+            );
+            let auto_labels = auto_items
+                .iter()
+                .filter_map(|item| item["label"].as_str().map(str::to_owned))
+                .collect::<HashSet<_>>();
             let existing = items
                 .iter()
                 .filter_map(|item| item["label"].as_str().map(str::to_owned))
                 .collect::<HashSet<_>>();
-            items.extend(self.workspace_auto_import_items(
-                document,
-                prefix_start,
-                prefix,
-                &existing,
-            ));
+            if annotation_context {
+                // Auto-import items carry the import edit and documentation, so
+                // they replace the builtin annotation placeholders.
+                items.retain(|item| {
+                    item["label"]
+                        .as_str()
+                        .is_none_or(|label| !auto_labels.contains(label))
+                });
+                items.extend(auto_items);
+            } else {
+                items.extend(auto_items.into_iter().filter(|item| {
+                    item["label"]
+                        .as_str()
+                        .is_none_or(|label| !existing.contains(label))
+                }));
+            }
         }
         Ok(json!({
             "isIncomplete": false,
             "items": items
         }))
-    }
-
-    fn workspace_auto_import_items(
-        &self,
-        document: &Document,
-        prefix_start: usize,
-        prefix: &str,
-        existing: &HashSet<String>,
-    ) -> Vec<Value> {
-        let Some(from_path) = file_uri_path(&document.uri) else {
-            return Vec::new();
-        };
-        let from_path = normalize_path(&from_path);
-        let current_canonical = canonical_uri(&document.uri);
-        let newline = if document.text.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        let before = document
-            .text
-            .get(..prefix_start.min(document.text.len()))
-            .unwrap_or("");
-        let trimmed_before = before.trim_end();
-        let runtime_type = ends_with_word(trimmed_before, "instanceof")
-            || (ends_with_word(trimmed_before, "extends") && trimmed_before.contains("class "));
-        let type_position = !runtime_type
-            && (trimmed_before.ends_with(':')
-                || trimmed_before.ends_with('<')
-                || ends_with_word(trimmed_before, "implements")
-                || ends_with_word(trimmed_before, "as"));
-        let workspace = self.semantic_workspace();
-        let mut uris = workspace.snapshots.keys().cloned().collect::<Vec<_>>();
-        uris.sort();
-        let mut seen = existing.clone();
-        let mut items = Vec::new();
-        for uri in uris {
-            if canonical_uri(&uri) == current_canonical {
-                continue;
-            }
-            let Some(snapshot) = workspace.snapshots.get(&uri) else {
-                continue;
-            };
-            let Some(target_path) = file_uri_path(&uri) else {
-                continue;
-            };
-            let Some(source) = relative_module_specifier(&from_path, &normalize_path(&target_path))
-            else {
-                continue;
-            };
-            for name in workspace.export_names(&uri, &mut HashSet::new()) {
-                if !name.starts_with(prefix) || !is_identifier(&name) || seen.contains(&name) {
-                    continue;
-                }
-                let (kind, type_only) = export_completion_info(snapshot, &name);
-                if type_only && !type_position {
-                    continue;
-                }
-                seen.insert(name.clone());
-                let import_text = format!("import {{ {name} }} from \"{source}\"");
-                let detail = format!("Auto import from \"{source}\"");
-                let item = if prefix_start == 0 {
-                    json!({
-                        "label": name,
-                        "kind": kind,
-                        "detail": detail,
-                        "sortText": format!("z{name}"),
-                        "textEdit": {
-                            "range": document.range_json(Span::new(prefix_start, prefix_start + prefix.len())),
-                            "newText": format!("{import_text}{newline}{name}")
-                        }
-                    })
-                } else {
-                    json!({
-                        "label": name,
-                        "kind": kind,
-                        "detail": detail,
-                        "sortText": format!("z{name}"),
-                        "additionalTextEdits": [{
-                            "range": {
-                                "start": {"line": 0, "character": 0},
-                                "end": {"line": 0, "character": 0}
-                            },
-                            "newText": format!("{import_text}{newline}")
-                        }]
-                    })
-                };
-                items.push(item);
-            }
-        }
-        items
     }
 
     fn module_completion_documentation(&self, from_uri: &str, specifier: &str) -> Option<String> {
@@ -2624,9 +2550,7 @@ impl Server {
         let mut actions = Vec::new();
         let mut using_await_starts = HashSet::new();
         for diagnostic in diagnostics {
-            let Some(code) = diagnostic.get("code").and_then(Value::as_str) else {
-                continue;
-            };
+            let code = diagnostic.get("code").and_then(Value::as_str).unwrap_or("");
             let Some(offset) = range_offset(
                 document,
                 diagnostic.get("range").and_then(|range| range.get("start")),
@@ -2637,33 +2561,67 @@ impl Server {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let Some(fix) = std_import_fix(document, offset, code)
+            let fixes = if let Some(fix) = std_import_fix(document, offset, code)
                 .or_else(|| self.module_import_fix(document, offset, code, message))
                 .or_else(|| using_await_fix(document, offset, code, message))
                 .or_else(|| override_member_fix(document, offset, code))
                 .or_else(|| non_exhaustive_match_fix(document, offset, code, message))
-            else {
-                continue;
+            {
+                vec![fix]
+            } else {
+                self.auto_import_fixes(document, code, message)
             };
-            if fix.title == USING_AWAIT_FIX_TITLE && !using_await_starts.insert(fix.span.start) {
-                continue;
-            }
-            actions.push(json!({
-                "title": fix.title,
-                "kind": "quickfix",
-                "diagnostics": [diagnostic],
-                "isPreferred": true,
-                "edit": {
-                    "changes": {
-                        document.uri.clone(): [{
-                                "range": edit_range_json(document, fix.span),
-                            "newText": fix.new_text
-                        }]
-                    }
+            for fix in fixes {
+                if fix.title == USING_AWAIT_FIX_TITLE && !using_await_starts.insert(fix.span.start)
+                {
+                    continue;
                 }
-            }));
+                actions.push(json!({
+                    "title": fix.title,
+                    "kind": "quickfix",
+                    "diagnostics": [diagnostic],
+                    "isPreferred": true,
+                    "edit": {
+                        "changes": {
+                            document.uri.clone(): [{
+                                    "range": edit_range_json(document, fix.span),
+                                "newText": fix.new_text
+                            }]
+                        }
+                    }
+                }));
+            }
         }
         Ok(Value::Array(actions))
+    }
+
+    fn auto_import_fixes(
+        &self,
+        document: &Document,
+        code: &str,
+        message: &str,
+    ) -> Vec<StdImportFix> {
+        let Some((name, context)) = auto_import_diagnostic_target(code, message) else {
+            return Vec::new();
+        };
+        let workspace = self.semantic_workspace();
+        let mut seen = HashSet::new();
+        let mut fixes = Vec::new();
+        for candidate in crate::auto_import::collect_candidates(&workspace, &document.uri) {
+            if candidate.name != name
+                || !crate::auto_import::context_matches(&candidate, context)
+                || !seen.insert(candidate.specifier.clone())
+            {
+                continue;
+            }
+            let edit = crate::auto_import::plan_import_edit(&document.text, &candidate);
+            fixes.push(StdImportFix {
+                title: format!("Import `{name}` from `{}`", candidate.specifier),
+                span: edit.span,
+                new_text: edit.new_text,
+            });
+        }
+        fixes
     }
 
     fn module_import_fix(
@@ -2920,12 +2878,17 @@ fn lsp_diagnostic(
     phase: CheckPhase,
 ) -> Value {
     let ((line, character), (end_line, end_character)) = index.range(source, diagnostic.span);
+    let severity = match diagnostic.severity {
+        tsp::DiagnosticSeverity::Error => 1,
+        tsp::DiagnosticSeverity::Warning => 2,
+        tsp::DiagnosticSeverity::Info => 3,
+    };
     json!({
         "range": {
             "start": { "line": line, "character": character },
             "end": { "line": end_line, "character": end_character },
         },
-        "severity": 1,
+        "severity": severity,
         "source": "tsp",
         "message": diagnostic.message,
         "code": diagnostic.code.as_deref().unwrap_or_else(|| if phase == CheckPhase::Project { "module-error" } else { phase.fallback_code() }),
@@ -3346,18 +3309,18 @@ impl Document {
         for token in analysis
             .semantic_tokens_with(&self.analysis_source, |word| {
                 let snapshot = snapshot?;
-                if workspace.snapshots.len() == 1
-                    && !stdlib_files::is_prelude_class("std", &word.text)
-                {
-                    return None;
-                }
                 let occurrence = workspace.occurrence_for_word(snapshot, word)?;
-                let target = occurrence.logical.as_ref()?.declaration()?;
-                if target.uri == snapshot.uri {
-                    return None;
+                match occurrence.logical.as_ref()? {
+                    SemanticTarget::Declaration(target) => {
+                        if target.uri == snapshot.uri {
+                            return None;
+                        }
+                        let target = workspace.declaration_ref_from_target(target)?;
+                        analysis::semantic_token_type(workspace.declaration(&target)?)
+                    }
+                    SemanticTarget::Std(target) => target.token_type,
+                    SemanticTarget::Module { .. } => None,
                 }
-                let target = workspace.declaration_ref_from_target(target)?;
-                analysis::semantic_token_type(workspace.declaration(&target)?)
             })
             .into_iter()
             .filter(|token| {
@@ -3393,11 +3356,11 @@ impl Document {
 }
 
 #[derive(Debug, Clone)]
-struct SymbolSnapshot {
-    uri: String,
-    text: String,
+pub(crate) struct SymbolSnapshot {
+    pub(crate) uri: String,
+    pub(crate) text: String,
     line_index: LineIndex,
-    analysis: Analysis,
+    pub(crate) analysis: Analysis,
     words: Vec<analysis::Word>,
     words_by_text: HashMap<String, Vec<usize>>,
     alias_names: HashSet<String>,
@@ -3677,8 +3640,8 @@ impl SemanticOccurrence {
 }
 
 #[derive(Debug, Default)]
-struct SemanticWorkspace {
-    snapshots: HashMap<String, Arc<SymbolSnapshot>>,
+pub(crate) struct SemanticWorkspace {
+    pub(crate) snapshots: HashMap<String, Arc<SymbolSnapshot>>,
     canonical_uris: HashMap<String, String>,
     open_uris: HashSet<String>,
 }
@@ -3810,7 +3773,7 @@ impl SemanticWorkspace {
         self.snapshots.insert(uri, snapshot);
     }
 
-    fn snapshot(&self, uri: &str) -> Option<&SymbolSnapshot> {
+    pub(crate) fn snapshot(&self, uri: &str) -> Option<&SymbolSnapshot> {
         if let Some(snapshot) = self.snapshots.get(uri) {
             return Some(snapshot);
         }
@@ -3843,6 +3806,92 @@ impl SemanticWorkspace {
             uri: snapshot.uri.clone(),
             declaration_index,
         })
+    }
+
+    /// Resolve a type declared inside a standard-library module, including
+    /// types nested in a namespace (for example `Iterator.Object`).
+    fn std_type_target_in_module(
+        &self,
+        module: &str,
+        name: &str,
+        seen: &mut HashSet<String>,
+    ) -> Option<TypeTarget> {
+        if let Some((namespace, local)) = name.rsplit_once('.') {
+            let snapshot = std_module_snapshot(module)?;
+            let declaration_index = self.namespace_member_index(snapshot, namespace, local)?;
+            return self.type_target_for_declaration(&snapshot.uri, declaration_index, seen);
+        }
+        if let Some(target) = self.std_type_target(module, name) {
+            return Some(target);
+        }
+        let snapshot = std_module_snapshot(module)?;
+        let declaration_index = snapshot
+            .analysis
+            .declarations
+            .iter()
+            .position(|declaration| {
+                !declaration.member
+                    && declaration.container.is_none()
+                    && declaration.name == name
+                    && matches!(
+                        declaration.kind,
+                        analysis::SymbolKind::Class | analysis::SymbolKind::Interface
+                    )
+            })?;
+        Some(TypeTarget {
+            uri: snapshot.uri.clone(),
+            declaration_index,
+        })
+    }
+
+    fn std_type_lookup_modules(
+        &self,
+        snapshot: &SymbolSnapshot,
+        offset: usize,
+    ) -> Vec<&'static str> {
+        let mut modules: Vec<&'static str> = Vec::new();
+        let push = |module: &'static str, modules: &mut Vec<&'static str>| {
+            if !modules.contains(&module) {
+                modules.push(module);
+            }
+        };
+        if let Some(file) = stdlib_files::file("std") {
+            push(file.specifier, &mut modules);
+        }
+        for declaration in snapshot.analysis.declarations.iter().rev() {
+            if !declaration.lexical || !span_contains(declaration.scope, offset) {
+                continue;
+            }
+            let Some(source) = declaration.import_source.as_deref() else {
+                continue;
+            };
+            if !tsp::stdlib::is_std_specifier(source) {
+                continue;
+            }
+            let Some(file) = stdlib_files::file(source) else {
+                continue;
+            };
+            push(file.specifier, &mut modules);
+        }
+        modules
+    }
+
+    fn resolve_std_type_targets_from_name(
+        &self,
+        snapshot: &SymbolSnapshot,
+        name: &str,
+        offset: usize,
+        seen: &mut HashSet<String>,
+    ) -> Vec<TypeTarget> {
+        if analysis::has_ast_contract_members(name) {
+            return Vec::new();
+        }
+        for module in self.std_type_lookup_modules(snapshot, offset) {
+            if let Some(target) = self.std_type_target_in_module(module, name, seen) {
+                return vec![target];
+            }
+        }
+        Vec::new()
     }
 
     fn std_prelude_type_target(&self, module: &str, name: &str) -> Option<TypeTarget> {
@@ -4061,7 +4110,8 @@ impl SemanticWorkspace {
         name: &str,
         offset: usize,
     ) -> Vec<TypeTarget> {
-        let trimmed = name.trim();
+        let normalized = analysis::normalize_std_type_text(name.trim());
+        let trimmed = normalized.as_str();
         if let Some(inner) = trimmed
             .strip_prefix('(')
             .and_then(|rest| rest.strip_suffix(')'))
@@ -4094,10 +4144,16 @@ impl SemanticWorkspace {
             .analysis
             .resolve_type_declaration(&reference.name, offset)
         else {
-            return self
-                .resolve_prelude_type_name(snapshot, &reference.name, offset)
-                .into_iter()
-                .collect();
+            if let Some(target) = self.resolve_prelude_type_name(snapshot, &reference.name, offset)
+            {
+                return vec![target];
+            }
+            return self.resolve_std_type_targets_from_name(
+                snapshot,
+                &reference.name,
+                offset,
+                &mut HashSet::new(),
+            );
         };
         self.type_target_for_declaration(&snapshot.uri, declaration_index, &mut HashSet::new())
             .into_iter()
@@ -4209,7 +4265,8 @@ impl SemanticWorkspace {
         offset: usize,
         seen: &mut HashSet<String>,
     ) -> Vec<TypeTarget> {
-        let trimmed = name.trim();
+        let normalized = analysis::normalize_std_type_text(name.trim());
+        let trimmed = normalized.as_str();
         if let Some(inner) = trimmed
             .strip_prefix('(')
             .and_then(|rest| rest.strip_suffix(')'))
@@ -4235,10 +4292,16 @@ impl SemanticWorkspace {
             .analysis
             .resolve_type_declaration(&reference.name, offset)
         else {
-            return self
-                .resolve_prelude_type_name(snapshot, &reference.name, offset)
-                .into_iter()
-                .collect();
+            if let Some(target) = self.resolve_prelude_type_name(snapshot, &reference.name, offset)
+            {
+                return vec![target];
+            }
+            return self.resolve_std_type_targets_from_name(
+                snapshot,
+                &reference.name,
+                offset,
+                seen,
+            );
         };
         let Some(source_declaration) = snapshot.analysis.declarations.get(declaration_index) else {
             return Vec::new();
@@ -4884,7 +4947,11 @@ impl SemanticWorkspace {
             .imported_name
             .as_deref()
             .unwrap_or(&declaration.name);
-        let module_uri = self.resolve_module_uri(&snapshot.uri, module_source)?;
+        let module_uri = if tsp::stdlib::is_std_specifier(module_source) {
+            stdlib_files::file_uri(module_source)?
+        } else {
+            self.resolve_module_uri(&snapshot.uri, module_source)?
+        };
         let target_snapshot = self.snapshot(&module_uri)?;
         let mut declaration_indexes = target_snapshot
             .analysis
@@ -5113,8 +5180,28 @@ impl SemanticWorkspace {
                 }
             }
             NamespaceReceiver::Namespace { uri, path } => {
-                let snapshot = self.snapshot(&uri)?;
-                for member in &snapshot.analysis.namespace_members {
+                let namespace_snapshot = self.snapshot(&uri)?;
+                let prefix_start = analysis::word_prefix_start(&snapshot.text, offset);
+                let type_position = analysis::is_type_position(
+                    &snapshot.text,
+                    analysis::receiver_start(&snapshot.text, prefix_start),
+                );
+                let std_file = stdlib_files::file_by_uri(&uri);
+                if let Some(file) = std_file {
+                    if file.has_declaration_of_kind(&path, stdlib_files::DeclarationKind::Enum) {
+                        for (name, _) in file.enum_members(&path) {
+                            if !name.starts_with(prefix) || !seen.insert(name.clone()) {
+                                continue;
+                            }
+                            completions.push(analysis::Completion {
+                                label: name.clone(),
+                                kind: 20,
+                                detail: format!("enum member {path}.{name}"),
+                            });
+                        }
+                    }
+                }
+                for member in &namespace_snapshot.analysis.namespace_members {
                     if member.namespace != path
                         || !member.exported
                         || !member.name.starts_with(prefix)
@@ -5122,16 +5209,66 @@ impl SemanticWorkspace {
                     {
                         continue;
                     }
-                    let Some(declaration) =
-                        snapshot.analysis.declarations.get(member.declaration_index)
+                    let Some(declaration) = namespace_snapshot
+                        .analysis
+                        .declarations
+                        .get(member.declaration_index)
                     else {
                         continue;
                     };
+                    if type_position
+                        && !matches!(
+                            declaration.kind,
+                            analysis::SymbolKind::Class
+                                | analysis::SymbolKind::Interface
+                                | analysis::SymbolKind::Enum
+                                | analysis::SymbolKind::TypeAlias
+                        )
+                    {
+                        continue;
+                    }
                     completions.push(analysis::Completion {
                         label: member.name.clone(),
                         kind: declaration.kind.completion_kind(),
                         detail: declaration.detail.clone(),
                     });
+                }
+                if let Some(file) = std_file {
+                    if !type_position && file.has_declared_type(&path) {
+                        for member in file.type_members(&path) {
+                            if !member.is_static
+                                || !member.name.starts_with(prefix)
+                                || !seen.insert(member.name.clone())
+                            {
+                                continue;
+                            }
+                            let (kind, detail) =
+                                if member.kind == stdlib_files::StdTypeMemberKind::Method {
+                                    (
+                                        2,
+                                        format!(
+                                            "static method {}.{}",
+                                            path,
+                                            member.signature.trim_start_matches("static ").trim()
+                                        ),
+                                    )
+                                } else {
+                                    (
+                                        5,
+                                        format!(
+                                            "property {}.{}",
+                                            path,
+                                            member.signature.trim_start_matches("static ").trim()
+                                        ),
+                                    )
+                                };
+                            completions.push(analysis::Completion {
+                                label: member.name.clone(),
+                                kind,
+                                detail,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -5170,7 +5307,9 @@ impl SemanticWorkspace {
         offset: usize,
     ) -> Option<ReceiverTarget> {
         if let Some(receiver) = word.receiver.as_deref() {
-            return self.resolve_receiver_target(snapshot, offset, receiver);
+            if let Some(target) = self.resolve_receiver_target(snapshot, offset, receiver) {
+                return Some(target);
+            }
         }
         let site = snapshot
             .analysis
@@ -5293,7 +5432,9 @@ impl SemanticWorkspace {
         word: &analysis::Word,
     ) -> Option<SemanticTarget> {
         let info = snapshot.analysis.std_word_info(word)?;
-        let target = if let (Some(enum_name), Some(member)) =
+        let target = if let Some(member) = info.qualified_enum_member.as_ref() {
+            analysis::std_qualified_enum_member_definition(&info.module, member)
+        } else if let (Some(enum_name), Some(member)) =
             (info.enum_name.as_deref(), info.enum_member)
         {
             analysis::std_enum_member_definition(&info.module, enum_name, &member)
@@ -6387,7 +6528,7 @@ fn uri_depends_on_canonical(
     false
 }
 
-fn canonical_uri(uri: &str) -> String {
+pub(crate) fn canonical_uri(uri: &str) -> String {
     file_uri_path(uri)
         .map(|path| path_to_file_uri(&normalize_path(&path)))
         .unwrap_or_else(|| uri.to_owned())
@@ -6428,7 +6569,7 @@ fn relative_module_candidates(from_uri: &str, specifier: &str) -> Option<Vec<Str
     Some(candidates)
 }
 
-fn relative_module_specifier(from_file: &Path, target_file: &Path) -> Option<String> {
+pub(crate) fn relative_module_specifier(from_file: &Path, target_file: &Path) -> Option<String> {
     let from_directory = from_file.parent()?;
     let from_components = from_directory.components().collect::<Vec<_>>();
     let target_components = target_file.components().collect::<Vec<_>>();
@@ -6460,7 +6601,7 @@ fn relative_module_specifier(from_file: &Path, target_file: &Path) -> Option<Str
     Some(source)
 }
 
-fn ends_with_word(text: &str, word: &str) -> bool {
+pub(crate) fn ends_with_word(text: &str, word: &str) -> bool {
     let Some(rest) = text.strip_suffix(word) else {
         return false;
     };
@@ -6469,45 +6610,7 @@ fn ends_with_word(text: &str, word: &str) -> bool {
         .is_none_or(|character| !is_identifier_continue(character))
 }
 
-fn export_completion_info(snapshot: &SymbolSnapshot, name: &str) -> (u8, bool) {
-    let mut fallback = (6u8, false);
-    for binding in snapshot
-        .analysis
-        .exports
-        .iter()
-        .filter(|binding| binding.name == name)
-    {
-        if binding.is_type_only {
-            fallback = (8, true);
-            continue;
-        }
-        if let Some(index) = binding.declaration_index {
-            if let Some(declaration) = snapshot.analysis.declarations.get(index) {
-                let type_only = matches!(
-                    declaration.kind,
-                    analysis::SymbolKind::Interface | analysis::SymbolKind::TypeAlias
-                );
-                return (declaration.kind.completion_kind(), type_only);
-            }
-        }
-        return fallback;
-    }
-    if let Some(declaration) = snapshot
-        .analysis
-        .declarations
-        .iter()
-        .find(|declaration| declaration.name == name && !declaration.member)
-    {
-        let type_only = matches!(
-            declaration.kind,
-            analysis::SymbolKind::Interface | analysis::SymbolKind::TypeAlias
-        );
-        return (declaration.kind.completion_kind(), type_only);
-    }
-    fallback
-}
-
-fn doc_comment_markdown(source: &str, declaration_start: usize) -> Option<String> {
+pub(crate) fn doc_comment_markdown(source: &str, declaration_start: usize) -> Option<String> {
     let prefix = source.get(..declaration_start.min(source.len()))?;
     let close = prefix.rfind("*/")?;
     if !doc_comment_prefix_allows_declaration(&prefix[close + 2..]) {
@@ -6958,6 +7061,8 @@ fn std_export_markdown(
         let class = file.has_declaration_of_kind(export.name, stdlib_files::DeclarationKind::Class);
         let interface =
             file.has_declaration_of_kind(export.name, stdlib_files::DeclarationKind::Interface);
+        let enumeration =
+            file.has_declaration_of_kind(export.name, stdlib_files::DeclarationKind::Enum);
         let namespace =
             file.has_declaration_of_kind(export.name, stdlib_files::DeclarationKind::Namespace);
         if at_import_site {
@@ -6968,6 +7073,10 @@ fn std_export_markdown(
             if interface {
                 headers.push(format!("(alias) interface {}", export.name));
                 chosen = chosen.or(Some(stdlib_files::DeclarationKind::Interface));
+            }
+            if enumeration {
+                headers.push(format!("(alias) enum {}", export.name));
+                chosen = chosen.or(Some(stdlib_files::DeclarationKind::Enum));
             }
             if namespace {
                 headers.push(format!("(alias) namespace {}", export.name));
@@ -6980,6 +7089,9 @@ fn std_export_markdown(
             } else if interface {
                 headers.push(format!("interface {}", export.name));
                 chosen = Some(stdlib_files::DeclarationKind::Interface);
+            } else if enumeration {
+                headers.push(format!("enum {}", export.name));
+                chosen = Some(stdlib_files::DeclarationKind::Enum);
             } else if namespace {
                 headers.push(format!("namespace {}", export.name));
                 chosen = Some(stdlib_files::DeclarationKind::Namespace);
@@ -6990,6 +7102,9 @@ fn std_export_markdown(
         } else if class {
             headers.push(format!("class {}", export.name));
             chosen = Some(stdlib_files::DeclarationKind::Class);
+        } else if enumeration {
+            headers.push(format!("enum {}", export.name));
+            chosen = Some(stdlib_files::DeclarationKind::Enum);
         } else if interface {
             headers.push(format!("interface {}", export.name));
             chosen = Some(stdlib_files::DeclarationKind::Interface);
@@ -7020,21 +7135,31 @@ fn std_namespace_member_markdown(
     member: &analysis::StdNamespaceMemberInfo,
 ) -> String {
     let file = stdlib_files::file(module);
-    let line = file
-        .map(|file| file.line_at(member.span.start))
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    let declaration = line.strip_prefix("export ").unwrap_or(&line);
-    let declaration = declaration.strip_prefix("declare ").unwrap_or(declaration);
-    let declaration = declaration.strip_suffix('{').unwrap_or(declaration);
-    let declaration = declaration.trim_end();
-    let (keyword, rest) = declaration.split_once(' ').unwrap_or((declaration, ""));
-    let qualified = if rest.is_empty() {
-        format!("{keyword} {}", member.namespace)
-    } else {
-        format!("{keyword} {}.{}", member.namespace, rest)
-    };
+    let qualified = file
+        .map(|file| {
+            let declaration = if member.kind == stdlib_files::DeclarationKind::Function {
+                file.source
+                    .get(member.full_span.start..member.full_span.end)
+                    .unwrap_or_default()
+                    .trim()
+            } else {
+                file.line_at(member.span.start).trim()
+            };
+            let declaration = declaration.strip_prefix("export ").unwrap_or(declaration);
+            let declaration = declaration.strip_prefix("declare ").unwrap_or(declaration);
+            let declaration = declaration.strip_suffix('{').unwrap_or(declaration);
+            let declaration = declaration.trim_end();
+            let (keyword, rest) = declaration
+                .split_once(|character: char| character.is_whitespace())
+                .unwrap_or((declaration, ""));
+            let rest = rest.trim_start();
+            if rest.is_empty() {
+                format!("{keyword} {}", member.namespace)
+            } else {
+                format!("{keyword} {}.{}", member.namespace, rest)
+            }
+        })
+        .unwrap_or_else(|| member.name.clone());
     let mut markdown = format!("```tsp\n{qualified}\n```");
     if let Some(file) = file {
         if let Some(documentation) = file.documentation_at(member.span.start) {
@@ -7054,6 +7179,20 @@ fn std_prelude_member_markdown(member: &analysis::PreludeMemberInfo) -> String {
         if let Some(documentation) = file.documentation_at(member.span.start) {
             markdown.push_str("\n\n");
             markdown.push_str(&documentation);
+        }
+    }
+    markdown
+}
+
+fn ast_member_markdown(member: &analysis::AstMemberInfo) -> String {
+    let signature = member.signature.trim();
+    let mut markdown = format!("```tsp\n{signature}\n```");
+    if let Some(file) = stdlib_files::file("std/ast") {
+        if let Some(span) = file.member_span(&member.contract_name, &member.name) {
+            if let Some(documentation) = file.documentation_at(span.start) {
+                markdown.push_str("\n\n");
+                markdown.push_str(&documentation);
+            }
         }
     }
     markdown
@@ -7113,6 +7252,25 @@ fn std_enum_member_markdown(
     )
 }
 
+fn std_qualified_enum_member_markdown(
+    module: &str,
+    member: &analysis::QualifiedEnumMemberInfo,
+) -> String {
+    let file = stdlib_files::file(module);
+    let declaration = file
+        .and_then(|file| file.enum_member_declaration(&member.enum_name, &member.member_name))
+        .unwrap_or_else(|| member.member_name.clone());
+    let mut markdown = format!(
+        "standard enum member `{}.{}`\n\nModule: `{module}`",
+        member.enum_name, declaration
+    );
+    if let Some(documentation) = file.and_then(|file| file.documentation_at(member.span.start)) {
+        markdown.push_str("\n\n");
+        markdown.push_str(&documentation);
+    }
+    markdown
+}
+
 fn std_module_markdown(module: &str) -> String {
     let Some(exports) = tsp::stdlib::module_exports(module) else {
         return format!("unknown standard library module `{module}`");
@@ -7150,7 +7308,6 @@ fn initialize_result() -> Value {
             "documentHighlightProvider": true,
             "foldingRangeProvider": true,
             "selectionRangeProvider": true,
-            "documentLinkProvider": true,
             "completionProvider": {
                 "triggerCharacters": ["@", ".", "?", "/", "\"", "'"]
             },
@@ -7319,6 +7476,38 @@ fn std_import_fix(document: &Document, offset: usize, code: &str) -> Option<StdI
             }
             _ => None,
         };
+    }
+    None
+}
+
+fn auto_import_diagnostic_target(
+    code: &str,
+    message: &str,
+) -> Option<(String, crate::auto_import::AutoImportContext)> {
+    use crate::auto_import::AutoImportContext;
+
+    let backticked = |prefix: &str| -> Option<String> {
+        let rest = message.strip_prefix(prefix)?;
+        let end = rest.find('`')?;
+        let name = &rest[..end];
+        (!name.is_empty()).then(|| name.to_owned())
+    };
+    if matches!(code, "unknown-annotation" | "") {
+        if let Some(name) = backticked("unknown annotation or macro `@")
+            .or_else(|| backticked("unknown nested annotation `@"))
+        {
+            return Some((name, AutoImportContext::Annotation));
+        }
+    }
+    if matches!(code, "unknown-type" | "") {
+        if let Some(name) = backticked("cannot find type name `") {
+            return Some((name, AutoImportContext::Type));
+        }
+    }
+    if matches!(code, "semantic-error" | "unknown-name" | "") {
+        if let Some(name) = backticked("cannot find name `") {
+            return Some((name, AutoImportContext::Value));
+        }
     }
     None
 }
@@ -8094,133 +8283,6 @@ fn collect_imports<'statement>(
     }
 }
 
-/// Collects `(specifier, literal-span)` pairs for every static module
-/// reference: `import ... from "..."` and re-exports
-/// (`export ... from "..."`, `export * [as Name] from "..."`), recursing
-/// into namespaces, `declare global` and exported declarations.
-fn collect_static_module_links(statements: &[Statement], out: &mut Vec<(String, Span)>) {
-    for statement in statements {
-        match &statement.kind {
-            StatementKind::Import(import) => {
-                out.push((import.source.value.clone(), import.source.span));
-            }
-            StatementKind::Export(export) => match &export.kind {
-                ExportKind::Declaration(declaration)
-                | ExportKind::DefaultDeclaration(declaration) => {
-                    collect_static_module_links(std::slice::from_ref(declaration.as_ref()), out);
-                }
-                ExportKind::Named {
-                    source: Some(source),
-                    ..
-                } => {
-                    out.push((source.value.clone(), source.span));
-                }
-                ExportKind::All { source, .. } => {
-                    out.push((source.value.clone(), source.span));
-                }
-                ExportKind::DefaultExpression(_) | ExportKind::Named { source: None, .. } => {}
-            },
-            StatementKind::Namespace(namespace) => {
-                collect_static_module_links(&namespace.body, out);
-            }
-            StatementKind::DeclareGlobal(declare_global) => {
-                collect_static_module_links(&declare_global.body, out);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Finds literal dynamic imports `import("...")` / `import ('...')` in the
-/// raw text, skipping comments and unrelated string contents. Only the
-/// specifier and its literal span are returned; resolution is left to the
-/// caller so non-literal arguments are ignored by construction.
-fn scan_dynamic_import_literals(text: &str) -> Vec<(&str, Span)> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        // Skip line and block comments.
-        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            continue;
-        }
-        // Skip string / template literals so `import(` inside them is ignored.
-        if bytes[i] == b'"' || bytes[i] == b'\'' || bytes[i] == b'`' {
-            let quote = bytes[i];
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i = (i + 2).min(bytes.len());
-                } else if bytes[i] == quote {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        if text[i..].starts_with("import") {
-            let after = i + "import".len();
-            let mut j = after;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'(' {
-                let mut k = j + 1;
-                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
-                    k += 1;
-                }
-                if k < bytes.len() && (bytes[k] == b'"' || bytes[k] == b'\'') {
-                    let quote = bytes[k];
-                    let start = k;
-                    k += 1;
-                    let value_start = k;
-                    let mut escaped = false;
-                    while k < bytes.len() {
-                        if escaped {
-                            escaped = false;
-                        } else if bytes[k] == b'\\' {
-                            escaped = true;
-                        } else if bytes[k] == quote {
-                            break;
-                        }
-                        k += 1;
-                    }
-                    if k < bytes.len() {
-                        let mut m = k + 1;
-                        while m < bytes.len() && matches!(bytes[m], b' ' | b'\t' | b'\r' | b'\n') {
-                            m += 1;
-                        }
-                        if m < bytes.len() && bytes[m] == b')' {
-                            if let Some(value) = text.get(value_start..k) {
-                                out.push((value, Span { start, end: k + 1 }));
-                            }
-                            i = m + 1;
-                            continue;
-                        }
-                    }
-                }
-            }
-            i = after;
-            continue;
-        }
-        i += 1;
-    }
-    out
-}
-
 fn module_export_name_text(name: &ModuleExportName) -> String {
     match name {
         ModuleExportName::Identifier(identifier) => identifier.name.clone(),
@@ -8380,9 +8442,7 @@ mod tests {
         file_uri_path, file_uri_path_for_style, path_to_file_uri, path_to_file_uri_with_style,
         PathUriStyle,
     };
-    use super::{
-        apply_content_changes, scan_dynamic_import_literals, strict_position_offset, Server,
-    };
+    use super::{apply_content_changes, strict_position_offset, Server};
     use crate::text::LineIndex;
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
@@ -8482,6 +8542,13 @@ mod tests {
                 "/result/capabilities/workspace/fileOperations/didCreate/filters/0/pattern/glob"
             ),
             Some(&json!("**/*.tsp"))
+        );
+        assert!(
+            initialize[0]
+                .pointer("/result/capabilities/documentLinkProvider")
+                .is_none(),
+            "module specifiers must not advertise document links: {:?}",
+            initialize[0]
         );
 
         server.handle_message(json!({
@@ -9903,18 +9970,33 @@ customAnnotated()
     #[test]
     fn resolves_relative_module_targets_and_preserves_utf16_ranges() {
         let mut server = Server::new();
-        open_document(
-            &mut server,
-            "file:///workspace/%F0%9F%98%80/types.tsp",
-            "export const Value = 1",
-        );
-        let source = "import { Value } from \"./😀/types\";\n";
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "id": "__test_initialize__",
             "method": "initialize",
-            "params": {}
+            "params": {
+                "capabilities": {
+                    "textDocument": {
+                        "definition": {
+                            "linkSupport": true
+                        }
+                    }
+                }
+            }
         }));
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "file:///workspace/%F0%9F%98%80/types.tsp",
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": "export const Value = 1"
+                }
+            }
+        }));
+        let source = "import { Value } from \"./😀/types\";\n";
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -9935,35 +10017,46 @@ customAnnotated()
                 "textDocument": {"uri": "file:///workspace/main.tsp"}
             }
         }));
-        let link_result = links[0]
-            .pointer("/result")
-            .and_then(Value::as_array)
-            .expect("document links");
-        assert_eq!(link_result.len(), 1, "{links:?}");
-        assert_eq!(
-            link_result[0]["target"],
-            json!("file:///workspace/%F0%9F%98%80/types.tsp")
-        );
-        assert_eq!(
-            link_result[0]["range"]["start"],
-            json!({"line": 0, "character": 22})
-        );
-        assert_eq!(
-            link_result[0]["range"]["end"],
-            json!({"line": 0, "character": 34})
-        );
-        let definition = language_request_at(
-            &mut server,
-            2,
-            "textDocument/definition",
-            "file:///workspace/main.tsp",
-            source,
+        assert_eq!(links[0].pointer("/result"), Some(&json!([])));
+
+        let quote_start = source.find('"').unwrap();
+        let quote_end = source.rfind('"').unwrap() + 1;
+        let expected_origin = json!({
+            "start": {
+                "line": 0,
+                "character": source[..quote_start].encode_utf16().count()
+            },
+            "end": {
+                "line": 0,
+                "character": source[..quote_end].encode_utf16().count()
+            }
+        });
+        assert_eq!(expected_origin["start"]["character"], json!(22));
+        assert_eq!(expected_origin["end"]["character"], json!(34));
+        for offset in [
+            quote_start,
             source.find("./😀/types").unwrap(),
-        );
-        assert_eq!(
-            definition.pointer("/result/uri"),
-            Some(&json!("file:///workspace/%F0%9F%98%80/types.tsp"))
-        );
+            source.find("😀").unwrap(),
+            quote_end - 1,
+        ] {
+            let definition = language_request_at(
+                &mut server,
+                2,
+                "textDocument/definition",
+                "file:///workspace/main.tsp",
+                source,
+                offset,
+            );
+            assert_eq!(
+                definition.pointer("/result/0/originSelectionRange"),
+                Some(&expected_origin),
+                "definition did not cover the quoted specifier: {definition}"
+            );
+            assert_eq!(
+                definition.pointer("/result/0/targetUri"),
+                Some(&json!("file:///workspace/%F0%9F%98%80/types.tsp"))
+            );
+        }
     }
 
     #[test]
@@ -10058,25 +10151,6 @@ customAnnotated()
             "{messages:?}"
         );
         assert_eq!(server.exit_code(), 0);
-    }
-
-    #[test]
-    fn scans_only_literal_dynamic_imports() {
-        let text = concat!(
-            "// import(\"./commented\")\n",
-            "const s = \"import(\\'./in-string\\')\"\n",
-            "const a = import(\"./real\")\n",
-            "const b = import( './spaced' )\n",
-            "const c = import(path)\n",
-            "const d = import(\"./unterminated\n",
-        );
-        let found = scan_dynamic_import_literals(text);
-        assert_eq!(
-            found.iter().map(|(source, _)| *source).collect::<Vec<_>>(),
-            ["./real", "./spaced"]
-        );
-        assert_eq!(&text[found[0].1.start..found[0].1.end], "\"./real\"");
-        assert_eq!(&text[found[1].1.start..found[1].1.end], "'./spaced'");
     }
 
     #[test]
@@ -10393,17 +10467,24 @@ customAnnotated()
         let mut server = Server::new();
         open_document(&mut server, uri, source);
 
-        for (id, marker, expected) in [
+        for (id, marker, expected, documentation) in [
             (
                 38,
                 "values.at",
-                "standard method `Array.at(index: Int): Optional<T>`",
+                "at(index: Int): Optional<T>",
+                "Looks up an element without trapping on an invalid index.",
             ),
-            (39, "pending.then", "standard method `Promise.then<U, V>"),
+            (
+                39,
+                "pending.then",
+                "then<U, V>(",
+                "Registers independent handlers for both outcomes.",
+            ),
             (
                 40,
                 "Promise.all",
-                "standard static method `Promise.all<T, R = void>(values: Iterable<T, R>)",
+                "all<T, R = void>(",
+                "Consumes a synchronous iterable and adopts each yielded value.",
             ),
         ] {
             let offset = source.find(marker).expect("member marker")
@@ -10416,8 +10497,8 @@ customAnnotated()
                 .and_then(Value::as_str)
                 .expect("standard member hover");
             assert!(value.contains(expected), "{marker}: {value}");
-            assert!(value.contains("Module: `std/"), "{marker}: {value}");
-            assert!(value.contains("Visibility: `public`"), "{marker}: {value}");
+            assert!(value.starts_with("```tsp\n"), "{marker}: {value}");
+            assert!(value.contains(documentation), "{marker}: {value}");
         }
     }
 
@@ -12542,8 +12623,10 @@ customAnnotated()
             .pointer("/result/contents/value")
             .and_then(Value::as_str)
             .is_some_and(|value| {
-                value.contains("MacroContext.report(diagnostic: Diagnostic): void")
-                    && value.contains("Diagnostic")
+                value.contains("```tsp\nreport(diagnostic: Diagnostic): void\n```")
+                    && value
+                        .contains("Reports a diagnostic through the compiler diagnostics channel.")
+                    && !value.contains("Return type:")
             }));
 
         let checker_hover = language_request_at(
@@ -12558,12 +12641,17 @@ customAnnotated()
             .pointer("/result/contents/value")
             .and_then(Value::as_str)
             .is_some_and(|value| {
-                value.contains("MacroContext.getTypeChecker(): TypeChecker")
-                    && value.contains("TypeChecker")
+                value.contains("```tsp\ngetTypeChecker(): TypeChecker\n```")
+                    && value.contains("Returns the semantic type checker for read-only queries.")
+                    && !value.contains("Return type:")
             }));
 
         for (id, marker, expected) in [
-            (93, "useMacroContext(", "useMacroContext(): MacroContext"),
+            (
+                93,
+                "useMacroContext(",
+                "function useMacroContext(): MacroContext",
+            ),
             (
                 94,
                 "context.report(",
@@ -12697,7 +12785,7 @@ customAnnotated()
     }
 
     #[test]
-    fn links_literal_dynamic_imports_and_indexes_their_dependencies() {
+    fn resolves_literal_dynamic_imports_and_indexes_their_dependencies() {
         let directory = temporary_directory("tsp-lsp-dynamic-import");
         let lazy_path = directory.join("lazy.tsp");
         let main_path = directory.join("main.tsp");
@@ -12712,7 +12800,32 @@ customAnnotated()
         let lazy_uri = path_to_file_uri(&lazy_path);
         let main_uri = path_to_file_uri(&main_path);
         let mut server = Server::new();
-        open_document(&mut server, &main_uri, main_text);
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {
+                "capabilities": {
+                    "textDocument": {
+                        "definition": {
+                            "linkSupport": true
+                        }
+                    }
+                }
+            }
+        }));
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": main_uri,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": main_text
+                }
+            }
+        }));
 
         let links = server.handle_message(json!({
             "jsonrpc": "2.0",
@@ -12722,22 +12835,38 @@ customAnnotated()
                 "textDocument": {"uri": main_uri}
             }
         }));
-        let link_result = links[0]["result"].as_array().expect("document links");
-        assert_eq!(link_result.len(), 1, "{links:?}");
-        assert_eq!(link_result[0]["target"], json!(lazy_uri));
-        assert_eq!(
-            link_result[0]["range"]["start"],
-            json!({"line": 0, "character": 20})
-        );
-        let definition = language_request_at(
-            &mut server,
-            98,
-            "textDocument/definition",
-            &main_uri,
-            main_text,
-            main_text.find("./lazy").unwrap(),
-        );
-        assert_eq!(definition["result"]["uri"], lazy_uri);
+        assert_eq!(links[0]["result"], json!([]));
+
+        let literal = "\"./lazy\"";
+        let literal_start = main_text.find(literal).unwrap();
+        let expected_origin = json!({
+            "start": {"line": 0, "character": literal_start},
+            "end": {"line": 0, "character": literal_start + literal.len()}
+        });
+        for offset in [
+            literal_start,
+            literal_start + 1,
+            literal_start + literal.len() / 2,
+            literal_start + literal.len() - 1,
+        ] {
+            let definition = language_request_at(
+                &mut server,
+                98,
+                "textDocument/definition",
+                &main_uri,
+                main_text,
+                offset,
+            );
+            assert_eq!(
+                definition.pointer("/result/0/originSelectionRange"),
+                Some(&expected_origin),
+                "dynamic import definition did not cover the quoted specifier: {definition}"
+            );
+            assert_eq!(
+                definition.pointer("/result/0/targetUri"),
+                Some(&json!(lazy_uri))
+            );
+        }
 
         let symbols = server.handle_message(json!({
             "jsonrpc": "2.0",
@@ -12859,7 +12988,7 @@ customAnnotated()
             "import type { useMacroContext } from \"std/ast\"\n",
             "import { TypeChekcer } from \"std/ast\"\n",
             "import { MatchExpressio } from \"std/ast\"\n",
-            "import { type setTimeout } from \"std/async\"\n",
+            "import { type Base64 } from \"std/encoding\"\n",
             "const marker = 1\n",
         );
         let uri = "file:///quick-fixes.tsp";
@@ -12869,7 +12998,7 @@ customAnnotated()
         let diagnostics = [
             ("std-type-only-import", "TypeNode"),
             ("std-value-only-type-import", "useMacroContext"),
-            ("std-value-only-type-import", "setTimeout"),
+            ("std-value-only-type-import", "Base64"),
             ("unknown-std-export", "TypeChekcer"),
             ("unknown-std-export", "MatchExpressio"),
         ]
@@ -12947,7 +13076,7 @@ customAnnotated()
             actions[2].get("title"),
             Some(&json!("Remove `type` from standard library import"))
         );
-        let inline_type_start = source.find("type setTimeout").unwrap();
+        let inline_type_start = source.find("type Base64").unwrap();
         let inline_remove_range = actions[2]
             .pointer("/edit/changes")
             .and_then(|changes| changes.get(uri))
@@ -13820,14 +13949,7 @@ class Admin extends User {}
         );
         assert_eq!(definition["result"]["uri"], dep_uri);
         let links = server.handle_message(json!({"id":5,"method":"textDocument/documentLink","params":{"textDocument":{"uri":uri}}}));
-        let link_result = links[0]["result"].as_array().expect("document links");
-        assert!(!link_result.is_empty(), "{links:?}");
-        assert!(
-            link_result
-                .iter()
-                .all(|link| link["target"] == json!(dep_uri)),
-            "{link_result:?}"
-        );
+        assert_eq!(links[0]["result"], json!([]));
         server.handle_message(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"removed":[second_folder],"added":[]}}}));
         assert_eq!(query(&mut server, "Other"), json!([]));
         server.handle_message(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"removed":[],"added":[second_folder]}}}));
@@ -14508,7 +14630,7 @@ function inspect(Text: Local, Std: Local, Int: Local): void {
         );
         assert_eq!(
             help["result"]["signatures"][0]["label"],
-            "static parse(text: String, radix?: Int): Promise<Int, Error>"
+            "Int.parse(text: String, radix?: Int): Promise<Int, Error>"
         );
     }
 

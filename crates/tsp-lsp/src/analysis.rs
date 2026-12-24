@@ -1,3 +1,4 @@
+pub use crate::i18n::Locale;
 use crate::text::LineIndex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -26,6 +27,10 @@ pub fn parse_recovering_for_path(
     }
 
     if let Some(recovered) = recover_unclosed_delimiters(source, offset, path) {
+        return Some(recovered);
+    }
+
+    if let Some(recovered) = recover_unclosed_delimiters_before_offset(source, offset, path) {
         return Some(recovered);
     }
 
@@ -76,6 +81,58 @@ fn recover_unclosed_delimiters(
     recovered.push('\n');
     recovered.push_str(&closers);
     recovered.push_str(&source[offset..]);
+    tsp::parse_syntax_recovering_for_path(&recovered, path)
+        .ok()
+        .map(|source_file| (recovered, source_file))
+}
+
+/// Closes delimiters that are still open at `offset` by parsing the prefix up
+/// to the cursor. Later closing tokens already in the document may belong to
+/// an enclosing construct (for example an unfinished chained call inside a
+/// macro body), which makes the whole-file delimiter stack look balanced.
+fn recover_unclosed_delimiters_before_offset(
+    source: &str,
+    offset: usize,
+    path: &Path,
+) -> Option<(String, SourceFile)> {
+    let offset = floor_char_boundary(source, offset.min(source.len()));
+    let tokens = lexer::tokenize(&source[..offset]).ok()?;
+    let mut open_delimiters = Vec::new();
+    for token in tokens {
+        match token.kind {
+            TokenKind::Punctuation(Punctuation::LeftParen) => {
+                open_delimiters.push((token.span.start, ')'));
+            }
+            TokenKind::Punctuation(Punctuation::LeftBracket) => {
+                open_delimiters.push((token.span.start, ']'));
+            }
+            TokenKind::Punctuation(Punctuation::LeftBrace) => {
+                open_delimiters.push((token.span.start, '}'));
+            }
+            TokenKind::Punctuation(Punctuation::RightParen) => {
+                close_delimiter(&mut open_delimiters, ')');
+            }
+            TokenKind::Punctuation(Punctuation::RightBracket) => {
+                close_delimiter(&mut open_delimiters, ']');
+            }
+            TokenKind::Punctuation(Punctuation::RightBrace) => {
+                close_delimiter(&mut open_delimiters, '}');
+            }
+            _ => {}
+        }
+    }
+    let closers = open_delimiters
+        .iter()
+        .rev()
+        .map(|(_, closer)| *closer)
+        .collect::<String>();
+    if closers.is_empty() {
+        return None;
+    }
+    let mut recovered = String::with_capacity(offset + closers.len() + 1);
+    recovered.push_str(&source[..offset]);
+    recovered.push('\n');
+    recovered.push_str(&closers);
     tsp::parse_syntax_recovering_for_path(&recovered, path)
         .ok()
         .map(|source_file| (recovered, source_file))
@@ -644,6 +701,28 @@ pub fn substitute_type_parameters(text: &str, substitutions: &HashMap<String, St
     output
 }
 
+/// Strip checker-provided standard-library qualification such as
+/// `<std:std/collections>::` from a rendered type name.
+pub(crate) fn normalize_std_type_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        if rest.starts_with("<std:") {
+            if let Some(close) = rest.find(">::") {
+                cursor += close + 3;
+                continue;
+            }
+        }
+        let Some(character) = rest.chars().next() else {
+            break;
+        };
+        output.push(character);
+        cursor += character.len_utf8();
+    }
+    output
+}
+
 fn top_level_angle_open(text: &str) -> Option<usize> {
     let mut paren = 0usize;
     let mut bracket = 0usize;
@@ -701,11 +780,19 @@ pub struct StdWordInfo {
     pub export: Option<tsp_stdlib::StdExport>,
     pub enum_name: Option<String>,
     pub enum_member: Option<tsp_stdlib::StdEnumMember>,
+    pub qualified_enum_member: Option<QualifiedEnumMemberInfo>,
     pub contract: Option<tsp_stdlib::StdTypeContract>,
     pub member: Option<tsp_stdlib::StdMember>,
     pub prelude_member: Option<PreludeMemberInfo>,
     pub ast_member: Option<AstMemberInfo>,
     pub namespace_member: Option<StdNamespaceMemberInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualifiedEnumMemberInfo {
+    pub enum_name: String,
+    pub member_name: String,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -726,6 +813,7 @@ pub struct StdDefinition {
     pub name: String,
     pub detail: String,
     pub span: Span,
+    pub token_type: Option<SemanticTokenType>,
 }
 
 impl StdDefinition {
@@ -751,7 +839,13 @@ impl StdDefinition {
             name,
             detail,
             span,
+            token_type: None,
         }
+    }
+
+    fn with_token_type(mut self, token_type: Option<SemanticTokenType>) -> Self {
+        self.token_type = token_type;
+        self
     }
 }
 
@@ -771,6 +865,7 @@ pub fn std_export_definition(module: &str, export: &tsp_stdlib::StdExport) -> St
         std_export_detail(module, export),
         span,
     )
+    .with_token_type(Some(std_export_semantic_token_type(module, export)))
 }
 
 pub fn std_enum_member_definition(
@@ -789,6 +884,25 @@ pub fn std_enum_member_definition(
         format!("enum member {enum_name}.{}", member.name),
         span,
     )
+    .with_token_type(Some(SemanticTokenType::EnumMember))
+}
+
+pub fn std_qualified_enum_member_definition(
+    module: &str,
+    member: &QualifiedEnumMemberInfo,
+) -> StdDefinition {
+    let span = crate::stdlib_files::file(module)
+        .and_then(|file| file.enum_member_span(&member.enum_name, &member.member_name))
+        .unwrap_or(member.span);
+    StdDefinition::new(
+        module,
+        StdDefinitionKind::EnumMember,
+        member.enum_name.clone(),
+        member.member_name.clone(),
+        format!("enum member {}.{}", member.enum_name, member.member_name),
+        span,
+    )
+    .with_token_type(Some(SemanticTokenType::EnumMember))
 }
 
 pub fn std_contract_member_definition(
@@ -847,6 +961,25 @@ pub fn std_namespace_member_definition(
         ),
         member.span,
     )
+    .with_token_type(declaration_kind_semantic_token_type(member.kind))
+}
+
+pub fn declaration_kind_semantic_token_type(
+    kind: crate::stdlib_files::DeclarationKind,
+) -> Option<SemanticTokenType> {
+    use crate::stdlib_files::DeclarationKind;
+    Some(match kind {
+        DeclarationKind::Namespace => SemanticTokenType::Namespace,
+        DeclarationKind::Class => SemanticTokenType::Class,
+        DeclarationKind::Interface => SemanticTokenType::Interface,
+        DeclarationKind::Enum => SemanticTokenType::Enum,
+        DeclarationKind::TypeAlias => SemanticTokenType::Type,
+        DeclarationKind::Function => SemanticTokenType::Function,
+        DeclarationKind::Const | DeclarationKind::Let => SemanticTokenType::Variable,
+        DeclarationKind::Annotation => SemanticTokenType::Annotation,
+        DeclarationKind::Macro => SemanticTokenType::Macro,
+        DeclarationKind::Export => return None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -876,6 +1009,8 @@ pub struct ModuleSpecifierAt {
     pub prefix: String,
     pub span: Span,
     pub full_span: Span,
+    pub quote: char,
+    pub closed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1318,7 +1453,7 @@ impl Analysis {
                     .or_else(|| self.resolve_word(&word))
                 {
                     semantic_token_type(&self.declarations[declaration_index])?
-                } else if self.std_enum_member_for_word(&word).is_some() {
+                } else if self.is_std_enum_member_for_word(&word) {
                     SemanticTokenType::EnumMember
                 } else {
                     return None;
@@ -1349,7 +1484,7 @@ impl Analysis {
                     continue;
                 };
                 token_type
-            } else if self.std_enum_member_for_word(word).is_some() {
+            } else if self.is_std_enum_member_for_word(word) {
                 SemanticTokenType::EnumMember
             } else {
                 continue;
@@ -1469,6 +1604,7 @@ impl Analysis {
                             &container,
                             false,
                             prefix,
+                            offset,
                             &mut seen,
                             &mut completions,
                         );
@@ -1527,11 +1663,29 @@ impl Analysis {
                             &mut seen,
                             &mut completions,
                         );
+                        if crate::stdlib_files::file(&module).is_some_and(|file| {
+                            file.has_declaration_of_kind(
+                                &enum_name,
+                                crate::stdlib_files::DeclarationKind::Namespace,
+                            )
+                        }) {
+                            let type_position =
+                                is_type_position(source, receiver_start(source, prefix_start));
+                            self.push_std_namespace_member_completions(
+                                &module,
+                                &enum_name,
+                                type_position,
+                                prefix,
+                                &mut seen,
+                                &mut completions,
+                            );
+                        }
                     } else if self.is_prelude_class_receiver(receiver, offset) {
                         self.push_std_prelude_type_member_completions(
                             receiver,
                             true,
                             prefix,
+                            offset,
                             &mut seen,
                             &mut completions,
                         );
@@ -1602,6 +1756,7 @@ impl Analysis {
                                         &container,
                                         false,
                                         prefix,
+                                        offset,
                                         &mut seen,
                                         &mut completions,
                                     );
@@ -1662,6 +1817,7 @@ impl Analysis {
                                 container,
                                 false,
                                 prefix,
+                                offset,
                                 &mut seen,
                                 &mut completions,
                             );
@@ -1794,6 +1950,27 @@ impl Analysis {
                             export: None,
                             enum_name: Some(enum_name),
                             enum_member: Some(enum_member),
+                            qualified_enum_member: None,
+                            contract: None,
+                            member: None,
+                            prelude_member: None,
+                            ast_member: None,
+                            namespace_member: None,
+                        });
+                    }
+                    if let Some(span) = crate::stdlib_files::file(&module)
+                        .and_then(|file| file.enum_member_span(&enum_name, &word.text))
+                    {
+                        return Some(StdWordInfo {
+                            module,
+                            export: None,
+                            enum_name: Some(enum_name.clone()),
+                            enum_member: None,
+                            qualified_enum_member: Some(QualifiedEnumMemberInfo {
+                                enum_name,
+                                member_name: word.text.clone(),
+                                span,
+                            }),
                             contract: None,
                             member: None,
                             prelude_member: None,
@@ -1810,6 +1987,7 @@ impl Analysis {
                         export: None,
                         enum_name: None,
                         enum_member: None,
+                        qualified_enum_member: None,
                         contract: None,
                         member: None,
                         prelude_member: None,
@@ -1825,6 +2003,7 @@ impl Analysis {
                         export: None,
                         enum_name: None,
                         enum_member: None,
+                        qualified_enum_member: None,
                         contract: None,
                         member: None,
                         prelude_member: None,
@@ -1840,6 +2019,7 @@ impl Analysis {
                         export: None,
                         enum_name: None,
                         enum_member: None,
+                        qualified_enum_member: None,
                         contract: None,
                         member: None,
                         prelude_member: Some(prelude_member),
@@ -1855,6 +2035,7 @@ impl Analysis {
                         export: None,
                         enum_name: None,
                         enum_member: None,
+                        qualified_enum_member: None,
                         contract: Some(contract),
                         member: Some(member),
                         prelude_member: None,
@@ -1872,6 +2053,7 @@ impl Analysis {
                             export: tsp_stdlib::export(module, &word.text),
                             enum_name: None,
                             enum_member: None,
+                            qualified_enum_member: None,
                             contract: None,
                             member: None,
                             prelude_member: None,
@@ -1892,6 +2074,7 @@ impl Analysis {
                 export: tsp_stdlib::export("std", &word.text),
                 enum_name: None,
                 enum_member: None,
+                qualified_enum_member: None,
                 contract: None,
                 member: None,
                 prelude_member: None,
@@ -1918,6 +2101,7 @@ impl Analysis {
             export,
             enum_name: None,
             enum_member: None,
+            qualified_enum_member: None,
             contract: None,
             member: None,
             prelude_member: None,
@@ -1926,10 +2110,16 @@ impl Analysis {
         })
     }
 
-    fn std_enum_member_for_word(&self, word: &Word) -> Option<tsp_stdlib::StdEnumMember> {
-        let receiver = word.receiver.as_deref()?;
-        let (module, enum_name) = self.std_enum_at_receiver(receiver, word.span.start)?;
-        tsp_stdlib::enum_member(&module, &enum_name, &word.text)
+    fn is_std_enum_member_for_word(&self, word: &Word) -> bool {
+        let Some(receiver) = word.receiver.as_deref() else {
+            return false;
+        };
+        let Some((module, enum_name)) = self.std_enum_at_receiver(receiver, word.span.start) else {
+            return false;
+        };
+        tsp_stdlib::enum_member(&module, &enum_name, &word.text).is_some()
+            || crate::stdlib_files::file(&module)
+                .is_some_and(|file| file.enum_member_span(&enum_name, &word.text).is_some())
     }
 
     fn std_enum_at_receiver(&self, receiver: &str, offset: usize) -> Option<(String, String)> {
@@ -1945,18 +2135,30 @@ impl Analysis {
                 .as_deref()
                 .filter(|source| tsp_stdlib::is_std_specifier(source))?;
             let enum_name = declaration.imported_name.as_deref()?;
-            (module, enum_name)
+            (module.to_owned(), enum_name.to_owned())
         } else {
             let namespace = segments.first()?;
-            let enum_name = segments.last()?;
             let index = self.resolve_lexical(namespace, offset)?;
             let declaration = self.declarations.get(index)?;
-            let module = std_namespace_import(declaration)?;
-            (module, *enum_name)
+            let suffix = segments[1..].join(".");
+            if declaration.import_kind == Some(ImportKind::Namespace) {
+                let module = std_namespace_import(declaration)?;
+                (module.to_owned(), suffix)
+            } else {
+                let module = declaration
+                    .import_source
+                    .as_deref()
+                    .filter(|source| tsp_stdlib::is_std_specifier(source))?;
+                let imported_name = declaration.imported_name.as_deref()?;
+                (module.to_owned(), format!("{imported_name}.{suffix}"))
+            }
         };
-        tsp_stdlib::enum_members(module, enum_name)
-            .filter(|members| !members.is_empty())
-            .map(|_| (module.to_owned(), enum_name.to_owned()))
+        if tsp_stdlib::enum_members(&module, &enum_name).is_some_and(|members| !members.is_empty())
+        {
+            return Some((module, enum_name));
+        }
+        let file = crate::stdlib_files::file(&module)?;
+        (!file.enum_members(&enum_name).is_empty()).then_some((module, enum_name))
     }
 
     fn std_value_at_receiver(&self, receiver: &str, offset: usize) -> Option<(String, String)> {
@@ -2005,32 +2207,23 @@ impl Analysis {
         }
     }
 
-    fn prelude_member_for_type_name(
+    fn std_type_owner(
+        &self,
+        type_name: &str,
+        offset: usize,
+    ) -> Option<(&'static crate::stdlib_files::StdFile, String)> {
+        std_type_owner_from_declarations(&self.declarations, type_name, offset)
+    }
+
+    fn std_member_for_type_name(
         &self,
         type_name: &str,
         member_name: &str,
         is_static: bool,
+        offset: usize,
     ) -> Option<PreludeMemberInfo> {
-        let owner = type_name
-            .split('<')
-            .next()
-            .unwrap_or(type_name)
-            .rsplit('.')
-            .next()
-            .unwrap_or(type_name);
-        let file = crate::stdlib_files::file("std")?;
-        let member = file.type_member(owner, member_name, is_static)?;
-        Some(PreludeMemberInfo {
-            module: "std".to_owned(),
-            owner: owner.to_owned(),
-            name: member.name.clone(),
-            kind: member.kind,
-            is_static: member.is_static,
-            readonly: member.readonly,
-            signature: member.signature.clone(),
-            return_type: member.return_type.clone(),
-            span: member.span,
-        })
+        let (file, owner) = self.std_type_owner(type_name, offset)?;
+        std_member_in_hierarchy(file.specifier, &owner, member_name, is_static)
     }
 
     fn std_prelude_member_at_receiver(
@@ -2040,14 +2233,26 @@ impl Analysis {
         offset: usize,
     ) -> Option<PreludeMemberInfo> {
         if self.is_prelude_class_receiver(receiver, offset) {
-            return self.prelude_member_for_type_name(receiver, member_name, true);
+            return self.std_member_for_type_name(receiver, member_name, true, offset);
+        }
+        if let Some((module, export_name)) = self.std_value_at_receiver(receiver, offset) {
+            if let Some(file) = crate::stdlib_files::file(&module) {
+                if file.has_declared_type(&export_name) {
+                    if let Some(member) =
+                        std_member_in_hierarchy(&module, &export_name, member_name, true)
+                    {
+                        return Some(member);
+                    }
+                }
+            }
         }
         let ResolvedPath::Declaration(index) = self.resolve_path(receiver, offset)? else {
             return None;
         };
         let declaration = self.declarations.get(index)?;
         let type_name = declaration.type_name.as_deref()?;
-        self.prelude_member_for_type_name(type_name, member_name, false)
+        let expanded = self.expand_type_alias_name(type_name, offset);
+        self.std_member_for_type_name(&expanded, member_name, false, offset)
     }
 
     fn std_static_contract_at_receiver(
@@ -2220,16 +2425,41 @@ impl Analysis {
                 ),
             });
         }
-    }
-
-    /// Standard-library module that declares `type_name`, when the name refers
-    /// to an imported standard-library type.
-    fn std_module_for_type(&self, type_name: &str, offset: usize) -> Option<&str> {
-        let name = type_name.rsplit('.').next()?;
-        let index = self.resolve_type_declaration(name, offset)?;
-        let declaration = self.declarations.get(index)?;
-        let module = declaration.import_source.as_deref()?;
-        tsp_stdlib::is_std_specifier(module).then_some(module)
+        if !type_position && file.has_declared_type(namespace) {
+            for member in file.type_members(namespace) {
+                if !member.is_static
+                    || !member.name.starts_with(prefix)
+                    || !seen.insert(member.name.clone())
+                {
+                    continue;
+                }
+                let (kind, detail) =
+                    if member.kind == crate::stdlib_files::StdTypeMemberKind::Method {
+                        (
+                            2,
+                            format!(
+                                "static method {}.{}",
+                                namespace,
+                                member.signature.trim_start_matches("static ").trim()
+                            ),
+                        )
+                    } else {
+                        (
+                            5,
+                            format!(
+                                "property {}.{}",
+                                namespace,
+                                member.signature.trim_start_matches("static ").trim()
+                            ),
+                        )
+                    };
+                completions.push(Completion {
+                    label: member.name.clone(),
+                    kind,
+                    detail,
+                });
+            }
+        }
     }
 
     /// Instance members of a standard-library interface or class, including the
@@ -2242,43 +2472,15 @@ impl Analysis {
         seen: &mut HashSet<String>,
         completions: &mut Vec<Completion>,
     ) {
-        let Some(module) = self.std_module_for_type(type_name, offset) else {
+        let Some((file, owner)) = self.std_type_owner(type_name, offset) else {
             return;
         };
-        let Some(file) = crate::stdlib_files::file(module) else {
-            return;
-        };
-        let mut owners = vec![type_name.to_owned()];
-        let mut visited: HashSet<String> = HashSet::new();
-        let mut index = 0;
-        while index < owners.len() {
-            let owner = owners[index].clone();
-            index += 1;
-            if !visited.insert(owner.clone()) {
-                continue;
-            }
-            for base in file.type_bases(&owner) {
-                if !owners.contains(base) {
-                    owners.push(base.clone());
-                }
-            }
-        }
-        for owner in owners {
-            let owner_file = crate::stdlib_files::file(module)
-                .filter(|candidate| !candidate.type_members(&owner).is_empty())
-                .or_else(|| {
-                    crate::stdlib_files::file("std/types")
-                        .filter(|candidate| !candidate.type_members(&owner).is_empty())
-                })
-                .or_else(|| {
-                    crate::stdlib_files::file("std")
-                        .filter(|candidate| !candidate.type_members(&owner).is_empty())
-                });
-            let Some(owner_file) = owner_file else {
-                continue;
-            };
+        for (owner_file, owner) in std_type_owner_chain(file.specifier, &owner) {
             for member in owner_file.type_members(&owner) {
-                if !member.name.starts_with(prefix) || !seen.insert(member.name.clone()) {
+                if member.is_static
+                    || !member.name.starts_with(prefix)
+                    || !seen.insert(member.name.clone())
+                {
                     continue;
                 }
                 let label = if member.kind == crate::stdlib_files::StdTypeMemberKind::Method {
@@ -2304,55 +2506,52 @@ impl Analysis {
         type_name: &str,
         is_static: bool,
         prefix: &str,
+        offset: usize,
         seen: &mut HashSet<String>,
         completions: &mut Vec<Completion>,
     ) {
-        let owner = type_name
-            .split('<')
-            .next()
-            .unwrap_or(type_name)
-            .rsplit('.')
-            .next()
-            .unwrap_or(type_name);
-        let Some(file) = crate::stdlib_files::file("std") else {
+        let Some((file, owner)) = self.std_type_owner(type_name, offset) else {
             return;
         };
-        for member in file
-            .type_members(owner)
-            .iter()
-            .filter(|member| member.is_static == is_static)
-        {
-            if !member.name.starts_with(prefix) || !seen.insert(member.name.clone()) {
-                continue;
+        let chain = std_type_owner_chain(file.specifier, &owner);
+        for (owner_file, owner) in &chain {
+            for member in owner_file
+                .type_members(owner)
+                .iter()
+                .filter(|member| member.is_static == is_static)
+            {
+                if !member.name.starts_with(prefix) || !seen.insert(member.name.clone()) {
+                    continue;
+                }
+                let kind = if member.kind == crate::stdlib_files::StdTypeMemberKind::Method {
+                    2
+                } else {
+                    5
+                };
+                let detail = if member.kind == crate::stdlib_files::StdTypeMemberKind::Method {
+                    format!(
+                        "{}method {}.{}",
+                        if member.is_static { "static " } else { "" },
+                        owner,
+                        member.signature.trim_start_matches("static ").trim()
+                    )
+                } else {
+                    format!(
+                        "{}property {}.{}",
+                        if member.readonly { "readonly " } else { "" },
+                        owner,
+                        member.signature.trim_start_matches("static ").trim()
+                    )
+                };
+                completions.push(Completion {
+                    label: member.name.clone(),
+                    kind,
+                    detail,
+                });
             }
-            let kind = if member.kind == crate::stdlib_files::StdTypeMemberKind::Method {
-                2
-            } else {
-                5
-            };
-            let detail = if member.kind == crate::stdlib_files::StdTypeMemberKind::Method {
-                format!(
-                    "{}method {}.{}",
-                    if member.is_static { "static " } else { "" },
-                    owner,
-                    member.signature.trim_start_matches("static ").trim()
-                )
-            } else {
-                format!(
-                    "{}property {}.{}",
-                    if member.readonly { "readonly " } else { "" },
-                    owner,
-                    member.signature.trim_start_matches("static ").trim()
-                )
-            };
-            completions.push(Completion {
-                label: member.name.clone(),
-                kind,
-                detail,
-            });
         }
         if is_static {
-            for member in file.namespace_members(owner) {
+            for member in file.namespace_members(&owner) {
                 if !member.name.starts_with(prefix)
                     || !matches!(
                         member.kind,
@@ -2498,6 +2697,15 @@ impl Analysis {
                             if signatures.is_empty() {
                                 signatures.extend(prelude_member_signature(&member));
                             }
+                        }
+                    }
+                }
+                if signatures.is_empty() {
+                    if let Some(member) =
+                        self.std_namespace_member_at_receiver(receiver, &call.name, offset)
+                    {
+                        if let Some(signature) = std_namespace_member_signature(&member) {
+                            signatures.push(signature);
                         }
                     }
                 }
@@ -3152,10 +3360,30 @@ impl Analysis {
     }
 
     pub fn resolve_type_declaration(&self, name: &str, offset: usize) -> Option<usize> {
-        match self.resolve_path(name, offset)? {
-            ResolvedPath::Declaration(index) => Some(index),
-            ResolvedPath::Namespace(_) => None,
+        if let Some(ResolvedPath::Declaration(index)) = self.resolve_path(name, offset) {
+            return Some(index);
         }
+        // A namespace and a type may share a name (for example
+        // `interface Iterator` and `namespace Iterator`). In a type position,
+        // prefer the type declaration instead of the namespace.
+        let mut segments = name.split('.').filter(|segment| !segment.is_empty());
+        let first = segments.next()?;
+        if segments.next().is_some() {
+            return None;
+        }
+        self.path_candidates(first, offset)
+            .into_iter()
+            .find(|&index| {
+                self.declarations.get(index).is_some_and(|declaration| {
+                    matches!(
+                        declaration.kind,
+                        SymbolKind::Class
+                            | SymbolKind::Interface
+                            | SymbolKind::Enum
+                            | SymbolKind::TypeAlias
+                    )
+                })
+            })
     }
 
     pub fn type_parameter_names(&self, declaration_index: usize) -> Vec<String> {
@@ -3342,6 +3570,10 @@ fn ast_contract_members(
     }
 }
 
+pub(crate) fn has_ast_contract_members(contract_name: &str) -> bool {
+    ast_contract_members(contract_name).is_some()
+}
+
 fn ast_contract_member(contract_name: &str, member_name: &str) -> Option<AstMemberInfo> {
     ast_contract_members(contract_name)?
         .iter()
@@ -3464,19 +3696,326 @@ fn push_std_enum_member_completions(
     seen: &mut HashSet<String>,
     completions: &mut Vec<Completion>,
 ) {
-    let Some(members) = tsp_stdlib::enum_members(specifier, enum_name) else {
+    if let Some(members) = tsp_stdlib::enum_members(specifier, enum_name) {
+        for member in members {
+            if !member.name.starts_with(prefix) || !seen.insert(member.name.to_owned()) {
+                continue;
+            }
+            completions.push(Completion {
+                label: member.name.to_owned(),
+                kind: 20,
+                detail: format!("enum member {enum_name}.{}", member.name),
+            });
+        }
+        return;
+    }
+    let Some(file) = crate::stdlib_files::file(specifier) else {
         return;
     };
-    for member in members {
-        if !member.name.starts_with(prefix) || !seen.insert(member.name.to_owned()) {
+    for (name, _) in file.enum_members(enum_name) {
+        if !name.starts_with(prefix) || !seen.insert(name.clone()) {
             continue;
         }
         completions.push(Completion {
-            label: member.name.to_owned(),
+            label: name.clone(),
             kind: 20,
-            detail: format!("enum member {enum_name}.{}", member.name),
+            detail: format!("enum member {enum_name}.{name}"),
         });
     }
+}
+
+fn lexical_declaration_at<'a>(
+    declarations: &'a [Declaration],
+    name: &str,
+    offset: usize,
+) -> Option<&'a Declaration> {
+    let mut candidates = declarations
+        .iter()
+        .filter(|declaration| {
+            declaration.lexical && declaration.name == name && declaration.scope.contains(offset)
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|declaration| declaration.lexical_order(offset));
+    candidates.into_iter().next()
+}
+
+/// Standard-library files that may declare a type implicitly referenced from
+/// `offset`: the prelude module plus standard-library modules imported into
+/// the enclosing scopes. Types from modules that are not imported must not
+/// leak into member completion or inference.
+fn std_lookup_files(
+    declarations: &[Declaration],
+    offset: usize,
+) -> Vec<&'static crate::stdlib_files::StdFile> {
+    fn push_std_file(
+        files: &mut Vec<&'static crate::stdlib_files::StdFile>,
+        seen: &mut HashSet<&'static str>,
+        specifier: &str,
+    ) {
+        let Some(file) = crate::stdlib_files::file(specifier) else {
+            return;
+        };
+        if seen.insert(file.specifier) {
+            files.push(file);
+        }
+    }
+
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    push_std_file(&mut files, &mut seen, "std");
+    for declaration in declarations.iter().rev() {
+        if !declaration.lexical || !declaration.scope.contains(offset) {
+            continue;
+        }
+        let Some(source) = declaration.import_source.as_deref() else {
+            continue;
+        };
+        if tsp_stdlib::is_std_specifier(source) {
+            push_std_file(&mut files, &mut seen, source);
+        }
+    }
+    files
+}
+
+fn std_type_owner_from_declarations(
+    declarations: &[Declaration],
+    type_name: &str,
+    offset: usize,
+) -> Option<(&'static crate::stdlib_files::StdFile, String)> {
+    let normalized = normalize_std_type_text(type_name);
+    let reference = TypeReference::parse(&normalized)?;
+    let name = reference.name.as_str();
+    if let Some((qualifier, local)) = name.rsplit_once('.') {
+        if let Some(declaration) = lexical_declaration_at(declarations, qualifier, offset) {
+            let module = declaration
+                .import_source
+                .as_deref()
+                .filter(|source| tsp_stdlib::is_std_specifier(source))?;
+            let file = crate::stdlib_files::file(module)?;
+            if declaration.import_kind == Some(ImportKind::Namespace) {
+                return file
+                    .has_declared_type(local)
+                    .then(|| (file, local.to_owned()));
+            }
+            if declaration.imported_name.as_deref() != Some(qualifier)
+                || !file.has_declaration_of_kind(
+                    qualifier,
+                    crate::stdlib_files::DeclarationKind::Namespace,
+                )
+            {
+                return None;
+            }
+            let candidate = format!("{qualifier}.{local}");
+            return file
+                .has_declared_type(&candidate)
+                .then_some((file, candidate));
+        }
+        let candidate = format!("{qualifier}.{local}");
+        let files = std_lookup_files(declarations, offset);
+        for file in &files {
+            if file.has_declared_type(&candidate) {
+                return Some((*file, candidate));
+            }
+        }
+        for file in &files {
+            if file
+                .has_declaration_of_kind(qualifier, crate::stdlib_files::DeclarationKind::Namespace)
+                && file.has_declared_type(local)
+            {
+                return Some((*file, local.to_owned()));
+            }
+        }
+        return None;
+    }
+    if let Some(declaration) = lexical_declaration_at(declarations, name, offset) {
+        let module = declaration.import_source.as_deref()?;
+        if !tsp_stdlib::is_std_specifier(module) {
+            return None;
+        }
+        let file = crate::stdlib_files::file(module)?;
+        let owner = declaration.imported_name.as_deref().unwrap_or(name);
+        return file
+            .has_declared_type(owner)
+            .then(|| (file, owner.to_owned()));
+    }
+    // `MacroContext` and `TypeChecker` are compiler-supplied contracts with a
+    // narrowed member surface. When they are not explicitly imported, resolve
+    // them through `ast_contract_members` instead of the broader declaration
+    // file surface.
+    if ast_contract_members(name).is_some() {
+        return None;
+    }
+    for file in std_lookup_files(declarations, offset) {
+        if file.has_declared_type(name) {
+            return Some((file, name.to_owned()));
+        }
+    }
+    None
+}
+
+/// Standard-library modules that may declare a standard type owner, in
+/// lookup order for the given module.
+fn std_member_owner_files(module: &str) -> Vec<&'static crate::stdlib_files::StdFile> {
+    let mut files = Vec::new();
+    for candidate in [module, "std/collections", "std/types", "std"] {
+        let Some(file) = crate::stdlib_files::file(candidate) else {
+            continue;
+        };
+        if files
+            .iter()
+            .any(|existing: &&crate::stdlib_files::StdFile| existing.specifier == file.specifier)
+        {
+            continue;
+        }
+        files.push(file);
+    }
+    files
+}
+
+/// Breadth-first list of `(file, owner)` pairs along `type_bases` links.
+fn std_type_owner_chain(
+    module: &str,
+    owner: &str,
+) -> Vec<(&'static crate::stdlib_files::StdFile, String)> {
+    let mut chain = Vec::new();
+    let mut queue = std::collections::VecDeque::from([(module.to_owned(), owner.to_owned())]);
+    let mut visited: HashSet<(String, String)> = HashSet::new();
+    while let Some((current_module, current_owner)) = queue.pop_front() {
+        if !visited.insert((current_module.clone(), current_owner.clone())) {
+            continue;
+        }
+        let Some(file) = std_member_owner_files(&current_module)
+            .into_iter()
+            .find(|file| {
+                !file.type_members(&current_owner).is_empty()
+                    || !file.type_bases(&current_owner).is_empty()
+            })
+        else {
+            continue;
+        };
+        for base in file.type_bases(&current_owner) {
+            queue.push_back((file.specifier.to_owned(), base.clone()));
+        }
+        chain.push((file, current_owner));
+    }
+    chain
+}
+
+fn std_member_in_hierarchy(
+    module: &str,
+    owner: &str,
+    member_name: &str,
+    is_static: bool,
+) -> Option<PreludeMemberInfo> {
+    for (file, owner) in std_type_owner_chain(module, owner) {
+        let Some(member) = file.type_member(&owner, member_name, is_static) else {
+            continue;
+        };
+        return Some(PreludeMemberInfo {
+            module: file.specifier.to_owned(),
+            owner,
+            name: member.name.clone(),
+            kind: member.kind,
+            is_static: member.is_static,
+            readonly: member.readonly,
+            signature: strip_std_member_modifiers(&member.signature).to_owned(),
+            return_type: member.return_type.clone(),
+            span: member.span,
+        });
+    }
+    None
+}
+
+fn strip_std_member_modifiers(signature: &str) -> &str {
+    let mut signature = signature.trim();
+    while let Some(rest) = signature.strip_prefix("default ") {
+        signature = rest.trim_start();
+    }
+    signature
+}
+
+/// Qualify bare sibling type names that live in the std namespace that owns
+/// `owner` (for example `Object<T>` inside `namespace Iterator`).
+fn qualify_std_namespace_type(
+    file: &crate::stdlib_files::StdFile,
+    owner: &str,
+    text: &str,
+) -> String {
+    let namespace = match owner.rsplit_once('.') {
+        Some((namespace, _)) => namespace,
+        None if file
+            .has_declaration_of_kind(owner, crate::stdlib_files::DeclarationKind::Namespace) =>
+        {
+            owner
+        }
+        None => return text.to_owned(),
+    };
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let Some(character) = text[cursor..].chars().next() else {
+            break;
+        };
+        if !is_type_identifier_start(character) {
+            output.push(character);
+            cursor += character.len_utf8();
+            continue;
+        }
+        let start = cursor;
+        cursor += character.len_utf8();
+        while cursor < text.len() {
+            let next = text[cursor..].chars().next().expect("character");
+            if !is_type_identifier_continue(next) {
+                break;
+            }
+            cursor += next.len_utf8();
+        }
+        let identifier = &text[start..cursor];
+        let qualified = format!("{namespace}.{identifier}");
+        if !output.ends_with('.') && file.has_declared_type(&qualified) {
+            output.push_str(&qualified);
+        } else {
+            output.push_str(identifier);
+        }
+    }
+    output
+}
+
+fn std_substituted_return_type(
+    member: &PreludeMemberInfo,
+    receiver: &TypeReference,
+) -> Option<String> {
+    let file = crate::stdlib_files::file(&member.module)?;
+    let raw = member.return_type.as_deref()?;
+    let parameters = file.type_parameters(&member.owner);
+    let mut substitutions = parameters
+        .iter()
+        .cloned()
+        .zip(receiver.arguments.iter().map(TypeReference::render))
+        .collect::<HashMap<_, _>>();
+    // A fluent method returning `this` keeps the concrete receiver type,
+    // including any generic arguments (`Array<Int>`, `Map<String, Int>`).
+    substitutions.insert("this".to_owned(), receiver.render());
+    let substituted = substitute_type_parameters(raw, &substitutions);
+    Some(qualify_std_namespace_type(
+        file,
+        &member.owner,
+        &substituted,
+    ))
+}
+
+fn std_type_member_return_type(
+    declarations: &[Declaration],
+    receiver_type: &str,
+    member_name: &str,
+    is_static: bool,
+    offset: usize,
+) -> Option<String> {
+    let normalized = normalize_std_type_text(receiver_type);
+    let reference = TypeReference::parse(&normalized)?;
+    let (file, owner) = std_type_owner_from_declarations(declarations, &reference.name, offset)?;
+    let member = std_member_in_hierarchy(file.specifier, &owner, member_name, is_static)?;
+    std_substituted_return_type(&member, &reference)
 }
 
 fn std_contract_for_type_name(
@@ -3484,7 +4023,8 @@ fn std_contract_for_type_name(
     offset: usize,
     analysis: &Analysis,
 ) -> Option<tsp_stdlib::StdTypeContract> {
-    let reference = TypeReference::parse(type_name)?;
+    let normalized = normalize_std_type_text(type_name);
+    let reference = TypeReference::parse(&normalized)?;
     let name = reference.name.rsplit('.').next()?;
     if let Some((namespace, exported_name)) = reference.name.rsplit_once('.') {
         if let Some(index) = analysis.resolve_lexical(namespace, offset) {
@@ -3496,6 +4036,9 @@ fn std_contract_for_type_name(
                     && contract.specifier == specifier)
                     .then_some(contract);
             }
+            // A qualified member of an imported type (for example
+            // `Iterator.Object`) is not a standalone standard-library export.
+            return None;
         }
     }
     let index = analysis.resolve_type_declaration(name, offset)?;
@@ -3546,9 +4089,17 @@ fn std_namespace_member_return_type(
         _ => return None,
     };
     let file = crate::stdlib_files::file(module)?;
-    file.namespace_member(namespace, member_name)?
+    if let Some(member) = file.namespace_member(namespace, member_name) {
+        return member
+            .return_type
+            .as_deref()
+            .map(|return_type| qualify_std_namespace_type(file, namespace, return_type));
+    }
+    let member = std_member_in_hierarchy(module, namespace, member_name, true)?;
+    member
         .return_type
-        .clone()
+        .as_deref()
+        .map(|return_type| qualify_std_namespace_type(file, &member.owner, return_type))
 }
 
 fn std_contract_member_completion_kind(member: tsp_stdlib::StdMember) -> u8 {
@@ -3645,25 +4196,78 @@ fn std_type_member_signatures(
     member_name: &str,
     is_static: bool,
 ) -> Vec<Signature> {
-    let Some(file) = crate::stdlib_files::file(module) else {
-        return Vec::new();
-    };
     let mut seen = HashSet::new();
-    file.type_members(owner)
-        .iter()
-        .filter(|member| {
+    let mut signatures = Vec::new();
+    for (file, owner) in std_type_owner_chain(module, owner) {
+        for member in file.type_members(&owner).iter().filter(|member| {
             member.name == member_name
                 && member.is_static == is_static
                 && member.kind == crate::stdlib_files::StdTypeMemberKind::Method
+        }) {
+            if let Some(signature) = signature_from_std_type_member(&owner, member) {
+                if seen.insert(signature.label.clone()) {
+                    signatures.push(signature);
+                }
+            }
+        }
+    }
+    signatures
+}
+
+fn std_namespace_member_signature(member: &StdNamespaceMemberInfo) -> Option<Signature> {
+    if member.kind != crate::stdlib_files::DeclarationKind::Function {
+        return None;
+    }
+    let file = crate::stdlib_files::file(&member.module)?;
+    let start = member.full_span.start.min(file.source.len());
+    let end = member.full_span.end.min(file.source.len());
+    let text = file.source.get(start..end)?.trim();
+    let text = text.strip_prefix("export ").unwrap_or(text);
+    let text = text.strip_prefix("declare ").unwrap_or(text);
+    let text = text.strip_prefix("function ").unwrap_or(text);
+    let signature = normalize_std_signature(text);
+    let parameters = signature_parameters_text(&signature)
+        .map(|text| split_top_level_types(text, ','))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|label| SignatureParameter {
+            type_name: label
+                .split_once(':')
+                .map(|(_, type_name)| type_name.trim().to_owned()),
+            optional: label
+                .split_once(':')
+                .is_some_and(|(name, _)| name.trim_end().ends_with('?')),
+            is_rest: label.starts_with("..."),
+            label,
         })
-        .filter_map(|member| signature_from_std_type_member(owner, member))
-        .filter(|signature| seen.insert(signature.label.clone()))
-        .collect()
+        .collect();
+    let return_type = member
+        .return_type
+        .as_deref()
+        .map(normalize_std_signature)
+        .or_else(|| {
+            signature
+                .rsplit_once("):")
+                .map(|(_, return_type)| return_type.trim().to_owned())
+        })
+        .unwrap_or_default();
+    Some(Signature {
+        declaration_index: 0,
+        name: member.name.clone(),
+        container: Some(member.namespace.clone()),
+        member: true,
+        is_constructor: false,
+        label: format!("{}.{signature}", member.namespace),
+        return_type: Some(return_type),
+        parameters,
+    })
 }
 
 fn normalize_std_signature(signature: &str) -> String {
     let collapsed = signature.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed
+        .replace("< ", "<")
+        .replace(" >", ">")
         .replace("( ", "(")
         .replace(" )", ")")
         .replace(" ,", ",")
@@ -3696,7 +4300,8 @@ fn signature_from_std_type_member(
         return None;
     }
     let normalized = normalize_std_signature(&member.signature);
-    let signature = normalized.strip_prefix("static ").unwrap_or(&normalized);
+    let signature = normalized.strip_prefix("default ").unwrap_or(&normalized);
+    let signature = signature.strip_prefix("static ").unwrap_or(signature);
     let parameters = signature_parameters_text(signature)
         .map(|text| split_top_level_types(text, ','))
         .unwrap_or_default()
@@ -3735,11 +4340,11 @@ fn signature_from_std_type_member(
 }
 
 fn prelude_member_signature(member: &PreludeMemberInfo) -> Option<Signature> {
-    let signature = member
-        .signature
+    let signature = strip_std_member_modifiers(&member.signature);
+    let signature = signature
         .strip_prefix("static ")
-        .or_else(|| member.signature.strip_prefix("readonly "))
-        .unwrap_or(&member.signature);
+        .or_else(|| signature.strip_prefix("readonly "))
+        .unwrap_or(signature);
     let return_type = member.return_type.as_deref()?;
     Some(signature_from_label(
         &member.name,
@@ -3752,37 +4357,68 @@ fn prelude_member_signature(member: &PreludeMemberInfo) -> Option<Signature> {
 }
 
 fn std_enum_signature(module: &str, enum_name: &str, member_name: &str) -> Option<Signature> {
-    let member = tsp_stdlib::enum_member(module, enum_name, member_name)?;
-    if member.kind != tsp_stdlib::StdEnumMemberKind::Tagged {
+    if let Some(member) = tsp_stdlib::enum_member(module, enum_name, member_name) {
+        if member.kind != tsp_stdlib::StdEnumMemberKind::Tagged {
+            return None;
+        }
+        let parameters = member
+            .fields
+            .iter()
+            .map(|field| SignatureParameter {
+                label: format!("{}: {}", field.name, field.type_name),
+                type_name: Some(field.type_name.to_owned()),
+                optional: false,
+                is_rest: false,
+            })
+            .collect::<Vec<_>>();
+        return Some(Signature {
+            declaration_index: 0,
+            name: member.name.to_owned(),
+            container: Some(enum_name.to_owned()),
+            member: true,
+            is_constructor: false,
+            label: format!(
+                "{}.{}({})",
+                enum_name,
+                member.name,
+                parameters
+                    .iter()
+                    .map(|parameter| parameter.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            return_type: Some(format!("{enum_name}<T, R>")),
+            parameters,
+        });
+    }
+    let file = crate::stdlib_files::file(module)?;
+    let declaration = file.enum_member_declaration(enum_name, member_name)?;
+    let open = declaration.find('(')?;
+    let close = declaration.rfind(')')?;
+    if open >= close {
         return None;
     }
-    let parameters = member
-        .fields
-        .iter()
-        .map(|field| SignatureParameter {
-            label: format!("{}: {}", field.name, field.type_name),
-            type_name: Some(field.type_name.to_owned()),
-            optional: false,
-            is_rest: false,
+    let parameters = split_top_level_types(&declaration[open + 1..close], ',')
+        .into_iter()
+        .map(|label| SignatureParameter {
+            type_name: label
+                .split_once(':')
+                .map(|(_, type_name)| type_name.trim().to_owned()),
+            optional: label
+                .split_once(':')
+                .is_some_and(|(name, _)| name.trim_end().ends_with('?')),
+            is_rest: label.starts_with("..."),
+            label,
         })
         .collect::<Vec<_>>();
     Some(Signature {
         declaration_index: 0,
-        name: member.name.to_owned(),
+        name: member_name.to_owned(),
         container: Some(enum_name.to_owned()),
         member: true,
         is_constructor: false,
-        label: format!(
-            "{}.{}({})",
-            enum_name,
-            member.name,
-            parameters
-                .iter()
-                .map(|parameter| parameter.label.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        return_type: Some(format!("{enum_name}<T, R>")),
+        label: format!("{enum_name}.{declaration}"),
+        return_type: None,
         parameters,
     })
 }
@@ -4012,6 +4648,8 @@ pub fn module_specifier_at(source: &str, offset: usize) -> Option<ModuleSpecifie
             prefix,
             span: Span::new(content_start, target),
             full_span: Span::new(quote_start, target),
+            quote,
+            closed: false,
         });
     };
     if target > close_start {
@@ -4025,6 +4663,8 @@ pub fn module_specifier_at(source: &str, offset: usize) -> Option<ModuleSpecifie
         prefix: source.get(content_start..prefix_end)?.to_owned(),
         span: Span::new(content_start, close_start),
         full_span: Span::new(quote_start, full_end),
+        quote,
+        closed: true,
     })
 }
 
@@ -4213,78 +4853,281 @@ pub fn words(source: &str) -> Vec<Word> {
     words
 }
 
-pub fn keyword_documentation(word: &str) -> Option<&'static str> {
-    match word {
-        "abstract" => Some("声明抽象类或抽象成员，由具体子类提供实现。"),
-        "annotation" => Some("声明可用 `@` 应用到声明上的注解。"),
-        "as" => Some("在导入和导出中指定别名，也用于受检查的类型转换。"),
-        "async" => Some("声明异步函数，在函数体中可使用 `await`。"),
-        "await" => Some("等待异步结果，取得成功值或传播拒绝。"),
-        "break" => Some("退出当前循环。"),
-        "catch" => Some("匹配并处理 `try` 块中的异步拒绝。"),
-        "class" => Some("声明具有构造器、字段和方法的类。"),
-        "const" => Some("声明绑定后不可重新赋值的变量。"),
-        "constructor" => Some("声明实例构造器及其参数。"),
-        "continue" => Some("结束当前迭代并继续下一轮循环。"),
-        "default" => Some("指定模块的默认导出。"),
-        "declare" => Some("提供已有实体的声明，例如 `.d.tsp` 中的函数签名。"),
-        "do" => Some("先执行循环体，再用 `while` 检查继续条件。"),
-        "else" => Some("在 `if` 条件为假时选择另一分支。"),
-        "enum" => Some("声明枚举。`enum Fruit { Apple, Orange }` 的常量值依次为 0 和 1。"),
-        "export" => Some("将声明或已有绑定公开给其他模块。"),
-        "extends" => Some("声明继承关系、约束类型参数，或在条件类型中测试类型关系。"),
-        "false" => Some("布尔字面量，表示假。"),
-        "finally" => Some("在离开 `try` 或 `catch` 时执行清理代码。"),
-        "for" => Some("开始计数循环、属性遍历或可迭代值遍历。"),
-        "from" => Some("指定导入或重新导出的来源模块。"),
-        "function" => Some("声明函数，可指定类型参数、参数和返回类型。"),
-        "get" => Some("声明读取属性时执行的访问器。"),
-        "global" => Some("在 `declare global` 中声明全局可见的名称。"),
-        "if" => Some("根据条件选择执行分支。"),
-        "implements" => Some("列出类承诺实现的接口契约。"),
-        "import" => Some("引入模块的绑定。`import type` 只引入类型。"),
-        "in" => Some("在 `for...in` 循环中遍历键。"),
-        "infer" => Some("在类型模式中绑定从匹配结果推导出的类型。"),
-        "instanceof" => Some("测试值的运行时类型，可用于类型收窄。"),
-        "interface" => Some("声明对象、调用或构造签名等类型契约。"),
-        "let" => Some("声明可重新赋值的块级绑定。"),
-        "macro" => Some("声明编译期宏，通过语法树读取或生成代码。"),
-        "match" => Some("按模式选择分支，并检查分支覆盖情况。"),
-        "namespace" => Some("将一组声明组织到同一限定名称下。"),
-        "never" => Some("表示没有可能值的类型。"),
-        "new" => Some("调用构造器并创建实例。"),
-        "null" => Some("表示空值的字面量，也可出现在类型位置。"),
-        "of" => Some("在 `for...of` 中依次读取可迭代对象的元素。"),
-        "override" => Some("标记覆盖继承成员的声明。"),
-        "private" => Some("将成员的访问限制在声明类内。"),
-        "protected" => Some("允许声明类和子类访问成员。"),
-        "public" => Some("允许外部代码访问成员。"),
-        "quote" => Some("构造语法树片段，支持将已有语法节点插入引用的代码中。"),
-        "readonly" => Some("将字段、索引签名或集合类型标记为只读。"),
-        "return" => Some("结束当前函数并返回结果，也用于类型计算。"),
-        "set" => Some("声明给属性赋值时执行的访问器。"),
-        "static" => Some("声明属于类本身的成员或初始化块。"),
-        "super" => Some("引用基类构造器或继承的成员。"),
-        "this" => Some("引用当前接收者，在类型位置可表示接收者的类型。"),
-        "true" => Some("布尔字面量，表示真。"),
-        "try" => Some("开始由 `catch` 或 `finally` 处理的代码块。"),
-        "type" => Some("声明类型别名，或标记仅涉及类型的导入与导出。"),
-        "typeof" => Some("在类型位置取得值的静态类型。"),
-        "undefined" => Some("表示未定义的值，也可出现在类型位置。"),
-        "unknown" => Some("接受任意值，使用前需将类型收窄。"),
-        "using" => Some("绑定资源，并在离开作用域时释放它。"),
-        "void" => Some("表示调用者不使用返回值。"),
-        "while" => Some("当条件成立时反复执行循环体。"),
-        "yield" => Some("从生成器产出一个值。`yield*` 将迭代委托给另一生成源。"),
-        "case" => Some("保留字。分支匹配使用 `match`。"),
-        "debugger" => Some("保留字，当前语法没有调试器语句。"),
-        "delete" => Some("保留字，当前语法没有删除属性的运算符。"),
-        "switch" => Some("保留字。多分支匹配使用 `match`。"),
-        "throw" => Some("保留字。可恢复错误通过异步拒绝传播。"),
-        "var" => Some("保留字。变量声明使用 `let` 或 `const`。"),
-        "with" => Some("保留字，当前语法没有 `with` 语句。"),
-        _ => None,
-    }
+pub fn keyword_documentation_for(word: &str, locale: Locale) -> Option<&'static str> {
+    let (english, chinese) = keyword_descriptions(word)?;
+    Some(match locale {
+        Locale::En => english,
+        Locale::Zh => chinese,
+    })
+}
+
+fn keyword_descriptions(word: &str) -> Option<(&'static str, &'static str)> {
+    Some(match word {
+        "abstract" => (
+            "Declares an abstract class or abstract member that concrete subclasses must implement.",
+            "声明抽象类或抽象成员，由具体子类提供实现。",
+        ),
+        "annotation" => (
+            "Declares an annotation that can be applied to declarations with `@`.",
+            "声明可用 `@` 应用到声明上的注解。",
+        ),
+        "as" => (
+            "Specifies an alias in imports and exports, or performs a checked type cast.",
+            "在导入和导出中指定别名，也用于受检查的类型转换。",
+        ),
+        "async" => (
+            "Declares an async function, method, generator, or async macro (`async macro`); its body can use `await`.",
+            "声明异步函数、方法、生成器或异步宏（`async macro`），其体内可使用 `await`。",
+        ),
+        "await" => (
+            "Waits for a Promise to settle, producing its value or propagating its rejection.",
+            "等待 Promise 完成，取得成功值或传播拒绝。",
+        ),
+        "break" => ("Exits the current loop.", "退出当前循环。"),
+        "case" => (
+            "Reserved word; use `match` for multi-way branching.",
+            "保留字。多分支匹配使用 `match`。",
+        ),
+        "catch" => (
+            "Handles Promise rejections from a `try` block using pattern matching.",
+            "用模式匹配处理 `try` 块中的 Promise 拒绝。",
+        ),
+        "class" => (
+            "Declares a class with constructors, fields, and methods.",
+            "声明具有构造器、字段和方法的类。",
+        ),
+        "const" => (
+            "Declares a block-scoped variable binding that cannot be reassigned.",
+            "声明不可重新赋值的块级变量绑定。",
+        ),
+        "constructor" => (
+            "Declares an instance constructor and its parameters.",
+            "声明实例构造器及其参数。",
+        ),
+        "continue" => (
+            "Ends the current iteration and continues with the next one.",
+            "结束当前迭代并继续下一轮循环。",
+        ),
+        "debugger" => (
+            "Reserved word; the language has no debugger statement.",
+            "保留字，当前语法没有调试器语句。",
+        ),
+        "default" => (
+            "Marks a module's default export, or in a `.d.tsp` interface marks a method or accessor with a default implementation.",
+            "指定模块的默认导出，或在 `.d.tsp` 接口中标记带默认实现的方法或访问器。",
+        ),
+        "declare" => (
+            "Declares an entity that already exists externally (such as `declare global`); `.d.tsp` files are already in a declaration context and do not need `declare` on each declaration.",
+            "声明外部已存在的实体（如 `declare global`）；`.d.tsp` 文件已自动处于声明上下文，无需逐项书写 `declare`。",
+        ),
+        "delete" => (
+            "Reserved word; the language has no property deletion operator.",
+            "保留字，当前语法没有删除属性的运算符。",
+        ),
+        "do" => (
+            "Runs the loop body first, then checks the continuation condition with `while`.",
+            "先执行循环体，再用 `while` 检查继续条件。",
+        ),
+        "else" => (
+            "Selects an alternative branch when the `if` condition is false.",
+            "在 `if` 条件为假时选择另一分支。",
+        ),
+        "enum" => (
+            "Declares a constant enum or a tagged union enum; constant members are numbered from 0, and tagged members may carry data.",
+            "声明常量枚举或带标签联合枚举；常量枚举成员从 0 自动编号，带标签枚举成员可携带数据。",
+        ),
+        "export" => (
+            "Exposes declarations or existing bindings to other modules.",
+            "将声明或已有绑定公开给其他模块。",
+        ),
+        "extends" => (
+            "Declares inheritance, constrains a type parameter, or tests a type relation in a conditional type.",
+            "声明继承关系、约束类型参数，或在条件类型中测试类型关系。",
+        ),
+        "false" => ("The boolean literal `false`.", "布尔字面量，表示假。"),
+        "finally" => (
+            "Runs cleanup code when leaving a `try` or `catch` block.",
+            "在离开 `try` 或 `catch` 时执行清理代码。",
+        ),
+        "for" => (
+            "Starts a counted loop, a property enumeration, or an iteration over an iterable (including `for await`).",
+            "开始计数循环、属性遍历或可迭代值遍历（包括 `for await`）。",
+        ),
+        "from" => (
+            "Specifies the source module for an import or re-export.",
+            "指定导入或重新导出的来源模块。",
+        ),
+        "function" => (
+            "Declares a function, optionally with type parameters, parameters, and a return type.",
+            "声明函数，可指定类型参数、参数和返回类型。",
+        ),
+        "get" => (
+            "Declares an accessor invoked when reading a property.",
+            "声明读取属性时执行的访问器。",
+        ),
+        "global" => (
+            "Introduces globally visible declarations inside `declare global`.",
+            "在 `declare global` 中声明全局可见的名称。",
+        ),
+        "if" => (
+            "Selects a branch to execute based on a condition.",
+            "根据条件选择执行分支。",
+        ),
+        "implements" => (
+            "Lists the interface contracts that a class implements.",
+            "列出类承诺实现的接口契约。",
+        ),
+        "import" => (
+            "Imports bindings from a module; `import type` imports only types.",
+            "引入模块的绑定；`import type` 只引入类型。",
+        ),
+        "in" => (
+            "Enumerates keys in a `for...in` loop.",
+            "在 `for...in` 循环中遍历键。",
+        ),
+        "infer" => (
+            "Binds a type inferred from the matched pattern in a type pattern.",
+            "在类型模式中绑定从匹配结果推导出的类型。",
+        ),
+        "instanceof" => (
+            "Tests a value's runtime type (or assignability in type computation) and can narrow its type.",
+            "测试值的运行时类型（在类型计算中测试可赋值性），可用于类型收窄。",
+        ),
+        "interface" => (
+            "Declares an object contract, function signature, or construct signature interface.",
+            "声明对象契约、函数签名或构造签名接口。",
+        ),
+        "let" => (
+            "Declares a reassignable block-scoped binding.",
+            "声明可重新赋值的块级绑定。",
+        ),
+        "macro" => (
+            "Declares a compile-time macro applied with `@` to a target node to inspect or generate AST code.",
+            "声明编译期宏，用 `@` 应用到目标节点以读取或生成语法树代码。",
+        ),
+        "match" => (
+            "An expression that selects a branch by pattern and requires exhaustive coverage.",
+            "按模式选择分支的表达式，并检查分支覆盖情况。",
+        ),
+        "namespace" => (
+            "Groups declarations under a shared qualified name.",
+            "将一组声明组织到同一限定名称下。",
+        ),
+        "never" => (
+            "The type with no possible values.",
+            "表示没有可能值的类型。",
+        ),
+        "new" => (
+            "Calls a constructor to create an instance.",
+            "调用构造器并创建实例。",
+        ),
+        "null" => (
+            "The null literal, also usable in type positions.",
+            "表示空值的字面量，也可出现在类型位置。",
+        ),
+        "of" => (
+            "Iterates over the elements of an iterable in a `for...of` loop.",
+            "在 `for...of` 中依次读取可迭代对象的元素。",
+        ),
+        "override" => (
+            "Marks a declaration that overrides an inherited member.",
+            "标记覆盖继承成员的声明。",
+        ),
+        "private" => (
+            "Restricts member access to the declaring class.",
+            "将成员的访问限制在声明类内。",
+        ),
+        "protected" => (
+            "Allows the declaring class and its subclasses to access the member.",
+            "允许声明类和子类访问成员。",
+        ),
+        "public" => (
+            "Allows external code to access the member.",
+            "允许外部代码访问成员。",
+        ),
+        "quote" => (
+            "Constructs an AST fragment inside a macro; `${...}` interpolates nodes or node sequences.",
+            "在宏中构造 AST 语法片段，可用 `${...}` 插入节点或节点序列。",
+        ),
+        "readonly" => (
+            "Marks a class or interface field, array, or tuple type as readonly.",
+            "将类/接口字段、数组或元组类型标记为只读。",
+        ),
+        "return" => (
+            "Exits the current function or type computation block with a result.",
+            "结束当前函数或类型计算并返回结果。",
+        ),
+        "set" => (
+            "Declares an accessor invoked when assigning to a property.",
+            "声明给属性赋值时执行的访问器。",
+        ),
+        "static" => (
+            "Declares a member or initialization block that belongs to the class itself.",
+            "声明属于类本身的成员或初始化块。",
+        ),
+        "super" => (
+            "Refers to the base class constructor or an inherited member.",
+            "引用基类构造器或继承的成员。",
+        ),
+        "switch" => (
+            "Reserved word; use `match` for multi-way branching.",
+            "保留字。多分支匹配使用 `match`。",
+        ),
+        "this" => (
+            "Refers to the current receiver; in type positions it denotes the receiver's type.",
+            "引用当前接收者，在类型位置可表示接收者的类型。",
+        ),
+        "throw" => (
+            "Reserved word; recoverable errors propagate as Promise rejections.",
+            "保留字。可恢复错误通过异步拒绝传播。",
+        ),
+        "true" => ("The boolean literal `true`.", "布尔字面量，表示真。"),
+        "try" => (
+            "Starts a block whose Promise rejections can be handled by `catch` or `finally`.",
+            "开始由 `catch` 或 `finally` 处理的代码块，用于处理 Promise 拒绝。",
+        ),
+        "type" => (
+            "Declares a type alias, a compile-time type computation block (`type Foo<T> { return match (T) { ... } }`), or marks imports and exports as type-only.",
+            "声明类型别名、编译期类型计算块（`type Foo<T> { return match (T) { ... } }`），或标记仅涉及类型的导入与导出。",
+        ),
+        "typeof" => (
+            "Yields the static type of a value in a type position.",
+            "在类型位置取得值的静态类型。",
+        ),
+        "undefined" => (
+            "The undefined value, also usable in type positions.",
+            "表示未定义的值，也可出现在类型位置。",
+        ),
+        "unknown" => (
+            "Accepts any value; it must be narrowed before use.",
+            "接受任意值，使用前需将类型收窄。",
+        ),
+        "using" => (
+            "Binds a disposable resource and releases it when leaving scope; `await using` supports async disposal.",
+            "绑定可释放资源，并在离开作用域时释放；`await using` 支持异步释放。",
+        ),
+        "var" => (
+            "Reserved word; use `let` or `const` for variable declarations.",
+            "保留字。变量声明使用 `let` 或 `const`。",
+        ),
+        "void" => (
+            "The type for a call that produces no usable return value.",
+            "表示调用者不使用返回值的类型。",
+        ),
+        "while" => (
+            "Repeats a loop body while a condition holds.",
+            "当条件成立时反复执行循环体。",
+        ),
+        "with" => (
+            "Reserved word; the language has no `with` statement.",
+            "保留字，当前语法没有 `with` 语句。",
+        ),
+        "yield" => (
+            "Yields a value from a generator or delivers a `match` result; `yield*` delegates iteration to another generator.",
+            "从生成器产出一个值，或在 `match` 分支中交付结果；`yield*` 委托另一生成源。",
+        ),
+        _ => return None,
+    })
 }
 
 pub fn word_at(source: &str, offset: usize) -> Option<Word> {
@@ -4418,24 +5261,12 @@ fn std_export_semantic_token_type(
     if export.constructible || crate::stdlib_files::is_prelude_class(specifier, export.name) {
         return SemanticTokenType::Class;
     }
+    if export.has_type() && tsp_stdlib::is_interface_name(export.name) {
+        return SemanticTokenType::Interface;
+    }
     match export.kind {
-        tsp_stdlib::StdExportKind::Type => {
-            if tsp_stdlib::is_interface_name(export.name) {
-                SemanticTokenType::Interface
-            } else {
-                SemanticTokenType::Type
-            }
-        }
-        tsp_stdlib::StdExportKind::Value => {
-            if matches!(
-                export.name,
-                "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval"
-            ) {
-                SemanticTokenType::Function
-            } else {
-                SemanticTokenType::Variable
-            }
-        }
+        tsp_stdlib::StdExportKind::Type => SemanticTokenType::Type,
+        tsp_stdlib::StdExportKind::Value => SemanticTokenType::Variable,
         tsp_stdlib::StdExportKind::TypeAndValue => SemanticTokenType::Type,
         tsp_stdlib::StdExportKind::BuiltinMacro => SemanticTokenType::Macro,
         tsp_stdlib::StdExportKind::MetaAnnotation => SemanticTokenType::Annotation,
@@ -6159,6 +6990,15 @@ impl<'source> IndexBuilder<'source> {
                     expression.span.start,
                     &mut HashSet::new(),
                 )
+                .or_else(|| {
+                    std_type_member_return_type(
+                        &self.declarations,
+                        &receiver_type,
+                        &property.name,
+                        is_static,
+                        expression.span.start,
+                    )
+                })
             }
             ExpressionKind::New {
                 callee,
@@ -6205,6 +7045,15 @@ impl<'source> IndexBuilder<'source> {
                             is_static,
                             expression.span.start,
                             &mut HashSet::new(),
+                        ) {
+                            return Some(return_type);
+                        }
+                        if let Some(return_type) = std_type_member_return_type(
+                            &self.declarations,
+                            &receiver_type,
+                            &property.name,
+                            is_static,
+                            expression.span.start,
                         ) {
                             return Some(return_type);
                         }
@@ -6311,14 +7160,12 @@ impl<'source> IndexBuilder<'source> {
         offset: usize,
         seen: &mut HashSet<String>,
     ) -> Option<String> {
-        let receiver_type = receiver_type
-            .split('<')
-            .next()
-            .unwrap_or(receiver_type)
-            .rsplit('.')
-            .next()
-            .unwrap_or(receiver_type);
-        let declaration_index = self.class_declaration_index(receiver_type, offset)?;
+        let receiver_type = normalize_std_type_text(receiver_type);
+        let receiver_name = TypeReference::parse(&receiver_type)
+            .map(|reference| reference.name)
+            .unwrap_or_else(|| receiver_type.clone());
+        let simple_name = receiver_name.rsplit('.').next().unwrap_or(&receiver_name);
+        let declaration_index = self.class_declaration_index(simple_name, offset)?;
         let key = format!("{declaration_index}:{member_name}:{is_static}");
         if !seen.insert(key) {
             return None;
@@ -6327,20 +7174,26 @@ impl<'source> IndexBuilder<'source> {
         if let Some(signature) = self.signatures.iter().rev().find(|signature| {
             signature.member
                 && signature.name == member_name
-                && signature.container.as_deref() == Some(receiver_type)
+                && signature.container.as_deref() == Some(simple_name)
                 && self
                     .declarations
                     .get(signature.declaration_index)
                     .is_some_and(|declaration| declaration.is_static == is_static)
         }) {
             if let Some(return_type) = &signature.return_type {
-                return Some(return_type.clone());
+                return Some(self.substitute_member_type_text(
+                    return_type,
+                    declaration_index,
+                    &receiver_type,
+                ));
             }
         }
 
         let declaration = self.declarations.get(declaration_index)?;
         let base_type = declaration.base_type.as_deref()?;
-        for base in split_top_level_types(base_type, '&') {
+        let base_type =
+            self.substitute_member_type_text(base_type, declaration_index, &receiver_type);
+        for base in split_top_level_types(&base_type, '&') {
             if let Some(return_type) =
                 self.member_return_type(&base, member_name, is_static, offset, seen)
             {
@@ -6358,14 +7211,12 @@ impl<'source> IndexBuilder<'source> {
         offset: usize,
         seen: &mut HashSet<String>,
     ) -> Option<String> {
-        let receiver_type = receiver_type
-            .split('<')
-            .next()
-            .unwrap_or(receiver_type)
-            .rsplit('.')
-            .next()
-            .unwrap_or(receiver_type);
-        let declaration_index = self.class_declaration_index(receiver_type, offset)?;
+        let receiver_type = normalize_std_type_text(receiver_type);
+        let receiver_name = TypeReference::parse(&receiver_type)
+            .map(|reference| reference.name)
+            .unwrap_or_else(|| receiver_type.clone());
+        let simple_name = receiver_name.rsplit('.').next().unwrap_or(&receiver_name);
+        let declaration_index = self.class_declaration_index(simple_name, offset)?;
         if !seen.insert(format!("{declaration_index}:{member_name}:{is_static}")) {
             return None;
         }
@@ -6376,13 +7227,17 @@ impl<'source> IndexBuilder<'source> {
                 .enumerate()
                 .find(|(_, declaration)| {
                     declaration.member
-                        && declaration.container.as_deref() == Some(receiver_type)
+                        && declaration.container.as_deref() == Some(simple_name)
                         && declaration.name == member_name
                         && declaration.is_static == is_static
                 })
         {
             if let Some(type_name) = &declaration.type_name {
-                return Some(type_name.clone());
+                return Some(self.substitute_member_type_text(
+                    type_name,
+                    declaration_index,
+                    &receiver_type,
+                ));
             }
             if let Some(signature) = self
                 .signatures
@@ -6391,16 +7246,56 @@ impl<'source> IndexBuilder<'source> {
                 .find(|signature| signature.declaration_index == member_index)
             {
                 if let Some(return_type) = &signature.return_type {
-                    return Some(return_type.clone());
+                    return Some(self.substitute_member_type_text(
+                        return_type,
+                        declaration_index,
+                        &receiver_type,
+                    ));
                 }
             }
         }
 
         let declaration = self.declarations.get(declaration_index)?;
         let base_type = declaration.base_type.as_deref()?;
-        split_top_level_types(base_type, '&')
+        let base_type =
+            self.substitute_member_type_text(base_type, declaration_index, &receiver_type);
+        split_top_level_types(&base_type, '&')
             .into_iter()
             .find_map(|base| self.member_value_type(&base, member_name, is_static, offset, seen))
+    }
+
+    fn substitute_member_type_text(
+        &self,
+        text: &str,
+        owner_index: usize,
+        receiver_type: &str,
+    ) -> String {
+        let normalized = normalize_std_type_text(receiver_type);
+        let mut substitutions = HashMap::new();
+        let this_type = match TypeReference::parse(&normalized) {
+            Some(reference) => {
+                let Some(owner) = self.declarations.get(owner_index) else {
+                    return text.to_owned();
+                };
+                let mut parameters = self
+                    .declarations
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.kind == SymbolKind::TypeParameter
+                            && candidate.scope == owner.full_span
+                    })
+                    .collect::<Vec<_>>();
+                parameters.sort_by_key(|parameter| parameter.span.start);
+                for (parameter, argument) in parameters.into_iter().zip(reference.arguments.iter())
+                {
+                    substitutions.insert(parameter.name.clone(), argument.render());
+                }
+                reference.render()
+            }
+            None => normalized,
+        };
+        substitutions.insert("this".to_owned(), this_type);
+        substitute_type_parameters(text, &substitutions)
     }
 
     fn class_declaration_index(&self, name: &str, offset: usize) -> Option<usize> {
@@ -8138,7 +9033,8 @@ fn type_name(type_node: Option<&TypeNode>) -> Option<String> {
 }
 
 fn type_member_containers(ty: &str) -> Vec<String> {
-    let trimmed = ty.trim();
+    let normalized = normalize_std_type_text(ty.trim());
+    let trimmed = normalized.trim();
     if let Some(inner) = trimmed
         .strip_prefix('(')
         .and_then(|rest| rest.strip_suffix(')'))
@@ -9148,8 +10044,9 @@ fn signature_until(source: &str, start: Span, body: Span) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_reserved_word, module_specifier_at, parse_recovering, parse_recovering_for_path,
-        std_context_completions, word_at, Analysis, ImportKind, SemanticTokenType, SymbolKind,
+        is_reserved_word, keyword_documentation_for, module_specifier_at, parse_recovering,
+        parse_recovering_for_path, std_context_completions, word_at, Analysis, ImportKind, Locale,
+        SemanticTokenType, SymbolKind,
     };
     use std::path::Path;
     use tsp::{parse, Span};
@@ -9226,15 +10123,15 @@ export default function create(): Int {
     fn classifies_std_named_imports_by_export_kind_and_matches_uses() {
         let source = concat!(
             "import { Array } from \"std/collections\";\n",
-            "import { Promise, setTimeout } from \"std/async\";\n",
+            "import { Promise, SettleMode } from \"std/async\";\n",
             "import { Disposable, AnnotationTarget } from \"std\";\n",
             "import { Platform } from \"std\";\n",
             "const values: Array<Int> = [];\n",
             "const pending: Promise<Int> = Promise.resolve(1);\n",
             "const resource: Disposable = value;\n",
             "const target: AnnotationTarget = AnnotationTarget.ClassDeclaration;\n",
+            "const mode: SettleMode = SettleMode.AllSettled;\n",
             "const platform = Platform;\n",
-            "setTimeout(callback, 0);\n",
         );
         let source_file = parse(source).expect("standard import source should parse");
         let analysis = Analysis::new(source, &source_file);
@@ -9260,8 +10157,8 @@ export default function create(): Int {
             ("Promise", SemanticTokenType::Class),
             ("Disposable", SemanticTokenType::Interface),
             ("AnnotationTarget", SemanticTokenType::Enum),
+            ("SettleMode", SemanticTokenType::Enum),
             ("Platform", SemanticTokenType::Macro),
-            ("setTimeout", SemanticTokenType::Function),
         ] {
             assert_eq!(
                 token_type(needle, 0),
@@ -9560,15 +10457,22 @@ async function run(): Promise<void> {
             .map(|completion| completion.label.as_str())
             .collect::<Vec<_>>();
         assert!(labels.contains(&"Promise"));
-        assert!(labels.contains(&"Awaited"));
+        assert!(labels.contains(&"SettleMode"));
+        assert!(labels.contains(&"Timer"));
         assert!(!labels.contains(&"setTimeout"));
 
         let value_import = "import {  } from \"std/async\";\n";
         let offset = value_import.find('{').unwrap() + 2;
         let completions = std_context_completions(value_import, offset).expect("value completions");
-        assert!(completions
+        let labels = completions
             .iter()
-            .any(|completion| completion.label == "setTimeout"));
+            .map(|completion| completion.label.as_str())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Timer"));
+        assert!(!labels.contains(&"setTimeout"));
+        assert!(!labels.contains(&"clearTimeout"));
+        assert!(!labels.contains(&"setInterval"));
+        assert!(!labels.contains(&"clearInterval"));
 
         let source = concat!(
             "import { Promise } from \"std/async\";\n",
@@ -9588,6 +10492,8 @@ async function run(): Promise<void> {
         assert!(labels.contains(&"resolve".to_owned()));
         assert!(labels.contains(&"reject".to_owned()));
         assert!(labels.contains(&"all".to_owned()));
+        assert!(!labels.contains(&"allSettled".to_owned()));
+        assert!(!labels.contains(&"try".to_owned()));
 
         let resolve_offset = source.find("Promise.resolve(1)").unwrap() + "Promise.resolve(".len();
         let help = analysis
@@ -9625,25 +10531,49 @@ async function run(): Promise<void> {
             "Promise.reject must constrain its rejection type: {}",
             reject.signature
         );
-
-        let resolve = promise
-            .members
-            .iter()
-            .find(|method| method.name == "resolve" && method.is_static)
-            .expect("Promise.resolve signature");
-        assert_eq!(resolve.signature, "resolve(): Promise<void>");
-        assert_eq!(resolve.return_type, Some("Promise<void>"));
-
         assert!(!reject.signature.contains("unknown"));
 
-        let try_method = promise
+        let resolve_empty = promise
             .members
             .iter()
-            .find(|method| method.name == "try" && method.is_static)
-            .expect("Promise.try signature");
+            .find(|method| {
+                method.name == "resolve"
+                    && method.is_static
+                    && method.signature == "resolve(): Promise<void>"
+            })
+            .expect("Promise.resolve() signature");
+        assert_eq!(resolve_empty.return_type, Some("Promise<void>"));
+        assert!(promise.members.iter().any(|method| {
+            method.is_static
+                && method.signature == "resolve<T>(value: T): Promise<Awaited<T>, AwaitedError<T>>"
+        }));
+
+        assert!(!promise
+            .members
+            .iter()
+            .any(|method| method.is_static && method.name == "try"));
+        assert!(!promise
+            .members
+            .iter()
+            .any(|method| method.is_static && method.name == "allSettled"));
+
+        let all = promise
+            .members
+            .iter()
+            .filter(|method| method.name == "all" && method.is_static)
+            .collect::<Vec<_>>();
+        assert_eq!(all.len(), 2, "Promise.all must expose two overloads");
         assert_eq!(
-            try_method.signature,
-            "try<T, Args = []>(callback: PromiseCallback<T, Args>, ...args: Args): Promise<Awaited<T>, Error & AwaitedError<T>>"
+            all[0].signature,
+            "all<T, R = void>(values: Iterable<T, R>, mode?: SettleMode.FailFast): Promise<Array<Awaited<T>>, AwaitedError<T>>"
+        );
+        assert_eq!(
+            all[1].signature,
+            "all<T, R = void>(values: Iterable<T, R>, mode: SettleMode.AllSettled): Promise<Array<Promise.SettledResult<Awaited<T>, AwaitedError<T>>>, never>"
+        );
+        assert_eq!(
+            all[1].return_type,
+            Some("Promise<Array<Promise.SettledResult<Awaited<T>, AwaitedError<T>>>, never>")
         );
 
         let with_resolvers = promise
@@ -9653,21 +10583,31 @@ async function run(): Promise<void> {
             .expect("Promise.withResolvers signature");
         assert_eq!(
             with_resolvers.signature,
-            "withResolvers<T = unknown, E extends Error = never>(): PromiseWithResolvers<T, E>"
+            "withResolvers<T = unknown, E extends Error = never>(): Promise.WithResolvers<T, E>"
         );
 
-        let all_settled = promise
+        let then = promise
             .members
             .iter()
-            .find(|method| method.name == "allSettled" && method.is_static)
-            .expect("Promise.allSettled signature");
-        assert!(all_settled
-            .signature
-            .contains("PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>"));
-        assert!(all_settled.signature.contains("values: Iterable<T, R>"));
-        assert!(all_settled
-            .return_type
-            .is_some_and(|return_type| return_type.ends_with(", never>")));
+            .filter(|method| method.name == "then" && !method.is_static)
+            .collect::<Vec<_>>();
+        assert_eq!(then.len(), 3, "Promise.then must expose three overloads");
+        assert!(then
+            .iter()
+            .all(|method| !method.signature.contains("Nullable")));
+
+        let timer = tsp::stdlib::type_contract("Timer").expect("Timer contract");
+        for (name, count) in [("sleep", 2), ("timeout", 2), ("interval", 2)] {
+            assert_eq!(
+                timer
+                    .members
+                    .iter()
+                    .filter(|method| method.name == name && method.is_static)
+                    .count(),
+                count,
+                "Timer.{name} overload count"
+            );
+        }
     }
 
     #[ignore = "legacy test superseded by updated language-design.md"]
@@ -9696,7 +10636,7 @@ async function run(): Promise<void> {
             "const resourceDispose = resource.dispose;\n",
             "const hash = hashable.hashCode;\n",
             "const clone = cloneable.clone;\n",
-            "const allSettled = Promise.allSettled;\n",
+            "const all = Promise.all;\n",
             "const called = pending.then(value => value);\n",
             "const picked = values.at(0);\n",
         );
@@ -9712,10 +10652,7 @@ async function run(): Promise<void> {
             ("resource.dispose", &["dispose"][..]),
             ("hashable.hashCode", &["hashCode", "equals"][..]),
             ("cloneable.clone", &["clone"][..]),
-            (
-                "Promise.allSettled",
-                &["all", "allSettled", "any", "race"][..],
-            ),
+            ("Promise.all", &["all", "any", "race", "withResolvers"][..]),
         ];
         for (needle, expected) in cases {
             let offset = source.find(needle).expect("member marker")
@@ -9743,7 +10680,7 @@ async function run(): Promise<void> {
             (
                 "pending.then",
                 "Promise",
-                "then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, E | F>",
+                "then<U, V>(onFulfilled: Promise.Handler<T, U>, onRejected: Promise.Handler<E, V>): Promise<Awaited<U | V>, AwaitedError<U | V>>",
             ),
             (
                 "regexp.exec",
@@ -9770,9 +10707,9 @@ async function run(): Promise<void> {
             ),
             ("cloneable.clone", "Cloneable", "clone(): Output"),
             (
-                "Promise.allSettled",
+                "Promise.all",
                 "Promise",
-                "allSettled<T, R = void>(values: Iterable<T, R>): Promise<Array<PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>>, never>",
+                "all<T, R = void>(values: Iterable<T, R>, mode?: SettleMode.FailFast): Promise<Array<Awaited<T>>, AwaitedError<T>>",
             ),
         ] {
             let offset = source.find(needle).expect("member marker")
@@ -9793,9 +10730,7 @@ async function run(): Promise<void> {
         let help = analysis
             .signature_help(source, then_call)
             .expect("Promise.then signature help");
-        assert!(help.signatures[0]
-            .label
-            .starts_with("Promise.then<U = T, F extends Error = never>"));
+        assert!(help.signatures[0].label.starts_with("Promise.then<U, V>("));
         let at_call = source.find("values.at(").unwrap() + "values.at(".len();
         let help = analysis
             .signature_help(source, at_call)
@@ -9869,6 +10804,31 @@ async function run(): Promise<void> {
             help.signatures[0].label,
             "function greet(name: String, times?: Int): void"
         );
+        assert_eq!(help.active_parameter, 0);
+    }
+
+    #[test]
+    fn recovers_unclosed_chained_calls_inside_enclosing_delimiters() {
+        let source = concat!(
+            "class Builder {\n",
+            "  setCode(value?: String): this { return this }\n",
+            "}\n",
+            "function report(diagnostic: Builder): void {}\n",
+            "report(\n",
+            "  new Builder()\n",
+            "    .setCode(\n",
+            "  )\n",
+            "}\n",
+        );
+        let offset = source.find(".setCode(").expect("unclosed call") + ".setCode(".len();
+        let (recovered, source_file) = parse_recovering_for_path(source, offset, Path::new(""))
+            .expect("source should be recoverable");
+        assert!(recovered.starts_with(&source[..offset]));
+        let analysis = Analysis::new(&recovered, &source_file);
+        let help = analysis.signature_help(&recovered, offset).expect(
+            "signature help should survive an unclosed chained call inside an enclosing call",
+        );
+        assert_eq!(help.signatures[0].label, "setCode(value?: String): this");
         assert_eq!(help.active_parameter, 0);
     }
 
@@ -10025,9 +10985,12 @@ type Missing = Models.Hidden;
             ("std/operator", "Addition", 8),
             ("std/collections", "Array", 7),
             ("std/async", "Promise", 7),
-            ("std/async", "setTimeout", 6),
-            ("std/binary", "Uint8Array", 7),
-            ("std/utils", "Math", 6),
+            ("std/async", "Timer", 7),
+            ("std/math", "absolute", 6),
+            ("std/time", "Date", 7),
+            ("std/encoding", "Json", 6),
+            ("std/encoding", "TextEncoding", 7),
+            ("std/process", "Process", 7),
             ("std/process", "Console", 6),
             ("std/ast", "TypeNode", 8),
             ("std/ast", "createIdentifier", 6),
@@ -10121,16 +11084,17 @@ type Missing = Models.Hidden;
     fn classifies_std_namespace_imports_and_references_as_namespaces() {
         let source = concat!(
             "import { Console } from \"std/process\"\n",
-            "import { Math, JSON } from \"std/utils\"\n",
-            "Console.log(\"hi\")\n",
-            "const pi = Math.PI\n",
-            "const value = JSON\n",
+            "import { Json, Base64, TextEncoding } from \"std/encoding\"\n",
+            "Console.info(\"hi\")\n",
+            "const parsed = Json.parse(\"{}\")\n",
+            "const encoded = Base64.encode([1])\n",
+            "const encoding = TextEncoding.Utf8\n",
         );
         let source_file = parse(source).expect("std namespace source should parse");
         let analysis = Analysis::new(source, &source_file);
         let tokens = analysis.semantic_tokens(source);
 
-        for name in ["Console", "Math", "JSON"] {
+        for name in ["Console", "Json", "Base64", "TextEncoding"] {
             let starts = source
                 .match_indices(name)
                 .map(|(offset, _)| offset)
@@ -10451,7 +11415,7 @@ type Missing = Models.Hidden;
             "macro Test(node: FunctionDeclaration): ExportDeclaration {\n",
             "  return quote {\n",
             "    export function test(text: String) {\n",
-            "      Console.log(message: text + \"Hello\")\n",
+            "      Console.info(message: text + \"Hello\")\n",
             "    }\n",
             "  }\n",
             "}\n",
@@ -10773,5 +11737,118 @@ type Missing = Models.Hidden;
                 ("./missing", false, true),
             ]
         );
+    }
+
+    #[test]
+    fn keyword_documentation_covers_every_lexer_keyword_in_both_locales() {
+        const ALL_KEYWORDS: &[&str] = &[
+            "abstract",
+            "annotation",
+            "as",
+            "async",
+            "await",
+            "break",
+            "case",
+            "catch",
+            "class",
+            "const",
+            "constructor",
+            "continue",
+            "debugger",
+            "default",
+            "declare",
+            "delete",
+            "do",
+            "else",
+            "enum",
+            "export",
+            "extends",
+            "false",
+            "finally",
+            "for",
+            "from",
+            "function",
+            "get",
+            "if",
+            "implements",
+            "import",
+            "in",
+            "infer",
+            "instanceof",
+            "interface",
+            "let",
+            "macro",
+            "match",
+            "namespace",
+            "never",
+            "new",
+            "null",
+            "of",
+            "private",
+            "protected",
+            "public",
+            "quote",
+            "readonly",
+            "return",
+            "set",
+            "static",
+            "super",
+            "switch",
+            "this",
+            "throw",
+            "true",
+            "try",
+            "type",
+            "typeof",
+            "undefined",
+            "unknown",
+            "using",
+            "var",
+            "void",
+            "while",
+            "with",
+            "yield",
+        ];
+        assert_eq!(ALL_KEYWORDS.len(), 66);
+        for keyword in ALL_KEYWORDS {
+            assert!(
+                tsp::lexer::Keyword::from_word(keyword).is_some(),
+                "`{keyword}` is not a lexer keyword"
+            );
+            for locale in [Locale::En, Locale::Zh] {
+                let documentation = keyword_documentation_for(keyword, locale)
+                    .unwrap_or_else(|| panic!("missing {locale:?} documentation for `{keyword}`"));
+                assert!(
+                    !documentation.trim().is_empty(),
+                    "empty {locale:?} documentation for `{keyword}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keyword_documentation_for_selects_locale() {
+        for (keyword, english, chinese) in [
+            ("default", "default export", "默认导出"),
+            ("declare", "declaration context", "声明上下文"),
+            ("readonly", "readonly", "只读"),
+            ("type", "type alias", "类型别名"),
+            ("async", "async function", "异步函数"),
+            ("static", "class itself", "类本身"),
+        ] {
+            let english_documentation = keyword_documentation_for(keyword, Locale::En)
+                .unwrap_or_else(|| panic!("missing English documentation for `{keyword}`"));
+            let chinese_documentation = keyword_documentation_for(keyword, Locale::Zh)
+                .unwrap_or_else(|| panic!("missing Chinese documentation for `{keyword}`"));
+            assert!(
+                english_documentation.contains(english),
+                "unexpected English documentation for `{keyword}`: {english_documentation}"
+            );
+            assert!(
+                chinese_documentation.contains(chinese),
+                "unexpected Chinese documentation for `{keyword}`: {chinese_documentation}"
+            );
+            assert_ne!(english_documentation, chinese_documentation);
+        }
     }
 }

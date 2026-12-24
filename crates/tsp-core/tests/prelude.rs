@@ -319,7 +319,7 @@ fn reports_unknown_exports_and_import_kind_mismatches() {
     let messages = diagnostics(
         r#"
 import { Array } from "std"
-import type { setTimeout } from "std/async"
+import type { Base64 } from "std/encoding"
 import { TypeNode } from "std/ast"
 import { Base64 } from "std"
 "#,
@@ -330,7 +330,7 @@ import { Base64 } from "std"
         .any(|message| message.contains("does not export `Array`")));
     assert!(messages
         .iter()
-        .any(|message| message.contains("`setTimeout` is a value-only export")));
+        .any(|message| message.contains("`Base64` is a value-only export")));
     assert!(messages
         .iter()
         .any(|message| message.contains("`TypeNode` is a type-only export")));

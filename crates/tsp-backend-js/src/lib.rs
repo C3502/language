@@ -30,6 +30,18 @@ pub(crate) fn is_compile_time_module(source: &str) -> bool {
     COMPILE_TIME_MODULES.contains(&source)
 }
 
+/// Base name for the generated std/process Console alias.
+///
+/// The final name is always suffixed until it does not occur anywhere in the
+/// syntax tree, so no user binding can shadow or redeclare it.
+const INTERNAL_CONSOLE: &str = "__tsp_console";
+
+/// Base name for the generated std/process Process class alias.
+const INTERNAL_PROCESS: &str = "__tsp_process";
+
+/// Base name for the generated node:process default export alias.
+const INTERNAL_NODE_PROCESS: &str = "__tsp_node_process";
+
 /// Base name for the generated node:process stdout alias.
 ///
 /// The final name is always suffixed until it does not occur anywhere in the
@@ -38,6 +50,34 @@ const INTERNAL_STDOUT: &str = "__tsp_stdout";
 
 /// Base name for the generated node:process stderr alias.
 const INTERNAL_STDERR: &str = "__tsp_stderr";
+
+/// Internal identifiers used by the generated `std/process` prelude.
+#[derive(Debug, Clone)]
+pub(crate) struct ProcessBindings {
+    pub(crate) console: String,
+    pub(crate) process: String,
+    pub(crate) node_process: String,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+impl ProcessBindings {
+    fn new(used: &BTreeSet<String>) -> Self {
+        let mut taken = used.clone();
+        let mut allocate = |base: &str| {
+            let name = unique_internal_name(base, &taken);
+            taken.insert(name.clone());
+            name
+        };
+        Self {
+            console: allocate(INTERNAL_CONSOLE),
+            process: allocate(INTERNAL_PROCESS),
+            node_process: allocate(INTERNAL_NODE_PROCESS),
+            stdout: allocate(INTERNAL_STDOUT),
+            stderr: allocate(INTERNAL_STDERR),
+        }
+    }
+}
 
 /// Identifiers that JavaScript rejects wherever an identifier is expected.
 ///
@@ -201,7 +241,40 @@ pub fn emit_project_with_options(
     let mut loaded = Vec::new();
     let mut visited = BTreeSet::new();
     load_module_graph(&entry_path, options.target, &mut visited, &mut loaded)?;
-    let entry_canonical = std::fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
+    emit_loaded_project(&entry_path, loaded)
+}
+
+/// Emits a bundled JavaScript project from modules that were already
+/// macro-expanded by the frontend check pipeline.
+///
+/// Unlike [`emit_project_with_options`], this entry point never re-parses the
+/// project or re-executes compile-time macros, so each macro invocation runs
+/// at most once for a whole build.
+pub fn emit_expanded_project_with_options(
+    root: impl AsRef<Path>,
+    entry: impl AsRef<Path>,
+    expanded: &tsp::ExpandedProject,
+    _options: &EmitOptions,
+) -> Result<String, Vec<Diagnostic>> {
+    let root = root.as_ref();
+    let entry = entry.as_ref();
+    let entry_path = if entry.is_absolute() {
+        entry.to_path_buf()
+    } else {
+        root.join(entry)
+    };
+    let mut loaded = Vec::new();
+    let mut visited = BTreeSet::new();
+    load_expanded_module_graph(&entry_path, expanded, &mut visited, &mut loaded)?;
+    emit_loaded_project(&entry_path, loaded)
+}
+
+fn emit_loaded_project(
+    entry_path: &Path,
+    mut loaded: Vec<LoadedModule>,
+) -> Result<String, Vec<Diagnostic>> {
+    let entry_canonical =
+        std::fs::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
     let modules_map: BTreeMap<PathBuf, SourceFile> = loaded
         .iter()
         .map(|unit| (unit.path.clone(), unit.source_file.clone()))
@@ -255,6 +328,9 @@ pub fn emit_project_with_options(
             .iter()
             .any(|unit| imports_operator_module(&unit.source_file));
     let mut runtime = runtime::Runtime::new(&used_names);
+    let mut binding_names = used_names.clone();
+    binding_names.extend(runtime.allocated_names().cloned());
+    let process_bindings = ProcessBindings::new(&binding_names);
     let path_vars: HashMap<PathBuf, String> = loaded
         .iter()
         .enumerate()
@@ -295,6 +371,7 @@ pub fn emit_project_with_options(
             existing_values.clone(),
             compile_time_names.clone(),
             ops,
+            process_bindings.clone(),
             Some(emit::BundleContext {
                 module_var,
                 imports,
@@ -316,19 +393,13 @@ pub fn emit_project_with_options(
         bodies.push_str(&body);
     }
 
-    let import_console = loaded.iter().any(|unit| {
-        unit.source_file
-            .statements
-            .iter()
-            .any(imports_process_console)
-    });
+    let needs_process_prelude = loaded
+        .iter()
+        .any(|unit| source_file_imports_process(&unit.source_file));
     let mut output = String::new();
-    if import_console {
-        let stdout = unique_internal_name(INTERNAL_STDOUT, &used_names);
-        let stderr = unique_internal_name(INTERNAL_STDERR, &used_names);
-        output.push_str(&prelude(&stdout, &stderr));
+    if needs_process_prelude {
+        output.push_str(&prelude(&process_bindings));
         output.push_str("\n\n");
-        output.push_str(&prelude_extras(&stdout, &stderr));
     }
     let runtime_code = runtime.render();
     if !runtime_code.is_empty() {
@@ -364,6 +435,45 @@ fn load_module_graph(
             )]);
         };
         load_module_graph(&dep, target, visited, out)?;
+    }
+    out.push(LoadedModule {
+        path: canonical,
+        source_file,
+    });
+    Ok(())
+}
+
+fn load_expanded_module_graph(
+    path: &Path,
+    expanded: &tsp::ExpandedProject,
+    visited: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<LoadedModule>,
+) -> Result<(), Vec<Diagnostic>> {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(canonical.clone()) {
+        return Ok(());
+    }
+    let Some(source_file) = expanded.get(path) else {
+        return Err(vec![Diagnostic::error_with_code(
+            Span::empty(0),
+            "project-load",
+            format!(
+                "module `{}` was not expanded by the frontend check pipeline",
+                path.display()
+            ),
+        )]);
+    };
+    let source_file = source_file.clone();
+    let base = canonical.parent().unwrap_or(Path::new(".")).to_path_buf();
+    for source in relative_sources(&source_file) {
+        let Some(dep) = resolve_module_path(&base, &source) else {
+            return Err(vec![Diagnostic::error_with_code(
+                Span::empty(0),
+                "project-load",
+                format!("failed to resolve module {source} from {}", path.display()),
+            )]);
+        };
+        load_expanded_module_graph(&dep, expanded, visited, out)?;
     }
     out.push(LoadedModule {
         path: canonical,
@@ -894,6 +1004,9 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
     let compile_time_names = modules::collect_compile_time_names(source_file);
     let ops = operators_enabled(&used_names);
     let runtime = runtime::Runtime::new(&used_names);
+    let mut binding_names = used_names.clone();
+    binding_names.extend(runtime.allocated_names().cloned());
+    let process_bindings = ProcessBindings::new(&binding_names);
     let mut emitter = emit::Emitter::new(
         runtime,
         used_names.clone(),
@@ -905,6 +1018,7 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
         existing_values,
         compile_time_names,
         ops,
+        process_bindings.clone(),
         None,
     );
     emitter.register_overloads(source_file);
@@ -916,12 +1030,9 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
     }
 
     let mut output = String::new();
-    if source_file.statements.iter().any(imports_process_console) {
-        let stdout = unique_internal_name(INTERNAL_STDOUT, &used_names);
-        let stderr = unique_internal_name(INTERNAL_STDERR, &used_names);
-        output.push_str(&prelude(&stdout, &stderr));
+    if source_file_imports_process(source_file) {
+        output.push_str(&prelude(&process_bindings));
         output.push_str("\n\n");
-        output.push_str(&prelude_extras(&stdout, &stderr));
     }
     let runtime_code = runtime.render();
     if !runtime_code.is_empty() {
@@ -1073,22 +1184,36 @@ fn collect_pattern_names(pattern: &tsp::ast::BindingPattern, names: &mut Vec<Str
     }
 }
 
-/// Builds the generated std/process Console prelude.
-fn prelude(stdout: &str, _stderr: &str) -> String {
+/// Builds the generated std/process Console and Process prelude.
+fn prelude(bindings: &ProcessBindings) -> String {
+    let console = &bindings.console;
+    let process = &bindings.process;
+    let node_process = &bindings.node_process;
+    let stdout = &bindings.stdout;
+    let stderr = &bindings.stderr;
     format!(
-        "import {{ stdout as {stdout} }} from \"node:process\";\n\
-         const Console = {{ log(message) {{ {stdout}.write(message + \"\\n\") }} }};"
-    )
-}
-
-fn prelude_extras(stdout: &str, stderr: &str) -> String {
-    format!(
-        "import {{ stderr as {stderr} }} from \"node:process\";\n\
-         Console.log = function (...args) {{ let line = \"\"; for (let index = 0; index < args.length; index += 1) {{ if (index > 0) line += \" \"; line += \"\" + args[index]; }} {stdout}.write(line + \"\\n\"); }};\n\
-         Console.warn = function (...args) {{ let line = \"\"; for (let index = 0; index < args.length; index += 1) {{ if (index > 0) line += \" \"; line += \"\" + args[index]; }} {stderr}.write(line + \"\\n\"); }};\n\
-         Console.info = Console.log;\n\
-         Console.debug = Console.log;\n\
-         Console.error = Console.warn;\n\n"
+        "import {{ stdout as {stdout}, stderr as {stderr}, default as {node_process} }} from \"node:process\";\n\
+         const {console} = {{\n\
+         \x20 info(message) {{ {stdout}.write(message + \"\\n\"); }},\n\
+         \x20 warn(message) {{ {stderr}.write(message + \"\\n\"); }},\n\
+         \x20 error(message) {{ {stderr}.write(message + \"\\n\"); }},\n\
+         }};\n\
+         const {process} = (() => {{\n\
+         \x20 const nodeProcess = {node_process};\n\
+         \x20 let current;\n\
+         \x20 class Process {{\n\
+         \x20   static getCurrentProcess() {{ return current; }}\n\
+         \x20   getArguments() {{ return nodeProcess.argv.slice(); }}\n\
+         \x20   getEnvironmentVariable(name) {{\n\
+         \x20     const value = nodeProcess.env[name];\n\
+         \x20     return typeof value === \"string\" ? value : void 0;\n\
+         \x20   }}\n\
+         \x20   getCurrentWorkingDirectory() {{ return nodeProcess.cwd(); }}\n\
+         \x20   exit(code) {{ nodeProcess.exit(code === void 0 ? 0 : code.toString()); }}\n\
+         \x20 }}\n\
+         \x20 current = new Process();\n\
+         \x20 return Process;\n\
+         }})();"
     )
 }
 
@@ -1102,19 +1227,21 @@ fn unique_internal_name(base: &str, used: &BTreeSet<String>) -> String {
     candidate
 }
 
-fn imports_process_console(statement: &Statement) -> bool {
-    let StatementKind::Import(declaration) = &statement.kind else {
-        return false;
-    };
-    !declaration.is_type_only
-        && declaration.source.value == PROCESS_MODULE
-        && declaration.named_imports.iter().any(|specifier| {
-            !specifier.is_type_only
-                && specifier
-                    .imported
-                    .as_identifier()
-                    .is_some_and(|imported| imported.name == "Console")
-        })
+fn source_file_imports_process(source_file: &SourceFile) -> bool {
+    source_file.statements.iter().any(|statement| {
+        let StatementKind::Import(declaration) = &statement.kind else {
+            return false;
+        };
+        !declaration.is_type_only
+            && declaration.source.value == PROCESS_MODULE
+            && (declaration.namespace_import.is_some()
+                || declaration.named_imports.iter().any(|specifier| {
+                    !specifier.is_type_only
+                        && specifier.imported.as_identifier().is_some_and(|imported| {
+                            matches!(imported.name.as_str(), "Console" | "Process")
+                        })
+                }))
+    })
 }
 
 /// Whether a statement only exists at compile time and emits no runtime code.

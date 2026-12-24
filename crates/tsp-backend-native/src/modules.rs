@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use tsp::ast;
+use tsp::ast_helpers::collect_binding_names;
 use tsp::{Diagnostic, Span};
 
 /// Whether an exported binding exists at runtime.
@@ -60,6 +61,27 @@ pub fn load_module_graph(
 ) -> Result<Vec<LoadedModule>, Vec<Diagnostic>> {
     let mut loader = ModuleLoader {
         target,
+        expanded: None,
+        ..ModuleLoader::default()
+    };
+    let norm_entry = canonical_or_normalise(entry_path);
+    loader.visit(norm_entry, Some(entry_file))?;
+    loader.finalize();
+    Ok(loader.ordered)
+}
+
+/// Like [`load_module_graph`], but reuses module ASTs that the frontend check
+/// pipeline already macro-expanded instead of parsing and expanding every
+/// dependency again.
+pub fn load_module_graph_from_expansion(
+    entry_path: &Path,
+    entry_file: ast::SourceFile,
+    expanded: &tsp::ExpandedProject,
+    target: tsp::CompilationTarget,
+) -> Result<Vec<LoadedModule>, Vec<Diagnostic>> {
+    let mut loader = ModuleLoader {
+        target,
+        expanded: Some(expanded),
         ..ModuleLoader::default()
     };
     let norm_entry = canonical_or_normalise(entry_path);
@@ -103,8 +125,9 @@ pub fn tree_shake_loaded_modules(modules: &[LoadedModule]) -> Vec<LoadedModule> 
 }
 
 #[derive(Default)]
-struct ModuleLoader {
+struct ModuleLoader<'a> {
     target: tsp::CompilationTarget,
+    expanded: Option<&'a tsp::ExpandedProject>,
     path_to_id: BTreeMap<PathBuf, usize>,
     visiting: BTreeSet<PathBuf>,
     ordered: Vec<LoadedModule>,
@@ -125,7 +148,7 @@ struct ImportEdge {
     import: ast::ImportDeclaration,
 }
 
-impl ModuleLoader {
+impl ModuleLoader<'_> {
     fn visit(
         &mut self,
         path: PathBuf,
@@ -141,7 +164,10 @@ impl ModuleLoader {
 
         let source_file = match preloaded {
             Some(sf) => sf,
-            None => tsp::expand_project_with_target(".", &path, self.target)?,
+            None => match self.expanded.and_then(|expanded| expanded.get(&path)) {
+                Some(source_file) => source_file.clone(),
+                None => tsp::expand_project_with_target(".", &path, self.target)?,
+            },
         };
 
         let specs = collect_relative_specifiers(&source_file);
@@ -455,26 +481,6 @@ fn declared_bindings(statement: &ast::Statement) -> Vec<(String, ExportKind)> {
         _ => {}
     }
     out
-}
-
-/// Collects the names bound by a binding pattern.
-fn collect_binding_names(pattern: &ast::BindingPattern, out: &mut Vec<String>) {
-    match pattern {
-        ast::BindingPattern::Identifier(identifier) => out.push(identifier.name.clone()),
-        ast::BindingPattern::Array(array) => {
-            for element in &array.elements {
-                match element {
-                    ast::ArrayBindingElement::Binding { pattern, .. } => {
-                        collect_binding_names(pattern, out);
-                    }
-                    ast::ArrayBindingElement::Rest(rest) => {
-                        collect_binding_names(&rest.pattern, out);
-                    }
-                    ast::ArrayBindingElement::Hole(_) => {}
-                }
-            }
-        }
-    }
 }
 
 /// Decides whether an import requires the imported module at runtime.

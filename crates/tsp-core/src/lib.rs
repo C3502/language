@@ -3,6 +3,7 @@
 pub mod analysis;
 mod annotations;
 pub mod ast;
+pub mod ast_helpers;
 mod ast_parse_api;
 pub mod check;
 mod compile_time;
@@ -32,10 +33,10 @@ pub use analysis::{
     UnusedImportSpan,
 };
 pub use check::{
-    check, check_path, check_project, check_project_sources, check_project_sources_with_target,
-    check_project_with_target, check_source_file, check_source_file_with_modules,
-    check_with_modules, check_with_modules_and_target, CheckDiagnostic, CheckPhase, CheckResult,
-    ProjectCheckDiagnostic,
+    check, check_path, check_project, check_project_files_with_expansion, check_project_sources,
+    check_project_sources_with_target, check_project_with_target, check_source_file,
+    check_source_file_with_modules, check_with_modules, check_with_modules_and_target,
+    CheckDiagnostic, CheckPhase, CheckResult, ExpandedProject, ProjectCheckDiagnostic,
 };
 pub use diagnostic::{Diagnostic, DiagnosticSeverity};
 pub use macros::{MacroExpansion, MacroModule};

@@ -1147,16 +1147,16 @@ mod tests {
     fn classifies_std_namespace_imports_and_uses_as_namespaces() {
         let source = concat!(
             "import { Console } from \"std/process\"\n",
-            "import { Math, JSON } from \"std/utils\"\n",
-            "Console.log(\"hi\")\n",
-            "const pi = Math.PI\n",
-            "const value = JSON\n",
+            "import { Json, Base64 } from \"std/encoding\"\n",
+            "Console.info(\"hi\")\n",
+            "const value = Json\n",
+            "const encoded = Base64\n",
         );
         let tokens: Value =
             serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None, None))
                 .expect("semantic tokens should be JSON");
         let tokens = tokens.as_array().expect("semantic tokens array");
-        for name in ["Console", "Math", "JSON"] {
+        for name in ["Console", "Json", "Base64"] {
             let starts = source
                 .match_indices(name)
                 .map(|(offset, _)| utf16_offset(source, offset))

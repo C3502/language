@@ -1,9 +1,12 @@
 pub mod analysis;
+pub mod auto_import;
+pub mod i18n;
 pub mod protocol;
 pub mod server;
 pub mod stdlib_files;
 pub mod text;
 
+pub use i18n::Locale;
 pub use server::{run_stdio, Server};
 
 use std::collections::HashSet;

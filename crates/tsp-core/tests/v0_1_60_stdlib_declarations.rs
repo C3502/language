@@ -331,3 +331,23 @@ fn std_does_not_reexport_operator_protocols() {
         );
     }
 }
+
+#[test]
+fn array_from_async_mapper_awaits_without_importing_awaited() {
+    let result = check(
+        r#"
+import { Array } from "std/collections"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+const p: Promise<Int, Error> = Promise.resolve(1)
+const copied: Array<Promise<Int, Error>> = Array.from([p])
+const mapped: Array<String> =
+  Array.from([1, 2], (value: Int, index: Int): String => value.toString())
+const awaited: Promise<Array<Int>, Error> =
+  Array.from([1, 2], (value: Int, index: Int): Promise<Int, Error> =>
+    Promise.resolve(value * 2))
+"#,
+    );
+    assert!(result.is_empty(), "{:#?}", result.diagnostics);
+}

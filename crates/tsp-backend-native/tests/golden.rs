@@ -21,7 +21,7 @@ fn emits_hello_world() {
     let ir = emit(
         r#"import { Console } from "std/process"
 
-Console.log("Hello, world!")
+Console.info("Hello, world!")
 "#,
     );
 
@@ -31,7 +31,7 @@ Console.log("Hello, world!")
     );
     assert!(ir.contains("call i32 @puts("), "missing puts call:\n{ir}");
     assert!(
-        ir.contains("call void @tsp_console_log("),
+        ir.contains("call void @tsp_console_info("),
         "missing console log call:\n{ir}"
     );
 }
@@ -43,7 +43,7 @@ fn for_loop_emits_a_bounded_terminating_layout() {
 
 function count(): void {
   for (let i = 0; i < 3; i = i + 1) {
-    Console.log("tick")
+    Console.info("tick")
   }
 }
 count()
@@ -84,7 +84,7 @@ function count(): void {
     if (i == 2) {
       continue
     }
-    Console.log("tick")
+    Console.info("tick")
   }
 }
 count()
@@ -227,7 +227,7 @@ fn break_outside_a_loop_is_rejected() {
 function count(): void {
   break
 }
-Console.log(count())
+Console.info(count())
 "#,
     );
     assert!(
@@ -244,7 +244,7 @@ fn continue_outside_a_loop_is_rejected() {
 function count(): void {
   continue
 }
-Console.log(count())
+Console.info(count())
 "#,
     );
     assert!(
@@ -260,7 +260,7 @@ fn conditional_expression_lowers_to_a_branch() {
 
 function main(): void {
   let n = 7
-  Console.log(n > 5 ? 100 : 200)
+  Console.info(n > 5 ? 100 : 200)
 }
 main()
 "#,
@@ -271,7 +271,7 @@ main()
         "missing conditional branch blocks:\n{ir}"
     );
     assert!(
-        ir.contains("call void @tsp_console_log("),
+        ir.contains("call void @tsp_console_info("),
         "missing call into the runtime:\n{ir}"
     );
     assert!(
@@ -287,7 +287,7 @@ fn member_length_of_array_calls_the_length_helper() {
 
 function main(): void {
   let arr = [1, 2, 3]
-  Console.log(arr.length)
+  Console.info(arr.length)
 }
 main()
 "#,
@@ -305,7 +305,7 @@ fn member_length_of_string_calls_strlen() {
         r#"import { Console } from "std/process"
 
 function main(): void {
-  Console.log("hello".length)
+  Console.info("hello".length)
 }
 main()
 "#,
@@ -323,20 +323,20 @@ fn console_log_with_multiple_arguments_joins_with_spaces() {
         r#"import { Console } from "std/process"
 
 function main(): void {
-  Console.log("a", 1, true)
+  Console.info("a", 1, true)
 }
 main()
 "#,
     );
 
-    let log_calls = ir.matches("call void @tsp_console_log(").count();
+    let log_calls = ir.matches("call void @tsp_console_info(").count();
     assert_eq!(
         log_calls, 1,
-        "multi-arg Console.log must emit exactly one console log call:\n{ir}"
+        "multi-arg Console.info must emit exactly one console log call:\n{ir}"
     );
     assert!(
         ir.contains("call ptr @tsp_string_concat("),
-        "multi-arg Console.log must join arguments with the concat helper:\n{ir}"
+        "multi-arg Console.info must join arguments with the concat helper:\n{ir}"
     );
 }
 
@@ -346,15 +346,15 @@ fn console_log_with_no_arguments_prints_a_blank_line() {
         r#"import { Console } from "std/process"
 
 function main(): void {
-  Console.log()
+  Console.info()
 }
 main()
 "#,
     );
 
     assert!(
-        ir.contains("call void @tsp_console_log(ptr @.tsp_empty_str)"),
-        "no-arg Console.log must print an empty string line:\n{ir}"
+        ir.contains("call void @tsp_console_info(ptr @.tsp_empty_str)"),
+        "no-arg Console.info must print an empty string line:\n{ir}"
     );
 }
 
@@ -385,7 +385,7 @@ fn for_of_walks_the_array_length_header() {
 function main(): void {
   let a = [1, 2, 3]
   for (let v of a) {
-    Console.log(v)
+    Console.info(v)
   }
 }
 main()

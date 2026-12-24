@@ -25,8 +25,9 @@ fn all_embedded_sources_are_valid_declaration_files() {
         "std/operator",
         "std/collections",
         "std/async",
-        "std/binary",
-        "std/utils",
+        "std/math",
+        "std/time",
+        "std/encoding",
         "std/ast",
         "std/process",
     ]);
@@ -91,29 +92,29 @@ fn exported_names_match_frontend_stdlib_tables() {
 }
 
 #[test]
-fn resolves_builtin_utility_and_binary_members_from_their_declarations() {
+fn resolves_math_and_encoding_members_from_their_declarations() {
     let result = tsp::check(
         r#"
-import { Math as Numeric } from "std/utils"
-import * as Binary from "std/binary"
+import { getPi, squareRoot, absolute, minimum } from "std/math"
+import { Base64, JsonValue } from "std/encoding"
 
-const root: Float = Numeric.sqrt(9.0)
-const bytes: Binary.ArrayBuffer = new Binary.ArrayBuffer(8)
-const view: Binary.DataView = new Binary.DataView(bytes)
-const integer: Int = view.getUint32(0)
-const fraction: Float = view.getFloat64(0)
+const pi: Float = getPi()
+const root: Float = squareRoot(9.0)
+const magnitude: Int = absolute(-3)
+const least: Int = minimum(1, 2, 3)
+const text: String = Base64.encode([104, 105], Base64.Alphabet.UrlSafe)
+const value: JsonValue = JsonValue.Null()
 "#,
     );
     assert!(result.is_empty(), "{:#?}", result.diagnostics);
 
     let result = tsp::check(
         r#"
-import * as Utils from "std/utils"
-import { ArrayBuffer, DataView } from "std/binary"
+import * as Numeric from "std/math"
+import * as Encoding from "std/encoding"
 
-const result: String = Utils.Math.sqrt(9.0)
-const data = new DataView(new ArrayBuffer(8))
-const count: String = data.getFloat64(0)
+const wrong: String = Numeric.squareRoot(9.0)
+const alphabet: Encoding.Base64.Alphabet = Encoding.Base64.Alphabet.Standard
 "#,
     );
     assert_eq!(
@@ -122,19 +123,16 @@ const count: String = data.getFloat64(0)
             .iter()
             .map(|item| item.diagnostic.code.as_deref())
             .collect::<Vec<_>>(),
-        [
-            Some("initializer-type-mismatch"),
-            Some("initializer-type-mismatch")
-        ],
+        [Some("initializer-type-mismatch")],
         "{:#?}",
         result.diagnostics
     );
 
     let result = tsp::check(
         r#"
-import type * as Utils from "std/utils"
+import type * as Numeric from "std/math"
 
-let math: Utils.MathOperations
+let math: Numeric.MathOperations
 "#,
     );
     assert!(

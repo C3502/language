@@ -1,4 +1,7 @@
-import { Console } from "std/process"
+import { Console, Process } from "std/process"
+import { ClassMethodDeclaration, type IntLiteral, useMacroContext, Diagnostic, DiagnosticSeverity } from "std/ast"
+import { TextEncoding } from "std/encoding"
+import { Date } from 'std/time'
 
 const greeting: String = "hello"
 
@@ -6,12 +9,24 @@ function add(left: Int, right: Int): Int {
   return left + right
 }
 
-class MyInt extends Int {
-  private constructor() {}
+macro Requires<T extends ClassMethodDeclaration>(target: T, condition: IntLiteral) {
+  const context = useMacroContext()
+  context.report(
+    Diagnostic.create("Requires hello world")
+      .setSeverity(DiagnosticSeverity.Warning)
+      .setCode("TEST_CODE")
+  )
 
-  static parse(value: String): MyInt {
-    return MyInt.parse(value) as MyInt
+  return quote {
+    static methods = "222"
   }
 }
 
-Console.log(await MyInt.parse("1").add(1).toString())
+export class App {
+  @Requires(10)
+  public static async method() {
+    Console.info(greeting)
+  }
+}
+
+TextEncoding.decode([0], TextEncoding.Utf8)

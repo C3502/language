@@ -77,14 +77,14 @@ assert.deepEqual(tsp.semanticTokenTypes(), [
 
 const stdNamespaceSource = [
   'import { Console } from "std/process"',
-  'import { Math, JSON } from "std/utils"',
-  'Console.log("hi")',
-  'const pi = Math.PI',
-  'const value = JSON',
+  'import { Json, Base64 } from "std/encoding"',
+  'Console.info("hi")',
+  'const value = Json',
+  'const encoded = Base64',
   '',
 ].join('\n')
 const stdNamespaceTokens = tsp.semanticTokens(stdNamespaceSource, 'linux', 'x64')
-for (const name of ['Console', 'Math', 'JSON']) {
+for (const name of ['Console', 'Json', 'Base64']) {
   const starts = [...stdNamespaceSource.matchAll(new RegExp(`\\b${name}\\b`, 'g'))]
     .map(match => match.index)
   assert.equal(starts.length, 2, `expected import and use for ${name}`)

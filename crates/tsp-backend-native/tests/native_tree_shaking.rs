@@ -166,7 +166,7 @@ const deadConstant = "dead-constant-marker"
 const items = [1, 2, 3]
 const first = items[0]
 
-Console.log("hello")
+Console.info("hello")
 "#;
     let ir = emit_single(source);
 
@@ -187,8 +187,8 @@ Console.log("hello")
         "pure unused constant must be pruned:\n{ir}"
     );
     assert!(
-        ir.contains("call void @tsp_console_log("),
-        "side-effectful Console.log must be retained:\n{ir}"
+        ir.contains("call void @tsp_console_info("),
+        "side-effectful Console.info must be retained:\n{ir}"
     );
     assert!(
         main_function_body(&ir).contains("call i64 @tsp_array_index("),
@@ -206,18 +206,18 @@ fn single_file_prunes_unmatched_overloads_and_dead_class_methods() {
 
 function pick(value: Int): Int { return 1 }
 function pick(value: String): String {
-  Console.log("unmatched-overload")
+  Console.info("unmatched-overload")
   return "x"
 }
 
 class Value {
-  private deadPrivate(): void { Console.log("dead-private-method") }
-  static deadStatic(): void { Console.log("dead-static-method") }
+  private deadPrivate(): void { Console.info("dead-private-method") }
+  static deadStatic(): void { Console.info("dead-static-method") }
   live(): Int { return 7 }
 }
 
 const value = new Value()
-Console.log(pick(1), value.live())
+Console.info(pick(1), value.live())
 "#;
     let ir = emit_single(source);
 
@@ -254,7 +254,7 @@ fn single_file_retains_unused_trap_prone_statement_at_runtime() {
 
 const items = [1, 2, 3]
 const outOfBounds = items[10]
-Console.log("unreachable")
+Console.info("unreachable")
 "#;
     let ir = emit_single(source);
 
@@ -287,7 +287,7 @@ fn multi_file_prunes_pure_dead_modules_and_unused_exports() {
                 r#"import { Console } from "std/process"
 import { usedExportMarker, unusedExportMarker } from "./lib"
 import { deadModuleMarker } from "./dead"
-Console.log("main", usedExportMarker())
+Console.info("main", usedExportMarker())
 "#,
             ),
             (
@@ -331,14 +331,14 @@ fn multi_file_keeps_side_effect_imports_and_their_initialization() {
                 "main.tsp",
                 r#"import { Console } from "std/process"
 import "./init"
-Console.log("main")
+Console.info("main")
 "#,
             ),
             (
                 "init.tsp",
                 r#"import { Console } from "std/process"
 export function unusedInitMarker(): string { return "unused-init-marker" }
-Console.log("init-side-effect")
+Console.info("init-side-effect")
 "#,
             ),
         ],

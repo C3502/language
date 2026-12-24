@@ -2,6 +2,7 @@ use crate::ast::{
     ExportKind, ImportDeclaration, ImportSpecifier, ModuleExportName, SourceFile, Statement,
     StatementKind,
 };
+use crate::ast_helpers::module_export_name as module_export_name_value;
 use crate::diagnostic::Diagnostic;
 use crate::project::{build_linked_project_from_asts, normalize_project_path, ProjectSource};
 use crate::span::Span;
@@ -418,13 +419,6 @@ fn local_reexport_reaches_relevant_module(
             }
         })
     })
-}
-
-fn module_export_name_value(name: &ModuleExportName) -> String {
-    match name {
-        ModuleExportName::Identifier(identifier) => identifier.name.clone(),
-        ModuleExportName::String(literal) => literal.value.clone(),
-    }
 }
 
 fn macro_module_closure(files: &HashMap<PathBuf, (String, SourceFile)>) -> HashSet<PathBuf> {

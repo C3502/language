@@ -68,7 +68,7 @@ impl FileUriPath {
     }
 }
 
-pub(super) fn file_uri_path(uri: &str) -> Option<PathBuf> {
+pub(crate) fn file_uri_path(uri: &str) -> Option<PathBuf> {
     file_uri_path_for_style(uri, PathUriStyle::native())
 }
 
@@ -190,7 +190,7 @@ fn windows_drive(path: &str) -> Option<(char, &str)> {
     }
 }
 
-pub(super) fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {

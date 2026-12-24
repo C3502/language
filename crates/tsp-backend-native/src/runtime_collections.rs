@@ -148,6 +148,85 @@ zero:
   ret i64 0
 }
 
+define internal i64 @tsp_comparable_cmp_slot(i64 %w) {
+entry:
+  %slot = call i64 @tsp_class_slot(i64 %w, ptr @.tsp_class_comparable_cmp_slots)
+  ret i64 %slot
+}
+
+define internal i64 @tsp_equatable_eq_slot(i64 %w) {
+entry:
+  %slot = call i64 @tsp_class_slot(i64 %w, ptr @.tsp_class_equatable_eq_slots)
+  ret i64 %slot
+}
+
+define internal i64 @tsp_eq_tsp(i64 %a, i64 %b, i64 %kind) {
+entry:
+  %is_str = icmp eq i64 %kind, 2
+  br i1 %is_str, label %str_cmp, label %not_str
+str_cmp:
+  %sr = call i64 @tsp_val_eq(i64 %a, i64 %b, i64 2)
+  ret i64 %sr
+not_str:
+  %is_float = icmp eq i64 %kind, 3
+  br i1 %is_float, label %float_cmp, label %hard
+float_cmp:
+  %fr = call i64 @tsp_val_eq(i64 %a, i64 %b, i64 3)
+  ret i64 %fr
+hard:
+  %same = icmp eq i64 %a, %b
+  br i1 %same, label %ret_true, label %try_equatable
+try_equatable:
+  %slot = call i64 @tsp_equatable_eq_slot(i64 %a)
+  %has_slot = icmp sge i64 %slot, 0
+  br i1 %has_slot, label %call_equals, label %ret_false
+call_equals:
+  %obj = inttoptr i64 %a to ptr
+  %vtf = getelementptr inbounds i64, ptr %obj, i64 1
+  %vt = load ptr, ptr %vtf
+  %fslot = getelementptr inbounds ptr, ptr %vt, i64 %slot
+  %fn = load ptr, ptr %fslot
+  %argv = alloca [2 x i64]
+  %a0 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %a1 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 1
+  store i64 %a, ptr %a0
+  store i64 %b, ptr %a1
+  %ap = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %res = call i64 %fn(ptr null, i64 2, ptr %ap)
+  %truthy = icmp ne i64 %res, 0
+  %out = zext i1 %truthy to i64
+  ret i64 %out
+ret_true:
+  ret i64 1
+ret_false:
+  ret i64 0
+}
+
+define internal i64 @tsp_svz_eq(i64 %a, i64 %b, i64 %kind) {
+entry:
+  %is_str = icmp eq i64 %kind, 2
+  br i1 %is_str, label %str_cmp, label %not_str
+str_cmp:
+  %sr = call i64 @tsp_val_eq(i64 %a, i64 %b, i64 2)
+  ret i64 %sr
+not_str:
+  %is_float = icmp eq i64 %kind, 3
+  br i1 %is_float, label %float_cmp, label %word_cmp
+float_cmp:
+  %af = bitcast i64 %a to double
+  %bf = bitcast i64 %b to double
+  %a_nan = fcmp uno double %af, %af
+  %b_nan = fcmp uno double %bf, %bf
+  %both_nan = and i1 %a_nan, %b_nan
+  %feq = fcmp oeq double %af, %bf
+  %fres = or i1 %feq, %both_nan
+  %fr = zext i1 %fres to i64
+  ret i64 %fr
+word_cmp:
+  %wr = call i64 @tsp_eq_tsp(i64 %a, i64 %b, i64 %kind)
+  ret i64 %wr
+}
+
 define internal i64 @tsp_array_find_index(ptr %arr, i64 %val, i64 %from, i64 %last, i64 %kind) {
 entry:
   %isn = icmp eq ptr %arr, null
@@ -173,7 +252,7 @@ fbody:
   %foff = add i64 %fi, 1
   %fslot = getelementptr inbounds i64, ptr %arr, i64 %foff
   %fv = load i64, ptr %fslot
-  %feq = call i64 @tsp_val_eq(i64 %fv, i64 %val, i64 %kind)
+  %feq = call i64 @tsp_eq_tsp(i64 %fv, i64 %val, i64 %kind)
   %fok = icmp ne i64 %feq, 0
   br i1 %fok, label %foundf, label %fnext
 foundf:
@@ -200,7 +279,7 @@ lbody:
   %loff = add i64 %li, 1
   %lslot = getelementptr inbounds i64, ptr %arr, i64 %loff
   %lv = load i64, ptr %lslot
-  %leq = call i64 @tsp_val_eq(i64 %lv, i64 %val, i64 %kind)
+  %leq = call i64 @tsp_eq_tsp(i64 %lv, i64 %val, i64 %kind)
   %lok = icmp ne i64 %leq, 0
   br i1 %lok, label %foundl, label %lnext
 foundl:
@@ -259,10 +338,37 @@ notfound:
 
 define internal i64 @tsp_array_includes(ptr %arr, i64 %val, i64 %from, i64 %kind) {
 entry:
-  %idx = call i64 @tsp_array_find_index(ptr %arr, i64 %val, i64 %from, i64 0, i64 %kind)
-  %ok = icmp sge i64 %idx, 0
-  %r = zext i1 %ok to i64
-  ret i64 %r
+  %isn = icmp eq ptr %arr, null
+  br i1 %isn, label %notfound, label %go
+go:
+  %len = load i64, ptr %arr
+  %fneg = icmp slt i64 %from, 0
+  %fadd = add i64 %len, %from
+  %fsel = select i1 %fneg, i64 %fadd, i64 %from
+  %fclamp = icmp slt i64 %fsel, 0
+  %start = select i1 %fclamp, i64 0, i64 %fsel
+  %ip = alloca i64
+  store i64 %start, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %more = icmp slt i64 %i, %len
+  br i1 %more, label %body, label %notfound
+body:
+  %off = add i64 %i, 1
+  %slot = getelementptr inbounds i64, ptr %arr, i64 %off
+  %v = load i64, ptr %slot
+  %eq = call i64 @tsp_svz_eq(i64 %v, i64 %val, i64 %kind)
+  %hit = icmp ne i64 %eq, 0
+  br i1 %hit, label %found, label %next
+found:
+  ret i64 1
+next:
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %loop
+notfound:
+  ret i64 0
 }
 
 define internal ptr @tsp_array_concat2(ptr %a, ptr %b) {
@@ -776,9 +882,15 @@ alldone:
 define internal i64 @tsp_array_reduce(ptr %arr, i64 %clos, i64 %init, i64 %has_init, i64 %right) {
 entry:
   %isn = icmp eq ptr %arr, null
-  br i1 %isn, label %ret_init, label %go
+  br i1 %isn, label %null_arr, label %go
+null_arr:
+  %null_hasinit = icmp ne i64 %has_init, 0
+  br i1 %null_hasinit, label %ret_init, label %trap_empty
 ret_init:
   ret i64 %init
+trap_empty:
+  call void @tsp_trap(ptr @.tsp_trap_empty_reduce_str)
+  unreachable
 go:
   %len = load i64, ptr %arr
   %argv = alloca [2 x i64]
@@ -797,19 +909,21 @@ store_acc_init:
   store i64 %startv, ptr %ip
   br label %loop
 no_init_chk:
-  br i1 %hasany, label %first_elem, label %ret_zero
+  br i1 %hasany, label %first_elem, label %trap_empty2
+trap_empty2:
+  call void @tsp_trap(ptr @.tsp_trap_empty_reduce_str)
+  unreachable
 first_elem:
-  %e0off = add i64 0, 1
-  %firstslot = getelementptr inbounds i64, ptr %arr, i64 1
-  %firstv = load i64, ptr %firstslot
-  store i64 %firstv, ptr %acc
   %right1 = icmp ne i64 %right, 0
-  %s1 = sub i64 %len, 2
-  %startv0 = select i1 %right1, i64 %s1, i64 1
-  store i64 %startv0, ptr %ip
+  %lastidx = sub i64 %len, 1
+  %seedoff = select i1 %right1, i64 %lastidx, i64 0
+  %seedslot = getelementptr inbounds i64, ptr %arr, i64 %seedoff
+  %seedv = load i64, ptr %seedslot
+  store i64 %seedv, ptr %acc
+  %nextidx = sub i64 %lastidx, 1
+  %ipv = select i1 %right1, i64 %nextidx, i64 1
+  store i64 %ipv, ptr %ip
   br label %loop
-ret_zero:
-  ret i64 0
 loop:
   %i = load i64, ptr %ip
   %isright = icmp ne i64 %right, 0
@@ -844,6 +958,12 @@ finish:
 
 define internal ptr @tsp_array_flat(ptr %arr, i64 %depth) {
 entry:
+  %neg = icmp slt i64 %depth, 0
+  br i1 %neg, label %trap_neg, label %ok
+trap_neg:
+  call void @tsp_trap(ptr @.tsp_trap_negative_depth_str)
+  unreachable
+ok:
   %out = call ptr @tsp_array_empty()
   %isn = icmp eq ptr %arr, null
   br i1 %isn, label %done, label %go
@@ -870,9 +990,10 @@ body:
   %off = add i64 %i, 1
   %slot = getelementptr inbounds i64, ptr %src, i64 %off
   %v = load i64, ptr %slot
-  %isptr = icmp ugt i64 %v, 65536
+  %isptr = call i64 @tsp_is_array(i64 %v)
   %hasdepth = icmp sgt i64 %depth, 0
-  %isarr = and i1 %isptr, %hasdepth
+  %isptr_b = icmp ne i64 %isptr, 0
+  %isarr = and i1 %isptr_b, %hasdepth
   br i1 %isarr, label %recurse, label %append
 recurse:
   %sub = inttoptr i64 %v to ptr
@@ -902,88 +1023,138 @@ entry:
   ret ptr %flat
 }
 
-define internal i64 @tsp_cmp_values(i64 %a, i64 %b) {
+; ===== Array sorting / Ordering contract =====
+; Ordering: Less = 0, Equal = 1, Greater = 2, Unordered = 3.
+define internal i64 @tsp_string_ordering(ptr %a, ptr %b) {
 entry:
-  %aheap = call i64 @tsp_is_heap_ptr(i64 %a)
-  %bheap = call i64 @tsp_is_heap_ptr(i64 %b)
-  %astatic = call i64 @tsp_is_static_string_ptr(i64 %a)
-  %bstatic = call i64 @tsp_is_static_string_ptr(i64 %b)
-  %ahasptr = icmp ne i64 %aheap, 0
-  %bhasptr = icmp ne i64 %bheap, 0
-  %ahasstatic = icmp ne i64 %astatic, 0
-  %bhasstatic = icmp ne i64 %bstatic, 0
-  %ap = or i1 %ahasptr, %ahasstatic
-  %bp = or i1 %bhasptr, %bhasstatic
-  %bothp = and i1 %ap, %bp
-  br i1 %bothp, label %strcmpb, label %numcmp
-strcmpb:
-  %pa = inttoptr i64 %a to ptr
-  %pb = inttoptr i64 %b to ptr
-  %c = call i32 @strcmp(ptr %pa, ptr %pb)
-  %cr = sext i32 %c to i64
-  ret i64 %cr
-numcmp:
-  %lt = icmp slt i64 %a, %b
-  %gt = icmp sgt i64 %a, %b
-  %l = select i1 %lt, i64 -1, i64 0
-  %r = select i1 %gt, i64 1, i64 %l
-  ret i64 %r
+  %c = call i32 @tsp_string_compare_utf16(ptr %a, ptr %b)
+  %zero = icmp eq i32 %c, 0
+  %neg = icmp slt i32 %c, 0
+  %ord = select i1 %neg, i64 0, i64 2
+  %res = select i1 %zero, i64 1, i64 %ord
+  ret i64 %res
 }
 
-define internal ptr @tsp_array_sort(ptr %arr, i64 %cmpclos) {
+define internal i64 @tsp_default_ordering(i64 %a, i64 %b, i64 %kind) {
+entry:
+  %is_float = icmp eq i64 %kind, 3
+  br i1 %is_float, label %float_cmp, label %not_float
+float_cmp:
+  %af = bitcast i64 %a to double
+  %bf = bitcast i64 %b to double
+  %r = call i64 @tsp_float_compare(double %af, double %bf)
+  ret i64 %r
+not_float:
+  %is_str = icmp eq i64 %kind, 2
+  br i1 %is_str, label %str_cmp, label %int_or_obj
+str_cmp:
+  %ap = inttoptr i64 %a to ptr
+  %bp = inttoptr i64 %b to ptr
+  %sr = call i64 @tsp_string_ordering(ptr %ap, ptr %bp)
+  ret i64 %sr
+int_or_obj:
+  %is_int = icmp eq i64 %kind, 1
+  br i1 %is_int, label %int_cmp, label %obj_cmp
+int_cmp:
+  %ir = call i64 @tsp_int_compare(i64 %a, i64 %b)
+  ret i64 %ir
+obj_cmp:
+  %slot = call i64 @tsp_comparable_cmp_slot(i64 %a)
+  %present = icmp sge i64 %slot, 0
+  br i1 %present, label %call_cmp, label %trap
+call_cmp:
+  %obj = inttoptr i64 %a to ptr
+  %vtf = getelementptr inbounds i64, ptr %obj, i64 1
+  %vt = load ptr, ptr %vtf
+  %fslot = getelementptr inbounds ptr, ptr %vt, i64 %slot
+  %fn = load ptr, ptr %fslot
+  %argv = alloca [2 x i64]
+  %a0 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %a1 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 1
+  store i64 %a, ptr %a0
+  store i64 %b, ptr %a1
+  %ap2 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %res = call i64 %fn(ptr null, i64 2, ptr %ap2)
+  ret i64 %res
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_oob_str)
+  unreachable
+}
+
+define internal i64 @tsp_check_ordering(i64 %ord) {
+entry:
+  %unordered = icmp eq i64 %ord, 3
+  br i1 %unordered, label %trap, label %ok
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_unordered_str)
+  unreachable
+ok:
+  ret i64 %ord
+}
+
+; Stable insertion sort using the Ordering contract (Less = 0, Equal = 1,
+; Greater = 2, Unordered = 3).
+define internal ptr @tsp_array_sort(ptr %arr, i64 %cmpclos, i64 %kind) {
 entry:
   %isn = icmp eq ptr %arr, null
   br i1 %isn, label %done, label %go
 go:
   %len = load i64, ptr %arr
+  %has_cmp = icmp ne i64 %cmpclos, 0
   %argv = alloca [2 x i64]
   %ip = alloca i64
-  %has_cmp = icmp ne i64 %cmpclos, 0
-  store i64 0, ptr %ip
+  store i64 1, ptr %ip
   br label %outer
 outer:
   %i = load i64, ptr %ip
   %iok = icmp slt i64 %i, %len
-  br i1 %iok, label %inner_init, label %done
-inner_init:
+  br i1 %iok, label %body, label %done
+body:
+  %off = add i64 %i, 1
+  %slot = getelementptr inbounds i64, ptr %arr, i64 %off
+  %key = load i64, ptr %slot
   %jp = alloca i64
-  store i64 0, ptr %jp
+  %j0 = sub i64 %i, 1
+  store i64 %j0, ptr %jp
   br label %inner
 inner:
   %j = load i64, ptr %jp
-  %jmax = sub i64 %len, 1
-  %jok = icmp slt i64 %j, %jmax
-  br i1 %jok, label %body, label %outer_next
-body:
-  %o1 = add i64 %j, 1
-  %o2 = add i64 %o1, 1
-  %s1 = getelementptr inbounds i64, ptr %arr, i64 %o1
-  %s2 = getelementptr inbounds i64, ptr %arr, i64 %o2
-  %v1 = load i64, ptr %s1
-  %v2 = load i64, ptr %s2
+  %jok = icmp sge i64 %j, 0
+  br i1 %jok, label %cmp_init, label %place
+cmp_init:
+  %joff = add i64 %j, 1
+  %jslot = getelementptr inbounds i64, ptr %arr, i64 %joff
+  %cur = load i64, ptr %jslot
   br i1 %has_cmp, label %call_cmp, label %default_cmp
 call_cmp:
   %a0 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
   %a1 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 1
-  store i64 %v1, ptr %a0
-  store i64 %v2, ptr %a1
+  store i64 %cur, ptr %a0
+  store i64 %key, ptr %a1
   %ap = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
-  %cres = call i64 @tsp_call_handler(i64 %cmpclos, i64 2, ptr %ap)
-  %pos = icmp sgt i64 %cres, 0
-  br i1 %pos, label %swap, label %inner_next
+  %raw = call i64 @tsp_call_handler(i64 %cmpclos, i64 2, ptr %ap)
+  %ord = call i64 @tsp_check_ordering(i64 %raw)
+  br label %cmp_done
 default_cmp:
-  %dc = call i64 @tsp_cmp_values(i64 %v1, i64 %v2)
-  %dpos = icmp sgt i64 %dc, 0
-  br i1 %dpos, label %swap, label %inner_next
-swap:
-  store i64 %v2, ptr %s1
-  store i64 %v1, ptr %s2
-  br label %inner_next
-inner_next:
-  %nj = add i64 %j, 1
+  %ord2 = call i64 @tsp_default_ordering(i64 %cur, i64 %key, i64 %kind)
+  %ord3 = call i64 @tsp_check_ordering(i64 %ord2)
+  br label %cmp_done
+cmp_done:
+  %ordv = phi i64 [ %ord, %call_cmp ], [ %ord3, %default_cmp ]
+  %greater = icmp eq i64 %ordv, 2
+  br i1 %greater, label %shift, label %place
+shift:
+  %nextoff = add i64 %j, 2
+  %nextslot = getelementptr inbounds i64, ptr %arr, i64 %nextoff
+  store i64 %cur, ptr %nextslot
+  %nj = sub i64 %j, 1
   store i64 %nj, ptr %jp
   br label %inner
-outer_next:
+place:
+  %pj = load i64, ptr %jp
+  %poff = add i64 %pj, 2
+  %pslot = getelementptr inbounds i64, ptr %arr, i64 %poff
+  store i64 %key, ptr %pslot
   %ni = add i64 %i, 1
   store i64 %ni, ptr %ip
   br label %outer
@@ -1373,5 +1544,70 @@ setlen:
   ret i64 1
 no:
   ret i64 0
+}
+
+define internal ptr @tsp_map_clone(ptr %m) {
+entry:
+  %out = call ptr @tsp_map_init()
+  %len = load i64, ptr %m
+  %kslot = getelementptr inbounds i64, ptr %m, i64 2
+  %vslot = getelementptr inbounds i64, ptr %m, i64 3
+  %tslot = getelementptr inbounds i64, ptr %m, i64 4
+  %kw = load i64, ptr %kslot
+  %vw = load i64, ptr %vslot
+  %tw = load i64, ptr %tslot
+  %keys = inttoptr i64 %kw to ptr
+  %vals = inttoptr i64 %vw to ptr
+  %kinds = inttoptr i64 %tw to ptr
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %more = icmp slt i64 %i, %len
+  br i1 %more, label %body, label %done
+body:
+  %kp = getelementptr inbounds i64, ptr %keys, i64 %i
+  %k = load i64, ptr %kp
+  %vp = getelementptr inbounds i64, ptr %vals, i64 %i
+  %v = load i64, ptr %vp
+  %tp = getelementptr inbounds i64, ptr %kinds, i64 %i
+  %kd = load i64, ptr %tp
+  %r = call i64 @tsp_map_set_h(ptr %out, i64 %k, i64 %v, i64 %kd)
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %loop
+done:
+  ret ptr %out
+}
+
+define internal ptr @tsp_set_clone(ptr %s) {
+entry:
+  %out = call ptr @tsp_set_init()
+  %len = load i64, ptr %s
+  %vslot = getelementptr inbounds i64, ptr %s, i64 2
+  %tslot = getelementptr inbounds i64, ptr %s, i64 3
+  %vw = load i64, ptr %vslot
+  %tw = load i64, ptr %tslot
+  %vals = inttoptr i64 %vw to ptr
+  %kinds = inttoptr i64 %tw to ptr
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %more = icmp slt i64 %i, %len
+  br i1 %more, label %body, label %done
+body:
+  %vp = getelementptr inbounds i64, ptr %vals, i64 %i
+  %v = load i64, ptr %vp
+  %tp = getelementptr inbounds i64, ptr %kinds, i64 %i
+  %kd = load i64, ptr %tp
+  %r = call i64 @tsp_set_add_h(ptr %out, i64 %v, i64 %kd)
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %loop
+done:
+  ret ptr %out
 }
 "#;

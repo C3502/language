@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tsp::ast::SourceFileKind;
-use tsp::check::check_project_files_with_target;
+use tsp::check::{check_project_files_with_expansion, check_project_files_with_target};
 use tsp::{
     resolve_source_with_kind_and_target, Architecture, CheckDiagnostic, CompilationTarget,
     EvaluationPhase, Platform,
@@ -354,19 +354,22 @@ fn run_build(entry: &str, output: Option<&str>, emit: &str, target: CompilationT
         return ExitCode::FAILURE;
     }
 
-    if let Err(exit_code) = check_build_project(entry, &path, &source, target) {
-        return exit_code;
-    }
+    let expanded = match check_build_project(entry, &path, &source, target) {
+        Ok(expanded) => expanded,
+        Err(exit_code) => return exit_code,
+    };
 
     let result = match emit {
-        "js" => tsp_backend_js::emit_project_with_options(
+        "js" => tsp_backend_js::emit_expanded_project_with_options(
             ".",
             &path,
+            &expanded,
             &tsp_backend_js::EmitOptions { target },
         ),
-        "native" => tsp_backend_native::emit_project_with_options(
+        "native" => tsp_backend_native::emit_expanded_project_with_options(
             ".",
             &path,
+            &expanded,
             &tsp_backend_native::EmitOptions { target },
         ),
         _ => unreachable!("clap selects the emit backend"),
@@ -445,14 +448,16 @@ fn link_native_llvm_ir(llvm_ir: &str, output: &Path) -> ExitCode {
 
 /// Runs the full frontend pipeline over the entry and its transitive
 /// dependencies before any code is generated, so a build never emits output
-/// for a project that `tsp check` would reject.
+/// for a project that `tsp check` would reject. The macro-expanded modules
+/// produced here are handed to the backend so macros never run twice.
 fn check_build_project(
     entry: &str,
     path: &Path,
     source: &str,
     target: CompilationTarget,
-) -> Result<(), ExitCode> {
-    let (files, load_errors) = check_project_files_with_target(&[path.to_path_buf()], target);
+) -> Result<tsp::ExpandedProject, ExitCode> {
+    let (files, expanded, load_errors) =
+        check_project_files_with_expansion(&[path.to_path_buf()], target);
 
     let mut failed = !load_errors.is_empty();
     for diagnostic in &load_errors {
@@ -471,7 +476,7 @@ fn check_build_project(
         eprintln!("error: build aborted because the project has errors");
         return Err(ExitCode::FAILURE);
     }
-    Ok(())
+    Ok(expanded)
 }
 
 /// Refuses to write generated code over the entry source file.

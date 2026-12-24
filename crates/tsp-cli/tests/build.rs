@@ -30,7 +30,7 @@ fn build(root: &Path, arguments: &[&str]) -> std::process::Output {
 
 const HELLO: &str = r#"import { Console } from "std/process"
 
-Console.log("Hello, world!")
+Console.info("Hello, world!")
 "#;
 
 #[test]
@@ -54,7 +54,7 @@ fn build_fails_without_output_when_the_project_has_semantic_errors() {
         ("mismatch.tsp", "const value: Int = \"text\"\n"),
         (
             "operator.tsp",
-            "import { Console } from \"std/process\"\nConsole.log(1 + true)\n",
+            "import { Console } from \"std/process\"\nConsole.info((1 + true).toString())\n",
         ),
     ] {
         let root = temporary_project();
@@ -180,7 +180,7 @@ function label(): String {
   return "linux"
 }
 
-Console.log(label())
+Console.info(label())
 "#,
     )
     .expect("write target-specific entry");

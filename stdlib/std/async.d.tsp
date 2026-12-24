@@ -1,11 +1,13 @@
 /**
  * Asynchronous standard library module (`std/async`).
  *
+ * Provides Promise, cooperative cancellation through AbortSignal and
+ * scheduling through Timer.
  */
 
 import type { Error } from "std"
-import type { Awaitable, Awaited, AwaitedError, Disposable, Nullable, Nullish, Optional } from "std/types"
-import type { Array, Iterable } from "std/collections"
+import type { Awaitable, Awaited, AwaitedError, Disposable, Optional } from "std/types"
+import type { Array, Iterable, IteratorResult } from "std/collections"
 
 /**
  * A nominal, reference-identity value representing an eventual outcome.
@@ -17,9 +19,6 @@ import type { Array, Iterable } from "std/collections"
  * Both type parameters are covariant. Recoverable failures flow through
  * the rejection type. A runtime Trap terminates the runtime instance and
  * bypasses promise reactions and rejection handlers.
- *
- * Exact event-loop ordering, unhandled-rejection reporting, and the outcome
- * of resolving a promise with itself are pending language design decisions.
  * @typeParam T The fulfillment value. `void` conveys completion without a payload.
  * @typeParam E The possible rejection reasons. Defaults to `never` when the
  * promise has no recoverable failure.
@@ -34,9 +33,11 @@ export class Promise<T, E extends Error = never> {
    * @param executor Receives the new promise's resolve and reject functions.
    * Its own return value is discarded. Report recoverable failure by calling
    * `reject`.
+   * @remarks Resolving a promise with itself triggers a Trap, preserving the
+   * static rejection type `E` without adding a synthetic error case.
    * @example `new Promise<Int>((resolve, reject): void => { resolve(1) })`
    */
-  constructor(executor: PromiseExecutor<T, E>)
+  constructor(executor: Promise.Executor<T, E>)
 
   /**
    * Resolves the omitted input as `undefined`.
@@ -54,7 +55,7 @@ export class Promise<T, E extends Error = never> {
    * input rejection reasons.
    * @example `Promise.resolve(42)` fulfills with `42`.
    */
-  static resolve<T>(value: T): Promise<Awaited<T>, Error & AwaitedError<T>>
+  static resolve<T>(value: T): Promise<Awaited<T>, AwaitedError<T>>
 
   /**
    * Creates an already rejected promise carrying the supplied error.
@@ -74,23 +75,16 @@ export class Promise<T, E extends Error = never> {
    * @typeParam T The element type before recursive promise adoption.
    * @typeParam R The iterator's completion type, `void` by default.
    * @param values Synchronous source of ordinary values and promises.
+   * @param mode Omitted or `SettleMode.FailFast` to reject on the first failure.
    * @returns A promise for a new array of fulfillment values.
    * @rejects The reason of the first input rejection observed.
-   * @remarks ECMAScript fulfills an empty input with an empty array. TSP's
-   * empty-input rule and tuple-position result typing are pending.
+   * @remarks An empty input fulfills with an empty array.
    * @example `Promise.all([Promise.resolve(1), 2])` fulfills with `[1, 2]`.
    */
   static all<T, R = void>(
     values: Iterable<T, R>,
-  ): Promise<Array<Awaited<T>>, Error & AwaitedError<T>>
-
-  /**
-   * Collects the Unicode code points of a string in iteration order.
-   * @param values The string to iterate.
-   * @returns A promise for a new array with one string per code point.
-   * The empty-string case follows the pending empty-input rule of `all`.
-   */
-  static all(values: String): Promise<Array<String>>
+    mode?: SettleMode.FailFast,
+  ): Promise<Array<Awaited<T>>, AwaitedError<T>>
 
   /**
    * Consumes a synchronous iterable and waits for every input to settle.
@@ -99,24 +93,17 @@ export class Promise<T, E extends Error = never> {
    * @typeParam R The iterator's completion type, `void` by default.
    * @param values Synchronous source of ordinary values and promises.
    * The iterator's completion payload is ignored.
+   * @param mode `SettleMode.AllSettled` to collect every outcome.
    * @returns A promise for a new array of outcomes in iteration order.
    * Input rejections are captured as `Rejected` entries.
-   * @remarks ECMAScript fulfills an empty input with an empty array. TSP's
-   * empty-input rule and tuple-position result typing are pending.
+   * @remarks An empty input fulfills with an empty array.
    * @example A single rejected input yields an array containing one
-   * `PromiseSettledResult.Rejected` entry.
+   * `Promise.SettledResult.Rejected` entry.
    */
-  static allSettled<T, R = void>(
+  static all<T, R = void>(
     values: Iterable<T, R>,
-  ): Promise<Array<PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>>, never>
-
-  /**
-   * Collects a fulfilled outcome for each Unicode code point of a string.
-   * @param values The string to iterate.
-   * @returns A promise for a new array of `Fulfilled` entries in iteration
-   * order. The empty-string case follows the pending rule of `allSettled`.
-   */
-  static allSettled(values: String): Promise<Array<PromiseSettledResult<String>>, never>
+    mode: SettleMode.AllSettled,
+  ): Promise<Array<Promise.SettledResult<Awaited<T>, AwaitedError<T>>>, never>
 
   /**
    * Fulfills with the first observed fulfillment. Other inputs continue
@@ -128,21 +115,11 @@ export class Promise<T, E extends Error = never> {
    * The iterator's completion payload is ignored.
    * @returns A promise for the first successful value.
    * @rejects `Error` if every input rejects.
-   * @remarks ECMAScript rejects an empty input.
-   * TSP's empty-input rule is pending, so the rejection type includes
-   * `Error` even when individual elements cannot reject.
+   * @remarks An empty input rejects with `Error`.
    * @example `Promise.any([Promise.reject(error), Promise.resolve(1)])`
    * fulfills with `1`.
    */
   static any<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, Error>
-
-  /**
-   * Fulfills with the first Unicode code point of a nonempty string.
-   * @param values The string to iterate.
-   * @returns A promise for the first code point. The type allows
-   * `Error` for an empty source while TSP's empty-input rule is pending.
-   */
-  static any(values: String): Promise<String, Error>
 
   /**
    * Adopts the first input outcome observed, whether it is fulfillment
@@ -153,46 +130,20 @@ export class Promise<T, E extends Error = never> {
    * The iterator's completion payload is ignored.
    * @returns A promise with the first observed outcome.
    * @rejects The original error if a rejection wins the race.
-   * @remarks ECMAScript leaves the result pending for an empty input.
-   * TSP's empty-input rule is pending.
+   * @remarks An empty input remains pending.
    * @example
    * const first = Promise.race([Promise.reject(error), pendingRead])
    * // If the rejection is observed first, `first` rejects with `error`.
    * // The pending read continues.
    */
-  static race<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, Error & AwaitedError<T>>
-
-  /**
-   * Fulfills with the first Unicode code point of a nonempty string.
-   * @param values The string to iterate.
-   * @returns A promise for the first code point. The empty-string case
-   * follows the pending empty-input rule of `race`.
-   * @example `Promise.race("💡a")` fulfills with `"💡"`.
-   */
-  static race(values: String): Promise<String>
-
-  /**
-   * Immediately calls the callback with the supplied arguments and adopts
-   * its result. A callback can report recoverable failure by returning a
-   * rejected promise. A Trap still terminates the runtime instance.
-   * @typeParam T The callback's result before recursive promise adoption.
-   * @typeParam Args The ordered callback argument tuple. Defaults to `[]`.
-   * @param callback A callable returning a value or a genuine promise.
-   * @param args The arguments forwarded to the callback in order.
-   * @returns A new promise for the callback's eventual outcome.
-   * @example `Promise.try((value: Int) => value + 1, 2)` fulfills with `3`.
-   */
-  static try<T, Args = []>(
-    callback: PromiseCallback<T, Args>,
-    ...args: Args,
-  ): Promise<Awaited<T>, Error & AwaitedError<T>>
+  static race<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, AwaitedError<T>>
 
   /**
    * Creates a pending promise with externally accessible settlement functions.
    * Each call creates an independent promise and pair of functions.
    * @typeParam T The fulfillment value type. Defaults to `unknown` if uninferred.
    * @typeParam E The possible rejection reasons. Defaults to `never`.
-   * @returns A record containing `promise`, `resolve`, and `reject`.
+   * @returns A record containing readonly `promise`, `resolve`, and `reject` fields.
    * @example
    * ```tsp
    * const pending = Promise.withResolvers<Int>()
@@ -200,7 +151,7 @@ export class Promise<T, E extends Error = never> {
    * const value = await pending.promise
    * ```
    */
-  static withResolvers<T = unknown, E extends Error = never>(): PromiseWithResolvers<T, E>
+  static withResolvers<T = unknown, E extends Error = never>(): Promise.WithResolvers<T, E>
 
   /**
    * Registers independent handlers for both outcomes. Only the handler
@@ -214,15 +165,16 @@ export class Promise<T, E extends Error = never> {
    * @rejects A rejection from either handler's result.
    */
   then<U, V>(
-    onFulfilled: PromiseHandler<T, U>,
-    onRejected: PromiseHandler<E, V>,
-  ): Promise<Awaited<U | V>, Error & AwaitedError<U | V>>
+    onFulfilled: Promise.Handler<T, U>,
+    onRejected: Promise.Handler<E, V>,
+  ): Promise<Awaited<U | V>, AwaitedError<U | V>>
 
   /**
    * Transforms the fulfilled value and optionally handles an original
-   * rejection. An absent rejection handler forwards the original error.
+   * rejection. An omitted or `undefined` rejection handler forwards the
+   * original error.
    * @typeParam U The fulfillment handler's result before promise adoption.
-   * @typeParam V The possible rejection handler's result. Defaults to `never`.
+   * @typeParam V The optional rejection handler's result. Defaults to `never`.
    * @param onFulfilled Receives the fulfilled value asynchronously.
    * @param onRejected An optional recovery handler.
    * @returns A new promise that adopts the result of whichever handler runs.
@@ -230,28 +182,13 @@ export class Promise<T, E extends Error = never> {
    * @example `Promise.resolve(2).then(value => value + 1)` fulfills with `3`.
    */
   then<U, V = never>(
-    onFulfilled: PromiseHandler<T, U>,
-    onRejected?: Nullable<PromiseHandler<E, V>>,
+    onFulfilled: Promise.Handler<T, U>,
+    onRejected?: Promise.Handler<E, V>,
   ): Promise<Awaited<U | V>, E | AwaitedError<U | V>>
 
   /**
-   * Handles every original rejection and optionally transforms fulfillment.
-   * An absent fulfillment handler forwards the original value.
-   * @typeParam U The possible fulfillment handler's result. Defaults to `never`.
-   * @typeParam V The rejection handler's result. Defaults to `never` when uninferred.
-   * @param onFulfilled An optional transformation, or `null` or `undefined`.
-   * @param onRejected Receives the original rejection reason asynchronously.
-   * @returns A new promise with a handler's result or the original fulfilled value.
-   * @rejects A rejection from either handler's result.
-   */
-  then<U = never, V = never>(
-    onFulfilled: Nullish<PromiseHandler<T, U>>,
-    onRejected: PromiseHandler<E, V>,
-  ): Promise<T | Awaited<U | V>, Error & AwaitedError<U | V>>
-
-  /**
-   * Registers handlers that may be absent at runtime. An outcome passes
-   * through when its handler is `null`, `undefined`, or omitted.
+   * Registers handlers that may be omitted. An omitted or `undefined` handler
+   * forwards the corresponding original outcome. `null` is not accepted.
    * @typeParam U The possible fulfillment handler's result. Defaults to `never`.
    * @typeParam V The possible rejection handler's result. Defaults to `never`.
    * @param onFulfilled Optional transformation of the fulfilled value.
@@ -259,16 +196,9 @@ export class Promise<T, E extends Error = never> {
    * @returns A new promise covering original and handler-produced outcomes.
    */
   then<U = never, V = never>(
-    onFulfilled?: Nullable<PromiseHandler<T, U>>,
-    onRejected?: Nullable<PromiseHandler<E, V>>,
+    onFulfilled?: Promise.Handler<T, U>,
+    onRejected?: Promise.Handler<E, V>,
   ): Promise<T | Awaited<U | V>, E | AwaitedError<U | V>>
-
-  /**
-   * Creates a new promise that forwards the original outcome.
-   * @param onRejected An absent rejection handler.
-   * @returns A separate promise with the original value or rejection reason.
-   */
-  catch(onRejected?: Nullable<never>): Promise<T, E>
 
   /**
    * Recovers from an original rejection and forwards any original fulfillment.
@@ -279,170 +209,165 @@ export class Promise<T, E extends Error = never> {
    * @example `request().catch(reason => cachedValue)` uses `cachedValue`
    * only when `request()` rejects.
    */
-  catch<U>(onRejected: PromiseHandler<E, U>): Promise<T | Awaited<U>, Error & AwaitedError<U>>
-
-  /**
-   * Recovers from an original rejection when a handler is available.
-   * @typeParam U The possible handler's result before recursive promise adoption.
-   * @param onRejected A recovery handler or a nullish value to forward the error.
-   * @returns A new promise covering the original and recovery fulfillment values.
-   * @rejects The original error when no handler runs, or a rejection from recovery.
-   */
-  catch<U>(onRejected: Nullish<PromiseHandler<E, U>>): Promise<T | Awaited<U>, E | AwaitedError<U>>
+  catch<U>(onRejected: Promise.Handler<E, U>): Promise<T | Awaited<U>, AwaitedError<U>>
 
   /**
    * Runs cleanup asynchronously when the original promise settles. A promise
    * returned by cleanup delays forwarding the original outcome until it
    * settles. Successful cleanup values are discarded.
    * @typeParam U The cleanup result. Defaults to `never` for an absent callback.
-   * @param onFinally A zero-argument callback, or a nullish value to skip cleanup.
+   * @param onFinally A zero-argument callback. Omit it or pass `undefined` to skip cleanup.
    * @returns A new promise with the original outcome after successful cleanup.
    * @rejects The cleanup rejection, if any, takes precedence over the
    * original outcome. Otherwise any original rejection passes through.
    * @example `request().finally(() => release())` waits if `release` returns
    * a promise.
    */
-  finally<U = never>(onFinally?: Nullable<PromiseFinallyHandler<U>>): Promise<T, E | AwaitedError<U>>
+  finally<U = never>(onFinally?: Promise.FinallyHandler<U>): Promise<T, E | AwaitedError<U>>
 }
 
 /**
- * Reaction called after either promise outcome.
- * @typeParam Result The cleanup result before promise adoption.
+ * Helper types used by `Promise`, including settlement callbacks and the
+ * tagged result of `Promise.all(..., SettleMode.AllSettled)`.
  */
-interface PromiseFinallyHandler<Result> {
+export namespace Promise {
   /**
-   * Runs cleanup without receiving the original outcome.
-   * @returns A value to discard or a promise to await before forwarding the outcome.
+   * Commits a pending promise to a value or to following another promise.
+   * @typeParam T The associated promise's fulfillment type.
+   * @typeParam E The associated promise's rejection type. Defaults to `never`.
    */
-  (): Result
+  export interface Resolve<T, E extends Error = never> {
+    /**
+     * Selects the outcome if neither settlement function has been called.
+     * Adopting a pending promise commits the outcome before it settles.
+     * @param value The fulfillment value or the promise to follow. Pass
+     * `undefined` to fulfill a `Promise<void>` without a payload.
+     * @returns `void`. Subsequent settlement calls have no effect.
+     */
+    (value: Awaitable<T, E>): void
+  }
+
+  /**
+   * Commits a pending promise to rejection with an error.
+   * @typeParam E The associated promise's rejection type.
+   */
+  export interface Reject<E extends Error> {
+    /**
+     * Selects rejection if neither settlement function has been called.
+     * @param reason The error to retain as the rejection reason.
+     * @returns `void`. A call after commitment has no effect.
+     */
+    (reason: E): void
+  }
+
+  /**
+   * Synchronous setup callback for the `Promise` constructor. It can retain
+   * the settlement functions and invoke them later.
+   * @typeParam T The new promise's fulfillment type.
+   * @typeParam E The new promise's rejection type. Defaults to `never`.
+   */
+  export interface Executor<T, E extends Error = never> {
+    /**
+     * Starts the operation. The constructor does not wait for a callback result.
+     * @param resolve Commits the promise to an immediate value or another promise.
+     * @param reject Commits the promise to rejection with an `E`.
+     * @returns `void`. Settle through `resolve` or `reject`.
+     */
+    (resolve: Resolve<T, E>, reject: Reject<E>): void
+  }
+
+  /**
+   * One-argument reaction registered by `then` or `catch`.
+   * @typeParam Value The original fulfillment value or rejection reason.
+   * @typeParam Result The reaction's result before promise adoption.
+   */
+  export interface Handler<Value, Result> {
+    /**
+     * Processes the original outcome.
+     * @param value The fulfillment value or rejection reason.
+     * @returns The value or promise to adopt for the new promise.
+     */
+    (value: Value): Result
+  }
+
+  /**
+   * Zero-argument cleanup callback registered by `finally`.
+   * @typeParam Result The cleanup result before promise adoption.
+   */
+  export interface FinallyHandler<Result> {
+    /**
+     * Runs cleanup without receiving the original outcome.
+     * @returns A value to discard or a promise to await before forwarding the outcome.
+     */
+    (): Result
+  }
+
+  /**
+   * The promise and settlement functions created together by `withResolvers`.
+   * Each function remains associated with the original promise when copied
+   * out of the record.
+   * @typeParam T The promise's fulfillment type.
+   * @typeParam E The possible rejection reasons. Defaults to `never`.
+   */
+  export interface WithResolvers<T, E extends Error = never> {
+    /**
+     * The newly created pending promise that the two functions settle.
+     */
+    readonly promise: Promise<T, E>
+
+    /**
+     * The function for fulfilling the promise or adopting another promise.
+     */
+    readonly resolve: Resolve<T, E>
+
+    /**
+     * The function for rejecting the promise with an `E`.
+     */
+    readonly reject: Reject<E>
+  }
+
+  /**
+   * Immutable tagged outcome collected by
+   * `Promise.all(..., SettleMode.AllSettled)`. Reference payloads retain their
+   * identities. Inspect the tag before using the corresponding value.
+   * @typeParam T The fulfilled value type.
+   * @typeParam E The rejection reason type. Defaults to `never`.
+   */
+  export enum SettledResult<T, E extends Error = never> {
+    /**
+     * Represents a fulfilled input.
+     * @param value The eventual fulfillment value.
+     * @returns An immutable outcome tagged `Fulfilled`.
+     */
+    Fulfilled(value: T),
+
+    /**
+     * Represents a rejected input.
+     * @param reason The original error.
+     * @returns An immutable outcome tagged `Rejected`.
+     */
+    Rejected(reason: E),
+  }
 }
 
 /**
- * One-argument reaction registered by `then` or `catch`.
- * @typeParam Value The original fulfillment value or rejection reason.
- * @typeParam Result The reaction's result before promise adoption.
+ * Specifies how `Promise.all` handles input rejections.
  */
-interface PromiseHandler<Value, Result> {
+export enum SettleMode {
   /**
-   * Processes the original outcome.
-   * @param value The fulfillment value or rejection reason.
-   * @returns The value or promise to adopt for the new promise.
+   * Reject as soon as the first input rejection is observed.
    */
-  (value: Value): Result
-}
-
-/**
- * Callable that produces an ordinary value or a promise for use by a
- * promise operation. Its return type carries any asynchronous rejection.
- * @typeParam T The callback's complete return type before adoption.
- * @typeParam Args The ordered parameter tuple. Defaults to `[]`.
- * @remarks The language's constraint for generic rest parameter tuples is pending.
- */
-export interface PromiseCallback<T, Args = []> {
-  /**
-   * Invokes the callback with the arguments supplied by the operation.
-   * @param args The ordered callback arguments.
-   * @returns The value or promise for the operation to adopt or discard.
-   */
-  (...args: Args): T
-}
-
-/**
- * Commits a pending promise to a value or to following another promise.
- * @typeParam T The associated promise's fulfillment type.
- * @typeParam E The associated promise's rejection type. Defaults to `never`.
- */
-export interface PromiseResolve<T, E extends Error = never> {
-  /**
-   * Selects the outcome if neither settlement function has been called.
-   * Adopting a pending promise commits the outcome before it settles.
-   * @param value The fulfillment value or the promise to follow. Pass
-   * `undefined` to fulfill a `Promise<void>` without a payload.
-   * @returns `void`. Subsequent settlement calls have no effect.
-   */
-  (value: Awaitable<T, E>): void
-}
-
-/**
- * Commits a pending promise to rejection with an error.
- * @typeParam E The associated promise's rejection type.
- */
-export interface PromiseReject<E extends Error> {
-  /**
-   * Selects rejection if neither settlement function has been called.
-   * @param reason The error to retain as the rejection reason.
-   * @returns `void`. A call after commitment has no effect.
-   */
-  (reason: E): void
-}
-
-/**
- * Synchronous setup callback for the `Promise` constructor. It can retain
- * the settlement functions and invoke them later.
- * @typeParam T The new promise's fulfillment type.
- * @typeParam E The new promise's rejection type. Defaults to `never`.
- */
-export interface PromiseExecutor<T, E extends Error = never> {
-  /**
-   * Starts the operation. The constructor does not wait for a callback result.
-   * @param resolve Commits the promise to an immediate value or another promise.
-   * @param reject Commits the promise to rejection with an `E`.
-   * @returns `void`. Settle through `resolve` or `reject`.
-   */
-  (resolve: PromiseResolve<T, E>, reject: PromiseReject<E>): void
-}
-
-/**
- * The promise and settlement functions created together by `withResolvers`.
- * Each function remains associated with the original promise when copied
- * out of the record.
- * @typeParam T The promise's fulfillment type.
- * @typeParam E The possible rejection reasons. Defaults to `never`.
- */
-export interface PromiseWithResolvers<T, E extends Error = never> {
-  /**
-   * The newly created pending promise that the two functions settle.
-   */
-  promise: Promise<T, E>
+  FailFast,
 
   /**
-   * The function for fulfilling the promise or adopting another promise.
+   * Wait for every input and collect each outcome as a `Promise.SettledResult`.
    */
-  resolve: PromiseResolve<T, E>
-
-  /**
-   * The function for rejecting the promise with an `E`.
-   */
-  reject: PromiseReject<E>
-}
-
-/**
- * Immutable tagged outcome from `Promise.allSettled`. Reference payloads
- * retain their identities. Inspect the tag before using the corresponding value.
- * @typeParam T The fulfilled value type.
- * @typeParam E The rejection reason type. Defaults to `never`.
- */
-export enum PromiseSettledResult<T, E extends Error = never> {
-  /**
-   * Represents a fulfilled input.
-   * @param value The eventual fulfillment value.
-   * @returns An immutable outcome tagged `Fulfilled`.
-   */
-  Fulfilled(value: T),
-
-  /**
-   * Represents a rejected input.
-   * @param reason The original error.
-   * @returns An immutable outcome tagged `Rejected`.
-   */
-  Rejected(reason: E),
+  AllSettled,
 }
 
 /**
  * Requests cooperative cancellation through a stable `AbortSignal`.
  * Consumers decide how to stop their work and how to report the outcome.
- * Cancellation notification timing and integration with individual
- * operations are pending language design decisions.
  * @example
  * ```tsp
  * using controller = new AbortController()
@@ -456,7 +381,8 @@ export class AbortController implements Disposable<void> {
   constructor()
 
   /**
-   * The same signal for the lifetime of the controller. Share it with each operation to cancel.
+   * The same signal for the lifetime of the controller. Share it with each
+   * operation to cancel.
    */
   readonly signal: AbortSignal
 
@@ -479,12 +405,13 @@ export class AbortController implements Disposable<void> {
 
 /**
  * Read-only view of a cooperative cancellation request. Obtain a signal
- * from `AbortController.signal`. Operations can check `aborted` and return
- * a typed rejected promise if cancellation is a recoverable failure.
+ * through a controller or one of the static factories. Operations can check
+ * `aborted` and return a typed rejected promise if cancellation is a
+ * recoverable failure.
  */
 export class AbortSignal {
   /**
-   * Signals are created by their controller.
+   * Signals are created by their controller or by the static factories.
    */
   private constructor()
 
@@ -499,64 +426,161 @@ export class AbortSignal {
    * to distinguish that case from a signal that is still active.
    */
   readonly reason: Optional<Error>
-}
 
-/**
- * Callable invoked by a timer. The scheduler discards its result, including
- * any returned promise, and continues independently.
- * @typeParam Args The ordered callback parameter tuple. Defaults to `[]`.
- * @remarks The language's constraint for generic rest parameter tuples is pending.
- */
-export interface TimerCallback<Args = []> {
   /**
-   * Runs the timer action with the arguments captured at registration.
-   * @param args Arguments forwarded in their original order.
-   * @returns An ignored result.
+   * Registers a listener to run synchronously when cancellation is requested.
+   * If the signal is already aborted, the listener runs immediately.
+   * @param listener Receives the recorded reason, which may be `undefined`.
+   * @returns A disposable registration that stops future notifications.
    */
-  (...args: Args): unknown
+  onAbort(listener: AbortSignal.Listener): Disposable<void>
+
+  /**
+   * Returns a promise that fulfills when the signal is aborted.
+   * @returns A promise carrying the recorded reason, or `undefined` when
+   * cancellation has no reason.
+   */
+  waitAborted(): Promise<Optional<Error>, never>
+
+  /**
+   * Creates an already aborted signal without a controller.
+   * @param reason An optional error to record as the abort reason.
+   * @returns A signal whose `aborted` is `true`.
+   */
+  static abort(reason?: Error): AbortSignal
+
+  /**
+   * Creates a signal that aborts automatically after a delay.
+   * @param milliseconds The delay in milliseconds. Negative values trigger a Trap.
+   * @returns A signal that aborts once the delay elapses.
+   */
+  static timeout(milliseconds: Int): AbortSignal
+
+  /**
+   * Creates a signal that aborts when any supplied signal aborts.
+   * @param signals The signals to observe.
+   * @returns A combined signal that aborts with the first abort reason.
+   */
+  static any(signals: Iterable<AbortSignal>): AbortSignal
 }
 
 /**
- * Schedules one future callback in the current runtime instance.
- * @typeParam Args The argument tuple forwarded to the callback. Defaults to `[]`.
- * @param callback The callable to run once.
- * @param delay Requested delay in milliseconds. Defaults to zero.
- * @param args Values to pass to the callback in order.
- * @returns The numeric handle for cancelling the pending timer.
- * @remarks Exact dispatch order, delay coercion, and clamping are pending.
- * A busy runtime can invoke the callback later than the requested delay.
- * @example `setTimeout((value: Int) => report(value), 100, 42)`.
+ * Listener and helper types used by `AbortSignal`.
  */
-export function setTimeout<Args = []>(callback: TimerCallback<Args>, delay?: Int, ...args: Args): Int
+export namespace AbortSignal {
+  /**
+   * Callback invoked when an observed signal becomes aborted.
+   */
+  export interface Listener {
+    /**
+     * Handles the cancellation request.
+     * @param reason The recorded abort reason, or `undefined` if none was supplied.
+     * @returns No value.
+     */
+    (reason: Optional<Error>): void
+  }
+}
 
 /**
- * Cancels a pending timer in the current runtime instance. A callback
- * already running continues.
- * @param handle A handle from `setTimeout` or `setInterval`. Omitted,
- * expired, and unknown handles have no effect.
- * @returns `void`.
+ * Cancellation-safe timer and asynchronous scheduling helpers. Timers are
+ * disposable resources and can be released with `using`.
  */
-export function clearTimeout(handle?: Int): void
+export class Timer implements Disposable<void> {
+  /**
+   * Timers are created by the static scheduling methods.
+   */
+  private constructor()
+
+  /**
+   * Whether the timer will still fire or yield future ticks.
+   */
+  readonly active: Boolean
+
+  /**
+   * Cancels the timer. Calling it on an inactive timer has no effect.
+   * @returns `void`.
+   */
+  dispose(): void
+
+  /**
+   * Restarts the timer from the current time.
+   * @param milliseconds The replacement delay in milliseconds. Omit it to
+   * reuse the current delay. Negative values trigger a Trap.
+   * @returns `void`.
+   */
+  reset(milliseconds?: Int): void
+
+  /**
+   * Waits for a delay without needing a signal.
+   * @param milliseconds The delay in milliseconds. Negative values trigger a Trap.
+   * @returns A promise that fulfills after the delay.
+   */
+  static sleep(milliseconds: Int): Promise<void, never>
+
+  /**
+   * Waits for a delay unless the supplied signal aborts first.
+   * @param milliseconds The delay in milliseconds. Negative values trigger a Trap.
+   * @param signal The signal that cancels the wait and rejects with `Error`.
+   * @returns A promise that fulfills after the delay or rejects on cancellation.
+   */
+  static sleep(milliseconds: Int, signal: AbortSignal): Promise<void, Error>
+
+  /**
+   * Schedules a callback to run once after a delay.
+   * @param milliseconds The delay in milliseconds. Negative values trigger a Trap.
+   * @param callback The action to run once. Its return value is discarded.
+   * @returns A disposable timer that can be cancelled before it fires.
+   * @example `using timer = Timer.timeout(100, () => refresh())`
+   */
+  static timeout(milliseconds: Int, callback: Timer.Callback): Timer
+
+  /**
+   * Attaches a timeout limit to an asynchronous task.
+   * @typeParam T The task's fulfillment value type.
+   * @typeParam E The task's rejection type.
+   * @param milliseconds The maximum duration in milliseconds. Negative values trigger a Trap.
+   * @param task The promise to await within the limit.
+   * @returns A promise adopting the task outcome, or rejecting with `Error`
+   * if the timeout elapses first.
+   */
+  static timeout<T, E extends Error>(
+    milliseconds: Int,
+    task: Promise<T, E>,
+  ): Promise<T, E | Error>
+
+  /**
+   * Produces an asynchronous tick sequence without a cancellation signal.
+   * @param milliseconds The interval in milliseconds. Negative values trigger a Trap.
+   * @returns An async iterable yielding monotonically increasing tick counts.
+   */
+  static interval(
+    milliseconds: Int,
+  ): Iterable<Int, void, Promise<IteratorResult<Int, void>, never>>
+
+  /**
+   * Produces an asynchronous tick sequence that stops when the signal aborts.
+   * @param milliseconds The interval in milliseconds. Negative values trigger a Trap.
+   * @param signal The signal that ends the sequence and rejects pending waits.
+   * @returns An async iterable yielding monotonically increasing tick counts.
+   */
+  static interval(
+    milliseconds: Int,
+    signal: AbortSignal,
+  ): Iterable<Int, void, Promise<IteratorResult<Int, void>, Error>>
+}
 
 /**
- * Schedules repeated invocations until the timer is cancelled. A tick
- * can start asynchronous work that continues after the callback returns.
- * @typeParam Args The argument tuple forwarded to every callback. Defaults to `[]`.
- * @param callback The callable to run on each tick.
- * @param delay Requested interval in milliseconds. Defaults to zero.
- * @param args Values to pass to the callback on each tick, in order.
- * @returns The numeric handle for cancelling future ticks.
- * @remarks Exact dispatch order, delay coercion, clamping, and missed-tick
- * behavior are pending. The requested interval is no timing guarantee.
- * @example `const handle = setInterval(() => refresh(), 1000)`.
+ * Timer callback interfaces.
  */
-export function setInterval<Args = []>(callback: TimerCallback<Args>, delay?: Int, ...args: Args): Int
-
-/**
- * Cancels future invocations for a timer in the current runtime instance.
- * Work already started by the callback continues independently.
- * @param handle A handle from `setInterval` or `setTimeout`. Omitted,
- * expired, and unknown handles have no effect.
- * @returns `void`.
- */
-export function clearInterval(handle?: Int): void
+export namespace Timer {
+  /**
+   * Callback invoked when a one-shot timer fires.
+   */
+  export interface Callback {
+    /**
+     * Runs the scheduled action.
+     * @returns No value. Any returned value is discarded.
+     */
+    (): void
+  }
+}

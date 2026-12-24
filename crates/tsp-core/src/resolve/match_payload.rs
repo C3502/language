@@ -382,9 +382,13 @@ impl Resolver {
             }
             Some(StaticType::Null) => vec![Shape::Scalar("null".into())],
             Some(StaticType::Undefined) => vec![Shape::Scalar("undefined".into())],
-            Some(StaticType::Enum(name) | StaticType::GenericEnum { name, .. })
-                if self.enums.contains_key(&name) =>
-            {
+            Some(
+                StaticType::Enum(name)
+                | StaticType::GenericEnum { name, .. }
+                | StaticType::EnumMember {
+                    enum_name: name, ..
+                },
+            ) if self.enums.contains_key(&name) => {
                 let mut members: Vec<_> = self.enums[&name].members.iter().cloned().collect();
                 members.sort();
                 members

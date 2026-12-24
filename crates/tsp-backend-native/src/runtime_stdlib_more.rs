@@ -623,8 +623,12 @@ entry:
 
 define internal ptr @tsp_render_unknown(i64 %w) {
 entry:
-  %small = icmp ult i64 %w, 65536
-  br i1 %small, label %num, label %str
+  %heap = call i64 @tsp_is_heap_ptr(i64 %w)
+  %static = call i64 @tsp_is_static_string_ptr(i64 %w)
+  %hasheap = icmp ne i64 %heap, 0
+  %hasstatic = icmp ne i64 %static, 0
+  %isstr = or i1 %hasheap, %hasstatic
+  br i1 %isstr, label %str, label %num
 num:
   %p = call ptr @tsp_int_to_string_heap(i64 %w)
   ret ptr %p

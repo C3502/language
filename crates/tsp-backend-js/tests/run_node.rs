@@ -74,7 +74,7 @@ fn assert_run(source: &str, expected: &str) {
 fn runs_generated_module_with_node() {
     let source = r#"import { Console } from "std/process"
 
-Console.log("Hello, world!")
+Console.info("Hello, world!")
 "#;
     let javascript =
         emit_module(source, std::path::Path::new("hello.tsp")).expect("emission should succeed");
@@ -94,8 +94,8 @@ function pick(value: String): String {
   return "string"
 }
 
-Console.log(pick(1))
-Console.log(pick("a"))
+Console.info(pick(1))
+Console.info(pick("a"))
 "#,
         "int\nstring\n",
     );
@@ -126,15 +126,20 @@ function pick(value: String): String {
 
 #[test]
 fn supports_standard_library_alias_and_namespace_imports() {
-    let source = r#"import { Console as Log } from "std/process"
+    let source = r#"import { Console as Log, Process as HostProcess } from "std/process"
 import * as Process from "std/process"
 import * as Standard from "std"
 
-Log.log(Process.Console === Log, Standard.Int.getMaxValue().toString())
+Log.info(
+  (Process.Console === Log).toString() + " " +
+  (HostProcess === Process.Process).toString() + " " +
+  (HostProcess.getCurrentProcess() === HostProcess.getCurrentProcess()).toString() + " " +
+  Standard.Int.getMaxValue().toString()
+)
 "#;
     let javascript = emit_module(source, std::path::Path::new("std-imports.tsp"))
         .expect("standard-library aliases should emit");
-    assert_node_stdout(&javascript, "true 9223372036854775807\n");
+    assert_node_stdout(&javascript, "true true true 9223372036854775807\n");
 }
 
 #[test]
@@ -145,7 +150,7 @@ const Object: Int = 1
 const String: Int = 2
 const process: Int = 3
 
-Console.log("Hello, world!")
+Console.info("Hello, world!")
 "#;
     let javascript =
         emit_module(source, std::path::Path::new("shadowed.tsp")).expect("emission should succeed");
@@ -159,7 +164,7 @@ fn runs_when_the_stdout_alias_is_shadowed() {
 
 const __tsp_stdout: Int = 1
 
-Console.log("Hello, world!")
+Console.info("Hello, world!")
 "#;
     let javascript =
         emit_module(source, std::path::Path::new("alias.tsp")).expect("emission should succeed");
@@ -173,7 +178,7 @@ fn runs_when_undefined_is_shadowed() {
 
 const undefined: Int = 1
 
-Console.log(undefined === undefined)
+Console.info(undefined === undefined)
 "#;
     let javascript = emit_module(source, std::path::Path::new("undefined.tsp"))
         .expect("emission should succeed");
@@ -185,7 +190,7 @@ Console.log(undefined === undefined)
 fn runs_statements_that_begin_with_asi_hazards() {
     let source = r#"import { Console } from "std/process"
 
-Console.log("ok");
+Console.info("ok");
 (1 + 2)
 "#;
     let javascript =
@@ -224,7 +229,7 @@ let keys = ""
 for (const key in ["x", "y"]) {
   keys = keys + key
 }
-Console.log(total + ":" + listed + ":" + chars + ":" + keys)
+Console.info(total + ":" + listed + ":" + chars + ":" + keys)
 "#,
         "21:123:ab:01\n",
     );
@@ -277,7 +282,7 @@ const a = new Base(1)
 const b = Child(2, 7)
 const c = new Child(3, 8)
 b.doubled = 20
-Console.log(
+Console.info(
   a.label() + "|" + b.label() + "|" + b.greet() + "|" + b.id + "|" +
   b.extra + "|" + b.doubled + "|" + (b instanceof Base) + "|" + (b instanceof Child) + "|" +
   Base.count + "|" + c.id
@@ -302,7 +307,7 @@ const counter = new Counter()
 const first = counter.increment
 const second = counter.increment
 first()
-Console.log(counter.value + ":" + (first === second).toString())
+Console.info(counter.value + ":" + (first === second).toString())
 "#,
         "1:true\n",
     );
@@ -327,7 +332,7 @@ const second = new Item("second")
 const firstLabel = first.label
 const sameFirstLabel = first.label
 const secondLabel = second.label
-Console.log(
+Console.info(
   firstLabel() + ":" + (firstLabel === sameFirstLabel).toString() + ":" +
   (firstLabel === secondLabel).toString()
 )
@@ -350,7 +355,7 @@ const counter = new Counter()
 const original = counter.increment
 counter.increment = () => "replacement"
 const replacement = counter.increment
-Console.log(
+Console.info(
   original() + ":" + replacement() + ":" + (original === replacement).toString()
 )
 "#,
@@ -375,7 +380,7 @@ function make(): Counter {
 }
 
 const increment = make()?.increment
-Console.log(calls.toString() + ":" + increment())
+Console.info(calls.toString() + ":" + increment())
 "#,
         "1:ok\n",
     );
@@ -409,7 +414,7 @@ class PrivateBox {
 
 const child = new Child()
 const box = PrivateBox.create(7)
-Console.log(child.label() + "|" + box.value)
+Console.info(child.label() + "|" + box.value)
 "#,
         "base-child|7\n",
     );
@@ -440,7 +445,7 @@ function colorName(color: Color): String {
   }
 }
 const option = Option.Some(12)
-Console.log(
+Console.info(
   Color.Red + "," + Color.Blue + "," + Direction.Up + "," + Direction.Down + "," +
   Direction.Left + "|" + describe(option) + "|" + describe(Option.Some(3)) + "|" +
   describe(Option.None()) + "|" + colorName(Color.Green) + "|" + option.value
@@ -484,7 +489,7 @@ namespace Config {
   }
 }
 Geometry.counter = 10
-Console.log(
+Console.info(
   Geometry.unit + "|" + Geometry.double(4) + "|" + Geometry.Inner.factor + "|" +
   Geometry.Inner.scaled(2) + "|" + Geometry.counter + "|" + Network.Http.port() + "|" +
   Config.make().timeout
@@ -533,7 +538,7 @@ const generator = values()
 const first = generator.next()
 const second = generator.next()
 const summary = text + "|" + custom + "|" + first.value + "|" + second.value
-Console.log(summary)
+Console.info(summary)
 "#,
         "1234|123|1|2\n",
     );
@@ -579,7 +584,7 @@ const matched = match (subject()) {
   2 => "two",
   _ => "no",
 }
-Console.log(
+Console.info(
   classify(0) + "," + classify(-1) + "," + classify("hi") + "," + classify(true) + "," +
   classify(null) + "," + classify(undefined) + "," + classify(NaN) + "," +
   classify(Infinity) + "," + classify(-Infinity) + "," + classify(10) + "," +
@@ -599,14 +604,14 @@ fn runs_using_and_await_using_cleanup() {
 class Resource {
   constructor(public name: String) {}
   dispose(): void {
-    Console.log("dispose:" + this.name)
+    Console.info("dispose:" + this.name)
   }
 }
 function body(): void {
   using outer = new Resource("outer")
   using inner = new Resource("inner")
   using nothing = null
-  Console.log("body")
+  Console.info("body")
 }
 function early(): Int {
   using resource = new Resource("early")
@@ -617,17 +622,17 @@ function loop(): void {
     using item = new Resource("loop" + i)
     if (i === 1) { continue }
     if (i === 2) { break }
-    Console.log("iter" + i)
+    Console.info("iter" + i)
   }
 }
 async function asyncBody(): Promise<void> {
   await using resource = new AsyncResource("async")
-  Console.log("before await done")
+  Console.info("before await done")
 }
 class AsyncResource {
   constructor(public name: String) {}
   async dispose(): Promise<void> {
-    Console.log("async-dispose:" + this.name)
+    Console.info("async-dispose:" + this.name)
   }
 }
 body()
@@ -659,7 +664,7 @@ function guarded(flag: Boolean): String {
   } catch {
     return "other"
   } finally {
-    Console.log("finally")
+    Console.info("finally")
   }
 }
 function fallback(): String {
@@ -671,7 +676,7 @@ function fallback(): String {
     return "caught:" + error.name
   }
 }
-Console.log(guarded(true) + "|" + guarded(false) + "|" + fallback())
+Console.info(guarded(true) + "|" + guarded(false) + "|" + fallback())
 "#,
         "finally\nfinally\ntype-guard:TypeError|type-plain|caught:TypeError\n",
     );
@@ -695,7 +700,7 @@ async function collect(): Promise<String> {
 }
 await asyncFunction()
 async function asyncFunction(): Promise<void> {
-  Console.log(await collect())
+  Console.info(await collect())
 }
 "#,
         "total=13\n",
@@ -707,7 +712,7 @@ fn runs_functions_destructuring_spread_closures_and_operators() {
     let tick = '\u{60}';
     let interpolation = format!("{}{}name{}", '$', '{', '}');
     let template_source = format!(
-        "let name = \"TSP\"\nconst greeting = {tick}Hello, {interpolation}!{tick}\nConsole.log(greeting)\n"
+        "let name = \"TSP\"\nconst greeting = {tick}Hello, {interpolation}!{tick}\nConsole.info(greeting)\n"
     );
     let javascript = run_tsh(
         r#"
@@ -739,7 +744,7 @@ assigned ??= 12
 let bit = ~5
 let power = 2 ** 3
 bit <<= 1
-Console.log(
+Console.info(
   doubled + "|" + trailing + "|" + trailing2 + "|" + collect(1) + "|" + collect(1, 2, 3, 4) + "|" +
   destructured([1, 2, 3, 4]) + "|" + makeAdder(10)(5) + "|" + copied.length + "|" +
   copied[1] + ":" + copied[4] + "|" + spreadTotal + "|" + maybe + "|" + absent + "|" +
@@ -770,12 +775,12 @@ function castString(value: unknown): String {
   return value as String
 }
 const value = castString("ok")
-Console.log(value + "|" + isBase(new Child()) + "|" + isBase("x"))
+Console.info(value + "|" + isBase(new Child()) + "|" + isBase("x"))
 "#,
         "ok|true|false\n",
     );
 
-    let javascript = run_tsh("const values = [1, 2]\nConsole.log(values[5])\n");
+    let javascript = run_tsh("const values = [1, 2]\nConsole.info(values[5])\n");
     let Some(output) = run_node(&javascript) else {
         return;
     };
@@ -810,9 +815,9 @@ try {
   const values = [1]
   const value = values[3]
 } catch (error: Error) {
-  Console.log("must not catch trap")
+  Console.info("must not catch trap")
 }
-Console.log("after")
+Console.info("after")
 "#,
     );
     let Some(output) = run_node(&javascript) else {
@@ -860,7 +865,7 @@ fn runs_bundled_multi_file_projects() {
         ),
         (
             "main.tsp",
-            "import { Console } from \"std/process\"\nimport { add, Counter, Color } from \"./lib\"\nimport greet from \"./lib\"\nimport { renamed, twice } from \"./reexport\"\nimport * as M from \"./mod\"\nimport { ns } from \"./reexport\"\nconst counter = new Counter(3)\nConsole.log(add(1, 2) + \"|\" + counter.label() + \"|\" + counter.bump() + \"|\" + counter.tag() + \"|\" + greet() + \"|\" + renamed + \"|\" + twice(4) + \"|\" + M.value + \"|\" + Color.Blue + \"|\" + ns.Color.Blue)\n",
+            "import { Console } from \"std/process\"\nimport { add, Counter, Color } from \"./lib\"\nimport greet from \"./lib\"\nimport { renamed, twice } from \"./reexport\"\nimport * as M from \"./mod\"\nimport { ns } from \"./reexport\"\nconst counter = new Counter(3)\nConsole.info(add(1, 2) + \"|\" + counter.label() + \"|\" + counter.bump() + \"|\" + counter.tag() + \"|\" + greet() + \"|\" + renamed + \"|\" + twice(4) + \"|\" + M.value + \"|\" + Color.Blue + \"|\" + ns.Color.Blue)\n",
         ),
     ];
     for (name, source) in files {
@@ -897,7 +902,7 @@ fn runs_dynamic_import_of_a_module_only_referenced_dynamically() {
             "import { Promise } from \"std/async\"\n",
             "async function main(): Promise<void, Error> {\n",
             "  const lazy = await import(\"./\" + \"lazy\")\n",
-            "  Console.log(lazy.value.toString() + \"|\" + lazy.greet(\"tsp\"))\n",
+            "  Console.info(lazy.value.toString() + \"|\" + lazy.greet(\"tsp\"))\n",
             "}\n",
             "main()\n",
         ),
@@ -939,7 +944,7 @@ const le = new Vec(1, 0) <= new Vec(1, 0)
 const gt = new Vec(3, 0) > new Vec(2, 0)
 const eq = new Vec(1, 2) === new Vec(1, 2)
 a[0] = 9
-Console.log(sum.x + ":" + sum.y + "|" + neg.x + "|" + a.x + ":" + a.y + "|" + neq + "|" + less + "|" + le + "|" + gt + "|" + eq + "|" + a.get(0) + "|" + a[0])
+Console.info(sum.x + ":" + sum.y + "|" + neg.x + "|" + a.x + ":" + a.y + "|" + neq + "|" + less + "|" + le + "|" + gt + "|" + eq + "|" + a.get(0) + "|" + a[0])
 "#,
         "4:6|-1|9:6|true|true|true|true|true|9|9\n",
     );
@@ -957,7 +962,7 @@ class Template implements String.RawTemplate {
   constructor(raw: Array<String>) { this.raw = raw }
 }
 
-Console.log(
+Console.info(
   (7).add(2).toString() + "|" +
   (7).subtract(2).toString() + "|" +
   (7).multiply(2).toString() + "|" +
@@ -965,7 +970,7 @@ Console.log(
   (7).remainder(2).toString() + "|" +
   (2).exponentiate(3).toString()
 )
-Console.log(
+Console.info(
   (7).bitwiseAnd(3).toString() + "|" +
   (7).bitwiseOr(8).toString() + "|" +
   (7).bitwiseXor(3).toString() + "|" +
@@ -976,7 +981,7 @@ Console.log(
   (-7).negate().toString() + "|" +
   (7).bitwiseNot().toString()
 )
-Console.log(
+Console.info(
   ((7).equals(7)).toString() + "|" +
   ((7).equals(8)).toString() + "|" +
   (7).compareTo(8).toString() + "|" +
@@ -984,7 +989,7 @@ Console.log(
   (7).compareTo(7).toString() + "|" +
   (7).hashCode().toString()
 )
-Console.log(
+Console.info(
   (1.5).add(0.5).toString() + "|" +
   (1.5).subtract(0.5).toString() + "|" +
   (1.5).multiply(2.0).toString() + "|" +
@@ -994,14 +999,14 @@ Console.log(
   (-1.5).positive().toString() + "|" +
   (1.5).negate().toString()
 )
-Console.log(
+Console.info(
   ((0.0).equals(-0.0)).toString() + "|" +
   (Float.getNaN().equals(Float.getNaN())).toString() + "|" +
   Float.getNaN().compareTo(1.0).toString() + "|" +
   (1.5).compareTo(2.0).toString() + "|" +
   (1.5).hashCode().equals((1.5).hashCode()).toString()
 )
-Console.log(
+Console.info(
   ("a").add("b") + "|" +
   (("a").equals("a")).toString() + "|" +
   (("a").equals("b")).toString() + "|" +
@@ -1010,23 +1015,23 @@ Console.log(
   ("a").compareTo("a").toString() + "|" +
   ("a").hashCode().equals(("a").hashCode()).toString()
 )
-Console.log(
+Console.info(
   true.not().toString() + "|" +
   true.equals(false).toString() + "|" +
   false.equals(false).toString() + "|" +
   true.hashCode().toString() + "|" +
   false.hashCode().toString()
 )
-Console.log(String.fromCharCode(65) + "|" + String.fromCodePoint(0x1f600))
-Console.log(String.raw(new Template(["a\\n", "b"]), 5))
+Console.info(String.fromCharCode(65) + "|" + String.fromCodePoint(0x1f600))
+Console.info(String.raw(new Template(["a\\n", "b"]), 5))
 
 let root = new Error("root")
 let error = new Error("boom", root)
-Console.log(error.name + "|" + error.message + "|" + error.toString() + "|" + (error.cause == root).toString() + "|" + (error.stack != undefined).toString())
+Console.info(error.name + "|" + error.message + "|" + error.toString() + "|" + (error.cause == root).toString() + "|" + (error.stack != undefined).toString())
 error.name = "Custom"
 error.message = "changed"
 error.cause = undefined
-Console.log(error.toString() + "|" + (error.cause == undefined).toString())
+Console.info(error.toString() + "|" + (error.cause == undefined).toString())
 "#,
         "9|5|14|3|1|8\n3|15|4|8|2|9223372036854775807|7|7|-8\ntrue|false|0|2|1|7\n2|1|3|1.5|1.5|8|-1.5|-1.5\ntrue|false|3|0|true\nab|true|false|0|2|1|true\nfalse|false|true|1|0\nA|😀\na\\n5b\nError|boom|Error: boom|true|true\nCustom: changed|true\n",
     );
@@ -1034,7 +1039,7 @@ Console.log(error.toString() + "|" + (error.cause == undefined).toString())
 
 #[test]
 fn traps_on_invalid_core_std_arguments() {
-    let javascript = run_tsh("Console.log(String.fromCodePoint(0x110000))\n");
+    let javascript = run_tsh("Console.info(String.fromCodePoint(0x110000))\n");
     let Some(output) = run_node(&javascript) else {
         return;
     };
@@ -1045,7 +1050,7 @@ fn traps_on_invalid_core_std_arguments() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let javascript = run_tsh("Console.log(\"x\".repeat(-1))\n");
+    let javascript = run_tsh("Console.info(\"x\".repeat(-1))\n");
     let Some(output) = run_node(&javascript) else {
         return;
     };
@@ -1056,7 +1061,7 @@ fn traps_on_invalid_core_std_arguments() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let javascript = run_tsh("Console.log((7).toString(1))\n");
+    let javascript = run_tsh("Console.info((7).toString(1))\n");
     let Some(output) = run_node(&javascript) else {
         return;
     };
@@ -1091,7 +1096,7 @@ const numberBox = new Box<Int>(1)
 const stringBox = Box<String>("x")
 const person = new Person()
 const unionValue = 5
-Console.log(
+Console.info(
   (numberBox instanceof Box<Int>) + "|" + (numberBox instanceof Box<String>) + "|" +
   (stringBox instanceof Box<String>) + "|" + isType<Int>(3) + "|" + isType<String>(3) + "|" +
   (person instanceof Named) + "|" + (unionValue instanceof (Int | String)) + "|" +
@@ -1120,9 +1125,9 @@ fn runs_stdlib_runtime_surface() {
     assert_run(
         r#"
 import { Map, Set } from "std/collections"
-import { Math, JSON } from "std/utils"
-import { Promise, PromiseSettledResult, setTimeout, AbortController } from "std/async"
-import { Uint8Array, DataView, ArrayBuffer } from "std/binary"
+import { floor } from "std/math"
+import { Json, JsonValue } from "std/encoding"
+import { Promise, SettleMode, Timer, AbortController } from "std/async"
 import { RegExp } from "std"
 import { Ordering } from "std/operator"
 
@@ -1137,26 +1142,33 @@ for (const value of set) { values += value }
 const array = [1, 2, 3]
 let points = ""
 for (const point of "ab".iterator()) { points += point }
-const parsed = await JSON.parse("{\"a\": 2}")
-const text = await JSON.stringify([1, 2])
-const bytes = new Uint8Array([1, 2, 3])
-const view = new DataView(new ArrayBuffer(4))
-view.setInt8(0, 7)
+const parsed = await Json.parse("{\"a\": 2}")
+const parsedText = await Json.stringify(parsed)
+const text = await Json.stringify(JsonValue.Array([JsonValue.Number(1.0), JsonValue.Number(2.0)]))
 const all = await Promise.all([1, Promise.resolve(2), 3])
-const settled = await Promise.allSettled([Promise.resolve(4), Promise.reject(new Error("boom"))])
+const settled = await Promise.all([Promise.resolve(4), Promise.reject(new Error("boom"))], SettleMode.AllSettled)
+const settledFirst = match (settled[0]) {
+  Promise.SettledResult.Fulfilled(value) => value.toString(),
+  Promise.SettledResult.Rejected(reason) => "R",
+}
+const settledSecond = match (settled[1]) {
+  Promise.SettledResult.Fulfilled(value) => "F",
+  Promise.SettledResult.Rejected(reason) => reason.message,
+}
 const raced = await Promise.race([Promise.resolve(9)])
 const controller = new AbortController()
 controller.abort()
 let timed = false
-await new Promise<void>((resolve) => { setTimeout(() => { timed = true; resolve() }, 1) })
-Console.log(
-  entries + "|" + values + "|" + array.length + "|" + points + "|" + parsed.a + "|" +
-  text + "|" + bytes[1] + "|" + view.getInt8(0) + "|" + all.length + "|" + all[1] + "|" +
-  settled[0].value + "|" + settled[1].reason.message + "|" + raced + "|" + controller.signal.aborted + "|" + timed + "|" +
-  new RegExp("a+").test("caa") + "|" + Math.floor(2.9) + "|" + Ordering.Less + "|" + (2 < 3)
+await Timer.sleep(1)
+timed = true
+Console.info(
+  entries + "|" + values + "|" + array.length + "|" + points + "|" + parsedText + "|" +
+  text + "|" + all.length + "|" + all[1] + "|" +
+  settledFirst + "|" + settledSecond + "|" + raced + "|" + controller.signal.aborted + "|" + timed + "|" +
+  new RegExp("a+").test("caa") + "|" + floor(2.9) + "|" + Ordering.Less + "|" + (2 < 3)
 )
 "#,
-        "a1b2|123|3|ab|2|[1,2]|2|7|3|2|4|boom|9|true|true|true|2|0|true\n",
+        "a1b2|123|3|ab|{\"a\":2}|[1,2]|3|2|4|boom|9|true|true|true|2|0|true\n",
     );
 }
 
@@ -1228,29 +1240,29 @@ const unshifted = values.unshift(0)
 const iterator = Iterator.concat([1, 2], Iterator.from([3]))
 const iteratorValues = iterator.toArray()
 
-Console.log(
+Console.info(
   map.size.toString() + ":" + map.size.equals(2) + ":" + map.has(equal) + ":" + map.get(first) + ":" +
   map.delete(equal) + ":" + map.size.toString()
 )
-Console.log(
+Console.info(
   identityMap.has(identityFirst) + ":" + identityMap.has(new EqKey(1)) + ":" +
   inheritedMap.has(new BaseKey(7))
 )
-Console.log(
+Console.info(
   set.size.toString() + ":" + set.size.equals(2) + ":" + set.has(new Key(1)) + ":" +
     setEntries[0][0].id + setEntries[0][1].id + ":" + (setEntries[0] instanceof Array) +
     ":" + (setCursor instanceof Iterator)
 )
-Console.log(
+Console.info(
   primitive.size.toString() + ":" + primitive.has(Float.getNaN()) + ":" +
   primitive.get(0.0) + ":" + primitive.has(-0.0)
 )
-Console.log(
+Console.info(
   groups.get(1).join(",") + ":" + groups.get(0).join(",") + ":" +
   inserted.get("odd").join(",") + ":" + inserted.get("even").join(",") + ":" +
   hit.join(",")
 )
-Console.log(
+Console.info(
   pushed.toString() + ":" + pushed.equals(2) + ":" +
   unshifted.toString() + ":" + unshifted.equals(3) + ":" +
   iteratorValues.join(",") + ":" + (iterator instanceof Iterator)
@@ -1261,7 +1273,7 @@ Console.log(
 }
 
 #[test]
-fn runs_promise_try_and_preserves_ordinary_thenables() {
+fn runs_promise_reactions_and_preserves_ordinary_thenables() {
     assert_run(
         r#"
 import { Promise } from "std/async"
@@ -1273,28 +1285,28 @@ class Thenable {
 const thenable = new Thenable()
 
 async function main(): Promise<void> {
-  const tried = await Promise.try((left: Int, right: Int) => left + right, 2, 3)
+  const summed = await new Promise<Int>((resolve) => resolve(2 + 3))
   const ordinary = await Promise.resolve(thenable)
   const thenResult = await Promise.resolve(thenable).then((value) => value instanceof Thenable)
   const catchResult = await Promise.reject(new Error("rejected")).catch(() => thenable)
   const finallyResult = await Promise.resolve(7).finally(() => thenable)
   const genuine = Promise.resolve(8)
   const adopted = Promise.resolve(genuine)
-  const rejected = await Promise.try(() => "x".normalize("BAD"))
-    .catch((error: Error) => error.name)
+  const rejected = await Promise.reject(new Error("bad"))
+    .catch((error: Error) => error.message)
 
-  Console.log("" + tried)
-  Console.log(ordinary instanceof Thenable)
-  Console.log(thenResult)
-  Console.log(catchResult instanceof Thenable)
-  Console.log("" + finallyResult)
-  Console.log(adopted === genuine)
-  Console.log(rejected)
+  Console.info("" + summed)
+  Console.info(ordinary instanceof Thenable)
+  Console.info(thenResult)
+  Console.info(catchResult instanceof Thenable)
+  Console.info("" + finallyResult)
+  Console.info(adopted === genuine)
+  Console.info(rejected)
 }
 
 await main()
 "#,
-        "5\ntrue\ntrue\ntrue\n7\ntrue\nRangeError\n",
+        "5\ntrue\ntrue\ntrue\n7\ntrue\nbad\n",
     );
 }
 
@@ -1304,15 +1316,16 @@ fn runs_array_from_async_and_iterator_release_paths() {
         r#"
 import { Array, IteratorResult } from "std/collections"
 import { Promise } from "std/async"
+import { Error } from "std"
 import type { Disposable } from "std/types"
 
-class FailingElement implements Iterable<Promise<Int>, void, IteratorResult<Promise<Int>, void>>, Disposable {
+class FailingElement implements Iterable<Int, void, Promise<IteratorResult<Int, void>, Error>>, Disposable {
   done: Boolean = false
   iterator(): FailingElement { return this }
-  next(): IteratorResult<Promise<Int>, void> {
-    if (this.done) return IteratorResult.Done(undefined)
+  next(): Promise<IteratorResult<Int, void>, Error> {
+    if (this.done) return Promise.resolve(IteratorResult.Done(undefined))
     this.done = true
-    return IteratorResult.Yield(Promise.reject(new Error("element")))
+    return Promise.reject(new Error("element"))
   }
   dispose(): void { this.done = true }
 }
@@ -1330,29 +1343,27 @@ class FailingRelease implements Iterable<Int>, Disposable<Promise<void, Error>> 
 }
 
 async function main(): Promise<void> {
-  const values = await Array.fromAsync([Promise.resolve(1), 2], (value, index) => {
-    return Promise.resolve(value + index)
-  })
-  const codePoints = await Array.fromAsync("a💡")
+  const values = await Array.from([1, 2], async (value: Int, index: Int) => value + index)
+  const codePoints = Array.from("a💡")
   let mapperError = ""
   let elementError = ""
   let releaseError = ""
   try {
-    await Array.fromAsync([1], () => Promise.reject(new Error("mapper")))
+    await Array.from([1], () => Promise.reject(new Error("mapper")))
   } catch (error: Error) {
     mapperError = error.message
   }
   try {
-    await Array.fromAsync(new FailingElement())
+    await Array.from(new FailingElement())
   } catch (error: Error) {
     elementError = error.message
   }
   try {
-    await Array.fromAsync(new FailingRelease(), () => Promise.reject(new Error("mapper")))
+    await Array.from(new FailingRelease(), () => Promise.reject(new Error("mapper")))
   } catch (error: Error) {
     releaseError = error.message
   }
-  Console.log(values.join(",") + ":" + codePoints.join(",") + ":" + mapperError + ":" + elementError + ":" + releaseError)
+  Console.info(values.join(",") + ":" + codePoints.join(",") + ":" + mapperError + ":" + elementError + ":" + releaseError)
 }
 
 await main()
@@ -1371,35 +1382,12 @@ const controller = new AbortController()
 controller.dispose()
 const composed = "e\u0301".normalize("NFC")
 const malformed = String.fromCharCode(0xD800)
-Console.log(
+Console.info(
   controller.signal.aborted + ":" + composed + ":" +
   malformed.isWellFormed() + ":" + malformed.toWellFormed()
 )
 "#,
         "true:é:false:�\n",
-    );
-}
-
-#[test]
-fn writes_typed_array_elements_through_index_assignment() {
-    assert_run(
-        r#"
-import { Console } from "std/process"
-import { Uint8Array, Int32Array, Float64Array } from "std/binary"
-
-const bytes = new Uint8Array(2)
-bytes[0] = 258
-bytes[1] = 4
-
-const ints = new Int32Array(1)
-ints[0] = -7
-
-const floats = new Float64Array(1)
-floats[0] = 1.5
-
-Console.log(bytes[0], bytes[1], ints[0], floats[0])
-"#,
-        "2 4 -7 1.5\n",
     );
 }
 
@@ -1437,7 +1425,7 @@ fn runs_project_with_parent_relative_imports() {
             ),
             (
                 "app/entry.tsp",
-                "import { Console } from \"std/process\"\nimport { base, twice } from \"../shared/lib\"\nConsole.log(twice(base))\n",
+                "import { Console } from \"std/process\"\nimport { base, twice } from \"../shared/lib\"\nConsole.info(twice(base))\n",
             ),
         ],
         "app/entry.tsp",
@@ -1462,9 +1450,9 @@ namespace Counter {
   }
 }
 Counter.value = 10
-Console.log(Counter.bump(7))
+Console.info(Counter.bump(7))
 Counter.reset()
-Console.log(Counter.value)
+Console.info(Counter.value)
 "#,
         "17\n0\n",
     );
@@ -1488,7 +1476,7 @@ fn runs_live_mutable_reexports() {
             ),
             (
                 "main.tsp",
-                "import { Console } from \"std/process\"\nimport { counter, bump } from \"./barrel\"\nimport { counter as wildcardCounter, bump as wildcardBump } from \"./star\"\nConsole.log(counter)\nbump(7)\nConsole.log(counter)\nConsole.log(wildcardCounter)\nwildcardBump(3)\nConsole.log(wildcardCounter)\n",
+                "import { Console } from \"std/process\"\nimport { counter, bump } from \"./barrel\"\nimport { counter as wildcardCounter, bump as wildcardBump } from \"./star\"\nConsole.info(counter)\nbump(7)\nConsole.info(counter)\nConsole.info(wildcardCounter)\nwildcardBump(3)\nConsole.info(wildcardCounter)\n",
             ),
         ],
         "main.tsp",
@@ -1497,13 +1485,13 @@ fn runs_live_mutable_reexports() {
 }
 
 #[test]
-fn runs_console_log_with_zero_and_multiple_arguments() {
+fn runs_console_info_with_single_messages() {
     assert_run(
         r#"
-Console.log()
-Console.log("a")
-Console.log("a", 2, true)
-Console.log("x", undefined, null)
+Console.info("")
+Console.info("a")
+Console.info("a 2 true")
+Console.info("x undefined null")
 "#,
         "\na\na 2 true\nx undefined null\n",
     );
@@ -1521,7 +1509,7 @@ let text = ""
 for (const value of values()) {
   text += value
 }
-Console.log(text)
+Console.info(text)
 "#,
         "12\n",
     );
@@ -1531,22 +1519,18 @@ Console.log(text)
 fn preserves_custom_length_properties_while_wrapping_builtin_lengths() {
     assert_run(
         r#"
-import { Uint8Array } from "std/binary"
-
 class Box {
   length: Int = 7
 }
 const box = new Box()
 const text = "abc"
 const array = [1, 2, 3]
-const bytes = new Uint8Array(2)
-Console.log(
+Console.info(
   (box.length === 7).toString() + "|" +
   (text.length.toString() === "3").toString() + "|" +
-  (array.length.toString() === "3").toString() + "|" +
-  (bytes.length.toString() === "2").toString()
+  (array.length.toString() === "3").toString()
 )
 "#,
-        "true|true|true|true\n",
+        "true|true|true\n",
     );
 }

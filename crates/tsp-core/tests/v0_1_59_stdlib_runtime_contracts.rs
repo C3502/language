@@ -75,13 +75,13 @@ set.nonexistent()
 fn async_and_weakref_members_are_checked_against_standard_contracts() {
     let codes = diagnostic_codes(
         r#"
-import { AbortController, setTimeout, clearTimeout } from "std/async"
+import { AbortController, Timer } from "std/async"
 import { WeakRef } from "std"
 
 class Box { value: Int = 1 }
 
-setTimeout(1, "wrong")
-clearTimeout("wrong")
+Timer.timeout(1, "wrong")
+Timer.sleep("wrong")
 
 const controller = new AbortController()
 controller.abort(1)

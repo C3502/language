@@ -15,7 +15,7 @@ fn collection_and_async_declarations_check_members_and_signatures() {
 import { Array, Map } from "std/collections"
 import { AbortController } from "std/async"
 
-const values = new Array<Int>()
+const values: Array<Int> = []
 values.push("wrong")
 values.nonexistent()
 
@@ -62,7 +62,7 @@ fn collection_and_async_declarations_accept_valid_calls() {
 import { Array, Map } from "std/collections"
 import { AbortController } from "std/async"
 
-const values = new Array<Int>()
+const values: Array<Int> = []
 values.push(1)
 const length: Int = values.length
 

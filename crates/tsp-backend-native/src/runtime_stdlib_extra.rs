@@ -1172,15 +1172,6 @@ ret_no:
   ret i64 0
 }
 
-; ===== Promise.try =====
-define internal i64 @tsp_promise_try(i64 %callback, ptr %argv, i64 %argc) {
-entry:
-  %p = call i64 @tsp_promise_alloc(i64 0, i64 0)
-  %res = call i64 @tsp_call_handler(i64 %callback, i64 %argc, ptr %argv)
-  call void @tsp_settle_resolve(i64 %p, i64 %res)
-  ret i64 %p
-}
-
 ; ===== Map / Set constructors =====
 define internal void @tsp_map_ctor_from_array(ptr %m, ptr %arr, i64 %keykind) {
 entry:
@@ -1412,7 +1403,7 @@ done:
   ret i64 %w
 }
 
-; ===== Array.fromAsync helpers =====
+; ===== Array.from helpers =====
 define internal i64 @tsp_iterator_next_virtual(i64 %iter_word, i64 %slot) {
 entry:
   %obj = inttoptr i64 %iter_word to ptr
@@ -1426,74 +1417,86 @@ entry:
   ret i64 %res
 }
 
-define internal void @tsp_from_async_process(i64 %val, i64 %clos, i64 %has_mapper, i64 %index, ptr %out_slot) {
+; Synchronous array-like source (array, string, map entries, set values).
+; Without a mapper the source is copied synchronously without awaiting the
+; elements. With a mapper, each result is awaited sequentially only when the
+; mapper actually returns a Promise. The result is a Promise when at least one
+; mapper result was promised or the static async hint is set.
+define internal i64 @tsp_array_from_sync_array(ptr %arr, i64 %clos, i64 %has_mapper, i64 %async_hint) {
 entry:
-  %mapped = alloca i64
-  %argv = alloca [2 x i64]
-  %awaited = call i64 @tsp_await_unwrap(i64 %val)
-  %flag1 = load i64, ptr @.tsp_rejected_flag
-  %rej1 = icmp ne i64 %flag1, 0
-  br i1 %rej1, label %done, label %maybe_map
-maybe_map:
   %has = icmp ne i64 %has_mapper, 0
-  br i1 %has, label %do_map, label %store_plain
-do_map:
-  %a0 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
-  %a1 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 1
-  store i64 %awaited, ptr %a0
-  store i64 %index, ptr %a1
-  %ap = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
-  %res = call i64 @tsp_call_handler(i64 %clos, i64 2, ptr %ap)
-  %awaited2 = call i64 @tsp_await_unwrap(i64 %res)
-  %flag2 = load i64, ptr @.tsp_rejected_flag
-  %rej2 = icmp ne i64 %flag2, 0
-  br i1 %rej2, label %done, label %store_mapped
-store_mapped:
-  store i64 %awaited2, ptr %mapped
-  br label %push
-store_plain:
-  store i64 %awaited, ptr %mapped
-  br label %push
-push:
-  %mv = load i64, ptr %mapped
-  %arr = load ptr, ptr %out_slot
-  %next = call ptr @tsp_array_push(ptr %arr, i64 %mv)
-  store ptr %next, ptr %out_slot
-  br label %done
-done:
-  ret void
-}
-
-define internal i64 @tsp_array_from_async_array(ptr %arr, i64 %clos, i64 %has_mapper) {
-entry:
-  %out_slot = alloca ptr
-  %ip = alloca i64
+  br i1 %has, label %map, label %copy
+copy:
+  %c = call ptr @tsp_array_copy(ptr %arr)
+  %cw = ptrtoint ptr %c to i64
+  %hint = icmp ne i64 %async_hint, 0
+  br i1 %hint, label %copy_wrap, label %copy_plain
+copy_wrap:
+  %cp = call i64 @tsp_promise_resolve(i64 %cw)
+  ret i64 %cp
+copy_plain:
+  ret i64 %cw
+map:
   %out0 = call ptr @tsp_array_empty()
+  %out_slot = alloca ptr
   store ptr %out0, ptr %out_slot
-  %len = load i64, ptr %arr
+  %ip = alloca i64
   store i64 0, ptr %ip
+  %saw_slot = alloca i64
+  store i64 0, ptr %saw_slot
+  %argv = alloca [2 x i64]
   br label %loop
 loop:
   %i = load i64, ptr %ip
+  %len = load i64, ptr %arr
   %more = icmp slt i64 %i, %len
-  br i1 %more, label %body, label %done
+  br i1 %more, label %body, label %finish
 body:
   %off = add i64 %i, 1
   %ep = getelementptr inbounds i64, ptr %arr, i64 %off
   %v = load i64, ptr %ep
-  call void @tsp_from_async_process(i64 %v, i64 %clos, i64 %has_mapper, i64 %i, ptr %out_slot)
+  %a0 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %a1 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 1
+  store i64 %v, ptr %a0
+  store i64 %i, ptr %a1
+  %ap = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %res = call i64 @tsp_call_handler(i64 %clos, i64 2, ptr %ap)
+  %isp = call i64 @tsp_is_promise(i64 %res)
+  %is_prom = icmp ne i64 %isp, 0
+  br i1 %is_prom, label %await_mapped, label %push_raw
+await_mapped:
+  store i64 1, ptr %saw_slot
+  %unwrapped = call i64 @tsp_await_unwrap(i64 %res)
   %flag = load i64, ptr @.tsp_rejected_flag
   %rej = icmp ne i64 %flag, 0
-  br i1 %rej, label %reject, label %next
+  br i1 %rej, label %reject, label %push_awaited
+push_awaited:
+  %cur1 = load ptr, ptr %out_slot
+  %n1 = call ptr @tsp_array_push(ptr %cur1, i64 %unwrapped)
+  store ptr %n1, ptr %out_slot
+  br label %next
+push_raw:
+  %cur2 = load ptr, ptr %out_slot
+  %n2 = call ptr @tsp_array_push(ptr %cur2, i64 %res)
+  store ptr %n2, ptr %out_slot
+  br label %next
 next:
   %ni = add i64 %i, 1
   store i64 %ni, ptr %ip
   br label %loop
-done:
-  %resarr = load ptr, ptr %out_slot
-  %rw = ptrtoint ptr %resarr to i64
-  %p = call i64 @tsp_promise_resolve(i64 %rw)
-  ret i64 %p
+finish:
+  %out_w = load ptr, ptr %out_slot
+  %out_word = ptrtoint ptr %out_w to i64
+  %saw = load i64, ptr %saw_slot
+  %saw_b = icmp ne i64 %saw, 0
+  %hint2 = icmp ne i64 %async_hint, 0
+  %wrap = or i1 %saw_b, %hint2
+  br i1 %wrap, label %wrap_promise, label %plain
+wrap_promise:
+  %prom = call i64 @tsp_promise_resolve(i64 %out_word)
+  ret i64 %prom
+plain:
+  ret i64 %out_word
 reject:
   store i64 0, ptr @.tsp_rejected_flag
   %err = load i64, ptr @.tsp_rejected_val
@@ -1501,43 +1504,346 @@ reject:
   ret i64 %rp
 }
 
-define internal i64 @tsp_array_from_async_iter(i64 %iter_word, i64 %next_slot, i64 %clos, i64 %has_mapper) {
+; Iterable source. Synchronous iterators stay synchronous unless a step itself
+; is promised; promised steps switch the collection to sequential awaiting of
+; every step, element, and mapper result. Mapper results are awaited in either
+; mode.
+define internal i64 @tsp_array_from_iter(i64 %iter_word, i64 %next_slot, i64 %clos, i64 %has_mapper, i64 %async_hint) {
 entry:
-  %out_slot = alloca ptr
-  %ip = alloca i64
   %out0 = call ptr @tsp_array_empty()
+  %out_slot = alloca ptr
   store ptr %out0, ptr %out_slot
+  %ip = alloca i64
   store i64 0, ptr %ip
-  br label %loop
-loop:
-  %raw_step = call i64 @tsp_iterator_next_virtual(i64 %iter_word, i64 %next_slot)
-  %step = call i64 @tsp_await_unwrap(i64 %raw_step)
-  %flag1 = load i64, ptr @.tsp_rejected_flag
-  %rej1 = icmp ne i64 %flag1, 0
-  br i1 %rej1, label %reject, label %check
-check:
-  %sp = inttoptr i64 %step to ptr
-  %tagp = getelementptr inbounds i64, ptr %sp, i64 0
-  %tag = load i64, ptr %tagp
-  %is_yield = icmp eq i64 %tag, 0
-  br i1 %is_yield, label %body, label %done
-body:
+  ; pending_kind: 0 = none, 1 = pending step promise, 2 = pending mapped promise
+  %pending_kind_slot = alloca i64
+  store i64 0, ptr %pending_kind_slot
+  %pending_val_slot = alloca i64
+  store i64 0, ptr %pending_val_slot
+  %source_async_slot = alloca i64
+  store i64 0, ptr %source_async_slot
+  %step_slot = alloca i64
+  %val_slot = alloca i64
+  %argv = alloca [2 x i64]
+  br label %sync_loop
+
+sync_loop:
+  %raw = call i64 @tsp_iterator_next_virtual(i64 %iter_word, i64 %next_slot)
+  %raw_p = call i64 @tsp_is_promise(i64 %raw)
+  %raw_is_p = icmp ne i64 %raw_p, 0
+  br i1 %raw_is_p, label %enter_async_step, label %sync_check
+
+sync_check:
+  %sp = inttoptr i64 %raw to ptr
+  %tagv = load i64, ptr %sp
+  %is_done = icmp ne i64 %tagv, 0
+  br i1 %is_done, label %sync_done, label %sync_body
+
+sync_body:
   %valp = getelementptr inbounds i64, ptr %sp, i64 1
   %val = load i64, ptr %valp
+  %hasm = icmp ne i64 %has_mapper, 0
+  br i1 %hasm, label %sync_map, label %sync_push_plain
+
+sync_map:
   %i = load i64, ptr %ip
-  call void @tsp_from_async_process(i64 %val, i64 %clos, i64 %has_mapper, i64 %i, ptr %out_slot)
-  %flag2 = load i64, ptr @.tsp_rejected_flag
-  %rej2 = icmp ne i64 %flag2, 0
-  br i1 %rej2, label %reject, label %next
+  %a0 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %a1 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 1
+  store i64 %val, ptr %a0
+  store i64 %i, ptr %a1
+  %ap = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %mapped = call i64 @tsp_call_handler(i64 %clos, i64 2, ptr %ap)
+  %mapped_p = call i64 @tsp_is_promise(i64 %mapped)
+  %mapped_is_p = icmp ne i64 %mapped_p, 0
+  br i1 %mapped_is_p, label %enter_async_mapped, label %sync_push_mapped
+
+sync_push_mapped:
+  %cur_m = load ptr, ptr %out_slot
+  %n_m = call ptr @tsp_array_push(ptr %cur_m, i64 %mapped)
+  store ptr %n_m, ptr %out_slot
+  br label %sync_next
+
+sync_push_plain:
+  %cur_s = load ptr, ptr %out_slot
+  %n_s = call ptr @tsp_array_push(ptr %cur_s, i64 %val)
+  store ptr %n_s, ptr %out_slot
+  br label %sync_next
+
+sync_next:
+  %ni = load i64, ptr %ip
+  %ni1 = add i64 %ni, 1
+  store i64 %ni1, ptr %ip
+  br label %sync_loop
+
+sync_done:
+  %out_d = load ptr, ptr %out_slot
+  %out_dw = ptrtoint ptr %out_d to i64
+  %hint = icmp ne i64 %async_hint, 0
+  br i1 %hint, label %sync_done_wrap, label %sync_done_plain
+sync_done_wrap:
+  %resolved = call i64 @tsp_promise_resolve(i64 %out_dw)
+  ret i64 %resolved
+sync_done_plain:
+  ret i64 %out_dw
+
+enter_async_step:
+  store i64 1, ptr %pending_kind_slot
+  store i64 %raw, ptr %pending_val_slot
+  store i64 1, ptr %source_async_slot
+  br label %async_loop
+
+enter_async_mapped:
+  store i64 2, ptr %pending_kind_slot
+  store i64 %mapped, ptr %pending_val_slot
+  br label %async_loop
+
+async_loop:
+  %pk = load i64, ptr %pending_kind_slot
+  %is_mapped_pending = icmp eq i64 %pk, 2
+  br i1 %is_mapped_pending, label %async_await_mapped, label %async_check_step_pending
+
+async_await_mapped:
+  %mp = load i64, ptr %pending_val_slot
+  store i64 0, ptr %pending_kind_slot
+  %mval = call i64 @tsp_await_unwrap(i64 %mp)
+  %mflag = load i64, ptr @.tsp_rejected_flag
+  %mrej = icmp ne i64 %mflag, 0
+  br i1 %mrej, label %async_reject, label %async_store_mapped
+async_store_mapped:
+  %cur_am = load ptr, ptr %out_slot
+  %n_am = call ptr @tsp_array_push(ptr %cur_am, i64 %mval)
+  store ptr %n_am, ptr %out_slot
+  %ami = load i64, ptr %ip
+  %ami1 = add i64 %ami, 1
+  store i64 %ami1, ptr %ip
+  br label %async_loop
+
+async_check_step_pending:
+  %is_step_pending = icmp eq i64 %pk, 1
+  br i1 %is_step_pending, label %async_await_step, label %async_next_raw
+
+async_next_raw:
+  %raw2 = call i64 @tsp_iterator_next_virtual(i64 %iter_word, i64 %next_slot)
+  %src_async = load i64, ptr %source_async_slot
+  %src_is_async = icmp ne i64 %src_async, 0
+  br i1 %src_is_async, label %async_await_raw, label %async_check_raw_promise
+
+async_check_raw_promise:
+  %raw2_p = call i64 @tsp_is_promise(i64 %raw2)
+  %raw2_is_p = icmp ne i64 %raw2_p, 0
+  br i1 %raw2_is_p, label %async_mark_source_async, label %async_raw_plain
+
+async_raw_plain:
+  store i64 %raw2, ptr %step_slot
+  br label %async_process_step
+
+async_mark_source_async:
+  store i64 1, ptr %source_async_slot
+  br label %async_await_raw
+
+async_await_raw:
+  %step_a = call i64 @tsp_await_unwrap(i64 %raw2)
+  %sflag = load i64, ptr @.tsp_rejected_flag
+  %srej = icmp ne i64 %sflag, 0
+  br i1 %srej, label %async_reject, label %async_raw_awaited
+async_raw_awaited:
+  store i64 %step_a, ptr %step_slot
+  br label %async_process_step
+
+async_await_step:
+  %stepp = load i64, ptr %pending_val_slot
+  store i64 0, ptr %pending_kind_slot
+  %step_b = call i64 @tsp_await_unwrap(i64 %stepp)
+  %stflag = load i64, ptr @.tsp_rejected_flag
+  %strej = icmp ne i64 %stflag, 0
+  br i1 %strej, label %async_reject, label %async_step_awaited
+async_step_awaited:
+  store i64 %step_b, ptr %step_slot
+  br label %async_process_step
+
+async_process_step:
+  %step = load i64, ptr %step_slot
+  %sp2 = inttoptr i64 %step to ptr
+  %tag2 = load i64, ptr %sp2
+  %done2 = icmp ne i64 %tag2, 0
+  br i1 %done2, label %async_finish, label %async_step_body
+
+async_step_body:
+  %valp2 = getelementptr inbounds i64, ptr %sp2, i64 1
+  %val2 = load i64, ptr %valp2
+  store i64 %val2, ptr %val_slot
+  %src_async2 = load i64, ptr %source_async_slot
+  %src_is_async2 = icmp ne i64 %src_async2, 0
+  br i1 %src_is_async2, label %async_check_value_promise, label %async_maybe_map
+
+async_check_value_promise:
+  %val2_p = call i64 @tsp_is_promise(i64 %val2)
+  %val2_is_p = icmp ne i64 %val2_p, 0
+  br i1 %val2_is_p, label %async_await_value, label %async_maybe_map
+
+async_await_value:
+  %val2_awaited = call i64 @tsp_await_unwrap(i64 %val2)
+  %vflag = load i64, ptr @.tsp_rejected_flag
+  %vrej = icmp ne i64 %vflag, 0
+  br i1 %vrej, label %async_reject, label %async_store_value
+async_store_value:
+  store i64 %val2_awaited, ptr %val_slot
+  br label %async_maybe_map
+
+async_maybe_map:
+  %hasm2 = icmp ne i64 %has_mapper, 0
+  br i1 %hasm2, label %async_map, label %async_push_plain
+
+async_map:
+  %vcur = load i64, ptr %val_slot
+  %i2 = load i64, ptr %ip
+  %b0 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %b1 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 1
+  store i64 %vcur, ptr %b0
+  store i64 %i2, ptr %b1
+  %bp = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %mres = call i64 @tsp_call_handler(i64 %clos, i64 2, ptr %bp)
+  %mres_p = call i64 @tsp_is_promise(i64 %mres)
+  %mres_is_p = icmp ne i64 %mres_p, 0
+  br i1 %mres_is_p, label %async_await_map_res, label %async_push_mapped
+
+async_await_map_res:
+  %mres_val = call i64 @tsp_await_unwrap(i64 %mres)
+  %mrflag = load i64, ptr @.tsp_rejected_flag
+  %mrrej = icmp ne i64 %mrflag, 0
+  br i1 %mrrej, label %async_reject, label %async_push_map_awaited
+async_push_map_awaited:
+  %cur_mr = load ptr, ptr %out_slot
+  %n_mr = call ptr @tsp_array_push(ptr %cur_mr, i64 %mres_val)
+  store ptr %n_mr, ptr %out_slot
+  br label %async_next
+
+async_push_mapped:
+  %cur_mp = load ptr, ptr %out_slot
+  %n_mp = call ptr @tsp_array_push(ptr %cur_mp, i64 %mres)
+  store ptr %n_mp, ptr %out_slot
+  br label %async_next
+
+async_push_plain:
+  %vplain = load i64, ptr %val_slot
+  %cur_pl = load ptr, ptr %out_slot
+  %n_pl = call ptr @tsp_array_push(ptr %cur_pl, i64 %vplain)
+  store ptr %n_pl, ptr %out_slot
+  br label %async_next
+
+async_next:
+  %cni = load i64, ptr %ip
+  %cni1 = add i64 %cni, 1
+  store i64 %cni1, ptr %ip
+  br label %async_loop
+
+async_finish:
+  %out_f = load ptr, ptr %out_slot
+  %out_fw = ptrtoint ptr %out_f to i64
+  %fr = call i64 @tsp_promise_resolve(i64 %out_fw)
+  ret i64 %fr
+
+async_reject:
+  store i64 0, ptr @.tsp_rejected_flag
+  %err2 = load i64, ptr @.tsp_rejected_val
+  %rr = call i64 @tsp_promise_reject(i64 %err2)
+  ret i64 %rr
+}
+
+; IndexedSource class source (Array.IndexedSource). `mode` selects how the
+; length is read: 2 = getter thunk, 3 = field at word offset `length_off`.
+define internal i64 @tsp_array_from_indexed(ptr %src, i64 %mode, ptr %length_thunk, i64 %length_off, ptr %get_thunk, i64 %clos, i64 %has_mapper, i64 %async_hint) {
+entry:
+  %len = alloca i64
+  %srcw = ptrtoint ptr %src to i64
+  %is_field = icmp eq i64 %mode, 3
+  br i1 %is_field, label %len_field, label %len_getter
+len_field:
+  %offp = getelementptr inbounds i64, ptr %src, i64 %length_off
+  %fv = load i64, ptr %offp
+  store i64 %fv, ptr %len
+  br label %len_done
+len_getter:
+  %largv = alloca [1 x i64]
+  %l0 = getelementptr inbounds [1 x i64], ptr %largv, i64 0, i64 0
+  store i64 %srcw, ptr %l0
+  %lp = getelementptr inbounds [1 x i64], ptr %largv, i64 0, i64 0
+  %gv = call i64 %length_thunk(ptr null, i64 1, ptr %lp)
+  store i64 %gv, ptr %len
+  br label %len_done
+len_done:
+  %out0 = call ptr @tsp_array_empty()
+  %out_slot = alloca ptr
+  store ptr %out0, ptr %out_slot
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  %saw_slot = alloca i64
+  store i64 0, ptr %saw_slot
+  %gargv = alloca [2 x i64]
+  %cargv = alloca [2 x i64]
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %total = load i64, ptr %len
+  %more = icmp slt i64 %i, %total
+  br i1 %more, label %body, label %finish
+body:
+  %g0 = getelementptr inbounds [2 x i64], ptr %gargv, i64 0, i64 0
+  %g1 = getelementptr inbounds [2 x i64], ptr %gargv, i64 0, i64 1
+  store i64 %srcw, ptr %g0
+  store i64 %i, ptr %g1
+  %gp = getelementptr inbounds [2 x i64], ptr %gargv, i64 0, i64 0
+  %v = call i64 %get_thunk(ptr null, i64 2, ptr %gp)
+  %hasm = icmp ne i64 %has_mapper, 0
+  br i1 %hasm, label %map, label %push_plain
+map:
+  %c0 = getelementptr inbounds [2 x i64], ptr %cargv, i64 0, i64 0
+  %c1 = getelementptr inbounds [2 x i64], ptr %cargv, i64 0, i64 1
+  store i64 %v, ptr %c0
+  store i64 %i, ptr %c1
+  %cp = getelementptr inbounds [2 x i64], ptr %cargv, i64 0, i64 0
+  %res = call i64 @tsp_call_handler(i64 %clos, i64 2, ptr %cp)
+  %isp = call i64 @tsp_is_promise(i64 %res)
+  %is_prom = icmp ne i64 %isp, 0
+  br i1 %is_prom, label %await_mapped, label %push_mapped
+await_mapped:
+  store i64 1, ptr %saw_slot
+  %unwrapped = call i64 @tsp_await_unwrap(i64 %res)
+  %flag = load i64, ptr @.tsp_rejected_flag
+  %rej = icmp ne i64 %flag, 0
+  br i1 %rej, label %reject, label %push_awaited
+push_awaited:
+  %cur1 = load ptr, ptr %out_slot
+  %n1 = call ptr @tsp_array_push(ptr %cur1, i64 %unwrapped)
+  store ptr %n1, ptr %out_slot
+  br label %next
+push_mapped:
+  %cur2 = load ptr, ptr %out_slot
+  %n2 = call ptr @tsp_array_push(ptr %cur2, i64 %res)
+  store ptr %n2, ptr %out_slot
+  br label %next
+push_plain:
+  %cur3 = load ptr, ptr %out_slot
+  %n3 = call ptr @tsp_array_push(ptr %cur3, i64 %v)
+  store ptr %n3, ptr %out_slot
+  br label %next
 next:
   %ni = add i64 %i, 1
   store i64 %ni, ptr %ip
   br label %loop
-done:
-  %resarr = load ptr, ptr %out_slot
-  %rw = ptrtoint ptr %resarr to i64
-  %p = call i64 @tsp_promise_resolve(i64 %rw)
-  ret i64 %p
+finish:
+  %out_w = load ptr, ptr %out_slot
+  %out_word = ptrtoint ptr %out_w to i64
+  %saw = load i64, ptr %saw_slot
+  %saw_b = icmp ne i64 %saw, 0
+  %hint = icmp ne i64 %async_hint, 0
+  %wrap = or i1 %saw_b, %hint
+  br i1 %wrap, label %wrap_promise, label %plain
+wrap_promise:
+  %prom = call i64 @tsp_promise_resolve(i64 %out_word)
+  ret i64 %prom
+plain:
+  ret i64 %out_word
 reject:
   store i64 0, ptr @.tsp_rejected_flag
   %err = load i64, ptr @.tsp_rejected_val

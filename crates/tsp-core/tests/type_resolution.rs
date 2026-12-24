@@ -173,12 +173,12 @@ import { Array } from "std/collections"
 import type { Promise } from "std/async"
 import type { ClassDeclaration, TypeNode } from "std/ast"
 import { useMacroContext } from "std/ast"
-import { Uint8Array } from "std/binary"
+import { TextEncoding } from "std/encoding"
 
 type Values = Array<Int>
 let pending: Promise<Int>
 let node: TypeNode
-let bytes: Uint8Array
+let encoding: TextEncoding
 macro Inspect(subject: ClassDeclaration): ClassDeclaration {
   const context = useMacroContext()
   return subject
@@ -191,7 +191,7 @@ macro Inspect(subject: ClassDeclaration): ClassDeclaration {
 import { Missing } from "std"
 import { Array } from "std"
 import { TypeNode } from "std/ast"
-import type { setTimeout } from "std/async"
+import type { Base64 } from "std/encoding"
 import { Thing } from "std/core"
 "#,
     );
@@ -206,7 +206,7 @@ import { Thing } from "std/core"
         .any(|message| message.contains("`TypeNode` is a type-only export")));
     assert!(messages
         .iter()
-        .any(|message| message.contains("`setTimeout` is a value-only export")));
+        .any(|message| message.contains("`Base64` is a value-only export")));
     assert!(messages
         .iter()
         .any(|message| message.contains("unknown standard module `std/core`")));

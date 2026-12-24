@@ -48,6 +48,23 @@ fn type_node_name(type_node: &TypeNode) -> Option<String> {
     }
 }
 
+/// Whether a type node names the `Iterator.Object` interface, which receives
+/// runtime-installed iterator helper defaults instead of compile-time bodies.
+pub(crate) fn is_iterator_object_type(type_node: &TypeNode) -> bool {
+    match &type_node.kind {
+        TypeNodeKind::Qualified { name, .. } => {
+            let count = name.segments.len();
+            count >= 2
+                && name.segments[count - 2].name == "Iterator"
+                && name.segments[count - 1].name == "Object"
+        }
+        TypeNodeKind::Parenthesized(inner)
+        | TypeNodeKind::Readonly(inner)
+        | TypeNodeKind::Optional(inner) => is_iterator_object_type(inner),
+        _ => false,
+    }
+}
+
 fn member_name_text(name: &MemberName) -> Option<String> {
     match name {
         MemberName::Identifier(identifier) => Some(identifier.name.clone()),
@@ -169,7 +186,18 @@ impl InterfaceDefaults {
     pub(crate) fn expand_interface_names(&self, implemented: &[TypeNode]) -> Vec<String> {
         let mut result = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut stack: Vec<String> = implemented.iter().filter_map(type_node_name).collect();
+        let mut stack: Vec<String> = Vec::new();
+        for type_node in implemented {
+            if is_iterator_object_type(type_node) {
+                for name in ["IteratorObject", "Iterator", "Iterable", "Disposable"] {
+                    stack.push(name.to_owned());
+                }
+                continue;
+            }
+            if let Some(name) = type_node_name(type_node) {
+                stack.push(name);
+            }
+        }
         while let Some(name) = stack.pop() {
             if !seen.insert(name.clone()) {
                 continue;
@@ -482,18 +510,10 @@ pub(crate) const STD_INTERFACES: &[&str] = &[
     "Iterable",
     "Iterator",
     "ReadonlyArray",
-    "IndexedArraySource",
     "ReadonlyMap",
     "ReadonlySet",
     "ReadonlySetLike",
-    "IteratorObject",
     "Generator",
-    "PromiseCallback",
-    "PromiseResolve",
-    "PromiseReject",
-    "PromiseExecutor",
-    "PromiseWithResolvers",
-    "TimerCallback",
     "Constructor",
     "ArrayLike",
     "TypedArrayIterator",
@@ -597,6 +617,7 @@ fn collect_interface_statements(statements: &[Statement], out: &mut BTreeSet<Str
 pub(crate) fn collect_enum_categories(source_file: &SourceFile) -> HashMap<String, bool> {
     let mut map = HashMap::new();
     map.insert("IteratorResult".to_owned(), true);
+    map.insert("JsonValue".to_owned(), true);
     collect_enum_statements(&source_file.statements, &mut Vec::new(), &mut map);
     map
 }

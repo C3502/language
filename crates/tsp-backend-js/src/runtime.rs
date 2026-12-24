@@ -432,6 +432,9 @@ function %current_fn_targ_d%(index) {
   };
   if (typeof left === "bigint") {
     if (op === "+" && typeof right === "string") return String(left) + right;
+    if (typeof right !== "bigint" && (op === "==" || op === "===" || op === "!=" || op === "!==")) {
+      return op === "!=" || op === "!==";
+    }
     return %int%.binary(op, left, right);
   }
   switch (op) {
@@ -685,6 +688,7 @@ function %current_fn_targ_d%(index) {
                     r#"function %async_gen%(inner) {
   let finished = false;
   const wrapper = {
+    __tsp_async: true,
     async next() {
       if (finished) return %iterator_result%.Done(void 0);
       const step = await inner.next();
@@ -855,13 +859,25 @@ function %current_fn_targ_d%(index) {
     %trap%("iterator.next() did not return an IteratorResult");
   };
   const normalize_limit = (limit) => {
-    const value = typeof limit === "bigint" ? Number(limit) : Number(limit);
-    if (g.Number.isNaN(value)) %trap%("limit must not be NaN");
-    const truncated = value === g.Number.POSITIVE_INFINITY ? value : g.Math.trunc(value);
-    if (truncated < 0) %trap%("limit must be nonnegative");
-    return truncated;
+    if (typeof limit === "bigint") {
+      if (limit < 0n) %trap%("limit must be nonnegative");
+      return limit > 9007199254740991n ? g.Number.POSITIVE_INFINITY : Number(limit);
+    }
+    if (typeof limit !== "number" || !g.Number.isInteger(limit) || limit < 0) {
+      %trap%("limit must be a nonnegative Int");
+    }
+    return limit;
   };
   const normalize_key = (key) => (typeof key === "number" && key === 0) ? 0 : key;
+  const tsp_eq = (left, right) => {
+    if (left === null || left === undefined) return left === right;
+    const kind = typeof left;
+    if ((kind === "object" || kind === "function") &&
+        %iface_has%(left, "Equatable") && typeof left.equals === "function") {
+      return !!left.equals(right);
+    }
+    return left === right;
+  };
   const key_eq = (left, right) => {
     if (left === right) return true;
     if (typeof left === "number" && typeof right === "number") {
@@ -886,10 +902,155 @@ function %current_fn_targ_d%(index) {
     (typeof value === "object" || typeof value === "function") &&
     typeof value.next === "function" &&
     typeof value.iterator === "function" &&
-    typeof value.toArray === "function" &&
     typeof value.map === "function" &&
-    typeof value.filter === "function";
+    typeof value.filter === "function" &&
+    typeof value.flatMap === "function" &&
+    typeof value.take === "function" &&
+    typeof value.drop === "function" &&
+    typeof value.forEach === "function" &&
+    typeof value.reduce === "function" &&
+    typeof value.toArray === "function" &&
+    typeof value.every === "function" &&
+    typeof value.some === "function" &&
+    typeof value.find === "function" &&
+    typeof value.dispose === "function";
   const iter_ifaces = new g.Set(["Iterator", "Iterable", "IteratorObject", "Disposable"]);
+  const make_step = (done, value) => {
+    const result = { done: !!done, value };
+    g.Object.defineProperty(result, "__tsp_tag", {
+      value: done ? %iterator_result%.Done : %iterator_result%.Yield,
+      enumerable: false
+    });
+    g.Object.defineProperty(result, "__tsp_tag_name", {
+      value: done ? "IteratorResult.Done" : "IteratorResult.Yield",
+      enumerable: false
+    });
+    g.Object.defineProperty(result, "__tsp_fields", { value: [value], enumerable: false });
+    return result;
+  };
+  const iter_helpers = {
+    map(mapper) {
+      const source = this;
+      return make_iter((function* () {
+        let index = 0n;
+        for (const value of %iter%(source)) {
+          yield mapper(value, index);
+          index += 1n;
+        }
+      })());
+    },
+    filter(predicate) {
+      const source = this;
+      return make_iter((function* () {
+        let index = 0n;
+        for (const value of %iter%(source)) {
+          if (predicate(value, index)) yield value;
+          index += 1n;
+        }
+      })());
+    },
+    flatMap(mapper) {
+      const source = this;
+      return make_iter((function* () {
+        let index = 0n;
+        for (const value of %iter%(source)) {
+          const inner = mapper(value, index);
+          index += 1n;
+          yield* %iter%(inner);
+        }
+      })());
+    },
+    take(limit) {
+      const source = this;
+      const maximum = normalize_limit(limit);
+      return make_iter((function* () {
+        if (maximum === 0) {
+          if (typeof source.dispose === "function") source.dispose();
+          else if (typeof source.return === "function") source.return();
+          return;
+        }
+        let count = 0;
+        for (const value of %iter%(source)) {
+          yield value;
+          count += 1;
+          if (count >= maximum) return;
+        }
+      })());
+    },
+    drop(limit) {
+      const source = this;
+      const maximum = normalize_limit(limit);
+      return make_iter((function* () {
+        let skipped = 0;
+        for (const value of %iter%(source)) {
+          if (skipped < maximum) {
+            skipped += 1;
+            continue;
+          }
+          yield value;
+        }
+      })());
+    },
+    forEach(procedure) {
+      const source = this;
+      let index = 0n;
+      for (const value of %iter%(source)) {
+        procedure(value, index);
+        index += 1n;
+      }
+    },
+    reduce(reducer, ...rest) {
+      const source = this;
+      const hasInitial = rest.length > 0;
+      let accumulator = hasInitial ? rest[0] : void 0;
+      let hasAccumulator = hasInitial;
+      let index = 0n;
+      for (const value of %iter%(source)) {
+        if (!hasAccumulator) {
+          accumulator = value;
+          hasAccumulator = true;
+          index = 1n;
+          continue;
+        }
+        accumulator = reducer(accumulator, value, index);
+        index += 1n;
+      }
+      if (!hasAccumulator) %trap%("reduce of empty iterator with no initial value");
+      return accumulator;
+    },
+    toArray() {
+      const out = [];
+      for (const value of %iter%(this)) out[out.length] = value;
+      return out;
+    },
+    every(predicate) {
+      const source = this;
+      let index = 0n;
+      for (const value of %iter%(source)) {
+        if (!predicate(value, index)) return false;
+        index += 1n;
+      }
+      return true;
+    },
+    some(predicate) {
+      const source = this;
+      let index = 0n;
+      for (const value of %iter%(source)) {
+        if (predicate(value, index)) return true;
+        index += 1n;
+      }
+      return false;
+    },
+    find(predicate) {
+      const source = this;
+      let index = 0n;
+      for (const value of %iter%(source)) {
+        if (predicate(value, index)) return value;
+        index += 1n;
+      }
+      return void 0;
+    },
+  };
   const make_iter = (inner) => {
     let finished = false;
     const release = () => {
@@ -898,135 +1059,20 @@ function %current_fn_targ_d%(index) {
       if (inner && typeof inner.dispose === "function") inner.dispose();
       else if (inner && typeof inner.return === "function") inner.return();
     };
-    const wrapper = {
-      next() {
-        if (finished) return %iterator_result%.Done(void 0);
-        const step = read_step(inner.next());
-        if (step.done) {
-          finished = true;
-          return %iterator_result%.Done(step.value);
-        }
-        return %iterator_result%.Yield(step.value);
-      },
-      iterator() { return wrapper; },
-      [g.Symbol.iterator]() { return wrapper; },
-      dispose() { release(); },
-      toArray() {
-        const out = [];
-        for (const value of %iter%(wrapper)) out[out.length] = value;
-        return out;
-      },
-      map(mapper) {
-        const source = wrapper;
-        return make_iter((function* () {
-          let index = 0n;
-          for (const value of %iter%(source)) {
-            yield mapper(value, index);
-            index += 1n;
-          }
-        })());
-      },
-      filter(predicate) {
-        const source = wrapper;
-        return make_iter((function* () {
-          let index = 0n;
-          for (const value of %iter%(source)) {
-            if (predicate(value, index)) yield value;
-            index += 1n;
-          }
-        })());
-      },
-      flatMap(mapper) {
-        const source = wrapper;
-        return make_iter((function* () {
-          let index = 0n;
-          for (const value of %iter%(source)) {
-            const inner = mapper(value, index);
-            index += 1n;
-            yield* %iter%(inner);
-          }
-        })());
-      },
-      take(limit) {
-        const source = wrapper;
-        const maximum = normalize_limit(limit);
-        return make_iter((function* () {
-          if (maximum === 0) {
-            source.dispose();
-            return;
-          }
-          let count = 0;
-          for (const value of %iter%(source)) {
-            yield value;
-            count += 1;
-            if (count >= maximum) return;
-          }
-        })());
-      },
-      drop(limit) {
-        const source = wrapper;
-        const maximum = normalize_limit(limit);
-        return make_iter((function* () {
-          let skipped = 0;
-          for (const value of %iter%(source)) {
-            if (skipped < maximum) {
-              skipped += 1;
-              continue;
-            }
-            yield value;
-          }
-        })());
-      },
-      forEach(procedure) {
-        let index = 0n;
-        for (const value of %iter%(wrapper)) {
-          procedure(value, index);
-          index += 1n;
-        }
-      },
-      find(predicate) {
-        let index = 0n;
-        for (const value of %iter%(wrapper)) {
-          if (predicate(value, index)) return value;
-          index += 1n;
-        }
-        return void 0;
-      },
-      some(predicate) {
-        let index = 0n;
-        for (const value of %iter%(wrapper)) {
-          if (predicate(value, index)) return true;
-          index += 1n;
-        }
-        return false;
-      },
-      every(predicate) {
-        let index = 0n;
-        for (const value of %iter%(wrapper)) {
-          if (!predicate(value, index)) return false;
-          index += 1n;
-        }
-        return true;
-      },
-      reduce(reducer, ...rest) {
-        const hasInitial = rest.length > 0;
-        let accumulator = hasInitial ? rest[0] : void 0;
-        let hasAccumulator = hasInitial;
-        let index = 0n;
-        for (const value of %iter%(wrapper)) {
-          if (!hasAccumulator) {
-            accumulator = value;
-            hasAccumulator = true;
-            index = 1n;
-            continue;
-          }
-          accumulator = reducer(accumulator, value, index);
-          index += 1n;
-        }
-        if (!hasAccumulator) %trap%("reduce of empty iterator with no initial value");
-        return accumulator;
-      },
+    const wrapper = g.Object.create(iter_helpers);
+    wrapper.next = function () {
+      if (finished) return make_step(true, void 0);
+      const step = read_step(inner.next());
+      if (step.done) {
+        finished = true;
+        return make_step(true, step.value);
+      }
+      return make_step(false, step.value);
     };
+    wrapper.iterator = function () { return wrapper; };
+    wrapper.dispose = function () { release(); };
+    if (g.Symbol.iterator !== undefined) wrapper[g.Symbol.iterator] = function () { return wrapper; };
+    if (g.Symbol.dispose !== undefined) wrapper[g.Symbol.dispose] = function () { release(); };
     g.Object.defineProperty(wrapper, %ifaces%, { value: iter_ifaces, configurable: true });
     return wrapper;
   };
@@ -1035,10 +1081,32 @@ function %current_fn_targ_d%(index) {
       g.Object.defineProperty(target, %ifaces%, { value: new g.Set(names), configurable: true });
     }
   };
+  const install_iterator_defaults = (proto) => {
+    if (proto === null || proto === undefined) return;
+    const define = (key, value) => {
+      g.Object.defineProperty(proto, key, { value, configurable: true, writable: true });
+    };
+    for (const key of g.Object.keys(iter_helpers)) {
+      if (typeof proto[key] !== "function") define(key, iter_helpers[key]);
+    }
+    if (typeof proto.iterator !== "function") define("iterator", function () { return this; });
+    if (g.Symbol.iterator !== undefined && typeof proto[g.Symbol.iterator] !== "function") {
+      define(g.Symbol.iterator, function () { return this; });
+    }
+    if (typeof proto.dispose !== "function") {
+      define("dispose", function () {
+        if (typeof this.return === "function") return this.return();
+      });
+    }
+    if (g.Symbol.dispose !== undefined && typeof proto[g.Symbol.dispose] !== "function") {
+      define(g.Symbol.dispose, function () { return this.dispose(); });
+    }
+  };
   const Iterator = function Iterator() {};
   g.Object.defineProperty(Iterator, g.Symbol.hasInstance, {
     value: (value) => %iface_has%(value, "Iterator"),
   });
+  Iterator.installDefaults = install_iterator_defaults;
   Iterator.from = function (source) {
     if (source === null || source === undefined) {
       %trap%("Iterator.from requires an iterable or iterator");
@@ -1046,13 +1114,20 @@ function %current_fn_targ_d%(index) {
     let cursor;
     if (typeof source === "string") {
       cursor = source[g.Symbol.iterator]();
-    } else if (typeof source.iterator === "function") {
-      cursor = source.iterator();
-    } else if (typeof source.next === "function") {
-      cursor = source;
     } else {
-      %trap%("Iterator.from requires an iterable or iterator");
+      const kind = typeof source;
+      if (kind !== "object" && kind !== "function") {
+        %trap%("Iterator.from requires an iterable or iterator");
+      }
+      if (typeof source.iterator === "function") cursor = source.iterator();
+      else if (typeof source.next === "function") cursor = source;
+      else if (g.Symbol.iterator !== undefined && typeof source[g.Symbol.iterator] === "function") {
+        cursor = source[g.Symbol.iterator]();
+      } else {
+        %trap%("Iterator.from requires an iterable or iterator");
+      }
     }
+    if (cursor === null || cursor === undefined) %trap%("iterator() did not return an iterator");
     if (has_helpers(cursor)) return cursor;
     return make_iter(cursor);
   };
@@ -1062,8 +1137,15 @@ function %current_fn_targ_d%(index) {
         %trap%("Iterator.concat requires iterable sources");
       }
       if (typeof source === "string") return source[g.Symbol.iterator]();
+      const kind = typeof source;
+      if (kind !== "object" && kind !== "function") {
+        %trap%("Iterator.concat requires iterable sources");
+      }
       if (typeof source.iterator === "function") return source.iterator();
       if (typeof source.next === "function") return source;
+      if (g.Symbol.iterator !== undefined && typeof source[g.Symbol.iterator] === "function") {
+        return source[g.Symbol.iterator]();
+      }
       %trap%("Iterator.concat requires iterable sources");
     };
     return make_iter((function* () {
@@ -1090,13 +1172,22 @@ function %current_fn_targ_d%(index) {
   };
   const read_set_like_size = (other) => {
     if (other === null || other === undefined) %trap%("set-like operand is nullish");
-    return Number(other.size);
+    const raw = other.size;
+    if (typeof raw === "bigint") {
+      if (raw < 0n) %trap%("set-like size must be nonnegative");
+      return raw > 9007199254740991n ? g.Number.POSITIVE_INFINITY : Number(raw);
+    }
+    if (typeof raw === "number") {
+      if (!g.Number.isInteger(raw) || raw < 0) %trap%("set-like size must be nonnegative");
+      return raw;
+    }
+    %trap%("set-like size must be a nonnegative Int");
   };
   class TSPSet {
     constructor(iterable) {
       this._entries = [];
       this._size = 0;
-      if (iterable !== null && iterable !== undefined) {
+      if (iterable !== void 0) {
         for (const value of %iter%(iterable)) this.add(value);
       }
     }
@@ -1128,6 +1219,13 @@ function %current_fn_targ_d%(index) {
       return true;
     }
     has(value) { return this._find(normalize_key(value)) >= 0; }
+    clone() {
+      const copy = new TSPSet();
+      for (const entry of this._entries) {
+        if (entry.active) copy.add(entry.value);
+      }
+      return copy;
+    }
     entries() {
       const self = this;
       return make_iter((function* () {
@@ -1236,12 +1334,14 @@ function %current_fn_targ_d%(index) {
       return result;
     }
   }
-  define_ifaces(TSPSet.prototype, ["Iterable", "ReadonlySet", "Equatable"]);
+  define_ifaces(TSPSet.prototype, [
+    "Iterable", "ReadonlySet", "ReadonlySetLike", "Equatable", "Cloneable"
+  ]);
   class TSPMap {
     constructor(iterable) {
       this._entries = [];
       this._size = 0;
-      if (iterable !== null && iterable !== undefined) {
+      if (iterable !== void 0) {
         for (const pair of %iter%(iterable)) this.set(pair[0], pair[1]);
       }
     }
@@ -1269,6 +1369,13 @@ function %current_fn_targ_d%(index) {
       return index < 0 ? undefined : this._entries[index].value;
     }
     has(key) { return this._find(normalize_key(key)) >= 0; }
+    clone() {
+      const copy = new TSPMap();
+      for (const entry of this._entries) {
+        if (entry.active) copy.set(entry.key, entry.value);
+      }
+      return copy;
+    }
     set(key, value) {
       const normalized = normalize_key(key);
       const index = this._find(normalized);
@@ -1361,7 +1468,9 @@ function %current_fn_targ_d%(index) {
       return map;
     }
   }
-  define_ifaces(TSPMap.prototype, ["Iterable", "IndexReadable", "ReadonlyMap", "Equatable"]);
+  define_ifaces(TSPMap.prototype, [
+    "Iterable", "ReadonlyMap", "ReadonlySetLike", "Equatable", "Cloneable"
+  ]);
   const patch = (target, name, value) => {
     if (target && !g.Object.prototype.hasOwnProperty.call(target, name)) {
       g.Object.defineProperty(target, name, { value, configurable: true, writable: true });
@@ -1481,6 +1590,68 @@ function %current_fn_targ_d%(index) {
     if (left > right) return 2;
     return 1;
   };
+  const ordering_sign = (order) => {
+    if (order === 0 || order === 0n) return -1;
+    if (order === 1 || order === 1n) return 0;
+    if (order === 2 || order === 2n) return 1;
+    %trap%("comparator must return a valid Ordering");
+  };
+  const natural_compare = (left, right) => {
+    if (left === right) return 0;
+    const leftKind = typeof left;
+    const rightKind = typeof right;
+    if (leftKind === "bigint" && rightKind === "bigint") {
+      return left < right ? -1 : left > right ? 1 : 0;
+    }
+    if (leftKind === "number" && rightKind === "number") {
+      if (left < right) return -1;
+      if (left > right) return 1;
+      return 0;
+    }
+    if (leftKind === "string" && rightKind === "string") {
+      return left < right ? -1 : left > right ? 1 : 0;
+    }
+    if ((leftKind === "object" || leftKind === "function") &&
+        %iface_has%(left, "Comparable") && typeof left.compareTo === "function") {
+      return ordering_sign(left.compareTo(right));
+    }
+    %trap%("sort without a comparator requires Comparable elements");
+  };
+  const search_same_value_zero = (left, right) => {
+    if (typeof left === "number" && typeof right === "number") {
+      if (left !== left && right !== right) return true;
+    }
+    return tsp_eq(left, right);
+  };
+  const normalize_search_start = (value, length, hasValue) => {
+    if (!hasValue || value === void 0) return 0;
+    let index = asNumber(value);
+    if (g.Number.isNaN(index)) index = 0;
+    else if (index === g.Number.POSITIVE_INFINITY) return length;
+    else if (index === g.Number.NEGATIVE_INFINITY) return 0;
+    else index = g.Math.trunc(index);
+    if (index >= 0) return index;
+    return g.Math.max(length + index, 0);
+  };
+  const normalize_search_end = (value, length, hasValue) => {
+    if (!hasValue || value === void 0) return length - 1;
+    let index = asNumber(value);
+    if (g.Number.isNaN(index)) index = 0;
+    else if (index === g.Number.POSITIVE_INFINITY) return length - 1;
+    else if (index === g.Number.NEGATIVE_INFINITY) return -1;
+    else index = g.Math.trunc(index);
+    if (index >= 0) return g.Math.min(index, length - 1);
+    return length + index;
+  };
+  const array_first_index = (array, value, fromIndex) => {
+    const length = array.length;
+    let index = normalize_search_start(fromIndex, length, fromIndex !== void 0);
+    while (index < length) {
+      if (index in array && tsp_eq(array[index], value)) return g.BigInt(index);
+      index += 1;
+    }
+    return -1n;
+  };
   const nativeBigIntToString = g.BigInt.prototype.toString;
   const nativeNumberToExponential = g.Number.prototype.toExponential;
   const nativeNumberToFixed = g.Number.prototype.toFixed;
@@ -1522,8 +1693,22 @@ function %current_fn_targ_d%(index) {
   const nativeArrayIndexOf = g.Array.prototype.indexOf;
   const nativeArrayLastIndexOf = g.Array.prototype.lastIndexOf;
   const nativeArraySplice = g.Array.prototype.splice;
-  const nativeMathImul = g.Math.imul;
-  const nativeMathClz32 = g.Math.clz32;
+  const nativeArrayMap = g.Array.prototype.map;
+  const nativeArrayFilter = g.Array.prototype.filter;
+  const nativeArrayForEach = g.Array.prototype.forEach;
+  const nativeArraySome = g.Array.prototype.some;
+  const nativeArrayEvery = g.Array.prototype.every;
+  const nativeArrayFind = g.Array.prototype.find;
+  const nativeArrayFindIndex = g.Array.prototype.findIndex;
+  const nativeArrayFindLast = g.Array.prototype.findLast;
+  const nativeArrayFindLastIndex = g.Array.prototype.findLastIndex;
+  const nativeArrayFlatMap = g.Array.prototype.flatMap;
+  const nativeArrayReduce = g.Array.prototype.reduce;
+  const nativeArrayReduceRight = g.Array.prototype.reduceRight;
+  const nativeArrayEntries = g.Array.prototype.entries;
+  const nativeArrayKeys = g.Array.prototype.keys;
+  const nativeArrayValues = g.Array.prototype.values;
+  const nativeArrayIterator = g.Array.prototype[g.Symbol.iterator];
   const nativeRegExpEscape = g.RegExp.escape;
   replace(g.BigInt.prototype, "toString", function (radix) {
     const base = radix === void 0 ? void 0 : asNumber(radix);
@@ -1731,93 +1916,239 @@ function %current_fn_targ_d%(index) {
   replace(g.Array.prototype, "unshift", function (...items) {
     return g.BigInt(nativeArrayUnshift.apply(this, items));
   });
-  replace(g.Array, "fromAsync", function (items, mapper) {
-    return new TSPPromise((resolve, reject) => {
-      const run = async () => {
-        const hasMapper = typeof mapper === "function";
-        const limit = 4294967295;
-        const out = [];
-        const append = (value) => {
-          if (out.length >= limit) throw new g.Error("array length limit exceeded");
-          out[out.length] = value;
-        };
-        try {
-          if (typeof items === "string") {
-            let index = 0n;
-            for (const codePoint of items) {
-              let value = codePoint;
-              if (hasMapper) value = (await await_value(mapper(value, index))).value;
-              append(value);
-              index += 1n;
-            }
-            resolve(out);
-            return;
-          }
-          if (items === null || items === undefined) {
-            throw new g.Error("cannot collect a nullish value");
-          }
-          if (typeof items.iterator === "function" || typeof items.next === "function") {
-            const cursor = typeof items.iterator === "function" ? items.iterator() : items;
-            let index = 0n;
-            let exhausted = false;
-            try {
-              while (true) {
-                const step = read_step((await await_value(cursor.next())).value);
-                if (step.done) {
-                  exhausted = true;
-                  break;
-                }
-                let value = (await await_value(step.value)).value;
-                if (hasMapper) value = (await await_value(mapper(value, index))).value;
-                append(value);
-                index += 1n;
-              }
-            } catch (error) {
-              const release = !exhausted && cursor
-                ? (typeof cursor.dispose === "function"
-                    ? () => cursor.dispose()
-                    : (typeof cursor.return === "function" ? () => cursor.return() : null))
-                : null;
-              if (release !== null) {
-                try {
-                  (await await_value(release())).value;
-                } catch (releaseError) {
-                  throw releaseError;
-                }
-              }
-              throw error;
-            }
-            resolve(out);
-            return;
-          }
-          const rawLength = items.length;
-          const length = typeof rawLength === "bigint" ? Number(rawLength) : Number(rawLength);
-          if (!g.Number.isFinite(length) || length < 0 || g.Math.trunc(length) !== length) {
-            throw new g.Error("invalid array source length");
-          }
-          if (length > limit) throw new g.Error("array length limit exceeded");
-          let index = 0n;
-          for (let position = 0; position < length; position += 1) {
-            const raw = typeof items.get === "function" ? items.get(index) : items[position];
-            let value = (await await_value(raw)).value;
-            if (hasMapper) value = (await await_value(mapper(value, index))).value;
-            append(value);
-            index += 1n;
-          }
-          resolve(out);
-        } catch (error) {
-          if (%is_trap%(error)) throw error;
-          reject(error);
+  replace(g.Array, "from", function (items, mapper) {
+    if (items === null || items === undefined) {
+      %trap%("Array.from requires an iterable or indexed source");
+    }
+    const hasMapper = typeof mapper === "function";
+    const limit = 4294967295;
+    const append = (out, value) => {
+      if (out.length >= limit) throw new g.Error("array length limit exceeded");
+      out[out.length] = value;
+    };
+    const is_promise = (value) => value instanceof BasePromise;
+    const settle = async (value) =>
+      is_promise(value) ? (await await_value(value)).value : value;
+    const read_length = (source) => {
+      const raw = source.length;
+      if (typeof raw === "bigint") {
+        if (raw < 0n || raw > 4294967295n) %trap%("invalid array source length");
+        return Number(raw);
+      }
+      if (typeof raw === "number") {
+        if (!g.Number.isFinite(raw) || raw < 0 || g.Math.trunc(raw) !== raw) {
+          %trap%("invalid array source length");
         }
-      };
-      run().catch((error) => {
+        if (raw > limit) %trap%("invalid array source length");
+        return raw;
+      }
+      %trap%("invalid array source length");
+    };
+
+    let cursor = null;
+    let sourceAsync = false;
+    let indexed = null;
+    let indexedLength = 0;
+    let position = 0;
+    let kind = "";
+
+    if (typeof items === "string") {
+      kind = "string";
+    } else if (g.Array.isArray(items)) {
+      kind = "array";
+    } else {
+      const itemKind = typeof items;
+      if (itemKind !== "object" && itemKind !== "function") {
+        %trap%("Array.from requires an iterable or indexed source");
+      }
+      if (typeof items.iterator === "function") {
+        kind = "cursor";
+        cursor = items.iterator();
+        if (cursor === null || cursor === undefined) {
+          %trap%("iterator() did not return an iterator");
+        }
+        sourceAsync = items.__tsp_async === true || cursor.__tsp_async === true;
+      } else if (typeof items.next === "function") {
+        kind = "cursor";
+        cursor = items;
+        sourceAsync = items.__tsp_async === true;
+      } else if (
+        g.Symbol.asyncIterator !== undefined &&
+        typeof items[g.Symbol.asyncIterator] === "function"
+      ) {
+        kind = "cursor";
+        cursor = items[g.Symbol.asyncIterator]();
+        if (cursor === null || cursor === undefined) {
+          %trap%("Symbol.asyncIterator() did not return an iterator");
+        }
+        sourceAsync = true;
+      } else if (
+        g.Symbol.iterator !== undefined &&
+        typeof items[g.Symbol.iterator] === "function"
+      ) {
+        kind = "cursor";
+        cursor = items[g.Symbol.iterator]();
+        if (cursor === null || cursor === undefined) {
+          %trap%("Symbol.iterator() did not return an iterator");
+        }
+      } else if (
+        typeof items.get === "function" ||
+        typeof items.length === "bigint" ||
+        typeof items.length === "number"
+      ) {
+        kind = "indexed";
+        indexed = items;
+        indexedLength = read_length(items);
+      } else {
+        %trap%("Array.from requires an iterable or indexed source");
+      }
+    }
+
+    const next_raw = () => {
+      if (kind === "string") {
+        if (position >= items.length) return { done: true, value: void 0 };
+        const codePoint = items.codePointAt(position);
+        const character = g.String.fromCodePoint(codePoint);
+        position += codePoint > 0xffff ? 2 : 1;
+        return { done: false, value: character };
+      }
+      if (kind === "array") {
+        if (position >= items.length) return { done: true, value: void 0 };
+        const value = items[position];
+        position += 1;
+        return { done: false, value };
+      }
+      if (kind === "indexed") {
+        if (position >= indexedLength) return { done: true, value: void 0 };
+        const at = position;
+        position += 1;
+        if (typeof indexed.get === "function") {
+          return { done: false, value: indexed.get(g.BigInt(at)) };
+        }
+        return { done: false, value: indexed[at] };
+      }
+      return cursor.next();
+    };
+
+    const release = async (wait) => {
+      if (cursor === null || cursor === undefined) return;
+      let released;
+      if (typeof cursor.dispose === "function") released = cursor.dispose();
+      else if (typeof cursor.return === "function") released = cursor.return();
+      else return;
+      if (wait && is_promise(released)) await await_value(released);
+    };
+
+    const release_sync = () => {
+      if (cursor === null || cursor === undefined) return;
+      if (typeof cursor.dispose === "function") cursor.dispose();
+      else if (typeof cursor.return === "function") cursor.return();
+    };
+
+    const collect_async = (out, indexRef, pending) => new TSPPromise((resolve, reject) => {
+      let exhausted = false;
+      const sendError = (error) => {
         if (%is_trap%(error)) {
           g.setTimeout(() => { throw error; }, 0);
         } else {
           reject(error);
         }
-      });
+      };
+      const run = async () => {
+        let nextPending = pending;
+        try {
+          while (true) {
+            if (nextPending && nextPending.kind === "mapped") {
+              const mapped = (await await_value(nextPending.promise)).value;
+              nextPending = undefined;
+              append(out, mapped);
+              indexRef.value += 1n;
+              continue;
+            }
+            let step;
+            if (nextPending && nextPending.kind === "step") {
+              step = read_step((await await_value(nextPending.promise)).value);
+              nextPending = undefined;
+              sourceAsync = true;
+            } else if (sourceAsync) {
+              step = read_step((await await_value(next_raw())).value);
+            } else {
+              const raw = next_raw();
+              if (is_promise(raw)) {
+                step = read_step((await await_value(raw)).value);
+                sourceAsync = true;
+              } else {
+                step = read_step(raw);
+              }
+            }
+            if (step.done) {
+              exhausted = true;
+              break;
+            }
+            let value = step.value;
+            if (sourceAsync) value = await settle(value);
+            let mapped = value;
+            if (hasMapper) {
+              const result = mapper(value, indexRef.value);
+              mapped = is_promise(result) ? (await await_value(result)).value : result;
+            }
+            append(out, mapped);
+            indexRef.value += 1n;
+          }
+          resolve(out);
+        } catch (error) {
+          if (!exhausted && cursor !== null && cursor !== undefined) {
+            try {
+              await release(true);
+            } catch (releaseError) {
+              sendError(releaseError);
+              return;
+            }
+          }
+          sendError(error);
+        }
+      };
+      run().catch((error) => sendError(error));
     });
+
+    const out = [];
+    const indexRef = { value: 0n };
+    while (true) {
+      let raw;
+      let step;
+      try {
+        raw = next_raw();
+        if (is_promise(raw)) {
+          return collect_async(out, indexRef, { kind: "step", promise: raw });
+        }
+        step = read_step(raw);
+      } catch (error) {
+        try { release_sync(); } catch (_) {}
+        throw error;
+      }
+      if (step.done) return out;
+      let value = step.value;
+      if (hasMapper) {
+        let mapped;
+        try {
+          mapped = mapper(value, indexRef.value);
+        } catch (error) {
+          try { release_sync(); } catch (_) {}
+          throw error;
+        }
+        if (is_promise(mapped)) {
+          return collect_async(out, indexRef, { kind: "mapped", promise: mapped });
+        }
+        value = mapped;
+      }
+      try {
+        append(out, value);
+      } catch (error) {
+        try { release_sync(); } catch (_) {}
+        throw error;
+      }
+      indexRef.value += 1n;
+    }
   });
   replace(g.Array.prototype, "at", function (index) {
     return nativeArrayAt.call(this, asNumber(index));
@@ -1830,11 +2161,29 @@ function %current_fn_targ_d%(index) {
     );
   });
   replace(g.Array.prototype, "flat", function (depth) {
-    return nativeArrayFlat.call(this, depth === void 0 ? void 0 : asNumber(depth));
+    if (depth === void 0) return nativeArrayFlat.call(this, g.Number.POSITIVE_INFINITY);
+    const value = asNumber(depth);
+    if (typeof value !== "number" || !g.Number.isInteger(value) || value < 0) {
+      %trap%("flat depth must be a nonnegative Int");
+    }
+    return nativeArrayFlat.call(this, value);
   });
   replace(g.Array.prototype, "sort", function (compareFn) {
-    if (typeof compareFn !== "function") return nativeArraySort.call(this);
-    return nativeArraySort.call(this, (left, right) => asNumber(compareFn(left, right)));
+    if (typeof compareFn !== "function") {
+      nativeArraySort.call(this, (left, right) => natural_compare(left, right));
+    } else {
+      nativeArraySort.call(this, (left, right) => ordering_sign(compareFn(left, right)));
+    }
+    return this;
+  });
+  replace(g.Array.prototype, "toSorted", function (compareFn) {
+    const copy = nativeArraySlice.call(this, 0);
+    if (typeof compareFn !== "function") {
+      nativeArraySort.call(copy, (left, right) => natural_compare(left, right));
+    } else {
+      nativeArraySort.call(copy, (left, right) => ordering_sign(compareFn(left, right)));
+    }
+    return copy;
   });
   replace(g.Array.prototype, "copyWithin", function (target, start, end) {
     return nativeArrayCopyWithin.call(
@@ -1864,24 +2213,169 @@ function %current_fn_targ_d%(index) {
     );
   });
   replace(g.Array.prototype, "includes", function (value, fromIndex) {
-    return nativeArrayIncludes.call(
-      this,
-      value,
-      fromIndex === void 0 ? void 0 : asNumber(fromIndex)
-    );
+    const length = this.length;
+    let index = normalize_search_start(fromIndex, length, fromIndex !== void 0);
+    while (index < length) {
+      if (index in this && search_same_value_zero(this[index], value)) return true;
+      index += 1;
+    }
+    return false;
   });
   replace(g.Array.prototype, "indexOf", function (value, fromIndex) {
-    return g.BigInt(nativeArrayIndexOf.call(
-      this,
-      value,
-      fromIndex === void 0 ? void 0 : asNumber(fromIndex)
-    ));
+    return array_first_index(this, value, fromIndex);
+  });
+  replace(g.Array.prototype, "firstIndexOf", function (value, fromIndex) {
+    return array_first_index(this, value, fromIndex);
   });
   replace(g.Array.prototype, "lastIndexOf", function (value, fromIndex) {
-    const index = fromIndex === void 0
-      ? nativeArrayLastIndexOf.call(this, value)
-      : nativeArrayLastIndexOf.call(this, value, asNumber(fromIndex));
-    return g.BigInt(index);
+    const length = this.length;
+    let index = normalize_search_end(fromIndex, length, fromIndex !== void 0);
+    while (index >= 0) {
+      if (index in this && tsp_eq(this[index], value)) return g.BigInt(index);
+      index -= 1;
+    }
+    return -1n;
+  });
+  replace(g.Array.prototype, "clone", function () {
+    return nativeArraySlice.call(this, 0);
+  });
+  replace(g.Array.prototype, "map", function (callback) {
+    return nativeArrayMap.call(
+      this,
+      (value, index, array) => callback(value, g.BigInt(index), array)
+    );
+  });
+  replace(g.Array.prototype, "filter", function (callback) {
+    return nativeArrayFilter.call(
+      this,
+      (value, index, array) => callback(value, g.BigInt(index), array)
+    );
+  });
+  replace(g.Array.prototype, "forEach", function (callback) {
+    nativeArrayForEach.call(
+      this,
+      (value, index, array) => callback(value, g.BigInt(index), array)
+    );
+  });
+  replace(g.Array.prototype, "some", function (callback) {
+    return nativeArraySome.call(
+      this,
+      (value, index, array) => callback(value, g.BigInt(index), array)
+    );
+  });
+  replace(g.Array.prototype, "every", function (callback) {
+    return nativeArrayEvery.call(
+      this,
+      (value, index, array) => callback(value, g.BigInt(index), array)
+    );
+  });
+  replace(g.Array.prototype, "flatMap", function (callback) {
+    return nativeArrayFlatMap.call(
+      this,
+      (value, index, array) => callback(value, g.BigInt(index), array)
+    );
+  });
+  replace(g.Array.prototype, "find", function (predicate) {
+    return nativeArrayFind.call(
+      this,
+      (value, index, array) => predicate(value, g.BigInt(index), array)
+    );
+  });
+  replace(g.Array.prototype, "findIndex", function (predicate) {
+    return g.BigInt(nativeArrayFindIndex.call(
+      this,
+      (value, index, array) => predicate(value, g.BigInt(index), array)
+    ));
+  });
+  replace(g.Array.prototype, "findFirst", function (predicate) {
+    return nativeArrayFind.call(
+      this,
+      (value, index, array) => predicate(value, g.BigInt(index), array)
+    );
+  });
+  replace(g.Array.prototype, "findFirstIndex", function (predicate) {
+    return g.BigInt(nativeArrayFindIndex.call(
+      this,
+      (value, index, array) => predicate(value, g.BigInt(index), array)
+    ));
+  });
+  replace(g.Array.prototype, "findLast", function (predicate) {
+    if (typeof nativeArrayFindLast === "function") {
+      return nativeArrayFindLast.call(
+        this,
+        (value, index, array) => predicate(value, g.BigInt(index), array)
+      );
+    }
+    for (let index = this.length - 1; index >= 0; index -= 1) {
+      if (index in this && predicate(this[index], g.BigInt(index), this)) return this[index];
+    }
+    return void 0;
+  });
+  replace(g.Array.prototype, "findLastIndex", function (predicate) {
+    if (typeof nativeArrayFindLastIndex === "function") {
+      return g.BigInt(nativeArrayFindLastIndex.call(
+        this,
+        (value, index, array) => predicate(value, g.BigInt(index), array)
+      ));
+    }
+    for (let index = this.length - 1; index >= 0; index -= 1) {
+      if (index in this && predicate(this[index], g.BigInt(index), this)) return g.BigInt(index);
+    }
+    return -1n;
+  });
+  replace(g.Array.prototype, "reduce", function (callback, ...rest) {
+    const length = this.length;
+    let index = 0;
+    let accumulator;
+    let hasAccumulator = rest.length > 0;
+    if (hasAccumulator) {
+      accumulator = rest[0];
+    } else {
+      while (index < length) {
+        if (index in this) {
+          accumulator = this[index];
+          index += 1;
+          hasAccumulator = true;
+          break;
+        }
+        index += 1;
+      }
+      if (!hasAccumulator) %trap%("reduce of empty array with no initial value");
+    }
+    while (index < length) {
+      if (index in this) {
+        accumulator = callback(accumulator, this[index], g.BigInt(index), this);
+      }
+      index += 1;
+    }
+    return accumulator;
+  });
+  replace(g.Array.prototype, "reduceRight", function (callback, ...rest) {
+    const length = this.length;
+    let index = length - 1;
+    let accumulator;
+    let hasAccumulator = rest.length > 0;
+    if (hasAccumulator) {
+      accumulator = rest[0];
+    } else {
+      while (index >= 0) {
+        if (index in this) {
+          accumulator = this[index];
+          index -= 1;
+          hasAccumulator = true;
+          break;
+        }
+        index -= 1;
+      }
+      if (!hasAccumulator) %trap%("reduceRight of empty array with no initial value");
+    }
+    while (index >= 0) {
+      if (index in this) {
+        accumulator = callback(accumulator, this[index], g.BigInt(index), this);
+      }
+      index -= 1;
+    }
+    return accumulator;
   });
   replace(g.Array.prototype, "splice", function (start, deleteCount, ...items) {
     return nativeArraySplice.call(
@@ -1905,57 +2399,68 @@ function %current_fn_targ_d%(index) {
     }
     this[index] = value;
   });
-  replace(g.Math, "imul", function (left, right) {
-    return g.BigInt(nativeMathImul(asNumber(left), asNumber(right)));
+  replace(g.Array.prototype, "iterator", function () {
+    return make_iter(nativeArrayIterator.call(this));
   });
-  replace(g.Math, "clz32", function (value) {
-    return g.BigInt(nativeMathClz32(asNumber(value)));
+  replace(g.Array.prototype, "values", function () {
+    return make_iter(nativeArrayIterator.call(this));
   });
-  const array_iterator = g.Array.prototype[g.Symbol.iterator];
-  patch(g.Array.prototype, "iterator", function () {
-    return make_iter(array_iterator.call(this));
+  replace(g.Array.prototype, "entries", function () {
+    const self = this;
+    return make_iter((function* () {
+      for (let index = 0; index < self.length; index += 1) {
+        yield [g.BigInt(index), self[index]];
+      }
+    })());
   });
-  patch(g.Array.prototype, "values", function () {
-    return make_iter(array_iterator.call(this));
-  });
-  const array_entries = g.Array.prototype.entries;
-  patch(g.Array.prototype, "entries", function () {
-    return make_iter(array_entries.call(this));
-  });
-  const array_keys = g.Array.prototype.keys;
-  patch(g.Array.prototype, "keys", function () {
-    return make_iter(array_keys.call(this));
+  replace(g.Array.prototype, "keys", function () {
+    const self = this;
+    return make_iter((function* () {
+      for (let index = 0; index < self.length; index += 1) {
+        yield g.BigInt(index);
+      }
+    })());
   });
   const map_entries = g.Map.prototype.entries;
   const map_keys = g.Map.prototype.keys;
   const map_values = g.Map.prototype.values;
-  patch(g.Map.prototype, "iterator", function () { return make_iter(map_entries.call(this)); });
-  patch(g.Map.prototype, "entries", function () { return make_iter(map_entries.call(this)); });
-  patch(g.Map.prototype, "keys", function () { return make_iter(map_keys.call(this)); });
-  patch(g.Map.prototype, "values", function () { return make_iter(map_values.call(this)); });
+  replace(g.Map.prototype, "iterator", function () { return make_iter(map_entries.call(this)); });
+  replace(g.Map.prototype, "entries", function () { return make_iter(map_entries.call(this)); });
+  replace(g.Map.prototype, "keys", function () { return make_iter(map_keys.call(this)); });
+  replace(g.Map.prototype, "values", function () { return make_iter(map_values.call(this)); });
   const set_values = g.Set.prototype.values;
-  patch(g.Set.prototype, "iterator", function () { return make_iter(set_values.call(this)); });
-  patch(g.Set.prototype, "values", function () { return make_iter(set_values.call(this)); });
-  patch(g.Set.prototype, "keys", function () { return make_iter(set_values.call(this)); });
+  replace(g.Set.prototype, "iterator", function () { return make_iter(set_values.call(this)); });
+  replace(g.Set.prototype, "values", function () { return make_iter(set_values.call(this)); });
+  replace(g.Set.prototype, "keys", function () { return make_iter(set_values.call(this)); });
+  replace(g.Set.prototype, "entries", function () {
+    const self = this;
+    return make_iter((function* () {
+      for (const value of set_values.call(self)) yield [value, value];
+    })());
+  });
   const tag = (target, names) => {
     if (target && !target[%ifaces%]) {
       g.Object.defineProperty(target, %ifaces%, { value: new g.Set(names), configurable: true });
     }
   };
-  tag(g.Array.prototype, ["Iterable", "IndexReadable", "IndexWritable", "ReadonlyArray", "Equatable"]);
-  tag(g.Map.prototype, ["Iterable", "IndexReadable", "ReadonlyMap", "Equatable"]);
-  tag(g.Set.prototype, ["Iterable", "ReadonlySet", "Equatable"]);
+  tag(g.Array.prototype, [
+    "Iterable", "IndexReadable", "IndexWritable", "ReadonlyArray", "Equatable", "Cloneable"
+  ]);
+  tag(g.Map.prototype, ["Iterable", "ReadonlyMap", "ReadonlySetLike", "Equatable", "Cloneable"]);
+  tag(g.Set.prototype, ["Iterable", "ReadonlySet", "ReadonlySetLike", "Equatable", "Cloneable"]);
   tag(g.String.prototype, ["Equatable", "Comparable", "Iterable", "IndexReadable"]);
-  tag(g.Date.prototype, ["Comparable", "Equatable"]);
-  patch(g.Math, "sumPrecise", function (items) {
-    let total = 0;
-    for (const value of %iter%(items)) total += typeof value === "bigint" ? Number(value) : value;
-    return total;
-  });
+  const raise_trap = (error) => {
+    if (%is_trap%(error)) {
+      g.setTimeout(() => { throw error; }, 0);
+      return true;
+    }
+    return false;
+  };
   const SRS = g.Object.freeze({
-    Fulfilled: %variant%("PromiseSettledResult", "Fulfilled", ["value"]),
-    Rejected: %variant%("PromiseSettledResult", "Rejected", ["reason"]),
+    Fulfilled: %variant%("Promise.SettledResult", "Fulfilled", ["value"]),
+    Rejected: %variant%("Promise.SettledResult", "Rejected", ["reason"]),
   });
+  const SettleMode = g.Object.freeze({ FailFast: 0n, AllSettled: 1n });
   const to_array = (values) => {
     if (typeof values === "string") return g.Array.from(values);
     if (g.Array.isArray(values)) return values.slice();
@@ -1966,6 +2471,7 @@ function %current_fn_targ_d%(index) {
   class TSPPromise extends BasePromise {
     constructor(executor) {
       let locked = false;
+      let self;
       super((resolve, reject) => {
         const settle_reject = (reason) => {
           if (locked) return;
@@ -1975,6 +2481,9 @@ function %current_fn_targ_d%(index) {
         const settle_resolve = (value) => {
           if (locked) return;
           locked = true;
+          if (self !== void 0 && value === self) {
+            %trap%("a promise cannot resolve to itself");
+          }
           if (value instanceof BasePromise) {
             baseThen.call(value, (internal) => {
               resolve(ensure_boxed(internal));
@@ -1988,9 +2497,11 @@ function %current_fn_targ_d%(index) {
         try {
           executor(settle_resolve, settle_reject);
         } catch (error) {
+          if (%is_trap%(error)) throw error;
           settle_reject(error);
         }
       });
+      self = this;
     }
     static resolve(value) {
       if (value instanceof TSPPromise) return value;
@@ -1998,16 +2509,6 @@ function %current_fn_targ_d%(index) {
     }
     static reject(reason) {
       return new TSPPromise((_, reject) => { reject(reason); });
-    }
-    static try(callback, ...args) {
-      let result;
-      try {
-        result = callback(...args);
-      } catch (error) {
-        if (%is_trap%(error)) throw error;
-        return TSPPromise.reject(error);
-      }
-      return new TSPPromise((resolve) => { resolve(result); });
     }
     then(onFulfilled, onRejected) {
       return new TSPPromise((resolve, reject) => {
@@ -2020,11 +2521,11 @@ function %current_fn_targ_d%(index) {
           let result;
           try {
             result = onFulfilled(value);
+            resolve(result);
           } catch (error) {
+            if (raise_trap(error)) return;
             reject(error);
-            return;
           }
-          resolve(result);
         }, (reason) => {
           if (typeof onRejected !== "function") {
             reject(reason);
@@ -2033,11 +2534,11 @@ function %current_fn_targ_d%(index) {
           let result;
           try {
             result = onRejected(reason);
+            resolve(result);
           } catch (error) {
+            if (raise_trap(error)) return;
             reject(error);
-            return;
           }
-          resolve(result);
         });
       });
     }
@@ -2055,6 +2556,7 @@ function %current_fn_targ_d%(index) {
           try {
             cleanup = onFinally();
           } catch (error) {
+            if (raise_trap(error)) return;
             reject(error);
             return;
           }
@@ -2068,6 +2570,7 @@ function %current_fn_targ_d%(index) {
           try {
             cleanup = onFinally();
           } catch (error) {
+            if (raise_trap(error)) return;
             reject(error);
             return;
           }
@@ -2079,29 +2582,102 @@ function %current_fn_targ_d%(index) {
         });
       });
     }
-    static all(values) {
+    static all(values, mode) {
       const items = to_array(values);
-      if (items.length === 0) return new TSPPromise(() => {});
-      return super.all(items);
-    }
-    static allSettled(values) {
-      const items = to_array(values);
-      if (items.length === 0) return new TSPPromise(() => {});
-      return super.allSettled(items).then((results) =>
-        results.map((result) =>
-          result.status === "fulfilled" ? SRS.Fulfilled(result.value) : SRS.Rejected(result.reason)
-        )
-      );
+      if (mode === SettleMode.AllSettled) {
+        return new TSPPromise((resolve) => {
+          if (items.length === 0) {
+            resolve([]);
+            return;
+          }
+          const results = [];
+          let remaining = items.length;
+          const settle = (index, result) => {
+            results[index] = result;
+            remaining -= 1;
+            if (remaining === 0) resolve(results);
+          };
+          for (let index = 0; index < items.length; index += 1) {
+            TSPPromise.resolve(items[index]).then(
+              (value) => settle(index, SRS.Fulfilled(value)),
+              (reason) => settle(index, SRS.Rejected(reason)),
+            );
+          }
+        });
+      }
+      return new TSPPromise((resolve, reject) => {
+        if (items.length === 0) {
+          resolve([]);
+          return;
+        }
+        const results = [];
+        let remaining = items.length;
+        let failed = false;
+        for (let index = 0; index < items.length; index += 1) {
+          TSPPromise.resolve(items[index]).then(
+            (value) => {
+              if (failed) return;
+              results[index] = value;
+              remaining -= 1;
+              if (remaining === 0) resolve(results);
+            },
+            (reason) => {
+              if (failed) return;
+              failed = true;
+              reject(reason);
+            },
+          );
+        }
+      });
     }
     static race(values) {
       const items = to_array(values);
-      if (items.length === 0) return new TSPPromise(() => {});
-      return super.race(items);
+      return new TSPPromise((resolve, reject) => {
+        if (items.length === 0) return;
+        let settled = false;
+        for (let index = 0; index < items.length; index += 1) {
+          TSPPromise.resolve(items[index]).then(
+            (value) => {
+              if (settled) return;
+              settled = true;
+              resolve(value);
+            },
+            (reason) => {
+              if (settled) return;
+              settled = true;
+              reject(reason);
+            },
+          );
+        }
+      });
     }
     static any(values) {
       const items = to_array(values);
-      if (items.length === 0) return TSPPromise.reject(new g.Error("all promises were rejected"));
-      return super.any(items);
+      return new TSPPromise((resolve, reject) => {
+        if (items.length === 0) {
+          reject(new g.Error("All promises were rejected"));
+          return;
+        }
+        let rejected = 0;
+        let settled = false;
+        for (let index = 0; index < items.length; index += 1) {
+          TSPPromise.resolve(items[index]).then(
+            (value) => {
+              if (settled) return;
+              settled = true;
+              resolve(value);
+            },
+            () => {
+              if (settled) return;
+              rejected += 1;
+              if (rejected === items.length) {
+                settled = true;
+                reject(new g.Error("All promises were rejected"));
+              }
+            },
+          );
+        }
+      });
     }
     static withResolvers() {
       let resolve;
@@ -2110,73 +2686,1180 @@ function %current_fn_targ_d%(index) {
       return { promise, resolve, reject };
     }
   }
-  const numericArray = (Base) => class extends Base {
-    constructor(value, byteOffset, length) {
-      if (typeof value === "bigint") {
-        super(Number(value));
-      } else if (g.Array.isArray(value)) {
-        super(value.map(asNumber));
-      } else {
-        super(value, byteOffset === void 0 ? void 0 : asNumber(byteOffset), length === void 0 ? void 0 : asNumber(length));
+  TSPPromise.SettledResult = SRS;
+  const require_delay = (milliseconds) => {
+    if (typeof milliseconds === "bigint") {
+      if (milliseconds < 0n) %trap%("milliseconds must be nonnegative");
+      return Number(milliseconds);
+    }
+    if (typeof milliseconds === "number") {
+      if (!g.Number.isFinite(milliseconds) || milliseconds < 0) {
+        %trap%("milliseconds must be nonnegative");
       }
+      return milliseconds;
     }
+    %trap%("milliseconds must be an Int");
   };
-  class TSPArrayBuffer extends g.ArrayBuffer {
-    constructor(length) {
-      super(asNumber(length));
+  const abort_reason = (signal) => {
+    const reason = signal.reason;
+    return reason !== void 0 ? reason : new g.Error("Aborted");
+  };
+  class TSPAbortSignal {
+    constructor() {
+      this._aborted = false;
+      this._reason = void 0;
+      this._listeners = [];
     }
-  }
-  class TSPDataView extends g.DataView {
-    constructor(buffer, byteOffset, byteLength) {
-      super(
-        buffer,
-        byteOffset === void 0 ? void 0 : asNumber(byteOffset),
-        byteLength === void 0 ? void 0 : asNumber(byteLength)
-      );
+    get aborted() { return this._aborted; }
+    get reason() { return this._reason; }
+    _abort(reason) {
+      if (this._aborted) return;
+      this._aborted = true;
+      this._reason = reason;
+      const listeners = this._listeners;
+      this._listeners = [];
+      for (const listener of listeners) listener(reason);
     }
-  }
-  const TSPInt8Array = numericArray(g.Int8Array);
-  const TSPUint8Array = numericArray(g.Uint8Array);
-  const TSPUint8ClampedArray = numericArray(g.Uint8ClampedArray);
-  const TSPInt16Array = numericArray(g.Int16Array);
-  const TSPUint16Array = numericArray(g.Uint16Array);
-  const TSPInt32Array = numericArray(g.Int32Array);
-  const TSPUint32Array = numericArray(g.Uint32Array);
-  const TSPFloat16Array = numericArray(g.Float16Array || g.Float32Array);
-  const TSPFloat32Array = numericArray(g.Float32Array);
-  const TSPFloat64Array = numericArray(g.Float64Array);
-  const dataViewMethods = [
-    "getInt8", "getUint8", "getInt16", "getUint16", "getInt32", "getUint32",
-    "getFloat16", "getFloat32", "getFloat64", "getBigInt64", "getBigUint64",
-    "setInt8", "setUint8", "setInt16", "setUint16", "setInt32", "setUint32",
-    "setFloat16", "setFloat32", "setFloat64", "setBigInt64", "setBigUint64",
-  ];
-  for (const name of dataViewMethods) {
-    const native = g.DataView.prototype[name];
-    if (typeof native === "function") {
-      replace(g.DataView.prototype, name, function (...args) {
-        return native.apply(this, args.map(asNumber));
+    onAbort(listener) {
+      if (typeof listener !== "function") {
+        %trap%("AbortSignal.onAbort requires a listener");
+      }
+      if (this._aborted) {
+        listener(this._reason);
+        return { dispose() {} };
+      }
+      const signal = this;
+      const entry = (reason) => listener(reason);
+      signal._listeners.push(entry);
+      let active = true;
+      return {
+        dispose() {
+          if (!active) return;
+          active = false;
+          const index = signal._listeners.indexOf(entry);
+          if (index >= 0) signal._listeners.splice(index, 1);
+        },
+      };
+    }
+    waitAborted() {
+      if (this._aborted) return TSPPromise.resolve(this._reason);
+      const signal = this;
+      return new TSPPromise((resolve) => {
+        signal.onAbort((reason) => resolve(reason));
       });
     }
-  }
-  const TSPJSON = {
-    parse(text) { return g.JSON.parse(text); },
-    stringify(value, replacer, space) {
-      if (replacer !== void 0 && typeof replacer !== "function") {
-        return g.JSON.stringify(value, replacer, space);
-      }
-      const convert = function (key, item) {
-        const normalized = typeof item === "bigint" ? Number(item) : item;
-        return typeof replacer === "function" ? replacer.call(this, key, normalized) : normalized;
+    static abort(reason) {
+      const signal = new TSPAbortSignal();
+      signal._abort(reason);
+      return signal;
+    }
+    static timeout(milliseconds) {
+      const delay = require_delay(milliseconds);
+      const signal = new TSPAbortSignal();
+      g.setTimeout(() => {
+        signal._abort(new g.Error("The operation was aborted due to timeout"));
+      }, delay);
+      return signal;
+    }
+    static any(signals) {
+      const combined = new TSPAbortSignal();
+      const subscriptions = [];
+      let settled = false;
+      const release = () => {
+        for (const subscription of subscriptions) subscription.dispose();
+        subscriptions.length = 0;
       };
-      return g.JSON.stringify(value, convert, space);
-    },
-    rawJSON(text) { return g.JSON.rawJSON ? g.JSON.rawJSON(text) : text; },
-    isRawJSON(value) { return g.JSON.isRawJSON ? g.JSON.isRawJSON(value) : false; },
-  };
-  class TSPAbortController extends g.AbortController {
-    dispose() { this.abort(); }
+      for (const signal of %iter%(signals)) {
+        if (settled) break;
+        if (signal.aborted) {
+          settled = true;
+          release();
+          combined._abort(signal.reason);
+          break;
+        }
+        subscriptions.push(signal.onAbort((reason) => {
+          if (settled) return;
+          settled = true;
+          release();
+          combined._abort(reason);
+        }));
+      }
+      return combined;
+    }
   }
+  class TSPAbortController {
+    constructor() {
+      this._signal = new TSPAbortSignal();
+    }
+    get signal() { return this._signal; }
+    abort(reason) { this._signal._abort(reason); }
+    dispose() { this._signal._abort(void 0); }
+  }
+  define_ifaces(TSPAbortController.prototype, ["Disposable"]);
+  class TSPTimer {
+    constructor(delay, action) {
+      this._delay = delay;
+      this._action = action;
+      this._handle = null;
+      this._active = false;
+      this._schedule(delay);
+    }
+    get active() { return this._active; }
+    _schedule(delay) {
+      this._clear();
+      this._active = true;
+      this._handle = g.setTimeout(() => {
+        this._handle = null;
+        this._active = false;
+        this._action();
+      }, delay);
+    }
+    _clear() {
+      if (this._handle !== null) {
+        g.clearTimeout(this._handle);
+        this._handle = null;
+      }
+    }
+    dispose() {
+      this._clear();
+      this._active = false;
+    }
+    reset(milliseconds) {
+      let delay;
+      if (milliseconds === void 0) {
+        delay = this._delay;
+      } else {
+        delay = require_delay(milliseconds);
+        this._delay = delay;
+      }
+      this._schedule(delay);
+    }
+    static sleep(milliseconds, signal) {
+      const delay = require_delay(milliseconds);
+      if (signal === void 0) {
+        return new TSPPromise((resolve) => {
+          g.setTimeout(() => resolve(void 0), delay);
+        });
+      }
+      return new TSPPromise((resolve, reject) => {
+        let done = false;
+        let handle = null;
+        let registration = null;
+        const cleanup = () => {
+          if (handle !== null) {
+            g.clearTimeout(handle);
+            handle = null;
+          }
+          if (registration !== null) {
+            registration.dispose();
+            registration = null;
+          }
+        };
+        if (signal.aborted) {
+          reject(abort_reason(signal));
+          return;
+        }
+        handle = g.setTimeout(() => {
+          if (done) return;
+          done = true;
+          cleanup();
+          resolve(void 0);
+        }, delay);
+        registration = signal.onAbort((reason) => {
+          if (done) return;
+          done = true;
+          cleanup();
+          reject(reason !== void 0 ? reason : new g.Error("Aborted"));
+        });
+      });
+    }
+    static timeout(milliseconds, second) {
+      const delay = require_delay(milliseconds);
+      if (typeof second === "function") {
+        return new TSPTimer(delay, () => second());
+      }
+      const task = second;
+      return new TSPPromise((resolve, reject) => {
+        let settled = false;
+        const timer = new TSPTimer(delay, () => {
+          if (settled) return;
+          settled = true;
+          reject(new g.Error("Operation timed out"));
+        });
+        TSPPromise.resolve(task).then(
+          (value) => {
+            if (settled) return;
+            settled = true;
+            timer.dispose();
+            resolve(value);
+          },
+          (reason) => {
+            if (settled) return;
+            settled = true;
+            timer.dispose();
+            reject(reason);
+          },
+        );
+      });
+    }
+    static interval(milliseconds, signal) {
+      const delay = require_delay(milliseconds);
+      let disposed = false;
+      let handle = null;
+      let count = 0n;
+      const waiters = [];
+      let registration = null;
+      const clear_timer = () => {
+        if (handle !== null) {
+          g.clearTimeout(handle);
+          handle = null;
+        }
+      };
+      const cleanup = () => {
+        clear_timer();
+        if (registration !== null) {
+          registration.dispose();
+          registration = null;
+        }
+      };
+      const reject_waiters = (error) => {
+        while (waiters.length > 0) {
+          const waiter = waiters.shift();
+          waiter.reject(error);
+        }
+      };
+      const resolve_waiters = () => {
+        while (waiters.length > 0) {
+          const waiter = waiters.shift();
+          waiter.resolve(%iterator_result%.Done(void 0));
+        }
+      };
+      const dispose = () => {
+        if (disposed) return;
+        disposed = true;
+        cleanup();
+        resolve_waiters();
+      };
+      const schedule = () => {
+        if (disposed) return;
+        clear_timer();
+        handle = g.setTimeout(() => {
+          handle = null;
+          if (disposed) return;
+          if (signal !== void 0 && signal.aborted) {
+            disposed = true;
+            cleanup();
+            reject_waiters(abort_reason(signal));
+            return;
+          }
+          if (waiters.length > 0) {
+            const waiter = waiters.shift();
+            const tick = count;
+            count += 1n;
+            waiter.resolve(%iterator_result%.Yield(tick));
+          }
+        }, delay);
+      };
+      const next = () => {
+        if (signal !== void 0 && signal.aborted) {
+          disposed = true;
+          cleanup();
+          return TSPPromise.reject(abort_reason(signal));
+        }
+        if (disposed) {
+          return TSPPromise.resolve(%iterator_result%.Done(void 0));
+        }
+        return new TSPPromise((resolve, reject) => {
+          waiters.push({ resolve, reject });
+          if (handle === null) schedule();
+        });
+      };
+      if (signal !== void 0) {
+        if (signal.aborted) {
+          disposed = true;
+        } else {
+          registration = signal.onAbort(() => {
+            if (disposed) return;
+            disposed = true;
+            cleanup();
+            reject_waiters(abort_reason(signal));
+          });
+        }
+      }
+      const iterator = {
+        next,
+        dispose,
+        iterator() { return iterator; },
+      };
+      return iterator;
+    }
+  }
+  define_ifaces(TSPTimer.prototype, ["Disposable"]);
+  const TSPMathModule = (() => {
+    const sumPrecise = (items) => {
+      let hasNaN = false;
+      let hasPositiveInfinity = false;
+      let hasNegativeInfinity = false;
+      let sawValue = false;
+      let onlyNegativeZero = true;
+      let total = 0n;
+      const view = new g.DataView(new g.ArrayBuffer(8));
+      for (const raw of %iter%(items)) {
+        const value = typeof raw === "bigint" ? g.Number(raw) : raw;
+        sawValue = true;
+        if (g.Number.isNaN(value)) {
+          hasNaN = true;
+          continue;
+        }
+        if (value === g.Number.POSITIVE_INFINITY) {
+          hasPositiveInfinity = true;
+          continue;
+        }
+        if (value === g.Number.NEGATIVE_INFINITY) {
+          hasNegativeInfinity = true;
+          continue;
+        }
+        if (value === 0) {
+          if (!g.Object.is(value, -0)) onlyNegativeZero = false;
+          continue;
+        }
+        onlyNegativeZero = false;
+        view.setFloat64(0, value, true);
+        const bits = view.getBigUint64(0, true);
+        const exponentBits = g.Number((bits >> 52n) & 0x7ffn);
+        const fraction = bits & ((1n << 52n) - 1n);
+        const negative = (bits & (1n << 63n)) !== 0n;
+        const magnitude = exponentBits === 0
+          ? fraction
+          : ((1n << 52n) | fraction) << g.BigInt(exponentBits - 1);
+        total += negative ? -magnitude : magnitude;
+      }
+      if (hasNaN || (hasPositiveInfinity && hasNegativeInfinity)) return g.Number.NaN;
+      if (hasPositiveInfinity) return g.Number.POSITIVE_INFINITY;
+      if (hasNegativeInfinity) return g.Number.NEGATIVE_INFINITY;
+      if (total === 0n) {
+        if (!sawValue || onlyNegativeZero) return -0;
+        return 0;
+      }
+      const negative = total < 0n;
+      let magnitude = negative ? -total : total;
+      let shift = 0;
+      const bitLength = magnitude.toString(2).length;
+      if (bitLength > 53) {
+        shift = bitLength - 53;
+        const roundedShift = g.BigInt(shift);
+        let rounded = magnitude >> roundedShift;
+        const remainder = magnitude & ((1n << roundedShift) - 1n);
+        const halfway = 1n << g.BigInt(shift - 1);
+        if (remainder > halfway || (remainder === halfway && (rounded & 1n) === 1n)) {
+          rounded += 1n;
+        }
+        if (rounded === (1n << 53n)) {
+          rounded >>= 1n;
+          shift += 1;
+        }
+        magnitude = rounded;
+      }
+      const result = g.Number(magnitude) * g.Math.pow(2, shift - 1074);
+      return negative ? -result : result;
+    };
+    const randomInteger = (minimum, maximum) => {
+      if (minimum > maximum) %trap%("random minimum must not exceed maximum");
+      const span = maximum - minimum + 1n;
+      if (span === 1n) return minimum;
+      let width = 0;
+      let remaining = span - 1n;
+      while (remaining > 0n) {
+        width += 1;
+        remaining >>= 1n;
+      }
+      const byteCount = g.Math.ceil(width / 8);
+      const limit = 1n << g.BigInt(width);
+      const accepted = limit - (limit % span);
+      while (true) {
+        let value = 0n;
+        if (g.crypto && typeof g.crypto.getRandomValues === "function") {
+          const bytes = new g.Uint8Array(byteCount);
+          g.crypto.getRandomValues(bytes);
+          for (let index = 0; index < byteCount; index += 1) {
+            value |= g.BigInt(bytes[index]) << g.BigInt(index * 8);
+          }
+        } else {
+          for (let index = 0; index < width; index += 1) {
+            if (g.Math.random() < 0.5) value |= 1n << g.BigInt(index);
+          }
+        }
+        if (value < accepted) return minimum + (value % span);
+      }
+    };
+    return {
+      getEulerNumber() { return g.Math.E; },
+      getPi() { return g.Math.PI; },
+      getNaturalLogarithmOf2() { return g.Math.LN2; },
+      getNaturalLogarithmOf10() { return g.Math.LN10; },
+      getLogarithm2OfE() { return g.Math.LOG2E; },
+      getLogarithm10OfE() { return g.Math.LOG10E; },
+      getSquareRootOf2() { return g.Math.SQRT2; },
+      getSquareRootOfHalf() { return g.Math.SQRT1_2; },
+      absolute(value) {
+        if (typeof value === "bigint") {
+          if (value === %int%.MIN) %trap%("integer overflow");
+          return value < 0n ? -value : value;
+        }
+        return g.Math.abs(value);
+      },
+      sign(value) {
+        if (typeof value === "bigint") {
+          if (value < 0n) return -1n;
+          if (value > 0n) return 1n;
+          return 0n;
+        }
+        return g.Math.sign(value);
+      },
+      minimum(...values) {
+        if (values.length === 0) return g.Number.POSITIVE_INFINITY;
+        if (typeof values[0] === "bigint") {
+          let result = values[0];
+          for (let index = 1; index < values.length; index += 1) {
+            if (values[index] < result) result = values[index];
+          }
+          return result;
+        }
+        return g.Math.min(...values);
+      },
+      maximum(...values) {
+        if (values.length === 0) return g.Number.NEGATIVE_INFINITY;
+        if (typeof values[0] === "bigint") {
+          let result = values[0];
+          for (let index = 1; index < values.length; index += 1) {
+            if (values[index] > result) result = values[index];
+          }
+          return result;
+        }
+        return g.Math.max(...values);
+      },
+      clamp(value, minimum, maximum) {
+        if (minimum > maximum) %trap%("clamp minimum must not exceed maximum");
+        if (typeof value === "bigint") {
+          if (value < minimum) return minimum;
+          if (value > maximum) return maximum;
+          return value;
+        }
+        return g.Math.min(g.Math.max(value, minimum), maximum);
+      },
+      ceiling(value) { return g.Math.ceil(value); },
+      floor(value) { return g.Math.floor(value); },
+      round(value) { return g.Math.round(value); },
+      truncate(value) { return g.Math.trunc(value); },
+      power(base, exponent) { return g.Math.pow(base, exponent); },
+      squareRoot(value) { return g.Math.sqrt(value); },
+      cubeRoot(value) { return g.Math.cbrt(value); },
+      hypotenuse(...values) { return g.Math.hypot(...values); },
+      sumPrecise,
+      exponential(value) { return g.Math.exp(value); },
+      exponentialMinusOne(value) { return g.Math.expm1(value); },
+      naturalLogarithm(value) { return g.Math.log(value); },
+      naturalLogarithmOnePlus(value) { return g.Math.log1p(value); },
+      logarithm2(value) { return g.Math.log2(value); },
+      logarithm10(value) { return g.Math.log10(value); },
+      sine(value) { return g.Math.sin(value); },
+      cosine(value) { return g.Math.cos(value); },
+      tangent(value) { return g.Math.tan(value); },
+      arcSine(value) { return g.Math.asin(value); },
+      arcCosine(value) { return g.Math.acos(value); },
+      arcTangent(value) { return g.Math.atan(value); },
+      arcTangent2(y, x) { return g.Math.atan2(y, x); },
+      hyperbolicSine(value) { return g.Math.sinh(value); },
+      hyperbolicCosine(value) { return g.Math.cosh(value); },
+      hyperbolicTangent(value) { return g.Math.tanh(value); },
+      inverseHyperbolicSine(value) { return g.Math.asinh(value); },
+      inverseHyperbolicCosine(value) { return g.Math.acosh(value); },
+      inverseHyperbolicTangent(value) { return g.Math.atanh(value); },
+      random(minimum, maximum) {
+        if (minimum === void 0) return g.Math.random();
+        return randomInteger(minimum, maximum);
+      },
+    };
+  })();
+  const TSPTimeModule = (() => {
+    const MONTH = g.Object.freeze({
+      January: 1n, February: 2n, March: 3n, April: 4n,
+      May: 5n, June: 6n, July: 7n, August: 8n,
+      September: 9n, October: 10n, November: 11n, December: 12n,
+    });
+    const WEEKDAY = g.Object.freeze({
+      Monday: 1n, Tuesday: 2n, Wednesday: 3n, Thursday: 4n,
+      Friday: 5n, Saturday: 6n, Sunday: 7n,
+    });
+    const DAY_MS = 86400000n;
+    const floorDiv = (left, right) => {
+      let quotient = left / right;
+      const remainder = left % right;
+      if (remainder !== 0n && ((remainder < 0n) !== (right < 0n))) quotient -= 1n;
+      return quotient;
+    };
+    const floorMod = (left, right) => {
+      let remainder = left % right;
+      if (remainder !== 0n && ((remainder < 0n) !== (right < 0n))) remainder += right;
+      return remainder;
+    };
+    const isLeapYear = (year) =>
+      floorMod(year, 4n) === 0n &&
+      (floorMod(year, 100n) !== 0n || floorMod(year, 400n) === 0n);
+    const daysInMonth = (year, month) => {
+      if (month === 2n) return isLeapYear(year) ? 29n : 28n;
+      if (month === 4n || month === 6n || month === 9n || month === 11n) return 30n;
+      return 31n;
+    };
+    const daysFromCivil = (year, month, day) => {
+      const shiftedYear = year - (month <= 2n ? 1n : 0n);
+      const era = floorDiv(shiftedYear, 400n);
+      const yearOfEra = shiftedYear - era * 400n;
+      const shiftedMonth = month + (month > 2n ? -3n : 9n);
+      const dayOfYear = floorDiv(153n * shiftedMonth + 2n, 5n) + day - 1n;
+      const dayOfEra =
+        yearOfEra * 365n + floorDiv(yearOfEra, 4n) - floorDiv(yearOfEra, 100n) + dayOfYear;
+      return era * 146097n + dayOfEra - 719468n;
+    };
+    const civilFromDays = (days) => {
+      const shifted = days + 719468n;
+      const era = floorDiv(shifted, 146097n);
+      const dayOfEra = shifted - era * 146097n;
+      const yearOfEra = floorDiv(
+        dayOfEra - floorDiv(dayOfEra, 1460n) + floorDiv(dayOfEra, 36524n) -
+          floorDiv(dayOfEra, 146096n),
+        365n
+      );
+      let year = yearOfEra + era * 400n;
+      const dayOfYear =
+        dayOfEra - (365n * yearOfEra + floorDiv(yearOfEra, 4n) - floorDiv(yearOfEra, 100n));
+      const shiftedMonth = floorDiv(5n * dayOfYear + 2n, 153n);
+      const day = dayOfYear - floorDiv(153n * shiftedMonth + 2n, 5n) + 1n;
+      const month = shiftedMonth + (shiftedMonth < 10n ? 3n : -9n);
+      if (month <= 2n) year += 1n;
+      return { year, month, day };
+    };
+    const partsFromTimestamp = (timestamp, offset) => {
+      const wall = timestamp - offset * 60000n;
+      const dayNumber = floorDiv(wall, DAY_MS);
+      const timeOfDay = wall - dayNumber * DAY_MS;
+      const hour = timeOfDay / 3600000n;
+      const afterHour = timeOfDay - hour * 3600000n;
+      const minute = afterHour / 60000n;
+      const afterMinute = afterHour - minute * 60000n;
+      const second = afterMinute / 1000n;
+      const millisecond = afterMinute - second * 1000n;
+      const civil = civilFromDays(dayNumber);
+      return {
+        year: civil.year,
+        month: civil.month,
+        day: civil.day,
+        weekday: floorMod(dayNumber + 3n, 7n) + 1n,
+        hour,
+        minute,
+        second,
+        millisecond,
+      };
+    };
+    const hostOffsetAt = (timestamp) => {
+      const date = new g.Date(g.Number(timestamp));
+      const offset = date.getTimezoneOffset();
+      return g.Number.isFinite(offset) ? g.BigInt(offset) : 0n;
+    };
+    const resolveLocalOffset = (wall) => {
+      let offset = hostOffsetAt(wall);
+      for (let index = 0; index < 4; index += 1) {
+        const candidate = wall + offset * 60000n;
+        const next = hostOffsetAt(candidate);
+        if (next === offset) return offset;
+        offset = next;
+      }
+      return offset;
+    };
+    const requireInt = (value, name) => {
+      if (typeof value !== "bigint") throw new g.Error(name + " must be an Int");
+      return value;
+    };
+    const validateParts = (year, month, day, hour, minute, second, millisecond) => {
+      requireInt(year, "year");
+      requireInt(month, "month");
+      requireInt(day, "day");
+      requireInt(hour, "hour");
+      requireInt(minute, "minute");
+      requireInt(second, "second");
+      requireInt(millisecond, "millisecond");
+      if (month < 1n || month > 12n) throw new g.Error("month must be between 1 and 12");
+      if (day < 1n || day > daysInMonth(year, month)) {
+        throw new g.Error("day is outside the selected month");
+      }
+      if (hour < 0n || hour > 23n) throw new g.Error("hour must be between 0 and 23");
+      if (minute < 0n || minute > 59n) throw new g.Error("minute must be between 0 and 59");
+      if (second < 0n || second > 59n) throw new g.Error("second must be between 0 and 59");
+      if (millisecond < 0n || millisecond > 999n) {
+        throw new g.Error("millisecond must be between 0 and 999");
+      }
+    };
+    const wallFromParts = (year, month, day, hour, minute, second, millisecond) => {
+      validateParts(year, month, day, hour, minute, second, millisecond);
+      return (
+        daysFromCivil(year, month, day) * DAY_MS +
+        hour * 3600000n +
+        minute * 60000n +
+        second * 1000n +
+        millisecond
+      );
+    };
+    const timestampInRange = (timestamp, message) => {
+      if (timestamp < %int%.MIN || timestamp > %int%.MAX) {
+        throw new g.Error(message);
+      }
+      return timestamp;
+    };
+    class TSPDate {
+      constructor(timestamp, offset) {
+        this._timestamp = timestamp;
+        this._offset = offset;
+        g.Object.freeze(this);
+      }
+      static now() {
+        const timestamp = g.BigInt(g.Date.now());
+        return new TSPDate(timestamp, hostOffsetAt(timestamp));
+      }
+      static utc() {
+        return new TSPDate(g.BigInt(g.Date.now()), 0n);
+      }
+      static timestamp() {
+        return g.BigInt(g.Date.now());
+      }
+      static fromTimestamp(milliseconds) {
+        if (typeof milliseconds !== "bigint") %trap%("Date.fromTimestamp requires an Int");
+        const timestamp = %int%.checked(milliseconds, "timestamp out of range");
+        return new TSPDate(timestamp, hostOffsetAt(timestamp));
+      }
+      static parse(text) {
+        const perform = () => {
+          if (typeof text !== "string") throw new g.Error("Date.parse requires a String");
+          const pattern = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)?)?$/;
+          const match = pattern.exec(text);
+          if (match === null) throw new g.Error("invalid ISO 8601 date-time");
+          const year = g.BigInt(match[1]);
+          const month = g.BigInt(match[2]);
+          const day = g.BigInt(match[3]);
+          const hour = match[4] === void 0 ? 0n : g.BigInt(match[4]);
+          const minute = match[5] === void 0 ? 0n : g.BigInt(match[5]);
+          const second = match[6] === void 0 ? 0n : g.BigInt(match[6]);
+          let millisecond = 0n;
+          if (match[7] !== void 0) {
+            millisecond = g.BigInt((match[7] + "000").slice(0, 3));
+          }
+          const wall = wallFromParts(year, month, day, hour, minute, second, millisecond);
+          let offset;
+          if (match[8] !== void 0) {
+            offset = 0n;
+          } else if (match[9] !== void 0) {
+            const offsetHour = g.BigInt(match[10]);
+            const offsetMinute = match[11] === void 0 ? 0n : g.BigInt(match[11]);
+            if (
+              offsetHour > 14n || offsetMinute > 59n ||
+              (offsetHour === 14n && offsetMinute !== 0n)
+            ) {
+              throw new g.Error("time zone offset is outside the legal range");
+            }
+            const isoOffset =
+              (match[9] === "-" ? -1n : 1n) * (offsetHour * 60n + offsetMinute);
+            offset = -isoOffset;
+          } else {
+            offset = resolveLocalOffset(wall);
+          }
+          const timestamp = timestampInRange(
+            wall + offset * 60000n,
+            "timestamp is outside the Int range"
+          );
+          return new TSPDate(timestamp, offset);
+        };
+        try {
+          return TSPPromise.resolve(perform());
+        } catch (error) {
+          if (%is_trap%(error)) throw error;
+          return TSPPromise.reject(
+            error instanceof g.Error ? error : new g.Error("" + error)
+          );
+        }
+      }
+      static create(
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        millisecond,
+        offsetMinutes
+      ) {
+        const perform = () => {
+          const hourValue = hour === void 0 ? 0n : hour;
+          const minuteValue = minute === void 0 ? 0n : minute;
+          const secondValue = second === void 0 ? 0n : second;
+          const millisecondValue = millisecond === void 0 ? 0n : millisecond;
+          const wall = wallFromParts(
+            year, month, day, hourValue, minuteValue, secondValue, millisecondValue
+          );
+          let offset;
+          if (offsetMinutes === void 0) {
+            offset = resolveLocalOffset(wall);
+          } else {
+            requireInt(offsetMinutes, "offsetMinutes");
+            if (offsetMinutes < -840n || offsetMinutes > 840n) {
+              throw new g.Error("offsetMinutes is outside the legal range");
+            }
+            offset = -offsetMinutes;
+          }
+          const timestamp = timestampInRange(
+            wall + offset * 60000n,
+            "timestamp is outside the Int range"
+          );
+          return new TSPDate(timestamp, offset);
+        };
+        try {
+          return TSPPromise.resolve(perform());
+        } catch (error) {
+          if (%is_trap%(error)) throw error;
+          return TSPPromise.reject(
+            error instanceof g.Error ? error : new g.Error("" + error)
+          );
+        }
+      }
+      getTimestamp() { return this._timestamp; }
+      getYear() { return partsFromTimestamp(this._timestamp, this._offset).year; }
+      getMonth() { return partsFromTimestamp(this._timestamp, this._offset).month; }
+      getDay() { return partsFromTimestamp(this._timestamp, this._offset).day; }
+      getWeekday() { return partsFromTimestamp(this._timestamp, this._offset).weekday; }
+      getHour() { return partsFromTimestamp(this._timestamp, this._offset).hour; }
+      getMinute() { return partsFromTimestamp(this._timestamp, this._offset).minute; }
+      getSecond() { return partsFromTimestamp(this._timestamp, this._offset).second; }
+      getMillisecond() {
+        return partsFromTimestamp(this._timestamp, this._offset).millisecond;
+      }
+      getTimezoneOffsetMinutes() { return this._offset; }
+      toUtc() { return new TSPDate(this._timestamp, 0n); }
+      toLocal() { return new TSPDate(this._timestamp, hostOffsetAt(this._timestamp)); }
+      toIsoString() {
+        const parts = partsFromTimestamp(this._timestamp, 0n);
+        const pad = (value, width) => {
+          let text = value.toString();
+          while (text.length < width) text = "0" + text;
+          return text;
+        };
+        let yearText;
+        if (parts.year >= 0n && parts.year <= 9999n) {
+          yearText = pad(parts.year, 4);
+        } else if (parts.year < 0n) {
+          yearText = "-" + pad(-parts.year, 6);
+        } else {
+          yearText = "+" + pad(parts.year, 6);
+        }
+        return (
+          yearText + "-" + pad(parts.month, 2) + "-" + pad(parts.day, 2) +
+          "T" + pad(parts.hour, 2) + ":" + pad(parts.minute, 2) + ":" +
+          pad(parts.second, 2) + "." + pad(parts.millisecond, 3) + "Z"
+        );
+      }
+      addMilliseconds(milliseconds) {
+        return new TSPDate(
+          %int%.checked(this._timestamp + milliseconds, "integer overflow"),
+          this._offset
+        );
+      }
+      _derive(year, month, day, hour, minute, second, millisecond) {
+        try {
+          const wall = wallFromParts(year, month, day, hour, minute, second, millisecond);
+          const timestamp = timestampInRange(
+            wall + this._offset * 60000n,
+            "timestamp is outside the Int range"
+          );
+          return TSPPromise.resolve(new TSPDate(timestamp, this._offset));
+        } catch (error) {
+          if (%is_trap%(error)) throw error;
+          return TSPPromise.reject(
+            error instanceof g.Error ? error : new g.Error("" + error)
+          );
+        }
+      }
+      withYear(year) {
+        const parts = partsFromTimestamp(this._timestamp, this._offset);
+        return this._derive(
+          year, parts.month, parts.day,
+          parts.hour, parts.minute, parts.second, parts.millisecond
+        );
+      }
+      withMonth(month) {
+        const parts = partsFromTimestamp(this._timestamp, this._offset);
+        return this._derive(
+          parts.year, month, parts.day,
+          parts.hour, parts.minute, parts.second, parts.millisecond
+        );
+      }
+      withDay(day) {
+        const parts = partsFromTimestamp(this._timestamp, this._offset);
+        return this._derive(
+          parts.year, parts.month, day,
+          parts.hour, parts.minute, parts.second, parts.millisecond
+        );
+      }
+      withHour(hour) {
+        const parts = partsFromTimestamp(this._timestamp, this._offset);
+        return this._derive(
+          parts.year, parts.month, parts.day,
+          hour, parts.minute, parts.second, parts.millisecond
+        );
+      }
+      withMinute(minute) {
+        const parts = partsFromTimestamp(this._timestamp, this._offset);
+        return this._derive(
+          parts.year, parts.month, parts.day,
+          parts.hour, minute, parts.second, parts.millisecond
+        );
+      }
+      withSecond(second) {
+        const parts = partsFromTimestamp(this._timestamp, this._offset);
+        return this._derive(
+          parts.year, parts.month, parts.day,
+          parts.hour, parts.minute, second, parts.millisecond
+        );
+      }
+      withMillisecond(millisecond) {
+        const parts = partsFromTimestamp(this._timestamp, this._offset);
+        return this._derive(
+          parts.year, parts.month, parts.day,
+          parts.hour, parts.minute, parts.second, millisecond
+        );
+      }
+      equals(other) {
+        return other instanceof TSPDate && this._timestamp === other._timestamp;
+      }
+      compareTo(other) {
+        if (this._timestamp < other._timestamp) return 0;
+        if (this._timestamp > other._timestamp) return 2;
+        return 1;
+      }
+      hashCode() {
+        return %int%.normalize(this._timestamp);
+      }
+      toString() {
+        return this.toIsoString();
+      }
+    }
+    define_ifaces(TSPDate.prototype, ["Equatable", "Comparable", "Hashable"]);
+    return { Month: MONTH, Weekday: WEEKDAY, Date: TSPDate };
+  })();
+  const TSPEncodingModule = (() => {
+    const JsonValue = g.Object.freeze({
+      Null: %variant%("JsonValue", "Null", []),
+      Boolean: %variant%("JsonValue", "Boolean", ["value"]),
+      Number: %variant%("JsonValue", "Number", ["value"]),
+      String: %variant%("JsonValue", "String", ["value"]),
+      Array: %variant%("JsonValue", "Array", ["items"]),
+      Object: %variant%("JsonValue", "Object", ["entries"]),
+    });
+    const convertJson = (value) => {
+      if (value === null) return JsonValue.Null();
+      if (typeof value === "boolean") return JsonValue.Boolean(value);
+      if (typeof value === "number") return JsonValue.Number(value);
+      if (typeof value === "string") return JsonValue.String(value);
+      if (g.Array.isArray(value)) {
+        const items = [];
+        for (let index = 0; index < value.length; index += 1) {
+          items[items.length] = convertJson(value[index]);
+        }
+        return JsonValue.Array(items);
+      }
+      if (typeof value === "object") {
+        const entries = new TSPMap();
+        const keys = g.Object.keys(value);
+        for (let index = 0; index < keys.length; index += 1) {
+          const key = keys[index];
+          entries.set(key, convertJson(value[key]));
+        }
+        return JsonValue.Object(entries);
+      }
+      throw new g.Error("JSON value cannot be represented");
+    };
+    const parseJson = (text) => {
+      try {
+        if (typeof text !== "string") throw new g.Error("Json.parse requires a String");
+        let parsed;
+        try {
+          parsed = g.JSON.parse(text);
+        } catch (error) {
+          throw new g.Error("invalid JSON");
+        }
+        return TSPPromise.resolve(convertJson(parsed));
+      } catch (error) {
+        if (%is_trap%(error)) throw error;
+        return TSPPromise.reject(
+          error instanceof g.Error ? error : new g.Error("" + error)
+        );
+      }
+    };
+    const stringifyJson = (value, indent) => {
+      try {
+        let width = 0;
+        if (indent !== void 0) {
+          if (typeof indent !== "bigint") {
+            throw new g.Error("Json.stringify indent must be an Int");
+          }
+          if (indent > 0n) width = g.Number(indent);
+        }
+        const indentText = (depth) => {
+          let text = "";
+          const count = width * depth;
+          for (let index = 0; index < count; index += 1) text += " ";
+          return text;
+        };
+        const stack = [];
+        const contains = (container) => {
+          for (let index = 0; index < stack.length; index += 1) {
+            if (stack[index] === container) return true;
+          }
+          return false;
+        };
+        const serialize = (current, depth) => {
+          if (current === null || typeof current !== "object") {
+            throw new g.Error("expected a JsonValue");
+          }
+          const tag = current.__tsp_tag;
+          if (tag === JsonValue.Null) return "null";
+          if (tag === JsonValue.Boolean) {
+            if (typeof current.value !== "boolean") {
+              throw new g.Error("invalid JsonValue.Boolean payload");
+            }
+            return current.value ? "true" : "false";
+          }
+          if (tag === JsonValue.Number) {
+            if (typeof current.value !== "number" || !g.Number.isFinite(current.value)) {
+              throw new g.Error("JSON cannot serialize non-finite numbers");
+            }
+            return g.JSON.stringify(current.value);
+          }
+          if (tag === JsonValue.String) {
+            if (typeof current.value !== "string") {
+              throw new g.Error("invalid JsonValue.String payload");
+            }
+            return g.JSON.stringify(current.value);
+          }
+          if (tag === JsonValue.Array) {
+            const items = current.items;
+            if (!g.Array.isArray(items)) {
+              throw new g.Error("invalid JsonValue.Array payload");
+            }
+            if (contains(items)) throw new g.Error("cyclic JsonValue cannot be serialized");
+            if (items.length === 0) return "[]";
+            stack[stack.length] = items;
+            const parts = [];
+            for (let index = 0; index < items.length; index += 1) {
+              parts[parts.length] = serialize(items[index], depth + 1);
+            }
+            stack.length -= 1;
+            if (width === 0) return "[" + parts.join(",") + "]";
+            const childIndent = indentText(depth + 1);
+            const closeIndent = indentText(depth);
+            return "[\n" + childIndent + parts.join(",\n" + childIndent) +
+              "\n" + closeIndent + "]";
+          }
+          if (tag === JsonValue.Object) {
+            const entries = current.entries;
+            if (!(entries instanceof TSPMap)) {
+              throw new g.Error("invalid JsonValue.Object payload");
+            }
+            if (contains(entries)) throw new g.Error("cyclic JsonValue cannot be serialized");
+            stack[stack.length] = entries;
+            const parts = [];
+            for (const pair of %iter%(entries)) {
+              const key = pair[0];
+              if (typeof key !== "string") {
+                throw new g.Error("JSON object keys must be Strings");
+              }
+              const separator = width === 0 ? ":" : ": ";
+              parts[parts.length] =
+                g.JSON.stringify(key) + separator + serialize(pair[1], depth + 1);
+            }
+            stack.length -= 1;
+            if (parts.length === 0) return "{}";
+            if (width === 0) return "{" + parts.join(",") + "}";
+            const childIndent = indentText(depth + 1);
+            const closeIndent = indentText(depth);
+            return "{\n" + childIndent + parts.join(",\n" + childIndent) +
+              "\n" + closeIndent + "}";
+          }
+          throw new g.Error("expected a JsonValue");
+        };
+        return TSPPromise.resolve(serialize(value, 0));
+      } catch (error) {
+        if (%is_trap%(error)) throw error;
+        return TSPPromise.reject(
+          error instanceof g.Error ? error : new g.Error("" + error)
+        );
+      }
+    };
+    const Json = g.Object.freeze({ parse: parseJson, stringify: stringifyJson });
+    const Base64Alphabet = g.Object.freeze({ Standard: 0n, UrlSafe: 1n });
+    const STANDARD_TABLE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const URL_SAFE_TABLE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const selectBase64Table = (alphabet) => {
+      if (alphabet === void 0 || alphabet === 0n || alphabet === 0) return STANDARD_TABLE;
+      if (alphabet === 1n || alphabet === 1) return URL_SAFE_TABLE;
+      %trap%("unknown Base64 alphabet");
+    };
+    const encodeBase64 = (bytes, alphabet) => {
+      const table = selectBase64Table(alphabet);
+      const output = [];
+      let accumulator = 0;
+      let bits = 0;
+      for (const raw of %iter%(bytes)) {
+        let byte;
+        if (typeof raw === "bigint") {
+          if (raw < 0n || raw > 255n) %trap%("Base64 byte is outside UInt8 range");
+          byte = g.Number(raw);
+        } else if (typeof raw === "number" && g.Number.isInteger(raw) && raw >= 0 && raw <= 255) {
+          byte = raw;
+        } else {
+          %trap%("Base64.encode requires UInt8 bytes");
+        }
+        accumulator = (accumulator << 8) | byte;
+        bits += 8;
+        while (bits >= 6) {
+          bits -= 6;
+          output[output.length] = table[(accumulator >> bits) & 63];
+          accumulator &= (1 << bits) - 1;
+        }
+      }
+      if (bits > 0) {
+        output[output.length] = table[(accumulator << (6 - bits)) & 63];
+      }
+      while (output.length % 4 !== 0) output[output.length] = "=";
+      return output.join("");
+    };
+    const decodeBase64 = (text, alphabet) => {
+      try {
+        if (typeof text !== "string") throw new g.Error("Base64.decode requires a String");
+        const table = selectBase64Table(alphabet);
+        if (text.length === 0) return TSPPromise.resolve([]);
+        if (text.length % 4 !== 0) {
+          throw new g.Error("invalid Base64 length");
+        }
+        let padding = 0;
+        let end = text.length;
+        while (end > 0 && text[end - 1] === "=") {
+          padding += 1;
+          end -= 1;
+        }
+        if (padding > 2) throw new g.Error("invalid Base64 padding");
+        for (let index = 0; index < end; index += 1) {
+          if (text[index] === "=") throw new g.Error("invalid Base64 padding");
+        }
+        if (padding === 0) {
+          if (end % 4 !== 0) throw new g.Error("invalid Base64 padding");
+        } else if (end % 4 !== 4 - padding) {
+          throw new g.Error("invalid Base64 padding");
+        }
+        const values = [];
+        for (let index = 0; index < end; index += 1) {
+          const character = text[index];
+          let value = -1;
+          for (let candidate = 0; candidate < 64; candidate += 1) {
+            if (table[candidate] === character) {
+              value = candidate;
+              break;
+            }
+          }
+          if (value < 0) throw new g.Error("invalid Base64 character");
+          values[values.length] = value;
+        }
+        if (padding === 2 && (values[values.length - 1] & 15) !== 0) {
+          throw new g.Error("invalid Base64 padding bits");
+        }
+        if (padding === 1 && (values[values.length - 1] & 3) !== 0) {
+          throw new g.Error("invalid Base64 padding bits");
+        }
+        const bytes = [];
+        for (let index = 0; index < values.length; index += 4) {
+          const first = values[index];
+          const second = values[index + 1];
+          const third = values[index + 2];
+          const fourth = values[index + 3];
+          bytes[bytes.length] = g.BigInt((first << 2) | (second >> 4));
+          if (index + 2 < values.length) {
+            bytes[bytes.length] = g.BigInt(((second & 15) << 4) | (third >> 2));
+          }
+          if (index + 3 < values.length) {
+            bytes[bytes.length] = g.BigInt(((third & 3) << 6) | fourth);
+          }
+        }
+        return TSPPromise.resolve(bytes);
+      } catch (error) {
+        if (%is_trap%(error)) throw error;
+        return TSPPromise.reject(
+          error instanceof g.Error ? error : new g.Error("" + error)
+        );
+      }
+    };
+    const Base64 = g.Object.freeze({ Alphabet: Base64Alphabet, encode: encodeBase64, decode: decodeBase64 });
+    const TextEncoding = g.Object.freeze({
+      Utf8: 0n,
+      encode(text, encoding) {
+        if (encoding !== void 0 && encoding !== 0n && encoding !== 0) {
+          %trap%("unknown text encoding");
+        }
+        if (typeof text !== "string") %trap%("TextEncoding.encode requires a String");
+        const encoded = new g.TextEncoder().encode(text);
+        const bytes = [];
+        for (let index = 0; index < encoded.length; index += 1) {
+          bytes[bytes.length] = g.BigInt(encoded[index]);
+        }
+        return bytes;
+      },
+      decode(bytes, encoding) {
+        try {
+          if (encoding !== void 0 && encoding !== 0n && encoding !== 0) {
+            throw new g.Error("unknown text encoding");
+          }
+          const values = [];
+          for (const raw of %iter%(bytes)) {
+            if (typeof raw !== "bigint") {
+              throw new g.Error("TextEncoding.decode requires UInt8 bytes");
+            }
+            if (raw < 0n || raw > 255n) {
+              throw new g.Error("byte is outside UInt8 range");
+            }
+            values[values.length] = g.Number(raw);
+          }
+          const typed = new g.Uint8Array(values.length);
+          for (let index = 0; index < values.length; index += 1) {
+            typed[index] = values[index];
+          }
+          const decoder = new g.TextDecoder("utf-8", { fatal: true });
+          let decoded;
+          try {
+            decoded = decoder.decode(typed);
+          } catch {
+            throw new g.Error("invalid UTF-8");
+          }
+          return TSPPromise.resolve(decoded);
+        } catch (error) {
+          if (%is_trap%(error)) throw error;
+          return TSPPromise.reject(
+            error instanceof g.Error ? error : new g.Error("invalid UTF-8")
+          );
+        }
+      },
+    });
+    return {
+      JsonValue,
+      Json,
+      Base64,
+      TextEncoding,
+    };
+  })();
   return {
     Object: g.Object,
     Int,
@@ -2192,35 +3875,19 @@ function %current_fn_targ_d%(index) {
     WeakMap: g.WeakMap,
     WeakSet: g.WeakSet,
     Promise: TSPPromise,
-    PromiseSettledResult: SRS,
+    SettleMode,
     Iterator,
     IteratorResult: %iterator_result%,
     Ordering: %ordering%,
-    Math: g.Math,
-    JSON: TSPJSON,
-    Date: g.Date,
-    ArrayBuffer: TSPArrayBuffer,
-    SharedArrayBuffer: g.SharedArrayBuffer,
-    DataView: TSPDataView,
-    Int8Array: TSPInt8Array,
-    Uint8Array: TSPUint8Array,
-    Uint8ClampedArray: TSPUint8ClampedArray,
-    Int16Array: TSPInt16Array,
-    Uint16Array: TSPUint16Array,
-    Int32Array: TSPInt32Array,
-    Uint32Array: TSPUint32Array,
-    Float16Array: TSPFloat16Array,
-    Float32Array: TSPFloat32Array,
-    Float64Array: TSPFloat64Array,
-    Atomics: g.Atomics,
-    TextEncoder: g.TextEncoder,
-    TextDecoder: g.TextDecoder,
+    Math: TSPMathModule,
+    Time: TSPTimeModule,
+    Encoding: TSPEncodingModule,
+    ...TSPMathModule,
+    ...TSPTimeModule,
+    ...TSPEncodingModule,
     AbortController: TSPAbortController,
-    AbortSignal: g.AbortSignal,
-    setTimeout(callback, delay, ...args) { return g.setTimeout(callback, asNumber(delay), ...args); },
-    clearTimeout: g.clearTimeout,
-    setInterval: g.setInterval,
-    clearInterval: g.clearInterval,
+    AbortSignal: TSPAbortSignal,
+    Timer: TSPTimer,
   };
 })();"#
                 }

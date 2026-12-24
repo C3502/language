@@ -10,22 +10,29 @@ fn emits_hello_world() {
     let javascript = emit(
         r#"import { Console } from "std/process"
 
-Console.log("Hello, world!")
+Console.info("Hello, world!")
 "#,
     );
 
     assert!(
-        javascript.contains(r#"import { stdout as __tsp_stdout } from "node:process";"#),
+        javascript.contains(
+            r#"import { stdout as __tsp_stdout, stderr as __tsp_stderr, default as __tsp_node_process } from "node:process";"#
+        ),
         "missing prelude:\n{javascript}"
     );
     assert!(
-        javascript.contains(
-            r#"const Console = { log(message) { __tsp_stdout.write(message + "\n") } };"#
-        ),
+        javascript.contains(r#"const __tsp_console = {"#)
+            && javascript.contains(r#"info(message) { __tsp_stdout.write(message + "\n"); }"#)
+            && javascript.contains(r#"warn(message) { __tsp_stderr.write(message + "\n"); }"#)
+            && javascript.contains(r#"error(message) { __tsp_stderr.write(message + "\n"); }"#),
         "missing Console binding:\n{javascript}"
     );
     assert!(
-        javascript.contains(r#"Console.log("Hello, world!");"#),
+        javascript.contains(r#"const Console = __tsp_console;"#),
+        "missing Console import alias:\n{javascript}"
+    );
+    assert!(
+        javascript.contains(r#"Console.info("Hello, world!");"#),
         "missing call:\n{javascript}"
     );
     assert!(
@@ -39,11 +46,11 @@ fn prelude_never_uses_shadowable_globals() {
     let javascript = emit(
         r#"import { Console } from "std/process"
 
-Console.log("Hello, world!")
+Console.info("Hello, world!")
 "#,
     );
 
-    for global in ["Object", "String(", "process.stdout"] {
+    for global in ["Object", "Number(", "process.", "globalThis"] {
         assert!(
             !javascript.contains(global),
             "prelude still depends on `{global}`:\n{javascript}"
@@ -59,17 +66,17 @@ fn prelude_terminates_the_statement_boundary() {
         r#"+1"#,
         r#"!true"#,
         r#"(1)"#,
-        r#"(Console.log("x"))"#,
+        r#"(Console.info("x"))"#,
     ] {
         let source = format!(
-            "import {{ Console }} from \"std/process\"\n\n{statement}\nConsole.log(\"x\")\n"
+            "import {{ Console }} from \"std/process\"\n\n{statement}\nConsole.info(\"x\")\n"
         );
         let javascript = emit(&source);
         let prelude_end = javascript
-            .find("};")
-            .expect("the prelude should end with `};`");
+            .find("})();")
+            .expect("the prelude should end with `})();`");
         assert!(
-            javascript[prelude_end..].starts_with("};\n\n"),
+            javascript[prelude_end..].starts_with("})();\n\n"),
             "prelude is not statement-terminated:\n{javascript}"
         );
     }
@@ -83,13 +90,13 @@ fn guards_every_statement_that_starts_with_an_asi_hazard() {
     let javascript = emit(
         r#"import { Console } from "std/process"
 
-Console.log("ok");
-(Console.log("second"))
+Console.info("ok");
+(Console.info("second"))
 "#,
     );
 
     assert!(
-        javascript.contains(";\n;(Console.log(\"second\"));"),
+        javascript.contains(";\n;(Console.info(\"second\"));"),
         "a parenthesised statement was not separated from the previous statement:\n{javascript}"
     );
 }
@@ -105,12 +112,14 @@ function use(__tsp_stdout_2: Int): Int {
   return __tsp_stdout + __tsp_stdout_1 + __tsp_stdout_2
 }
 
-Console.log(use(3))
+Console.info(use(3))
 "#,
     );
 
     assert!(
-        javascript.contains(r#"import { stdout as __tsp_stdout_3 } from "node:process";"#),
+        javascript.contains(
+            r#"import { stdout as __tsp_stdout_3, stderr as __tsp_stderr, default as __tsp_node_process } from "node:process";"#
+        ),
         "internal binding collided with a user identifier:\n{javascript}"
     );
 }
@@ -234,7 +243,7 @@ macro Identity(target: FunctionDeclaration): FunctionDeclaration {
 @Marker
 @Identity
 export function main(): void {
-  Console.log("Hello, world!")
+  Console.info("Hello, world!")
 }
 "#,
     );
@@ -259,7 +268,7 @@ export function main(): void {
         "runtime function was dropped:\n{javascript}"
     );
     assert!(
-        javascript.contains(r#"Console.log("Hello, world!");"#),
+        javascript.contains(r#"Console.info("Hello, world!");"#),
         "runtime call was dropped:\n{javascript}"
     );
 }
@@ -284,7 +293,7 @@ export function total(): Int {
   return count + 2 * 3
 }
 
-Console.log(greet(greeting))
+Console.info(greet(greeting))
 "#,
     );
 
@@ -370,7 +379,7 @@ fn rejects_unknown_std_import() {
     let diagnostics = emit_module(
         r#"import { readFile } from "std/process"
 
-Console.log(readFile)
+Console.info(readFile)
 "#,
         Path::new("unknown-import.tsp"),
     )

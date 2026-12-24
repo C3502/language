@@ -1,5 +1,6 @@
-use tsp::ast::SourceFileKind;
-use tsp::{check, parse_syntax_for_path};
+use tsp::ast::{ExportKind, InterfaceMemberKind, SourceFileKind, StatementKind};
+use tsp::project::ProjectSource;
+use tsp::{check, check_project_sources, parse_syntax_for_path};
 
 #[test]
 fn parses_declaration_file_without_implementation_bodies() {
@@ -136,4 +137,137 @@ fn declaration_signatures_reject_runtime_defaults_at_the_initializer() {
     ] {
         parse_syntax_for_path(source, path).unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
     }
+}
+
+#[test]
+fn declaration_interfaces_support_default_methods_and_accessors() {
+    let file = parse_syntax_for_path(
+        r#"
+export interface Base {
+  default map(): Int
+  default get size(): Int
+  default set size(value: Int)
+  abstractMethod(): Int
+  get abstractGet(): Int
+}
+"#,
+        "base.d.tsp",
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}"));
+
+    let mut defaults = Vec::new();
+    let mut abstract_members = Vec::new();
+    for statement in &file.statements {
+        let StatementKind::Export(export) = &statement.kind else {
+            continue;
+        };
+        let ExportKind::Declaration(declaration) = &export.kind else {
+            continue;
+        };
+        let StatementKind::Interface(interface) = &declaration.kind else {
+            continue;
+        };
+        for member in &interface.members {
+            match &member.kind {
+                InterfaceMemberKind::Method(method)
+                | InterfaceMemberKind::Getter(method)
+                | InterfaceMemberKind::Setter(method) => {
+                    if method.has_default_implementation() {
+                        defaults.push(member.span);
+                    } else {
+                        abstract_members.push(member.span);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(defaults.len(), 3, "three default members");
+    assert_eq!(abstract_members.len(), 2, "two abstract members");
+
+    let diagnostics = check_project_sources(&[
+        ProjectSource::new(
+            "base.d.tsp",
+            r#"
+export interface Base {
+  default map(): Int
+  default get size(): Int
+  default set size(value: Int)
+  abstractMethod(): Int
+  get abstractGet(): Int
+}
+"#,
+        ),
+        ProjectSource::new(
+            "main.tsp",
+            r#"
+import type { Base } from "./base"
+
+class Impl implements Base {
+  abstractMethod(): Int { return 1 }
+  get abstractGet(): Int { return 2 }
+}
+
+const impl = new Impl()
+const mapped: Int = impl.map()
+const size: Int = impl.size
+const abstractValue: Int = impl.abstractMethod()
+const abstractGetter: Int = impl.abstractGet
+"#,
+        ),
+    ]);
+    assert!(
+        diagnostics.is_empty(),
+        "{:#?}",
+        diagnostics
+            .iter()
+            .map(|d| &d.diagnostic)
+            .collect::<Vec<_>>()
+    );
+
+    let missing = check_project_sources(&[
+        ProjectSource::new(
+            "base.d.tsp",
+            "export interface Base { abstractMethod(): Int }",
+        ),
+        ProjectSource::new(
+            "main.tsp",
+            "import type { Base } from \"./base\"\nclass Impl implements Base {}",
+        ),
+    ]);
+    assert!(
+        missing
+            .iter()
+            .any(|d| d.diagnostic.code.as_deref() == Some("implements-member-missing")),
+        "{missing:#?}"
+    );
+
+    let conflict = check_project_sources(&[
+        ProjectSource::new(
+            "ifaces.d.tsp",
+            r#"
+export interface A { default run(): Int }
+export interface B { default run(): Int }
+"#,
+        ),
+        ProjectSource::new(
+            "main.tsp",
+            "import type { A, B } from \"./ifaces\"\nclass Impl implements A, B {}",
+        ),
+    ]);
+    assert!(
+        conflict
+            .iter()
+            .any(|d| d.diagnostic.code.as_deref() == Some("implements-default-method-conflict")),
+        "{conflict:#?}"
+    );
+
+    let rejected =
+        parse_syntax_for_path("interface Base { default map(): Int }", "plain.tsp").unwrap_err();
+    assert!(
+        rejected
+            .iter()
+            .any(|d| d.message.contains("only valid in declaration files")),
+        "{rejected:#?}"
+    );
 }

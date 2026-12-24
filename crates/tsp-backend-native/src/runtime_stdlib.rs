@@ -32,18 +32,11 @@ declare i64 @llvm.bswap.i64(i64)
 
 @.tsp_fmt_fixed = private unnamed_addr constant [5 x i8] c"%.*f\00"
 @.tsp_digits = private unnamed_addr constant [37 x i8] c"0123456789abcdefghijklmnopqrstuvwxyz\00"
-@.tsp_json_quote = private unnamed_addr constant [2 x i8] c"\22\00"
-@.tsp_json_lbrace = private unnamed_addr constant [2 x i8] c"{\00"
-@.tsp_json_rbrace = private unnamed_addr constant [2 x i8] c"}\00"
-@.tsp_json_lbrack = private unnamed_addr constant [2 x i8] c"[\00"
-@.tsp_json_rbrack = private unnamed_addr constant [2 x i8] c"]\00"
-@.tsp_json_colon = private unnamed_addr constant [2 x i8] c":\00"
 @.tsp_sym_prefix = private unnamed_addr constant [8 x i8] c"Symbol(\00"
 @.tsp_rparen = private unnamed_addr constant [2 x i8] c")\00"
 @.tsp_err_colon = private unnamed_addr constant [3 x i8] c": \00"
 @.tsp_err_name = private unnamed_addr constant [6 x i8] c"Error\00"
 @.tsp_trap_ta_oob = private unnamed_addr constant [39 x i8] c"Trap: typed array index out of bounds!\00"
-@.tsp_trap_json_str = private unnamed_addr constant [19 x i8] c"Trap: invalid JSON\00"
 @.tsp_trap_code_point = private unnamed_addr constant [33 x i8] c"Trap: invalid Unicode code point\00"
 @.tsp_sym_next = internal global i64 1
 @.tsp_rand_state = internal global i64 88172645463325252
@@ -352,6 +345,11 @@ done:
 ; The cursor stores the original string and its byte offset. Each step walks
 ; one code point without rescanning the string from the beginning.
 @.tsp_string_iterator_done = private constant [2 x i64] [i64 1, i64 0]
+
+define internal i64 @tsp_string_iterator_dispose(i64 %word) {
+entry:
+  ret i64 0
+}
 
 define internal i64 @tsp_string_iterator_new(ptr %text, i64 %class_id, ptr %vtable) {
 entry:

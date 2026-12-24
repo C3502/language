@@ -15,9 +15,14 @@ pub(crate) fn runtime_helpers() -> String {
     out.push_str(crate::runtime_stdlib::stdlib_runtime_ir());
     out.push_str(crate::runtime_stdlib_more::stdlib_more_runtime_ir());
     out.push_str(crate::runtime_collections::stdlib_collections_runtime_ir());
+    out.push_str(crate::runtime_iterators::stdlib_iterators_runtime_ir());
     out.push_str(crate::runtime_stdlib_extra::stdlib_extra_runtime_ir());
     out.push_str(crate::runtime_unicode_norm::stdlib_unicode_norm_ir());
-    out.push_str(&crate::runtime_binary::stdlib_binary_json_ir());
+    out.push_str(crate::runtime_math::stdlib_math_runtime_ir());
+    out.push_str(crate::runtime_timer::timer_runtime_ir());
+    out.push_str(&crate::runtime_time::time_runtime_ir());
+    out.push_str(crate::runtime_encoding::stdlib_encoding_runtime_ir());
+    out.push_str(crate::runtime_encoding::stdlib_json_runtime_ir());
     out
 }
 
@@ -43,6 +48,69 @@ declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)
 @.tsp_alloc_table = internal global ptr null
 @.tsp_alloc_count = internal global i64 0
 @.tsp_alloc_cap = internal global i64 0
+
+; Registry of genuine TSP Array allocations (layout: [len, elem0, ...]).
+@.tsp_array_list = internal global ptr null
+@.tsp_array_count = internal global i64 0
+@.tsp_array_cap = internal global i64 0
+
+define internal i64 @tsp_is_array(i64 %word) {
+entry:
+  %cnt = load i64, ptr @.tsp_array_count
+  %tab = load ptr, ptr @.tsp_array_list
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %inext, %next ]
+  %done = icmp sge i64 %i, %cnt
+  br i1 %done, label %no, label %check
+check:
+  %slot = getelementptr inbounds ptr, ptr %tab, i64 %i
+  %p = load ptr, ptr %slot
+  %pw = ptrtoint ptr %p to i64
+  %eq = icmp eq i64 %pw, %word
+  br i1 %eq, label %yes, label %next
+next:
+  %inext = add i64 %i, 1
+  br label %loop
+yes:
+  ret i64 1
+no:
+  ret i64 0
+}
+
+define internal void @tsp_array_register(ptr %p) {
+entry:
+  %cnt = load i64, ptr @.tsp_array_count
+  %cap = load i64, ptr @.tsp_array_cap
+  %need_grow = icmp sge i64 %cnt, %cap
+  br i1 %need_grow, label %grow, label %store
+grow:
+  %cap2 = mul i64 %cap, 2
+  %newcap = add i64 %cap2, 64
+  %oldtab = load ptr, ptr @.tsp_array_list
+  %tabbytes = mul i64 %newcap, 8
+  %newtab = call ptr @realloc(ptr %oldtab, i64 %tabbytes)
+  store ptr %newtab, ptr @.tsp_array_list
+  store i64 %newcap, ptr @.tsp_array_cap
+  br label %store
+store:
+  %tab = load ptr, ptr @.tsp_array_list
+  %slot = getelementptr inbounds ptr, ptr %tab, i64 %cnt
+  store ptr %p, ptr %slot
+  %next = add i64 %cnt, 1
+  store i64 %next, ptr @.tsp_array_count
+  ret void
+}
+
+define internal ptr @tsp_array_new(i64 %len) {
+entry:
+  %words = add i64 %len, 1
+  %bytes = shl i64 %words, 3
+  %p = call ptr @tsp_alloc(i64 %bytes)
+  store i64 %len, ptr %p
+  call void @tsp_array_register(ptr %p)
+  ret ptr %p
+}
 
 define internal ptr @tsp_alloc(i64 %bytes) {
 entry:
@@ -81,14 +149,16 @@ fresh:
 resize:
   %nonpos = icmp sle i64 %bytes, 0
   %sz = select i1 %nonpos, i64 1, i64 %bytes
+  %pw = ptrtoint ptr %p to i64
+  %isarr = call i64 @tsp_is_array(i64 %pw)
   %np = call ptr @realloc(ptr %p, i64 %sz)
   %cnt = load i64, ptr @.tsp_alloc_count
   %tab = load ptr, ptr @.tsp_alloc_table
   br label %loop
 loop:
   %i = phi i64 [ 0, %resize ], [ %inext, %next ]
-  %done = icmp sge i64 %i, %cnt
-  br i1 %done, label %finish, label %check
+  %loop_done = icmp sge i64 %i, %cnt
+  br i1 %loop_done, label %finish, label %check
 check:
   %slot = getelementptr inbounds ptr, ptr %tab, i64 %i
   %cur = load ptr, ptr %slot
@@ -97,10 +167,34 @@ check:
 update:
   store ptr %np, ptr %slot
   br label %finish
+finish:
+  %wasarr = icmp ne i64 %isarr, 0
+  %changed = icmp ne ptr %np, %p
+  %updarr = and i1 %wasarr, %changed
+  br i1 %updarr, label %re_register, label %done
+re_register:
+  %acnt = load i64, ptr @.tsp_array_count
+  %atab = load ptr, ptr @.tsp_array_list
+  br label %arrloop
+arrloop:
+  %j = phi i64 [ 0, %re_register ], [ %jnext, %arrnext ]
+  %adone = icmp sge i64 %j, %acnt
+  br i1 %adone, label %done, label %arrcheck
+arrcheck:
+  %aslot = getelementptr inbounds ptr, ptr %atab, i64 %j
+  %acur = load ptr, ptr %aslot
+  %aeq = icmp eq ptr %acur, %p
+  br i1 %aeq, label %arrupdate, label %arrnext
+arrupdate:
+  store ptr %np, ptr %aslot
+  br label %done
+arrnext:
+  %jnext = add i64 %j, 1
+  br label %arrloop
 next:
   %inext = add i64 %i, 1
   br label %loop
-finish:
+done:
   ret ptr %np
 }
 
@@ -127,6 +221,11 @@ finish:
   store ptr null, ptr @.tsp_alloc_table
   store i64 0, ptr @.tsp_alloc_count
   store i64 0, ptr @.tsp_alloc_cap
+  %arrtab = load ptr, ptr @.tsp_array_list
+  call void @free(ptr %arrtab)
+  store ptr null, ptr @.tsp_array_list
+  store i64 0, ptr @.tsp_array_count
+  store i64 0, ptr @.tsp_array_cap
   ret void
 }
 
@@ -152,6 +251,15 @@ finish:
 @.tsp_invalid_regexp_str = private unnamed_addr constant [27 x i8] c"Trap: invalid RegExp parse\00"
 @.tsp_trap_cast_str = private unnamed_addr constant [18 x i8] c"Trap: failed cast\00"
 @.tsp_trap_generator_str = private unnamed_addr constant [27 x i8] c"Trap: generator reentrancy\00"
+@.tsp_trap_empty_reduce_str = private unnamed_addr constant [32 x i8] c"Trap: reduce of empty container\00"
+@.tsp_trap_negative_limit_str = private unnamed_addr constant [30 x i8] c"Trap: negative iterator limit\00"
+@.tsp_trap_negative_depth_str = private unnamed_addr constant [29 x i8] c"Trap: negative flatten depth\00"
+@.tsp_trap_unordered_str = private unnamed_addr constant [31 x i8] c"Trap: unordered compare result\00"
+@.tsp_trap_set_like_size_str = private unnamed_addr constant [40 x i8] c"Trap: set-like size must be nonnegative\00"
+@.tsp_trap_negative_timeout_str = private unnamed_addr constant [23 x i8] c"Trap: negative timeout\00"
+@.tsp_trap_promise_self_str = private unnamed_addr constant [30 x i8] c"Trap: promise self-resolution\00"
+@.tsp_timeout_err_str = private unnamed_addr constant [41 x i8] c"The operation was aborted due to timeout\00"
+@.tsp_all_rejected_str = private unnamed_addr constant [27 x i8] c"All promises were rejected\00"
 
 define internal void @tsp_trap(ptr %msg) {
 entry:
@@ -166,14 +274,6 @@ define internal void @tsp_generator_trap_reentrant() {
 entry:
   call void @tsp_trap(ptr @.tsp_trap_generator_str)
   unreachable
-}
-
-define internal void @tsp_console_log(ptr %s) {
-entry:
-  %is_null = icmp eq ptr %s, null
-  %msg = select i1 %is_null, ptr @.tsp_null_parens_str, ptr %s
-  call i32 @puts(ptr %msg)
-  ret void
 }
 
 define internal i64 @tsp_strlen(ptr %s) {
@@ -479,8 +579,7 @@ entry:
   %is_null = icmp eq ptr %arr, null
   br i1 %is_null, label %alloc_empty, label %compute
 alloc_empty:
-  %empty = call ptr @tsp_alloc(i64 8)
-  store i64 0, ptr %empty
+  %empty = call ptr @tsp_array_new(i64 0)
   ret ptr %empty
 compute:
   %len = load i64, ptr %arr
@@ -495,8 +594,7 @@ compute:
   %copy_count = select i1 %count_gt_avail, i64 %avail, i64 %count_nonneg
   %words = add i64 %copy_count, 1
   %bytes = shl i64 %words, 3
-  %dst = call ptr @tsp_alloc(i64 %bytes)
-  store i64 %copy_count, ptr %dst
+  %dst = call ptr @tsp_array_new(i64 %copy_count)
   %has_elems = icmp sgt i64 %copy_count, 0
   br i1 %has_elems, label %do_copy, label %done
 do_copy:
@@ -575,9 +673,8 @@ ret_acc:
 
 define internal ptr @tsp_array_empty() {
 entry:
-  %buf = call ptr @tsp_alloc(i64 8)
-  store i64 0, ptr %buf
-  ret ptr %buf
+  %arr = call ptr @tsp_array_new(i64 0)
+  ret ptr %arr
 }
 
 define internal ptr @tsp_array_append_all(ptr %dst, ptr %src) {
@@ -612,8 +709,7 @@ entry:
   %count = select i1 %pos, i64 %rem, i64 0
   %words = add i64 %count, 1
   %bytes = shl i64 %words, 3
-  %arr = call ptr @tsp_alloc(i64 %bytes)
-  store i64 %count, ptr %arr
+  %arr = call ptr @tsp_array_new(i64 %count)
   %has_elems = icmp sgt i64 %count, 0
   br i1 %has_elems, label %do_copy, label %done
 do_copy:
@@ -868,7 +964,10 @@ check:
   br i1 %pending, label %adopt_check, label %done
 adopt_check:
   %same = icmp eq i64 %val, %p_word
-  br i1 %same, label %done, label %isp_check
+  br i1 %same, label %self_trap, label %isp_check
+self_trap:
+  call void @tsp_trap(ptr @.tsp_trap_promise_self_str)
+  unreachable
 isp_check:
   %isp = call i64 @tsp_is_promise(i64 %val)
   %is_prom = icmp ne i64 %isp, 0
@@ -1426,56 +1525,95 @@ done:
   ret void
 }
 
-define internal i64 @tsp_promise_all(i64 %values_word) {
+define internal i64 @tsp_promise_all(i64 %values_word, i64 %mode) {
 entry:
+  %is_all = icmp ne i64 %mode, 0
+  br i1 %is_all, label %allsettled, label %failfast
+allsettled:
+  %out2 = call i64 @tsp_promise_all_settled(i64 %values_word)
+  ret i64 %out2
+failfast:
   %out = call i64 @tsp_promise_alloc(i64 0, i64 0)
   %arr = inttoptr i64 %values_word to ptr
   %n = call i64 @tsp_array_length(ptr %arr)
-  %n1 = add i64 %n, 1
-  %bytes = shl i64 %n1, 3
-  %resptr = call ptr @tsp_alloc(i64 %bytes)
-  store i64 %n, ptr %resptr
   %idx = alloca i64
+  %pending = alloca i64
+  br label %round
+round:
   store i64 0, ptr %idx
-  br label %loop
-loop:
+  store i64 0, ptr %pending
+  br label %scan
+scan:
   %i = load i64, ptr %idx
   %more = icmp slt i64 %i, %n
-  br i1 %more, label %body, label %finish
+  br i1 %more, label %body, label %scan_done
 body:
   %elem = call i64 @tsp_array_get_or_zero(ptr %arr, i64 %i)
   %isp = call i64 @tsp_is_promise(i64 %elem)
   %has_p = icmp ne i64 %isp, 0
-  br i1 %has_p, label %prom, label %store
-prom:
-  call void @tsp_wait_promise(i64 %elem)
+  br i1 %has_p, label %check_p, label %next
+check_p:
   %p = inttoptr i64 %elem to ptr
   %state = load i64, ptr %p
+  %rej = icmp eq i64 %state, 2
+  br i1 %rej, label %reject_now, label %check_pending
+check_pending:
+  %pend = icmp eq i64 %state, 0
+  br i1 %pend, label %mark_pending, label %next
+mark_pending:
+  store i64 1, ptr %pending
+  br label %next
+reject_now:
   %vslot = getelementptr inbounds i64, ptr %p, i64 1
-  %pval = load i64, ptr %vslot
-  %rejected = icmp eq i64 %state, 2
-  br i1 %rejected, label %rej, label %pend_check
-pend_check:
-  %still_pending = icmp eq i64 %state, 0
-  br i1 %still_pending, label %ret_out, label %store_val
-rej:
-  call void @tsp_settle_reject(i64 %out, i64 %pval)
+  %rval = load i64, ptr %vslot
+  call void @tsp_settle_reject(i64 %out, i64 %rval)
   ret i64 %out
-store:
-  br label %store_val
-store_val:
-  %val = phi i64 [ %pval, %pend_check ], [ %elem, %store ]
-  %slot_idx = add i64 %i, 1
-  %slot = getelementptr inbounds i64, ptr %resptr, i64 %slot_idx
-  store i64 %val, ptr %slot
+next:
   %ni = add i64 %i, 1
   store i64 %ni, ptr %idx
-  br label %loop
+  br label %scan
+scan_done:
+  %anyp = load i64, ptr %pending
+  %hasp = icmp ne i64 %anyp, 0
+  br i1 %hasp, label %step, label %build
+step:
+  %did = call i64 @tsp_event_loop_step()
+  %worked = icmp ne i64 %did, 0
+  br i1 %worked, label %round, label %ret_pending
+build:
+  %resptr = call ptr @tsp_array_new(i64 %n)
+  %j = alloca i64
+  store i64 0, ptr %j
+  br label %fill
+fill:
+  %k = load i64, ptr %j
+  %kmore = icmp slt i64 %k, %n
+  br i1 %kmore, label %fill_body, label %finish
+fill_body:
+  %e2 = call i64 @tsp_array_get_or_zero(ptr %arr, i64 %k)
+  %isp2 = call i64 @tsp_is_promise(i64 %e2)
+  %hp2 = icmp ne i64 %isp2, 0
+  br i1 %hp2, label %take_p, label %take_v
+take_p:
+  %p2 = inttoptr i64 %e2 to ptr
+  %vslot2 = getelementptr inbounds i64, ptr %p2, i64 1
+  %pv = load i64, ptr %vslot2
+  br label %store
+take_v:
+  br label %store
+store:
+  %val = phi i64 [ %pv, %take_p ], [ %e2, %take_v ]
+  %slot_idx = add i64 %k, 1
+  %slot = getelementptr inbounds i64, ptr %resptr, i64 %slot_idx
+  store i64 %val, ptr %slot
+  %nk = add i64 %k, 1
+  store i64 %nk, ptr %j
+  br label %fill
 finish:
   %resword = ptrtoint ptr %resptr to i64
   call void @tsp_settle_resolve(i64 %out, i64 %resword)
   ret i64 %out
-ret_out:
+ret_pending:
   ret i64 %out
 }
 
@@ -1545,53 +1683,88 @@ entry:
   %out = call i64 @tsp_promise_alloc(i64 0, i64 0)
   %arr = inttoptr i64 %values_word to ptr
   %n = call i64 @tsp_array_length(ptr %arr)
-  %n1 = add i64 %n, 1
-  %bytes = shl i64 %n1, 3
-  %resptr = call ptr @tsp_alloc(i64 %bytes)
-  store i64 %n, ptr %resptr
   %idx = alloca i64
+  %pending = alloca i64
+  br label %round
+round:
   store i64 0, ptr %idx
-  br label %loop
-loop:
+  store i64 0, ptr %pending
+  br label %scan
+scan:
   %i = load i64, ptr %idx
   %more = icmp slt i64 %i, %n
-  br i1 %more, label %body, label %finish
+  br i1 %more, label %body, label %scan_done
 body:
   %elem = call i64 @tsp_array_get_or_zero(ptr %arr, i64 %i)
   %isp = call i64 @tsp_is_promise(i64 %elem)
   %has_p = icmp ne i64 %isp, 0
-  br i1 %has_p, label %prom, label %immediate
-immediate:
-  br label %store_obj
-prom:
-  call void @tsp_wait_promise(i64 %elem)
+  br i1 %has_p, label %check_p, label %next
+check_p:
   %p = inttoptr i64 %elem to ptr
   %state = load i64, ptr %p
-  %vslot = getelementptr inbounds i64, ptr %p, i64 1
-  %pval = load i64, ptr %vslot
-  %rej = icmp eq i64 %state, 2
-  br i1 %rej, label %prom_rej, label %prom_ful
-prom_rej:
-  br label %store_obj
-prom_ful:
-  br label %store_obj
-store_obj:
-  %tag = phi i64 [ 0, %immediate ], [ 1, %prom_rej ], [ 0, %prom_ful ]
-  %oval = phi i64 [ %elem, %immediate ], [ %pval, %prom_rej ], [ %pval, %prom_ful ]
-  %entry_obj = call ptr @tsp_alloc(i64 16)
-  store i64 %tag, ptr %entry_obj
-  %vslot2 = getelementptr inbounds i64, ptr %entry_obj, i64 1
-  store i64 %oval, ptr %vslot2
-  %eword = ptrtoint ptr %entry_obj to i64
-  %slot_idx = add i64 %i, 1
-  %slot = getelementptr inbounds i64, ptr %resptr, i64 %slot_idx
-  store i64 %eword, ptr %slot
+  %pend = icmp eq i64 %state, 0
+  br i1 %pend, label %mark_pending, label %next
+mark_pending:
+  store i64 1, ptr %pending
+  br label %next
+next:
   %ni = add i64 %i, 1
   store i64 %ni, ptr %idx
-  br label %loop
+  br label %scan
+scan_done:
+  %anyp = load i64, ptr %pending
+  %hasp = icmp ne i64 %anyp, 0
+  br i1 %hasp, label %step, label %build
+step:
+  %did = call i64 @tsp_event_loop_step()
+  %worked = icmp ne i64 %did, 0
+  br i1 %worked, label %round, label %ret_pending
+build:
+  %resptr = call ptr @tsp_array_new(i64 %n)
+  %j = alloca i64
+  store i64 0, ptr %j
+  br label %fill
+fill:
+  %k = load i64, ptr %j
+  %kmore = icmp slt i64 %k, %n
+  br i1 %kmore, label %fill_body, label %finish
+fill_body:
+  %e2 = call i64 @tsp_array_get_or_zero(ptr %arr, i64 %k)
+  %isp2 = call i64 @tsp_is_promise(i64 %e2)
+  %hp2 = icmp ne i64 %isp2, 0
+  br i1 %hp2, label %from_p, label %from_v
+from_p:
+  %p2 = inttoptr i64 %e2 to ptr
+  %state2 = load i64, ptr %p2
+  %vslot2 = getelementptr inbounds i64, ptr %p2, i64 1
+  %pv = load i64, ptr %vslot2
+  %isrej = icmp eq i64 %state2, 2
+  br i1 %isrej, label %tag_rej, label %tag_ful
+from_v:
+  br label %store_obj
+tag_rej:
+  br label %store_obj
+tag_ful:
+  br label %store_obj
+store_obj:
+  %tag = phi i64 [ 0, %from_v ], [ 1, %tag_rej ], [ 0, %tag_ful ]
+  %oval = phi i64 [ %e2, %from_v ], [ %pv, %tag_rej ], [ %pv, %tag_ful ]
+  %entry_obj = call ptr @tsp_alloc(i64 16)
+  store i64 %tag, ptr %entry_obj
+  %vslot3 = getelementptr inbounds i64, ptr %entry_obj, i64 1
+  store i64 %oval, ptr %vslot3
+  %eword = ptrtoint ptr %entry_obj to i64
+  %slot_idx = add i64 %k, 1
+  %slot = getelementptr inbounds i64, ptr %resptr, i64 %slot_idx
+  store i64 %eword, ptr %slot
+  %nk = add i64 %k, 1
+  store i64 %nk, ptr %j
+  br label %fill
 finish:
   %resword = ptrtoint ptr %resptr to i64
   call void @tsp_settle_resolve(i64 %out, i64 %resword)
+  ret i64 %out
+ret_pending:
   ret i64 %out
 }
 
@@ -1602,10 +1775,6 @@ entry:
   %n = call i64 @tsp_array_length(ptr %arr)
   %idx = alloca i64
   %pending = alloca i64
-  %reason = alloca i64
-  %has_reason = alloca i64
-  store i64 0, ptr %reason
-  store i64 0, ptr %has_reason
   br label %round
 round:
   store i64 0, ptr %idx
@@ -1635,17 +1804,7 @@ p_ful:
   ret i64 %out
 check_rej:
   %rej = icmp eq i64 %state, 2
-  br i1 %rej, label %p_rej, label %mark_pending
-p_rej:
-  %hr = load i64, ptr %has_reason
-  %already = icmp ne i64 %hr, 0
-  br i1 %already, label %next, label %save_reason
-save_reason:
-  store i64 1, ptr %has_reason
-  %vslot2 = getelementptr inbounds i64, ptr %p, i64 1
-  %rval = load i64, ptr %vslot2
-  store i64 %rval, ptr %reason
-  br label %next
+  br i1 %rej, label %next, label %mark_pending
 mark_pending:
   store i64 1, ptr %pending
   br label %next
@@ -1662,15 +1821,8 @@ step:
   %worked = icmp ne i64 %did, 0
   br i1 %worked, label %round, label %ret_out
 all_rejected:
-  %hr2 = load i64, ptr %has_reason
-  %hasr = icmp ne i64 %hr2, 0
-  br i1 %hasr, label %rej_first, label %rej_empty
-rej_first:
-  %rslot = load i64, ptr %reason
-  call void @tsp_settle_reject(i64 %out, i64 %rslot)
-  ret i64 %out
-rej_empty:
-  call void @tsp_settle_reject(i64 %out, i64 0)
+  %err = call i64 @tsp_error_new(ptr @.tsp_all_rejected_str, i64 0)
+  call void @tsp_settle_reject(i64 %out, i64 %err)
   ret i64 %out
 ret_out:
   ret i64 %out
@@ -1678,10 +1830,14 @@ ret_out:
 
 define internal i64 @tsp_abort_signal_new(i64 %aborted, i64 %reason) {
 entry:
-  %sig = call ptr @tsp_alloc(i64 16)
+  %sig = call ptr @tsp_alloc(i64 32)
   store i64 %aborted, ptr %sig
   %rslot = getelementptr inbounds i64, ptr %sig, i64 1
   store i64 %reason, ptr %rslot
+  %hslot = getelementptr inbounds i64, ptr %sig, i64 2
+  store ptr null, ptr %hslot
+  %tslot = getelementptr inbounds i64, ptr %sig, i64 3
+  store ptr null, ptr %tslot
   %out = ptrtoint ptr %sig to i64
   ret i64 %out
 }
@@ -1689,8 +1845,10 @@ entry:
 define internal i64 @tsp_abort_controller_new() {
 entry:
   %sigword = call i64 @tsp_abort_signal_new(i64 0, i64 0)
-  %ctrl = call ptr @tsp_alloc(i64 8)
-  store i64 %sigword, ptr %ctrl
+  %ctrl = call ptr @tsp_alloc(i64 16)
+  store i64 -9000000000000000001, ptr %ctrl
+  %sslot = getelementptr inbounds i64, ptr %ctrl, i64 1
+  store i64 %sigword, ptr %sslot
   %out = ptrtoint ptr %ctrl to i64
   ret i64 %out
 }
@@ -1701,10 +1859,50 @@ entry:
   br i1 %is_zero, label %ret_zero, label %read
 read:
   %ctrl = inttoptr i64 %ctrl_word to ptr
-  %sig = load i64, ptr %ctrl
+  %sslot = getelementptr inbounds i64, ptr %ctrl, i64 1
+  %sig = load i64, ptr %sslot
   ret i64 %sig
 ret_zero:
   ret i64 0
+}
+
+define internal void @tsp_abort_signal_abort_impl(i64 %sig_word, i64 %reason) {
+entry:
+  %is_zero = icmp eq i64 %sig_word, 0
+  br i1 %is_zero, label %done, label %check
+check:
+  %sig = inttoptr i64 %sig_word to ptr
+  %state = load i64, ptr %sig
+  %already = icmp ne i64 %state, 0
+  br i1 %already, label %done, label %set
+set:
+  store i64 1, ptr %sig
+  %rslot = getelementptr inbounds i64, ptr %sig, i64 1
+  store i64 %reason, ptr %rslot
+  %hslot = getelementptr inbounds i64, ptr %sig, i64 2
+  %head = load ptr, ptr %hslot
+  %argv = alloca [1 x i64]
+  store i64 %reason, ptr %argv
+  br label %notify
+notify:
+  %cur = phi ptr [ %head, %set ], [ %nextp, %advance ]
+  %isend = icmp eq ptr %cur, null
+  br i1 %isend, label %done, label %body
+body:
+  %nextp = load ptr, ptr %cur
+  %aslot = getelementptr inbounds i64, ptr %cur, i64 2
+  %active = load i64, ptr %aslot
+  %is_active = icmp ne i64 %active, 0
+  br i1 %is_active, label %invoke, label %advance
+invoke:
+  %lslot = getelementptr inbounds i64, ptr %cur, i64 1
+  %listener = load i64, ptr %lslot
+  %ignored = call i64 @tsp_call_handler(i64 %listener, i64 1, ptr %argv)
+  br label %advance
+advance:
+  br label %notify
+done:
+  ret void
 }
 
 define internal void @tsp_abort_controller_abort(i64 %ctrl_word, i64 %reason) {
@@ -1713,15 +1911,9 @@ entry:
   br i1 %is_zero, label %done, label %read
 read:
   %ctrl = inttoptr i64 %ctrl_word to ptr
-  %sigword = load i64, ptr %ctrl
-  %sig = inttoptr i64 %sigword to ptr
-  %state = load i64, ptr %sig
-  %already = icmp ne i64 %state, 0
-  br i1 %already, label %done, label %set
-set:
-  store i64 1, ptr %sig
-  %rslot = getelementptr inbounds i64, ptr %sig, i64 1
-  store i64 %reason, ptr %rslot
+  %sslot = getelementptr inbounds i64, ptr %ctrl, i64 1
+  %sigword = load i64, ptr %sslot
+  call void @tsp_abort_signal_abort_impl(i64 %sigword, i64 %reason)
   br label %done
 done:
   ret void
@@ -1758,20 +1950,168 @@ ret_zero:
   ret i64 0
 }
 
-define internal void @tsp_abort_signal_throw_if_aborted(i64 %sig_word) {
+define internal ptr @tsp_abort_signal_attach(i64 %sig_word, i64 %listener) {
 entry:
-  %v = call i64 @tsp_abort_signal_aborted(i64 %sig_word)
-  %aborted = icmp ne i64 %v, 0
-  br i1 %aborted, label %trap, label %done
-trap:
-  call void @tsp_trap(ptr @.tsp_trap_aborted_str)
-  unreachable
-done:
-  ret void
+  %is_zero = icmp eq i64 %sig_word, 0
+  br i1 %is_zero, label %ret_null, label %check
+check:
+  %sig = inttoptr i64 %sig_word to ptr
+  %state = load i64, ptr %sig
+  %aborted = icmp ne i64 %state, 0
+  br i1 %aborted, label %immediate, label %append_entry
+immediate:
+  %argv = alloca [1 x i64]
+  %rslot = getelementptr inbounds i64, ptr %sig, i64 1
+  %reason = load i64, ptr %rslot
+  store i64 %reason, ptr %argv
+  %ignored = call i64 @tsp_call_handler(i64 %listener, i64 1, ptr %argv)
+  ret ptr null
+append_entry:
+  %rec = call ptr @tsp_alloc(i64 24)
+  store ptr null, ptr %rec
+  %ls = getelementptr inbounds i64, ptr %rec, i64 1
+  store i64 %listener, ptr %ls
+  %as = getelementptr inbounds i64, ptr %rec, i64 2
+  store i64 1, ptr %as
+  %hslot = getelementptr inbounds i64, ptr %sig, i64 2
+  %head = load ptr, ptr %hslot
+  %empty = icmp eq ptr %head, null
+  br i1 %empty, label %set_head, label %append_tail
+set_head:
+  store ptr %rec, ptr %hslot
+  %tslot0 = getelementptr inbounds i64, ptr %sig, i64 3
+  store ptr %rec, ptr %tslot0
+  ret ptr %rec
+append_tail:
+  %tslot = getelementptr inbounds i64, ptr %sig, i64 3
+  %tail = load ptr, ptr %tslot
+  store ptr %rec, ptr %tail
+  store ptr %rec, ptr %tslot
+  ret ptr %rec
+ret_null:
+  ret ptr null
 }
 
-define i32 @main() {
+define internal i64 @tsp_abort_signal_on_abort(i64 %sig_word, i64 %listener) {
 entry:
+  %rec = call ptr @tsp_abort_signal_attach(i64 %sig_word, i64 %listener)
+  %disp = call ptr @tsp_alloc(i64 24)
+  store i64 -9000000000000000002, ptr %disp
+  %ds = getelementptr inbounds i64, ptr %disp, i64 1
+  store i64 %sig_word, ptr %ds
+  %es = getelementptr inbounds i64, ptr %disp, i64 2
+  %ew = ptrtoint ptr %rec to i64
+  store i64 %ew, ptr %es
+  %out = ptrtoint ptr %disp to i64
+  ret i64 %out
+}
+
+define internal i64 @tsp_abort_wait_promise_thunk(ptr %env, i64 %argc, ptr %argv) {
+entry:
+  %pslot = getelementptr inbounds i64, ptr %env, i64 2
+  %p = load i64, ptr %pslot
+  %reason = call i64 @tsp_argv_get(i64 %argc, ptr %argv, i64 0)
+  call void @tsp_settle_resolve(i64 %p, i64 %reason)
+  ret i64 0
+}
+
+define internal i64 @tsp_abort_signal_wait_aborted(i64 %sig_word) {
+entry:
+  %p = call i64 @tsp_promise_alloc(i64 0, i64 0)
+  %clos = call ptr @tsp_alloc(i64 24)
+  store ptr @tsp_abort_wait_promise_thunk, ptr %clos
+  %c1 = getelementptr inbounds i64, ptr %clos, i64 1
+  store i64 1, ptr %c1
+  %c2 = getelementptr inbounds i64, ptr %clos, i64 2
+  store i64 %p, ptr %c2
+  %closw = ptrtoint ptr %clos to i64
+  %rec = call ptr @tsp_abort_signal_attach(i64 %sig_word, i64 %closw)
+  ret i64 %p
+}
+
+define internal i64 @tsp_abort_timeout_thunk(ptr %env, i64 %argc, ptr %argv) {
+entry:
+  %sslot = getelementptr inbounds i64, ptr %env, i64 2
+  %sigw = load i64, ptr %sslot
+  %err = call i64 @tsp_error_new(ptr @.tsp_timeout_err_str, i64 0)
+  call void @tsp_abort_signal_abort_impl(i64 %sigw, i64 %err)
+  ret i64 0
+}
+
+define internal i64 @tsp_abort_signal_timeout(i64 %milliseconds) {
+entry:
+  %neg = icmp slt i64 %milliseconds, 0
+  br i1 %neg, label %trap, label %make
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_negative_timeout_str)
+  unreachable
+make:
+  %sigword = call i64 @tsp_abort_signal_new(i64 0, i64 0)
+  %clos = call ptr @tsp_alloc(i64 24)
+  store ptr @tsp_abort_timeout_thunk, ptr %clos
+  %c1 = getelementptr inbounds i64, ptr %clos, i64 1
+  store i64 1, ptr %c1
+  %c2 = getelementptr inbounds i64, ptr %clos, i64 2
+  store i64 %sigword, ptr %c2
+  %closw = ptrtoint ptr %clos to i64
+  %ignored = call i64 @tsp_set_timeout(i64 %closw, i64 %milliseconds, i64 0)
+  ret i64 %sigword
+}
+
+define internal i64 @tsp_abort_any_thunk(ptr %env, i64 %argc, ptr %argv) {
+entry:
+  %oslot = getelementptr inbounds i64, ptr %env, i64 2
+  %out = load i64, ptr %oslot
+  %reason = call i64 @tsp_argv_get(i64 %argc, ptr %argv, i64 0)
+  call void @tsp_abort_signal_abort_impl(i64 %out, i64 %reason)
+  ret i64 0
+}
+
+define internal i64 @tsp_abort_signal_any(i64 %values_word) {
+entry:
+  %arr = inttoptr i64 %values_word to ptr
+  %n = call i64 @tsp_array_length(ptr %arr)
+  %out = call i64 @tsp_abort_signal_new(i64 0, i64 0)
+  %idx = alloca i64
+  store i64 0, ptr %idx
+  br label %loop
+loop:
+  %i = load i64, ptr %idx
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %body, label %done
+body:
+  %elem = call i64 @tsp_array_get_or_zero(ptr %arr, i64 %i)
+  %st = call i64 @tsp_abort_signal_aborted(i64 %elem)
+  %is_ab = icmp ne i64 %st, 0
+  br i1 %is_ab, label %abort_now, label %subscribe
+abort_now:
+  %reason = call i64 @tsp_abort_signal_reason(i64 %elem)
+  call void @tsp_abort_signal_abort_impl(i64 %out, i64 %reason)
+  ret i64 %out
+subscribe:
+  %clos = call ptr @tsp_alloc(i64 24)
+  store ptr @tsp_abort_any_thunk, ptr %clos
+  %c1 = getelementptr inbounds i64, ptr %clos, i64 1
+  store i64 1, ptr %c1
+  %c2 = getelementptr inbounds i64, ptr %clos, i64 2
+  store i64 %out, ptr %c2
+  %closw = ptrtoint ptr %clos to i64
+  %rec = call ptr @tsp_abort_signal_attach(i64 %elem, i64 %closw)
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %idx
+  br label %loop
+done:
+  ret i64 %out
+}
+
+@.tsp_argc = internal global i64 0
+@.tsp_argv = internal global ptr null
+
+define i32 @main(i32 %argc, ptr %argv) {
+entry:
+  %argc64 = sext i32 %argc to i64
+  store i64 %argc64, ptr @.tsp_argc
+  store ptr %argv, ptr @.tsp_argv
   call i64 @tsp_main()
   call void @tsp_run_event_loop()
   call void @tsp_heap_shutdown()

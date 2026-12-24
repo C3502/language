@@ -54,7 +54,11 @@ describe('std definitions over LSP', () => {
 
     expect(result(output, 2)).toMatchObject({
       uri: fileUri('std/collections.d.tsp'),
-      range: rangeOf(fs.readFileSync(file('std/collections.d.tsp'), 'utf8'), 'Array'),
+      range: rangeWithin(
+        fs.readFileSync(file('std/collections.d.tsp'), 'utf8'),
+        'export declare class Array',
+        'Array',
+      ),
     })
     expect(result(output, 3)).toMatchObject({
       uri: fileUri('index.d.tsp'),
@@ -459,6 +463,607 @@ describe('std definitions over LSP', () => {
     expect(elapsed).toBeLessThan(10_000)
   }, 30_000)
 })
+
+const COLLECTIONS_EXPORTS = [
+  'Array',
+  'Generator',
+  'Iterable',
+  'Iterator',
+  'IteratorResult',
+  'Map',
+  'ReadonlyArray',
+  'ReadonlyMap',
+  'ReadonlySet',
+  'ReadonlySetLike',
+  'Set',
+] as const
+
+const ITERATOR_OBJECT_HELPERS = [
+  {
+    name: 'map',
+    declaration: 'default map<U>(mapper:',
+    hover: ['map<U>(mapper:', 'Object<U>'],
+    jsdoc: 'Lazily transforms the remaining elements',
+  },
+  {
+    name: 'filter',
+    declaration: 'default filter(predicate:',
+    hover: ['filter(predicate:', 'Object<T>'],
+    jsdoc: 'Lazily yields the elements that pass a test',
+  },
+  {
+    name: 'flatMap',
+    declaration: 'default flatMap<U, Completion = void>(mapper:',
+    hover: ['flatMap<U', 'mapper:', 'Object<U>'],
+    jsdoc: 'Lazily maps each value to a synchronous source',
+  },
+  {
+    name: 'take',
+    declaration: 'default take(limit: Int)',
+    hover: ['take(limit: Int)', 'Object<T>'],
+    jsdoc: 'Lazily yields at most the requested number of elements',
+  },
+  {
+    name: 'drop',
+    declaration: 'default drop(limit: Int)',
+    hover: ['drop(limit: Int)', 'Object<T>'],
+    jsdoc: 'Lazily skips an initial prefix',
+  },
+  {
+    name: 'forEach',
+    declaration: 'default forEach(procedure:',
+    hover: ['forEach(procedure:', 'void'],
+    jsdoc: 'Consumes the remaining elements and calls a visitor in order',
+  },
+  {
+    name: 'reduce',
+    declaration: 'default reduce(reducer: Reducer<T, T>): T',
+    hover: ['reduce(reducer:', 'T'],
+    jsdoc: 'using the first as the seed',
+  },
+  {
+    name: 'toArray',
+    declaration: 'default toArray(): Array<T>',
+    hover: ['toArray(): Array<T>'],
+    jsdoc: 'Consumes all remaining elements in order',
+  },
+  {
+    name: 'every',
+    declaration: 'default every(predicate:',
+    hover: ['every(predicate:', 'Boolean'],
+    jsdoc: 'Tests elements until one fails',
+  },
+  {
+    name: 'some',
+    declaration: 'default some(predicate:',
+    hover: ['some(predicate:', 'Boolean'],
+    jsdoc: 'Tests elements until one passes',
+  },
+  {
+    name: 'find',
+    declaration: 'default find(predicate:',
+    hover: ['find(predicate:', 'Optional<T>'],
+    jsdoc: 'Consumes elements until the first match',
+  },
+] as const
+
+const ITERATOR_OBJECT_HELPER_NAMES = ITERATOR_OBJECT_HELPERS.map(helper => helper.name)
+
+describe('std/collections 1.15.6 and .d.tsp default members', () => {
+  it('completes the 1.15.6 exports, namespaces and instance members without legacy names', async () => {
+    const importUri = 'file:///collections-imports.tsp'
+    const importSource = 'import {  } from "std/collections"'
+    const namespaces = ['Array', 'Map', 'Set', 'Iterator'].map(name => ({
+      name,
+      uri: `file:///collections-${name.toLowerCase()}-namespace.tsp`,
+      source: `import { ${name} } from "std/collections"\n${name}.`,
+    }))
+    const instanceUri = 'file:///collections-array-instance.tsp'
+    const instanceSource = [
+      'import { Array } from "std/collections"',
+      'const arr: Array<Int> = Array.from([1, 2, 3])',
+      'arr.',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([
+        [importUri, importSource],
+        ...namespaces.map(({ uri, source }) => [uri, source] as [string, string]),
+        [instanceUri, instanceSource],
+      ]),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri: importUri },
+        position: positionAtOffset(importSource, 'import { '.length),
+      }),
+      ...namespaces.map(({ uri, source }, index) => request(3 + index, 'textDocument/completion', {
+        textDocument: { uri },
+        position: positionAtOffset(source, source.length),
+      })),
+      request(7, 'textDocument/completion', {
+        textDocument: { uri: instanceUri },
+        position: positionAtOffset(instanceSource, instanceSource.length),
+      }),
+      request(20, 'shutdown'),
+      notification('exit', {}),
+    ], STDLIB_ROOT)
+
+    expect(completionLabels(output, 2).sort()).toEqual([...COLLECTIONS_EXPORTS])
+
+    const arrayLabels = completionLabels(output, 3)
+    for (const member of [
+      'Comparator',
+      'FlattenAtAnyDepth',
+      'FlattenElement',
+      'ForEachCallback',
+      'IndexedCallback',
+      'IndexedSource',
+      'Mapper',
+      'Predicate',
+      'Reducer',
+    ]) {
+      expect(arrayLabels, `Array.${member}`).toContain(member)
+    }
+    for (const removed of [
+      'of',
+      'isArray',
+      'fromAsync',
+      'IndexedArraySource',
+      'IteratorObject',
+    ]) {
+      expect(arrayLabels, `Array.${removed}`).not.toContain(removed)
+    }
+
+    const mapLabels = completionLabels(output, 4)
+    expect(mapLabels).toEqual(expect.arrayContaining(['Callback', 'Initializer']))
+    const setLabels = completionLabels(output, 5)
+    expect(setLabels).toEqual(expect.arrayContaining(['Callback']))
+    const iteratorLabels = completionLabels(output, 6)
+    for (const member of [
+      'FlatMapper',
+      'IndexedCallback',
+      'Mapper',
+      'Object',
+      'Predicate',
+      'Procedure',
+      'Reducer',
+      'concat',
+      'from',
+    ]) {
+      expect(iteratorLabels, `Iterator.${member}`).toContain(member)
+    }
+    for (const removed of ['IndexedArraySource', 'IteratorObject', 'of', 'isArray']) {
+      expect(iteratorLabels, `Iterator.${removed}`).not.toContain(removed)
+    }
+
+    const instanceLabels = completionLabels(output, 7)
+    for (const member of [
+      'clone',
+      'findFirst',
+      'findFirstIndex',
+      'firstIndexOf',
+      'values',
+    ]) {
+      expect(instanceLabels, `Array.${member}`).toContain(member)
+    }
+    for (const removed of [
+      'find',
+      'findIndex',
+      'indexOf',
+      'of',
+      'isArray',
+      'fromAsync',
+    ]) {
+      expect(instanceLabels, `Array.${removed}`).not.toContain(removed)
+    }
+  }, 15_000)
+
+  it('hovers and jumps to namespace, factory and Array instance declarations', async () => {
+    const collectionsSource = fs.readFileSync(file('std/collections.d.tsp'), 'utf8')
+    const source = [
+      'import { Array, Iterator, Map } from "std/collections"',
+      'const arr: Array<Int> = Array.from([1, 2, 3])',
+      'const grouped = Map.groupBy([1, 2], (value) => value % 2)',
+      'const indexed: Array.IndexedSource<Int> = arr',
+      'const cursor: Iterator.Object<Int> = arr.values()',
+      'const inferred = arr.values()',
+      'const adapted = Iterator.from([1, 2])',
+      'const concatenated = Iterator.concat([1], [2])',
+      'const first = arr.firstIndexOf(2)',
+      'const found = arr.findFirst((value) => value > 1)',
+      'const foundIndex = arr.findFirstIndex((value) => value > 1)',
+      'const copy = arr.clone()',
+      'const values = arr.values()',
+      'const mapped = cursor.map((value) => value)',
+    ].join('\n')
+    const cases = [
+      {
+        label: 'Array.from',
+        needle: 'Array.from',
+        identifier: 'from',
+        hover: ['from<T, R = void>', 'Copies values from a synchronous iterable'],
+        definition: rangeWithin(collectionsSource, 'static from<T, R = void>', 'from'),
+      },
+      {
+        label: 'Map.groupBy',
+        needle: 'Map.groupBy',
+        identifier: 'groupBy',
+        hover: ['groupBy<T, Key, R = void>', 'Groups elements by the keys'],
+        definition: rangeWithin(collectionsSource, 'static groupBy<T, Key, R = void>', 'groupBy'),
+      },
+      {
+        label: 'Iterator.from',
+        needle: 'Iterator.from',
+        identifier: 'from',
+        hover: ['Iterator.from<T, R = void>', 'Adapts a synchronous iterable'],
+        definition: rangeWithin(collectionsSource, 'export function from<T, R = void>', 'from'),
+      },
+      {
+        label: 'Iterator.concat',
+        needle: 'Iterator.concat',
+        identifier: 'concat',
+        hover: ['Iterator.concat<T = never, R = void>', 'Lazily sequences synchronous iterables'],
+        definition: rangeWithin(collectionsSource, 'export function concat<T = never, R = void>', 'concat'),
+      },
+      {
+        label: 'Array.IndexedSource',
+        needle: 'Array.IndexedSource<Int>',
+        identifier: 'IndexedSource',
+        hover: ['interface Array.IndexedSource<T>', 'Indexed source for array factories'],
+        definition: rangeWithin(collectionsSource, 'export interface IndexedSource<T>', 'IndexedSource'),
+      },
+      {
+        label: 'Iterator.Object',
+        needle: 'Iterator.Object<Int>',
+        identifier: 'Object',
+        hover: ['interface Iterator.Object<T, R = void>', 'Synchronous iterable cursor with ECMAScript iterator helpers'],
+        definition: rangeWithin(collectionsSource, 'export interface Object<T, R = void>', 'Object'),
+      },
+      {
+        label: 'Array.firstIndexOf',
+        needle: 'arr.firstIndexOf',
+        identifier: 'firstIndexOf',
+        hover: ['firstIndexOf(searchElement: T, fromIndex?: Int): Int', 'Searches forward for a matching element'],
+        definition: rangeInBlock(
+          collectionsSource,
+          'export declare class Array<T>',
+          'export namespace Array {',
+          'firstIndexOf(searchElement: T, fromIndex?: Int): Int',
+          'firstIndexOf',
+        ),
+      },
+      {
+        label: 'Array.findFirst',
+        needle: 'arr.findFirst(',
+        identifier: 'findFirst',
+        hover: ['findFirst(predicate: Array.Predicate<T, Array<T>>): Optional<T>', 'Scans forward and stops at the first element'],
+        definition: rangeInBlock(
+          collectionsSource,
+          'export declare class Array<T>',
+          'export namespace Array {',
+          'findFirst(predicate: Array.Predicate<T, Array<T>>): Optional<T>',
+          'findFirst',
+        ),
+      },
+      {
+        label: 'Array.findFirstIndex',
+        needle: 'arr.findFirstIndex(',
+        identifier: 'findFirstIndex',
+        hover: ['findFirstIndex(predicate: Array.Predicate<T, Array<T>>): Int', 'Scans forward and stops at the first index'],
+        definition: rangeInBlock(
+          collectionsSource,
+          'export declare class Array<T>',
+          'export namespace Array {',
+          'findFirstIndex(predicate: Array.Predicate<T, Array<T>>): Int',
+          'findFirstIndex',
+        ),
+      },
+      {
+        label: 'Array.clone',
+        needle: 'arr.clone()',
+        identifier: 'clone',
+        hover: ['clone(): this', 'Creates a shallow copy of this array'],
+        definition: rangeInBlock(
+          collectionsSource,
+          'export declare class Array<T>',
+          'export namespace Array {',
+          'clone(): this',
+          'clone',
+        ),
+      },
+      {
+        label: 'Array.values',
+        needle: 'arr.values()',
+        identifier: 'values',
+        hover: ['values(): Iterator.Object<T>', 'Creates a live forward iterator over elements'],
+        definition: rangeInBlock(
+          collectionsSource,
+          'export declare class Array<T>',
+          'export namespace Array {',
+          'values(): Iterator.Object<T>',
+          'values',
+        ),
+      },
+    ] as const
+    const textDocument = { uri: URI }
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, source]]),
+      ...cases.flatMap((testCase, index) => {
+        const id = 2 + index * 2
+        const position = positionOn(source, testCase.needle, testCase.identifier)
+        return [
+          request(id, 'textDocument/hover', { textDocument, position }),
+          request(id + 1, 'textDocument/definition', { textDocument, position }),
+        ]
+      }),
+      request(100, 'shutdown'),
+      notification('exit', {}),
+    ], STDLIB_ROOT)
+
+    for (const [index, testCase] of cases.entries()) {
+      const id = 2 + index * 2
+      const hover = hoverText(output, id)
+      for (const fragment of testCase.hover) {
+        expect(hover, `${testCase.label} hover: ${fragment}`).toContain(fragment)
+      }
+      expect(firstLocation(result(output, id + 1)), testCase.label).toEqual({
+        uri: fileUri('std/collections.d.tsp'),
+        range: testCase.definition,
+      })
+    }
+  }, 15_000)
+
+  it('completes and hovers every Iterator.Object default helper method', async () => {
+    const collectionsSource = fs.readFileSync(file('std/collections.d.tsp'), 'utf8')
+    const calls = [
+      'import { Array, Iterator } from "std/collections"',
+      'const arr: Array<Int> = Array.from([1, 2, 3])',
+      'const cursor: Iterator.Object<Int> = arr.values()',
+      'const inferred = arr.values()',
+      'const mapped = cursor.map((value) => value)',
+      'const filtered = cursor.filter((value) => value > 0)',
+      'const flattened = cursor.flatMap((value) => [value])',
+      'const taken = cursor.take(1)',
+      'const dropped = cursor.drop(1)',
+      'const visited = cursor.forEach((value) => {})',
+      'const total = cursor.reduce((accumulator, value) => accumulator + value)',
+      'const seeded = cursor.reduce((accumulator, value) => accumulator + value, 0)',
+      'const collected = cursor.toArray()',
+      'const all = cursor.every((value) => value > 0)',
+      'const any = cursor.some((value) => value > 0)',
+      'const match = cursor.find((value) => value > 0)',
+      'const chained = cursor.map((value) => value).toArray()',
+    ].join('\n')
+    const completionSources: Array<[string, string]> = [
+      [
+        'file:///collections-iterator-object-annotation.tsp',
+        [
+          'import { Array, Iterator } from "std/collections"',
+          'const arr: Array<Int> = Array.from([1, 2])',
+          'const cursor: Iterator.Object<Int> = arr.values()',
+          'cursor.',
+        ].join('\n'),
+      ],
+      [
+        'file:///collections-iterator-object-inferred.tsp',
+        [
+          'import { Array, Iterator } from "std/collections"',
+          'const arr: Array<Int> = Array.from([1, 2])',
+          'const cursor = arr.values()',
+          'cursor.',
+        ].join('\n'),
+      ],
+      [
+        'file:///collections-iterator-object-chain.tsp',
+        [
+          'import { Array, Iterator } from "std/collections"',
+          'const arr: Array<Int> = Array.from([1, 2])',
+          'const cursor = arr.values().map((value) => value)',
+          'cursor.',
+        ].join('\n'),
+      ],
+    ]
+    const textDocument = { uri: URI }
+    const hoverBaseId = 2
+    const definitionBaseId = hoverBaseId + ITERATOR_OBJECT_HELPERS.length
+    const completionBaseId = definitionBaseId + ITERATOR_OBJECT_HELPERS.length
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([
+        [URI, calls],
+        ...completionSources,
+      ]),
+      ...ITERATOR_OBJECT_HELPERS.map((helper, index) => request(hoverBaseId + index, 'textDocument/hover', {
+        textDocument,
+        position: positionOn(calls, `cursor.${helper.name}`, helper.name),
+      })),
+      ...ITERATOR_OBJECT_HELPERS.map((helper, index) => request(definitionBaseId + index, 'textDocument/definition', {
+        textDocument,
+        position: positionOn(calls, `cursor.${helper.name}`, helper.name),
+      })),
+      ...completionSources.map(([uri, source], index) => request(completionBaseId + index, 'textDocument/completion', {
+        textDocument: { uri },
+        position: positionAtOffset(source, source.length),
+      })),
+      request(100, 'shutdown'),
+      notification('exit', {}),
+    ], STDLIB_ROOT)
+
+    for (const [index, helper] of ITERATOR_OBJECT_HELPERS.entries()) {
+      const hover = hoverText(output, hoverBaseId + index)
+      for (const fragment of helper.hover) {
+        expect(hover, `Iterator.Object.${helper.name} hover: ${fragment}`).toContain(fragment)
+      }
+      expect(hover, `Iterator.Object.${helper.name} hover jsdoc`).toContain(helper.jsdoc)
+      expect(firstLocation(result(output, definitionBaseId + index)), `Iterator.Object.${helper.name}`).toEqual({
+        uri: fileUri('std/collections.d.tsp'),
+        range: rangeInBlock(
+          collectionsSource,
+          'export interface Object<T, R = void>',
+          'export function concat<',
+          helper.declaration,
+          helper.name,
+        ),
+      })
+    }
+    for (const [index, [uri]] of completionSources.entries()) {
+      const labels = completionLabels(output, completionBaseId + index)
+      for (const name of ITERATOR_OBJECT_HELPER_NAMES) {
+        expect(labels, `${uri} -> ${name}`).toContain(name)
+      }
+    }
+  }, 15_000)
+
+  it('parses default interface members declared inside collections.d.tsp', async () => {
+    const collectionsUri = fileUri('std/collections.d.tsp')
+    const collectionsSource = fs.readFileSync(file('std/collections.d.tsp'), 'utf8')
+    const declarations = [
+      {
+        declaration: 'default map<U>(mapper:',
+        name: 'map',
+        hover: 'default map<U>(mapper:',
+        jsdoc: 'Lazily transforms the remaining elements',
+      },
+      {
+        declaration: 'default filter(predicate:',
+        name: 'filter',
+        hover: 'default filter(predicate:',
+        jsdoc: 'Lazily yields the elements that pass a test',
+      },
+      {
+        declaration: 'default flatMap<U, Completion = void>(mapper:',
+        name: 'flatMap',
+        hover: 'default flatMap<U, Completion = void>(mapper:',
+        jsdoc: 'Lazily maps each value to a synchronous source',
+      },
+      {
+        declaration: 'default take(limit: Int)',
+        name: 'take',
+        hover: 'default take(limit: Int)',
+        jsdoc: 'Lazily yields at most the requested number of elements',
+      },
+      {
+        declaration: 'default drop(limit: Int)',
+        name: 'drop',
+        hover: 'default drop(limit: Int)',
+        jsdoc: 'Lazily skips an initial prefix',
+      },
+      {
+        declaration: 'default forEach(procedure:',
+        name: 'forEach',
+        hover: 'default forEach(procedure:',
+        jsdoc: 'Consumes the remaining elements and calls a visitor in order',
+      },
+      {
+        declaration: 'default reduce(reducer: Reducer<T, T>): T',
+        name: 'reduce',
+        hover: 'default reduce(reducer: Reducer<T, T>): T',
+        jsdoc: 'using the first as the seed',
+      },
+      {
+        declaration: 'default reduce<A>(reducer:',
+        name: 'reduce',
+        hover: 'default reduce<A>(reducer:',
+        jsdoc: 'using an explicit seed',
+      },
+      {
+        declaration: 'default toArray(): Array<T>',
+        name: 'toArray',
+        hover: 'default toArray(): Array<T>',
+        jsdoc: 'Consumes all remaining elements in order',
+      },
+      {
+        declaration: 'default every(predicate:',
+        name: 'every',
+        hover: 'default every(predicate:',
+        jsdoc: 'Tests elements until one fails',
+      },
+      {
+        declaration: 'default some(predicate:',
+        name: 'some',
+        hover: 'default some(predicate:',
+        jsdoc: 'Tests elements until one passes',
+      },
+      {
+        declaration: 'default find(predicate:',
+        name: 'find',
+        hover: 'default find(predicate:',
+        jsdoc: 'Consumes elements until the first match',
+      },
+    ] as const
+    const textDocument = { uri: collectionsUri }
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[collectionsUri, collectionsSource]]),
+      ...declarations.flatMap((declaration, index) => {
+        const id = 2 + index * 2
+        const position = positionOn(collectionsSource, declaration.declaration, declaration.name)
+        return [
+          request(id, 'textDocument/hover', { textDocument, position }),
+          request(id + 1, 'textDocument/definition', { textDocument, position }),
+        ]
+      }),
+      request(100, 'shutdown'),
+      notification('exit', {}),
+    ], STDLIB_ROOT)
+
+    for (const [index, declaration] of declarations.entries()) {
+      const id = 2 + index * 2
+      const hover = hoverText(output, id)
+      expect(hover, declaration.declaration).toContain(declaration.hover)
+      expect(hover, declaration.declaration).toContain(declaration.jsdoc)
+      expect(firstLocation(result(output, id + 1)), declaration.declaration).toEqual({
+        uri: collectionsUri,
+        range: rangeWithin(collectionsSource, declaration.declaration, declaration.name),
+      })
+    }
+  }, 15_000)
+})
+
+function completionLabels(output: JsonRpcMessage[], id: number): string[] {
+  const value = result(output, id) as { items?: Array<{ label: string }> } | null
+  return (value?.items ?? []).map(item => item.label)
+}
+
+function firstLocation(value: unknown): unknown {
+  return Array.isArray(value) ? value[0] : value
+}
+
+function positionOn(
+  source: string,
+  needle: string,
+  identifier: string,
+): { line: number, character: number } {
+  const offset = source.indexOf(needle)
+  if (offset < 0) {
+    throw new Error(`Missing ${needle}`)
+  }
+  return positionAtOffset(source, offset + needle.indexOf(identifier))
+}
+
+function rangeInBlock(
+  source: string,
+  blockStart: string,
+  blockEnd: string,
+  needle: string,
+  identifier: string,
+): unknown {
+  const start = source.indexOf(blockStart)
+  if (start < 0) {
+    throw new Error(`Missing ${blockStart}`)
+  }
+  const end = source.indexOf(blockEnd, start + blockStart.length)
+  const block = source.slice(start, end < 0 ? source.length : end)
+  const offset = block.indexOf(needle)
+  if (offset < 0) {
+    throw new Error(`Missing ${needle} inside ${blockStart}`)
+  }
+  return rangeAtOffset(source, start + offset + needle.indexOf(identifier), identifier.length)
+}
 
 function hoverText(output: JsonRpcMessage[], id: number): string {
   const message = output.find(candidate => candidate.id === id)

@@ -102,13 +102,14 @@ export class LspSession {
     })
   }
 
-  async initialize(capabilities: unknown = {}): Promise<void> {
-    await this.request('initialize', {
+  async initialize(capabilities: unknown = {}): Promise<JsonRpcMessage> {
+    const response = await this.request('initialize', {
       capabilities,
       processId: process.pid,
       rootUri: null,
     })
     this.notify('initialized', {})
+    return response
   }
 
   open(uri: string, text: string): void {

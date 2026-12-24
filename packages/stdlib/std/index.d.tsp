@@ -35,7 +35,7 @@ import type {
   UnsignedRightShift,
 } from "std/operator"
 import type { Hashable, Optional } from "std/types"
-import type { Array, IndexedArraySource, Iterable, Iterator, ReadonlyArray } from "std/collections"
+import type { Array, Iterable, Iterator, ReadonlyArray } from "std/collections"
 import type { Promise } from "std/async"
 
 /**
@@ -3024,7 +3024,7 @@ export namespace String {
     /**
      * Segments in source order, with one more segment than substitution for a complete template.
      */
-    readonly raw: ReadonlyArray<String> | IndexedArraySource<String>
+    readonly raw: ReadonlyArray<String> | Array.IndexedSource<String>
   }
 
   /**

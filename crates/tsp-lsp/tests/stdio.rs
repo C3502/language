@@ -488,19 +488,29 @@ fn serves_parameter_name_inlay_hints_over_stdio() {
 }
 
 #[test]
-fn serves_std_completions_and_relative_module_definitions_with_std_links() {
+fn serves_std_completions_and_relative_module_definitions_without_document_links() {
     let source = concat!(
         "import {  } from \"std\";\n",
         "import * as Collections from \"std/collections\";\n",
         "import { Value } from \"./types\";\n",
         "Collections.Array",
     );
+    let (definition_line, definition_character) = position_for(source, "\"std/collections\"", 0);
+    let collections_literal = "\"std/collections\"";
     let messages = vec![
         json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": {}
+            "params": {
+                "capabilities": {
+                    "textDocument": {
+                        "definition": {
+                            "linkSupport": true
+                        }
+                    }
+                }
+            }
         }),
         json!({
             "jsonrpc": "2.0",
@@ -535,6 +545,18 @@ fn serves_std_completions_and_relative_module_definitions_with_std_links() {
         json!({
             "jsonrpc": "2.0",
             "id": 4,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {
+                    "line": definition_line,
+                    "character": definition_character + 5
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
             "method": "textDocument/documentLink",
             "params": {
                 "textDocument": {"uri": URI}
@@ -542,7 +564,7 @@ fn serves_std_completions_and_relative_module_definitions_with_std_links() {
         }),
         json!({
             "jsonrpc": "2.0",
-            "id": 5,
+            "id": 6,
             "method": "shutdown"
         }),
         json!({
@@ -552,6 +574,17 @@ fn serves_std_completions_and_relative_module_definitions_with_std_links() {
     ];
 
     let output = run_session(messages);
+    let initialize = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(1)))
+        .expect("initialize response");
+    assert!(
+        initialize
+            .pointer("/result/capabilities/documentLinkProvider")
+            .is_none(),
+        "initialize must not advertise document links: {initialize:?}"
+    );
+
     let import_completion = output
         .iter()
         .find(|message| message.get("id") == Some(&json!(2)))
@@ -574,25 +607,37 @@ fn serves_std_completions_and_relative_module_definitions_with_std_links() {
             .iter()
             .any(|item| item.get("label") == Some(&json!("Array")))));
 
-    let links = output
+    let definition = output
         .iter()
         .find(|message| message.get("id") == Some(&json!(4)))
+        .expect("std module definition");
+    assert_eq!(
+        definition.pointer("/result/0/originSelectionRange"),
+        Some(&json!({
+            "start": {
+                "line": definition_line,
+                "character": definition_character
+            },
+            "end": {
+                "line": definition_line,
+                "character": definition_character + collections_literal.len()
+            }
+        })),
+        "{definition:?}"
+    );
+    assert!(
+        definition
+            .pointer("/result/0/targetUri")
+            .and_then(Value::as_str)
+            .is_some_and(|target| target.ends_with("std/collections.d.tsp")),
+        "{definition:?}"
+    );
+
+    let links = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(5)))
         .expect("document links");
-    let link_array = links["result"].as_array().expect("document links");
-    // The two std specifiers resolve; "./types" has no file on disk here.
-    assert_eq!(link_array.len(), 2, "{links:?}");
-    assert!(
-        link_array.iter().any(|link| link["target"]
-            .as_str()
-            .is_some_and(|target| target.ends_with("std/index.d.tsp"))),
-        "{links:?}"
-    );
-    assert!(
-        link_array.iter().any(|link| link["target"]
-            .as_str()
-            .is_some_and(|target| target.ends_with("std/collections.d.tsp"))),
-        "{links:?}"
-    );
+    assert_eq!(links["result"], json!([]), "{links:?}");
 }
 
 #[test]
@@ -1159,12 +1204,14 @@ fn serves_type_aware_bindings_and_std_signature_help() {
 
     let type_import_labels = completion_labels(response_with_id(&output, type_import_completion));
     assert!(type_import_labels.contains(&"Promise"));
-    assert!(type_import_labels.contains(&"Awaited"));
+    assert!(type_import_labels.contains(&"SettleMode"));
+    assert!(type_import_labels.contains(&"Timer"));
     assert!(!type_import_labels.contains(&"setTimeout"));
     let value_import_labels = completion_labels(response_with_id(&output, value_import_completion));
     assert!(value_import_labels.contains(&"Promise"));
-    assert!(value_import_labels.contains(&"Awaited"));
-    assert!(value_import_labels.contains(&"setTimeout"));
+    assert!(value_import_labels.contains(&"Timer"));
+    assert!(!value_import_labels.contains(&"setTimeout"));
+    assert!(!value_import_labels.contains(&"clearTimeout"));
 
     let static_labels = completion_labels(response_with_id(&output, static_completion));
     for expected in ["resolve", "reject", "all"] {
@@ -2214,6 +2261,275 @@ fn serves_ast_macro_hover_and_navigation_over_stdio() {
     );
 }
 
+#[test]
+fn macro_console_info_and_stdlib_do_not_corrupt_stdio() {
+    let source = concat!(
+        "import { Console } from \"std/process\"\n",
+        "import { absolute } from \"std/math\"\n",
+        "import { Base64, TextEncoding } from \"std/encoding\"\n",
+        "import type { ClassDeclaration } from \"std/ast\"\n",
+        "\n",
+        "macro Check(node: ClassDeclaration): ClassDeclaration {\n",
+        "  Console.info((1.233).toFixed())\n",
+        "  const distance = absolute(-42)\n",
+        "  const encoded = Base64.encode(TextEncoding.encode(\"hi\"))\n",
+        "  return quote {\n",
+        "    class Generated {\n",
+        "      distance: Int = 0\n",
+        "      encoded: String = \"\"\n",
+        "      describe(g: Generated): String {\n",
+        "        return g.encoded\n",
+        "      }\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "@Check\n",
+        "class Subject {}\n",
+    );
+    let completion_offset = position_for(source, "g.encoded", 0);
+    let completion_position = (completion_offset.0, completion_offset.1 + "g.".len());
+    let hover_position = completion_position;
+    let messages = vec![
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {
+                    "line": completion_position.0,
+                    "character": completion_position.1
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {
+                    "line": hover_position.0,
+                    "character": hover_position.1
+                }
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "shutdown"}),
+        json!({"jsonrpc": "2.0", "method": "exit"}),
+    ];
+    let output = run_session(messages);
+    for message in &output {
+        assert_eq!(
+            message.get("jsonrpc"),
+            Some(&json!("2.0")),
+            "stdout must stay a pure JSON-RPC stream: {message}"
+        );
+    }
+
+    let diagnostics = output
+        .iter()
+        .filter(|message| message.get("method") == Some(&json!("textDocument/publishDiagnostics")))
+        .find(|message| message.pointer("/params/uri") == Some(&json!(URI)))
+        .expect("diagnostics notification for the opened document");
+    let error_count = diagnostics
+        .pointer("/params/diagnostics")
+        .and_then(Value::as_array)
+        .expect("diagnostics array")
+        .iter()
+        .filter(|diagnostic| diagnostic.get("severity") == Some(&json!(1)))
+        .count();
+    assert_eq!(error_count, 0, "{diagnostics}");
+
+    let labels = completion_labels(response_with_id(&output, 2));
+    for expected in ["distance", "encoded", "describe"] {
+        assert!(
+            labels.contains(&expected),
+            "missing generated member `{expected}` in {labels:?}"
+        );
+    }
+
+    let hover = hover_text(response_with_id(&output, 3));
+    assert!(hover.contains("field `encoded`"), "{hover}");
+
+    assert_eq!(
+        response_with_id(&output, 4).get("result"),
+        Some(&Value::Null)
+    );
+}
+
+#[test]
+fn macro_reported_diagnostics_and_std_member_hovers_reach_stdio() {
+    let source = concat!(
+        "import type { FunctionDeclaration } from \"std/ast\"\n",
+        "import { Diagnostic, DiagnosticSeverity, useMacroContext } from \"std/ast\"\n",
+        "\n",
+        "macro ReportWarning(target: FunctionDeclaration): void {\n",
+        "  const context = useMacroContext()\n",
+        "  context.report(\n",
+        "    Diagnostic.create(\"warn\")\n",
+        "      .setSeverity(DiagnosticSeverity.Warning)\n",
+        "      .setCode(\"W1\"),\n",
+        "  )\n",
+        "}\n",
+        "\n",
+        "macro ReportInfo(target: FunctionDeclaration): void {\n",
+        "  const context = useMacroContext()\n",
+        "  context.report(Diagnostic.create(\"info\", DiagnosticSeverity.Info).setCode(\"I1\"))\n",
+        "}\n",
+        "\n",
+        "macro ReportError(target: FunctionDeclaration): void {\n",
+        "  const context = useMacroContext()\n",
+        "  context.report(Diagnostic.create(\"error\", DiagnosticSeverity.Error).setCode(\"E1\"))\n",
+        "}\n",
+        "\n",
+        "@ReportWarning\n",
+        "function WarningSubject() {}\n",
+        "\n",
+        "@ReportInfo\n",
+        "function InfoSubject() {}\n",
+        "\n",
+        "@ReportError\n",
+        "function ErrorSubject() {}\n",
+    );
+    let report_position = position_for(source, "context.report", 0);
+    let create_position = position_for(source, "Diagnostic.create", 0);
+    let severity_position = position_for(source, ".setSeverity", 0);
+    let messages = vec![
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {
+                    "line": report_position.0,
+                    "character": report_position.1 + "context.".len()
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {
+                    "line": create_position.0,
+                    "character": create_position.1 + "Diagnostic.".len()
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {
+                    "line": severity_position.0,
+                    "character": severity_position.1 + 1
+                }
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "shutdown"}),
+        json!({"jsonrpc": "2.0", "method": "exit"}),
+    ];
+    let output = run_session(messages);
+    for message in &output {
+        assert_eq!(
+            message.get("jsonrpc"),
+            Some(&json!("2.0")),
+            "stdout must stay a pure JSON-RPC stream: {message}"
+        );
+    }
+
+    let diagnostics = output
+        .iter()
+        .find(|message| {
+            message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+                && message.pointer("/params/uri") == Some(&json!(URI))
+        })
+        .and_then(|message| message.pointer("/params/diagnostics"))
+        .and_then(Value::as_array)
+        .expect("diagnostics notification for the opened document");
+    for (code, expected_severity) in [("W1", 2), ("I1", 3), ("E1", 1)] {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.get("code") == Some(&json!(code)))
+            .unwrap_or_else(|| panic!("missing diagnostic `{code}`: {diagnostics:?}"));
+        assert_eq!(
+            diagnostic.get("severity"),
+            Some(&json!(expected_severity)),
+            "diagnostic `{code}`: {diagnostic}"
+        );
+    }
+
+    for (id, signature, documentation) in [
+        (
+            2,
+            "report(diagnostic: Diagnostic): void",
+            "Reports a diagnostic through the compiler diagnostics channel.",
+        ),
+        (
+            3,
+            "function Diagnostic.create(message: String, severity?: DiagnosticSeverity, code?: String, node?: Node): Diagnostic",
+            "Creates a diagnostic value.",
+        ),
+        (
+            4,
+            "setSeverity(severity: DiagnosticSeverity): this",
+            "Replaces the diagnostic severity.",
+        ),
+    ] {
+        let hover = hover_text(response_with_id(&output, id));
+        assert!(
+            hover.contains(&format!("```tsp\n{signature}\n```")),
+            "hover {id} should use a tsp code fence: {hover}"
+        );
+        assert!(
+            hover.contains(documentation),
+            "hover {id} should include JSDoc: {hover}"
+        );
+        assert!(
+            !hover.contains("Return type:"),
+            "hover {id} should not use the legacy return-type format: {hover}"
+        );
+    }
+    assert_eq!(
+        response_with_id(&output, 5).get("result"),
+        Some(&Value::Null)
+    );
+}
+
 struct LspProcess {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
@@ -2459,4 +2775,102 @@ fn performance_regression_on_test_example_and_real_ast_stdlib() {
     );
 
     session.shutdown();
+}
+
+#[test]
+fn keyword_hover_follows_initialize_locale_over_stdio() {
+    fn keyword_hovers(locale: Option<&str>) -> Vec<(String, String)> {
+        let source = concat!(
+            "declare global { interface Box { readonly value: Int } }\n",
+            "type Alias = Int\n",
+            "async function load() {}\n",
+            "class Holder { static count: Int = 0 }\n",
+            "export default function foo() {}\n",
+        );
+        let keywords = ["default", "declare", "readonly", "type", "async", "static"];
+        let mut session = LspProcess::start();
+        let mut params = json!({});
+        if let Some(locale) = locale {
+            params["locale"] = json!(locale);
+        }
+        session.send(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": params
+        }));
+        let _ = session.wait_for_id(1);
+        session.notify("initialized", json!({}));
+        session.notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }),
+        );
+        let mut hovers = Vec::new();
+        for (index, keyword) in keywords.iter().enumerate() {
+            let (line, character) = position_for(source, keyword, 0);
+            let (response, _) = session.request(
+                10 + index as u64,
+                "textDocument/hover",
+                json!({
+                    "textDocument": {"uri": URI},
+                    "position": {"line": line, "character": character}
+                }),
+            );
+            hovers.push(((*keyword).to_owned(), hover_text(&response).to_owned()));
+        }
+        session.shutdown();
+        hovers
+    }
+
+    let expected_chinese = [
+        ("default", "默认导出"),
+        ("declare", "声明上下文"),
+        ("readonly", "只读"),
+        ("type", "类型别名"),
+        ("async", "异步函数"),
+        ("static", "类本身"),
+    ];
+    let expected_english = [
+        ("default", "default export"),
+        ("declare", "declaration context"),
+        ("readonly", "readonly"),
+        ("type", "type alias"),
+        ("async", "async function"),
+        ("static", "class itself"),
+    ];
+    for locale in ["zh-cn", "zh-TW"] {
+        let hovers = keyword_hovers(Some(locale));
+        for (keyword, needle) in expected_chinese {
+            let text = hovers
+                .iter()
+                .find(|(name, _)| name == keyword)
+                .map(|(_, text)| text)
+                .expect("keyword hover");
+            assert!(
+                text.contains(needle),
+                "locale `{locale}` keyword `{keyword}` hover: {text}"
+            );
+        }
+    }
+    for locale in [Some("en-US"), None] {
+        let hovers = keyword_hovers(locale);
+        for (keyword, needle) in expected_english {
+            let text = hovers
+                .iter()
+                .find(|(name, _)| name == keyword)
+                .map(|(_, text)| text)
+                .expect("keyword hover");
+            assert!(
+                text.contains(needle),
+                "locale `{locale:?}` keyword `{keyword}` hover: {text}"
+            );
+        }
+    }
 }

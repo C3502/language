@@ -1,6 +1,6 @@
 use tsp::stdlib::{
-    contract_member, enum_member, export, type_contract, type_contract_for_export, StdMember,
-    StdMemberKind, StdMemberVisibility, StdTypeContract,
+    contract_member, export, type_contract, type_contract_for_export, StdMember, StdMemberKind,
+    StdMemberVisibility, StdTypeContract,
 };
 
 fn contract(name: &str) -> StdTypeContract {
@@ -30,7 +30,13 @@ fn exposes_required_collection_and_string_members() {
     assert_eq!(array.index_read, Some("T"));
     assert_eq!(
         array.bases,
-        &["IndexReadable", "IndexWritable", "ReadonlyArray"]
+        &[
+            "ReadonlyArray",
+            "IndexReadable",
+            "IndexWritable",
+            "Iterable",
+            "Cloneable"
+        ]
     );
     assert_eq!(
         member_names("Array", false),
@@ -46,15 +52,16 @@ fn exposes_required_collection_and_string_members() {
             "every",
             "fill",
             "filter",
-            "find",
-            "findIndex",
+            "findFirst",
+            "findFirstIndex",
             "findLast",
             "findLastIndex",
+            "flat",
             "flat",
             "flatMap",
             "forEach",
             "includes",
-            "indexOf",
+            "firstIndexOf",
             "join",
             "keys",
             "lastIndexOf",
@@ -62,27 +69,31 @@ fn exposes_required_collection_and_string_members() {
             "pop",
             "push",
             "reduce",
+            "reduce",
+            "reduceRight",
             "reduceRight",
             "reverse",
             "shift",
             "slice",
             "some",
             "sort",
+            "sort",
+            "splice",
             "splice",
             "toReversed",
             "toSorted",
+            "toSorted",
+            "toSpliced",
             "toSpliced",
             "toString",
             "unshift",
             "values",
             "with",
             "iterator",
+            "clone",
         ]
     );
-    assert_eq!(
-        member_names("Array", true),
-        vec!["from", "fromAsync", "isArray", "of"]
-    );
+    assert_eq!(member_names("Array", true), vec!["from"]);
     assert_eq!(
         member("Array", "at", false).signature,
         "at(index: Int): Optional<T>"
@@ -157,8 +168,11 @@ fn exposes_map_and_set_collection_members() {
     let map = contract("Map");
     assert_eq!(map.specifier, "std/collections");
     assert_eq!(map.type_parameters, &["K", "V"]);
-    assert_eq!(map.index_read, Some("Optional<V>"));
-    assert_eq!(map.bases, &["ReadonlyMap"]);
+    assert_eq!(map.index_read, None);
+    assert_eq!(
+        map.bases,
+        &["ReadonlyMap", "ReadonlySetLike", "Iterable", "Cloneable"]
+    );
     assert_eq!(
         member_names("Map", false),
         vec![
@@ -176,12 +190,13 @@ fn exposes_map_and_set_collection_members() {
             "set",
             "values",
             "iterator",
+            "clone",
         ]
     );
     assert_eq!(member_names("Map", true), vec!["groupBy"]);
     assert_eq!(
         member("Map", "constructor", false).signature,
-        "constructor<R = void>(iterable?: Nullable<Iterable<readonly [K, V], R>>)"
+        "constructor<R = void>(iterable?: Iterable<readonly [K, V], R>)"
     );
     assert_eq!(
         member("Map", "get", false).signature,
@@ -189,7 +204,7 @@ fn exposes_map_and_set_collection_members() {
     );
     assert_eq!(
         member("Map", "set", false).signature,
-        "set(key: K, value: V): Map<K, V>"
+        "set(key: K, value: V): this"
     );
     assert_eq!(
         member("Map", "getOrInsert", false).signature,
@@ -197,7 +212,7 @@ fn exposes_map_and_set_collection_members() {
     );
     assert_eq!(
         member("Map", "groupBy", true).signature,
-        "groupBy<T, Key, R = void>(items: Iterable<T, R>, callback: IndexedCallback<T, Key>): Map<Key, Array<T>>"
+        "groupBy<T, Key, R = void>(items: Iterable<T, R>, callback: Map.Initializer<T, Key>): Map<Key, Array<T>>"
     );
     assert_eq!(member("Map", "size", false).signature, "readonly size: Int");
     assert!(member("Map", "size", false).readonly);
@@ -208,7 +223,10 @@ fn exposes_map_and_set_collection_members() {
     let set = contract("Set");
     assert_eq!(set.specifier, "std/collections");
     assert_eq!(set.type_parameters, &["T"]);
-    assert_eq!(set.bases, &["ReadonlySet"]);
+    assert_eq!(
+        set.bases,
+        &["ReadonlySet", "ReadonlySetLike", "Iterable", "Cloneable"]
+    );
     assert_eq!(
         member_names("Set", false),
         vec![
@@ -230,17 +248,15 @@ fn exposes_map_and_set_collection_members() {
             "union",
             "values",
             "iterator",
+            "clone",
         ]
     );
     assert!(member_names("Set", true).is_empty());
     assert_eq!(
         member("Set", "constructor", false).signature,
-        "constructor<R = void>(iterable?: Nullable<Iterable<T, R>>)"
+        "constructor<R = void>(iterable?: Iterable<T, R>)"
     );
-    assert_eq!(
-        member("Set", "add", false).signature,
-        "add(value: T): Set<T>"
-    );
+    assert_eq!(member("Set", "add", false).signature, "add(value: T): this");
     assert_eq!(
         member("Set", "delete", false).signature,
         "delete(value: T): Boolean"
@@ -285,6 +301,30 @@ fn exposes_abort_signal_without_removed_throw_helper() {
         member("AbortSignal", "reason", false).signature,
         "readonly reason: Optional<Error>"
     );
+    assert_eq!(
+        member("AbortSignal", "onAbort", false).signature,
+        "onAbort(listener: AbortSignal.Listener): Disposable<void>"
+    );
+    assert_eq!(
+        member("AbortSignal", "waitAborted", false).signature,
+        "waitAborted(): Promise<Optional<Error>, never>"
+    );
+    assert_eq!(
+        member_names("AbortSignal", true),
+        vec!["abort", "timeout", "any"]
+    );
+    assert_eq!(
+        member("AbortSignal", "abort", true).signature,
+        "abort(reason?: Error): AbortSignal"
+    );
+    assert_eq!(
+        member("AbortSignal", "timeout", true).signature,
+        "timeout(milliseconds: Int): AbortSignal"
+    );
+    assert_eq!(
+        member("AbortSignal", "any", true).signature,
+        "any(signals: Iterable<AbortSignal>): AbortSignal"
+    );
     assert!(
         contract_member(signal, "throwIfAborted", false).is_none(),
         "AbortSignal.throwIfAborted was removed from the specification"
@@ -300,18 +340,18 @@ fn exposes_promise_static_and_instance_contracts() {
         member_names("Promise", true),
         vec![
             "resolve",
+            "resolve",
             "reject",
             "all",
-            "allSettled",
+            "all",
             "any",
             "race",
-            "try",
             "withResolvers"
         ]
     );
     assert_eq!(
         member_names("Promise", false),
-        vec!["constructor", "then", "catch", "finally"]
+        vec!["constructor", "then", "then", "then", "catch", "finally"]
     );
 
     let reject = member("Promise", "reject", true);
@@ -325,25 +365,25 @@ fn exposes_promise_static_and_instance_contracts() {
         "resolve(): Promise<void>"
     );
     assert_eq!(
-        member("Promise", "try", true).signature,
-        "try<T, Args = []>(callback: PromiseCallback<T, Args>, ...args: Args): Promise<Awaited<T>, Error & AwaitedError<T>>"
-    );
-    assert_eq!(
         member("Promise", "withResolvers", true).signature,
-        "withResolvers<T = unknown, E extends Error = never>(): PromiseWithResolvers<T, E>"
+        "withResolvers<T = unknown, E extends Error = never>(): Promise.WithResolvers<T, E>"
     );
     assert_eq!(
         member("Promise", "all", true).signature,
-        "all<T, R = void>(values: Iterable<T, R>): Promise<Array<Awaited<T>>, Error & AwaitedError<T>>"
+        "all<T, R = void>(values: Iterable<T, R>, mode?: SettleMode.FailFast): Promise<Array<Awaited<T>>, AwaitedError<T>>"
     );
-    let all_settled = member("Promise", "allSettled", true);
+    let all_settled = promise
+        .members
+        .iter()
+        .find(|member| member.is_static && member.signature.contains("AllSettled"))
+        .expect("Promise.all AllSettled overload");
     assert_eq!(
         all_settled.signature,
-        "allSettled<T, R = void>(values: Iterable<T, R>): Promise<Array<PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>>, never>"
+        "all<T, R = void>(values: Iterable<T, R>, mode: SettleMode.AllSettled): Promise<Array<Promise.SettledResult<Awaited<T>, AwaitedError<T>>>, never>"
     );
     assert_eq!(
         all_settled.return_type,
-        Some("Promise<Array<PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>>, never>")
+        Some("Promise<Array<Promise.SettledResult<Awaited<T>, AwaitedError<T>>>, never>")
     );
     assert_eq!(
         member("Promise", "any", true).signature,
@@ -351,40 +391,60 @@ fn exposes_promise_static_and_instance_contracts() {
     );
     assert_eq!(
         member("Promise", "race", true).signature,
-        "race<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, Error & AwaitedError<T>>"
+        "race<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, AwaitedError<T>>"
     );
     assert_eq!(
         member("Promise", "then", false).return_type,
-        Some("Promise<Awaited<U | V>, Error & AwaitedError<U | V>>")
+        Some("Promise<Awaited<U | V>, AwaitedError<U | V>>")
     );
     assert_eq!(
         member("Promise", "catch", false).return_type,
-        Some("Promise<T, E>")
+        Some("Promise<T | Awaited<U>, AwaitedError<U>>")
     );
     assert_eq!(
         member("Promise", "finally", false).return_type,
         Some("Promise<T, E | AwaitedError<U>>")
     );
 
-    let settled = export("std/async", "PromiseSettledResult").expect("PromiseSettledResult export");
-    assert!(settled.has_type() && settled.has_value());
+    assert!(export("std/async", "PromiseSettledResult").is_none());
+    assert!(export("std/async", "PromiseExecutor").is_none());
+    assert!(export("std/async", "PromiseCallback").is_none());
+    assert!(export("std/async", "setTimeout").is_none());
+}
+
+#[test]
+fn exposes_timer_as_a_disposable_contract() {
+    let timer = contract("Timer");
+    assert_eq!(timer.specifier, "std/async");
+    assert_eq!(timer.bases, &["Disposable"]);
     assert_eq!(
-        settled.type_parameter_names,
-        &["T", "E extends Error = never"]
+        member_names("Timer", false),
+        vec!["active", "dispose", "reset"]
     );
     assert_eq!(
-        enum_member("std/async", "PromiseSettledResult", "Fulfilled")
-            .expect("Fulfilled member")
-            .fields[0]
-            .name,
-        "value"
+        member_names("Timer", true),
+        vec!["sleep", "sleep", "timeout", "timeout", "interval", "interval"]
     );
     assert_eq!(
-        enum_member("std/async", "PromiseSettledResult", "Rejected")
-            .expect("Rejected member")
-            .fields[0]
-            .name,
-        "reason"
+        member("Timer", "active", false).signature,
+        "readonly active: Boolean"
+    );
+    assert!(member("Timer", "active", false).readonly);
+    assert_eq!(
+        member("Timer", "reset", false).signature,
+        "reset(milliseconds?: Int): void"
+    );
+    assert_eq!(
+        member("Timer", "sleep", true).signature,
+        "sleep(milliseconds: Int): Promise<void, never>"
+    );
+    assert_eq!(
+        member("Timer", "timeout", true).signature,
+        "timeout(milliseconds: Int, callback: Timer.Callback): Timer"
+    );
+    assert_eq!(
+        member("Timer", "interval", true).signature,
+        "interval(milliseconds: Int): Iterable<Int, void, Promise<IteratorResult<Int, void>, never>>"
     );
 }
 
@@ -511,20 +571,20 @@ fn exposes_abort_controller_as_a_disposable_contract() {
 
 #[test]
 fn exposes_core_prelude_contracts_and_collection_base_contracts() {
-    let indexed_array_source = contract("IndexedArraySource");
+    let indexed_array_source = contract("Array.IndexedSource");
     assert_eq!(indexed_array_source.bases, &["IndexReadable"]);
     assert_eq!(
-        member("IndexedArraySource", "length", false).signature,
+        member("Array.IndexedSource", "length", false).signature,
         "readonly length: Int"
     );
 
     assert_eq!(
         contract("ReadonlyArray").bases,
-        &["IndexedArraySource", "Iterable"]
+        &["Array.IndexedSource", "Iterable"]
     );
     assert_eq!(
         contract("ReadonlyMap").bases,
-        &["IndexReadable", "ReadonlySetLike", "Iterable"]
+        &["ReadonlySetLike", "Iterable"]
     );
     assert_eq!(
         contract("ReadonlySet").bases,
@@ -713,7 +773,9 @@ fn assigns_required_contracts_to_their_standard_modules() {
             );
         }
     }
-    assert!(export("std/async", "PromiseSettledResult").is_some());
+    assert!(export("std/async", "Promise").is_some());
+    assert!(export("std/async", "SettleMode").is_some());
+    assert!(export("std/async", "Timer").is_some());
 }
 
 #[test]

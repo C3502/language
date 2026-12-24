@@ -262,7 +262,7 @@ class DeadClass {
 enum DeadEnum { A, B }
 const deadConst = 1
 let deadLet = 2
-const sideEffect = Console.log("side")
+const sideEffect = Console.info("side")
 declare global {
   interface Int {
     deadExtension(): Int { return 1 }
@@ -270,7 +270,7 @@ declare global {
 }
 function live(): Int { return 1 }
 const liveValue = live()
-Console.log(liveValue)
+Console.info(liveValue)
 "#;
     let shaken = tree_shake_file(
         &parse_file(source),
@@ -303,7 +303,7 @@ fn entry_side_effects_only_prunes_unused_exports_but_keeps_call_chain() {
 export function exportedUnused(): Int { return 1 }
 export class ExportedClass {}
 export function invoked(): Int {
-  Console.log(helper())
+  Console.info(helper())
   return 1
 }
 function helper(): Int { return 1 }
@@ -359,7 +359,7 @@ fn cross_module_pure_dead_module_is_removed_and_dead_import_is_cleaned() {
             "main.tsp",
             r#"
 import { dead } from "./dead"
-Console.log("main")
+Console.info("main")
 "#,
         ),
         (
@@ -388,7 +388,7 @@ fn cross_module_partial_import_keeps_only_referenced_export() {
             "main.tsp",
             r#"
 import { used } from "./lib"
-Console.log(used())
+Console.info(used())
 "#,
         ),
         (
@@ -439,7 +439,7 @@ export function entry(): void {}
             "init.tsp",
             r#"
 export function unused(): Int { return 1 }
-Console.log("init")
+Console.info("init")
 "#,
         ),
     ]);
@@ -529,7 +529,7 @@ class Value {
   deadMethod(): void {}
 }
 const value = new Value()
-Console.log(value.add(value))
+Console.info(value.add(value))
 "#;
     let shaken = tree_shake_file(
         &parse_file(source),
@@ -557,7 +557,7 @@ fn static_overload_pruning_keeps_only_matching_overload() {
     let source = r#"
 function pick(value: Int): Int { return 1 }
 function pick(value: String): String { return "x" }
-Console.log(pick(1))
+Console.info(pick(1))
 "#;
     let shaken = tree_shake_file(
         &parse_file(source),
@@ -575,7 +575,7 @@ fn overload_used_as_value_is_conservatively_retained_in_full() {
 function pick(value: Int): Int { return 1 }
 function pick(value: String): String { return "x" }
 const callback = pick
-Console.log(callback)
+Console.info(callback)
 "#;
     let shaken = tree_shake_file(
         &parse_file(source),
@@ -596,7 +596,7 @@ declare global {
   }
 }
 const value: Int = (1).usedExtension()
-Console.log(value)
+Console.info(value)
 "#;
     let shaken = tree_shake_file(
         &parse_file(source),
@@ -616,7 +616,7 @@ fn import_type_and_compile_time_modules_do_not_keep_runtime_modules() {
             r#"
 import type { Marker } from "./types"
 import { anything } from "std/ast"
-Console.log("main")
+Console.info("main")
 "#,
         ),
         (
@@ -662,7 +662,7 @@ fn namespace_import_keeps_only_used_members() {
             "main.tsp",
             r#"
 import * as lib from "./lib"
-Console.log(lib.used())
+Console.info(lib.used())
 "#,
         ),
         (
@@ -694,7 +694,7 @@ fn reexported_symbols_are_tracked_across_modules() {
             "main.tsp",
             r#"
 import { forwarded } from "./barrel"
-Console.log(forwarded())
+Console.info(forwarded())
 "#,
         ),
         (
@@ -744,7 +744,7 @@ fn star_reexport_keeps_target_exports() {
             "main.tsp",
             r#"
 import { star } from "./barrel"
-Console.log(star())
+Console.info(star())
 "#,
         ),
         (
@@ -786,7 +786,7 @@ namespace Util {
   export function used(): Int { return 1 }
   export function unused(): Int { return 2 }
 }
-Console.log(Util.used())
+Console.info(Util.used())
 "#;
     let shaken = tree_shake_file(
         &parse_file(source),

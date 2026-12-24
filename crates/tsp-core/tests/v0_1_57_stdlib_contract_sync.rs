@@ -94,18 +94,17 @@ fn std_module_exports_match_confirmed_placement() {
         ("std/async", "Promise"),
         ("std/async", "AbortController"),
         ("std/async", "AbortSignal"),
-        ("std/binary", "ArrayBuffer"),
-        ("std/binary", "SharedArrayBuffer"),
-        ("std/binary", "DataView"),
-        ("std/binary", "TypedArray"),
-        ("std/binary", "Atomics"),
-        ("std/binary", "TextEncoder"),
-        ("std/binary", "TextDecoder"),
-        ("std/binary", "Base64"),
-        ("std/utils", "Math"),
-        ("std/utils", "Date"),
-        ("std/utils", "JSON"),
+        ("std/math", "getPi"),
+        ("std/math", "absolute"),
+        ("std/time", "Date"),
+        ("std/time", "Month"),
+        ("std/time", "Weekday"),
+        ("std/encoding", "Json"),
+        ("std/encoding", "JsonValue"),
+        ("std/encoding", "Base64"),
+        ("std/encoding", "TextEncoding"),
         ("std/process", "Console"),
+        ("std/process", "Process"),
         ("std/ast", "DiagnosticSeverity"),
         ("std/ast", "ClassDeclaration"),
         ("std/ast", "Type"),
@@ -139,6 +138,9 @@ fn std_module_exports_match_confirmed_placement() {
         ("std", "JSON"),
         ("std/collections", "TextEncoder"),
         ("std/binary", "JSON"),
+        ("std/utils", "Math"),
+        ("std/utils", "Date"),
+        ("std/utils", "JSON"),
         ("std/utils", "Uint8Array"),
         ("std/utils", "console"),
         ("std", "Transparent"),
@@ -404,7 +406,13 @@ fn confirmed_contract_signatures_match_the_spec() {
     let array = type_contract_for_export("std/collections", "Array").unwrap();
     assert_eq!(
         array.bases,
-        ["IndexReadable", "IndexWritable", "ReadonlyArray"]
+        [
+            "ReadonlyArray",
+            "IndexReadable",
+            "IndexWritable",
+            "Iterable",
+            "Cloneable"
+        ]
     );
     assert_eq!(array.index_read, Some("T"));
     let length = contract_member(array, "length", false).unwrap().1;
@@ -414,9 +422,15 @@ fn confirmed_contract_signatures_match_the_spec() {
     assert_method_signature("Array", "set", false, "set(index: Int, value: T): void");
 
     let map = type_contract_for_export("std/collections", "Map").unwrap();
-    assert_eq!(map.bases, ["ReadonlyMap"]);
+    assert_eq!(
+        map.bases,
+        ["ReadonlyMap", "ReadonlySetLike", "Iterable", "Cloneable"]
+    );
     let set = type_contract_for_export("std/collections", "Set").unwrap();
-    assert_eq!(set.bases, ["ReadonlySet"]);
+    assert_eq!(
+        set.bases,
+        ["ReadonlySet", "ReadonlySetLike", "Iterable", "Cloneable"]
+    );
 
     let string = type_contract_for_export("std", "String").unwrap();
     assert_eq!(
@@ -512,33 +526,85 @@ fn confirmed_contract_signatures_match_the_spec() {
 }
 
 #[test]
-fn binary_and_utils_exports_use_confirmed_modules() {
+fn math_time_and_encoding_exports_use_confirmed_modules() {
     for name in [
-        "Int8Array",
-        "Uint8Array",
-        "Uint8ClampedArray",
-        "Int16Array",
-        "Uint16Array",
-        "Int32Array",
-        "Uint32Array",
-        "Float16Array",
-        "Float32Array",
-        "Float64Array",
+        "getEulerNumber",
+        "getPi",
+        "getNaturalLogarithmOf2",
+        "getNaturalLogarithmOf10",
+        "getLogarithm2OfE",
+        "getLogarithm10OfE",
+        "getSquareRootOf2",
+        "getSquareRootOfHalf",
+        "absolute",
+        "sign",
+        "minimum",
+        "maximum",
+        "clamp",
+        "ceiling",
+        "floor",
+        "round",
+        "truncate",
+        "power",
+        "squareRoot",
+        "cubeRoot",
+        "hypotenuse",
+        "sumPrecise",
+        "exponential",
+        "exponentialMinusOne",
+        "naturalLogarithm",
+        "naturalLogarithmOnePlus",
+        "logarithm2",
+        "logarithm10",
+        "sine",
+        "cosine",
+        "tangent",
+        "arcSine",
+        "arcCosine",
+        "arcTangent",
+        "arcTangent2",
+        "hyperbolicSine",
+        "hyperbolicCosine",
+        "hyperbolicTangent",
+        "inverseHyperbolicSine",
+        "inverseHyperbolicCosine",
+        "inverseHyperbolicTangent",
+        "random",
     ] {
         assert!(
-            export("std/binary", name).is_some(),
-            "missing std/binary.{name}"
+            export("std/math", name).is_some(),
+            "missing std/math.{name}"
         );
     }
-    for name in ["Math", "Date", "JSON"] {
-        assert!(
-            export("std/utils", name).is_some(),
-            "missing std/utils.{name}"
-        );
-    }
-    assert!(export("std/utils", "Math").unwrap().namespace);
-    assert!(!export("std/utils", "Date").unwrap().namespace);
-    assert!(export("std/utils", "JSON").unwrap().namespace);
+    assert_eq!(
+        export("std/time", "Date").unwrap().kind,
+        StdExportKind::TypeAndValue
+    );
+    assert_eq!(
+        export("std/time", "Month").unwrap().kind,
+        StdExportKind::TypeAndValue
+    );
+    assert_eq!(
+        export("std/time", "Weekday").unwrap().kind,
+        StdExportKind::TypeAndValue
+    );
+    assert!(export("std/encoding", "Json").unwrap().namespace);
+    assert!(export("std/encoding", "Base64").unwrap().namespace);
+    assert!(export("std/encoding", "TextEncoding").unwrap().namespace);
+    assert_eq!(
+        export("std/encoding", "JsonValue").unwrap().kind,
+        StdExportKind::TypeAndValue
+    );
+    assert_eq!(
+        export("std/encoding", "TextEncoding").unwrap().kind,
+        StdExportKind::TypeAndValue
+    );
+    assert_eq!(
+        export("std/process", "Process").unwrap().kind,
+        StdExportKind::TypeAndValue
+    );
+    assert!(export("std/utils", "Math").is_none());
+    assert!(export("std/binary", "Base64").is_none());
 }
 
 #[test]

@@ -942,8 +942,22 @@ pub struct InterfaceMethodDeclaration {
     pub parameters: Vec<Parameter>,
     pub return_type: Option<TypeNode>,
     pub body: Option<BlockStatement>,
+    /// Whether a `.d.tsp` interface member was marked with the `default`
+    /// modifier. Declaration files have no method bodies, so this records
+    /// that the member already has a default implementation.
+    pub is_default: bool,
     pub is_async: bool,
     pub is_generator: bool,
+}
+
+impl InterfaceMethodDeclaration {
+    /// Whether this interface member provides a default implementation.
+    ///
+    /// Regular `.tsp` interfaces express defaults through a `{ ... }` body;
+    /// declaration-file interfaces express them through the `default` modifier.
+    pub fn has_default_implementation(&self) -> bool {
+        self.is_default || self.body.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

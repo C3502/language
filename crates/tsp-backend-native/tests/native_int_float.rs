@@ -131,22 +131,22 @@ fn runs_native_int_float_and_stdlib_1_15_5_semantics() {
         r#"import { Console } from "std/process"
 import { Error } from "std"
 
-Console.log(7 / 2, -7 / 2)
-Console.log(5 & 3, 5 | 2, 5 ^ 1, ~5, 1 << 3, -8 >> 1, 1 >>> 63)
-Console.log((42).toFloat(), (7.9).toInt(), (16777217.0).toFloat32())
-Console.log(
+Console.info(7 / 2, -7 / 2)
+Console.info(5 & 3, 5 | 2, 5 ^ 1, ~5, 1 << 3, -8 >> 1, 1 >>> 63)
+Console.info((42).toFloat(), (7.9).toInt(), (16777217.0).toFloat32())
+Console.info(
   Float.getNaN().isNaN(),
   Float.getPositiveInfinity().isFinite(),
   Float.getNegativeInfinity().isNaN(),
   (3.0).isInteger(),
   (3.5).isInteger()
 )
-Console.log((await Int.parse("101xyz", 2)).toString())
-Console.log((await Float.parse(" -1.25e2ms")).toString())
+Console.info((await Int.parse("101xyz", 2)).toString())
+Console.info((await Float.parse(" -1.25e2ms")).toString())
 let expression = await RegExp.parse("a")
-Console.log(expression != null, RegExp.escape("a+b[c]"))
-Console.log("abc".charCodeAt(0), "abc".codePointAt(1))
-Console.log("abc".charCodeAt(3), "abc".codePointAt(-1))
+Console.info(expression != null, RegExp.escape("a+b[c]"))
+Console.info("abc".charCodeAt(0), "abc".codePointAt(1))
+Console.info("abc".charCodeAt(3), "abc".codePointAt(-1))
 
 async function rejects_int(): Promise<Boolean, Error> {
   try {
@@ -193,7 +193,7 @@ async function rejects_regexp_flags(): Promise<Boolean, Error> {
   }
 }
 
-Console.log(
+Console.info(
   await rejects_int(),
   await rejects_int_overflow(),
   await rejects_float(),
@@ -210,7 +210,7 @@ fn traps_on_int_division_by_zero() {
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-Console.log(1 / 0)
+Console.info(1 / 0)
 "#,
     );
 }
@@ -220,7 +220,7 @@ fn traps_on_int_min_divided_by_negative_one() {
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-Console.log(Int.getMinValue() / -1)
+Console.info(Int.getMinValue() / -1)
 "#,
     );
 }
@@ -230,7 +230,7 @@ fn traps_on_int_min_remainder_negative_one() {
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-Console.log(Int.getMinValue() % -1)
+Console.info(Int.getMinValue() % -1)
 "#,
     );
 }
@@ -240,7 +240,7 @@ fn traps_on_int_addition_overflow() {
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-Console.log(Int.getMaxValue() + 1)
+Console.info(Int.getMaxValue() + 1)
 "#,
     );
 }
@@ -250,7 +250,7 @@ fn traps_on_int_multiplication_overflow() {
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-Console.log(Int.getMaxValue() * 2)
+Console.info(Int.getMaxValue() * 2)
 "#,
     );
 }
@@ -260,7 +260,7 @@ fn traps_on_int8_conversion_overflow() {
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-Console.log((128).toInt8())
+Console.info((128).toInt8())
 "#,
     );
 }
@@ -270,19 +270,19 @@ fn traps_on_float_to_int_invalid_values() {
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-Console.log(Float.getNaN().toInt())
+Console.info(Float.getNaN().toInt())
 "#,
     );
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-Console.log(Float.getPositiveInfinity().toInt())
+Console.info(Float.getPositiveInfinity().toInt())
 "#,
     );
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-Console.log((1e20).toInt())
+Console.info((1e20).toInt())
 "#,
     );
 }
@@ -295,7 +295,7 @@ fn runs_fixed_width_and_float32_conversions() {
 let i8: Int.Int8 = await Int.Int8.parse("7f", 16)
 let u16: Int.UInt16 = await Int.UInt16.parse("65535")
 let f32: Float.Float32 = await Float.Float32.parse("1.5")
-Console.log(
+Console.info(
   Int.Int8.getMinValue(),
   Int.Int8.getMaxValue(),
   i8.toInt(),

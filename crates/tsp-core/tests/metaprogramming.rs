@@ -776,14 +776,14 @@ macro AddStatements(node: FunctionDeclaration) {
             function generated() {}
         },
         quote {
-            Console.log("generated")
+            Console.info("generated")
         }
     ]
 }
 
 macro ReplaceWithStatement(node: FunctionDeclaration) {
     return quote {
-        Console.log("replaced")
+        Console.info("replaced")
     }
 }
 
@@ -819,7 +819,7 @@ fn keeps_expression_quotes_in_macro_variable_initializers() {
     let source = r#"
 macro Build(node: Statement) {
     const expression = quote {
-        Console.log("initializer")
+        Console.info("initializer")
     }
     return quote { ${expression} }
 }
@@ -1179,7 +1179,7 @@ macro GenerateStatements(target: FunctionDeclaration) {
   const statements: ExpressionStatement[] = []
   for (let i: Int = 0; i < 10; i++) {
     const statement: ExpressionStatement = quote {
-      Console.log(${StringLiteral.create(String(i))})
+      Console.info(${StringLiteral.create(String(i))})
     }
     statements.push(statement)
   }
@@ -1199,7 +1199,7 @@ macro GenerateStatements(target: FunctionDeclaration) {
 
 @GenerateStatements
 export function original() {
-  Console.log("original")
+  Console.info("original")
 }
 "#;
     let diagnostics = check(source).diagnostics;
@@ -1247,7 +1247,7 @@ export function original() {
         };
         assert!(matches!(
             &callee.kind,
-            ExpressionKind::Member { property, .. } if property.name == "log"
+            ExpressionKind::Member { property, .. } if property.name == "info"
         ));
         assert_eq!(arguments.len(), 1);
         assert!(matches!(

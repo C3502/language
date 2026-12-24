@@ -201,7 +201,7 @@ const wrong: Promise<String, never> = request().catch((error) => {
 fn checks_finally_and_promise_combinators() {
     assert_ok(&source(
         r#"
-import type { PromiseSettledResult } from "std/async"
+import { SettleMode } from "std/async"
 import type { Array } from "std/collections"
 
 const cleaned: Promise<Int, Error> = request().finally(() => {
@@ -210,8 +210,8 @@ const cleaned: Promise<Int, Error> = request().finally(() => {
 
 const all: Promise<Array<Int>, NetworkError> = Promise.all([request(), request()])
 const raced: Promise<Int, NetworkError> = Promise.race([request(), request()])
-const settled: Promise<Array<PromiseSettledResult<Int, NetworkError>>, never> =
-  Promise.allSettled([request(), request()])
+const settled: Promise<Array<Promise.SettledResult<Int, NetworkError>>, never> =
+  Promise.all([request(), request()], SettleMode.AllSettled)
 "#,
     ));
 

@@ -3,6 +3,7 @@ pub use crate::annotations::{
     AnnotationRetention, AnnotationTarget,
 };
 use crate::ast;
+use crate::ast_helpers::module_export_name;
 use crate::diagnostic::Diagnostic;
 use crate::project::{
     build_linked_project_from_asts, build_module_graph_from_rewritten_sources,
@@ -10,7 +11,7 @@ use crate::project::{
 };
 use crate::target::{CompilationTarget, EvaluationPhase};
 use crate::{parse_syntax, resolve, MacroModule, Span};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +79,67 @@ pub struct ProjectAnalysis {
     pub runtime_descriptor_requirements: Vec<resolve::RuntimeDescriptorRequirement>,
 }
 
+/// Macro-expanded ASTs for every module of a checked project.
+///
+/// The check pipeline expands compile-time macros while validating a project.
+/// Retaining those ASTs lets a backend emit code from the already-expanded
+/// modules instead of parsing the project and executing its macros again.
+#[derive(Debug, Clone, Default)]
+pub struct ExpandedProject {
+    modules: BTreeMap<PathBuf, ast::SourceFile>,
+}
+
+impl ExpandedProject {
+    pub fn new(modules: impl IntoIterator<Item = (PathBuf, ast::SourceFile)>) -> Self {
+        Self {
+            modules: modules.into_iter().collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.modules.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.modules.len()
+    }
+
+    /// Looks up the expanded AST for `path`.
+    ///
+    /// Project paths are normalized by the check pipeline, while backends
+    /// resolve modules through canonical paths, so equivalent spellings of
+    /// the same file are accepted.
+    pub fn get(&self, path: &Path) -> Option<&ast::SourceFile> {
+        if let Some(source_file) = self.modules.get(path) {
+            return Some(source_file);
+        }
+        let canonical = std::fs::canonicalize(path).ok();
+        if let Some(canonical) = canonical.as_deref() {
+            if let Some(source_file) = self.modules.get(canonical) {
+                return Some(source_file);
+            }
+        }
+        let normalized = normalize_project_path(path);
+        if let Some(source_file) = self.modules.get(&normalized) {
+            return Some(source_file);
+        }
+        if let Some(canonical) = canonical.as_deref() {
+            let normalized = normalize_project_path(canonical);
+            if let Some(source_file) = self.modules.get(&normalized) {
+                return Some(source_file);
+            }
+            if let Some((_, source_file)) = self
+                .modules
+                .iter()
+                .find(|(key, _)| std::fs::canonicalize(key).ok().as_deref() == Some(canonical))
+            {
+                return Some(source_file);
+            }
+        }
+        None
+    }
+}
+
 impl CheckResult {
     pub fn is_empty(&self) -> bool {
         self.diagnostics.is_empty()
@@ -101,8 +163,16 @@ pub fn analyze_project_sources_with_target(
     sources: &[ProjectSource],
     target: CompilationTarget,
 ) -> ProjectAnalysis {
+    analyze_project_sources_with_target_and_expansion(sources, target, false).0
+}
+
+fn analyze_project_sources_with_target_and_expansion(
+    sources: &[ProjectSource],
+    target: CompilationTarget,
+    collect_expansion: bool,
+) -> (ProjectAnalysis, ExpandedProject) {
     let (imports, graph) = prepare_project(sources, target);
-    analyze_prepared_project(imports, graph, target, None)
+    analyze_prepared_project(imports, graph, target, None, collect_expansion)
 }
 
 pub fn analyze_editor_project<E>(
@@ -126,12 +196,7 @@ pub fn analyze_editor_project<E>(
             }
         }
         if sources.len() == previous_len {
-            return Ok(analyze_prepared_project(
-                imports,
-                graph,
-                target,
-                editor_types,
-            ));
+            return Ok(analyze_prepared_project(imports, graph, target, editor_types, false).0);
         }
     }
 }
@@ -151,7 +216,8 @@ fn analyze_prepared_project(
     graph: ProjectModuleGraph,
     target: CompilationTarget,
     mut editor_types: Option<&mut HashMap<PathBuf, resolve::EditorTypes>>,
-) -> ProjectAnalysis {
+    collect_expansion: bool,
+) -> (ProjectAnalysis, ExpandedProject) {
     let crate::macro_imports::ImportMacroPass {
         sources: rewritten_sources,
         source_files,
@@ -465,11 +531,23 @@ fn analyze_prepared_project(
                 diagnostic,
             }),
     );
-    ProjectAnalysis {
-        effective_annotations: metadata.effective(),
-        diagnostics,
-        runtime_descriptor_requirements,
-    }
+    let expanded = if collect_expansion {
+        ExpandedProject::new(
+            prepared
+                .iter()
+                .map(|(path, filtered)| (path.clone(), filtered.source_file.clone())),
+        )
+    } else {
+        ExpandedProject::default()
+    };
+    (
+        ProjectAnalysis {
+            effective_annotations: metadata.effective(),
+            diagnostics,
+            runtime_descriptor_requirements,
+        },
+        expanded,
+    )
 }
 
 fn project_resolution_order(graph: &ProjectModuleGraph) -> HashMap<PathBuf, usize> {
@@ -558,13 +636,13 @@ pub struct CheckedProjectFile {
     pub diagnostics: Vec<CheckDiagnostic>,
 }
 
-/// Checks all entries in one linked project. Includes transitively imported
-/// files and retains their source text for rendering diagnostics. Read errors
-/// are reported separately so other readable entries can still be checked.
-pub fn check_project_files_with_target(
-    entries: &[PathBuf],
-    target: CompilationTarget,
-) -> (Vec<CheckedProjectFile>, Vec<Diagnostic>) {
+struct LoadedProjectSources {
+    sources: Vec<ProjectSource>,
+    load_errors: Vec<Diagnostic>,
+    entry_paths: HashMap<PathBuf, PathBuf>,
+}
+
+fn load_project_sources(entries: &[PathBuf], target: CompilationTarget) -> LoadedProjectSources {
     let mut sources = Vec::new();
     let mut load_errors = Vec::new();
     let mut entry_paths = HashMap::new();
@@ -581,7 +659,7 @@ pub fn check_project_files_with_target(
         match identity {
             Ok(identity) => {
                 if visited.insert(identity.clone()) {
-                    entry_paths.insert(identity.clone(), entry);
+                    entry_paths.insert(identity.clone(), entry.to_path_buf());
                     pending.push(identity);
                 }
             }
@@ -619,9 +697,20 @@ pub fn check_project_files_with_target(
             }
         }
     }
+    LoadedProjectSources {
+        sources,
+        load_errors,
+        entry_paths,
+    }
+}
 
+fn collect_checked_files(
+    sources: Vec<ProjectSource>,
+    mut entry_paths: HashMap<PathBuf, PathBuf>,
+    items: Vec<ProjectCheckDiagnostic>,
+) -> Vec<CheckedProjectFile> {
     let mut diagnostics = HashMap::<_, Vec<_>>::new();
-    for item in check_project_sources_with_target(&sources, target) {
+    for item in items {
         diagnostics
             .entry(item.path)
             .or_default()
@@ -630,18 +719,44 @@ pub fn check_project_files_with_target(
                 diagnostic: item.diagnostic,
             });
     }
-    let files = sources
+    sources
         .into_iter()
         .map(|source| CheckedProjectFile {
             diagnostics: diagnostics.remove(&source.path).unwrap_or_default(),
-            path: entry_paths
-                .remove(&source.path)
-                .cloned()
-                .unwrap_or(source.path),
+            path: entry_paths.remove(&source.path).unwrap_or(source.path),
             source: source.source,
         })
-        .collect();
-    (files, load_errors)
+        .collect()
+}
+
+/// Checks all entries in one linked project. Includes transitively imported
+/// files and retains their source text for rendering diagnostics. Read errors
+/// are reported separately so other readable entries can still be checked.
+pub fn check_project_files_with_target(
+    entries: &[PathBuf],
+    target: CompilationTarget,
+) -> (Vec<CheckedProjectFile>, Vec<Diagnostic>) {
+    let loaded = load_project_sources(entries, target);
+    let analysis = analyze_project_sources_with_target(&loaded.sources, target);
+    let files = collect_checked_files(loaded.sources, loaded.entry_paths, analysis.diagnostics);
+    (files, loaded.load_errors)
+}
+
+/// Checks all entries in one linked project and retains every module's
+/// macro-expanded AST alongside the diagnostics.
+///
+/// The check pipeline has to expand compile-time macros to validate the
+/// expanded program. Returning those expansions lets a backend emit code
+/// without running the same macros a second time.
+pub fn check_project_files_with_expansion(
+    entries: &[PathBuf],
+    target: CompilationTarget,
+) -> (Vec<CheckedProjectFile>, ExpandedProject, Vec<Diagnostic>) {
+    let loaded = load_project_sources(entries, target);
+    let (analysis, expanded) =
+        analyze_project_sources_with_target_and_expansion(&loaded.sources, target, true);
+    let files = collect_checked_files(loaded.sources, loaded.entry_paths, analysis.diagnostics);
+    (files, expanded, loaded.load_errors)
 }
 
 fn project_load_error(path: &Path, error: std::io::Error) -> Diagnostic {
@@ -1051,13 +1166,6 @@ fn project_source_target(
         return None;
     };
     Some(target.clone())
-}
-
-fn module_export_name(name: &ast::ModuleExportName) -> String {
-    match name {
-        ast::ModuleExportName::Identifier(identifier) => identifier.name.clone(),
-        ast::ModuleExportName::String(literal) => literal.value.clone(),
-    }
 }
 
 fn validate_project_with_namespace_merges(

@@ -79,16 +79,31 @@ const nan = Float.getNaN()
 const positiveInfinity = Float.getPositiveInfinity()
 const negativeInfinity = Float.getNegativeInfinity()
 
-Console.log(div, negDiv, bitwise)
-Console.log(parsedInt, parsedFloat, parsedRegExp.test("a.b"))
-Console.log(int8Min, uint64Max.toString(16))
-Console.log((42).toFloat(), (7.9).toInt(), (1.1).toFloat32())
-Console.log(nan.isNaN(), nan.isFinite(), (1.0).isInteger(), positiveInfinity.isFinite(), negativeInfinity.isNaN())
-Console.log(await rejectsInt(), await rejectsFloat(), await rejectsRegExp(), await rejectsRegExpFlags())
-Console.log("abc".charCodeAt(1), "abc".charCodeAt(3) === undefined, "😀".codePointAt(0), "😀".codePointAt(2) === undefined)
-Console.log("abc".charAt(1), "abc".startsWith("a", 0), "abc".endsWith("c", 3), "abc".includes("b", 1))
-Console.log("abc".indexOf("b", 0), "ababa".lastIndexOf("a", 4), "abc".search(searchRegExp), "a,b,c".split(",", 2).length)
-Console.log("7".padStart(4, "ab"), "7".padEnd(4, "ab"))
+Console.info(div.toString() + " " + negDiv.toString() + " " + bitwise.toString())
+Console.info(parsedInt.toString() + " " + parsedFloat.toString() + " " + parsedRegExp.test("a.b").toString())
+Console.info(int8Min.toString() + " " + uint64Max.toString(16))
+Console.info((42).toFloat().toString() + " " + (7.9).toInt().toString() + " " + (1.1).toFloat32().toString())
+Console.info(
+  nan.isNaN().toString() + " " + nan.isFinite().toString() + " " + (1.0).isInteger().toString() + " " +
+  positiveInfinity.isFinite().toString() + " " + negativeInfinity.isNaN().toString()
+)
+Console.info(
+  (await rejectsInt()).toString() + " " + (await rejectsFloat()).toString() + " " +
+  (await rejectsRegExp()).toString() + " " + (await rejectsRegExpFlags()).toString()
+)
+Console.info(
+  "abc".charCodeAt(1).toString() + " " + ("abc".charCodeAt(3) === undefined).toString() + " " +
+  "😀".codePointAt(0).toString() + " " + ("😀".codePointAt(2) === undefined).toString()
+)
+Console.info(
+  "abc".charAt(1) + " " + "abc".startsWith("a", 0).toString() + " " +
+  "abc".endsWith("c", 3).toString() + " " + "abc".includes("b", 1).toString()
+)
+Console.info(
+  "abc".indexOf("b", 0).toString() + " " + "ababa".lastIndexOf("a", 4).toString() + " " +
+  "abc".search(searchRegExp).toString() + " " + "a,b,c".split(",", 2).length.toString()
+)
+Console.info("7".padStart(4, "ab") + " " + "7".padEnd(4, "ab"))
 "#;
 
     let javascript = emit_module(source, std::path::Path::new("int-float-runtime.tsp"))
@@ -108,7 +123,7 @@ Console.log("7".padStart(4, "ab"), "7".padEnd(4, "ab"))
     );
     assert!(
         !stdout.contains("n\n") && !stdout.contains("n "),
-        "Console.log exposed a BigInt suffix:\n{stdout}"
+        "Console.info exposed a BigInt suffix:\n{stdout}"
     );
 
     for expression in [

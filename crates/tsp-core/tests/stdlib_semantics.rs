@@ -85,9 +85,9 @@ fn invalid_std_imports_do_not_leave_bindings() {
             "cannot find name `Missing`",
         ),
         (
-            "import type { setTimeout } from \"std/async\"\ntype Timer = setTimeout",
+            "import type { Base64 } from \"std/encoding\"\ntype Encoder = Base64",
             "value-only export",
-            "cannot find type name `setTimeout`",
+            "cannot find type name `Base64`",
         ),
         (
             "import { TypeNode } from \"std/ast\"\ntype Node = TypeNode",
@@ -144,11 +144,12 @@ fn std_namespace_rejects_unknown_and_misclassified_members() {
 import * as Std from "std"
 import * as Async from "std/async"
 import * as Ast from "std/ast"
+import * as Encoding from "std/encoding"
 
 const missing = Std.Missing
 const typeAsValue = Ast.TypeNode
 type MissingType = Std.Missing
-type ValueAsType = Async.setTimeout
+type ValueAsType = Encoding.Base64
 type NumberArity = Std.Int<String>
 type RemovedUnion = Std.Union
 new Std.Int("1")
@@ -162,7 +163,7 @@ new Std.Int("1")
     );
     assert_message(
         &messages,
-        "`setTimeout` is a value-only export of `std/async` and cannot be used as a type",
+        "`Base64` is a value-only export of `std/encoding` and cannot be used as a type",
     );
     assert_message(&messages, "type `Std.Int` expects 0 type argument");
     assert_message(&messages, "does not export `Union`");
@@ -218,15 +219,15 @@ export type { Int as Numeric } from "std"
 export type { TypeNode as NodeType } from "std/ast"
 export * from "std/collections"
 export * as Async from "std/async"
-export type * from "std/binary"
-export type * as Binary from "std/binary"
+export type * from "std/encoding"
+export type * as Encoding from "std/encoding"
 "#,
     );
 
     let messages = diagnostics(
         r#"
 export { Missing } from "std"
-export type { setTimeout } from "std/async"
+export type { Base64 } from "std/encoding"
 export * from "std/core"
 export * as Nope from "std/core"
 export { Thing } from "std/core"
@@ -236,7 +237,7 @@ export { Thing } from "std/core"
     assert_message(&messages, "does not export `Missing`");
     assert_message(
         &messages,
-        "`setTimeout` is a value-only export of `std/async` and cannot be re-exported with `type`",
+        "`Base64` is a value-only export of `std/encoding` and cannot be re-exported with `type`",
     );
     assert_eq!(
         messages
@@ -351,13 +352,15 @@ fn standard_library_table_matches_confirmed_exports() {
     );
     assert_eq!(stdlib::export_has_type("std/types", "Optional"), Some(true));
     assert_eq!(
-        stdlib::export_has_value("std/async", "setTimeout"),
+        stdlib::export_has_value("std/encoding", "Base64"),
         Some(true)
     );
     assert_eq!(
-        stdlib::export_has_type("std/async", "setTimeout"),
+        stdlib::export_has_type("std/encoding", "Base64"),
         Some(false)
     );
+    assert_eq!(stdlib::export_has_value("std/async", "Timer"), Some(true));
+    assert_eq!(stdlib::export_has_type("std/async", "Timer"), Some(true));
     assert_eq!(stdlib::export_has_value("std", "Missing"), None);
     assert_eq!(stdlib::export_has_type("std", "Missing"), None);
     for name in ["Optional", "Nullable", "Nullish"] {

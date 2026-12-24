@@ -109,9 +109,9 @@ export function entry(): Int {
   return pick(1)
 }
 
-Console.log("side-effect")
-Console.log(new Live(3).kept())
-Console.log(entry())
+Console.info("side-effect")
+Console.info(new Live(3).kept())
+Console.info(entry())
 "#;
     let javascript = emit(source);
 
@@ -134,7 +134,7 @@ Console.log(entry())
         "entry export was dropped:\n{javascript}"
     );
     assert!(
-        javascript.contains(r#"Console.log("side-effect");"#),
+        javascript.contains(r#"Console.info("side-effect");"#),
         "top-level side effect was dropped:\n{javascript}"
     );
     assert!(
@@ -159,7 +159,7 @@ const casted = value as Int
 const deadPure = 123
 
 export const result = first + casted
-Console.log(result)
+Console.info(result)
 "#;
     let javascript = emit(source);
 
@@ -187,7 +187,7 @@ fn project_removes_pure_dead_modules_without_emitting_closures() {
                 r#"import { Console } from "std/process"
 import { deadHelper } from "./dead"
 
-Console.log("main")
+Console.info("main")
 "#,
             ),
             (
@@ -236,7 +236,7 @@ fn project_keeps_only_used_exports_from_partially_imported_module() {
                 r#"import { Console } from "std/process"
 import { used, unused } from "./lib"
 
-Console.log(used())
+Console.info(used())
 "#,
             ),
             (
@@ -277,14 +277,16 @@ fn project_keeps_side_effect_import_but_prunes_unused_exports() {
                 r#"import { Console } from "std/process"
 import "./init"
 
-Console.log("main")
+Console.info("main")
 "#,
             ),
             (
                 "init.tsp",
-                r#"export function unusedExport(): Int { return 99 }
+                r#"import { Console } from "std/process"
 
-Console.log("init")
+export function unusedExport(): Int { return 99 }
+
+Console.info("init")
 "#,
             ),
         ],
@@ -297,7 +299,7 @@ Console.log("init")
         "the side-effect module and the entry should be emitted:\n{javascript}"
     );
     assert!(
-        javascript.contains(r#"Console.log("init");"#),
+        javascript.contains(r#"Console.info("init");"#),
         "side-effect module initialization was dropped:\n{javascript}"
     );
     assert!(
