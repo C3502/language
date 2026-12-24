@@ -62,7 +62,7 @@ export enum Month {
   /**
    * The twelfth month of the year.
    */
-  December = 12,
+  December = 12
 }
 
 /**
@@ -96,7 +96,7 @@ export enum Weekday {
   /**
    * The seventh and final day of the ISO week.
    */
-  Sunday = 7,
+  Sunday = 7
 }
 
 /**
@@ -169,7 +169,7 @@ export class Date implements Equatable<Date>, Comparable<Date>, Hashable {
     minute?: Int,
     second?: Int,
     millisecond?: Int,
-    offsetMinutes?: Int,
+    offsetMinutes?: Int
   ): Promise<Date, Error>
 
   /**

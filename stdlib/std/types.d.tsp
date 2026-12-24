@@ -45,7 +45,7 @@ export type NonNullable<T> {
 export type Exclude<T, U> {
   return match (T) {
     U => never,
-    _ => T,
+    _ => T
   }
 }
 
@@ -58,7 +58,7 @@ export type Exclude<T, U> {
 export type Extract<T, U> {
   return match (T) {
     U => T,
-    _ => never,
+    _ => never
   }
 }
 
@@ -84,7 +84,7 @@ export interface Callable<P, R> {
 export type Parameters<F> {
   return match (F) {
     Callable<infer P, infer R> => P,
-    _ => never,
+    _ => never
   }
 }
 
@@ -96,7 +96,7 @@ export type Parameters<F> {
 export type ReturnType<F> {
   return match (F) {
     Callable<infer P, infer R> => R,
-    _ => never,
+    _ => never
   }
 }
 
@@ -146,7 +146,7 @@ export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
 export type Awaited<T> {
   return match (T) {
     Promise<infer Value, infer Failure> => Awaited<Value>,
-    _ => T,
+    _ => T
   }
 }
 
@@ -162,7 +162,7 @@ export type Awaited<T> {
 export type AwaitedError<T>: Error {
   return match (T) {
     Promise<infer Value, infer Failure> => Failure | AwaitedError<Value>,
-    _ => never,
+    _ => never
   }
 }
 

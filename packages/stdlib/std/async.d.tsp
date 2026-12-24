@@ -83,7 +83,7 @@ export class Promise<T, E extends Error = never> {
    */
   static all<T, R = void>(
     values: Iterable<T, R>,
-    mode?: SettleMode.FailFast,
+    mode?: SettleMode.FailFast
   ): Promise<Array<Awaited<T>>, AwaitedError<T>>
 
   /**
@@ -102,7 +102,7 @@ export class Promise<T, E extends Error = never> {
    */
   static all<T, R = void>(
     values: Iterable<T, R>,
-    mode: SettleMode.AllSettled,
+    mode: SettleMode.AllSettled
   ): Promise<Array<Promise.SettledResult<Awaited<T>, AwaitedError<T>>>, never>
 
   /**
@@ -166,7 +166,7 @@ export class Promise<T, E extends Error = never> {
    */
   then<U, V>(
     onFulfilled: Promise.Handler<T, U>,
-    onRejected: Promise.Handler<E, V>,
+    onRejected: Promise.Handler<E, V>
   ): Promise<Awaited<U | V>, AwaitedError<U | V>>
 
   /**
@@ -183,7 +183,7 @@ export class Promise<T, E extends Error = never> {
    */
   then<U, V = never>(
     onFulfilled: Promise.Handler<T, U>,
-    onRejected?: Promise.Handler<E, V>,
+    onRejected?: Promise.Handler<E, V>
   ): Promise<Awaited<U | V>, E | AwaitedError<U | V>>
 
   /**
@@ -197,7 +197,7 @@ export class Promise<T, E extends Error = never> {
    */
   then<U = never, V = never>(
     onFulfilled?: Promise.Handler<T, U>,
-    onRejected?: Promise.Handler<E, V>,
+    onRejected?: Promise.Handler<E, V>
   ): Promise<T | Awaited<U | V>, E | AwaitedError<U | V>>
 
   /**
@@ -346,7 +346,7 @@ export namespace Promise {
      * @param reason The original error.
      * @returns An immutable outcome tagged `Rejected`.
      */
-    Rejected(reason: E),
+    Rejected(reason: E)
   }
 }
 
@@ -362,7 +362,7 @@ export enum SettleMode {
   /**
    * Wait for every input and collect each outcome as a `Promise.SettledResult`.
    */
-  AllSettled,
+  AllSettled
 }
 
 /**
@@ -545,7 +545,7 @@ export class Timer implements Disposable<void> {
    */
   static timeout<T, E extends Error>(
     milliseconds: Int,
-    task: Promise<T, E>,
+    task: Promise<T, E>
   ): Promise<T, E | Error>
 
   /**
@@ -554,7 +554,7 @@ export class Timer implements Disposable<void> {
    * @returns An async iterable yielding monotonically increasing tick counts.
    */
   static interval(
-    milliseconds: Int,
+    milliseconds: Int
   ): Iterable<Int, void, Promise<IteratorResult<Int, void>, never>>
 
   /**
@@ -565,7 +565,7 @@ export class Timer implements Disposable<void> {
    */
   static interval(
     milliseconds: Int,
-    signal: AbortSignal,
+    signal: AbortSignal
   ): Iterable<Int, void, Promise<IteratorResult<Int, void>, Error>>
 }
 

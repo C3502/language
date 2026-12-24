@@ -1,22 +1,29 @@
 [workspace]
 members = [
-  "crates/tsp-core",
-  "crates/tsp-cli",
-  "crates/tsp-lsp",
-  "crates/tsp-napi",
+  "crates/tsp-diagnostics",
+  "crates/tsp-syntax",
+  "crates/tsp-sema",
+  "crates/tsp-ir",
   "crates/tsp-backend-js",
-  "crates/tsp-backend-native",
+  "crates/tsp-cli",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.62"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.95"
 publish = false
 
-[workspace.lints.rust]
-unexpected_cfgs = { level = "deny", check-cfg = [
-  'cfg(napi)',
-  'cfg(target_os, values("wasi"))',
-] }
+[workspace.dependencies]
+tsp-diagnostics = { path = "crates/tsp-diagnostics" }
+tsp-syntax = { path = "crates/tsp-syntax" }
+tsp-sema = { path = "crates/tsp-sema" }
+tsp-ir = { path = "crates/tsp-ir" }
+tsp-backend-js = { path = "crates/tsp-backend-js" }
+tsp-cli = { path = "crates/tsp-cli" }
+unicode-ident = "1.0"
+clap = "=4.6.7"
+
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"

@@ -23,6 +23,7 @@ import type {
   Equatable,
   Exponentiation,
   IndexReadable,
+  IndexWritable,
   LeftShift,
   LogicalNot,
   Multiplication,
@@ -32,7 +33,7 @@ import type {
   Remainder,
   RightShift,
   Subtraction,
-  UnsignedRightShift,
+  UnsignedRightShift
 } from "std/operator"
 import type { Hashable, Optional } from "std/types"
 import type { Array, Iterable, Iterator, ReadonlyArray } from "std/collections"
@@ -45,7 +46,7 @@ import type { Promise } from "std/async"
  * Fixed-width integer types live in `namespace Int`.
  * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-numbers-and-dates
  */
-export declare class Int implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
+export class Int implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
   /**
    * Blocks construction with `new`; integer values remain primitive.
    */
@@ -280,7 +281,7 @@ export namespace Int {
    * Fixed-width signed 8-bit integer in the range -128 through 127. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class Int8 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
+  export class Int8 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; Int8 values remain primitive.
      */
@@ -513,7 +514,7 @@ export namespace Int {
    * Fixed-width signed 16-bit integer in the range -32768 through 32767. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class Int16 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
+  export class Int16 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; Int16 values remain primitive.
      */
@@ -746,7 +747,7 @@ export namespace Int {
    * Fixed-width signed 32-bit integer in the range -2147483648 through 2147483647. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class Int32 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
+  export class Int32 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; Int32 values remain primitive.
      */
@@ -979,7 +980,7 @@ export namespace Int {
    * Fixed-width unsigned 8-bit integer in the range 0 through 255. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class UInt8 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
+  export class UInt8 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; UInt8 values remain primitive.
      */
@@ -1212,7 +1213,7 @@ export namespace Int {
    * Fixed-width unsigned 16-bit integer in the range 0 through 65535. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class UInt16 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
+  export class UInt16 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; UInt16 values remain primitive.
      */
@@ -1445,7 +1446,7 @@ export namespace Int {
    * Fixed-width unsigned 32-bit integer in the range 0 through 4294967295. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class UInt32 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
+  export class UInt32 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; UInt32 values remain primitive.
      */
@@ -1678,7 +1679,7 @@ export namespace Int {
    * Fixed-width unsigned 64-bit integer in the range 0 through 18446744073709551615. Arithmetic, division,
    * and conversions that fall outside this range trigger a Trap.
    */
-  export declare class UInt64 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
+  export class UInt64 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; UInt64 values remain primitive.
      */
@@ -1915,7 +1916,7 @@ export namespace Int {
  * Fixed-width floating-point types live in `namespace Float`.
  * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-number-objects
  */
-export declare class Float implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, Positive, Negation, Equatable, Comparable, Hashable {
+export class Float implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, Positive, Negation, Equatable, Comparable, Hashable {
   /**
    * Blocks construction with `new`; floating-point values remain primitive.
    */
@@ -2129,7 +2130,7 @@ export namespace Float {
    * binary32 precision, and conversion traps are reported through the same
    * rules as `Float`.
    */
-  export declare class Float32 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, Positive, Negation, Equatable, Comparable, Hashable {
+  export class Float32 implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, Positive, Negation, Equatable, Comparable, Hashable {
     /**
      * Blocks construction with `new`; Float32 values remain primitive.
      */
@@ -2327,7 +2328,7 @@ export namespace Float {
  * The primitive boolean type. Construction and functional conversion are
  * intentionally unavailable; boolean values remain primitive.
  */
-export declare class Boolean implements LogicalNot, Equatable, Hashable {
+export class Boolean implements LogicalNot, Equatable, Hashable {
   /**
    * Blocks construction with `new`; boolean values remain primitive.
    */
@@ -2365,7 +2366,7 @@ export declare class Boolean implements LogicalNot, Equatable, Hashable {
  * currently exposes no static or instance methods. Method planning is deferred
  * to a future standard-library revision.
  */
-export declare class Object {}
+export class Object {}
 
 /**
  * Object describing a failure. Pass it to `Promise.reject` to report a
@@ -2373,7 +2374,7 @@ export declare class Object {}
  * instance through a Trap.
  * @see https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-error-objects
  */
-export declare class Error {
+export class Error {
   /**
    * Display name, initially the name of the built-in error class.
    */
@@ -2419,7 +2420,7 @@ export declare class Error {
  * UTF-16 code-unit cursor in `lastIndex`.
  * @see https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-regexp-regular-expression-objects
  */
-export declare class RegExp {
+export class RegExp {
   /**
    * Blocks direct construction; use `RegExp.parse` to compile a pattern.
    */
@@ -2551,13 +2552,8 @@ export namespace RegExp {
    * Entry zero covers the entire match. Later entries follow capture-number
    * order. An unmatched capture has an `undefined` entry.
    */
-  export interface MatchIndices extends ReadonlyArray<Optional<MatchRange>> {
-    /**
-     * Reads or replaces a range by capture number.
-     * @param index Capture number. Access outside the array bounds traps.
-     */
-    [index: Int]: Optional<MatchRange>
-
+  export interface MatchIndices
+    extends ReadonlyArray<Optional<MatchRange>>, IndexWritable<Int, Optional<MatchRange>> {
     /**
      * The ranges keyed by group name, or `undefined` when there are no named groups.
      */
@@ -2570,13 +2566,8 @@ export namespace RegExp {
    * is at index `n` and is `undefined` if it did not participate. A group
    * that matches without consuming input contributes an empty string.
    */
-  export interface Match extends ReadonlyArray<Optional<String>> {
-    /**
-     * Reads or replaces captured text by capture number.
-     * @param index Capture number. Access outside the array bounds traps.
-     */
-    [index: Int]: Optional<String>
-
+  export interface Match
+    extends ReadonlyArray<Optional<String>>, IndexWritable<Int, Optional<String>> {
     /**
      * Zero-based UTF-16 code-unit position where the entire match starts.
      */
@@ -2627,7 +2618,7 @@ export namespace RegExp {
  * string values remain primitive and methods operate directly on them.
  * @see https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-string-objects
  */
-export declare class String implements Addition, Equatable, Comparable, Hashable, IndexReadable<Int, String>, Iterable<String> {
+export class String implements Addition, Equatable, Comparable, Hashable, IndexReadable<Int, String>, Iterable<String> {
   /**
    * Blocks construction with `new`; string values remain primitive.
    */
@@ -3105,7 +3096,7 @@ export enum AnnotationTarget {
   /**
    * Allows the annotation on a parameter of a function declaration.
    */
-  FunctionParameterDeclaration = 14,
+  FunctionParameterDeclaration = 14
 }
 
 /**
@@ -3123,7 +3114,7 @@ export enum AnnotationRetention {
   /**
    * Retains the annotation for runtime reflection.
    */
-  Runtime = "runtime",
+  Runtime = "runtime"
 }
 
 /**
@@ -3176,7 +3167,7 @@ export enum EvaluationTarget {
   /**
    * Activates the annotated declaration or static import in the runtime target.
    */
-  Runtime,
+  Runtime
 }
 
 /**
@@ -3214,7 +3205,7 @@ export enum PlatformTarget {
   /**
    * The FreeBSD platform.
    */
-  FreeBSD,
+  FreeBSD
 }
 
 /**
@@ -3248,7 +3239,7 @@ export enum ArchitectureTarget {
   /**
    * The 64-bit WebAssembly target.
    */
-  WASM64,
+  WASM64
 }
 
 /**

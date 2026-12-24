@@ -51,7 +51,7 @@ export enum JsonValue {
    * A JSON object.
    * @param entries The member entries keyed by property name.
    */
-  Object(entries: Map<String, JsonValue>),
+  Object(entries: Map<String, JsonValue>)
 }
 
 /**
@@ -95,7 +95,7 @@ export namespace Base64 {
     /**
      * The URL- and filename-safe alphabet using `-` and `_` with `=` padding.
      */
-    UrlSafe,
+    UrlSafe
   }
 
   /**
@@ -107,7 +107,7 @@ export namespace Base64 {
    */
   export function encode(
     bytes: ReadonlyArray<Int.UInt8>,
-    alphabet?: Base64.Alphabet,
+    alphabet?: Base64.Alphabet
   ): String
 
   /**
@@ -119,7 +119,7 @@ export namespace Base64 {
    */
   export function decode(
     text: String,
-    alphabet?: Base64.Alphabet,
+    alphabet?: Base64.Alphabet
   ): Promise<Array<Int.UInt8>, Error>
 }
 
@@ -131,7 +131,7 @@ export enum TextEncoding {
   /**
    * UTF-8 text encoding.
    */
-  Utf8,
+  Utf8
 }
 
 /**
@@ -156,6 +156,6 @@ export namespace TextEncoding {
    */
   export function decode(
     bytes: ReadonlyArray<Int.UInt8>,
-    encoding?: TextEncoding,
+    encoding?: TextEncoding
   ): Promise<String, Error>
 }

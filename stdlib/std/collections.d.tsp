@@ -29,7 +29,7 @@ import type { Promise } from "std/async"
  * @typeParam T The type of elements stored in the sequence.
  * @example `const values: Array<Int> = Array.from([1, 2, 3])`
  */
-export declare class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexWritable<Int, T>, Iterable<T>, Cloneable {
+export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexWritable<Int, T>, Iterable<T>, Cloneable {
   /**
    * Blocks direct construction. Arrays are created with array literals or
    * the `Array.from` factory.
@@ -66,7 +66,7 @@ export declare class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>
    */
   static from<T, U, R = void>(
     items: Iterable<T, R> | Array.IndexedSource<T>,
-    mapper: Array.IndexedCallback<T, Promise<U, Error>>,
+    mapper: Array.IndexedCallback<T, Promise<U, Error>>
   ): Promise<Array<Awaited<U>>, Error>
 
   /**
@@ -83,7 +83,7 @@ export declare class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>
    */
   static from<T, U, R = void>(
     items: Iterable<T, R> | Array.IndexedSource<T>,
-    mapper: Array.IndexedCallback<T, U>,
+    mapper: Array.IndexedCallback<T, U>
   ): Array<U>
 
   /**
@@ -105,10 +105,10 @@ export declare class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>
     T,
     U,
     R = void,
-    Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>,
+    Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>
   >(
     items: Iterable<T, R, Output>,
-    mapper: Array.IndexedCallback<Awaited<T>, U>,
+    mapper: Array.IndexedCallback<Awaited<T>, U>
   ): Promise<Array<Awaited<U>>, Error>
 
   /**
@@ -125,10 +125,10 @@ export declare class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>
   static from<
     T,
     R = void,
-    Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>,
+    Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>
   >(
     items: Iterable<T, R, Output>,
-    mapper?: undefined,
+    mapper?: undefined
   ): Promise<Array<Awaited<T>>, Error>
 
   /**
@@ -667,7 +667,7 @@ export namespace Array {
     return match (T) {
       Array<infer Element> => Element,
       ReadonlyArray<infer Element> => T | Element,
-      _ => T,
+      _ => T
     }
   }
 
@@ -679,7 +679,7 @@ export namespace Array {
     return match (T) {
       Array<infer Element> => FlattenAtAnyDepth<Element>,
       ReadonlyArray<infer Element> => FlattenAtAnyDepth<Element>,
-      _ => T,
+      _ => T
     }
   }
 }
@@ -981,7 +981,7 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
  * @typeParam K The key type.
  * @typeParam V The stored value type.
  */
-export declare class Map<K, V> implements ReadonlyMap<K, V>, ReadonlySetLike<K>, Iterable<[K, V]>, Cloneable {
+export class Map<K, V> implements ReadonlyMap<K, V>, ReadonlySetLike<K>, Iterable<[K, V]>, Cloneable {
   /**
    * Creates a new map and inserts entries in iteration order. A later entry
    * with an equal key replaces the value at that key's first position.
@@ -1007,7 +1007,7 @@ export declare class Map<K, V> implements ReadonlyMap<K, V>, ReadonlySetLike<K>,
    */
   static groupBy<T, Key, R = void>(
     items: Iterable<T, R>,
-    callback: Array.IndexedCallback<T, Key>,
+    callback: Array.IndexedCallback<T, Key>
   ): Map<Key, Array<T>>
 
   /**
@@ -1243,7 +1243,7 @@ export interface ReadonlySetLike<T> {
  *
  * @typeParam T The member type.
  */
-export declare class Set<T> implements ReadonlySet<T>, ReadonlySetLike<T>, Iterable<T>, Cloneable {
+export class Set<T> implements ReadonlySet<T>, ReadonlySetLike<T>, Iterable<T>, Cloneable {
   /**
    * Creates a set in source order. Later duplicate elements are skipped.
    * @typeParam R The iterable's completion type, which is ignored.
@@ -1845,5 +1845,5 @@ export enum IteratorResult<T, R = void> {
    * @param value The final result. A `void` completion has no usable payload.
    * @returns An immutable result carrying the `Done` tag.
    */
-  Done(value: R),
+  Done(value: R)
 }

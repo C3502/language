@@ -1,0 +1,200 @@
+//! Statement AST nodes (grammar.ebnf 4.5).
+//!
+//! Statements carry leading macro annotations and a stable [`NodeId`]. Loop
+//! labels live directly on the five loop statement nodes; there is no separate
+//! labeled statement form.
+
+use super::decl::Declaration;
+use super::expr::Expr;
+use super::pattern::{BindingPattern, Pattern};
+use super::ty::TypeNode;
+use super::{Annotation, Ident, NodeId, TypeParameter};
+use tsp_diagnostics::Span;
+
+/// A statement with leading annotations, identity, and span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statement {
+    pub id: NodeId,
+    pub annotations: Vec<Annotation>,
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+/// Every statement form in grammar.ebnf 4.5.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StmtKind {
+    Block(BlockStmt),
+    Variable(VariableStmt),
+    TypeAlias(TypeAliasStmt),
+    If(IfStmt),
+    While(WhileStmt),
+    DoWhile(DoWhileStmt),
+    For(ForStmt),
+    ForIn(ForInStmt),
+    ForOf(ForOfStmt),
+    Return(ReturnStmt),
+    Break(BreakStmt),
+    Continue(ContinueStmt),
+    Try(TryStmt),
+    Expr(Expr),
+    Decl(Box<Declaration>),
+}
+
+/// `{ Statement* }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockStmt {
+    pub statements: Vec<Statement>,
+    pub span: Span,
+}
+
+/// Declaration keyword of a variable statement.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum VariableKind {
+    Let,
+    Const,
+    Using,
+}
+
+/// `export? await? (let | const | using) BindingPattern ...`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariableStmt {
+    pub is_export: bool,
+    pub is_await: bool,
+    pub kind: VariableKind,
+    pub pattern: BindingPattern,
+    pub ty: Option<Box<TypeNode>>,
+    pub default: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+/// `export? type Identifier TypeParameters? = TypeNode`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeAliasStmt {
+    pub is_export: bool,
+    pub name: Ident,
+    pub type_params: Vec<TypeParameter>,
+    pub ty: TypeNode,
+    pub span: Span,
+}
+
+/// `if ( Expression ) Statement ( else Statement )?`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IfStmt {
+    pub condition: Expr,
+    pub then_branch: Box<Statement>,
+    pub else_branch: Option<Box<Statement>>,
+    pub span: Span,
+}
+
+/// `label? while ( Expression ) Statement`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhileStmt {
+    pub label: Option<Ident>,
+    pub condition: Expr,
+    pub body: Box<Statement>,
+    pub span: Span,
+}
+
+/// `label? do Statement while ( Expression ) EOS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoWhileStmt {
+    pub label: Option<Ident>,
+    pub body: Box<Statement>,
+    pub condition: Expr,
+    pub span: Span,
+}
+
+/// `label? for ( ForTarget? ; Expression? ; Expression? ) Statement`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForStmt {
+    pub label: Option<Ident>,
+    pub init: Option<Box<ForTarget>>,
+    pub condition: Option<Box<Expr>>,
+    pub update: Option<Box<Expr>>,
+    pub body: Box<Statement>,
+    pub span: Span,
+}
+
+/// A for-header target: variable declaration or expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForTarget {
+    Variable(VariableDeclaration),
+    Expr(Expr),
+}
+
+/// A variable declaration without `export`/`await` or a trailing EOS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariableDeclaration {
+    pub kind: VariableKind,
+    pub pattern: BindingPattern,
+    pub ty: Option<Box<TypeNode>>,
+    pub default: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+/// `label? for ( ForTarget in Expression ) Statement`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForInStmt {
+    pub label: Option<Ident>,
+    pub target: Box<ForTarget>,
+    pub iterable: Box<Expr>,
+    pub body: Box<Statement>,
+    pub span: Span,
+}
+
+/// `label? for await? ( ForTarget of Expression ) Statement`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForOfStmt {
+    pub label: Option<Ident>,
+    pub is_await: bool,
+    pub target: Box<ForTarget>,
+    pub iterable: Box<Expr>,
+    pub body: Box<Statement>,
+    pub span: Span,
+}
+
+/// `return ( Expression | TypeNode )? EOS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnStmt {
+    pub value: Option<ReturnValue>,
+    pub span: Span,
+}
+
+/// The value of a `return`: runtime expression or type-level type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReturnValue {
+    Expr(Expr),
+    Type(TypeNode),
+}
+
+/// `break Identifier? EOS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreakStmt {
+    pub label: Option<Ident>,
+    pub span: Span,
+}
+
+/// `continue Identifier? EOS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContinueStmt {
+    pub label: Option<Ident>,
+    pub span: Span,
+}
+
+/// `try BlockStatement ( CatchClause+ ( finally BlockStatement )? | finally BlockStatement )`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TryStmt {
+    pub body: BlockStmt,
+    pub catches: Vec<CatchClause>,
+    pub finally: Option<BlockStmt>,
+    pub span: Span,
+}
+
+/// `catch ( Pattern )? ( if ( Expression ) )? BlockStatement`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatchClause {
+    pub pattern: Option<Pattern>,
+    pub guard: Option<Expr>,
+    pub body: BlockStmt,
+    pub span: Span,
+}

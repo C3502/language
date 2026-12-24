@@ -309,5 +309,5 @@ export enum Ordering {
   /**
    * The operands are not ordered relative to each other.
    */
-  Unordered = 3,
+  Unordered = 3
 }

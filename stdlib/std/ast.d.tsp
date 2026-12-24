@@ -1707,7 +1707,7 @@ export enum AccessModifier {
   /**
    * Private member accessibility.
    */
-  Private = 2,
+  Private = 2
 }
 
 /**
@@ -2920,7 +2920,7 @@ export enum VariableKind {
   /**
    * Resource-managing using binding.
    */
-  Using = 2,
+  Using = 2
 }
 
 /**
@@ -4330,7 +4330,7 @@ export enum UnaryOperator {
   /**
    * Bitwise not.
    */
-  BitwiseNot = 3,
+  BitwiseNot = 3
 }
 
 /**
@@ -4400,7 +4400,7 @@ export enum UpdateOperator {
   /**
    * Prefix or postfix decrement.
    */
-  Decrement = 1,
+  Decrement = 1
 }
 
 /**
@@ -4480,7 +4480,7 @@ export enum BinaryOperator {
   /**
    * Inequality comparison; strictness is selected by isStrict.
    */
-  NotEqual = 1,
+  NotEqual = 1
 }
 
 /**
@@ -4633,7 +4633,7 @@ export enum AssignmentOperator {
   /**
    * Unsigned right shift assignment.
    */
-  UnsignedShiftRightAssign = 15,
+  UnsignedShiftRightAssign = 15
 }
 
 /**
@@ -5917,7 +5917,7 @@ export enum KeywordTypeKind {
   /**
    * The polymorphic this type.
    */
-  This = 3,
+  This = 3
 }
 
 /**
@@ -6505,7 +6505,7 @@ export enum FloatConstantKind {
   /**
    * Negative infinity.
    */
-  NegativeInfinity = 2,
+  NegativeInfinity = 2
 }
 
 /**
@@ -6805,7 +6805,7 @@ export enum DiagnosticSeverity {
   /**
    * Warning diagnostic.
    */
-  Warning = 2,
+  Warning = 2
 }
 
 /**
@@ -7140,7 +7140,7 @@ export interface TypeChecker {
       | ReadonlyVariableStatement
       | ReadonlyClassMember
       | ReadonlyInterfaceMember
-      | ReadonlyParameter,
+      | ReadonlyParameter
   ): Optional<Type>
 
   /**
@@ -7168,7 +7168,7 @@ export interface TypeChecker {
    */
   getImportedSourceFile(
     from: String,
-    relativeTo?: ReadonlySourceFile,
+    relativeTo?: ReadonlySourceFile
   ): Optional<ReadonlySourceFile>
 
   /**
@@ -7180,6 +7180,6 @@ export interface TypeChecker {
       | ReadonlyDeclaration
       | ReadonlyClassMember
       | ReadonlyInterfaceMember
-      | ReadonlyParameter,
+      | ReadonlyParameter
   ): ReadonlyArray<ReadonlyAnnotation>
 }

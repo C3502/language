@@ -1,479 +1,185 @@
-# 编译器模块边界
+# TSP 编译器架构蓝图
 
-本文档约束 TSP 编译器前端和后端的文件职责。文件可以继续拆分，但新的实现应当落在拥有该职责的模块中。
+> 本文是 TSP 编译器面向人类开发者与 AI 的架构约束。它描述的是目标架构，
+> 不是旧版实现的目录快照；旧版只作为回归资产保留。
+> 具体实现细节留在对应 crate 的模块注释与测试中，本文只定义边界、依赖和验收门槛。
 
-约定：`foo.rs` 是稳定入口和 facade，只保留类型再导出、阶段入口和跨子模块 glue；具体实现放在 `foo/` 下的职责模块。子模块通过 `pub(super)` 暴露给同族模块，不对外泄漏内部状态。
+## 1. 设计原则：5 条硬规则与体量预算
 
-## 总体依赖方向
+### 1.1 单向流水线，阶段产物不可变
+
+每个阶段只消费上一阶段的只读产物，并产出本阶段的新数据结构。
+
+- 允许的流动：`SourceFile -> Ast -> TypedHir + SemanticModel -> CoreModule -> JS / Native`。
+- 禁止跨层回改上游产物，也禁止用一个巨型可变 `God Object` 在阶段之间传状态。
+- 诊断是阶段的显式产出，不通过全局可变状态偷偷传递。
+
+### 1.2 整数 ID 驱动
+
+实体引用统一使用 `SourceId`、`NodeId`、`SymbolId`、`TypeId`、`BlockId`。
+
+- 用整数 ID + 索引表代替字符串往返比较、深层 AST 克隆和隐式对象身份。
+- ID 由所属阶段分配，跨阶段传递时保持稳定；需要展示名时再查表渲染。
+- 不能用“名字相同”冒充“同一符号”，也不能把字符串当作类型身份。
+
+### 1.3 唯一语法事实来源
+
+`tsp-syntax` 严格 1:1 对齐根目录 [`grammar.ebnf`](../grammar.ebnf)。
+
+- 只负责词法、语法结构、源码区间和语法诊断。
+- 不包含名称解析、类型判断、注解语义、宏展开或任何去糖。
+- `grammar.ebnf` 改动必须同步修改解析器与语法回归用例，不能只改其中一边。
+
+### 1.4 唯一去糖中心：Core IR
+
+所有语法糖只在 `tsp-ir` 降维一次，包括重载、运算符协议、`match`、`using`、
+`for...of`、尾随闭包、闭包捕获和生成器状态机。
+
+- `tsp-ir` 将 `TypedHir` 降为 `CoreModule`，不把复杂度泄漏给后端。
+- `tsp-backend-js` 与未来的 `tsp-backend-native` 只消费 Core IR。
+- 后端禁止重新解释语言语义；需要共享的语义必须先进入 Core IR。
+
+### 1.5 唯一解释器
+
+注解常量求值、`@Evaluation(CompileTime)` 与 `macro` / `async macro` 共用同一份
+`tsp-ir` 解释器。
+
+- 解释器只接受 Core IR，维护统一的求值状态机与错误模型。
+- 能力边界只通过 `EvalCapabilities` 权限开关区分，不复制第二套求值器。
+- 新增编译期能力应扩展权限和 Core IR 能力，而不是在宏或注解模块里另写解释循环。
+
+### 1.6 代码体量与文件可读性预算
+
+前五条约束语义形状，本条约束实现形状：
+
+- 单文件尽量控制在 500 行以内，单函数只承担一个清晰步骤。
+- 每个模块顶部必须有 `//!` 职责说明，说明输入、输出和不做什么。
+- 禁止“10 行 facade + 30 个碎片文件”式假拆分；文件边界应跟随真实职责。
+- 超过预算时优先拆分状态、算法和边界，不以机械转发函数制造层级。
+
+## 2. 总体依赖图
+
+箭头从“被依赖层”指向“消费层”；所有依赖必须单向，禁止反向引用或横向绕过。
 
 ```text
-输入源码
-  -> 词法分析和语法分析
-  -> AST
-  -> 目标过滤、宏展开、项目链接
-  -> 解析和类型检查
-  -> tree shaking
-  -> 后端 lowering
-  -> JavaScript 或 Native 输出
+tsp-diagnostics -> tsp-syntax -> tsp-sema -> tsp-ir -> tsp-backend-js
+                                 |           |
+                                 |           +--> tsp-backend-native
+                                 |               (Phase 5, Cranelift / C11 Target)
+                                 +--> tsp-lsp (Phase 5, 只读 SemanticModel)
+
+{tsp-syntax, tsp-sema, tsp-ir, tsp-backend-js} --> tsp-cli (薄壳编排)
 ```
 
-- `tsp-core` 只负责语言语义和与后端无关的 AST、诊断、项目图和类型信息。
-- `tsp-backend-js` 和 `tsp-backend-native` 只消费 `tsp-core` 的 AST 和语义结果。
-- `tsp-core` 不依赖任何后端 crate。
-- 后端之间不共享具体输出实现。需要共享的语义应先进入 `tsp-core`，需要共享的运行时协议应通过明确的数据结构表达。
-
-## 前端文件规范
-
-### 入口和语法层
-
-| 文件 | 职责 |
-| --- | --- |
-| `crates/tsp-core/src/lib.rs` | 对外编译入口和 facade，只组合阶段，不承载具体语义算法 |
-| `crates/tsp-core/src/lexer.rs` | 字符流到 token，负责位置和 Unicode 词法规则 |
-| `crates/tsp-core/src/parser.rs` | 语法分析 facade：公共 parse API、`ParseResult`、quote 类型环境和 lexer/lookahead 胶水；实现位于 `parser/` |
-| `crates/tsp-core/src/ast.rs` | AST 数据结构和稳定的 AST 公共接口 |
-| `crates/tsp-core/src/ast_helpers.rs` | 前端和后端共享的 AST 命名/绑定辅助函数（见“共享 AST 辅助函数”） |
-| `crates/tsp-core/src/ast_parse_api.rs` | AST 构造和解析 API 适配 |
-| `crates/tsp-core/src/span.rs` | 源码位置和范围 |
-| `crates/tsp-core/src/diagnostic.rs` | 诊断数据结构和严重级别 |
-
-### 解析器实现（`parser/`）
-
-| 文件 | 职责 |
-| --- | --- |
-| `parser/core.rs` | `Parser` 构造、入口、注解和顶层 statement 分派 |
-| `parser/declarations.rs` | 声明、class 成员、参数和绑定模式解析 |
-| `parser/expressions.rs` | 表达式、箭头函数、字面量和 match 解析 |
-| `parser/lookahead.rs` | 前瞻谓词和试探性类型参数解析 |
-| `parser/patterns.rs` | pattern 解析 |
-| `parser/quote_types.rs` | quote 类型环境、quote category 名称映射和 quote 形状匹配 |
-| `parser/quotes.rs` | quote 表达式解析、规范化和恢复 |
-| `parser/statements.rs` | statement 和控制流解析 |
-| `parser/token_helpers.rs` | `Parser` 共享状态、宏签名扫描、token/模板前缀辅助和运算符映射 |
-| `parser/tokens.rs` | token 游标和期望检查辅助 |
-| `parser/types.rs` | 类型节点、类型成员和类型运算符解析 |
-
-`parser.rs` 中的 `impl Parser` 只保留公共入口和跨模块共享的辅助；新的语法规则放进对应职责文件，方法使用 `pub(super)` 可见性。
-
-### 语义准备阶段
-
-| 文件 | 职责 |
-| --- | --- |
-| `annotations.rs` | 注解语义 facade；实现位于 `annotations/` |
-| `target.rs` | 编译目标过滤 facade；实现位于 `target/` |
-| `target/model.rs` | Platform、Architecture、EvaluationPhase 和 CompilationTarget 模型 |
-| `target/conditions.rs` | 条件注解集合和条件实现候选模型 |
-| `target/filter.rs` | 过滤入口和 `FilteredSource` |
-| `target/statements.rs` | statement、声明和成员过滤 |
-| `target/nested.rs` | 嵌套 statement 过滤 |
-| `target/expressions.rs` | 表达式、block、binding pattern 和类型节点过滤 |
-| `target/selection.rs` | 条件实现选择、专用性和条件集合解析 |
-| `target/annotations.rs` | 条件注解合法性校验和辅助函数 |
-| `target/host.rs` | 宿主平台和架构推断 |
-| `compile_time.rs` | 编译期执行 facade；实现位于 `compile_time/` |
-| `compile_time/model.rs` | 求值上下文、模块状态、预算和键模型 |
-| `compile_time/context.rs` | 上下文构造、常量导入和导出函数解析 |
-| `compile_time/errors.rs` | 求值错误和可选链辅助 |
-| `compile_time/indexing.rs` | 模块声明索引和函数注册 |
-| `compile_time/evaluator.rs` | 编译期求值器与求值执行 |
-| `compile_time/helpers.rs` | 模式绑定、数值解析和缓存键辅助 |
-| `macros.rs` | 宏展开 facade；实现位于 `macros/` |
-| `macro_imports.rs` | 宏模块导入和模块源加载 |
-| `project.rs` | 项目文件、模块图和链接环境 facade；实现位于 `project/` |
-| `tree_shake.rs` | tree shaking facade；实现位于 `tree_shake/` |
-| `validation.rs` | 语义校验 facade；实现位于 `validation/` |
-| `stdlib.rs` | 标准库 facade：对外再导出标准库导出表、契约表和查询 API；实现位于 `stdlib/` |
-| `stdlib_sources.rs` | 标准库元数据和源码供给 |
-
-这些模块可以产生 AST、项目链接数据和诊断，但不应直接生成 JavaScript 或 LLVM IR。
-
-#### `annotations/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `annotations/model.rs` | 注解数据模型（retention、target、注解记录） |
-| `annotations/semantics.rs` | 注解语义解释和内置宏环境 |
-| `annotations/constants.rs` | 编译期常量值求值（含 UTF-16 字符串） |
-| `annotations/environment.rs` | 注解环境和声明作用域 |
-| `annotations/validator.rs` | 注解校验 facade；实现位于 `validator/` |
-| `annotations/constant_strings.rs` | 编译期常量字符串集合 |
-| `annotations/constraints.rs` | 注解约束检查 |
-| `annotations/metadata.rs` | 注解元数据读取 |
-| `annotations/nominal.rs` | 名义类型声明作用域 |
-
-#### `annotations/validator/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `validator/state.rs` | validator 状态、诊断入口和 statement 遍历 |
-| `validator/statements.rs` | for-each 等语句子结构校验 |
-| `validator/members.rs` | class/interface 成员和参数注解校验 |
-| `validator/declarations.rs` | 注解声明、宏声明和宏返回类型校验 |
-| `validator/annotations_meta.rs` | 注解目标、注解参数、meta 注解和条件宏参数校验 |
-| `validator/constants_eval.rs` | 注解常量调用与表达式求值 |
-| `validator/constants_ops.rs` | 常量一元/二元运算、匹配、模板和成员求值 |
-
-#### `macros/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `macros/model.rs` | 宏数据模型、函数值和类型描述 |
-| `macros/ast_factory.rs` | 宏生成的 AST 节点构造 |
-| `macros/expansion.rs` | 宏展开入口和展开过程中的诊断 |
-| `macros/member_access.rs` | 宏内成员访问 |
-| `macros/quote_substitution.rs` | quote 插值与替换 |
-| `macros/quotes.rs` | quote 解析和执行 |
-| `macros/runtime.rs` | 宏运行时辅助 |
-| `macros/semantic.rs` | 宏语义求值 |
-| `macros/source_render.rs` | 宏源码渲染 |
-| `macros/substitute.rs` | 宏参数替换 |
-| `macros/types.rs` | 宏类型系统和类型运算 |
-| `macros/value_types.rs` | 宏值的运行时类型 |
-| `macros/world.rs` | 宏执行世界（已加载宏模块、设置） |
-| `macros/evaluator.rs` | 宏求值器 facade；实现位于 `macros/evaluator/` |
-| `macros/evaluator/binding.rs` | 绑定解构 |
-| `macros/evaluator/builtins.rs` | 内置函数 |
-| `macros/evaluator/calls.rs` | 调用求值 |
-| `macros/evaluator/context.rs` | 求值上下文 |
-| `macros/evaluator/expressions.rs` | 表达式求值 |
-| `macros/evaluator/members.rs` | 成员访问求值 |
-| `macros/evaluator/scopes.rs` | 作用域栈 |
-| `macros/evaluator/statements.rs` | statement 求值 |
-
-#### `project/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `project/model.rs` | 项目、模块和链接环境的数据模型 |
-| `project/linked.rs` | linked module 物化和跨模块类型链接 |
-| `project/module_graph.rs` | 模块图构建和文件依赖 |
-| `project/module_resolver.rs` | 模块路径解析和导入命名空间 |
-| `project/exports.rs` | 导出收集和导出解析 |
-| `project/extension_initialization.rs` | 扩展初始化顺序分析 |
-
-#### `tree_shake/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `tree_shake/model.rs` | tree shaking 数据模型 |
-| `tree_shake/resolver.rs` | 模块路径解析、入口查找和声明名称辅助 |
-| `tree_shake/purity.rs` | 纯度和副作用判断 |
-| `tree_shake/scanner.rs` | 引用扫描 |
-| `tree_shake/activity.rs` | 活动声明标记 |
-| `tree_shake/output.rs` | 剪枝后的模块输出 |
-
-#### `stdlib/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `stdlib.rs` | facade：只做 `pub use` 再导出，保持 `tsp_core::stdlib::*` 的公共 API 不变 |
-| `stdlib/model.rs` | 标准库数据模型（`StdExport`、`StdEnumMember`、`StdMember`、`StdTypeContract`）和通用常量/判定（prelude、语言类型、接口名、operator 协议、`is_interface_name`、`core_export_uses_declaration`） |
-| `stdlib/exports.rs` | 各标准库模块（`std`、`std:types`、`std:collections` 等）的导出表，以及 `module_exports`、`export`、`enum_members`、`type_contract`、`contract_member` 等查询 API |
-| `stdlib/contracts.rs` | 标准库类型契约成员表（Array、Map、Set、String、Int、Float、Boolean、Promise、Error 等）和枚举成员表（PromiseSettledResult、IteratorResult、Target 类枚举等），只包含声明式数据 |
-| `stdlib/ast.rs` | AST 节点类型导出表（`AST_NODE_TYPE_NAMES`、抽象节点名、辅助导出和 `exports()`） |
-
-规则：
-
-- `stdlib/` 只包含声明式数据表和纯查询函数，不依赖 resolver、宏执行或任何后端。
-- 子模块之间的共享常量用 `pub(super)`；对外只有 `stdlib.rs` facade 的 `pub use` 是稳定 API。
-- 新增标准库符号时，类型/契约数据放 `model.rs` 或 `contracts.rs`，模块导出条目放 `exports.rs`，不要新增跨文件 glob 依赖。
-- `contracts.rs` 是纯数据表，行数较大但不含算法；新增成员应追加到对应类型分组的表里，不引入业务逻辑。
-
-#### `validation/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `validation/validator.rs` | 校验入口和声明级校验 |
-| `validation/members.rs` | 成员、重载和接口成员诊断 |
-| `validation/match_coverage.rs` | match 覆盖和穷尽性检查 |
-| `validation/heritage.rs` | 继承和协议实现校验 |
-| `validation/statements.rs` | statement 和控制流校验 |
-| `validation/visitors.rs` | 嵌套校验 visitor 和 AST 遍历 |
-| `validation/helpers.rs` | 校验共享辅助函数 |
-
-### 解析器（resolver）
-
-`crates/tsp-core/src/resolve.rs` 只保留 `Resolution`、公共入口和 resolver facade；数据模型和通用辅助位于 `crates/tsp-core/src/resolve/` 下的支撑模块，resolver 方法位于 `crates/tsp-core/src/resolve/resolver/`。
-
-| 文件 | 职责 |
-| --- | --- |
-| `resolve/std_support.rs` | std 类型/导出名称映射和 linked export 类型规范化 |
-| `resolve/binding.rs` | 绑定与声明模型：BindingKind、TypeBinding、命名空间绑定和 TypeArity |
-| `resolve/static_type.rs` | StaticType、结构属性、函数签名和字面量模型 |
-| `resolve/member_model.rs` | class、enum 和成员访问模型 |
-| `resolve/contracts.rs` | 类成员契约、callable 契约和兼容性模型 |
-| `resolve/state.rs` | Resolver 状态、作用域、上下文和 flow 状态 |
-| `resolve/match_support.rs` | match 值键、数值规范化、MatchDomain 和 match 覆盖收集 |
-| `resolve/helpers.rs` | 模式绑定类型、导入绑定、运算符协议和签名策略辅助 |
-| `resolve/substitution.rs` | 类型节点替换和类型显示标签 |
-| `resolve/signatures.rs` | callable 签名构造、参数计数和显示名称 |
-| `resolve/callable_flow.rs` | 可调用流分析（返回/拒绝路径） |
-| `resolve/instantiated_heritage.rs` | 实例化继承关系 |
-| `resolve/match_payload.rs` | match payload 类型分析 |
-| `resolve/runtime_descriptors.rs` | runtime descriptor 需求分析 |
-| `resolve/type_keys.rs` | 类型键和 alpha 规范化 |
-
-| 文件 | 职责 |
-| --- | --- |
-| `lifecycle.rs` | resolver 初始化、作用域栈和预置类型 |
-| `namespaces.rs` | namespace 声明、成员和 re-export |
-| `imports.rs` | import、linked module 和跨模块类型物化 facade；实现位于 `imports/` |
-| `declarations.rs` | 声明注册、绑定和类型别名 |
-| `heritage.rs` | class/interface 继承和协议契约 |
-| `members.rs` | receiver、成员视图、match 域和 override facade；实现位于 `members/` |
-| `types.rs` | 静态类型 interning、结构类型和类型键 facade；实现位于 `types/` |
-| `inference.rs` | 泛型推断 facade；实现位于 `inference/` |
-| `promises.rs` | Promise、async 和公共表达式结果类型 |
-| `operators.rs` | 运算符协议和索引读取 |
-| `assignments.rs` | 赋值目标、解构和索引写入 |
-| `bindings.rs` | 函数、类型节点、命名空间和绑定查找 |
-| `calls.rs` | 调用检查 facade；实现位于 `calls/` |
-| `compatibility.rs` | 结构兼容性和 variance facade；实现位于 `compatibility/` |
-| `checks.rs` | 可赋值检查、cast 和 runtime descriptor |
-| `statements.rs` | statement、循环、try 和 match 解析 facade；实现位于 `statements/` |
-| `callable_resolution.rs` | 函数、class、enum、宏和 type computation 解析 |
-| `assignment_resolution.rs` | readonly、enum 和命名空间赋值检查 |
-| `expressions.rs` | 表达式遍历和剩余成员检查 |
-
-#### `resolve/resolver/statements/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `statements/context.rs` | 当前作用域、resolver context 和 statement 列表入口 |
-| `statements/dispatch.rs` | statement 分类分派和 export 解析 |
-| `statements/variables.rs` | 变量声明、初始化和 annotated callable binding |
-| `statements/iteration.rs` | for/for-of/for-in 绑定、迭代器协议和元素类型 |
-| `statements/promise.rs` | await、Promise error 收集和 fallible release 错误路由 |
-| `statements/types.rs` | 泛型 class 和 canonical type name 辅助 |
-| `statements/loop_try.rs` | loop body、try/catch 作用域和 catch pattern 类型 |
-| `statements/match_resolution.rs` | match pattern 绑定、narrowing 和覆盖判断 |
-| `statements/blocks.rs` | block 作用域、refinement 和表达式尾值缓存 |
-
-#### `resolve/resolver/imports/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `imports/predeclare.rs` | statement 绑定预声明 |
-| `imports/local.rs` | 本地 import 预声明、初始化和命名空间声明 |
-| `imports/linked_predeclare.rs` | linked import 的预声明、缺失导入诊断和 alias 绑定 |
-| `imports/linked_types.rs` | linked module 类型注册、namespace 成员和 type query 成员 |
-| `imports/namespace.rs` | linked namespace 物化 |
-| `imports/semantic.rs` | linked export 语义、函数/class 返回值和 linked 值静态类型 |
-| `imports/initialization.rs` | 初始化错误类型和诊断节点构造 |
-| `imports/static_types.rs` | linked export/type path/value path 的静态类型解析 |
-| `imports/rewrite_types.rs` | linked 类型节点、类型参数和 quote 类型规范化 |
-| `imports/rewrite_declarations.rs` | linked function、class、interface、enum 和 type alias 重写 |
-| `imports/rewrite_expressions.rs` | linked 表达式重写 |
-
-#### `resolve/resolver/calls/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `calls/conditional.rs` | 条件函数名称、不可用诊断与 callable contract 查找 |
-| `calls/context.rs` | 上下文回调、参数类型解析和宏参数上下文 |
-| `calls/generic.rs` | 泛型调用参数、函数契约和隐式泛型调用检查 |
-| `calls/inference.rs` | 调用推断失败诊断和参数计数检查 |
-| `calls/arguments.rs` | spread 参数、rest 参数和调用参数序列检查 |
-| `calls/static_call.rs` | 静态函数签名、静态类型和 namespace 调用检查 |
-| `calls/interfaces.rs` | interface、intersection interface 和 callable 实例兼容性 |
-| `calls/methods.rs` | 方法重载、method contract 和 intersection method 检查 |
-| `calls/promises.rs` | Promise 静态/实例方法调用检查 |
-| `calls/compatibility.rs` | 签名兼容性和参数静态类型接受关系 |
-
-#### `resolve/resolver/compatibility/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `compatibility/static_types.rs` | 静态类型兼容性与 named type shape 判定 |
-| `compatibility/structural.rs` | 结构类型、property/index contract 和 named/structural 双向满足 |
-| `compatibility/variance.rs` | 泛型参数、callable、type function、对象和 match 的 variance 检查 |
-| `compatibility/renaming.rs` | 泛型参数重命名后的静态类型兼容 |
-| `compatibility/signatures.rs` | 函数签名可赋值性 |
-| `compatibility/runtime_descriptors.rs` | runtime descriptor、annotation descriptor 和 callback descriptor 记录 |
-| `compatibility/unresolved.rs` | 未解析类型引用和 cast 保真检查 |
-| `compatibility/descriptors.rs` | 注解和静态类型 descriptor 渲染 |
-| `compatibility/casting.rs` | cast domain、cast 兼容性和静态类型显示 |
-
-#### `resolve/resolver/inference/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `inference/call_return.rs` | 可调用返回值推断和 AST category 返回类型 |
-| `inference/arguments.rs` | 静态调用参数、上下文参数与绑定收集 |
-| `inference/generics.rs` | 泛型替换、约束推断、签名替换和重载专用性判断 |
-| `inference/calls.rs` | 调用替换和上下文返回类型推断 |
-| `inference/spreads.rs` | spread 展开、rest 参数和数组字面量展开 |
-| `inference/unification.rs` | 泛型实参统一与推断辅助 |
-| `inference/constructors.rs` | 构造器、class 构造结果和 constructor utility 推断 |
-| `inference/queries.rs` | match 表达式和 static type query 结果 |
-| `inference/type_queries.rs` | namespace、macro 与 linked module 的 type query 解析 |
-| `inference/utilities.rs` | constructor static type、标准类型 utility 和参数 tuple/forms 生成 |
-
-#### `resolve/resolver/types/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `types/intern.rs` | 类型 interning 和类型存储 |
-| `types/linked_types.rs` | linked module 类型物化 |
-| `types/contracts.rs` | 协议/契约类型 |
-| `types/assignability.rs` | 可赋值性与兼容关系 |
-| `types/bindings.rs` | 类型绑定和泛型替换 |
-| `types/callables.rs` | callable 类型和签名 |
-| `types/type_nodes.rs` | 类型节点解析 |
-| `types/indexed_access.rs` | 索引访问类型 |
-| `types/type_computation.rs` | 类型计算 |
-| `types/queries.rs` | 类型查询和谓词 |
-
-#### `resolve/resolver/members/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `members/core.rs` | 成员解析核心视图 |
-| `members/disposal.rs` | using / disposal 协议成员 |
-| `members/compatibility.rs` | 成员兼容性 |
-| `members/receivers.rs` | receiver 类型和 this 视图 |
-| `members/nullish.rs` | nullish 和非空视图 |
-| `members/access.rs` | 成员访问和可见性 |
-| `members/match_domains.rs` | match 判别域 |
-| `members/overrides.rs` | override 和重写检查 |
-
-resolver 的扩展模块使用 `Resolver` 的内部状态，但不会重新定义解析入口。新增语义应放入已有职责文件，无法归类时先拆出新的职责模块。
-
-## 后端文件规范
-
-### JavaScript 后端
-
-| 文件 | 职责 |
-| --- | --- |
-| `crates/tsp-backend-js/src/lib.rs` | 公共 API、项目加载和最终输出组合 |
-| `crates/tsp-backend-js/src/emit.rs` | emitter 数据结构和输出 facade |
-| `crates/tsp-backend-js/src/emit/emitter.rs` | JavaScript emitter facade；实现位于 `emit/emitter/` |
-| `crates/tsp-backend-js/src/modules.rs` | 模块图、导出收集和 bundle 绑定 |
-| `crates/tsp-backend-js/src/runtime.rs` | JavaScript runtime helper 注册和依赖 |
-| `crates/tsp-backend-js/src/names.rs` | 标识符冲突处理和生成名 |
-
-#### `emit/emitter/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `emitter/core.rs` | emitter 构造、完成和公共辅助 |
-| `emitter/declarations.rs` | function、variable、class、enum 和 namespace emission |
-| `emitter/descriptors.rs` | interface 和类型描述符 emission |
-| `emitter/exports.rs` | export 和 bundle 边界 emission |
-| `emitter/expressions.rs` | 表达式、箭头函数、match 和赋值目标 emission |
-| `emitter/imports.rs` | import 绑定和标准 import emission |
-| `emitter/overloads.rs` | overload 注册和包装函数 emission |
-| `emitter/patterns.rs` | pattern 编译和类型检查 emission |
-| `emitter/scopes.rs` | 命名、作用域和内置 receiver 跟踪 |
-| `emitter/statements.rs` | statement、控制流和 using emission |
-
-JavaScript 文本拼接只进入 `emit/emitter/`。模块图分析和名称分配不能隐藏在单个表达式 emission 分支中。
-
-### Native 后端
-
-| 文件 | 职责 |
-| --- | --- |
-| `crates/tsp-backend-native/src/lib.rs` | 公共 API 和模块导出 |
-| `crates/tsp-backend-native/src/mir.rs` | MIR facade、公共 MIR 类型导出和 lowering 入口 |
-| `crates/tsp-backend-native/src/mir/model.rs` | MIR 数据模型和 `MirBuilder` 状态 |
-| `crates/tsp-backend-native/src/mir/model/lowering.rs` | lowering facade，声明子模块 |
-| `crates/tsp-backend-native/src/mir/model/lowering/state.rs` | builder 状态、局部值种类和诊断 |
-| `crates/tsp-backend-native/src/mir/model/lowering/module.rs` | 模块图 lowering 和内建 runtime 注册 |
-| `crates/tsp-backend-native/src/mir/model/lowering/declarations.rs` | class、enum、namespace 和 overload 声明 lowering |
-| `crates/tsp-backend-native/src/mir/model/lowering/statements.rs` | statement、import、variable 和 disposal lowering |
-| `crates/tsp-backend-native/src/mir/model/lowering/generators.rs` | generator 状态机 lowering |
-| `crates/tsp-backend-native/src/mir/model/lowering/functions.rs` | function、closure、parameter 和返回值 lowering |
-| `crates/tsp-backend-native/src/mir/model/lowering/loops.rs` | loop、iterable 和 assignment target lowering |
-| `crates/tsp-backend-native/src/mir/model/lowering/expressions.rs` | 表达式 lowering facade；实现位于 `expressions/` |
-| `crates/tsp-backend-native/src/mir/model/lowering/expressions/core.rs` | 核心表达式 lowering |
-| `crates/tsp-backend-native/src/mir/model/lowering/expressions/match_expr.rs` | match 表达式 lowering |
-| `crates/tsp-backend-native/src/mir/model/lowering/expressions/overloads.rs` | overload 调用 lowering |
-| `crates/tsp-backend-native/src/mir/model/lowering/expressions/stdlib.rs` | 标准库调用 lowering |
-| `crates/tsp-backend-native/src/mir/model/lowering/expressions/types.rs` | 类型描述符 lowering |
-| `crates/tsp-backend-native/src/emit.rs` | LLVM emission facade、输出选项和路径处理 |
-| `crates/tsp-backend-native/src/emit/codegen.rs` | MIR 到 LLVM IR 的具体 code generation facade；实现位于 `emit/codegen/` |
-| `crates/tsp-backend-native/src/modules.rs` | Native 项目模块加载和 tree shaking |
-| `crates/tsp-backend-native/src/runtime*.rs` | runtime helper，按协议或标准库领域拆分 |
-| `crates/tsp-backend-native/src/capture.rs` | closure capture 分析 |
-
-#### `emit/codegen/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `codegen/module.rs` | 模块级 LLVM IR 布局、class 表和函数设置 |
-| `codegen/statements.rs` | MIR statement 和 try/catch lowering |
-| `codegen/expressions.rs` | 表达式、运算符和控制流表达式 lowering |
-| `codegen/containers.rs` | 成员、索引、数组、enum、对象和 closure lowering |
-| `codegen/calls.rs` | 直接调用、spread 和 closure 调用 lowering |
-| `codegen/stdlib.rs` | 标准库 codegen facade；实现位于 `stdlib/` |
-| `codegen/helpers.rs` | 值转换、字符串和 LLVM 寄存器辅助 |
-
-#### `emit/codegen/stdlib/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `stdlib/support.rs` | 标准库调用的一般 word/kind/shape 辅助和 runtime 调用封装 |
-| `stdlib/collections.rs` | Array、Map、Set 和 iterator 构造器/集合运算 lowering |
-| `stdlib/typed_arrays.rs` | TypedArray 构造和 `Array.prototype.slice` lowering |
-| `stdlib/call.rs` | 静态标准库调用分派：Int/Float/Math/Symbol/JSON/RegExp/Console 等 |
-| `stdlib/json.rs` | `JSON.stringify` 的 MIR 值递归渲染 |
-| `stdlib/instance.rs` | 标准库实例方法和重载方法 lowering |
-
-MIR 是后端内部的稳定中间表示。AST 语义判断应在 lowering 阶段完成，LLVM 字符串和控制流标签只在 `emit/codegen/` 处理。
-
-## 共享 AST 辅助函数
-
-`crates/tsp-core/src/ast_helpers.rs` 是前端和后端唯一允许共享的 AST 命名/绑定工具集合：
-
-- 导出名：`module_export_name`、`module_export_name_ref`、`member_name_key`、`type_member_name_key`。
-- 绑定名收集：`collect_binding_names`、`collect_binding_names_set`、`binding_pattern_names`、`collect_pattern_names`、`pattern_names`。
-- 诊断标签：`statement_kind_label`（小写形式，供后端诊断文本使用）。
-
-规则：
-
-- 只放“对同一 AST 结构做同名键/绑定名/诊断标签”的纯函数，不依赖 resolver、诊断上下文或项目状态。
-- 新增共享 helper 前先确认前后端语义完全一致。仅名字相似但行为不同的辅助（例如运算符文本、路径规范化）不得机械合并，需逐项审查或保留在各自模块。
-- 后端不得再复制这些实现，统一从 `tsp_core::ast_helpers` 导入。
-- 函数必须是 `pub`（后端 crate 需要跨 crate 访问），并附带单测覆盖关键分支。
-
-## 文件和可见性规则
-
-- `lib.rs`、`mod.rs` 和 facade 文件只负责组合、导出和稳定入口。
-- facade 保留原有公共性和 `pub(crate)` 再导出，不改变外部调用方的导入路径。
-- 同族子模块之间用 `pub(super)` 暴露实现；只有确实需要跨阶段访问的符号才提升到 `pub(crate)`/`pub`。
-- 跨阶段数据结构使用明确的 `pub` 类型。阶段内部状态保持私有或限制在所属模块树内。
-- 子模块文件首行写职责注释（`//! <阶段>: <职责>`），避免出现无说明的大文件。
-- 不为了复用而复制同一套 AST 遍历。重复遍历应提取到拥有该语义的数据层，或者明确命名为不同阶段的适配器。
-- 解析、lowering 和 emission 不在同一函数中交叉执行。
-- 新文件优先保持一个主要职责。文件持续增长时按方法族拆分，而不是按任意行数截断。
-- 新增公共 API 时同步更新 facade 和对应测试入口。
-- 测试按层放置。前端语义测试位于 `tsp-core/tests`，后端输出测试位于各后端 crate 的 `tests`。
-
-## 当前拆分结果
-
-本轮已经完成以下结构调整：
-
-- `validation.rs`、`project.rs`、`annotations.rs`、`tree_shake.rs`、`macros.rs` 均已变成 facade，实现拆到同名目录下的职责模块。
-- resolver 的 `types.rs`（约 5090 行）和 `members.rs`（约 4338 行）分别拆为 `types/`、`members/` 子模块。
-- `resolve.rs`（约 3570 行）缩减为 facade，数据模型和辅助拆到 `resolve/` 下的 10 个支撑模块。
-- `target.rs`（约 2718 行）缩减为 facade，目标过滤实现拆到 `target/` 下的 9 个职责模块。
-- `compile_time.rs`（约 2511 行）缩减为 facade，求值上下文与求值器拆到 `compile_time/` 下的 6 个职责模块。
-- `stdlib.rs`（约 2692 行）缩减为 21 行 facade，数据模型、导出表、类型契约和 AST 导出表拆到 `stdlib/` 下的 4 个职责模块。
-- `parser.rs`（约 7217 行）缩减为 310 行 facade，quote 类型、token/模板前缀和共享 parser 状态拆到 `parser/` 下的 11 个职责模块。
-- `annotations/validator.rs`（约 2706 行）缩减为 21 行 facade，校验状态、声明/成员/注解校验和常量求值拆到 `validator/` 下的 7 个职责模块。
-- Native `emit/codegen/stdlib.rs`（约 2898 行）缩减为 10 行 facade，调用分派、集合、实例方法和 JSON lowering 拆到 `stdlib/` 下的 6 个职责模块。
-- `resolve/resolver/inference.rs`（约 2849 行）缩减为 14 行 facade，调用返回、参数、泛型、spread、unification 和构造器推断拆到 `inference/` 下的 10 个职责模块。
-- `resolve/resolver/calls.rs`（约 2722 行）缩减为 14 行 facade，条件函数、上下文、泛型、参数、静态调用、接口/方法、Promise 和兼容性检查拆到 `calls/` 下的 10 个职责模块。
-- `resolve/resolver/imports.rs`（约 2525 行）缩减为 15 行 facade，本地/linked import、类型注册、语义解析、初始化错误和声明重写拆到 `imports/` 下的 11 个职责模块。
-- `resolve/resolver/statements.rs`（约 2427 行）缩减为 13 行 facade，上下文、分派、变量、迭代、Promise、循环/try 和 match 解析拆到 `statements/` 下的 9 个职责模块。
-- `resolve/resolver/compatibility.rs`（约 2375 行）缩减为 13 行 facade，静态/结构兼容、variance、签名、runtime descriptor 和 cast 判定拆到 `compatibility/` 下的 9 个职责模块。
-- Native MIR lowering 的 `expressions.rs` 拆为 `expressions/` 子模块；`emit/codegen.rs`（约 6318 行）拆为 `emit/codegen/` 子模块。
-- JavaScript `emit/emitter.rs`（约 3670 行）拆为 `emit/emitter/` 子模块。
-- 前后端重复的 AST 命名/绑定辅助统一到 `crates/tsp-core/src/ast_helpers.rs`。
-- `cargo fmt --all -- --check`、`cargo check --workspace --all-targets`、`cargo test --workspace --all-targets`、`git diff --check` 均通过（1962 passed, 103 ignored）。
-
-后续继续整理时，优先处理仍未拆分且体量较大的文件：
-
-- `crates/tsp-lsp/src/server.rs`（约 14500 行）和 `crates/tsp-lsp/src/analysis.rs`（约 10800 行）。
-
-每次拆分都应先通过现有 workspace 测试，再继续改变内部边界。
+补充约束：
+
+- `tsp-diagnostics` 是基础类型层，不依赖任何其他 TSP crate。
+- `tsp-syntax` 只依赖 `tsp-diagnostics` 和 `unicode-ident`。
+- `tsp-sema` 消费语法产物，产出只读 `SemanticModel` 与 `TypedHir`。
+- `tsp-ir` 消费类型化中间表示；LSP 和 Native 后端只作为后续预留，不进入 Phase 1–4 依赖闭包。
+- `tsp-cli` 只做薄壳编排，按命令调用各阶段，不自行实现词法、类型或 IR 逻辑。
+
+### 2.1 阶段输入与输出
+
+- `tsp-syntax`：读取 `SourceMap` 与源码文本，输出不可变 `Ast` 和语法诊断；不读取符号或类型。
+- `tsp-sema`：读取 `Ast`，输出 `TypedHir`、只读 `SemanticModel` 和语义诊断；不生成目标语言。
+- `tsp-ir`：读取 `TypedHir`，输出去糖后的 `CoreModule`；语言语义不依赖后端开关。
+- `tsp-backend-js`：只读取 `CoreModule`，输出 ESM JS 与 Runtime；不回查 AST。
+- `tsp-cli`：只组合以上阶段与 I/O，不解析源码、不构造 IR，也不修补下游诊断。
+
+## 3. Crate 职责与目标体量
+
+| Crate | 阶段 | 职责与边界 | 目标体量 |
+| --- | --- | --- | --- |
+| `tsp-diagnostics` | Phase 1 | 定义 `SourceId`、`Span`、`SourceFile`、`SourceMap`、`Severity`、`Label`、`Diagnostic`；提供源码行列号换算和终端下划线渲染。 | 约 350 行；零外部依赖 |
+| `tsp-syntax` | Phase 1 | 提供严格对应 `grammar.ebnf` 的 `Token` / `Lexer`、递归下降 + Pratt `Parser`、纯不可变 `Ast`；处理 `quote` 语法片段、ASI 与 `[no LineTerminator here]`。 | 约 2,500–3,500 行；仅依赖 `tsp-diagnostics` + `unicode-ident` |
+| `tsp-sema` | Phase 2 | 模块图、名称解析与 `SymbolTable`、条件宏裁剪与宏展开调度、双向类型检查、类型驻留（`TypeId`）与类型计算、`match` 穷尽性检查、Promise 错误流分析；产出供 LSP 直接复用的只读 `SemanticModel`。 | 按模块/符号/类型/检查分域组织；单文件遵守 500 行预算 |
+| `tsp-ir` | Phase 3 | 去糖器（`TypedHir -> CoreModule`）、约 18 种核心指令的 Core IR，以及统一权限控制的 Core IR 解释器。 | 去糖、指令和解释器边界清楚；单文件遵守 500 行预算 |
+| `tsp-backend-js` | Phase 4 | 消费 `CoreModule`，输出干净可读的 ESM JS 与精简 Runtime；不重复实现语言语义。 | 只包含代码生成和必要运行时映射；Runtime 保持精简 |
+| `tsp-cli` | Phase 1–4 | 薄壳命令：`tsp lex`、`tsp parse`、`tsp check`、`tsp build --target js`；负责参数、I/O、退出码和阶段编排。 | 不承载解析、类型或 IR 算法 |
+| `tsp-backend-native` | Phase 5 预留 | 直接消费 `tsp-ir`，目标可为 Cranelift 或 C11 Target。 | Core IR 稳定前不启动实现 |
+| `tsp-lsp` | Phase 5 预留 | 直接消费 `tsp-sema::SemanticModel`（只读），提供编辑器能力。 | 不修改语义模型，不依赖 IR 或后端 |
+
+### 3.1 关键数据结构与所有权
+
+- `SourceId` / `SourceMap`：标识源码文件并负责行列号换算；`Span` 永远指向其中一段源码。
+- `NodeId`：语法阶段分配的不可变 AST 节点句柄；语义阶段只能读取，不能改写节点。
+- `SymbolId`：模块链接和名称解析后稳定的声明身份；同名遮蔽由作用域表决定。
+- `TypeId`：类型驻留后的唯一身份；类型比较走 ID，展示文本不参与判断。
+- `BlockId`：Core IR 基本块的控制流身份；基本块只由 `CoreModule` 持有和管理。
+- `TypedHir`：已标注类型但仍保留语言级结构与语法糖，是 `tsp-ir` 的专用输入。
+- `SemanticModel`：供诊断和 LSP 查询的只读语义快照，不是执行或绕过去糖的入口。
+- `CoreModule`：语言语义与后端之间的唯一契约，不泄漏 JS 语法、Native ABI 或宿主细节。
+- `EvalCapabilities`：解释器可调用能力的显式白名单；能力变化不改写已定义的语言语义。
+
+### 3.2 各层不变量
+
+- **语法层**：AST 不携带符号 ID、类型 ID 或后端提示；所有语法错误在语法层结束。
+- **语义层**：`SemanticModel` 是只读查询表面，内部可以增量构建，但对外不暴露可变状态。
+- **IR 层**：Core IR 是语言语义的唯一可执行描述；JS/Native 的差异只存在于后端代码生成。
+- **解释器层**：同一 Core IR 在 `EvalCapabilities` 不同权限下行为确定且可审计，不靠分支实现“另一套语言”。
+- **CLI 层**：任何新增命令只能是已有阶段的组合，不能用 CLI 便利函数绕过层边界。
+
+## 4. 分阶段重构路线与回归验收
+
+### 4.1 基线与分支策略
+
+旧版约 20 万行代码和 1900+ 测试用例安全保留在分支
+`codex/spec-completion`（commit `12aca8c`）。该分支是行为基线和兼容性回归资产，
+不是新架构的实现模板。
+
+重构在 `refactor/clean-architecture` 按阶段单向推进：
+
+- 不把旧目录整体搬入新分支，也不在新分支保留“旧实现兜底”。
+- 旧测试按阶段迁移为新架构可执行的验收用例；迁移前不得删除或静默跳过。
+- 每个阶段先通过该阶段门禁，再开始下一阶段；不得跨阶段用后端捷径绕过 Core IR。
+
+### 4.2 阶段计划与验收门禁
+
+| 阶段 | 范围 | 进入下一阶段前必须满足的验收 |
+| --- | --- | --- |
+| **Phase 1** | `tsp-diagnostics` + `tsp-syntax` + `tsp-cli` 的 `lex` / `parse` | `tsp lex`、`tsp parse` 可独立运行；全量解析 `stdlib/std/*.d.tsp` 与代表性语法测试；合法输入无意外诊断，非法输入产生稳定语法诊断；`tsp-syntax` 与 `grammar.ebnf` 逐条对照评审。 |
+| **Phase 2** | `tsp-sema`：符号表、模块链接、类型系统、类型计算、`match` 穷尽性、Promise 错误流 | 模块和符号解析覆盖旧回归用例；类型驻留和类型计算可由诊断验证；`match` 与 Promise 错误流有正反例；`SemanticModel` 可被只读查询；旧语义/类型用例按阶段迁移通过。 |
+| **Phase 3** | `tsp-ir`：Core IR 去糖、统一解释器、宏展开接通 | `TypedHir -> CoreModule` 覆盖全部语法糖；约 18 种核心指令有执行测试；注解常量、`@Evaluation(CompileTime)`、`macro` / `async macro` 都走同一解释器，仅权限不同；宏展开调度与语义层接通。 |
+| **Phase 4** | `tsp-backend-js`：端到端 JS 运行与旧测试集迁移验收 | `CoreModule -> ESM JS` 输出可读且可运行；精简 Runtime 覆盖所需协议；端到端执行通过；旧版 1900+ 测试按域迁移并全部通过，不接受通过跳过用例降低门槛。 |
+| **Phase 5** | `tsp-lsp` 与 `tsp-backend-native` | LSP 直接读取 `SemanticModel` 且不复制检查逻辑；Native 后端只消费 Core IR；同一程序在 JS 与 Native 上的可观察语义一致，并有差分回归记录。 |
+
+### 4.3 旧测试迁移策略
+
+按“测试最早能由哪一层拥有”分类迁移，而不是把旧测试整包搬到 CLI 端到端：
+
+- 语法与解析用例归 `tsp-syntax`；符号、类型、`match`、Promise 用例归 `tsp-sema`。
+- Core IR 去糖与求值用例归 `tsp-ir`；代码生成与运行用例归 `tsp-backend-js`。
+- 纯行为断言的优先级高于旧输出快照；快照只在确认语义不变后更新。
+- 标准库 `stdlib/std/*.d.tsp` 是 Phase 1 的固定语料，不能通过修改语料掩盖解析缺陷。
+- 无法迁移的旧用例必须记录原因、责任阶段和替代覆盖，禁止直接删除或静默跳过。
+- 旧分支只读保留；需要复用时按用例移植，不合并旧实现代码。
+
+### 4.4 验收记录要求
+
+- 每次阶段验收记录语料版本、执行命令、通过/失败统计和已确认差异。
+- 失败基线必须绑定具体测试与预期诊断，不能只记录“数量减少”。
+- 跨阶段回归由下游阶段复跑上游核心用例，确保层间契约没有被绕过。
+- 验收记录随阶段提交保留；未满足门禁的阶段不能标记为完成。
+
+### 4.5 回归验收机制
+
+1. **单一语义路径**：每项语言行为只在一个层实现；测试定位到该层，避免三层各修一遍。
+2. **阶段快照与差分**：语法诊断、语义诊断、Core IR 形态和 JS 运行结果分别建立回归样本；
+   对旧版差异逐条确认是缺陷修复或有记录的语言变更。
+3. **权限矩阵**：编译期求值统一按常量、编译期、普通宏、异步宏四种 `EvalCapabilities`
+   组合验收，验证能力隔离而不是验证四套实现。
+4. **端到端闭环**：Phase 4 起每个核心语言特性至少有一条从源码到 JS 执行的用例，并保留
+   对应语义层和 IR 层单测；不以外层通过掩盖下层错误。
+5. **体量门禁**：每个阶段评审单文件行数、模块 `//!` 注释和依赖方向；发现跨层引用或
+   语义复制时先修正架构，不记入技术债后继续堆功能。
+
+## 5. 最终验收清单
+
+- [ ] 所有 crate 依赖严格符合第 2 节单向图，无环、无反向依赖。
+- [ ] 所有语法树节点能对应到 `grammar.ebnf`，语法层没有语义判断。
+- [ ] 所有语法糖在 `tsp-ir` 去糖一次，JS 与 Native 后端只消费 `CoreModule`。
+- [ ] 注解求值、编译期执行、普通宏和异步宏共用同一 `tsp-ir` 解释器与 `EvalCapabilities`。
+- [ ] `SemanticModel` 只读且可被 `tsp-lsp` 直接复用；`CoreModule` 可被两种后端消费。
+- [ ] Phase 1–4 的回归用例与旧版测试迁移结果可执行、可复现。
+- [ ] 单文件和模块注释满足体量与可读性预算，没有假拆分和碎片 facade。

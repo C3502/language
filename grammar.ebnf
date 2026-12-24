@@ -67,8 +67,14 @@ ReservedKeyword ::= "await" | "break" | "catch" | "class" | "const"
                   | "static" | "super" | "this" | "true" | "try" | "typeof"
                   | "undefined" | "unknown" | "void" | "while" | "yield"
 
-(* IdentifierName 不得等于 ReservedKeyword；Keyword 中其余上下文关键字（如 get、set、
-   from、as、type、match 等）在非语法位置可作为 IdentifierName。 *)
+(* Identifier 不得等于 ReservedKeyword；IdentifierName 表示任意标识符拼写，其中保留字
+   仅在 MemberName 位置（类/接口成员名与点号属性访问）可用；Keyword 中其余上下文
+   关键字（如 get、set、from、as、type、match 等）在非语法位置可作为 Identifier。 *)
+
+MemberName ::= IdentifierName
+(* 类/接口成员名及点号属性访问允许任意标识符名，包括保留字如 catch、finally、
+   implements、extends、default 等，与 TypeScript/JavaScript 一致；普通声明名与
+   变量名仍使用 Identifier，不得为 ReservedKeyword。 *)
 
 IntLiteral ::= "0" ( ( "x" | "X" ) HexDigit ( "_"? HexDigit )*
                     | ( "o" | "O" ) OctalDigit ( "_"? OctalDigit )*
@@ -208,8 +214,9 @@ NamespaceDeclaration ::= Annotation* "export"? "namespace"
 (* A.B 形式按嵌套 NamespaceDeclaration 归一化。 *)
 
 AnnotationDeclaration ::= Annotation* "export"? "annotation" Identifier
-                          "{" ( "constructor" ParameterList "{" "}" )? "}"
-(* 注解声明至多包含一个空体构造器。 *)
+                          "{" ( "constructor" ParameterList ( "{" "}" | EOS ) )? "}"
+(* 注解声明至多包含一个构造器；.tsp 源码中注解构造器仅允许空体 "{}"，
+   .d.tsp 声明文件中允许省略空体并以 EOS 结束。 *)
 
 MacroDeclaration ::= Annotation* "export"? "async"? "macro" Identifier
                      TypeParameters? ParameterList
@@ -229,20 +236,20 @@ ClassMember ::= ClassFieldDeclaration
               | StaticBlockDeclaration
 
 ClassFieldDeclaration ::= Annotation* AccessModifier? "static"? "abstract"?
-                          "readonly"? Identifier "?"? ( ":" TypeNode )?
+                          "readonly"? MemberName "?"? ( ":" TypeNode )?
                           ( "=" Expression )? EOS
 
 ClassMethodDeclaration ::= Annotation* AccessModifier? "static"? "abstract"?
-                           "async"? "*"? Identifier "?"? TypeParameters?
+                           "async"? "*"? MemberName "?"? TypeParameters?
                            ParameterList ( ":" TypeNode )?
                            ( BlockStatement | EOS )
 
 ClassGetterDeclaration ::= Annotation* AccessModifier? "static"? "abstract"?
-                           "get" Identifier "(" ")" ( ":" TypeNode )?
+                           "get" MemberName "(" ")" ( ":" TypeNode )?
                            ( BlockStatement | EOS )
 
 ClassSetterDeclaration ::= Annotation* AccessModifier? "static"? "abstract"?
-                           "set" Identifier "(" Parameter ")"
+                           "set" MemberName "(" Parameter ")"
                            ( BlockStatement | EOS )
 
 ClassConstructorDeclaration ::= Annotation* AccessModifier? "constructor"
@@ -257,18 +264,18 @@ InterfaceMember ::= InterfaceFieldDeclaration
                   | InterfaceCallSignature
                   | InterfaceConstructSignature
 
-InterfaceFieldDeclaration ::= Annotation* "readonly"? Identifier "?"?
+InterfaceFieldDeclaration ::= Annotation* "readonly"? MemberName "?"?
                               ":" TypeNode EOS
 
-InterfaceMethodDeclaration ::= Annotation* "default"? Identifier "?"?
+InterfaceMethodDeclaration ::= Annotation* "default"? MemberName "?"?
                                TypeParameters? ParameterList
                                ( ":" TypeNode )? ( BlockStatement | EOS )
 
-InterfaceGetterDeclaration ::= Annotation* "default"? "get" Identifier
+InterfaceGetterDeclaration ::= Annotation* "default"? "get" MemberName
                                "(" ")" ( ":" TypeNode )?
                                ( BlockStatement | EOS )
 
-InterfaceSetterDeclaration ::= Annotation* "default"? "set" Identifier
+InterfaceSetterDeclaration ::= Annotation* "default"? "set" MemberName
                                "(" Parameter ")" ( BlockStatement | EOS )
 
 InterfaceCallSignature ::= Annotation* TypeParameters? ParameterList
@@ -443,8 +450,8 @@ CallExpression ::= LeftHandSideExpression CallSuffix
    PostfixSuffix 继续构造 MemberExpression；解析器按 PostfixSuffix 循环消去左递归。 *)
 
 MemberSuffix ::= MemberAccess | IndexAccess
-MemberAccess ::= "." Identifier
-               | "?." Identifier
+MemberAccess ::= "." MemberName
+               | "?." MemberName
 IndexAccess ::= "[" Expression "]"
               | "?.[" Expression "]"
 

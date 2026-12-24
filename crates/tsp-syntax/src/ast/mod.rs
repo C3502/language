@@ -1,0 +1,100 @@
+//! Pure, immutable syntax AST for TSP.
+//!
+//! Mirrors grammar.ebnf sections 4.2–4.8 one-to-one. Nodes carry only spans,
+//! [`NodeId`] handles, and raw literal text; no semantic information is stored.
+
+pub mod decl;
+pub mod expr;
+pub mod pattern;
+pub mod stmt;
+pub mod ty;
+
+pub use decl::*;
+pub use expr::*;
+pub use pattern::*;
+pub use stmt::*;
+pub use ty::*;
+
+use tsp_diagnostics::{SourceId, Span};
+
+/// Stable identity of an AST node within a source file.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(pub u32);
+
+/// A parsed source file: a sequence of module items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    pub source: SourceId,
+    pub items: Vec<ModuleItem>,
+    pub span: Span,
+}
+
+/// A top-level or namespace item (4.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleItem {
+    Import(ImportDeclaration),
+    Export(ExportDeclaration),
+    ExportDefault(ExportDefaultDeclaration),
+    Statement(Statement),
+}
+
+/// An identifier with its source span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+/// A dotted name such as `A.B.C`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualifiedName {
+    pub parts: Vec<Ident>,
+    pub span: Span,
+}
+
+/// A macro annotation such as `@inline` or `@derive(Clone)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Annotation {
+    pub name: QualifiedName,
+    pub arguments: Option<Vec<Argument>>,
+    pub span: Span,
+}
+
+/// A generic type parameter with an optional constraint and default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeParameter {
+    pub name: Ident,
+    pub constraint: Option<TypeNode>,
+    pub default: Option<TypeNode>,
+    pub span: Span,
+}
+
+/// Visibility modifier on class members and constructor parameters.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AccessModifier {
+    Public,
+    Protected,
+    Private,
+}
+
+/// A function, method, constructor, or tagged-enum parameter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parameter {
+    pub annotations: Vec<Annotation>,
+    pub access: Option<AccessModifier>,
+    pub is_readonly: bool,
+    pub is_rest: bool,
+    pub pattern: BindingPattern,
+    pub is_optional: bool,
+    pub ty: Option<TypeNode>,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+/// An interpolated `${ ... }` segment in a template or quote expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interpolation {
+    pub expr: Expr,
+    pub is_spread: bool,
+    pub span: Span,
+}
