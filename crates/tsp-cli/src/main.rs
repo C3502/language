@@ -130,29 +130,28 @@ fn parse_file(path: &Path, debug_ast: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Resolves names for `path`, reporting diagnostics or a concise summary.
+/// Type-checks `path`, reporting diagnostics or a concise summary.
 fn check_file(path: &Path) -> ExitCode {
-    let analysis = match tsp_sema::analyze_disk_file(path) {
-        Ok(analysis) => analysis,
+    let output = match tsp_sema::check_disk_file(path) {
+        Ok(output) => output,
         Err(error) => {
             eprintln!("error: failed to read {}: {error}", path.display());
             return ExitCode::FAILURE;
         }
     };
 
-    if analysis.diagnostics.has_errors() {
-        eprintln!(
-            "{}",
-            render_all(&analysis.diagnostics.clone().into_vec(), &analysis.sources)
-        );
+    if output.has_errors() {
+        let diagnostics = output.all_diagnostics();
+        eprintln!("{}", render_all(&diagnostics, &output.analysis.sources));
         return ExitCode::FAILURE;
     }
 
     println!(
-        "checked {}: {} module(s), {} symbol(s), 0 errors",
+        "checked {}: {} module(s), {} symbol(s), {} expression(s), 0 errors",
         path.display(),
-        analysis.modules.len(),
-        analysis.symbols.symbol_count()
+        output.analysis.modules.len(),
+        output.analysis.symbols.symbol_count(),
+        output.checked.expr_types.len()
     );
     ExitCode::SUCCESS
 }

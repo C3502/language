@@ -1331,7 +1331,7 @@ fn qualified(name: &QualifiedName) -> String {
         .collect::<Vec<_>>()
         .join(".")
 }
-fn parse_int(negative: bool, raw: &str) -> Option<i64> {
+pub(crate) fn parse_int(negative: bool, raw: &str) -> Option<i64> {
     let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
     let (negative, digits) = cleaned
         .strip_prefix('-')
@@ -1357,14 +1357,14 @@ fn parse_int(negative: bool, raw: &str) -> Option<i64> {
         (magnitude <= i64::MAX as u128).then_some(magnitude as i64)
     }
 }
-fn parse_float(negative: bool, raw: &str) -> Option<f64> {
+pub(crate) fn parse_float(negative: bool, raw: &str) -> Option<f64> {
     let mut cleaned: String = raw.chars().filter(|&c| c != '_').collect();
     if negative && !cleaned.starts_with('-') {
         cleaned.insert(0, '-');
     }
     cleaned.parse().ok()
 }
-fn unescape_string(raw: &str) -> String {
+pub(crate) fn unescape_string(raw: &str) -> String {
     let inner = raw
         .strip_prefix('"')
         .and_then(|r| r.strip_suffix('"'))

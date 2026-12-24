@@ -6,6 +6,7 @@
 //! resolved references and diagnostics. It performs no type checking, lowering,
 //! or code generation.
 
+pub mod check;
 pub mod module_graph;
 pub mod stdlib;
 pub mod symbol;
@@ -18,6 +19,10 @@ mod link;
 mod references;
 mod resolve;
 mod types;
+
+pub use check::{
+    check_disk_file, check_file, check_project, ResolvedCall, TypeCheckOutput, TypeCheckResult,
+};
 
 use std::collections::HashMap;
 use std::path::Path;

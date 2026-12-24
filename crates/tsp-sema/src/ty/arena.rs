@@ -348,8 +348,10 @@ impl TypeArena {
             return None;
         };
         let wk = &self.well_known;
-        (args.len() == 1 && (wk.is_array(*symbol) || wk.is_readonly_array(*symbol)))
-            .then_some(args[0])
+        if args.len() != 1 || !(wk.is_array(*symbol) || wk.is_readonly_array(*symbol)) {
+            return None;
+        }
+        Some(args[0])
     }
     pub fn array(&mut self, element: TypeId, is_readonly: bool) -> TypeId {
         let symbol = if is_readonly {

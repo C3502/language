@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use tsp_syntax::ast::{
-    ClassDeclaration, ClassMember, EnumBody, EnumDeclaration, InterfaceDeclaration,
+    AccessModifier, ClassDeclaration, ClassMember, EnumBody, EnumDeclaration, InterfaceDeclaration,
     InterfaceMember, Parameter, TypeNode, TypeParameter,
 };
 
@@ -51,15 +51,29 @@ pub struct MemberSig {
     pub is_readonly: bool,
     pub is_optional: bool,
     pub is_static: bool,
+    pub access: AccessModifier,
+    pub is_abstract: bool,
+    pub has_default: bool,
 }
 
 impl MemberSig {
-    fn new(ty: TypeId, is_readonly: bool, is_optional: bool, is_static: bool) -> Self {
+    fn new(
+        ty: TypeId,
+        is_readonly: bool,
+        is_optional: bool,
+        is_static: bool,
+        access: AccessModifier,
+        is_abstract: bool,
+        has_default: bool,
+    ) -> Self {
         Self {
             ty,
             is_readonly,
             is_optional,
             is_static,
+            access,
+            is_abstract,
+            has_default,
         }
     }
 }
@@ -73,6 +87,7 @@ pub struct ClassInfo {
     pub implements: Vec<TypeId>,
     pub members: HashMap<String, MemberSig>,
     pub constructors: Vec<CallableType>,
+    pub constructor_access: Vec<AccessModifier>,
     pub is_abstract: bool,
 }
 
@@ -116,6 +131,21 @@ pub struct NominalRegistry {
 impl NominalRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Lowered declaration data for a `class`.
+    pub fn class(&self, symbol: SymbolId) -> Option<&ClassInfo> {
+        self.classes.get(&symbol)
+    }
+
+    /// Lowered declaration data for an `interface`.
+    pub fn interface(&self, symbol: SymbolId) -> Option<&InterfaceInfo> {
+        self.interfaces.get(&symbol)
+    }
+
+    /// Lowered declaration data for an `enum`.
+    pub fn enumeration(&self, symbol: SymbolId) -> Option<&EnumInfo> {
+        self.enums.get(&symbol)
     }
 
     /// Type parameters of a nominal declaration in declaration order.
@@ -212,6 +242,7 @@ impl<'a> TypeLowerer<'a> {
                         implements: Vec::new(),
                         members: HashMap::new(),
                         constructors: Vec::new(),
+                        constructor_access: Vec::new(),
                         is_abstract: c.is_abstract,
                     };
                     self.world.registry.classes.insert(id, info).is_none()
@@ -343,10 +374,13 @@ impl<'a> TypeLowerer<'a> {
         let instance = self.instance_type_of(symbol);
         let mut members = HashMap::new();
         let mut constructors = Vec::new();
+        let mut constructor_access = Vec::new();
         for member in &class.members {
             match member {
                 ClassMember::Field {
+                    access,
                     is_static,
+                    is_abstract,
                     is_readonly,
                     name,
                     is_optional,
@@ -361,10 +395,15 @@ impl<'a> TypeLowerer<'a> {
                         *is_readonly,
                         *is_optional,
                         *is_static,
+                        access.unwrap_or(AccessModifier::Public),
+                        *is_abstract,
+                        false,
                     );
                 }
                 ClassMember::Method {
+                    access,
                     is_static,
+                    is_abstract,
                     is_async,
                     name,
                     is_optional,
@@ -388,39 +427,69 @@ impl<'a> TypeLowerer<'a> {
                         false,
                         *is_optional,
                         *is_static,
+                        access.unwrap_or(AccessModifier::Public),
+                        *is_abstract,
+                        false,
                     );
                 }
                 ClassMember::Getter {
+                    access,
                     is_static,
+                    is_abstract,
                     name,
                     return_type,
                     ..
                 } => {
                     let ty = self.lower_or_unknown(return_type.as_ref(), &env);
-                    self.add_member(&mut members, &name.name, ty, true, false, *is_static);
+                    self.add_member(
+                        &mut members,
+                        &name.name,
+                        ty,
+                        true,
+                        false,
+                        *is_static,
+                        access.unwrap_or(AccessModifier::Public),
+                        *is_abstract,
+                        false,
+                    );
                 }
                 ClassMember::Setter {
+                    access,
                     is_static,
+                    is_abstract,
                     name,
                     param,
                     ..
                 } => {
                     let ty = self.lower_param(param, &env);
-                    self.add_member(&mut members, &name.name, ty, false, false, *is_static);
+                    self.add_member(
+                        &mut members,
+                        &name.name,
+                        ty,
+                        false,
+                        false,
+                        *is_static,
+                        access.unwrap_or(AccessModifier::Public),
+                        *is_abstract,
+                        false,
+                    );
                 }
-                ClassMember::Constructor { params, .. } => {
+                ClassMember::Constructor { access, params, .. } => {
                     let sig = self.constructor_sig(params, &env, instance);
                     constructors.push(sig);
+                    constructor_access.push(access.unwrap_or(AccessModifier::Public));
                 }
                 ClassMember::StaticBlock { .. } => {}
             }
         }
         if constructors.is_empty() {
             constructors.push(self.constructor_sig(&[], &env, instance));
+            constructor_access.push(AccessModifier::Public);
         }
         if let Some(info) = self.world.registry.classes.get_mut(&symbol) {
             info.members = members;
             info.constructors = constructors;
+            info.constructor_access = constructor_access;
         }
     }
     fn fill_interface(&mut self, symbol: SymbolId, interface: &InterfaceDeclaration) {
@@ -445,9 +514,13 @@ impl<'a> TypeLowerer<'a> {
                         *is_readonly,
                         *is_optional,
                         false,
+                        AccessModifier::Public,
+                        true,
+                        false,
                     );
                 }
                 InterfaceMember::Method {
+                    is_default,
                     name,
                     is_optional,
                     type_params,
@@ -463,17 +536,55 @@ impl<'a> TypeLowerer<'a> {
                         *is_optional,
                         &env,
                     );
-                    self.add_member(&mut members, &name.name, sig, false, *is_optional, false);
+                    self.add_member(
+                        &mut members,
+                        &name.name,
+                        sig,
+                        false,
+                        *is_optional,
+                        false,
+                        AccessModifier::Public,
+                        !*is_default,
+                        *is_default,
+                    );
                 }
                 InterfaceMember::Getter {
-                    name, return_type, ..
+                    is_default,
+                    name,
+                    return_type,
+                    ..
                 } => {
                     let ty = self.lower_or_unknown(return_type.as_ref(), &env);
-                    self.add_member(&mut members, &name.name, ty, true, false, false);
+                    self.add_member(
+                        &mut members,
+                        &name.name,
+                        ty,
+                        true,
+                        false,
+                        false,
+                        AccessModifier::Public,
+                        !*is_default,
+                        *is_default,
+                    );
                 }
-                InterfaceMember::Setter { name, param, .. } => {
+                InterfaceMember::Setter {
+                    is_default,
+                    name,
+                    param,
+                    ..
+                } => {
                     let ty = self.lower_param(param, &env);
-                    self.add_member(&mut members, &name.name, ty, false, false, false);
+                    self.add_member(
+                        &mut members,
+                        &name.name,
+                        ty,
+                        false,
+                        false,
+                        false,
+                        AccessModifier::Public,
+                        !*is_default,
+                        *is_default,
+                    );
                 }
                 InterfaceMember::CallSignature {
                     type_params,
@@ -669,6 +780,7 @@ impl<'a> TypeLowerer<'a> {
         let lowered = self.lower_or_unknown(param.ty.as_ref(), env);
         self.optional(lowered, param.is_optional)
     }
+    #[allow(clippy::too_many_arguments)]
     fn add_member(
         &mut self,
         members: &mut HashMap<String, MemberSig>,
@@ -677,8 +789,19 @@ impl<'a> TypeLowerer<'a> {
         readonly: bool,
         optional: bool,
         is_static: bool,
+        access: AccessModifier,
+        is_abstract: bool,
+        has_default: bool,
     ) {
-        let sig = MemberSig::new(ty, readonly, optional, is_static);
+        let sig = MemberSig::new(
+            ty,
+            readonly,
+            optional,
+            is_static,
+            access,
+            is_abstract,
+            has_default,
+        );
         let Some(existing) = members.get_mut(name) else {
             members.insert(name.to_string(), sig);
             return;
@@ -686,6 +809,8 @@ impl<'a> TypeLowerer<'a> {
         // Getter/setter pairs merge into one readable+writable property.
         if existing.is_readonly != sig.is_readonly {
             existing.is_readonly = false;
+            existing.is_abstract &= is_abstract;
+            existing.has_default |= has_default;
             return;
         }
         let previous = existing.ty;
