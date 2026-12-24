@@ -9,6 +9,7 @@
 pub mod module_graph;
 pub mod stdlib;
 pub mod symbol;
+pub mod ty;
 
 mod bodies;
 mod collect;

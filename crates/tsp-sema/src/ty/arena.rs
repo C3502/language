@@ -1,0 +1,540 @@
+//! Type interning arena and standard-library `WellKnownTypes` lookup.
+//!
+//! Unions and intersections are normalized on construction (flattened,
+//! deduplicated, simplified against `never`/`unknown`, and sorted by
+//! [`TypeId`]), so canonical type equivalence is integer identity. Library
+//! symbols are resolved once from [`NameAnalysis`]; later passes never compare
+//! type names.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
+
+use crate::{ModuleId, NameAnalysis, SymbolId, SymbolTable};
+
+/// Interned handle of a type in a [`TypeArena`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeId(pub u32);
+
+impl TypeId {
+    pub const ERROR: TypeId = TypeId(0);
+    pub const UNKNOWN: TypeId = TypeId(1);
+    pub const NEVER: TypeId = TypeId(2);
+    pub const VOID: TypeId = TypeId(3);
+    pub const NULL: TypeId = TypeId(4);
+    pub const UNDEFINED: TypeId = TypeId(5);
+    pub const THIS: TypeId = TypeId(6);
+}
+
+/// Canonicalizes IEEE-754 bits so every `NaN` and both zeroes compare equal.
+pub fn canonical_float_bits(bits: u64) -> u64 {
+    let value = f64::from_bits(bits);
+    if value.is_nan() {
+        f64::NAN.to_bits()
+    } else if value == 0.0 {
+        0
+    } else {
+        bits
+    }
+}
+
+/// A literal type value; floats use canonicalized bit patterns.
+#[derive(Clone, Debug)]
+pub enum LiteralTypeValue {
+    Int(i64),
+    FloatBits(u64),
+    String(String),
+    Bool(bool),
+}
+
+impl LiteralTypeValue {
+    pub fn float(value: f64) -> Self {
+        Self::FloatBits(canonical_float_bits(value.to_bits()))
+    }
+}
+
+impl PartialEq for LiteralTypeValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::FloatBits(a), Self::FloatBits(b)) => {
+                canonical_float_bits(*a) == canonical_float_bits(*b)
+            }
+            (Self::String(a), Self::String(b)) => a == b,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for LiteralTypeValue {}
+
+impl Hash for LiteralTypeValue {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Int(v) => v.hash(state),
+            Self::FloatBits(b) => canonical_float_bits(*b).hash(state),
+            Self::String(v) => v.hash(state),
+            Self::Bool(v) => v.hash(state),
+        }
+    }
+}
+
+/// One tuple element: optional label, element type, and `...` rest flag.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TupleElementType {
+    pub label: Option<String>,
+    pub ty: TypeId,
+    pub is_rest: bool,
+}
+
+/// One callable parameter slot.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CallableParam {
+    pub name: String,
+    pub ty: TypeId,
+    pub is_optional: bool,
+    pub is_rest: bool,
+}
+
+/// A call or construct signature.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CallableType {
+    pub is_constructor: bool,
+    pub is_async: bool,
+    pub type_params: Vec<SymbolId>,
+    pub params: Vec<CallableParam>,
+    pub return_type: TypeId,
+}
+
+/// Every type form interned by the arena.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Type {
+    Error,
+    Unknown,
+    Never,
+    Void,
+    Null,
+    Undefined,
+    This,
+    Literal(LiteralTypeValue),
+    Nominal {
+        symbol: SymbolId,
+        args: Vec<TypeId>,
+    },
+    TypeParam {
+        symbol: SymbolId,
+        name: String,
+    },
+    Tuple {
+        is_readonly: bool,
+        elements: Vec<TupleElementType>,
+    },
+    Union(Vec<TypeId>),
+    Intersection(Vec<TypeId>),
+    Callable(CallableType),
+    Namespace(SymbolId),
+    ConstructorOf(SymbolId),
+}
+
+/// Canonical standard-library symbols resolved once from a [`NameAnalysis`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WellKnownTypes {
+    pub int: Option<SymbolId>,
+    pub int8: Option<SymbolId>,
+    pub int16: Option<SymbolId>,
+    pub int32: Option<SymbolId>,
+    pub uint8: Option<SymbolId>,
+    pub uint16: Option<SymbolId>,
+    pub uint32: Option<SymbolId>,
+    pub uint64: Option<SymbolId>,
+    pub float: Option<SymbolId>,
+    pub float32: Option<SymbolId>,
+    pub string: Option<SymbolId>,
+    pub boolean: Option<SymbolId>,
+    pub object: Option<SymbolId>,
+    pub regexp: Option<SymbolId>,
+    pub error: Option<SymbolId>,
+    pub array: Option<SymbolId>,
+    pub readonly_array: Option<SymbolId>,
+    pub map: Option<SymbolId>,
+    pub readonly_map: Option<SymbolId>,
+    pub set: Option<SymbolId>,
+    pub readonly_set: Option<SymbolId>,
+    pub promise: Option<SymbolId>,
+    pub instance_type: Option<SymbolId>,
+    pub constructor_parameters: Option<SymbolId>,
+}
+
+macro_rules! is_type {
+    ($($name:ident => $field:ident),* $(,)?) => {
+        $(pub fn $name(&self, symbol: SymbolId) -> bool { self.$field == Some(symbol) })*
+    };
+}
+
+impl WellKnownTypes {
+    pub fn from_analysis(analysis: &NameAnalysis) -> Self {
+        let symbols = &analysis.symbols;
+        let std = analysis.modules.std;
+        let exported = |module, name| exported(symbols, module, name);
+        let mut types = Self {
+            int: exported(std, "Int"),
+            float: exported(std, "Float"),
+            string: exported(std, "String"),
+            boolean: exported(std, "Boolean"),
+            object: exported(std, "Object"),
+            regexp: exported(std, "RegExp"),
+            error: exported(std, "Error"),
+            ..Self::default()
+        };
+        if let Some(int) = types.int {
+            types.int8 = symbols.lookup_member_in_namespace(int, "Int8");
+            types.int16 = symbols.lookup_member_in_namespace(int, "Int16");
+            types.int32 = symbols.lookup_member_in_namespace(int, "Int32");
+            types.uint8 = symbols.lookup_member_in_namespace(int, "UInt8");
+            types.uint16 = symbols.lookup_member_in_namespace(int, "UInt16");
+            types.uint32 = symbols.lookup_member_in_namespace(int, "UInt32");
+            types.uint64 = symbols.lookup_member_in_namespace(int, "UInt64");
+        }
+        types.float32 = types
+            .float
+            .and_then(|float| symbols.lookup_member_in_namespace(float, "Float32"));
+        if let Some(module) = module_by_specifier(analysis, "std/collections") {
+            types.array = exported(module, "Array");
+            types.readonly_array = exported(module, "ReadonlyArray");
+            types.map = exported(module, "Map");
+            types.readonly_map = exported(module, "ReadonlyMap");
+            types.set = exported(module, "Set");
+            types.readonly_set = exported(module, "ReadonlySet");
+        }
+        if let Some(module) = module_by_specifier(analysis, "std/async") {
+            types.promise = exported(module, "Promise");
+        }
+        if let Some(module) = module_by_specifier(analysis, "std/types") {
+            types.instance_type = exported(module, "InstanceType");
+            types.constructor_parameters = exported(module, "ConstructorParameters");
+        }
+        types
+    }
+
+    is_type!(is_int => int, is_float => float, is_string => string, is_boolean => boolean);
+    is_type!(is_array => array, is_readonly_array => readonly_array, is_promise => promise);
+    is_type!(is_readonly_map => readonly_map, is_readonly_set => readonly_set);
+
+    /// Inclusive value range of a fixed-width integer type.
+    pub fn int_range(&self, symbol: SymbolId) -> Option<(i64, i64)> {
+        let candidate = Some(symbol);
+        let ranges = [
+            (self.int8, -128, 127),
+            (self.int16, -32_768, 32_767),
+            (self.int32, -2_147_483_648, 2_147_483_647),
+            (self.uint8, 0, 255),
+            (self.uint16, 0, 65_535),
+            (self.uint32, 0, 4_294_967_295),
+            (self.uint64, 0, i64::MAX),
+        ];
+        ranges
+            .into_iter()
+            .find(|(id, _, _)| *id == candidate)
+            .map(|(_, low, high)| (low, high))
+    }
+}
+
+fn module_by_specifier(analysis: &NameAnalysis, specifier: &str) -> Option<ModuleId> {
+    analysis
+        .modules
+        .iter()
+        .find(|module| module.specifier == specifier)
+        .map(|module| module.id)
+}
+
+fn exported(symbols: &SymbolTable, module: ModuleId, name: &str) -> Option<SymbolId> {
+    let target = symbols.module_exports(module)?.named.get(name)?;
+    target.ty.or(target.value)
+}
+
+/// Interns types and normalizes unions and intersections on construction.
+pub struct TypeArena {
+    types: Vec<Type>,
+    interner: HashMap<Type, TypeId>,
+    well_known: WellKnownTypes,
+}
+
+impl TypeArena {
+    /// Creates an arena whose first seven entries are the [`TypeId`] constants.
+    pub fn new(well_known: WellKnownTypes) -> Self {
+        let mut arena = Self {
+            types: Vec::new(),
+            interner: HashMap::new(),
+            well_known,
+        };
+        for ty in [
+            Type::Error,
+            Type::Unknown,
+            Type::Never,
+            Type::Void,
+            Type::Null,
+            Type::Undefined,
+            Type::This,
+        ] {
+            arena.intern_raw(ty);
+        }
+        arena
+    }
+
+    pub fn well_known(&self) -> &WellKnownTypes {
+        &self.well_known
+    }
+
+    /// # Panics
+    /// Panics if `id` was not produced by this arena.
+    pub fn get(&self, id: TypeId) -> &Type {
+        &self.types[id.0 as usize]
+    }
+
+    /// Interns `ty`, routing unions and intersections through normalization.
+    pub fn intern(&mut self, ty: Type) -> TypeId {
+        match ty {
+            Type::Union(members) => self.union(&members),
+            Type::Intersection(members) => self.intersection(&members),
+            other => self.intern_raw(other),
+        }
+    }
+
+    /// Flattens, deduplicates and sorts members; `never` drops out and
+    /// `unknown`/`error` absorb.
+    pub fn union(&mut self, members: &[TypeId]) -> TypeId {
+        self.normalize(members, true)
+    }
+
+    /// Flattens, deduplicates, and simplifies an intersection.
+    pub fn intersection(&mut self, members: &[TypeId]) -> TypeId {
+        self.normalize(members, false)
+    }
+
+    fn normalize(&mut self, members: &[TypeId], union: bool) -> TypeId {
+        let mut flat = Vec::new();
+        for &member in members {
+            match self.get(member) {
+                Type::Union(inner) if union => flat.extend_from_slice(inner),
+                Type::Intersection(inner) if !union => flat.extend_from_slice(inner),
+                Type::Error => return TypeId::ERROR,
+                Type::Unknown if union => return TypeId::UNKNOWN,
+                Type::Unknown => {}
+                Type::Never if union => {}
+                Type::Never => return TypeId::NEVER,
+                _ => flat.push(member),
+            }
+        }
+        flat.sort_unstable();
+        flat.dedup();
+        match (flat.len(), union) {
+            (0, true) => TypeId::NEVER,
+            (0, false) => TypeId::UNKNOWN,
+            (1, _) => flat[0],
+            _ if union => self.intern_raw(Type::Union(flat)),
+            _ => self.intern_raw(Type::Intersection(flat)),
+        }
+    }
+
+    pub fn nominal(&mut self, symbol: SymbolId, args: Vec<TypeId>) -> TypeId {
+        self.intern_raw(Type::Nominal { symbol, args })
+    }
+
+    /// Returns `T` for a canonical `Array<T>` or `ReadonlyArray<T>`.
+    pub fn array_element(&self, ty: TypeId) -> Option<TypeId> {
+        let Type::Nominal { symbol, args } = self.get(ty) else {
+            return None;
+        };
+        let wk = &self.well_known;
+        (args.len() == 1 && (wk.is_array(*symbol) || wk.is_readonly_array(*symbol)))
+            .then_some(args[0])
+    }
+    pub fn array(&mut self, element: TypeId, is_readonly: bool) -> TypeId {
+        let symbol = if is_readonly {
+            self.well_known.readonly_array
+        } else {
+            self.well_known.array
+        };
+        symbol.map_or(TypeId::ERROR, |symbol| self.nominal(symbol, vec![element]))
+    }
+
+    pub fn optional(&mut self, ty: TypeId) -> TypeId {
+        self.union(&[ty, TypeId::UNDEFINED])
+    }
+
+    pub fn nullable(&mut self, ty: TypeId) -> TypeId {
+        self.union(&[ty, TypeId::NULL])
+    }
+
+    pub fn display(&self, id: TypeId, symbols: &SymbolTable) -> String {
+        let mut out = String::new();
+        self.write_type(id, symbols, 0, &mut out);
+        out
+    }
+
+    fn intern_raw(&mut self, ty: Type) -> TypeId {
+        let key = canonical_key(&ty);
+        if let Some(&id) = self.interner.get(&key) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(ty);
+        self.interner.insert(key, id);
+        id
+    }
+    fn write_type(&self, id: TypeId, symbols: &SymbolTable, depth: u32, out: &mut String) {
+        if depth > 32 {
+            out.push_str("...");
+            return;
+        }
+        let next = depth + 1;
+        match self.get(id) {
+            Type::Error => out.push_str("error"),
+            Type::Unknown => out.push_str("unknown"),
+            Type::Never => out.push_str("never"),
+            Type::Void => out.push_str("void"),
+            Type::Null => out.push_str("null"),
+            Type::Undefined => out.push_str("undefined"),
+            Type::This => out.push_str("this"),
+            Type::Literal(value) => out.push_str(&fmt_literal(value)),
+            Type::Nominal { symbol, args } => {
+                out.push_str(&symbols.symbol(*symbol).name);
+                self.write_args(args, symbols, next, out);
+            }
+            Type::TypeParam { name, .. } => out.push_str(name),
+            Type::Tuple {
+                is_readonly,
+                elements,
+            } => {
+                out.push_str(if *is_readonly { "readonly [" } else { "[" });
+                for (i, e) in elements.iter().enumerate() {
+                    out.push_str(if i > 0 { ", " } else { "" });
+                    if let Some(label) = &e.label {
+                        let _ = write!(out, "{label}: ");
+                    }
+                    out.push_str(if e.is_rest { "..." } else { "" });
+                    self.write_type(e.ty, symbols, next, out);
+                }
+                out.push(']');
+            }
+            Type::Union(members) => self.write_members(members, " | ", false, symbols, next, out),
+            Type::Intersection(members) => {
+                self.write_members(members, " & ", true, symbols, next, out)
+            }
+            Type::Callable(c) => {
+                out.push_str(if c.is_constructor { "new " } else { "" });
+                out.push_str(if c.is_async { "async " } else { "" });
+                out.push('(');
+                for (i, p) in c.params.iter().enumerate() {
+                    out.push_str(if i > 0 { ", " } else { "" });
+                    out.push_str(if p.is_rest { "..." } else { "" });
+                    if !p.name.is_empty() {
+                        let _ = write!(out, "{}", p.name);
+                        out.push_str(if p.is_optional { "?: " } else { ": " });
+                    }
+                    self.write_type(p.ty, symbols, next, out);
+                }
+                out.push_str(") => ");
+                self.write_type(c.return_type, symbols, next, out);
+            }
+            Type::Namespace(symbol) => {
+                let _ = write!(out, "typeof {}", symbols.symbol(*symbol).name);
+            }
+            Type::ConstructorOf(symbol) => {
+                let _ = write!(out, "new {}", symbols.symbol(*symbol).name);
+            }
+        }
+    }
+    fn write_args(&self, args: &[TypeId], symbols: &SymbolTable, depth: u32, out: &mut String) {
+        if args.is_empty() {
+            return;
+        }
+        out.push('<');
+        for (i, arg) in args.iter().enumerate() {
+            out.push_str(if i > 0 { ", " } else { "" });
+            self.write_type(*arg, symbols, depth, out);
+        }
+        out.push('>');
+    }
+    fn write_members(
+        &self,
+        members: &[TypeId],
+        sep: &str,
+        parens: bool,
+        symbols: &SymbolTable,
+        depth: u32,
+        out: &mut String,
+    ) {
+        for (i, member) in members.iter().enumerate() {
+            out.push_str(if i > 0 { sep } else { "" });
+            let wrap = parens && matches!(self.get(*member), Type::Union(_));
+            out.push_str(if wrap { "(" } else { "" });
+            self.write_type(*member, symbols, depth, out);
+            out.push_str(if wrap { ")" } else { "" });
+        }
+    }
+}
+fn fmt_literal(value: &LiteralTypeValue) -> String {
+    match value {
+        LiteralTypeValue::Int(v) => v.to_string(),
+        LiteralTypeValue::FloatBits(bits) => {
+            let v = f64::from_bits(canonical_float_bits(*bits));
+            if v.is_nan() {
+                "NaN".into()
+            } else if v.is_infinite() {
+                if v.is_sign_negative() {
+                    "-Infinity"
+                } else {
+                    "Infinity"
+                }
+                .into()
+            } else if v.fract() == 0.0 {
+                format!("{v:.1}")
+            } else {
+                format!("{v}")
+            }
+        }
+        LiteralTypeValue::String(v) => {
+            format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+        }
+        LiteralTypeValue::Bool(v) => v.to_string(),
+    }
+}
+
+/// Labels, parameter names, and type-parameter spellings do not affect identity.
+fn canonical_key(ty: &Type) -> Type {
+    match ty {
+        Type::Tuple {
+            is_readonly,
+            elements,
+        } => Type::Tuple {
+            is_readonly: *is_readonly,
+            elements: elements
+                .iter()
+                .map(|e| TupleElementType {
+                    label: None,
+                    ty: e.ty,
+                    is_rest: e.is_rest,
+                })
+                .collect(),
+        },
+        Type::Callable(c) => Type::Callable(CallableType {
+            params: c
+                .params
+                .iter()
+                .map(|p| CallableParam {
+                    name: String::new(),
+                    ..p.clone()
+                })
+                .collect(),
+            ..c.clone()
+        }),
+        Type::TypeParam { symbol, .. } => Type::TypeParam {
+            symbol: *symbol,
+            name: String::new(),
+        },
+        other => other.clone(),
+    }
+}
