@@ -22,7 +22,7 @@ fn main() -> ExitCode {
         )
         .subcommand(
             Command::new("check")
-                .about("Resolve names and report semantic errors for a TSP file")
+                .about("Run lexing, parsing, name, type, and control-flow checks for a TSP file")
                 .arg(
                     Arg::new("file")
                         .required(true)
@@ -130,28 +130,28 @@ fn parse_file(path: &Path, debug_ast: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Type-checks `path`, reporting diagnostics or a concise summary.
+/// Runs every semantic pass over `path`, reporting diagnostics or a summary.
 fn check_file(path: &Path) -> ExitCode {
-    let output = match tsp_sema::check_disk_file(path) {
-        Ok(output) => output,
+    let model = match tsp_sema::SemanticModel::analyze_disk_file(path) {
+        Ok(model) => model,
         Err(error) => {
             eprintln!("error: failed to read {}: {error}", path.display());
             return ExitCode::FAILURE;
         }
     };
 
-    if output.has_errors() {
-        let diagnostics = output.all_diagnostics();
-        eprintln!("{}", render_all(&diagnostics, &output.analysis.sources));
+    if model.has_errors() {
+        let diagnostics = model.diagnostics();
+        eprintln!("{}", render_all(&diagnostics, model.sources()));
         return ExitCode::FAILURE;
     }
 
     println!(
         "checked {}: {} module(s), {} symbol(s), {} expression(s), 0 errors",
         path.display(),
-        output.analysis.modules.len(),
-        output.analysis.symbols.symbol_count(),
-        output.checked.expr_types.len()
+        model.modules().len(),
+        model.symbols().symbol_count(),
+        model.checked().expr_types.len()
     );
     ExitCode::SUCCESS
 }

@@ -342,6 +342,63 @@ impl TypeArena {
         self.intern_raw(Type::Nominal { symbol, args })
     }
 
+    /// Looks up an already-interned type without allocating a new entry.
+    pub fn find(&self, ty: &Type) -> Option<TypeId> {
+        self.interner.get(&canonical_key(ty)).copied()
+    }
+
+    /// Looks up the canonical union of `members` without allocating.
+    ///
+    /// Returns `Some(TypeId::ERROR)` or `Some(TypeId::UNKNOWN)` when one of
+    /// the members is absorbing, matching [`TypeArena::union`].
+    pub fn lookup_union(&self, members: &[TypeId]) -> Option<TypeId> {
+        let mut flat = Vec::new();
+        for &member in members {
+            if let Some(absorbing) = self.flatten_union_member(member, &mut flat) {
+                return Some(absorbing);
+            }
+        }
+        flat.sort_unstable();
+        flat.dedup();
+        match flat.len() {
+            0 => Some(TypeId::NEVER),
+            1 => Some(flat[0]),
+            _ => self.find(&Type::Union(flat)),
+        }
+    }
+
+    fn flatten_union_member(&self, id: TypeId, out: &mut Vec<TypeId>) -> Option<TypeId> {
+        match self.get(id) {
+            Type::Error => Some(TypeId::ERROR),
+            Type::Unknown => Some(TypeId::UNKNOWN),
+            Type::Never => None,
+            Type::Union(inner) => {
+                for &member in inner {
+                    if let Some(absorbing) = self.flatten_union_member(member, out) {
+                        return Some(absorbing);
+                    }
+                }
+                None
+            }
+            _ => {
+                out.push(id);
+                None
+            }
+        }
+    }
+
+    /// Substitutes type parameters and returns an interned type when the
+    /// result already exists; otherwise falls back to the original type.
+    ///
+    /// This is the read-only counterpart of [`crate::ty::substitute`] used by
+    /// read-only query APIs such as member summaries and disposal checks.
+    pub fn substitute_lookup(&self, ty: TypeId, subst: &HashMap<SymbolId, TypeId>) -> TypeId {
+        if subst.is_empty() {
+            return ty;
+        }
+        substitute_lookup_inner(self, ty, subst, 0).unwrap_or(ty)
+    }
+
     /// Returns `T` for a canonical `Array<T>` or `ReadonlyArray<T>`.
     pub fn array_element(&self, ty: TypeId) -> Option<TypeId> {
         let Type::Nominal { symbol, args } = self.get(ty) else {
@@ -538,5 +595,95 @@ fn canonical_key(ty: &Type) -> Type {
             name: String::new(),
         },
         other => other.clone(),
+    }
+}
+
+fn substitute_lookup_inner(
+    arena: &TypeArena,
+    ty: TypeId,
+    subst: &HashMap<SymbolId, TypeId>,
+    depth: u32,
+) -> Option<TypeId> {
+    if depth > 32 {
+        return None;
+    }
+    let next = depth + 1;
+    match arena.get(ty) {
+        Type::TypeParam { symbol, .. } => subst.get(symbol).copied(),
+        Type::Nominal { symbol, args } => {
+            let mapped = args
+                .iter()
+                .map(|arg| substitute_lookup_inner(arena, *arg, subst, next))
+                .collect::<Option<Vec<_>>>()?;
+            arena.find(&Type::Nominal {
+                symbol: *symbol,
+                args: mapped,
+            })
+        }
+        Type::Union(members) => {
+            let mapped = members
+                .iter()
+                .map(|member| substitute_lookup_inner(arena, *member, subst, next))
+                .collect::<Option<Vec<_>>>()?;
+            arena.lookup_union(&mapped)
+        }
+        Type::Intersection(members) => {
+            let mut mapped = members
+                .iter()
+                .map(|member| substitute_lookup_inner(arena, *member, subst, next))
+                .collect::<Option<Vec<_>>>()?;
+            mapped.sort_unstable();
+            mapped.dedup();
+            match mapped.len() {
+                0 => Some(TypeId::UNKNOWN),
+                1 => Some(mapped[0]),
+                _ => arena.find(&Type::Intersection(mapped)),
+            }
+        }
+        Type::Tuple {
+            is_readonly,
+            elements,
+        } => {
+            let mut changed = false;
+            let mut mapped = Vec::with_capacity(elements.len());
+            for element in elements {
+                let ty = substitute_lookup_inner(arena, element.ty, subst, next)?;
+                changed |= ty != element.ty;
+                mapped.push(TupleElementType {
+                    ty,
+                    ..element.clone()
+                });
+            }
+            if !changed {
+                return Some(ty);
+            }
+            arena.find(&Type::Tuple {
+                is_readonly: *is_readonly,
+                elements: mapped,
+            })
+        }
+        Type::Callable(callable) => {
+            let mut changed = false;
+            let mut params = Vec::with_capacity(callable.params.len());
+            for param in &callable.params {
+                let ty = substitute_lookup_inner(arena, param.ty, subst, next)?;
+                changed |= ty != param.ty;
+                params.push(CallableParam {
+                    ty,
+                    ..param.clone()
+                });
+            }
+            let return_type = substitute_lookup_inner(arena, callable.return_type, subst, next)?;
+            changed |= return_type != callable.return_type;
+            if !changed {
+                return Some(ty);
+            }
+            arena.find(&Type::Callable(CallableType {
+                params,
+                return_type,
+                ..callable.clone()
+            }))
+        }
+        _ => Some(ty),
     }
 }

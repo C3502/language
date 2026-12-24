@@ -1,0 +1,236 @@
+//! Read-only semantic snapshot of a TSP project.
+//!
+//! [`SemanticModel`] runs name resolution, type lowering/checking, and the
+//! control-flow post-pass once, then exposes the immutable results together
+//! with LSP-friendly position queries (`symbol_at`, `type_at`), definition
+//! spans, member summaries, and module visibility. It is the single public
+//! entry point downstream consumers (IR lowering, editors) should hold.
+
+mod members;
+mod query;
+mod walk;
+
+use std::collections::BTreeSet;
+use std::io;
+use std::path::Path;
+
+use tsp_diagnostics::{Diagnostic, SourceMap, Span};
+use tsp_syntax::ast::NodeId;
+
+use crate::module_graph::{DiskFs, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
+use crate::symbol::{SymbolId, SymbolKind, SymbolTable};
+use crate::ty::{NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
+
+pub use crate::check::ResolvedCall;
+pub use crate::check::TypeCheckResult;
+pub use crate::flow::FlowCheckResult;
+use crate::{NameAnalysis, ScopeId};
+
+/// Summary of one visible member exposed for completion and hover queries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberSummary {
+    /// Member or variant name.
+    pub name: String,
+    /// Type of the member value (callable type for methods).
+    pub ty: TypeId,
+    /// Whether the member is accessed statically (`Type.member`).
+    pub is_static: bool,
+    /// Whether the member is read-only.
+    pub is_readonly: bool,
+    /// Whether the member's type is callable.
+    pub is_method: bool,
+}
+
+/// Immutable semantic snapshot produced by running every analysis pass once.
+pub struct SemanticModel {
+    analysis: NameAnalysis,
+    world: TypeWorld,
+    checked: TypeCheckResult,
+    flow: FlowCheckResult,
+}
+
+impl SemanticModel {
+    /// Loads `entry` and its dependencies through `fs` and runs every pass.
+    pub fn analyze_project(entry: &str, fs: &dyn ModuleSource) -> Self {
+        let analysis = crate::analyze_project(entry, fs);
+        Self::from_analysis(analysis)
+    }
+
+    /// Analyzes one in-memory source file; the embedded `std` is available.
+    pub fn analyze_file(path: &str, text: &str) -> Self {
+        let fs = MemoryFs::new().with(path, text);
+        Self::analyze_project(path, &fs)
+    }
+
+    /// Reads `path` from disk, loads its dependencies, and runs every pass.
+    pub fn analyze_disk_file(path: &Path) -> Result<Self, io::Error> {
+        std::fs::read_to_string(path)?;
+        let entry = path.to_string_lossy().into_owned();
+        Ok(Self::analyze_project(&entry, &DiskFs::new()))
+    }
+
+    fn from_analysis(analysis: NameAnalysis) -> Self {
+        let crate::check::TypeCheckOutput {
+            analysis,
+            mut world,
+            checked,
+        } = crate::check::check_analysis(analysis);
+        ensure_declaration_types(&analysis, &mut world);
+        let flow = crate::flow::check_flow_mut(&analysis, &mut world, &checked);
+        Self {
+            analysis,
+            world,
+            checked,
+            flow,
+        }
+    }
+
+    /// Every diagnostic from loading, names, types, and control flow, in pass
+    /// order.
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        let mut diagnostics = self.analysis.diagnostics.clone().into_vec();
+        diagnostics.extend(self.world.diagnostics.iter().cloned());
+        diagnostics.extend(self.checked.diagnostics.iter().cloned());
+        diagnostics.extend(self.flow.diagnostics.iter().cloned());
+        diagnostics
+    }
+
+    /// Returns whether any pass reported an error.
+    pub fn has_errors(&self) -> bool {
+        self.analysis.diagnostics.has_errors()
+            || self.world.diagnostics.has_errors()
+            || self.checked.diagnostics.has_errors()
+            || self.flow.has_errors()
+    }
+
+    /// Source files loaded for this project.
+    pub fn sources(&self) -> &SourceMap {
+        &self.analysis.sources
+    }
+
+    /// Loaded module graph.
+    pub fn modules(&self) -> &ModuleGraph {
+        &self.analysis.modules
+    }
+
+    /// Symbol table.
+    pub fn symbols(&self) -> &SymbolTable {
+        &self.analysis.symbols
+    }
+
+    /// Interned type arena.
+    pub fn types(&self) -> &TypeArena {
+        &self.world.arena
+    }
+
+    /// Nominal class, interface, and enum registry.
+    pub fn registry(&self) -> &NominalRegistry {
+        &self.world.registry
+    }
+
+    /// Expression and binding types produced by the checker.
+    pub fn checked(&self) -> &TypeCheckResult {
+        &self.checked
+    }
+
+    /// Control-flow analysis result.
+    pub fn flow(&self) -> &FlowCheckResult {
+        &self.flow
+    }
+
+    /// Name analysis output (references, scopes, module scopes).
+    pub fn analysis(&self) -> &NameAnalysis {
+        &self.analysis
+    }
+
+    /// Type world (arena, registry, diagnostics).
+    pub fn world(&self) -> &TypeWorld {
+        &self.world
+    }
+
+    /// Inferred type of an expression node in the entry module.
+    pub fn type_of_expr(&self, node: NodeId) -> Option<TypeId> {
+        self.checked.expr_types.get(&node).copied()
+    }
+
+    /// Inferred type of a declared symbol.
+    pub fn type_of_symbol(&self, symbol: SymbolId) -> Option<TypeId> {
+        if let Some(ty) = self.checked.binding_types.get(&symbol) {
+            return Some(*ty);
+        }
+        let kind = self.analysis.symbols.symbol(symbol).kind;
+        let arena = &self.world.arena;
+        match kind {
+            SymbolKind::Class => arena.find(&Type::ConstructorOf(symbol)),
+            SymbolKind::Enum | SymbolKind::Namespace => arena.find(&Type::Namespace(symbol)),
+            SymbolKind::Interface | SymbolKind::TypeAlias | SymbolKind::TypeBlock => {
+                arena.find(&Type::Nominal {
+                    symbol,
+                    args: Vec::new(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolved call information for a call expression node.
+    pub fn resolved_call(&self, node: NodeId) -> Option<&ResolvedCall> {
+        self.checked.resolved_calls.get(&node)
+    }
+
+    /// Human-readable spelling of `ty`.
+    pub fn display_type(&self, ty: TypeId) -> String {
+        self.world.arena.display(ty, &self.analysis.symbols)
+    }
+
+    /// Definition span of `symbol`.
+    ///
+    /// # Panics
+    /// Panics if `symbol` does not belong to this model.
+    pub fn definition_span(&self, symbol: SymbolId) -> Span {
+        self.analysis.symbols.symbol(symbol).decl_span
+    }
+
+    /// Returns every value and type symbol visible from `module`, including
+    /// module-level bindings and their enclosing scopes, sorted by id.
+    pub fn visible_symbols_in_module(&self, module: ModuleId) -> Vec<SymbolId> {
+        let Some(scope) = self.analysis.module_scopes.get(&module).copied() else {
+            return Vec::new();
+        };
+        let mut seen = BTreeSet::new();
+        let mut current: Option<ScopeId> = Some(scope);
+        while let Some(id) = current {
+            let scope = self.analysis.symbols.scope(id);
+            seen.extend(scope.value_bindings.values().copied());
+            seen.extend(scope.type_bindings.values().copied());
+            current = scope.parent;
+        }
+        seen.into_iter().collect()
+    }
+}
+
+/// Interns the type-level representation of every nominal declaration.
+///
+/// The checker only interns `new C`, `typeof N`, and nominal types when they
+/// appear in source. LSP queries such as `type_of_symbol` and `members_of_type`
+/// may target a declaration that is never referenced, so the snapshot makes
+/// those representations available up front without changing checker output.
+fn ensure_declaration_types(analysis: &NameAnalysis, world: &mut TypeWorld) {
+    for symbol in analysis.symbols.iter_symbols() {
+        match symbol.kind {
+            SymbolKind::Class => {
+                world.arena.intern(Type::ConstructorOf(symbol.id));
+            }
+            SymbolKind::Enum | SymbolKind::Namespace => {
+                world.arena.intern(Type::Namespace(symbol.id));
+            }
+            SymbolKind::Interface | SymbolKind::TypeAlias | SymbolKind::TypeBlock => {
+                world.arena.intern(Type::Nominal {
+                    symbol: symbol.id,
+                    args: Vec::new(),
+                });
+            }
+            _ => {}
+        }
+    }
+}

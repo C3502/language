@@ -7,6 +7,8 @@
 //! or code generation.
 
 pub mod check;
+pub mod flow;
+pub mod model;
 pub mod module_graph;
 pub mod stdlib;
 pub mod symbol;
@@ -23,6 +25,8 @@ mod types;
 pub use check::{
     check_disk_file, check_file, check_project, ResolvedCall, TypeCheckOutput, TypeCheckResult,
 };
+pub use flow::FlowCheckResult;
+pub use model::{MemberSummary, SemanticModel};
 
 use std::collections::HashMap;
 use std::path::Path;

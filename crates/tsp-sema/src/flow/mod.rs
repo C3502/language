@@ -1,0 +1,345 @@
+//! Control-flow semantic checks (Phase 2 Milestone 2C).
+//!
+//! [`check_flow`] consumes a finished [`NameAnalysis`], [`TypeWorld`], and
+//! [`TypeCheckResult`], then runs three independent read-only post-passes over
+//! every user `.tsp` module (`.d.tsp` declaration files are skipped):
+//!
+//! - `match_check` validates match exhaustiveness, reachability, and
+//!   or-pattern binding consistency;
+//! - `promise_flow` tracks rejection types flowing out of `await`, validates
+//!   `try`/`catch` handling, and compares leftovers with declared `Promise`
+//!   rejection types;
+//! - `disposal` validates `using` / `await using` resources against the
+//!   standard-library `Disposable` protocol.
+//!
+//! The pass never mutates the AST and reports diagnostics in module order.
+
+mod disposal;
+mod match_check;
+mod promise_flow;
+
+use std::collections::HashMap;
+
+use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use tsp_syntax::ast::{Expr, NodeId};
+
+use crate::check::TypeCheckResult;
+use crate::symbol::{SymbolId, SymbolTable};
+use crate::ty::{NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
+use crate::NameAnalysis;
+
+/// Result of the flow post-pass.
+#[derive(Clone, Debug, Default)]
+pub struct FlowCheckResult {
+    /// Diagnostics produced by the match, promise, and disposal checks.
+    pub diagnostics: DiagnosticBag,
+    /// Unhandled rejection type left at each named function/method boundary.
+    pub inferred_async_errors: HashMap<SymbolId, TypeId>,
+}
+
+impl FlowCheckResult {
+    /// Returns whether any flow diagnostic is an error.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.has_errors()
+    }
+}
+
+/// Runs every control-flow check over user (non-declaration) modules.
+///
+/// This read-only entry point never allocates new types: unions that are not
+/// already interned fall back to [`TypeId::UNKNOWN`]. [`crate::SemanticModel`]
+/// uses the crate-private mutable variant so inferred unions are interned
+/// exactly.
+pub fn check_flow(
+    analysis: &NameAnalysis,
+    world: &TypeWorld,
+    checked: &TypeCheckResult,
+) -> FlowCheckResult {
+    let raw = {
+        let context = FlowContext::new(analysis, world, checked);
+        run_checks(&context)
+    };
+    finalize_readonly(raw, &world.arena)
+}
+
+/// Mutable variant used by [`crate::SemanticModel`] so inferred rejection
+/// unions are interned into the shared arena.
+pub(crate) fn check_flow_mut(
+    analysis: &NameAnalysis,
+    world: &mut TypeWorld,
+    checked: &TypeCheckResult,
+) -> FlowCheckResult {
+    let raw = {
+        let context = FlowContext::new(analysis, world, checked);
+        run_checks(&context)
+    };
+    finalize_mut(raw, &mut world.arena)
+}
+
+/// Raw per-function rejection member lists before union interning.
+pub(crate) struct RawFlow {
+    pub(crate) diagnostics: DiagnosticBag,
+    pub(crate) pending_errors: HashMap<SymbolId, Vec<TypeId>>,
+}
+
+fn run_checks(context: &FlowContext<'_>) -> RawFlow {
+    let mut raw = RawFlow {
+        diagnostics: DiagnosticBag::new(),
+        pending_errors: HashMap::new(),
+    };
+    for module in context.analysis.modules.iter() {
+        if module.is_declaration_file {
+            continue;
+        }
+        match_check::check_module(context, &module.ast, &mut raw.diagnostics);
+        promise_flow::check_module(
+            context,
+            &module.ast,
+            &mut raw.diagnostics,
+            &mut raw.pending_errors,
+        );
+        disposal::check_module(context, &module.ast, &mut raw.diagnostics);
+    }
+    raw
+}
+
+fn finalize_mut(raw: RawFlow, arena: &mut TypeArena) -> FlowCheckResult {
+    let inferred_async_errors = raw
+        .pending_errors
+        .into_iter()
+        .map(|(symbol, mut members)| {
+            members.sort_unstable();
+            members.dedup();
+            let ty = match members.len() {
+                0 => TypeId::NEVER,
+                1 => members[0],
+                _ => arena.union(&members),
+            };
+            (symbol, ty)
+        })
+        .collect();
+    FlowCheckResult {
+        diagnostics: raw.diagnostics,
+        inferred_async_errors,
+    }
+}
+
+fn finalize_readonly(raw: RawFlow, arena: &TypeArena) -> FlowCheckResult {
+    let inferred_async_errors = raw
+        .pending_errors
+        .into_iter()
+        .map(|(symbol, mut members)| {
+            members.sort_unstable();
+            members.dedup();
+            let ty = match members.len() {
+                0 => TypeId::NEVER,
+                1 => members[0],
+                _ => arena.lookup_union(&members).unwrap_or(TypeId::UNKNOWN),
+            };
+            (symbol, ty)
+        })
+        .collect();
+    FlowCheckResult {
+        diagnostics: raw.diagnostics,
+        inferred_async_errors,
+    }
+}
+
+/// Shared read-only semantic lookups used by the three flow sub-passes.
+pub(crate) struct FlowContext<'a> {
+    pub(crate) analysis: &'a NameAnalysis,
+    pub(crate) world: &'a TypeWorld,
+    pub(crate) checked: &'a TypeCheckResult,
+    span_symbols: HashMap<Span, SymbolId>,
+}
+
+impl<'a> FlowContext<'a> {
+    fn new(analysis: &'a NameAnalysis, world: &'a TypeWorld, checked: &'a TypeCheckResult) -> Self {
+        let mut span_symbols = HashMap::new();
+        for symbol in analysis.symbols.iter_symbols() {
+            span_symbols.entry(symbol.decl_span).or_insert(symbol.id);
+        }
+        Self {
+            analysis,
+            world,
+            checked,
+            span_symbols,
+        }
+    }
+
+    pub(crate) fn arena(&self) -> &'a TypeArena {
+        &self.world.arena
+    }
+
+    pub(crate) fn symbols(&self) -> &'a SymbolTable {
+        &self.analysis.symbols
+    }
+
+    pub(crate) fn registry(&self) -> &'a NominalRegistry {
+        &self.world.registry
+    }
+
+    /// Returns the inferred type of an expression, when recorded.
+    pub(crate) fn expr_type(&self, expr: &Expr) -> Option<TypeId> {
+        self.checked.expr_types.get(&expr.id).copied()
+    }
+
+    /// Returns the inferred type stored for a node id, when recorded.
+    pub(crate) fn expr_type_id(&self, node: NodeId) -> Option<TypeId> {
+        self.checked.expr_types.get(&node).copied()
+    }
+
+    /// Returns the checked binding type of a symbol, when recorded.
+    pub(crate) fn binding_type(&self, symbol: SymbolId) -> Option<TypeId> {
+        self.checked.binding_types.get(&symbol).copied()
+    }
+
+    /// Finds the declaration symbol whose name spans `span`.
+    pub(crate) fn symbol_at_span(&self, span: Span) -> Option<SymbolId> {
+        self.span_symbols.get(&span).copied()
+    }
+
+    /// Displays a type for diagnostics.
+    pub(crate) fn display(&self, ty: TypeId) -> String {
+        self.arena().display(ty, self.symbols())
+    }
+
+    /// Returns whether `source` is assignable to `target`.
+    pub(crate) fn is_assignable(&self, source: TypeId, target: TypeId) -> bool {
+        crate::ty::is_assignable(self.world, source, target)
+    }
+
+    /// Reports an error diagnostic with a code and primary label.
+    pub(crate) fn error(
+        &self,
+        diagnostics: &mut DiagnosticBag,
+        code: &'static str,
+        message: String,
+        span: Span,
+        label: impl Into<String>,
+    ) {
+        diagnostics.push(
+            Diagnostic::error(message)
+                .with_code(code)
+                .with_primary(span, label),
+        );
+    }
+}
+
+/// Extracts the rejection members produced by awaiting `ty`.
+///
+/// Promise members contribute their second type argument; non-promise union
+/// members contribute nothing. `never`, `error`, and `unknown` are ignored.
+pub(crate) fn promise_rejections(arena: &TypeArena, ty: TypeId) -> Vec<TypeId> {
+    let mut out = Vec::new();
+    collect_promise_rejections(arena, ty, &mut out, 0);
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn collect_promise_rejections(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+    if depth > 32 {
+        return;
+    }
+    match arena.get(ty) {
+        Type::Union(members) => {
+            for &member in members {
+                collect_promise_rejections(arena, member, out, depth + 1);
+            }
+        }
+        Type::Nominal { symbol, args } if arena.well_known().is_promise(*symbol) => {
+            let error = args.get(1).copied().unwrap_or(TypeId::NEVER);
+            push_error_members(arena, error, out, depth + 1);
+        }
+        _ => {}
+    }
+}
+
+fn push_error_members(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+    if depth > 32 {
+        return;
+    }
+    match arena.get(ty) {
+        Type::Never | Type::Error | Type::Unknown => {}
+        Type::Union(members) => {
+            for &member in members {
+                push_error_members(arena, member, out, depth + 1);
+            }
+        }
+        _ => out.push(ty),
+    }
+}
+
+/// Returns the declared rejection type of a `Promise<T, E>` return type.
+pub(crate) fn promise_error_type(arena: &TypeArena, ty: TypeId) -> Option<TypeId> {
+    match arena.get(ty) {
+        Type::Nominal { symbol, args } if arena.well_known().is_promise(*symbol) => {
+            Some(args.get(1).copied().unwrap_or(TypeId::NEVER))
+        }
+        Type::Union(members) => members
+            .iter()
+            .find_map(|member| promise_error_type(arena, *member)),
+        _ => None,
+    }
+}
+
+/// Returns the return type of a callable, looking through optional unions.
+pub(crate) fn callable_return_type(arena: &TypeArena, ty: TypeId) -> Option<TypeId> {
+    match arena.get(ty) {
+        Type::Callable(callable) => Some(callable.return_type),
+        Type::Union(members) => members
+            .iter()
+            .find_map(|member| callable_return_type(arena, *member)),
+        _ => None,
+    }
+}
+
+/// Returns whether a type is directly callable.
+pub(crate) fn is_callable_type(arena: &TypeArena, ty: TypeId) -> bool {
+    callable_return_type(arena, ty).is_some()
+}
+
+/// Flattens a union after stripping `null`, `undefined`, and `never`.
+pub(crate) fn non_nullish_members(arena: &TypeArena, ty: TypeId) -> Vec<TypeId> {
+    let mut out = Vec::new();
+    collect_non_nullish(arena, ty, &mut out, 0);
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn collect_non_nullish(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+    if depth > 32 {
+        return;
+    }
+    match arena.get(ty) {
+        Type::Union(members) => {
+            for &member in members {
+                collect_non_nullish(arena, member, out, depth + 1);
+            }
+        }
+        Type::Null | Type::Undefined | Type::Never => {}
+        _ => out.push(ty),
+    }
+}
+
+/// Builds a type-parameter substitution map for a nominal instance.
+pub(crate) fn type_param_subst(
+    registry: &NominalRegistry,
+    symbol: SymbolId,
+    args: &[TypeId],
+) -> HashMap<SymbolId, TypeId> {
+    let mut subst = HashMap::new();
+    let Some(params) = registry.type_params(symbol) else {
+        return subst;
+    };
+    for (index, param) in params.iter().enumerate() {
+        if let Some(arg) = args.get(index) {
+            subst.insert(param.symbol, *arg);
+        } else if let Some(default) = param.default {
+            subst.insert(param.symbol, default);
+        }
+    }
+    subst
+}
