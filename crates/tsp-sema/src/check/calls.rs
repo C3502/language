@@ -604,6 +604,57 @@ impl<'a> TypeChecker<'a> {
                         };
                     }
                 }
+                if let Some(enum_info) = self.world.registry.enumeration(parent).cloned() {
+                    if enum_info.is_tagged {
+                        if let Some(variant) =
+                            enum_info.variants.iter().find(|v| v.name == property.name)
+                        {
+                            let generics: Vec<GenericSpec> = enum_info
+                                .type_params
+                                .iter()
+                                .map(|tp| GenericSpec {
+                                    symbol: Some(tp.symbol),
+                                    constraint: tp.constraint,
+                                    default: tp.default,
+                                })
+                                .collect();
+                            let type_param_types: Vec<TypeId> = enum_info
+                                .type_params
+                                .iter()
+                                .map(|tp| {
+                                    self.arena_mut().intern(Type::TypeParam {
+                                        symbol: tp.symbol,
+                                        name: tp.name.clone(),
+                                    })
+                                })
+                                .collect();
+                            let return_type = self.arena_mut().nominal(parent, type_param_types);
+                            let params: Vec<ParamSpec> = variant
+                                .payload
+                                .iter()
+                                .map(|&ty| ParamSpec {
+                                    ty,
+                                    is_optional: false,
+                                    is_rest: false,
+                                })
+                                .collect();
+                            let candidate = Candidate {
+                                kind: CallKind::Callable,
+                                params,
+                                return_type,
+                                is_constructor: false,
+                                declared_generics: generics.len(),
+                                generics,
+                            };
+                            return CalleeResolution {
+                                lookup: CalleeLookup::Candidates(vec![candidate]),
+                                optional_result: false,
+                                is_super: false,
+                                label,
+                            };
+                        }
+                    }
+                }
                 let lookup = self.callee_from_symbol(symbol, is_new, callee.span);
                 if !matches!(lookup, CalleeLookup::Unknown) {
                     return CalleeResolution {
