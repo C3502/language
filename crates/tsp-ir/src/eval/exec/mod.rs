@@ -1,0 +1,200 @@
+//! Core IR evaluator: statements, expressions, calls, and builtins.
+//!
+//! Input: a [`CoreProgram`], a [`EvalCapabilities`] profile, and a function or
+//! module to run.
+//! Output: [`RuntimeValue`] or [`EvalError`].
+//!
+//! The evaluator is intentionally shared by every compiler phase. It enforces
+//! capability permissions and resource budgets at every step and implements
+//! strict 64-bit integer arithmetic, IEEE-754 floats, lexical closures, class
+//! instances with materialized default methods, enums, loops, and structured
+//! exceptions.
+
+/// Internal control-flow signal used while executing statements.
+#[derive(Clone, Debug)]
+enum Signal {
+    Error(EvalError),
+    Return(RuntimeValue),
+    Break(Option<LoopId>),
+    Continue(Option<LoopId>),
+}
+
+impl From<EvalError> for Signal {
+    fn from(error: EvalError) -> Self {
+        Self::Error(error)
+    }
+}
+
+type EvalResult<T> = Result<T, Signal>;
+
+/// One activation record while executing a function, method, or module init.
+struct Frame {
+    locals: Vec<Option<RuntimeValue>>,
+    this: RuntimeValue,
+    yields: Option<Vec<RuntimeValue>>,
+}
+
+impl Frame {
+    fn new(this: RuntimeValue) -> Self {
+        Self {
+            locals: Vec::new(),
+            this,
+            yields: None,
+        }
+    }
+
+    fn get_local(&self, local: LocalId) -> RuntimeValue {
+        self.locals
+            .get(local.0 as usize)
+            .and_then(Clone::clone)
+            .unwrap_or(RuntimeValue::Undefined)
+    }
+
+    fn set_local(&mut self, local: LocalId, value: RuntimeValue) {
+        let index = local.0 as usize;
+        if self.locals.len() <= index {
+            self.locals.resize(index + 1, None);
+        }
+        self.locals[index] = Some(value);
+    }
+}
+
+/// Unified Core IR interpreter.
+pub struct Evaluator<'a> {
+    program: &'a CoreProgram,
+    capabilities: EvalCapabilities,
+    steps: u64,
+    depth: u32,
+    globals: HashMap<GlobalId, RuntimeValue>,
+    initializing_globals: HashSet<GlobalId>,
+    initializing_modules: HashSet<ModuleId>,
+    initialized_modules: HashSet<ModuleId>,
+    initialized_classes: HashSet<ClassId>,
+    output: Vec<String>,
+}
+
+impl<'a> Evaluator<'a> {
+    /// Creates an evaluator with the permissive macro-runtime profile.
+    pub fn new(program: &'a CoreProgram) -> Self {
+        Self::with_capabilities(program, EvalCapabilities::macro_runtime())
+    }
+
+    /// Creates an evaluator with an explicit capability profile.
+    pub fn with_capabilities(program: &'a CoreProgram, capabilities: EvalCapabilities) -> Self {
+        Self {
+            program,
+            capabilities,
+            steps: 0,
+            depth: 0,
+            globals: HashMap::new(),
+            initializing_globals: HashSet::new(),
+            initializing_modules: HashSet::new(),
+            initialized_modules: HashSet::new(),
+            initialized_classes: HashSet::new(),
+            output: Vec::new(),
+        }
+    }
+
+    /// Returns the active capability profile.
+    pub fn capabilities(&self) -> &EvalCapabilities {
+        &self.capabilities
+    }
+
+    /// Replaces the active capability profile.
+    pub fn set_capabilities(&mut self, capabilities: EvalCapabilities) {
+        self.capabilities = capabilities;
+    }
+
+    /// Returns text emitted through `Console` during this evaluation.
+    pub fn output(&self) -> &[String] {
+        &self.output
+    }
+
+    /// Returns the number of evaluator steps consumed so far.
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// Initializes a module's globals and top-level statements.
+    pub fn run_module_init(&mut self, module: ModuleId) -> Result<(), EvalError> {
+        self.ensure_module(module, true).map_err(signal_error)
+    }
+
+    /// Calls one lowered function with the given arguments.
+    pub fn call_function(
+        &mut self,
+        func: FuncId,
+        args: Vec<RuntimeValue>,
+    ) -> Result<RuntimeValue, EvalError> {
+        self.call_function_with_this(func, args, RuntimeValue::Undefined)
+    }
+
+    /// Calls one lowered function with an explicit `this` value.
+    pub fn call_function_with_this(
+        &mut self,
+        func: FuncId,
+        args: Vec<RuntimeValue>,
+        this: RuntimeValue,
+    ) -> Result<RuntimeValue, EvalError> {
+        let Some(core) = self.program.function(func) else {
+            return Err(EvalError::Trap(format!("unknown function {}", func.0)));
+        };
+        let module = self.module_of_function(core.id);
+        self.ensure_module(module, true).map_err(signal_error)?;
+        self.invoke_function(func, args, this, Vec::new())
+    }
+
+    /// Calls the first lowered function whose source or mangled name matches
+    /// `name`.
+    pub fn call_function_by_name(
+        &mut self,
+        name: &str,
+        args: Vec<RuntimeValue>,
+    ) -> Result<RuntimeValue, EvalError> {
+        let Some(func) = self.program.find_function_by_name(name) else {
+            return Err(EvalError::Trap(format!("unknown function `{name}`")));
+        };
+        self.call_function(func, args)
+    }
+
+    /// Reads a module global by source name after ensuring it is initialized.
+    pub fn get_global(&mut self, name: &str) -> Result<RuntimeValue, EvalError> {
+        let Some(global) = self
+            .program
+            .globals
+            .iter()
+            .find(|global| global.name == name)
+        else {
+            return Err(EvalError::Trap(format!("unknown global `{name}`")));
+        };
+        let id = global.id;
+        let module = global.module;
+        self.ensure_module(module, true).map_err(signal_error)?;
+        self.ensure_global(id, true).map_err(signal_error)
+    }
+
+    fn tick(&mut self) -> EvalResult<()> {
+        self.steps += 1;
+        if self.steps > self.capabilities.max_steps {
+            return Err(Signal::Error(EvalError::StepLimitExceeded));
+        }
+        Ok(())
+    }
+}
+
+pub use entry::{eval_function, eval_named};
+
+mod builtins;
+mod calls;
+mod entry;
+mod expressions;
+mod helpers;
+mod invoke;
+mod objects;
+mod operators;
+mod prelude;
+mod primitives;
+mod statements;
+
+use self::prelude::*;
+use helpers::*;

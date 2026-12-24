@@ -1,0 +1,227 @@
+//! Enum, or-pattern, and enum-resolution lowering.
+//!
+//! Input: the active lowering state, a match scrutinee, and surface patterns.
+//! Output: Core IR expressions and statements for this pattern responsibility.
+
+use crate::lower::prelude::*;
+use crate::lower::{FnCtx, Lowerer};
+
+impl Lowerer<'_> {
+    /// Lowers an enum pattern. Tagged enums compare identity, tag, and each
+    /// payload field; constant enums compare the constructed variant value.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_enum_pattern(
+        &mut self,
+        ctx: &mut FnCtx,
+        pattern_node: tsp_syntax::ast::NodeId,
+        path: &QualifiedName,
+        args: Option<&[Pattern]>,
+        value: &CoreExpr,
+        bindings: &mut Vec<CoreStmt>,
+        span: Span,
+    ) -> CoreExpr {
+        let bool_ty = self.bool_type();
+        let int_ty = self.int_type();
+        let Some((enum_id, variant)) = self.resolve_enum_pattern(ctx, pattern_node, path) else {
+            return CoreExpr::boolean(false, bool_ty, span);
+        };
+        let Some(core_enum) = self.program.enumeration(enum_id) else {
+            return CoreExpr::boolean(false, bool_ty, span);
+        };
+        let enum_name = core_enum.name.clone();
+        let is_tagged = core_enum.is_tagged;
+        let mut test = if is_tagged {
+            let identity = CoreExpr {
+                kind: CoreExprKind::InstanceOf {
+                    value: Box::new(value.clone()),
+                    target: RuntimeTypeDesc::Enum(enum_id, enum_name),
+                },
+                ty: bool_ty,
+                span,
+            };
+            let tag = CoreExpr {
+                kind: CoreExprKind::EnumTag(Box::new(value.clone())),
+                ty: int_ty,
+                span,
+            };
+            let tag_test = CoreExpr {
+                kind: CoreExprKind::Binary {
+                    op: CoreBinaryOp::Eq,
+                    left: Box::new(tag),
+                    right: Box::new(CoreExpr::int(variant as i64, int_ty, span)),
+                },
+                ty: bool_ty,
+                span,
+            };
+            CoreExpr {
+                kind: CoreExprKind::Binary {
+                    op: CoreBinaryOp::LogicalAnd,
+                    left: Box::new(identity),
+                    right: Box::new(tag_test),
+                },
+                ty: bool_ty,
+                span,
+            }
+        } else {
+            CoreExpr {
+                kind: CoreExprKind::Binary {
+                    op: CoreBinaryOp::Eq,
+                    left: Box::new(value.clone()),
+                    right: Box::new(CoreExpr {
+                        kind: CoreExprKind::MakeEnum {
+                            enum_id,
+                            variant,
+                            payload: Vec::new(),
+                        },
+                        ty: TypeId::UNKNOWN,
+                        span,
+                    }),
+                },
+                ty: bool_ty,
+                span,
+            }
+        };
+        if let Some(args) = args {
+            for (index, argument) in args.iter().enumerate() {
+                let field_value = CoreExpr {
+                    kind: CoreExprKind::EnumField {
+                        value: Box::new(value.clone()),
+                        index,
+                    },
+                    ty: TypeId::UNKNOWN,
+                    span: argument.span,
+                };
+                let field_test = self.lower_pattern_inner(ctx, argument, &field_value, bindings);
+                test = CoreExpr {
+                    kind: CoreExprKind::Binary {
+                        op: CoreBinaryOp::LogicalAnd,
+                        left: Box::new(test),
+                        right: Box::new(field_test),
+                    },
+                    ty: bool_ty,
+                    span,
+                };
+            }
+        }
+        test
+    }
+
+    /// Lowers an or-pattern into a short-circuiting alternative chain. Each
+    /// alternative's bindings execute only when that alternative matches.
+    pub(crate) fn lower_or_pattern(
+        &mut self,
+        ctx: &mut FnCtx,
+        alternatives: &[Pattern],
+        value: &CoreExpr,
+        span: Span,
+    ) -> CoreExpr {
+        let bool_ty = self.bool_type();
+        let matched = ctx.new_local();
+        let mut stmts = vec![CoreStmt::Let {
+            local: matched,
+            name: "$or".to_string(),
+            mutable: true,
+            ty: bool_ty,
+            init: Some(CoreExpr::boolean(false, bool_ty, span)),
+        }];
+        for alternative in alternatives {
+            let mut alternative_bindings = Vec::new();
+            let alternative_test =
+                self.lower_pattern_inner(ctx, alternative, value, &mut alternative_bindings);
+            let not_matched = CoreExpr {
+                kind: CoreExprKind::Unary {
+                    op: crate::ir::CoreUnaryOp::BoolNot,
+                    operand: Box::new(CoreExpr {
+                        kind: CoreExprKind::Local(matched),
+                        ty: bool_ty,
+                        span,
+                    }),
+                },
+                ty: bool_ty,
+                span,
+            };
+            let condition = CoreExpr {
+                kind: CoreExprKind::Binary {
+                    op: CoreBinaryOp::LogicalAnd,
+                    left: Box::new(not_matched),
+                    right: Box::new(alternative_test),
+                },
+                ty: bool_ty,
+                span,
+            };
+            let mut then_branch = alternative_bindings;
+            then_branch.push(CoreStmt::Assign {
+                target: CoreTarget::Local(matched),
+                value: CoreExpr::boolean(true, bool_ty, span),
+            });
+            stmts.push(CoreStmt::If {
+                cond: condition,
+                then_branch,
+                else_branch: Vec::new(),
+            });
+        }
+        CoreExpr {
+            kind: CoreExprKind::BlockExpr {
+                stmts,
+                tail: Box::new(CoreExpr {
+                    kind: CoreExprKind::Local(matched),
+                    ty: bool_ty,
+                    span,
+                }),
+            },
+            ty: bool_ty,
+            span,
+        }
+    }
+
+    /// Resolves an enum pattern's `EnumId` and variant index.
+    pub(crate) fn resolve_enum_pattern(
+        &self,
+        ctx: &FnCtx,
+        pattern_node: tsp_syntax::ast::NodeId,
+        path: &QualifiedName,
+    ) -> Option<(crate::ir::EnumId, usize)> {
+        if let Some(symbol) = self.model.analysis().value_refs.get(&pattern_node) {
+            if let Some(pair) = self.enum_variant_ids.get(symbol) {
+                return Some(*pair);
+            }
+            if let Some(enum_id) = self.enum_ids.get(symbol) {
+                let variant_name = path.parts.last()?.name.clone();
+                let variant = self
+                    .program
+                    .enumeration(*enum_id)?
+                    .variants
+                    .iter()
+                    .position(|item| item.name == variant_name)?;
+                return Some((*enum_id, variant));
+            }
+        }
+        let scope = self
+            .model
+            .analysis()
+            .module_scopes
+            .get(&ctx.module)
+            .copied()?;
+        let symbols = self.model.symbols();
+        let first = path.parts.first()?;
+        let mut current = ctx
+            .lookup_name(&first.name)
+            .or_else(|| symbols.lookup_value(scope, &first.name))
+            .or_else(|| symbols.lookup_type(scope, &first.name))?;
+        if path.parts.len() == 1 {
+            return self.enum_variant_ids.get(&current).copied();
+        }
+        for part in &path.parts[1..path.parts.len() - 1] {
+            current = symbols.lookup_member_in_namespace(current, &part.name)?;
+        }
+        let variant_name = path.parts.last()?.name.clone();
+        let enum_id = self.enum_ids.get(&current).copied()?;
+        let variant = self
+            .program
+            .enumeration(enum_id)?
+            .variants
+            .iter()
+            .position(|item| item.name == variant_name)?;
+        Some((enum_id, variant))
+    }
+}

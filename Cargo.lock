@@ -113,6 +113,7 @@ version = "0.2.0"
 dependencies = [
  "clap",
  "tsp-diagnostics",
+ "tsp-ir",
  "tsp-sema",
  "tsp-syntax",
 ]
@@ -124,6 +125,11 @@ version = "0.2.0"
 [[package]]
 name = "tsp-ir"
 version = "0.2.0"
+dependencies = [
+ "tsp-diagnostics",
+ "tsp-sema",
+ "tsp-syntax",
+]
 
 [[package]]
 name = "tsp-sema"

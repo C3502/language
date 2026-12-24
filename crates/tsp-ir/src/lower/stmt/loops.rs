@@ -1,0 +1,278 @@
+//! `for...of` and `for...in` lowering into explicit iterator or index loops.
+//!
+//! Input: the active lowering state and surface AST statements.
+//! Output: desugared Core IR statements for this responsibility.
+
+use crate::lower::prelude::*;
+use crate::lower::{FnCtx, LoopFrame, Lowerer};
+
+impl Lowerer<'_> {
+    /// Lowers `for (const x of iter)` / `for await (const x of iter)`.
+    pub(crate) fn lower_for_of(
+        &mut self,
+        ctx: &mut FnCtx,
+        node: NodeId,
+        for_of: &ForOfStmt,
+    ) -> Vec<CoreStmt> {
+        let unknown = TypeId::UNKNOWN;
+        let span = for_of.iterable.span;
+        let iterable = self.lower_expr(ctx, &for_of.iterable);
+
+        let iter_local = ctx.new_local();
+        let mut out = vec![CoreStmt::Let {
+            local: iter_local,
+            name: "$iter".to_string(),
+            mutable: false,
+            ty: unknown,
+            init: Some(CoreExpr {
+                kind: CoreExprKind::CallMethod {
+                    object: Box::new(iterable),
+                    method: "iterator".to_string(),
+                    optional: false,
+                    args: Vec::new(),
+                },
+                ty: unknown,
+                span,
+            }),
+        }];
+
+        let id = self.new_loop_id();
+        ctx.loops.push(LoopFrame {
+            id,
+            label: for_of.label.as_ref().map(|label| label.name.clone()),
+        });
+        ctx.loop_nodes.insert(node, id);
+        ctx.push_scope();
+
+        let next_call = CoreExpr {
+            kind: CoreExprKind::CallMethod {
+                object: Box::new(CoreExpr {
+                    kind: CoreExprKind::Local(iter_local),
+                    ty: unknown,
+                    span,
+                }),
+                method: "next".to_string(),
+                optional: false,
+                args: Vec::new(),
+            },
+            ty: unknown,
+            span,
+        };
+        let next_expr = if for_of.is_await {
+            CoreExpr {
+                kind: CoreExprKind::Await(Box::new(next_call)),
+                ty: unknown,
+                span,
+            }
+        } else {
+            next_call
+        };
+
+        let step_local = ctx.new_local();
+        let mut body = vec![CoreStmt::Let {
+            local: step_local,
+            name: "$step".to_string(),
+            mutable: false,
+            ty: unknown,
+            init: Some(next_expr),
+        }];
+
+        // `IteratorResult.Done` is variant 1; anything else yields a payload.
+        let done_test = CoreExpr {
+            kind: CoreExprKind::Binary {
+                op: CoreBinaryOp::Eq,
+                left: Box::new(CoreExpr {
+                    kind: CoreExprKind::EnumTag(Box::new(CoreExpr {
+                        kind: CoreExprKind::Local(step_local),
+                        ty: unknown,
+                        span,
+                    })),
+                    ty: self.int_type(),
+                    span,
+                }),
+                right: Box::new(CoreExpr::int(1, self.int_type(), span)),
+            },
+            ty: self.bool_type(),
+            span,
+        };
+        body.push(CoreStmt::If {
+            cond: done_test,
+            then_branch: vec![CoreStmt::Break(Some(id))],
+            else_branch: Vec::new(),
+        });
+
+        let item = CoreExpr {
+            kind: CoreExprKind::EnumField {
+                value: Box::new(CoreExpr {
+                    kind: CoreExprKind::Local(step_local),
+                    ty: unknown,
+                    span,
+                }),
+                index: 0,
+            },
+            ty: unknown,
+            span,
+        };
+        match &*for_of.target {
+            ForTarget::Variable(variable) => {
+                self.lower_binding_pattern(
+                    ctx,
+                    &variable.pattern,
+                    item,
+                    variable.kind == VariableKind::Let,
+                    &mut body,
+                );
+            }
+            ForTarget::Expr(expr) => {
+                self.lower_assign_to_expr(ctx, expr, item, &mut body);
+            }
+        }
+        body.extend(self.lower_stmt(ctx, &for_of.body));
+
+        ctx.pop_scope();
+        ctx.loops.pop();
+
+        out.push(CoreStmt::Loop {
+            id,
+            cond: None,
+            body,
+            step: Vec::new(),
+        });
+        out
+    }
+
+    /// Lowers `for (const key in object)` into an index loop over `keys()`.
+    pub(crate) fn lower_for_in(
+        &mut self,
+        ctx: &mut FnCtx,
+        node: NodeId,
+        for_in: &tsp_syntax::ast::ForInStmt,
+    ) -> Vec<CoreStmt> {
+        let unknown = TypeId::UNKNOWN;
+        let span = for_in.iterable.span;
+        let iterable = self.lower_expr(ctx, &for_in.iterable);
+        let keys_local = ctx.new_local();
+        let index_local = ctx.new_local();
+        let mut out = vec![
+            CoreStmt::Let {
+                local: keys_local,
+                name: "$keys".to_string(),
+                mutable: false,
+                ty: unknown,
+                init: Some(CoreExpr {
+                    kind: CoreExprKind::CallMethod {
+                        object: Box::new(iterable),
+                        method: "keys".to_string(),
+                        optional: false,
+                        args: Vec::new(),
+                    },
+                    ty: unknown,
+                    span,
+                }),
+            },
+            CoreStmt::Let {
+                local: index_local,
+                name: "$index".to_string(),
+                mutable: true,
+                ty: self.int_type(),
+                init: Some(CoreExpr::int(0, self.int_type(), span)),
+            },
+        ];
+
+        let id = self.new_loop_id();
+        ctx.loops.push(LoopFrame {
+            id,
+            label: for_in.label.as_ref().map(|label| label.name.clone()),
+        });
+        ctx.loop_nodes.insert(node, id);
+        ctx.push_scope();
+
+        let cond = CoreExpr {
+            kind: CoreExprKind::Binary {
+                op: CoreBinaryOp::Lt,
+                left: Box::new(CoreExpr {
+                    kind: CoreExprKind::Local(index_local),
+                    ty: self.int_type(),
+                    span,
+                }),
+                right: Box::new(CoreExpr {
+                    kind: CoreExprKind::MemberGet {
+                        object: Box::new(CoreExpr {
+                            kind: CoreExprKind::Local(keys_local),
+                            ty: unknown,
+                            span,
+                        }),
+                        member: "length".to_string(),
+                        optional: false,
+                    },
+                    ty: self.int_type(),
+                    span,
+                }),
+            },
+            ty: self.bool_type(),
+            span,
+        };
+
+        let key = CoreExpr {
+            kind: CoreExprKind::IndexGet {
+                object: Box::new(CoreExpr {
+                    kind: CoreExprKind::Local(keys_local),
+                    ty: unknown,
+                    span,
+                }),
+                index: Box::new(CoreExpr {
+                    kind: CoreExprKind::Local(index_local),
+                    ty: self.int_type(),
+                    span,
+                }),
+                optional: false,
+            },
+            ty: unknown,
+            span,
+        };
+        let mut body = Vec::new();
+        match &*for_in.target {
+            ForTarget::Variable(variable) => {
+                self.lower_binding_pattern(
+                    ctx,
+                    &variable.pattern,
+                    key,
+                    variable.kind == VariableKind::Let,
+                    &mut body,
+                );
+            }
+            ForTarget::Expr(expr) => {
+                self.lower_assign_to_expr(ctx, expr, key, &mut body);
+            }
+        }
+        body.extend(self.lower_stmt(ctx, &for_in.body));
+
+        let step = vec![CoreStmt::Assign {
+            target: CoreTarget::Local(index_local),
+            value: CoreExpr {
+                kind: CoreExprKind::Binary {
+                    op: CoreBinaryOp::IntAdd,
+                    left: Box::new(CoreExpr {
+                        kind: CoreExprKind::Local(index_local),
+                        ty: self.int_type(),
+                        span,
+                    }),
+                    right: Box::new(CoreExpr::int(1, self.int_type(), span)),
+                },
+                ty: self.int_type(),
+                span,
+            },
+        }];
+
+        ctx.pop_scope();
+        ctx.loops.pop();
+
+        out.push(CoreStmt::Loop {
+            id,
+            cond: Some(cond),
+            body,
+            step,
+        });
+        out
+    }
+}

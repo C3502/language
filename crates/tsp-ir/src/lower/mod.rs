@@ -1,0 +1,271 @@
+//! The compiler's single desugaring pass: [`SemanticModel`] -> [`CoreProgram`].
+//!
+//! Input: a fully analyzed [`SemanticModel`].
+//! Output: a [`CoreProgram`] containing only the ten core statements and the
+//! typed expression forms declared in `crate::ir`.
+//!
+//! Responsibilities are split by topic:
+//! - this file owns lowering state and drives the pass;
+//! - `declarations`, `classes`, and `members` collect declarations and allocate
+//!   stable integer handles;
+//! - `function_bodies`, `class_bodies`, and `metadata` lower bodies and module
+//!   metadata;
+//! - `stmt`, `expr`, and `pattern` lower surface syntax into core forms;
+//! - `helpers` and `support` hold shared type and parameter utilities.
+
+mod class_bodies;
+mod classes;
+mod declarations;
+mod expr;
+mod function_bodies;
+mod helpers;
+mod members;
+mod metadata;
+mod pattern;
+mod prelude;
+mod stmt;
+mod support;
+
+use self::prelude::*;
+
+/// Lexical loop frame used to resolve `break` and `continue`.
+#[derive(Clone, Debug)]
+pub(crate) struct LoopFrame {
+    pub(crate) id: LoopId,
+    pub(crate) label: Option<String>,
+}
+
+/// How the final expression statement of a lowered block delivers its value.
+///
+/// Ordinary statement blocks discard trailing values, arrow and trailing
+/// closure bodies implicitly return them, and `match` arms deliver them into
+/// the match result slot.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TailMode {
+    /// Discard the trailing value (ordinary statement position).
+    Discard,
+    /// Turn a trailing expression into `Return(Some(expr))`.
+    Return,
+    /// Store the trailing value into the given result local.
+    Assign(LocalId),
+}
+
+/// Snapshot of outer locals available to a nested closure.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OuterContext {
+    pub(crate) locals: HashMap<SymbolId, LocalId>,
+    pub(crate) name_scopes: Vec<HashMap<String, SymbolId>>,
+    pub(crate) class: Option<ClassId>,
+}
+
+/// Per-function or per-expression local lowering state.
+pub(crate) struct FnCtx {
+    pub(crate) module: ModuleId,
+    pub(crate) class: Option<ClassId>,
+    pub(crate) func: Option<FuncId>,
+    pub(crate) locals: HashMap<SymbolId, LocalId>,
+    pub(crate) next_local: u32,
+    pub(crate) name_scopes: Vec<HashMap<String, SymbolId>>,
+    pub(crate) loops: Vec<LoopFrame>,
+    pub(crate) loop_nodes: HashMap<NodeId, LoopId>,
+    pub(crate) captures: Vec<CoreCapture>,
+    pub(crate) capture_outer: Vec<LocalId>,
+    pub(crate) outer: Option<OuterContext>,
+    pub(crate) in_trailing_closure: bool,
+    /// Result slot of the innermost `match` arm being lowered; a `yield`
+    /// inside that arm delivers into this slot instead of suspending a
+    /// generator.
+    pub(crate) match_result: Option<LocalId>,
+}
+
+impl FnCtx {
+    pub(crate) fn new(module: ModuleId, class: Option<ClassId>) -> Self {
+        Self {
+            module,
+            class,
+            func: None,
+            locals: HashMap::new(),
+            next_local: 0,
+            name_scopes: vec![HashMap::new()],
+            loops: Vec::new(),
+            loop_nodes: HashMap::new(),
+            captures: Vec::new(),
+            capture_outer: Vec::new(),
+            outer: None,
+            in_trailing_closure: false,
+            match_result: None,
+        }
+    }
+
+    pub(crate) fn new_local(&mut self) -> LocalId {
+        let id = LocalId(self.next_local);
+        self.next_local += 1;
+        id
+    }
+
+    pub(crate) fn alloc_symbol_local(&mut self, symbol: SymbolId) -> LocalId {
+        if let Some(local) = self.locals.get(&symbol) {
+            return *local;
+        }
+        let local = self.new_local();
+        self.locals.insert(symbol, local);
+        local
+    }
+
+    pub(crate) fn bind_name(&mut self, name: impl Into<String>, symbol: SymbolId) {
+        if let Some(scope) = self.name_scopes.last_mut() {
+            scope.insert(name.into(), symbol);
+        }
+    }
+
+    pub(crate) fn push_scope(&mut self) {
+        self.name_scopes.push(HashMap::new());
+    }
+
+    pub(crate) fn pop_scope(&mut self) {
+        if self.name_scopes.len() > 1 {
+            self.name_scopes.pop();
+        }
+    }
+
+    pub(crate) fn lookup_name(&self, name: &str) -> Option<SymbolId> {
+        for scope in self.name_scopes.iter().rev() {
+            if let Some(symbol) = scope.get(name) {
+                return Some(*symbol);
+            }
+        }
+        if let Some(outer) = &self.outer {
+            for scope in outer.name_scopes.iter().rev() {
+                if let Some(symbol) = scope.get(name) {
+                    return Some(*symbol);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the local slot already bound to `symbol`, if any.
+    pub(crate) fn local_for_symbol(&self, symbol: SymbolId) -> Option<LocalId> {
+        self.locals.get(&symbol).copied()
+    }
+
+    /// Looks up a symbol in the enclosing function's captured outer scope.
+    pub(crate) fn outer_local_for_symbol(&self, symbol: SymbolId) -> Option<LocalId> {
+        self.outer
+            .as_ref()
+            .and_then(|outer| outer.locals.get(&symbol).copied())
+    }
+
+    pub(crate) fn snapshot_outer(&self) -> OuterContext {
+        let mut name_scopes = self.name_scopes.clone();
+        if let Some(outer) = &self.outer {
+            name_scopes.extend(outer.name_scopes.iter().cloned());
+        }
+        OuterContext {
+            locals: self.locals.clone(),
+            name_scopes,
+            class: self
+                .class
+                .or_else(|| self.outer.as_ref().and_then(|outer| outer.class)),
+        }
+    }
+}
+
+/// Stateful lowering pass.
+pub(crate) struct Lowerer<'a> {
+    pub(crate) model: &'a SemanticModel,
+    pub(crate) program: CoreProgram,
+    pub(crate) module_index: HashMap<ModuleId, usize>,
+    pub(crate) class_ids: HashMap<SymbolId, ClassId>,
+    pub(crate) enum_ids: HashMap<SymbolId, EnumId>,
+    pub(crate) enum_variant_ids: HashMap<SymbolId, (EnumId, usize)>,
+    pub(crate) global_ids: HashMap<SymbolId, GlobalId>,
+    pub(crate) global_by_name: HashMap<String, GlobalId>,
+    pub(crate) func_overloads: HashMap<(SymbolId, usize), FuncId>,
+    pub(crate) node_funcs: HashMap<(ModuleId, NodeId), FuncId>,
+    pub(crate) ctor_funcs: HashMap<(SymbolId, usize), FuncId>,
+    pub(crate) default_methods: HashMap<(SymbolId, String, usize), FuncId>,
+    pub(crate) interface_defaults: HashMap<SymbolId, Vec<(String, usize, FuncId)>>,
+    pub(crate) interface_extends: HashMap<SymbolId, Vec<SymbolId>>,
+    pub(crate) span_symbols: HashMap<Span, SymbolId>,
+    pub(crate) node_overloads: HashMap<(ModuleId, NodeId), (SymbolId, usize)>,
+    pub(crate) next_func: u32,
+    pub(crate) next_class: u32,
+    pub(crate) next_enum: u32,
+    pub(crate) next_global: u32,
+    pub(crate) next_loop: u32,
+    pub(crate) next_lambda: u32,
+    pub(crate) entry: ModuleId,
+}
+
+/// Lowers a complete semantic snapshot into shared Core IR.
+pub fn lower_program(model: &SemanticModel) -> CoreProgram {
+    let mut lowerer = Lowerer::new(model);
+    lowerer.run();
+    lowerer.program
+}
+
+impl<'a> Lowerer<'a> {
+    fn new(model: &'a SemanticModel) -> Self {
+        let graph = model.modules();
+        let entry = graph.entry;
+        Self {
+            model,
+            program: CoreProgram {
+                entry,
+                modules: Vec::new(),
+                functions: Vec::new(),
+                classes: Vec::new(),
+                enums: Vec::new(),
+                globals: Vec::new(),
+                diagnostics: model.world().diagnostics.clone(),
+            },
+            module_index: HashMap::new(),
+            class_ids: HashMap::new(),
+            enum_ids: HashMap::new(),
+            enum_variant_ids: HashMap::new(),
+            global_ids: HashMap::new(),
+            global_by_name: HashMap::new(),
+            func_overloads: HashMap::new(),
+            node_funcs: HashMap::new(),
+            ctor_funcs: HashMap::new(),
+            default_methods: HashMap::new(),
+            interface_defaults: HashMap::new(),
+            interface_extends: HashMap::new(),
+            span_symbols: HashMap::new(),
+            node_overloads: HashMap::new(),
+            next_func: 0,
+            next_class: 0,
+            next_enum: 0,
+            next_global: 0,
+            next_loop: 0,
+            next_lambda: 0,
+            entry,
+        }
+    }
+
+    fn run(&mut self) {
+        self.index_symbols();
+        self.create_modules();
+        self.collect_enums();
+        self.collect_classes();
+        self.collect_interfaces();
+        self.collect_functions();
+        self.collect_globals();
+        self.materialize_default_methods();
+
+        let modules: Vec<LoadedModule> = self
+            .model
+            .modules()
+            .iter()
+            .filter(|module| !module.is_declaration_file)
+            .cloned()
+            .collect();
+        for module in &modules {
+            self.lower_function_bodies(module);
+            self.lower_class_bodies(module);
+            self.lower_module_globals_and_init(module);
+        }
+        self.fill_module_metadata(&modules);
+    }
+}

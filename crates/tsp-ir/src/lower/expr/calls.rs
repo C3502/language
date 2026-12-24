@@ -1,0 +1,401 @@
+//! Member access, call, construction, and enum-target lowering.
+//!
+//! Input: the active lowering state and surface AST nodes.
+//! Output: typed Core IR expressions or statements for this responsibility.
+
+use crate::lower::prelude::*;
+use crate::lower::{FnCtx, Lowerer};
+
+impl Lowerer<'_> {
+    pub(crate) fn maybe_hoist(
+        &self,
+        ctx: &mut FnCtx,
+        expr: CoreExpr,
+        hoist: bool,
+        stmts: &mut Vec<CoreStmt>,
+    ) -> CoreExpr {
+        if !hoist
+            || matches!(
+                expr.kind,
+                CoreExprKind::Local(_)
+                    | CoreExprKind::This
+                    | CoreExprKind::Global(_)
+                    | CoreExprKind::Const(_)
+            )
+        {
+            return expr;
+        }
+        let temp = ctx.new_local();
+        let ty = expr.ty;
+        let span = expr.span;
+        stmts.push(CoreStmt::Let {
+            local: temp,
+            name: "$ref".to_string(),
+            mutable: false,
+            ty,
+            init: Some(expr),
+        });
+        CoreExpr {
+            kind: CoreExprKind::Local(temp),
+            ty,
+            span,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Member access, calls, and constructors
+    // ------------------------------------------------------------------
+
+    pub(crate) fn lower_member(
+        &mut self,
+        ctx: &mut FnCtx,
+        object: &Expr,
+        property: &Ident,
+        optional: bool,
+        ty: TypeId,
+        span: &Span,
+    ) -> CoreExpr {
+        if let Some(symbol) = self.enum_symbol_of_expr(ctx, object) {
+            if let Some(enum_id) = self.enum_ids.get(&symbol).copied() {
+                if let Some(variant) = self
+                    .program
+                    .enumeration(enum_id)
+                    .and_then(|item| item.variants.iter().position(|v| v.name == property.name))
+                {
+                    return CoreExpr {
+                        kind: CoreExprKind::MakeEnum {
+                            enum_id,
+                            variant,
+                            payload: Vec::new(),
+                        },
+                        ty,
+                        span: *span,
+                    };
+                }
+            }
+        }
+        let object_expr = self.lower_expr(ctx, object);
+        CoreExpr {
+            kind: CoreExprKind::MemberGet {
+                object: Box::new(object_expr),
+                member: property.name.clone(),
+                optional,
+            },
+            ty,
+            span: *span,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_call(
+        &mut self,
+        ctx: &mut FnCtx,
+        expr: &Expr,
+        callee: &Expr,
+        is_optional: bool,
+        args: &[Argument],
+        trailing_closure: Option<&BlockStmt>,
+        ty: TypeId,
+        span: &Span,
+    ) -> CoreExpr {
+        let mut core_args: Vec<CoreExpr> = args
+            .iter()
+            .map(|argument| self.lower_expr(ctx, &argument.expr))
+            .collect();
+        if let Some(block) = trailing_closure {
+            let closure = self.lower_trailing_closure(ctx, block, span);
+            core_args.push(closure);
+        }
+        if let Some((enum_id, variant)) = self.enum_variant_target(ctx, callee) {
+            return CoreExpr {
+                kind: CoreExprKind::MakeEnum {
+                    enum_id,
+                    variant,
+                    payload: core_args,
+                },
+                ty,
+                span: *span,
+            };
+        }
+        if let Some(resolved) = self.model.resolved_call(expr.id).cloned() {
+            match resolved {
+                ResolvedCall::Function {
+                    symbol,
+                    overload_index,
+                } => {
+                    if let Some(func) = self.func_overloads.get(&(symbol, overload_index)).copied()
+                    {
+                        return self.call_function_expr(func, core_args, ty, span);
+                    }
+                }
+                ResolvedCall::Method { name, .. } => {
+                    if let ExprKind::Member {
+                        object, optional, ..
+                    } = &callee.kind
+                    {
+                        let object_expr = self.lower_expr(ctx, object);
+                        return CoreExpr {
+                            kind: CoreExprKind::CallMethod {
+                                object: Box::new(object_expr),
+                                method: name,
+                                optional: *optional || is_optional,
+                                args: core_args,
+                            },
+                            ty,
+                            span: *span,
+                        };
+                    }
+                }
+                ResolvedCall::Constructor {
+                    class_symbol,
+                    overload_index,
+                } => {
+                    if let Some(class_id) = self.class_ids.get(&class_symbol).copied() {
+                        let ctor = self
+                            .ctor_funcs
+                            .get(&(class_symbol, overload_index))
+                            .copied();
+                        return CoreExpr {
+                            kind: CoreExprKind::New {
+                                class: class_id,
+                                ctor,
+                                args: core_args,
+                            },
+                            ty,
+                            span: *span,
+                        };
+                    }
+                    if let Some(kind) = self.std_builtin_for(class_symbol) {
+                        let builtin = CoreExpr {
+                            kind,
+                            ty: TypeId::UNKNOWN,
+                            span: *span,
+                        };
+                        return CoreExpr {
+                            kind: CoreExprKind::Call {
+                                callee: Box::new(builtin),
+                                args: core_args,
+                            },
+                            ty,
+                            span: *span,
+                        };
+                    }
+                }
+                ResolvedCall::OperatorProtocol { method, .. } => {
+                    let receiver = self.lower_expr(ctx, callee);
+                    return CoreExpr {
+                        kind: CoreExprKind::CallMethod {
+                            object: Box::new(receiver),
+                            method,
+                            optional: false,
+                            args: core_args,
+                        },
+                        ty,
+                        span: *span,
+                    };
+                }
+                ResolvedCall::CallableValue => {}
+            }
+        }
+        self.lower_call_fallback(ctx, callee, is_optional, core_args, ty, span)
+    }
+
+    /// Fallback call lowering for callees without a recorded resolution (for
+    /// example code in modules other than the analyzed entry module).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_call_fallback(
+        &mut self,
+        ctx: &mut FnCtx,
+        callee: &Expr,
+        is_optional: bool,
+        args: Vec<CoreExpr>,
+        ty: TypeId,
+        span: &Span,
+    ) -> CoreExpr {
+        match &callee.kind {
+            ExprKind::Paren(inner) => {
+                self.lower_call_fallback(ctx, inner, is_optional, args, ty, span)
+            }
+            ExprKind::Member {
+                object,
+                property,
+                optional,
+            } => {
+                let object_expr = self.lower_expr(ctx, object);
+                CoreExpr {
+                    kind: CoreExprKind::CallMethod {
+                        object: Box::new(object_expr),
+                        method: property.name.clone(),
+                        optional: *optional || is_optional,
+                        args,
+                    },
+                    ty,
+                    span: *span,
+                }
+            }
+            ExprKind::Ident(ident) => {
+                if let Some(symbol) = self.lookup_ident_symbol(ctx.module, callee.id, &ident.name) {
+                    if let Some(class_id) = self.class_ids.get(&symbol).copied() {
+                        let ctor = self.ctor_funcs.get(&(symbol, 0)).copied();
+                        return CoreExpr {
+                            kind: CoreExprKind::New {
+                                class: class_id,
+                                ctor,
+                                args,
+                            },
+                            ty,
+                            span: *span,
+                        };
+                    }
+                    if let Some(kind) = self.std_builtin_for(symbol) {
+                        let builtin = CoreExpr {
+                            kind,
+                            ty: TypeId::UNKNOWN,
+                            span: *span,
+                        };
+                        return CoreExpr {
+                            kind: CoreExprKind::Call {
+                                callee: Box::new(builtin),
+                                args,
+                            },
+                            ty,
+                            span: *span,
+                        };
+                    }
+                    if let Some(func) = self.function_for_symbol(symbol) {
+                        return self.call_function_expr(func, args, ty, span);
+                    }
+                }
+                let callee_expr = self.lower_expr(ctx, callee);
+                CoreExpr {
+                    kind: CoreExprKind::Call {
+                        callee: Box::new(callee_expr),
+                        args,
+                    },
+                    ty,
+                    span: *span,
+                }
+            }
+            _ => {
+                let callee_expr = self.lower_expr(ctx, callee);
+                CoreExpr {
+                    kind: CoreExprKind::Call {
+                        callee: Box::new(callee_expr),
+                        args,
+                    },
+                    ty,
+                    span: *span,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn call_function_expr(
+        &self,
+        func: FuncId,
+        args: Vec<CoreExpr>,
+        ty: TypeId,
+        span: &Span,
+    ) -> CoreExpr {
+        CoreExpr {
+            kind: CoreExprKind::Call {
+                callee: Box::new(CoreExpr {
+                    kind: CoreExprKind::FuncRef(func),
+                    ty: TypeId::UNKNOWN,
+                    span: *span,
+                }),
+                args,
+            },
+            ty,
+            span: *span,
+        }
+    }
+
+    /// Returns `(EnumId, variant index)` when `callee` constructs a variant.
+    pub(crate) fn enum_variant_target(
+        &self,
+        ctx: &FnCtx,
+        callee: &Expr,
+    ) -> Option<(EnumId, usize)> {
+        match &callee.kind {
+            ExprKind::Paren(inner) => self.enum_variant_target(ctx, inner),
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                let symbol = self.enum_symbol_of_expr(ctx, object)?;
+                let enum_id = self.enum_ids.get(&symbol).copied()?;
+                let variant = self
+                    .program
+                    .enumeration(enum_id)?
+                    .variants
+                    .iter()
+                    .position(|variant| variant.name == property.name)?;
+                Some((enum_id, variant))
+            }
+            ExprKind::Ident(ident) => {
+                let symbol = self.resolve_value_symbol(ctx, callee.id, &ident.name)?;
+                if let Some(pair) = self.enum_variant_ids.get(&symbol) {
+                    return Some(*pair);
+                }
+                let enum_id = self.enum_ids.get(&symbol).copied()?;
+                let variant = self
+                    .program
+                    .enumeration(enum_id)?
+                    .variants
+                    .iter()
+                    .position(|variant| variant.name == ident.name)?;
+                Some((enum_id, variant))
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolves an expression naming an enum type in value position.
+    pub(crate) fn enum_symbol_of_expr(&self, ctx: &FnCtx, expr: &Expr) -> Option<SymbolId> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.enum_symbol_of_expr(ctx, inner),
+            ExprKind::Ident(ident) => {
+                if let Some(symbol) = ctx.lookup_name(&ident.name) {
+                    if self.enum_ids.contains_key(&symbol) {
+                        return Some(symbol);
+                    }
+                }
+                if let Some(symbol) = self.lookup_ident_symbol(ctx.module, expr.id, &ident.name) {
+                    if self.enum_ids.contains_key(&symbol) {
+                        return Some(symbol);
+                    }
+                }
+                self.program
+                    .enums
+                    .iter()
+                    .find(|item| item.name == ident.name)
+                    .map(|item| item.symbol)
+            }
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                let parent = self.enum_symbol_of_namespace(ctx, object)?;
+                let symbol = self
+                    .model
+                    .symbols()
+                    .lookup_member_in_namespace(parent, &property.name)?;
+                self.enum_ids.contains_key(&symbol).then_some(symbol)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn enum_symbol_of_namespace(&self, ctx: &FnCtx, expr: &Expr) -> Option<SymbolId> {
+        match &expr.kind {
+            ExprKind::Ident(ident) => {
+                let symbol = self.resolve_value_symbol(ctx, expr.id, &ident.name)?;
+                matches!(
+                    self.model.symbols().symbol(symbol).kind,
+                    SymbolKind::Namespace | SymbolKind::Enum
+                )
+                .then_some(symbol)
+            }
+            _ => None,
+        }
+    }
+}

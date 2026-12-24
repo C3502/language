@@ -30,6 +30,15 @@ fn main() -> ExitCode {
                 ),
         )
         .subcommand(
+            Command::new("ir")
+                .about("Lower a TSP file to desugared Core IR and print the readable dump")
+                .arg(
+                    Arg::new("file")
+                        .required(true)
+                        .help("Path to the source file"),
+                ),
+        )
+        .subcommand(
             Command::new("parse")
                 .about("Parse a TSP source file")
                 .arg(
@@ -56,6 +65,7 @@ fn main() -> ExitCode {
     match command {
         "lex" => lex_file(Path::new(file)),
         "check" => check_file(Path::new(file)),
+        "ir" => ir_file(Path::new(file)),
         "parse" => parse_file(Path::new(file), sub.get_flag("debug-ast")),
         _ => unreachable!("clap only accepts known subcommands"),
     }
@@ -153,6 +163,27 @@ fn check_file(path: &Path) -> ExitCode {
         model.symbols().symbol_count(),
         model.checked().expr_types.len()
     );
+    ExitCode::SUCCESS
+}
+
+/// Lowers `path` to Core IR and prints its human-readable dump.
+fn ir_file(path: &Path) -> ExitCode {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file(path) {
+        Ok(model) => model,
+        Err(error) => {
+            eprintln!("error: failed to read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if model.has_errors() {
+        let diagnostics = model.diagnostics();
+        eprintln!("{}", render_all(&diagnostics, model.sources()));
+        return ExitCode::FAILURE;
+    }
+
+    let program = tsp_ir::lower_program(&model);
+    print!("{}", tsp_ir::format_program(&program));
     ExitCode::SUCCESS
 }
 

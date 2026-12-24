@@ -1,0 +1,258 @@
+//! Class body lowering: fields, constructors, methods, and static blocks.
+//!
+//! Input: the analyzed semantic model and lowering state held by [`Lowerer`].
+//! Output: desugared Core IR declarations, expressions, or statements.
+
+use super::prelude::*;
+use super::{FnCtx, Lowerer, TailMode};
+
+impl Lowerer<'_> {
+    pub(crate) fn lower_class_bodies(&mut self, module: &LoadedModule) {
+        for item in &module.ast.items {
+            if let ModuleItem::Statement(statement) = item {
+                self.lower_class_statement(module.id, statement);
+            }
+        }
+    }
+
+    pub(crate) fn lower_class_statement(&mut self, module: ModuleId, statement: &Statement) {
+        if let StmtKind::Decl(declaration) = &statement.kind {
+            match declaration.as_ref() {
+                AstDeclaration::Class(class) => self.lower_class(module, class),
+                AstDeclaration::Namespace(namespace) => {
+                    for item in &namespace.items {
+                        if let NamespaceItem::Statement(inner) = item {
+                            self.lower_class_statement(module, inner);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn lower_class(&mut self, module: ModuleId, class: &ClassDeclaration) {
+        let Some(name) = &class.name else {
+            return;
+        };
+        let Some(symbol) = self.symbol_at_span(module, name.span) else {
+            return;
+        };
+        let Some(class_id) = self.class_ids.get(&symbol).copied() else {
+            return;
+        };
+        let mut method_counts: HashMap<(String, bool), usize> = HashMap::new();
+        for member in &class.members {
+            if let ClassMember::Method {
+                is_static,
+                name: member_name,
+                ..
+            } = member
+            {
+                *method_counts
+                    .entry((member_name.name.clone(), *is_static))
+                    .or_insert(0) += 1;
+            }
+        }
+        let mut method_ordinals: HashMap<(String, bool), usize> = HashMap::new();
+        let mut ctor_ordinal = 0usize;
+        let mut static_block_index = 0usize;
+        let mut default_field_map: HashMap<String, bool> = HashMap::new();
+
+        for member in &class.members {
+            match member {
+                ClassMember::Field {
+                    is_static,
+                    name: field_name,
+                    default,
+                    span,
+                    ..
+                } => {
+                    if let Some(expr) = default {
+                        let mut ctx = FnCtx::new(module, Some(class_id));
+                        let mut frame_ctx = FnCtx::new(module, Some(class_id));
+                        std::mem::swap(&mut ctx, &mut frame_ctx);
+                        let lowered = self.lower_expr(&mut ctx, expr);
+                        if let Some(core) = self.program.classes.get_mut(class_id.0 as usize) {
+                            if let Some(field) = core.fields.iter_mut().find(|field| {
+                                field.name == field_name.name && field.is_static == *is_static
+                            }) {
+                                field.default = Some(lowered);
+                            }
+                        }
+                        default_field_map.insert(field_name.name.clone(), true);
+                    }
+                    let _ = span;
+                }
+                ClassMember::Method {
+                    is_static,
+                    name: member_name,
+                    params,
+                    body,
+                    is_async,
+                    is_generator,
+                    span,
+                    ..
+                } => {
+                    let key = (member_name.name.clone(), *is_static);
+                    let ordinal = *method_ordinals.get(&key).unwrap_or(&0);
+                    method_ordinals.insert(key.clone(), ordinal + 1);
+                    let mangled = if method_counts.get(&key).copied().unwrap_or(1) > 1 {
+                        format!("{}.{}${}", name.name, member_name.name, ordinal)
+                    } else {
+                        format!("{}.{}", name.name, member_name.name)
+                    };
+                    let Some(func_id) = self
+                        .program
+                        .functions
+                        .iter()
+                        .find(|func| func.mangled_name == mangled)
+                        .map(|func| func.id)
+                    else {
+                        continue;
+                    };
+                    let mut ctx = FnCtx::new(module, Some(class_id));
+                    ctx.func = Some(func_id);
+                    let (core_params, mut prologue) = self.lower_params(&mut ctx, params);
+                    if let Some(body) = body {
+                        let mut body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
+                        prologue.append(&mut body_stmts);
+                    } else {
+                        prologue.push(CoreStmt::Trap {
+                            message: "abstract method has no body".to_string(),
+                            span: *span,
+                        });
+                    }
+                    let core = &mut self.program.functions[func_id.0 as usize];
+                    core.params = core_params;
+                    core.captures = ctx.captures;
+                    core.body = prologue;
+                    core.is_async = *is_async;
+                    core.is_generator = *is_generator;
+                }
+                ClassMember::Getter {
+                    is_static,
+                    name: getter_name,
+                    body,
+                    span,
+                    ..
+                } => {
+                    let mangled = format!("{}.get_{}", name.name, getter_name.name);
+                    let Some(func_id) = self
+                        .program
+                        .functions
+                        .iter()
+                        .find(|func| func.mangled_name == mangled)
+                        .map(|func| func.id)
+                    else {
+                        continue;
+                    };
+                    let mut ctx = FnCtx::new(module, Some(class_id));
+                    ctx.func = Some(func_id);
+                    if let Some(body) = body {
+                        let body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
+                        let core = &mut self.program.functions[func_id.0 as usize];
+                        core.body = body_stmts;
+                    }
+                    let _ = (is_static, span);
+                }
+                ClassMember::Setter {
+                    name: setter_name,
+                    body,
+                    param,
+                    span,
+                    ..
+                } => {
+                    let mangled = format!("{}.set_{}", name.name, setter_name.name);
+                    let Some(func_id) = self
+                        .program
+                        .functions
+                        .iter()
+                        .find(|func| func.mangled_name == mangled)
+                        .map(|func| func.id)
+                    else {
+                        continue;
+                    };
+                    let mut ctx = FnCtx::new(module, Some(class_id));
+                    ctx.func = Some(func_id);
+                    let (core_params, mut prologue) =
+                        self.lower_params(&mut ctx, std::slice::from_ref(param.as_ref()));
+                    if let Some(body) = body {
+                        let mut body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
+                        prologue.append(&mut body_stmts);
+                    }
+                    let core = &mut self.program.functions[func_id.0 as usize];
+                    core.params = core_params;
+                    core.body = prologue;
+                    core.span = *span;
+                }
+                ClassMember::Constructor {
+                    params, body, span, ..
+                } => {
+                    let ordinal = ctor_ordinal;
+                    ctor_ordinal += 1;
+                    let Some(func_id) = self.ctor_funcs.get(&(symbol, ordinal)).copied() else {
+                        continue;
+                    };
+                    let mut ctx = FnCtx::new(module, Some(class_id));
+                    ctx.func = Some(func_id);
+                    let (core_params, mut prologue) = self.lower_params(&mut ctx, params);
+                    for param in params {
+                        if param.access.is_some() {
+                            if let BindingPattern::Ident {
+                                name: param_name, ..
+                            } = &param.pattern
+                            {
+                                if let Some(symbol) = self.symbol_at_span(module, param_name.span) {
+                                    if let Some(local) = ctx.locals.get(&symbol).copied() {
+                                        prologue.push(CoreStmt::Assign {
+                                            target: CoreTarget::Member {
+                                                object: CoreExpr {
+                                                    kind: CoreExprKind::This,
+                                                    ty: TypeId::UNKNOWN,
+                                                    span: param.span,
+                                                },
+                                                member: param_name.name.clone(),
+                                            },
+                                            value: CoreExpr {
+                                                kind: CoreExprKind::Local(local),
+                                                ty: core_params
+                                                    .iter()
+                                                    .find(|core| core.local == local)
+                                                    .map(|core| core.ty)
+                                                    .unwrap_or(TypeId::UNKNOWN),
+                                                span: param_name.span,
+                                            },
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(body) = body {
+                        let mut body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
+                        prologue.append(&mut body_stmts);
+                    }
+                    let core = &mut self.program.functions[func_id.0 as usize];
+                    core.params = core_params;
+                    core.body = prologue;
+                    core.span = *span;
+                }
+                ClassMember::StaticBlock { body, span } => {
+                    let mut ctx = FnCtx::new(module, Some(class_id));
+                    let block = self.lower_block(&mut ctx, body, TailMode::Discard);
+                    if let Some(core) = self.program.classes.get_mut(class_id.0 as usize) {
+                        if static_block_index < core.static_blocks.len() {
+                            core.static_blocks[static_block_index] = block;
+                        } else {
+                            core.static_blocks.push(block);
+                        }
+                    }
+                    static_block_index += 1;
+                    let _ = span;
+                }
+            }
+        }
+        let _ = default_field_map;
+    }
+}

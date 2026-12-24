@@ -1,0 +1,397 @@
+//! Class and interface declaration collection.
+//!
+//! Input: the analyzed semantic model and lowering state held by [`Lowerer`].
+//! Output: desugared Core IR declarations, expressions, or statements.
+
+use super::prelude::*;
+use super::Lowerer;
+
+impl Lowerer<'_> {
+    pub(crate) fn collect_classes(&mut self) {
+        let modules: Vec<LoadedModule> = self
+            .model
+            .modules()
+            .iter()
+            .filter(|module| !module.is_declaration_file)
+            .cloned()
+            .collect();
+        for module in &modules {
+            for item in &module.ast.items {
+                if let ModuleItem::Statement(statement) = item {
+                    self.collect_class_statement(module.id, statement);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn collect_class_statement(&mut self, module: ModuleId, statement: &Statement) {
+        if let StmtKind::Decl(declaration) = &statement.kind {
+            match declaration.as_ref() {
+                AstDeclaration::Class(class) => self.collect_class(module, class),
+                AstDeclaration::Namespace(namespace) => {
+                    for item in &namespace.items {
+                        if let NamespaceItem::Statement(inner) = item {
+                            self.collect_class_statement(module, inner);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn collect_class(&mut self, module: ModuleId, class: &ClassDeclaration) {
+        let Some(name) = &class.name else {
+            return;
+        };
+        let Some(symbol) = self.symbol_at_span(module, name.span) else {
+            return;
+        };
+        let id = ClassId(self.next_class);
+        self.next_class += 1;
+        self.class_ids.insert(symbol, id);
+
+        let info = self.model.registry().class(symbol).cloned();
+        let base_symbol = info
+            .as_ref()
+            .and_then(|info| info.base_class)
+            .and_then(|ty| self.nominal_symbol(ty));
+        let base = base_symbol.and_then(|symbol| self.class_ids.get(&symbol).copied());
+        let interfaces: Vec<SymbolId> = info
+            .as_ref()
+            .map(|info| {
+                info.implements
+                    .iter()
+                    .filter_map(|ty| self.nominal_symbol(*ty))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut fields = Vec::new();
+        let mut methods = Vec::new();
+        let mut constructors = Vec::new();
+        let mut static_blocks_count = 0usize;
+
+        for member in &class.members {
+            match member {
+                ClassMember::Field {
+                    is_static,
+                    is_readonly,
+                    name: field_name,
+                    ..
+                } => {
+                    let field_symbol = self.symbol_at_span(module, field_name.span);
+                    let ty = field_symbol
+                        .and_then(|symbol| self.model.type_of_symbol(symbol))
+                        .unwrap_or(TypeId::UNKNOWN);
+                    fields.push(CoreField {
+                        name: field_name.name.clone(),
+                        ty,
+                        is_static: *is_static,
+                        is_readonly: *is_readonly,
+                        default: None,
+                    });
+                }
+                ClassMember::Method { .. } => {}
+                ClassMember::Getter {
+                    name: getter_name, ..
+                } => {
+                    // Getters are exposed as `get_<name>` methods; the
+                    // evaluator's MemberGet checks for the matching getter.
+                    let _ = getter_name;
+                }
+                ClassMember::Setter { .. } => {}
+                ClassMember::Constructor { params, .. } => {
+                    for param in params {
+                        if let Some(access) = param.access {
+                            let _ = access;
+                            if let BindingPattern::Ident {
+                                name: param_name, ..
+                            } = &param.pattern
+                            {
+                                if !fields.iter().any(|field| field.name == param_name.name) {
+                                    let ty = self
+                                        .symbol_at_span(module, param_name.span)
+                                        .and_then(|symbol| self.model.type_of_symbol(symbol))
+                                        .unwrap_or(TypeId::UNKNOWN);
+                                    fields.push(CoreField {
+                                        name: param_name.name.clone(),
+                                        ty,
+                                        is_static: false,
+                                        is_readonly: param.is_readonly,
+                                        default: None,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                ClassMember::StaticBlock { .. } => {
+                    static_blocks_count += 1;
+                }
+            }
+        }
+
+        let mut method_counts: HashMap<(String, bool), usize> = HashMap::new();
+        for member in &class.members {
+            if let ClassMember::Method {
+                is_static,
+                name: member_name,
+                ..
+            } = member
+            {
+                *method_counts
+                    .entry((member_name.name.clone(), *is_static))
+                    .or_insert(0) += 1;
+            }
+        }
+        let mut method_ordinals: HashMap<(String, bool), usize> = HashMap::new();
+        let ctor_count = class
+            .members
+            .iter()
+            .filter(|member| matches!(member, ClassMember::Constructor { .. }))
+            .count();
+
+        let mut next_ctor = 0usize;
+        for member in &class.members {
+            match member {
+                ClassMember::Method {
+                    is_static,
+                    is_abstract,
+                    is_async,
+                    is_generator,
+                    name: member_name,
+                    body,
+                    span,
+                    ..
+                } => {
+                    let key = (member_name.name.clone(), *is_static);
+                    let total = method_counts.get(&key).copied().unwrap_or(1);
+                    let ordinal = *method_ordinals.get(&key).unwrap_or(&0);
+                    method_ordinals.insert(key.clone(), ordinal + 1);
+                    let mangled = if total > 1 {
+                        format!("{}.{}${}", name.name, member_name.name, ordinal)
+                    } else {
+                        format!("{}.{}", name.name, member_name.name)
+                    };
+                    let func = self.alloc_function(member_name.name.clone(), mangled, *span);
+                    let symbol = self.symbol_at_span(module, member_name.span);
+                    {
+                        let core = &mut self.program.functions[func.0 as usize];
+                        core.symbol = symbol;
+                        core.is_async = *is_async;
+                        core.is_generator = *is_generator;
+                    }
+                    methods.push(CoreMethod {
+                        func,
+                        name: member_name.name.clone(),
+                        is_static: *is_static,
+                        is_abstract: *is_abstract || body.is_none(),
+                    });
+                }
+                ClassMember::Getter {
+                    is_static,
+                    is_abstract,
+                    name: getter_name,
+                    body,
+                    span,
+                    ..
+                } => {
+                    let mangled = format!("{}.get_{}", name.name, getter_name.name);
+                    let func = self.alloc_function(getter_name.name.clone(), mangled, *span);
+                    self.program.functions[func.0 as usize].symbol =
+                        self.symbol_at_span(module, getter_name.span);
+                    methods.push(CoreMethod {
+                        func,
+                        name: format!("get_{}", getter_name.name),
+                        is_static: *is_static,
+                        is_abstract: *is_abstract || body.is_none(),
+                    });
+                }
+                ClassMember::Setter {
+                    is_static,
+                    is_abstract,
+                    name: setter_name,
+                    body,
+                    span,
+                    ..
+                } => {
+                    let mangled = format!("{}.set_{}", name.name, setter_name.name);
+                    let func = self.alloc_function(setter_name.name.clone(), mangled, *span);
+                    self.program.functions[func.0 as usize].symbol =
+                        self.symbol_at_span(module, setter_name.span);
+                    methods.push(CoreMethod {
+                        func,
+                        name: format!("set_{}", setter_name.name),
+                        is_static: *is_static,
+                        is_abstract: *is_abstract || body.is_none(),
+                    });
+                }
+                ClassMember::Constructor { span, .. } => {
+                    let ordinal = next_ctor;
+                    next_ctor += 1;
+                    let mangled = if ctor_count > 1 {
+                        format!("{}.constructor${ordinal}", name.name)
+                    } else {
+                        format!("{}.constructor", name.name)
+                    };
+                    let func = self.alloc_function("constructor".to_string(), mangled, *span);
+                    constructors.push(func);
+                    self.ctor_funcs.insert((symbol, ordinal), func);
+                }
+                _ => {}
+            }
+        }
+
+        self.program.classes.push(CoreClass {
+            id,
+            symbol,
+            name: name.name.clone(),
+            base,
+            interfaces,
+            fields,
+            constructors,
+            methods,
+            default_methods: Vec::new(),
+            static_blocks: vec![Vec::new(); static_blocks_count],
+        });
+        if let Some(index) = self.module_index(module) {
+            self.program.modules[index].classes.push(id);
+        }
+    }
+
+    pub(crate) fn collect_interfaces(&mut self) {
+        let modules: Vec<LoadedModule> = self
+            .model
+            .modules()
+            .iter()
+            .filter(|module| !module.is_declaration_file)
+            .cloned()
+            .collect();
+        for module in &modules {
+            for item in &module.ast.items {
+                if let ModuleItem::Statement(statement) = item {
+                    self.collect_interface_statement(module.id, statement);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn collect_interface_statement(&mut self, module: ModuleId, statement: &Statement) {
+        if let StmtKind::Decl(declaration) = &statement.kind {
+            match declaration.as_ref() {
+                AstDeclaration::Interface(interface) => {
+                    self.collect_interface(module, interface);
+                }
+                AstDeclaration::Namespace(namespace) => {
+                    for item in &namespace.items {
+                        if let NamespaceItem::Statement(inner) = item {
+                            self.collect_interface_statement(module, inner);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn collect_interface(&mut self, module: ModuleId, interface: &InterfaceDeclaration) {
+        let Some(symbol) = self.symbol_at_span(module, interface.name.span) else {
+            return;
+        };
+        let mut extends = Vec::new();
+        for ty in &interface.extends {
+            if let Some(base) = self.type_ref_symbol(module, ty) {
+                extends.push(base);
+            }
+        }
+        self.interface_extends.insert(symbol, extends);
+
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for member in &interface.members {
+            if let InterfaceMember::Method {
+                is_default: true,
+                name,
+                ..
+            } = member
+            {
+                *counts.entry(name.name.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut ordinals: HashMap<String, usize> = HashMap::new();
+        for member in &interface.members {
+            match member {
+                InterfaceMember::Method {
+                    is_default: true,
+                    name,
+                    body: Some(_),
+                    span,
+                    ..
+                } => {
+                    let ordinal = *ordinals.get(&name.name).unwrap_or(&0);
+                    ordinals.insert(name.name.clone(), ordinal + 1);
+                    let total = counts.get(&name.name).copied().unwrap_or(1);
+                    let mangled = if total > 1 {
+                        format!("{}.{}${}", interface.name.name, name.name, ordinal)
+                    } else {
+                        format!("{}.{}", interface.name.name, name.name)
+                    };
+                    let func = self.alloc_function(name.name.clone(), mangled, *span);
+                    self.program.functions[func.0 as usize].symbol =
+                        self.symbol_at_span(module, name.span);
+                    self.default_methods
+                        .insert((symbol, name.name.clone(), ordinal), func);
+                    self.interface_defaults.entry(symbol).or_default().push((
+                        name.name.clone(),
+                        ordinal,
+                        func,
+                    ));
+                    if let Some(index) = self.module_index(module) {
+                        self.program.modules[index].functions.push(func);
+                    }
+                }
+                InterfaceMember::Getter {
+                    is_default: true,
+                    name,
+                    body: Some(_),
+                    span,
+                    ..
+                } => {
+                    let mangled = format!("{}.get_{}", interface.name.name, name.name);
+                    let func = self.alloc_function(name.name.clone(), mangled, *span);
+                    self.default_methods
+                        .insert((symbol, format!("get_{}", name.name), 0), func);
+                    self.interface_defaults.entry(symbol).or_default().push((
+                        format!("get_{}", name.name),
+                        0,
+                        func,
+                    ));
+                    if let Some(index) = self.module_index(module) {
+                        self.program.modules[index].functions.push(func);
+                    }
+                }
+                InterfaceMember::Setter {
+                    is_default: true,
+                    name,
+                    body: Some(_),
+                    span,
+                    ..
+                } => {
+                    let mangled = format!("{}.set_{}", interface.name.name, name.name);
+                    let func = self.alloc_function(name.name.clone(), mangled, *span);
+                    self.default_methods
+                        .insert((symbol, format!("set_{}", name.name), 0), func);
+                    self.interface_defaults.entry(symbol).or_default().push((
+                        format!("set_{}", name.name),
+                        0,
+                        func,
+                    ));
+                    if let Some(index) = self.module_index(module) {
+                        self.program.modules[index].functions.push(func);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}

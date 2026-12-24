@@ -1,0 +1,232 @@
+//! Declaration collection: modules, enums, and symbol indexing.
+//!
+//! Input: the analyzed semantic model and lowering state held by [`Lowerer`].
+//! Output: desugared Core IR declarations, expressions, or statements.
+
+use super::prelude::*;
+use super::support::{decode_string_literal, parse_int_literal};
+use super::Lowerer;
+
+impl Lowerer<'_> {
+    pub(crate) fn index_symbols(&mut self) {
+        let symbols = self.model.symbols();
+        for symbol in symbols.iter_symbols() {
+            self.span_symbols
+                .entry(symbol.decl_span)
+                .or_insert(symbol.id);
+            if symbol.kind == SymbolKind::Function {
+                for (index, node) in symbol.overloads.iter().enumerate() {
+                    self.node_overloads
+                        .insert((symbol.module, *node), (symbol.id, index));
+                }
+            }
+            if symbol.kind == SymbolKind::EnumMember {
+                if let Some(enum_symbol) = self.enum_parent_of(symbol.id) {
+                    if let Some(enum_id) = self.enum_ids.get(&enum_symbol).copied() {
+                        let index = self
+                            .enum_variant_index(enum_symbol, &symbol.name)
+                            .unwrap_or(0);
+                        self.enum_variant_ids.insert(symbol.id, (enum_id, index));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Finds the parent enum symbol of an `EnumMember` symbol.
+    pub(crate) fn enum_parent_of(&self, member: SymbolId) -> Option<SymbolId> {
+        let symbols = self.model.symbols();
+        for symbol in symbols.iter_symbols() {
+            if symbol.kind != SymbolKind::Enum {
+                continue;
+            }
+            let Some(scope) = symbol.namespace_scope else {
+                continue;
+            };
+            let scope = symbols.scope(scope);
+            if scope.value_bindings.values().any(|id| *id == member) {
+                return Some(symbol.id);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn enum_variant_index(&self, enum_symbol: SymbolId, name: &str) -> Option<usize> {
+        let info = self.model.registry().enumeration(enum_symbol)?;
+        info.variants
+            .iter()
+            .position(|variant| variant.name == name)
+    }
+
+    pub(crate) fn create_modules(&mut self) {
+        let graph: &ModuleGraph = self.model.modules();
+        for module in graph.iter() {
+            if module.is_declaration_file {
+                continue;
+            }
+            let index = self.program.modules.len();
+            self.module_index.insert(module.id, index);
+            self.program.modules.push(CoreModule {
+                id: module.id,
+                path: module.path.clone(),
+                is_stdlib: module.is_stdlib,
+                imports: Vec::new(),
+                exports: Vec::new(),
+                init_stmts: Vec::new(),
+                functions: Vec::new(),
+                classes: Vec::new(),
+                enums: Vec::new(),
+                globals: Vec::new(),
+            });
+        }
+    }
+
+    pub(crate) fn module_index(&self, module: ModuleId) -> Option<usize> {
+        self.module_index.get(&module).copied()
+    }
+
+    pub(crate) fn symbol_at_span(&self, module: ModuleId, span: Span) -> Option<SymbolId> {
+        self.span_symbols
+            .get(&span)
+            .copied()
+            .filter(|symbol| self.model.symbols().symbol(*symbol).module == module)
+    }
+
+    pub(crate) fn alloc_function(&mut self, name: String, mangled: String, span: Span) -> FuncId {
+        let id = FuncId(self.next_func);
+        self.next_func += 1;
+        self.program.functions.push(CoreFunction {
+            id,
+            symbol: None,
+            name,
+            mangled_name: mangled,
+            is_async: false,
+            is_generator: false,
+            params: Vec::new(),
+            captures: Vec::new(),
+            body: Vec::new(),
+            return_type: TypeId::UNKNOWN,
+            span,
+        });
+        id
+    }
+
+    // ------------------------------------------------------------------
+    // Enum, class, interface, function, and global collection
+    // ------------------------------------------------------------------
+
+    pub(crate) fn collect_enums(&mut self) {
+        let modules: Vec<LoadedModule> = self
+            .model
+            .modules()
+            .iter()
+            .filter(|module| !module.is_declaration_file)
+            .cloned()
+            .collect();
+        for module in &modules {
+            for item in &module.ast.items {
+                if let ModuleItem::Statement(statement) = item {
+                    self.collect_enum_statement(module.id, statement);
+                }
+            }
+        }
+        // Enum-member symbols are indexed after enum ids exist.
+        self.index_enum_variants();
+    }
+
+    pub(crate) fn collect_enum_statement(&mut self, module: ModuleId, statement: &Statement) {
+        if let StmtKind::Decl(declaration) = &statement.kind {
+            if let AstDeclaration::Enum(enumeration) = declaration.as_ref() {
+                self.collect_enum(module, enumeration);
+            }
+            if let AstDeclaration::Namespace(namespace) = declaration.as_ref() {
+                for item in &namespace.items {
+                    if let NamespaceItem::Statement(inner) = item {
+                        self.collect_enum_statement(module, inner);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn collect_enum(&mut self, module: ModuleId, enumeration: &EnumDeclaration) {
+        let Some(symbol) = self.symbol_at_span(module, enumeration.name.span) else {
+            return;
+        };
+        let id = EnumId(self.next_enum);
+        self.next_enum += 1;
+        self.enum_ids.insert(symbol, id);
+        let is_tagged = matches!(enumeration.body, EnumBody::Tagged(_));
+        let mut variants = Vec::new();
+        let mut next_const: Option<i64> = Some(0);
+        match &enumeration.body {
+            EnumBody::Constant(members) => {
+                for member in members {
+                    let value = match &member.value {
+                        Some(EnumConstantValue::Int { negative, raw }) => {
+                            let parsed = parse_int_literal(raw).unwrap_or(0);
+                            let value = if *negative { -parsed } else { parsed };
+                            next_const = Some(value + 1);
+                            Some(CoreConst::Int(value))
+                        }
+                        Some(EnumConstantValue::String(raw)) => {
+                            next_const = None;
+                            Some(CoreConst::String(decode_string_literal(raw)))
+                        }
+                        None => {
+                            let value = next_const.map(CoreConst::Int);
+                            if let Some(CoreConst::Int(value)) = &value {
+                                next_const = Some(value + 1);
+                            }
+                            value
+                        }
+                    };
+                    variants.push(CoreEnumVariant {
+                        name: member.name.name.clone(),
+                        const_value: value,
+                        payload_len: 0,
+                    });
+                }
+            }
+            EnumBody::Tagged(members) => {
+                for member in members {
+                    variants.push(CoreEnumVariant {
+                        name: member.name.name.clone(),
+                        const_value: None,
+                        payload_len: member.params.len(),
+                    });
+                }
+            }
+        }
+        self.program.enums.push(CoreEnum {
+            id,
+            symbol,
+            name: enumeration.name.name.clone(),
+            is_tagged,
+            variants,
+        });
+        if let Some(index) = self.module_index(module) {
+            self.program.modules[index].enums.push(id);
+        }
+    }
+
+    pub(crate) fn index_enum_variants(&mut self) {
+        let symbols: Vec<tsp_sema::symbol::Symbol> =
+            self.model.symbols().iter_symbols().cloned().collect();
+        for symbol in symbols {
+            if symbol.kind != SymbolKind::EnumMember {
+                continue;
+            }
+            let Some(enum_symbol) = self.enum_parent_of(symbol.id) else {
+                continue;
+            };
+            let Some(enum_id) = self.enum_ids.get(&enum_symbol).copied() else {
+                continue;
+            };
+            let Some(index) = self.enum_variant_index(enum_symbol, &symbol.name) else {
+                continue;
+            };
+            self.enum_variant_ids.insert(symbol.id, (enum_id, index));
+        }
+    }
+}
