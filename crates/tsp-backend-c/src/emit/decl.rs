@@ -513,6 +513,9 @@ pub(crate) fn emit_module_init(
 pub(crate) fn emit_forward_declarations(emitter: &CEmitter) -> String {
     let mut out = String::new();
     for func in &emitter.program.functions {
+        if func.is_macro {
+            continue;
+        }
         out.push_str(&format!(
             "TspValue {}(TspValue self, TspClosure *closure, uint32_t argc, TspValue *args);\n",
             emitter.func_c_name(func.id)

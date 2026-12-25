@@ -206,7 +206,7 @@ pub fn lower_program(model: &SemanticModel) -> CoreProgram {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(model: &'a SemanticModel) -> Self {
+    pub(crate) fn new(model: &'a SemanticModel) -> Self {
         let graph = model.modules();
         let entry = graph.entry;
         Self {
@@ -244,7 +244,35 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn run(&mut self) {
+    /// Creates a lowering state prepared for compile-time macro expansion.
+    ///
+    /// Macro bodies only read declarations and lazily initialized globals, so
+    /// module initialization statements are discarded to keep compile-time
+    /// evaluation from running top-level program code.
+    pub(crate) fn for_expansion(model: &'a SemanticModel) -> Self {
+        let mut lowerer = Self::new(model);
+        lowerer.run();
+        for module in &mut lowerer.program.modules {
+            module.init_stmts.clear();
+            module.globals.clear();
+        }
+        lowerer
+    }
+
+    /// Lowers one standalone expression in a module scope without attaching it
+    /// to a function body. Used to evaluate macro annotation arguments through
+    /// the unified evaluator.
+    pub(crate) fn lower_standalone_expr(&mut self, module: ModuleId, expr: &Expr) -> CoreExpr {
+        let mut ctx = FnCtx::new(module, None);
+        self.lower_expr(&mut ctx, expr)
+    }
+
+    /// Consumes the lowering state and returns the finished Core program.
+    pub(crate) fn into_program(self) -> CoreProgram {
+        self.program
+    }
+
+    pub(crate) fn run(&mut self) {
         self.index_symbols();
         self.create_modules();
         self.collect_enums();

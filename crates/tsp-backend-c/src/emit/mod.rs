@@ -387,6 +387,9 @@ impl<'a> CEmitter<'a> {
 
         let functions = self.program.functions.clone();
         for func in &functions {
+            if func.is_macro {
+                continue;
+            }
             let code = decl::emit_function(&mut self, func);
             functions_code.push_str(&code);
             functions_code.push('\n');

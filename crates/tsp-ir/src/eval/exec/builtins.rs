@@ -24,6 +24,24 @@ impl Evaluator<'_> {
             ("Number" | "Int" | "Float", "MIN_SAFE_INTEGER") => {
                 Some(RuntimeValue::Int(-9_007_199_254_740_991))
             }
+            ("DiagnosticSeverity", "Info") => Some(RuntimeValue::Int(0)),
+            ("DiagnosticSeverity", "Error") => Some(RuntimeValue::Int(1)),
+            ("DiagnosticSeverity", "Warning") => Some(RuntimeValue::Int(2)),
+            ("PlatformTarget", "Windows") => Some(RuntimeValue::Int(0)),
+            ("PlatformTarget", "MacOS") => Some(RuntimeValue::Int(1)),
+            ("PlatformTarget", "Linux") => Some(RuntimeValue::Int(2)),
+            ("PlatformTarget", "Android") => Some(RuntimeValue::Int(3)),
+            ("PlatformTarget", "IOS") => Some(RuntimeValue::Int(4)),
+            ("PlatformTarget", "HarmonyOS") => Some(RuntimeValue::Int(5)),
+            ("PlatformTarget", "OpenHarmony") => Some(RuntimeValue::Int(6)),
+            ("PlatformTarget", "FreeBSD") => Some(RuntimeValue::Int(7)),
+            ("ArchitectureTarget", "X64") => Some(RuntimeValue::Int(0)),
+            ("ArchitectureTarget", "ARM64") => Some(RuntimeValue::Int(1)),
+            ("ArchitectureTarget", "X86") => Some(RuntimeValue::Int(2)),
+            ("ArchitectureTarget", "ARM") => Some(RuntimeValue::Int(3)),
+            ("ArchitectureTarget", "RISCV64") => Some(RuntimeValue::Int(4)),
+            ("ArchitectureTarget", "WASM32") => Some(RuntimeValue::Int(5)),
+            ("ArchitectureTarget", "WASM64") => Some(RuntimeValue::Int(6)),
             _ => {
                 if module == "std/math" && member == "getPi" {
                     Some(RuntimeValue::Float(std::f64::consts::PI))
@@ -40,6 +58,14 @@ impl Evaluator<'_> {
         name: &str,
         args: Vec<RuntimeValue>,
     ) -> EvalResult<RuntimeValue> {
+        if module == "std/ast"
+            && matches!(
+                name,
+                "__tsp_quote" | "__tsp_quote_spread" | "useMacroContext"
+            )
+        {
+            return self.call_std_ast_builtin(name, args);
+        }
         match name {
             "Console" => {
                 if !self.capabilities.allow_io {

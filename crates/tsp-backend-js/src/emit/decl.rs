@@ -103,6 +103,9 @@ pub(crate) fn emit_constructors(emitter: &mut JsEmitter<'_>) {
 pub(crate) fn emit_free_functions(emitter: &mut JsEmitter<'_>) {
     let program = emitter.program;
     for function in &program.functions {
+        if function.is_macro {
+            continue;
+        }
         if !emitter.is_top_level_function(function.id) {
             continue;
         }
@@ -451,6 +454,9 @@ pub(crate) fn emit_entry_exports(emitter: &mut JsEmitter<'_>) {
         bindings.push((enumeration.symbol, emitter.enum_name(enumeration.id)));
     }
     for function in &program.functions {
+        if function.is_macro {
+            continue;
+        }
         if let Some(symbol) = &function.symbol {
             if emitter.is_top_level_function(function.id) {
                 bindings.push((*symbol, emitter.function_reference(function.id)));

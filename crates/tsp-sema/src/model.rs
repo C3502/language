@@ -43,6 +43,7 @@ pub struct MemberSummary {
 }
 
 /// Immutable semantic snapshot produced by running every analysis pass once.
+#[derive(Clone)]
 pub struct SemanticModel {
     analysis: NameAnalysis,
     world: TypeWorld,

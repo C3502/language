@@ -255,6 +255,7 @@ fn exported(symbols: &SymbolTable, module: ModuleId, name: &str) -> Option<Symbo
 }
 
 /// Interns types and normalizes unions and intersections on construction.
+#[derive(Clone)]
 pub struct TypeArena {
     types: Vec<Type>,
     interner: HashMap<Type, TypeId>,

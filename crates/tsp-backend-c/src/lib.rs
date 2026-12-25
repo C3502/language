@@ -44,7 +44,28 @@ pub fn emit_program(program: &CoreProgram) -> CEmitOutput {
 }
 
 /// Lowers a checked semantic model and emits its C11 translation unit.
+///
+/// If `model` declares user macros, compile-time expansion runs first and the
+/// emitted unit is produced from the expanded semantic model.
 pub fn compile_model_to_c(model: &SemanticModel) -> CEmitOutput {
+    if tsp_ir::has_user_macros(model) {
+        let expanded = tsp_ir::expand_model(model);
+        if expanded.has_errors() {
+            let mut diagnostics = DiagnosticBag::new();
+            diagnostics.extend(expanded.all_diagnostics());
+            return CEmitOutput {
+                code: String::new(),
+                diagnostics,
+            };
+        }
+        let program = tsp_ir::lower_program(&expanded.model);
+        let mut output = emit_program(&program);
+        let mut diagnostics = DiagnosticBag::new();
+        diagnostics.extend(expanded.diagnostics);
+        diagnostics.extend(output.diagnostics.into_vec());
+        output.diagnostics = diagnostics;
+        return output;
+    }
     let program = tsp_ir::lower_program(model);
     let mut output = emit_program(&program);
     if model.has_errors() {
@@ -60,7 +81,7 @@ pub fn compile_source_to_binary(
     options: &NativeOptions,
 ) -> Result<(), String> {
     let model = SemanticModel::analyze_file("<native>", source);
-    if model.has_errors() {
+    if !tsp_ir::has_user_macros(&model) && model.has_errors() {
         return Err(format!("semantic errors: {:?}", model.diagnostics()));
     }
     let output = compile_model_to_c(&model);

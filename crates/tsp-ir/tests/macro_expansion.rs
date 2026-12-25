@@ -1,0 +1,402 @@
+//! Integration tests for compile-time user macro expansion.
+//!
+//! Each test analyzes a real TSP program, runs the fixed-point expansion
+//! engine, and checks rewritten source, diagnostics, lowered execution, or
+//! cross-module behavior.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tsp_diagnostics::Severity;
+use tsp_ir::{
+    eval_named, expand_file_with_target, expand_model, has_user_macros, lower_program,
+    EvalCapabilities, ExpandedModel, RuntimeValue,
+};
+use tsp_sema::{
+    ArchitectureTarget, CompilationTarget, EvaluationPhase, PlatformTarget, SemanticModel,
+};
+
+const HOST: CompilationTarget = CompilationTarget {
+    platform: PlatformTarget::MacOS,
+    architecture: ArchitectureTarget::X64,
+    evaluation: EvaluationPhase::Runtime,
+};
+
+fn expand(source: &str) -> ExpandedModel {
+    expand_file_with_target("main.tsp", source, HOST)
+}
+
+fn entry_source(expanded: &ExpandedModel) -> String {
+    let model = &expanded.model;
+    let entry = model.modules().module(model.modules().entry);
+    model.sources().get(entry.source_id).text().to_string()
+}
+
+fn expect_main_int(expanded: &ExpandedModel, expected: i64) {
+    assert!(
+        !expanded.has_errors(),
+        "unexpected errors: {:?}",
+        expanded.all_diagnostics()
+    );
+    let program = lower_program(&expanded.model);
+    assert!(
+        !program.diagnostics.has_errors(),
+        "unexpected lowering errors: {:?}",
+        program.diagnostics
+    );
+    let value = eval_named(
+        &program,
+        "main",
+        Vec::new(),
+        EvalCapabilities::compile_time(),
+    )
+    .expect("main should evaluate at compile time");
+    assert_eq!(value, RuntimeValue::Int(expected));
+}
+
+#[test]
+fn single_node_replacement_with_quote_and_spread() {
+    let expanded = expand(
+        r#"
+import { Node } from "std/ast"
+
+macro emit(fn: Node, value: Int, ...extra: String[]): Node {
+  const prefix = "function ";
+  return quote {
+    ${prefix}${fn.name}(): Int { return ${value} }
+    ${...extra}
+  }
+}
+
+@emit(5, "function helper(): Int { return 2 }")
+function base(): Int { return 0 }
+
+function main(): Int {
+  return base() + helper()
+}
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(!source.contains("@emit"), "{source}");
+    assert!(
+        source.contains("function base(): Int { return 5 }"),
+        "{source}"
+    );
+    assert!(
+        source.contains("function helper(): Int { return 2 }"),
+        "{source}"
+    );
+    expect_main_int(&expanded, 7);
+}
+
+#[test]
+fn multi_node_array_splice_generates_helper_functions() {
+    let expanded = expand(
+        r#"
+import { Node } from "std/ast"
+
+macro helpers(fn: Node): Node[] {
+  const prefix = "function ";
+  const stem = fn.name;
+  return [
+    quote { ${prefix}${stem}A(): Int { return 20 } },
+    quote { ${prefix}${stem}B(): Int { return 22 } }
+  ]
+}
+
+@helpers
+function base(): Int { return 0 }
+
+function main(): Int {
+  return baseA() + baseB()
+}
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(!source.contains("@helpers"), "{source}");
+    assert!(
+        source.contains("function baseA(): Int { return 20 }"),
+        "{source}"
+    );
+    assert!(
+        source.contains("function baseB(): Int { return 22 }"),
+        "{source}"
+    );
+    expect_main_int(&expanded, 42);
+}
+
+#[test]
+fn empty_array_removes_annotated_declaration() {
+    let expanded = expand(
+        r#"
+import { Node } from "std/ast"
+
+macro remove(fn: Node): Node[] {
+  return []
+}
+
+@remove
+function gone(): Int { return 99 }
+
+function main(): Int {
+  return 5
+}
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(!source.contains("@remove"), "{source}");
+    assert!(!source.contains("function gone"), "{source}");
+    expect_main_int(&expanded, 5);
+}
+
+#[test]
+fn void_macro_mutates_identifier_in_place() {
+    let expanded = expand(
+        r#"
+import { Identifier, Node } from "std/ast"
+
+macro renameByField(fn: Node): void {
+  fn.name = Identifier.create("fromField")
+}
+
+macro renameBySetter(fn: Node): void {
+  fn.name.setText("fromSetter")
+}
+
+macro renameThenQuote(fn: Node): Node {
+  fn.name.setText("quoted")
+  const prefix = "function "
+  return quote { ${prefix}${fn.name}Copy(): Int { return 4 } }
+}
+
+@renameByField
+function first(): Int { return 11 }
+
+@renameBySetter
+function second(): Int { return 31 }
+
+@renameThenQuote
+function third(): Int { return 0 }
+
+function main(): Int {
+  return fromField() + fromSetter() + quotedCopy()
+}
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(!source.contains("@renameByField"), "{source}");
+    assert!(source.contains("function fromField(): Int"), "{source}");
+    assert!(source.contains("function fromSetter(): Int"), "{source}");
+    assert!(source.contains("function quotedCopy(): Int"), "{source}");
+    expect_main_int(&expanded, 46);
+}
+
+#[test]
+fn multi_annotation_pipeline_and_nested_class_members() {
+    let expanded = expand(
+        r#"
+import { Identifier, Node } from "std/ast"
+
+macro outer(fn: Node): Node {
+  const prefix = "function "
+  return quote { ${prefix}${fn.name}Mid(): Int { return 1 } }
+}
+
+macro inner(fn: Node): Node {
+  const prefix = "function "
+  return quote { ${prefix}${fn.name}Final(): Int { return 5 } }
+}
+
+@outer
+@inner
+function base(): Int { return 0 }
+
+macro renameMethod(member: Node): void {
+  member.name = Identifier.create("renamed")
+}
+
+macro staticHelper(member: Node): Node {
+  const prefix = "static "
+  return quote { ${prefix}helper(): Int { return 100 } }
+}
+
+class Box {
+  value: Int = 7;
+  @renameMethod
+  oldMethod(): Int { return this.value }
+  @staticHelper
+  placeholder(): Int { return 0 }
+}
+
+function main(): Int {
+  return baseMidFinal() + Box().renamed() + Box.helper()
+}
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(
+        source.contains("function baseMidFinal(): Int { return 5 }"),
+        "{source}"
+    );
+    assert!(source.contains("renamed(): Int"), "{source}");
+    assert!(
+        source.contains("static helper(): Int { return 100 }"),
+        "{source}"
+    );
+    assert!(!source.contains("@outer"), "{source}");
+    assert!(!source.contains("@renameMethod"), "{source}");
+    expect_main_int(&expanded, 112);
+}
+
+#[test]
+fn macro_context_target_and_diagnostic_reporting() {
+    let source = r#"
+import { Diagnostic, DiagnosticSeverity, Node, useMacroContext } from "std/ast"
+
+macro platformValue(fn: Node): Node {
+  useMacroContext().report(
+    Diagnostic.create("macro warning", DiagnosticSeverity.Warning, "W042", fn)
+  )
+  const prefix = "function "
+  const platform = useMacroContext().getPlatformTarget()
+  return quote { ${prefix}${fn.name}Value(): Int { return ${platform} } }
+}
+
+@platformValue
+function placeholder(): Int { return 0 }
+
+function main(): Int {
+  return placeholderValue()
+}
+"#;
+
+    let macos = expand_file_with_target(
+        "main.tsp",
+        source,
+        CompilationTarget {
+            platform: PlatformTarget::MacOS,
+            architecture: ArchitectureTarget::X64,
+            evaluation: EvaluationPhase::Runtime,
+        },
+    );
+    let linux = expand_file_with_target(
+        "main.tsp",
+        source,
+        CompilationTarget {
+            platform: PlatformTarget::Linux,
+            architecture: ArchitectureTarget::X64,
+            evaluation: EvaluationPhase::Runtime,
+        },
+    );
+
+    let diagnostics = &macos.diagnostics;
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].severity, Severity::Warning);
+    assert_eq!(diagnostics[0].code, Some("W042"));
+    assert_eq!(diagnostics[0].message, "macro warning");
+    assert!(macos
+        .all_diagnostics()
+        .iter()
+        .any(|diag| diag.code == Some("W042")));
+
+    assert!(entry_source(&macos).contains("return 1"));
+    assert!(entry_source(&linux).contains("return 2"));
+    expect_main_int(&macos, 1);
+    expect_main_int(&linux, 2);
+}
+
+#[test]
+fn infinite_macro_recursion_hits_depth_limit() {
+    let expanded = expand(
+        r#"
+import { Node } from "std/ast"
+
+macro loop(fn: Node): Node {
+  const prefix = "function "
+  return quote {
+    @loop
+    ${prefix}${fn.name}Again(): Int { return 1 }
+  }
+}
+
+@loop
+function start(): Int { return 0 }
+"#,
+    );
+
+    assert!(expanded.has_errors());
+    let limit = expanded
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == Some("E5001"))
+        .expect("recursion limit diagnostic");
+    assert_eq!(limit.severity, Severity::Error);
+    assert!(limit.message.contains("maximum recursion depth"));
+}
+
+#[test]
+fn cross_module_macro_import() {
+    let dir = temporary_dir("tsp-macro-cross");
+    let macros_path = dir.join("macros.tsp");
+    let main_path = dir.join("main.tsp");
+    fs::write(
+        &macros_path,
+        r#"
+import { Identifier, Node } from "std/ast"
+
+export macro rename(fn: Node): void {
+  fn.name = Identifier.create("crossRenamed")
+}
+"#,
+    )
+    .expect("write macro module");
+    let main_source = r#"
+import { rename } from "./macros.tsp"
+
+@rename
+function original(): Int { return 23 }
+
+function main(): Int {
+  return crossRenamed()
+}
+"#;
+    fs::write(&main_path, main_source).expect("write entry module");
+
+    let initial = SemanticModel::analyze_disk_file(&main_path).expect("analyze project");
+    assert!(has_user_macros(&initial));
+    let expanded = expand_file_with_target(
+        &main_path.to_string_lossy(),
+        main_source,
+        CompilationTarget::host(),
+    );
+
+    let source = entry_source(&expanded);
+    assert!(!source.contains("@rename"), "{source}");
+    assert!(source.contains("function crossRenamed(): Int"), "{source}");
+    expect_main_int(&expanded, 23);
+
+    let from_model = expand_model(&initial);
+    assert!(
+        !from_model.has_errors(),
+        "{:?}",
+        from_model.all_diagnostics()
+    );
+    expect_main_int(&from_model, 23);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn temporary_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("{label}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temporary test directory");
+    dir
+}

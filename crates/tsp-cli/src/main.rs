@@ -266,11 +266,16 @@ fn check_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
         }
     };
 
-    if model.has_errors() {
-        let diagnostics = model.diagnostics();
-        eprintln!("{}", render_all(&diagnostics, model.sources()));
+    let expanded = tsp_ir::expand_model(&model);
+    let diagnostics = expanded.all_diagnostics();
+    if expanded.has_errors() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
         return ExitCode::FAILURE;
     }
+    if !expanded.diagnostics.is_empty() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+    }
+    let model = expanded.model;
 
     println!(
         "checked {}: {} module(s), {} symbol(s), {} expression(s), 0 errors",
@@ -292,13 +297,17 @@ fn ir_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
         }
     };
 
-    if model.has_errors() {
-        let diagnostics = model.diagnostics();
-        eprintln!("{}", render_all(&diagnostics, model.sources()));
+    let expanded = tsp_ir::expand_model(&model);
+    let diagnostics = expanded.all_diagnostics();
+    if expanded.has_errors() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
         return ExitCode::FAILURE;
     }
+    if !expanded.diagnostics.is_empty() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+    }
 
-    let program = tsp_ir::lower_program(&model);
+    let program = tsp_ir::lower_program(&expanded.model);
     print!("{}", tsp_ir::format_program(&program));
     ExitCode::SUCCESS
 }
@@ -317,11 +326,16 @@ fn compile_to_js(
         }
     };
 
-    if model.has_errors() {
-        let diagnostics = model.diagnostics();
-        eprintln!("{}", render_all(&diagnostics, model.sources()));
+    let expanded = tsp_ir::expand_model(&model);
+    let diagnostics = expanded.all_diagnostics();
+    if expanded.has_errors() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
         return Err(ExitCode::FAILURE);
     }
+    if !expanded.diagnostics.is_empty() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+    }
+    let model = expanded.model;
 
     let output = tsp_backend_js::compile_model(&model);
     if output.diagnostics.has_errors() {
@@ -345,11 +359,16 @@ fn compile_to_native_c(
         }
     };
 
-    if model.has_errors() {
-        let diagnostics = model.diagnostics();
-        eprintln!("{}", render_all(&diagnostics, model.sources()));
+    let expanded = tsp_ir::expand_model(&model);
+    let diagnostics = expanded.all_diagnostics();
+    if expanded.has_errors() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
         return Err(ExitCode::FAILURE);
     }
+    if !expanded.diagnostics.is_empty() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+    }
+    let model = expanded.model;
 
     let output = tsp_backend_c::compile_model_to_c(&model);
     if output.diagnostics.has_errors() {

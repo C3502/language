@@ -16,9 +16,9 @@ pub(crate) use tsp_syntax::ast::{
     Declaration as AstDeclaration, EnumBody, EnumConstantValue, EnumDeclaration, Expr, ExprKind,
     FloatConstant, ForOfStmt, ForTarget, FunctionDeclaration, GeneratorFnExpr, Ident,
     InterfaceDeclaration, InterfaceMember, Literal, LiteralKind, MatchArm, MatchArmBody, MatchExpr,
-    ModuleItem, NamespaceItem, NodeId, Parameter, Pattern, PatternKind, QualifiedName, ReturnValue,
-    Statement, StmtKind, TemplateExpr, TemplatePart, TryStmt, TypeKind, TypeNode, UnaryOp,
-    UpdateOp, VariableKind, YieldValue,
+    ModuleItem, NamespaceItem, NodeId, Parameter, Pattern, PatternKind, QualifiedName, QuotePart,
+    ReturnValue, Statement, StmtKind, TemplateExpr, TemplatePart, TryStmt, TypeKind, TypeNode,
+    UnaryOp, UpdateOp, VariableKind, YieldValue,
 };
 
 pub(crate) use crate::ir::{

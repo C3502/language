@@ -7,13 +7,16 @@
 //! used by compile-time evaluation, constant folding, and macro execution.
 
 pub mod eval;
+pub mod expand;
 pub mod ir;
 pub mod lower;
 pub mod printer;
 
 pub use eval::capabilities::EvalCapabilities;
 pub use eval::exec::{eval_function, eval_named, Evaluator};
+pub use eval::host::MacroHost;
 pub use eval::value::{EvalError, RuntimeValue};
+pub use expand::{expand_file_with_target, expand_model, has_user_macros, ExpandedModel};
 pub use ir::*;
 pub use lower::lower_program;
 pub use printer::format_program;

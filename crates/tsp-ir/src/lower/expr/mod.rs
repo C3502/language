@@ -134,14 +134,73 @@ impl Lowerer<'_> {
             }
             ExprKind::Match(match_expr) => self.lower_match(ctx, match_expr, ty, &span),
             ExprKind::Import(_) => CoreExpr::undefined(TypeId::UNKNOWN, span),
-            ExprKind::Quote(quote) => {
-                let text = self.source_text(&quote.span).trim().to_string();
-                CoreExpr {
-                    kind: CoreExprKind::Const(CoreConst::String(text)),
-                    ty: self.string_type(),
-                    span,
+            ExprKind::Quote(quote) => self.lower_quote(ctx, quote, ty, span),
+        }
+    }
+
+    /// Lowers `quote { ... }` into a call to the `std/ast` compile-time quote
+    /// builtin. Raw segments become string constants; interpolations are
+    /// lowered normally and wrapped in `__tsp_quote_spread` when spread.
+    fn lower_quote(
+        &mut self,
+        ctx: &mut FnCtx,
+        quote: &tsp_syntax::ast::QuoteExpr,
+        ty: TypeId,
+        span: Span,
+    ) -> CoreExpr {
+        let string_ty = self.string_type();
+        let mut args = Vec::with_capacity(quote.parts.len());
+        for part in &quote.parts {
+            match part {
+                QuotePart::Raw(raw_span) => {
+                    args.push(CoreExpr {
+                        kind: CoreExprKind::Const(CoreConst::String(
+                            self.source_text(raw_span).to_string(),
+                        )),
+                        ty: string_ty,
+                        span: *raw_span,
+                    });
+                }
+                QuotePart::Interpolation(interpolation) => {
+                    let value = self.lower_expr(ctx, &interpolation.expr);
+                    if interpolation.is_spread {
+                        let spread = CoreExpr {
+                            kind: CoreExprKind::StdBuiltin {
+                                module: "std/ast".to_string(),
+                                name: "__tsp_quote_spread".to_string(),
+                            },
+                            ty: TypeId::UNKNOWN,
+                            span: interpolation.span,
+                        };
+                        args.push(CoreExpr {
+                            kind: CoreExprKind::Call {
+                                callee: Box::new(spread),
+                                args: vec![value],
+                            },
+                            ty: TypeId::UNKNOWN,
+                            span: interpolation.span,
+                        });
+                    } else {
+                        args.push(value);
+                    }
                 }
             }
+        }
+        let callee = CoreExpr {
+            kind: CoreExprKind::StdBuiltin {
+                module: "std/ast".to_string(),
+                name: "__tsp_quote".to_string(),
+            },
+            ty: TypeId::UNKNOWN,
+            span,
+        };
+        CoreExpr {
+            kind: CoreExprKind::Call {
+                callee: Box::new(callee),
+                args,
+            },
+            ty,
+            span,
         }
     }
 }

@@ -167,6 +167,51 @@ Console.info(Int.getMinValue().toString());
 }
 
 // ----------------------------------------------------------------------
+// Macro declarations are compile-time only
+// ----------------------------------------------------------------------
+
+#[test]
+fn macro_functions_are_not_emitted_to_javascript() {
+    let source = r#"
+import { Console } from "std/process";
+
+macro greet(name: String): String {
+  return name;
+}
+
+function answer(): Int {
+  return 42;
+}
+
+Console.info(answer().toString());
+"#;
+
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    assert_model_clean(&model);
+    let program = tsp_ir::lower_program(&model);
+    assert!(
+        program
+            .functions
+            .iter()
+            .any(|function| function.name == "greet" && function.is_macro),
+        "macro function should be marked as macro"
+    );
+    let output = tsp_backend_js::emit_program(&program);
+    assert!(
+        !output.diagnostics.has_errors(),
+        "unexpected lowering errors: {:#?}",
+        output.diagnostics
+    );
+    assert!(!output.code.contains("macro_greet"), "{}", output.code);
+    assert!(!output.code.contains("function greet"), "{}", output.code);
+    assert!(output.code.contains("function answer"), "{}", output.code);
+
+    let run = run_js(&output.code);
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["42"]);
+}
+
+// ----------------------------------------------------------------------
 // 2. Static overloads
 // ----------------------------------------------------------------------
 

@@ -1312,10 +1312,12 @@ impl Parser<'_> {
     fn parse_quote_expression(&mut self) -> Expr {
         let keyword = self.bump();
         let start = keyword.span.start;
-        self.bump();
+        let opening = self.bump();
         let mut parts = Vec::new();
         let mut raw_start: Option<u32> = None;
-        let mut raw_end = start;
+        let mut raw_end = opening.span.end;
+        let mut cursor = opening.span.end;
+        let mut saw_part = false;
         let mut depth = 0usize;
         let mut closed = false;
         let mut end = start;
@@ -1327,7 +1329,17 @@ impl Parser<'_> {
                 closed = true;
                 break;
             }
-            if depth == 0 && self.at_quote_interpolation_start() {
+            if self.at_quote_interpolation_start() {
+                let interpolation_start = self.current().span.start;
+                if raw_start.is_some() {
+                    raw_end = raw_end.max(interpolation_start);
+                } else if saw_part && cursor < interpolation_start {
+                    parts.push(QuotePart::Raw(Span::new(
+                        self.source,
+                        cursor,
+                        interpolation_start,
+                    )));
+                }
                 flush_quote_raw(&mut parts, self.source, &mut raw_start, raw_end);
                 let dollar = self.bump();
                 let interpolation_start = dollar.span.start;
@@ -1354,11 +1366,13 @@ impl Parser<'_> {
                     is_spread,
                     span: Span::new(self.source, interpolation_start, interpolation_end),
                 }));
+                cursor = interpolation_end;
+                saw_part = true;
                 continue;
             }
             let token = self.current();
-            if depth == 0 && raw_start.is_none() {
-                raw_start = Some(token.span.start);
+            if raw_start.is_none() {
+                raw_start = Some(if saw_part { cursor } else { token.span.start });
             }
             if token.kind == TokenKind::LeftBrace {
                 depth += 1;
@@ -1366,6 +1380,7 @@ impl Parser<'_> {
                 depth = depth.saturating_sub(1);
             }
             raw_end = token.span.end;
+            saw_part = true;
             self.bump();
         }
         if !closed {

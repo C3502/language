@@ -44,6 +44,7 @@ impl Lowerer<'_> {
                         let mangled = format!("macro_{name}");
                         let func = self.alloc_function(name, mangled, macro_declaration.span);
                         self.program.functions[func.0 as usize].symbol = symbol;
+                        self.program.functions[func.0 as usize].is_macro = true;
                         if let Some(index) = self.module_index(module) {
                             self.program.modules[index].functions.push(func);
                         }

@@ -29,7 +29,28 @@ pub fn emit_program(program: &CoreProgram) -> JsEmitOutput {
 }
 
 /// Lowers `model` to Core IR and emits ESM JavaScript for it.
+///
+/// If `model` declares user macros, compile-time expansion runs first and the
+/// emitted module is produced from the expanded semantic model.
 pub fn compile_model(model: &SemanticModel) -> JsEmitOutput {
+    if tsp_ir::has_user_macros(model) {
+        let expanded = tsp_ir::expand_model(model);
+        if expanded.has_errors() {
+            let mut diagnostics = DiagnosticBag::new();
+            diagnostics.extend(expanded.all_diagnostics());
+            return JsEmitOutput {
+                code: String::new(),
+                diagnostics,
+            };
+        }
+        let program = tsp_ir::lower_program(&expanded.model);
+        let mut output = emit_program(&program);
+        let mut diagnostics = DiagnosticBag::new();
+        diagnostics.extend(expanded.diagnostics);
+        diagnostics.extend(output.diagnostics.into_vec());
+        output.diagnostics = diagnostics;
+        return output;
+    }
     let program = tsp_ir::lower_program(model);
     emit_program(&program)
 }

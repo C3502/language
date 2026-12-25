@@ -131,6 +131,11 @@ impl Evaluator<'_> {
             }
             if let Some(name) = receiver.builtin_name() {
                 let module = receiver.builtin_module().unwrap_or_default();
+                if module == "std/ast"
+                    && matches!(name.as_str(), "Diagnostic" | "Identifier" | "MacroContext")
+                {
+                    return self.call_std_ast_method(&receiver, &name, method, args);
+                }
                 return self.call_builtin_method(&module, &name, method, args);
             }
             if let Some(class) = handle.borrow().class {

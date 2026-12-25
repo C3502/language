@@ -925,3 +925,39 @@ await main()
         "all-rejected:nope\ndirect-rejected:inner\n3\n"
     );
 }
+
+#[test]
+fn macro_functions_are_not_emitted_to_c11() {
+    let source = r#"
+import { Console } from "std/process"
+
+macro greet(name: String): String {
+  return name
+}
+
+function answer(): Int {
+  return 42
+}
+
+function main(): void {
+  Console.info(answer().toString())
+}
+
+main()
+"#;
+
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    assert!(!model.has_errors(), "{:?}", model.diagnostics());
+    let output = compile_model_to_c(&model);
+    assert!(!output.diagnostics.has_errors(), "{:?}", output.diagnostics);
+    assert!(!output.code.contains("macro_greet"), "{}", output.code);
+    assert!(output.code.contains("answer"), "{}", output.code);
+
+    let dir = TempDir::new("macro-skip");
+    let binary = dir.path.join("program");
+    compile_c_to_binary(&output.code, &binary, &native_options()).expect("compile C11");
+    let run = Command::new(&binary).output().expect("run native binary");
+    let run = capture(run);
+    assert_success(&run);
+    assert_eq!(run.stdout.trim(), "42");
+}

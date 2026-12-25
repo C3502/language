@@ -71,6 +71,7 @@ pub struct Evaluator<'a> {
     initialized_modules: HashSet<ModuleId>,
     initialized_classes: HashSet<ClassId>,
     output: Vec<String>,
+    macro_host: Option<MacroHost>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -92,6 +93,7 @@ impl<'a> Evaluator<'a> {
             initialized_modules: HashSet::new(),
             initialized_classes: HashSet::new(),
             output: Vec::new(),
+            macro_host: None,
         }
     }
 
@@ -103,6 +105,24 @@ impl<'a> Evaluator<'a> {
     /// Replaces the active capability profile.
     pub fn set_capabilities(&mut self, capabilities: EvalCapabilities) {
         self.capabilities = capabilities;
+    }
+
+    /// Installs or clears the compile-time macro host for this evaluator.
+    pub fn set_macro_host(&mut self, host: Option<MacroHost>) {
+        self.macro_host = host;
+    }
+
+    /// Returns the active compile-time macro host, if one is installed.
+    pub fn macro_host(&self) -> Option<&MacroHost> {
+        self.macro_host.as_ref()
+    }
+
+    /// Drains diagnostics reported by the active macro host.
+    pub fn take_macro_diagnostics(&mut self) -> Vec<Diagnostic> {
+        self.macro_host
+            .as_mut()
+            .map(|host| std::mem::take(&mut host.diagnostics))
+            .unwrap_or_default()
     }
 
     /// Returns text emitted through `Console` during this evaluation.
@@ -173,6 +193,18 @@ impl<'a> Evaluator<'a> {
         self.ensure_global(id, true).map_err(signal_error)
     }
 
+    /// Evaluates one standalone lowered expression in the lexical context of
+    /// `module` after preparing the module's imports.
+    pub fn eval_expr_in_module(
+        &mut self,
+        module: ModuleId,
+        expr: &CoreExpr,
+    ) -> Result<RuntimeValue, EvalError> {
+        self.ensure_module(module, true).map_err(signal_error)?;
+        let mut frame = Frame::new(RuntimeValue::Undefined);
+        self.eval_expr(&mut frame, expr).map_err(signal_error)
+    }
+
     fn tick(&mut self) -> EvalResult<()> {
         self.steps += 1;
         if self.steps > self.capabilities.max_steps {
@@ -190,6 +222,7 @@ mod entry;
 mod expressions;
 mod helpers;
 mod invoke;
+mod macros;
 mod objects;
 mod operators;
 mod prelude;

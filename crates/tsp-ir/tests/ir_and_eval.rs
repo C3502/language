@@ -9,9 +9,9 @@ use std::process::Command;
 
 use tsp_ir::{
     eval_named, format_program, lower_program, CoreProgram, EvalCapabilities, EvalError, Evaluator,
-    RuntimeValue,
+    MacroHost, RuntimeValue,
 };
-use tsp_sema::SemanticModel;
+use tsp_sema::{ArchitectureTarget, CompilationTarget, PlatformTarget, SemanticModel};
 
 fn model_of(source: &str) -> SemanticModel {
     let model = SemanticModel::analyze_file("main.tsp", source);
@@ -593,4 +593,228 @@ function divide(a: Int, b: Int): Int {
     assert!(stdout.contains("CoreProgram entry=module#"), "{stdout}");
     assert!(stdout.contains("function fn#0 divide"), "{stdout}");
     assert!(stdout.contains("int_div"), "{stdout}");
+}
+
+// ----------------------------------------------------------------------
+// 10. Core IR macros, quote lowering, and std/ast macro host
+// ----------------------------------------------------------------------
+
+fn macro_target(platform: PlatformTarget, architecture: ArchitectureTarget) -> CompilationTarget {
+    let mut target = CompilationTarget::host();
+    target.platform = platform;
+    target.architecture = architecture;
+    target
+}
+
+#[test]
+fn quote_lowering_produces_quote_fragments_and_handles_spread() {
+    let program = lower_ok(
+        r#"
+import type { QuoteExpression } from "std/ast";
+
+function fragment(name: String): QuoteExpression {
+  return quote { function ${name}(): Int };
+}
+
+function body(value: Int): QuoteExpression {
+  return quote { return ${value} };
+}
+
+function nested(name: String, value: Int): QuoteExpression {
+  return quote { function ${name}(): Int { return ${value} } };
+}
+
+function spread(items: String[]): QuoteExpression {
+  return quote { ${...items} };
+}
+"#,
+    );
+
+    let fragment = eval_compile_time(&program, "fragment", vec![string("foo")]);
+    assert_eq!(
+        fragment.get_field("__tsp_ast_kind"),
+        Some(string("QuoteFragment"))
+    );
+    let text = match fragment.get_field("text") {
+        Some(RuntimeValue::String(text)) => text,
+        other => panic!("expected a rendered quote fragment, got {other:?}"),
+    };
+    assert!(text.contains("function"), "{text}");
+    assert!(text.contains("foo"), "{text}");
+
+    let body = eval_compile_time(&program, "body", vec![int(1)]);
+    assert_eq!(
+        body.get_field("__tsp_ast_kind"),
+        Some(string("QuoteFragment"))
+    );
+    let body_text = match body.get_field("text") {
+        Some(RuntimeValue::String(text)) => text,
+        other => panic!("expected a rendered quote fragment, got {other:?}"),
+    };
+    assert!(body_text.contains("return"), "{body_text}");
+    assert!(body_text.contains('1'), "{body_text}");
+
+    let nested = eval_compile_time(&program, "nested", vec![string("foo"), int(1)]);
+    assert_eq!(
+        nested.get_field("__tsp_ast_kind"),
+        Some(string("QuoteFragment"))
+    );
+
+    let spread = eval_compile_time(
+        &program,
+        "spread",
+        vec![RuntimeValue::Array(vec![
+            string("const a = 1;"),
+            string("const b = 2;"),
+        ])],
+    );
+    assert_eq!(
+        spread.get_field("__tsp_ast_kind"),
+        Some(string("QuoteFragment"))
+    );
+    assert_eq!(
+        spread.get_field("text"),
+        Some(string("const a = 1;\nconst b = 2;"))
+    );
+}
+
+#[test]
+fn identifier_diagnostic_and_macro_context_report_produce_real_diagnostics() {
+    let program = lower_ok(
+        r#"
+import { Diagnostic, DiagnosticSeverity, Identifier, useMacroContext } from "std/ast";
+
+function check(): String {
+  const identifier = Identifier.create("foo").setName("bar");
+  const diagnostic = Diagnostic.create("initial", DiagnosticSeverity.Warning, "W001")
+    .setMessage("updated");
+  useMacroContext().report(diagnostic);
+  useMacroContext().report(Diagnostic.create("plain", DiagnosticSeverity.Info));
+  return identifier.toString();
+}
+
+macro identCheck(): String {
+  const identifier = Identifier.create("foo").setText("baz");
+  return identifier.getText();
+}
+"#,
+    );
+
+    let call_span = tsp_diagnostics::Span::new(tsp_diagnostics::SourceId(3), 10, 20);
+    let target = MacroHost::new(
+        macro_target(PlatformTarget::MacOS, ArchitectureTarget::ARM64),
+        call_span,
+    );
+    let mut evaluator = Evaluator::with_capabilities(&program, EvalCapabilities::compile_time());
+    evaluator.set_macro_host(Some(target));
+    assert_eq!(
+        evaluator
+            .call_function_by_name("check", vec![])
+            .expect("check should evaluate"),
+        string("bar")
+    );
+
+    let diagnostics = evaluator.take_macro_diagnostics();
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0].severity, tsp_diagnostics::Severity::Warning);
+    assert_eq!(diagnostics[0].message, "updated");
+    assert_eq!(diagnostics[0].code, Some("W001"));
+    assert_eq!(diagnostics[0].labels[0].span, call_span);
+    assert_eq!(diagnostics[1].severity, tsp_diagnostics::Severity::Info);
+    assert_eq!(diagnostics[1].message, "plain");
+    assert_eq!(diagnostics[1].code, None);
+    assert_eq!(diagnostics[1].labels[0].span, call_span);
+    assert!(evaluator.take_macro_diagnostics().is_empty());
+
+    assert_eq!(
+        evaluator
+            .call_function_by_name("macro_identCheck", vec![])
+            .expect("macro body should evaluate"),
+        string("baz")
+    );
+}
+
+#[test]
+fn macro_context_exposes_target_enums_and_constants() {
+    let program = lower_ok(
+        r#"
+import { DiagnosticSeverity, useMacroContext } from "std/ast";
+import { PlatformTarget, ArchitectureTarget } from "std";
+
+function platform(): PlatformTarget {
+  return useMacroContext().getPlatformTarget();
+}
+
+function architecture(): ArchitectureTarget {
+  return useMacroContext().getArchitectureTarget();
+}
+
+function macosConstant(): PlatformTarget {
+  return PlatformTarget.MacOS;
+}
+
+function warningConstant(): DiagnosticSeverity {
+  return DiagnosticSeverity.Warning;
+}
+
+macro macroConstant(): PlatformTarget {
+  return PlatformTarget.MacOS;
+}
+"#,
+    );
+
+    let call_span = tsp_diagnostics::Span::new(tsp_diagnostics::SourceId(0), 4, 12);
+    let target = MacroHost::new(
+        macro_target(PlatformTarget::Linux, ArchitectureTarget::RISCV64),
+        call_span,
+    );
+    let mut evaluator = Evaluator::with_capabilities(&program, EvalCapabilities::compile_time());
+    assert!(evaluator.macro_host().is_none());
+    match evaluator.call_function_by_name("platform", vec![]) {
+        Err(EvalError::Trap(message)) => assert_eq!(
+            message,
+            "useMacroContext() is only available during macro expansion"
+        ),
+        other => panic!("expected trap without macro host, got {other:?}"),
+    }
+
+    evaluator.set_macro_host(Some(target));
+    assert_eq!(
+        evaluator
+            .call_function_by_name("platform", vec![])
+            .expect("platform should evaluate"),
+        int(2)
+    );
+    assert_eq!(
+        evaluator
+            .call_function_by_name("architecture", vec![])
+            .expect("architecture should evaluate"),
+        int(4)
+    );
+    assert_eq!(
+        evaluator
+            .call_function_by_name("macosConstant", vec![])
+            .expect("PlatformTarget.MacOS should evaluate"),
+        int(1)
+    );
+    assert_eq!(
+        evaluator
+            .call_function_by_name("warningConstant", vec![])
+            .expect("DiagnosticSeverity.Warning should evaluate"),
+        int(2)
+    );
+    assert_eq!(
+        evaluator
+            .call_function_by_name("macro_macroConstant", vec![])
+            .expect("macro bodies should resolve enum constants"),
+        int(1)
+    );
+
+    let host = evaluator
+        .macro_host()
+        .expect("macro host should be installed");
+    assert_eq!(host.platform_target(), 2);
+    assert_eq!(host.platform_target_name(), "linux");
+    assert_eq!(host.architecture_target(), 4);
+    assert_eq!(host.architecture_target_name(), "riscv64");
 }

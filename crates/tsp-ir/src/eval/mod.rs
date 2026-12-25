@@ -8,8 +8,10 @@
 
 pub mod capabilities;
 pub mod exec;
+pub mod host;
 pub mod value;
 
 pub use capabilities::EvalCapabilities;
 pub use exec::{eval_function, eval_named, Evaluator};
+pub use host::MacroHost;
 pub use value::{EvalError, RuntimeObject, RuntimeValue};

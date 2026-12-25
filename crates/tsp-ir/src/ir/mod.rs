@@ -202,6 +202,11 @@ pub struct CoreFunction {
     pub is_async: bool,
     /// Whether the function is a generator.
     pub is_generator: bool,
+    /// Whether the function is a compile-time macro body.
+    ///
+    /// Macro functions execute only inside the compile-time evaluator and are
+    /// never emitted by runtime backends.
+    pub is_macro: bool,
     /// Ordered formal parameters.
     pub params: Vec<CoreParam>,
     /// Lexical captures supplied when a closure is constructed.

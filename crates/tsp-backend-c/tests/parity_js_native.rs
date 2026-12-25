@@ -90,11 +90,13 @@ fn render_model_errors(model: &SemanticModel) -> String {
 /// Compiles and runs `model` through both backends, then asserts that stdout
 /// and exit codes match exactly.
 fn run_js_native_parity(model: &SemanticModel, label: &str) -> ProgramOutput {
-    assert!(
-        !model.has_errors(),
-        "semantic errors for {label}:\n{}",
-        render_model_errors(model)
-    );
+    if !tsp_ir::has_user_macros(model) {
+        assert!(
+            !model.has_errors(),
+            "semantic errors for {label}:\n{}",
+            render_model_errors(model)
+        );
+    }
 
     let dir = TempDir::new(label);
 
@@ -1210,4 +1212,82 @@ main()
         "generator-method-nested-dispose",
     );
     assert_eq!(stdout, "got:c1:a\nc1:inner-clean\nc1:outer-clean\n");
+}
+
+#[test]
+fn macro_quote_codegen_js_native_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Node } from "std/ast"
+
+macro build(fn: Node, bonus: Int): Node[] {
+  const prefix = "function "
+  const stem = fn.name
+  return [
+    quote { ${prefix}${stem}A(): Int { return ${bonus} } },
+    quote { ${prefix}${stem}B(): Int { return 40 } }
+  ]
+}
+
+@build(2)
+function unused(): Int { return 0 }
+
+function main(): void {
+  Console.info((unusedA() + unusedB()).toString())
+}
+
+main()
+"#;
+
+    let stdout = parity_stdout(source, "macro-quote-codegen");
+    assert_eq!(stdout, "42\n");
+}
+
+#[test]
+fn macro_context_platform_codegen_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Node, useMacroContext } from "std/ast"
+
+macro platformValue(fn: Node): Node {
+  const prefix = "function "
+  const platform = useMacroContext().getPlatformTarget()
+  return quote { ${prefix}${fn.name}Value(): Int { return ${platform} } }
+}
+
+@platformValue
+function placeholder(): Int { return 0 }
+
+function main(): void {
+  Console.info(placeholderValue().toString())
+}
+
+main()
+"#;
+
+    let macos_model = SemanticModel::analyze_file_with_target(
+        "main.tsp",
+        source,
+        CompilationTarget {
+            platform: PlatformTarget::MacOS,
+            architecture: ArchitectureTarget::X64,
+            evaluation: EvaluationPhase::Runtime,
+        },
+    );
+    let macos = run_js_native_parity(&macos_model, "macro-platform-macos");
+    assert_eq!(macos.code, Some(0), "{}", macos.stderr);
+    assert_eq!(macos.stdout, "1\n");
+
+    let linux_model = SemanticModel::analyze_file_with_target(
+        "main.tsp",
+        source,
+        CompilationTarget {
+            platform: PlatformTarget::Linux,
+            architecture: ArchitectureTarget::X64,
+            evaluation: EvaluationPhase::Runtime,
+        },
+    );
+    let linux = run_js_native_parity(&linux_model, "macro-platform-linux");
+    assert_eq!(linux.code, Some(0), "{}", linux.stderr);
+    assert_eq!(linux.stdout, "2\n");
 }

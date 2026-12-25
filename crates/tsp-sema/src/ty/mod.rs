@@ -45,6 +45,7 @@ pub(crate) struct PendingBound {
 /// The world owns every interned type and the nominal registry; it is built
 /// once from a [`NameAnalysis`] and then consumed by reference by the subtype
 /// checker and, in Milestone 2B-2, by the expression checker.
+#[derive(Clone)]
 pub struct TypeWorld {
     pub arena: TypeArena,
     pub registry: NominalRegistry,
