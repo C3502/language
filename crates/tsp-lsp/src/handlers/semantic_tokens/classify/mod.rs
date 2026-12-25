@@ -19,7 +19,7 @@ use tsp_syntax::TokenKind;
 
 use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, ModuleIndexCache};
 use crate::handlers::macro_symbols;
-use types::{class_member_type, interface_member_type, is_operator, kind_token_type};
+use types::{class_member_type, interface_member_type, kind_token_type};
 
 const NAMESPACE: u32 = 0;
 const TYPE: u32 = 1;
@@ -35,10 +35,6 @@ const FUNCTION: u32 = 10;
 const METHOD: u32 = 11;
 const MACRO: u32 = 12;
 const DECORATOR: u32 = 13;
-const KEYWORD: u32 = 14;
-const NUMBER: u32 = 15;
-const STRING: u32 = 16;
-const OPERATOR: u32 = 17;
 
 const DECLARATION: u32 = 1;
 const READONLY: u32 = 2;
@@ -200,17 +196,8 @@ impl Classifier<'_, '_> {
     pub(super) fn classify(&self, position: usize) -> Option<TokenClass> {
         let token = self.tokens.get(position)?;
         match token.kind {
-            TokenKind::Keyword(_) => Some(TokenClass::plain(KEYWORD)),
-            TokenKind::IntLiteral | TokenKind::FloatLiteral => Some(TokenClass::plain(NUMBER)),
-            TokenKind::StringLiteral
-            | TokenKind::RegExpLiteral
-            | TokenKind::TemplateNoSub
-            | TokenKind::TemplateHead
-            | TokenKind::TemplateMiddle
-            | TokenKind::TemplateTail => Some(TokenClass::plain(STRING)),
             TokenKind::At => Some(self.classify_at(position)),
-            TokenKind::Ident => Some(self.classify_ident(position)),
-            other if is_operator(other) => Some(TokenClass::plain(OPERATOR)),
+            TokenKind::Ident => self.classify_ident(position),
             _ => None,
         }
     }
@@ -229,39 +216,39 @@ impl Classifier<'_, '_> {
         TokenClass::plain(token_type)
     }
 
-    fn classify_ident(&self, position: usize) -> TokenClass {
+    fn classify_ident(&self, position: usize) -> Option<TokenClass> {
         let token = &self.tokens[position];
         if position
             .checked_sub(1)
             .and_then(|previous| self.tokens.get(previous))
             .is_some_and(|previous| previous.kind == TokenKind::At)
         {
-            return TokenClass::plain(match self.annotation_kind(token) {
+            return Some(TokenClass::plain(match self.annotation_kind(token) {
                 Some(SymbolKind::Macro) => MACRO,
                 _ => DECORATOR,
-            });
+            }));
         }
         if self.is_member(position) {
-            return self.classify_member(position);
+            return Some(self.classify_member(position));
         }
         if let Some(entry) = self.index.decl_at(token.span.start) {
             return self.declaration_class(entry);
         }
         if let Some(class) = self.inactive_declaration_class(position) {
-            return class;
+            return Some(class);
         }
         if let Some(symbol) = self.model.symbol_at(self.source_id, token.span.start) {
-            return self.symbol_class(symbol);
+            return Some(self.symbol_class(symbol));
         }
         if let Some(expanded) = self.expanded {
             if let Some(&symbol) = self.expanded_by_name.get(self.token_text(token)) {
-                return self.expanded_class(expanded, symbol);
+                return Some(self.expanded_class(expanded, symbol));
             }
         }
         if let Some(&symbol) = self.stdlib_type_by_name.get(self.token_text(token)) {
-            return self.symbol_class(symbol);
+            return Some(self.symbol_class(symbol));
         }
-        TokenClass::plain(VARIABLE)
+        Some(TokenClass::plain(VARIABLE))
     }
 
     /// Classifies the name of a declaration that the semantic model dropped
@@ -358,7 +345,7 @@ impl Classifier<'_, '_> {
         TokenClass::with(token_type, modifiers)
     }
 
-    fn declaration_class(&self, entry: &DeclEntry<'_>) -> TokenClass {
+    fn declaration_class(&self, entry: &DeclEntry<'_>) -> Option<TokenClass> {
         let mut modifiers = DECLARATION;
         if self.model.modules().module(self.module_id).is_stdlib {
             modifiers |= DEFAULT_LIBRARY;
@@ -368,49 +355,49 @@ impl Classifier<'_, '_> {
                 if function.is_async {
                     modifiers |= ASYNC;
                 }
-                FUNCTION
+                Some(FUNCTION)
             }
-            DeclKind::Class(_) => CLASS,
-            DeclKind::Interface(_) => INTERFACE,
-            DeclKind::Enum(_) => ENUM,
-            DeclKind::EnumMember { .. } => ENUM_MEMBER,
-            DeclKind::TypeAlias(_) | DeclKind::TypeBlock(_) => TYPE,
+            DeclKind::Class(_) => Some(CLASS),
+            DeclKind::Interface(_) => Some(INTERFACE),
+            DeclKind::Enum(_) => Some(ENUM),
+            DeclKind::EnumMember { .. } => Some(ENUM_MEMBER),
+            DeclKind::TypeAlias(_) | DeclKind::TypeBlock(_) => Some(TYPE),
             DeclKind::Variable { kind, .. } => {
                 if matches!(kind, VariableKind::Const) {
                     modifiers |= READONLY;
                 }
-                VARIABLE
+                Some(VARIABLE)
             }
             DeclKind::Parameter { param } => {
                 if param.access.is_some() {
                     if param.is_readonly {
                         modifiers |= READONLY;
                     }
-                    PROPERTY
+                    Some(PROPERTY)
                 } else {
-                    PARAMETER
+                    Some(PARAMETER)
                 }
             }
             DeclKind::TypeParameter { .. } => {
                 modifiers &= !DECLARATION;
-                TYPE_PARAMETER
+                Some(TYPE_PARAMETER)
             }
-            DeclKind::Namespace(_) => NAMESPACE,
-            DeclKind::Annotation(_) => DECORATOR,
+            DeclKind::Namespace(_) => Some(NAMESPACE),
+            DeclKind::Annotation(_) => Some(DECORATOR),
             DeclKind::Macro(declaration) => {
                 if declaration.is_async {
                     modifiers |= ASYNC;
                 }
-                MACRO
+                Some(MACRO)
             }
             DeclKind::ClassMember { owner, member } => {
-                class_member_type(owner, member, &entry.name, &mut modifiers).unwrap_or(KEYWORD)
+                class_member_type(owner, member, &entry.name, &mut modifiers)
             }
             DeclKind::InterfaceMember { owner, member } => {
-                interface_member_type(owner, member, &entry.name, &mut modifiers).unwrap_or(KEYWORD)
+                interface_member_type(owner, member, &entry.name, &mut modifiers)
             }
-        };
-        TokenClass::with(token_type, modifiers)
+        }?;
+        Some(TokenClass::with(token_type, modifiers))
     }
 
     fn token_text(&self, token: &LexToken) -> &str {

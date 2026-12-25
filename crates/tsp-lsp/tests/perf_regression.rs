@@ -138,7 +138,7 @@ fn hello_showcase_lsp_latency() {
     let first_token_count = token_count(&tokens);
     println!("[perf] [hello] semantic token count: {first_token_count}");
     assert!(
-        first_token_count > 1_000,
+        first_token_count > 500,
         "expected a dense hello token stream, got {first_token_count}"
     );
     assert_budget("[hello] semanticTokens/full", semantic_ms, 40.0);
@@ -354,7 +354,7 @@ fn large_file_lsp_scaling() {
     let large_token_count = token_count(&tokens);
     println!("[perf] [large] semantic token count: {large_token_count}");
     assert!(
-        large_token_count > 5_000,
+        large_token_count > 3_000,
         "expected a large token stream, got {large_token_count}"
     );
     assert_budget("[large] semanticTokens/full", semantic_ms, 500.0);

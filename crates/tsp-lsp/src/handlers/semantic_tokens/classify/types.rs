@@ -1,11 +1,10 @@
 //! Syntax helpers shared by semantic-token classification.
 //!
-//! These functions map class/interface members, symbol kinds, and operators
-//! onto the LSP token types and modifier bits used by [`super::Classifier`].
+//! These functions map class/interface members and symbol kinds onto the LSP
+//! token types and modifier bits used by [`super::Classifier`].
 
 use tsp_sema::SymbolKind;
 use tsp_syntax::ast::{ClassDeclaration, ClassMember, InterfaceDeclaration, InterfaceMember};
-use tsp_syntax::TokenKind;
 
 use super::*;
 
@@ -118,54 +117,4 @@ fn has_interface_setter(owner: &InterfaceDeclaration, name: &str) -> bool {
     owner.members.iter().any(|member| {
         matches!(member, InterfaceMember::Setter { name: setter, .. } if setter.name == name)
     })
-}
-
-pub(super) fn is_operator(kind: TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::Assign
-            | TokenKind::Plus
-            | TokenKind::Minus
-            | TokenKind::Star
-            | TokenKind::Slash
-            | TokenKind::Percent
-            | TokenKind::StarStar
-            | TokenKind::PlusAssign
-            | TokenKind::MinusAssign
-            | TokenKind::StarAssign
-            | TokenKind::SlashAssign
-            | TokenKind::PercentAssign
-            | TokenKind::StarStarAssign
-            | TokenKind::AmpAssign
-            | TokenKind::PipeAssign
-            | TokenKind::CaretAssign
-            | TokenKind::AmpAmpAssign
-            | TokenKind::PipePipeAssign
-            | TokenKind::QuestionQuestionAssign
-            | TokenKind::Equal
-            | TokenKind::StrictEqual
-            | TokenKind::NotEqual
-            | TokenKind::StrictNotEqual
-            | TokenKind::Less
-            | TokenKind::LessEqual
-            | TokenKind::LessLess
-            | TokenKind::LessLessAssign
-            | TokenKind::Greater
-            | TokenKind::GreaterEqual
-            | TokenKind::GreaterGreater
-            | TokenKind::GreaterGreaterAssign
-            | TokenKind::GreaterGreaterGreater
-            | TokenKind::GreaterGreaterGreaterAssign
-            | TokenKind::AmpAmp
-            | TokenKind::PipePipe
-            | TokenKind::QuestionQuestion
-            | TokenKind::Amp
-            | TokenKind::Pipe
-            | TokenKind::Caret
-            | TokenKind::Tilde
-            | TokenKind::Bang
-            | TokenKind::PlusPlus
-            | TokenKind::MinusMinus
-            | TokenKind::Arrow
-    )
 }

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
-use tsp_lsp::position::{path_to_uri, uri_to_path};
+use tsp_lsp::position::{path_to_uri, uri_to_path, LineIndex};
 use tsp_lsp::protocol::{read_message, write_message};
 use tsp_lsp::LspServer;
 
@@ -313,23 +313,33 @@ fn initialize_shutdown_exit_over_memory_stream() {
     let token_types = capabilities["semanticTokensProvider"]["legend"]["tokenTypes"]
         .as_array()
         .expect("token types");
-    for expected in [
-        "keyword",
-        "type",
-        "class",
-        "interface",
-        "enum",
-        "function",
-        "variable",
-        "parameter",
-        "property",
-        "number",
-        "string",
-        "operator",
-    ] {
+    let token_types: Vec<&str> = token_types
+        .iter()
+        .map(|value| value.as_str().expect("string token type"))
+        .collect();
+    assert_eq!(
+        token_types,
+        [
+            "namespace",
+            "type",
+            "class",
+            "enum",
+            "interface",
+            "typeParameter",
+            "parameter",
+            "variable",
+            "property",
+            "enumMember",
+            "function",
+            "method",
+            "macro",
+            "decorator",
+        ]
+    );
+    for removed in ["keyword", "number", "string", "operator"] {
         assert!(
-            token_types.iter().any(|value| value == expected),
-            "missing token type {expected}"
+            !token_types.contains(&removed),
+            "token type `{removed}` must stay with TextMate, not the legend"
         );
     }
 
@@ -666,12 +676,15 @@ let message = greet(\"hi\");
         .iter()
         .map(|value| value.as_u64().expect("u32 token value"))
         .collect();
-    assert_eq!(&values[..5], &[0, 0, 5, 14, 0], "first token is `class`");
+    assert_eq!(
+        &values[..5],
+        &[0, 6, 5, 2, 1],
+        "first token is the `Point` class declaration"
+    );
 
+    let line_index = LineIndex::new(source);
     let mut line = 0u64;
     let mut start = 0u64;
-    let mut saw_number = false;
-    let mut saw_string = false;
     for (index, chunk) in values.as_chunks::<5>().0.iter().enumerate() {
         let delta_line = chunk[0];
         let delta_start = chunk[1];
@@ -685,12 +698,24 @@ let message = greet(\"hi\");
             delta_start
         };
         assert!(line < 20, "token line must stay inside the document");
-        assert!(chunk[3] < 18, "token type index must be in the legend");
-        saw_number |= chunk[3] == 15;
-        saw_string |= chunk[3] == 16;
+        assert!(chunk[3] < 14, "token type index must be in the legend");
+        let from = line_index.offset(
+            source,
+            tsp_lsp::position::Position::new(line as u32, start as u32),
+        ) as usize;
+        let to = line_index.offset(
+            source,
+            tsp_lsp::position::Position::new(line as u32, (start + chunk[2]) as u32),
+        ) as usize;
+        let text = &source[from..to];
+        assert!(
+            !matches!(
+                text,
+                "class" | "return" | "const" | "let" | "42" | "0" | "1" | "\"hi\"" | "="
+            ),
+            "lexical token `{text}` must be left to TextMate"
+        );
     }
-    assert!(saw_number, "expected a number token");
-    assert!(saw_string, "expected a string token");
 }
 
 #[test]

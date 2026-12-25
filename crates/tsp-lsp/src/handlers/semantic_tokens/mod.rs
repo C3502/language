@@ -1,8 +1,10 @@
 //! Delta-encoded semantic tokens for TSP documents.
 //!
-//! The legend exposes namespaces, nominal types, type parameters, parameters,
-//! variables, properties, enum members, functions, methods, macros,
-//! decorators, keywords, literals, and operators. [`classify`] resolves each
+//! The legend exposes only semantic-level token types: namespaces, nominal
+//! types, type parameters, parameters, variables, properties, enum members,
+//! functions, methods, macros, and decorators. Keywords, literals, and
+//! operators are deliberately left to TextMate so their fine-grained scopes
+//! are not flattened by coarse semantic tokens. [`classify`] resolves each
 //! identifier through the semantic model, syntax index, member resolution,
 //! and the optional macro-expanded model.
 
@@ -34,10 +36,6 @@ pub const TOKEN_TYPES: &[&str] = &[
     "method",
     "macro",
     "decorator",
-    "keyword",
-    "number",
-    "string",
-    "operator",
 ];
 
 /// Semantic token legend: token modifiers.

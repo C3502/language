@@ -50,6 +50,60 @@ fn hello_has_no_diagnostics_and_precise_semantic_tokens() {
     );
 
     let tokens = semantic_tokens(&mut server, &uri, &text);
+
+    // Keywords, literals, and operators must stay with TextMate: coarse
+    // semantic tokens for them would flatten its fine-grained scopes.
+    for keyword in ["async", "function", "void", "const"] {
+        assert!(
+            tokens.iter().all(|token| token.text != keyword),
+            "keyword `{keyword}` must not be emitted as a semantic token"
+        );
+    }
+    for operator in ["=", "+", "-", "*", "/", "%", "===", ">", "=>"] {
+        assert!(
+            tokens.iter().all(|token| token.text != operator),
+            "operator `{operator}` must not be emitted as a semantic token"
+        );
+    }
+    for token in &tokens {
+        assert!(
+            !matches!(
+                token.token_type,
+                "keyword" | "number" | "string" | "operator"
+            ),
+            "lexical token `{}` must not be emitted as `{}`",
+            token.text,
+            token.token_type
+        );
+        assert!(
+            !token.text.starts_with('"')
+                && !token.text.starts_with('`')
+                && !token
+                    .text
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_digit()),
+            "literal `{}` must not be emitted as a semantic token",
+            token.text
+        );
+    }
+
+    let demo_async_line = line_of(&text, "async function demoAsync(): Promise<void>");
+    assert_token(
+        &tokens,
+        demo_async_line,
+        "demoAsync",
+        "function",
+        Some("declaration"),
+    );
+    assert_token(
+        &tokens,
+        demo_async_line,
+        "Promise",
+        "class",
+        Some("defaultLibrary"),
+    );
+
     let describe_lines = [
         line_of(&text, "function describe(value: Int)"),
         line_of(&text, "function describe(value: Float)"),
