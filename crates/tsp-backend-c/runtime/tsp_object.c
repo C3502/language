@@ -736,6 +736,10 @@ bool tsp_eq(TspValue a, TspValue b) {
   if (a.as.obj->kind == TSP_OBJ_STRING && b.as.obj->kind == TSP_OBJ_STRING) {
     return tsp_str_eq(a, b);
   }
+  if (a.as.obj->kind == TSP_OBJ_DATE && b.as.obj->kind == TSP_OBJ_DATE) {
+    return ((TspDate *)a.as.obj)->milliseconds ==
+           ((TspDate *)b.as.obj)->milliseconds;
+  }
   if (a.as.obj->kind == TSP_OBJ_ENUM && b.as.obj->kind == TSP_OBJ_ENUM) {
     TspEnum *left = (TspEnum *)a.as.obj;
     TspEnum *right = (TspEnum *)b.as.obj;
@@ -822,6 +826,22 @@ int tsp_cmp(TspValue a, TspValue b, bool *unordered) {
   if (a.tag == TSP_VAL_OBJ && b.tag == TSP_VAL_OBJ &&
       a.as.obj->kind == TSP_OBJ_STRING && b.as.obj->kind == TSP_OBJ_STRING) {
     return tsp_str_cmp(a, b);
+  }
+  if (a.tag == TSP_VAL_OBJ && b.tag == TSP_VAL_OBJ &&
+      a.as.obj->kind == TSP_OBJ_DATE && b.as.obj->kind == TSP_OBJ_DATE) {
+    double left = ((TspDate *)a.as.obj)->milliseconds;
+    double right = ((TspDate *)b.as.obj)->milliseconds;
+    if (isnan(left) || isnan(right)) {
+      *unordered = true;
+      return 0;
+    }
+    if (left < right) {
+      return -1;
+    }
+    if (left > right) {
+      return 1;
+    }
+    return 0;
   }
   if (a.tag == TSP_VAL_OBJ && a.as.obj->kind == TSP_OBJ_OBJECT) {
     TspObject *object = (TspObject *)a.as.obj;

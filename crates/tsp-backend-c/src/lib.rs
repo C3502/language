@@ -8,7 +8,7 @@ mod emit;
 
 use std::path::Path;
 
-use tsp_diagnostics::DiagnosticBag;
+use tsp_diagnostics::{render_all, DiagnosticBag};
 use tsp_ir::CoreProgram;
 use tsp_sema::SemanticModel;
 
@@ -43,35 +43,72 @@ pub fn emit_program(program: &CoreProgram) -> CEmitOutput {
     }
 }
 
-/// Lowers a checked semantic model and emits its C11 translation unit.
-///
-/// If `model` declares user macros, compile-time expansion runs first and the
-/// emitted unit is produced from the expanded semantic model.
-pub fn compile_model_to_c(model: &SemanticModel) -> CEmitOutput {
+fn model_to_c_parts(model: &SemanticModel) -> (CEmitOutput, Option<String>) {
     if tsp_ir::has_user_macros(model) {
         let expanded = tsp_ir::expand_model(model);
         if expanded.has_errors() {
             let mut diagnostics = DiagnosticBag::new();
             diagnostics.extend(expanded.all_diagnostics());
-            return CEmitOutput {
-                code: String::new(),
-                diagnostics,
-            };
+            return (
+                CEmitOutput {
+                    code: String::new(),
+                    diagnostics,
+                },
+                None,
+            );
         }
         let program = tsp_ir::lower_program(&expanded.model);
-        let mut output = emit_program(&program);
+        let (self_contained, user) = emit::emit_program_parts(&program);
         let mut diagnostics = DiagnosticBag::new();
         diagnostics.extend(expanded.diagnostics);
-        diagnostics.extend(output.diagnostics.into_vec());
-        output.diagnostics = diagnostics;
-        return output;
+        diagnostics.extend(program.diagnostics.clone().into_vec());
+        return (
+            CEmitOutput {
+                code: self_contained,
+                diagnostics,
+            },
+            Some(user),
+        );
     }
     let program = tsp_ir::lower_program(model);
-    let mut output = emit_program(&program);
+    let (self_contained, user) = emit::emit_program_parts(&program);
+    let mut diagnostics = program.diagnostics.clone();
     if model.has_errors() {
-        output.diagnostics.extend(model.diagnostics());
+        diagnostics.extend(model.diagnostics());
     }
-    output
+    (
+        CEmitOutput {
+            code: self_contained,
+            diagnostics,
+        },
+        Some(user),
+    )
+}
+
+/// Lowers a checked semantic model and emits its C11 translation unit.
+///
+/// If `model` declares user macros, compile-time expansion runs first and the
+/// emitted unit is produced from the expanded semantic model.
+pub fn compile_model_to_c(model: &SemanticModel) -> CEmitOutput {
+    model_to_c_parts(model).0
+}
+
+/// Lowers a checked semantic model and compiles it to a native executable,
+/// linking against the cached precompiled C runtime object.
+///
+/// Diagnostics are rendered with the shared [`tsp_diagnostics`] renderer when
+/// lowering fails.
+pub fn compile_model_to_binary(
+    model: &SemanticModel,
+    output_bin: &Path,
+    options: &NativeOptions,
+) -> Result<(), String> {
+    let (output, user) = model_to_c_parts(model);
+    if output.diagnostics.has_errors() {
+        return Err(render_all(&output.diagnostics.into_vec(), model.sources()));
+    }
+    let user_source = user.unwrap_or(output.code);
+    driver::compile_user_source_to_binary(&user_source, output_bin, options)
 }
 
 /// Convenience wrapper writing a C11 translation unit into a native binary.
@@ -82,14 +119,7 @@ pub fn compile_source_to_binary(
 ) -> Result<(), String> {
     let model = SemanticModel::analyze_file("<native>", source);
     if !tsp_ir::has_user_macros(&model) && model.has_errors() {
-        return Err(format!("semantic errors: {:?}", model.diagnostics()));
+        return Err(render_all(&model.diagnostics(), model.sources()));
     }
-    let output = compile_model_to_c(&model);
-    if output.diagnostics.has_errors() {
-        return Err(format!(
-            "lowering errors: {:?}",
-            output.diagnostics.into_vec()
-        ));
-    }
-    compile_c_to_binary(&output.code, output_bin, options)
+    compile_model_to_binary(&model, output_bin, options)
 }

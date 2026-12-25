@@ -51,7 +51,8 @@ typedef enum {
   TSP_OBJ_BUILTIN,
   TSP_OBJ_ITERATOR,
   TSP_OBJ_REACTION,
-  TSP_OBJ_GENERATOR
+  TSP_OBJ_GENERATOR,
+  TSP_OBJ_DATE
 } TspObjKind;
 
 typedef struct TspHeader TspHeader;
@@ -229,6 +230,12 @@ typedef struct TspBuiltin {
   const char *name;
   const char *member;
 } TspBuiltin;
+
+typedef struct TspDate {
+  TspHeader header;
+  double milliseconds;
+  bool utc;
+} TspDate;
 
 typedef enum {
   TSP_ITERATOR_MODE_DEFAULT = 0,
@@ -563,6 +570,17 @@ int tsp_finish_program(void);
 
 /* Process bridge. */
 void tsp_process_set_arguments(int argc, char **argv);
+bool tsp_process_builtin(const char *name, uint32_t argc, TspValue *args,
+                         TspValue *out);
+
+/* Math, encoding, and date standard library modules. */
+bool tsp_math_builtin(const char *name, uint32_t argc, TspValue *args,
+                      TspValue *out);
+TspValue tsp_encoding_builtin(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_date_builtin(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_date_method(TspValue receiver, const char *name, uint32_t argc,
+                         TspValue *args);
+void tsp_date_format_iso(double milliseconds, char *out, size_t capacity);
 
 /* Standard library error construction and JSON support. */
 TspValue tsp_std_error_new(const char *name, const char *message);
@@ -571,5 +589,10 @@ void tsp_format_ecmascript_double(double value, char *buf, size_t capacity);
 
 extern const TspEnumMeta tsp_iterator_result_meta;
 extern const TspEnumMeta tsp_std_json_value_meta;
+extern const TspEnumMeta tsp_std_ordering_meta;
+extern const TspEnumMeta tsp_std_month_meta;
+extern const TspEnumMeta tsp_std_weekday_meta;
+extern const TspEnumMeta tsp_std_base64_alphabet_meta;
+extern const TspEnumMeta tsp_std_text_encoding_meta;
 
 #endif

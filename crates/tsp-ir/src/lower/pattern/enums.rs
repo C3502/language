@@ -39,6 +39,73 @@ impl Lowerer<'_> {
                 ],
             });
         }
+        if enum_id == crate::ir::ORDERING_ENUM {
+            return Some(EnumMeta {
+                name: "Ordering".to_string(),
+                is_tagged: false,
+                variants: vec![
+                    "Less".to_string(),
+                    "Equal".to_string(),
+                    "Greater".to_string(),
+                    "Unordered".to_string(),
+                ],
+            });
+        }
+        if enum_id == crate::ir::MONTH_ENUM {
+            return Some(EnumMeta {
+                name: "Month".to_string(),
+                is_tagged: false,
+                variants: [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ]
+                .iter()
+                .map(|name| name.to_string())
+                .collect(),
+            });
+        }
+        if enum_id == crate::ir::WEEKDAY_ENUM {
+            return Some(EnumMeta {
+                name: "Weekday".to_string(),
+                is_tagged: false,
+                variants: [
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                    "Sunday",
+                ]
+                .iter()
+                .map(|name| name.to_string())
+                .collect(),
+            });
+        }
+        if enum_id == crate::ir::BASE64_ALPHABET_ENUM {
+            return Some(EnumMeta {
+                name: "Alphabet".to_string(),
+                is_tagged: false,
+                variants: vec!["Standard".to_string(), "UrlSafe".to_string()],
+            });
+        }
+        if enum_id == crate::ir::TEXT_ENCODING_ENUM {
+            return Some(EnumMeta {
+                name: "TextEncoding".to_string(),
+                is_tagged: false,
+                variants: vec!["Utf8".to_string()],
+            });
+        }
         self.program
             .enumeration(enum_id)
             .map(|enumeration| EnumMeta {

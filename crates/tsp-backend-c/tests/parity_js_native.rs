@@ -2463,3 +2463,452 @@ main()
     let output = assert_js_native_parity_failure(too_large, "shift-64");
     assert_eq!(output.stdout, "");
 }
+
+#[test]
+fn process_namespace_parity() {
+    let source = r#"
+import { Console, Process } from "std/process"
+import { Optional } from "std/types"
+
+function main(): void {
+  const proc = Process.getCurrentProcess()
+  const args = proc.getArguments()
+  Console.info((args.length >= 1).toString())
+  Console.info((args[0].length > 0).toString())
+  const path: Optional<String> = proc.getEnvironmentVariable("PATH")
+  Console.info(path == undefined ? "unset" : "set")
+  const missing: Optional<String> = proc.getEnvironmentVariable("TSP_DEFINITELY_UNSET_XYZ")
+  Console.info(missing == undefined ? "unset" : "set")
+  const cwd = proc.getCurrentWorkingDirectory()
+  Console.info((cwd.length > 0).toString())
+  Console.info((cwd == proc.getCurrentWorkingDirectory()).toString())
+  Console.info((proc == Process.getCurrentProcess()).toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "process-namespace");
+    assert_eq!(stdout, "true\ntrue\nset\nunset\ntrue\ntrue\ntrue\n");
+}
+
+#[test]
+fn process_exit_code_parity() {
+    let source = r#"
+import { Console, Process } from "std/process"
+
+function main(): void {
+  const proc = Process.getCurrentProcess()
+  Console.info("before-exit")
+  proc.exit(7)
+  Console.info("unreachable")
+}
+
+main()
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    let output = run_js_native_parity(&model, "process-exit");
+    assert_eq!(output.code, Some(7));
+    assert_eq!(output.stdout, "before-exit\n");
+
+    let default_exit = r#"
+import { Console, Process } from "std/process"
+
+function main(): void {
+  Console.info("default-exit")
+  Process.getCurrentProcess().exit()
+}
+
+main()
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", default_exit);
+    let output = run_js_native_parity(&model, "process-default-exit");
+    assert_eq!(output.code, Some(0));
+    assert_eq!(output.stdout, "default-exit\n");
+}
+
+#[test]
+fn math_stdlib_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Array } from "std/collections"
+import { getEulerNumber, getPi, getNaturalLogarithmOf2, getNaturalLogarithmOf10, getLogarithm2OfE, getLogarithm10OfE, getSquareRootOf2, getSquareRootOfHalf, absolute, sign, minimum, maximum, clamp, ceiling, floor, round, truncate, power, squareRoot, cubeRoot, hypotenuse, sumPrecise, exponential, exponentialMinusOne, naturalLogarithm, naturalLogarithmOnePlus, logarithm2, logarithm10, sine, cosine, tangent, arcSine, arcCosine, arcTangent, arcTangent2, hyperbolicSine, hyperbolicCosine, hyperbolicTangent, inverseHyperbolicSine, inverseHyperbolicCosine, inverseHyperbolicTangent, random } from "std/math"
+
+function printF(value: Float): void {
+  Console.info(value.toFixed(9))
+}
+
+function main(): void {
+  printF(getEulerNumber())
+  printF(getPi())
+  printF(getNaturalLogarithmOf2())
+  printF(getNaturalLogarithmOf10())
+  printF(getLogarithm2OfE())
+  printF(getLogarithm10OfE())
+  printF(getSquareRootOf2())
+  printF(getSquareRootOfHalf())
+  Console.info(absolute(-7).toString())
+  printF(absolute(-2.5))
+  Console.info(sign(-3).toString())
+  Console.info(sign(0).toString())
+  Console.info(sign(9).toString())
+  printF(sign(-2.5))
+  printF(sign(0.0))
+  const m1: Int = 5
+  const m2: Int = -3
+  const m3: Int = 9
+  const m4: Int = 2
+  Console.info(minimum(m1, m2, m3, m4).toString())
+  Console.info(maximum(m1, m2, m3, m4).toString())
+  printF(minimum(3.5, -2.25, 8.0))
+  printF(maximum(3.5, -2.25, 8.0))
+  Console.info(clamp(12, 0, 10).toString())
+  Console.info(clamp(-4, 0, 10).toString())
+  printF(clamp(1.5, 0.0, 1.0))
+  printF(ceiling(2.1))
+  printF(floor(-2.1))
+  printF(round(2.5))
+  printF(round(-2.5))
+  printF(round(2.4))
+  printF(truncate(-2.9))
+  printF(power(2.0, 10.0))
+  printF(squareRoot(2.0))
+  printF(cubeRoot(27.0))
+  printF(cubeRoot(-8.0))
+  printF(hypotenuse(3.0, 4.0))
+  printF(hypotenuse(1.0, 2.0, 2.0))
+  const items: Array<Float> = [1.5, 2.25, -0.75, 4.0]
+  printF(sumPrecise(items))
+  printF(exponential(1.0))
+  printF(exponentialMinusOne(0.0))
+  printF(naturalLogarithm(10.0))
+  printF(naturalLogarithmOnePlus(0.0))
+  printF(logarithm2(8.0))
+  printF(logarithm10(1000.0))
+  printF(sine(1.0))
+  printF(cosine(1.0))
+  printF(tangent(1.0))
+  printF(arcSine(0.5))
+  printF(arcCosine(0.5))
+  printF(arcTangent(1.0))
+  printF(arcTangent2(1.0, 2.0))
+  printF(hyperbolicSine(1.0))
+  printF(hyperbolicCosine(1.0))
+  printF(hyperbolicTangent(1.0))
+  printF(inverseHyperbolicSine(1.0))
+  printF(inverseHyperbolicCosine(2.0))
+  printF(inverseHyperbolicTangent(0.5))
+  const random_unit: Float = random()
+  Console.info((random_unit >= 0.0 && random_unit < 1.0).toString())
+  const random_int: Int = random(10, 20)
+  Console.info((random_int >= 10 && random_int <= 20).toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "math-stdlib");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines.len(),
+        56,
+        "unexpected math output line count:\n{stdout}"
+    );
+    assert_eq!(lines[0], "2.718281828");
+    assert_eq!(lines[1], "3.141592654");
+    assert_eq!(lines[8], "7");
+    assert_eq!(lines[15], "-3");
+    assert_eq!(lines[28], "1024.000000000");
+    assert_eq!(lines[34], "7.000000000");
+    assert_eq!(lines[54], "true");
+    assert_eq!(lines[55], "true");
+}
+
+#[test]
+fn math_edge_case_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { minimum, maximum, clamp, ceiling, round, power, sign, absolute, hypotenuse } from "std/math"
+
+function divide(a: Float, b: Float): Float {
+  return a / b
+}
+
+function isNegativeZero(value: Float): Boolean {
+  return (1.0 / value) < 0.0
+}
+
+function isPositiveZero(value: Float): Boolean {
+  return value == 0.0 && (1.0 / value) > 0.0
+}
+
+function isNan(value: Float): Boolean {
+  return value != value
+}
+
+function main(): void {
+  const inf: Float = divide(1.0, 0.0)
+  const negInf: Float = 0.0 - inf
+  const nan: Float = divide(0.0, 0.0)
+
+  Console.info(isNegativeZero(minimum(0.0, -0.0)).toString())
+  Console.info(isNegativeZero(minimum(-0.0, 0.0)).toString())
+  Console.info(isPositiveZero(maximum(0.0, -0.0)).toString())
+  Console.info(isPositiveZero(maximum(-0.0, 0.0)).toString())
+  Console.info(isPositiveZero(clamp(-0.0, 0.0, 1.0)).toString())
+  Console.info(isPositiveZero(clamp(0.0, -0.0, 1.0)).toString())
+  Console.info((minimum() == inf).toString())
+  Console.info((maximum() == negInf).toString())
+
+  Console.info(isNegativeZero(round(-0.0)).toString())
+  Console.info(isNegativeZero(round(-0.5)).toString())
+  Console.info(round(0.49999999999999994).toString())
+  Console.info(round(-1.5).toString())
+  Console.info(round(1.5).toString())
+  Console.info(isNegativeZero(ceiling(-0.5)).toString())
+  Console.info(isNegativeZero(sign(-0.0)).toString())
+  Console.info(isPositiveZero(absolute(-0.0)).toString())
+  Console.info(isNan(sign(nan)).toString())
+
+  Console.info(isNan(power(1.0, inf)).toString())
+  Console.info(isNan(power(-1.0, inf)).toString())
+  Console.info(isNan(power(1.0, negInf)).toString())
+  Console.info(isNan(power(1.0, nan)).toString())
+  Console.info(power(nan, 0.0).toString())
+  Console.info((hypotenuse(inf, nan) == inf).toString())
+  Console.info(isNan(hypotenuse(nan, 1.0)).toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "math-edge-cases");
+    assert_eq!(
+        stdout,
+        "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n0\n-1\n2\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n1\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn base64_and_text_encoding_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+import { Array } from "std/collections"
+import { Base64, TextEncoding } from "std/encoding"
+
+async function main(): Promise<void, Error> {
+  const hi: Array<Int.UInt8> = [104, 105]
+  Console.info(Base64.encode(hi))
+  const raw: Array<Int.UInt8> = [0, 1, 2, 250, 251, 252, 253, 254, 255]
+  Console.info(Base64.encode(raw))
+  Console.info(Base64.encode(raw, Base64.Alphabet.UrlSafe))
+  const decoded: Array<Int.UInt8> = await Base64.decode("AAEC+vv8/f7/")
+  Console.info(decoded.length.toString() + ":" + decoded[0].toString() + ":" + decoded[8].toString())
+  const decoded_url: Array<Int.UInt8> = await Base64.decode("AAEC-vv8_f7_", Base64.Alphabet.UrlSafe)
+  Console.info(decoded_url.length.toString() + ":" + decoded_url[3].toString())
+  const empty: Array<Int.UInt8> = await Base64.decode("")
+  Console.info(empty.length.toString())
+  try {
+    const bad: Array<Int.UInt8> = await Base64.decode("aGk")
+    Console.info(bad.length.toString())
+  } catch (e) {
+    Console.info("b64-rejected:" + e.message)
+  }
+  try {
+    const bad: Array<Int.UInt8> = await Base64.decode("aGk*")
+    Console.info(bad.length.toString())
+  } catch (e) {
+    Console.info("b64-rejected:" + e.message)
+  }
+  try {
+    const bad: Array<Int.UInt8> = await Base64.decode("aGk+", Base64.Alphabet.UrlSafe)
+    Console.info(bad.length.toString())
+  } catch (e) {
+    Console.info("b64-rejected:" + e.message)
+  }
+
+  const text: String = "héllo 世界 😀"
+  const bytes: Array<Int.UInt8> = TextEncoding.encode(text)
+  Console.info(bytes.length.toString())
+  const back: String = await TextEncoding.decode(bytes)
+  Console.info(back)
+  Console.info(Base64.encode(TextEncoding.encode(text)))
+  const tabbed: String = await TextEncoding.decode(TextEncoding.encode("a\tb"))
+  Console.info(tabbed.length.toString())
+  const explicit: String = await TextEncoding.decode(TextEncoding.encode(text, TextEncoding.Utf8), TextEncoding.Utf8)
+  Console.info(explicit)
+  const invalid: Array<Int.UInt8> = [0xff, 0xfe]
+  try {
+    const bad: String = await TextEncoding.decode(invalid)
+    Console.info(bad)
+  } catch (e) {
+    Console.info("utf8-rejected:" + e.message)
+  }
+  const surrogate: Array<Int.UInt8> = [0xed, 0xa0, 0x80]
+  try {
+    const bad: String = await TextEncoding.decode(surrogate)
+    Console.info(bad)
+  } catch (e) {
+    Console.info("utf8-rejected:" + e.message)
+  }
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "base64-text-encoding");
+    assert_eq!(
+        stdout,
+        "aGk=\nAAEC+vv8/f7/\nAAEC-vv8_f7_\n9:0:255\n9:250\n0\nb64-rejected:Base64.decode: invalid base64 text\nb64-rejected:Base64.decode: invalid base64 text\nb64-rejected:Base64.decode: invalid base64 text\n18\nhéllo 世界 😀\naMOpbGxvIOS4lueVjCDwn5iA\n3\nhéllo 世界 😀\nutf8-rejected:TextEncoding.decode: invalid UTF-8\nutf8-rejected:TextEncoding.decode: invalid UTF-8\n"
+    );
+}
+
+#[test]
+fn date_stdlib_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+import { Date, Month, Weekday } from "std/time"
+import { Ordering } from "std/operator"
+
+async function main(): Promise<void, Error> {
+  const epoch: Date = Date.fromTimestamp(0)
+  const utc: Date = epoch.toUtc()
+  Console.info((utc.getYear() == 1970).toString())
+  Console.info((utc.getMonth() == Month.January).toString())
+  Console.info((utc.getDay() == 1).toString())
+  Console.info((utc.getWeekday() == Weekday.Thursday).toString())
+  Console.info((utc.getHour() == 0).toString())
+  Console.info((utc.getMinute() == 0).toString())
+  Console.info((utc.getSecond() == 0).toString())
+  Console.info((utc.getMillisecond() == 0).toString())
+  Console.info(utc.toIsoString())
+  Console.info(epoch.getTimezoneOffsetMinutes().toString())
+  Console.info(utc.getTimezoneOffsetMinutes().toString())
+  Console.info(epoch.toIsoString())
+  Console.info(epoch.toString())
+  Console.info(epoch.addMilliseconds(3661001).toIsoString())
+  Console.info((epoch.equals(Date.fromTimestamp(0))).toString())
+  Console.info((epoch.equals(Date.fromTimestamp(1))).toString())
+  Console.info((epoch.hashCode() == epoch.getTimestamp()).toString())
+  Console.info((epoch.compareTo(epoch) == Ordering.Equal).toString())
+  Console.info((epoch.compareTo(Date.fromTimestamp(1)) == Ordering.Less).toString())
+  Console.info((Date.fromTimestamp(2).compareTo(epoch) == Ordering.Greater).toString())
+  Console.info((epoch.toUtc().toLocal().equals(epoch)).toString())
+  Console.info((Date.timestamp() > 0).toString())
+  Console.info((Date.now().getTimestamp() > 0).toString())
+  Console.info((Date.utc().getTimestamp() > 0).toString())
+
+  const created: Date = await Date.create(2024, Month.February, 29, 12, 30, 45, 678, 0)
+  Console.info(created.toIsoString())
+  const local_created: Date = await Date.create(2024, Month.February, 29)
+  Console.info((local_created.getMonth() == Month.February).toString())
+  Console.info((local_created.getDay() == 29).toString())
+  const offset_created: Date = await Date.create(2024, Month.February, 29, 12, 30, 45, 678, 480)
+  Console.info(offset_created.toIsoString())
+  const parsed: Date = await Date.parse("2024-02-29T12:00:00.000Z")
+  Console.info(parsed.toIsoString())
+  const parsed_date: Date = await Date.parse("2024-02-29")
+  Console.info(parsed_date.toIsoString())
+  const parsed_offset: Date = await Date.parse("2024-02-29T12:00:00+08:00")
+  Console.info(parsed_offset.toIsoString())
+  const parsed_compact: Date = await Date.parse("2024-02-29T12:00:00-0530")
+  Console.info(parsed_compact.toIsoString())
+  const parsed_fraction: Date = await Date.parse("2024-02-29t12:00:00.1z")
+  Console.info(parsed_fraction.toIsoString())
+  try {
+    const bad: Date = await Date.parse("2024-02-30")
+    Console.info(bad.toIsoString())
+  } catch (e) {
+    Console.info("parse-rejected:" + e.message)
+  }
+  try {
+    const bad: Date = await Date.parse("not-a-date")
+    Console.info(bad.toIsoString())
+  } catch (e) {
+    Console.info("parse-rejected:" + e.message)
+  }
+  try {
+    const bad: Date = await Date.create(2023, Month.February, 29)
+    Console.info(bad.toIsoString())
+  } catch (e) {
+    Console.info("create-rejected:" + e.message)
+  }
+  try {
+    const bad: Date = await Date.create(2024, Month.January, 1, 24)
+    Console.info(bad.toIsoString())
+  } catch (e) {
+    Console.info("create-rejected:" + e.message)
+  }
+  const derived: Date = await created.withMonth(Month.March)
+  Console.info(derived.toIsoString())
+  const derived_utc: Date = await utc.withHour(5)
+  Console.info(derived_utc.toIsoString())
+  Console.info(derived_utc.getHour().toString())
+  const derived_utc_day: Date = await utc.withDay(15)
+  Console.info(derived_utc_day.toIsoString())
+  try {
+    const bad: Date = await created.withYear(2023)
+    Console.info(bad.toIsoString())
+  } catch (e) {
+    Console.info("with-rejected:" + e.message)
+  }
+  try {
+    const bad: Date = await created.withDay(31)
+    Console.info(bad.toIsoString())
+  } catch (e) {
+    Console.info("with-rejected:" + e.message)
+  }
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "date-stdlib");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines.len(),
+        43,
+        "unexpected date output line count:\n{stdout}"
+    );
+    assert_eq!(lines[0], "true");
+    assert_eq!(lines[8], "1970-01-01T00:00:00.000Z");
+    assert_eq!(lines[9], lines[10]);
+    assert!(lines[9].parse::<i64>().is_ok());
+    assert_eq!(lines[11], "1970-01-01T00:00:00.000Z");
+    assert_eq!(lines[12], "1970-01-01T00:00:00.000Z");
+    assert_eq!(lines[13], "1970-01-01T01:01:01.001Z");
+    assert_eq!(lines[14], "true");
+    assert_eq!(lines[15], "false");
+    assert_eq!(lines[16], "true");
+    assert_eq!(lines[17], "true");
+    assert_eq!(lines[18], "true");
+    assert_eq!(lines[19], "true");
+    assert_eq!(lines[20], "true");
+    assert_eq!(lines[21], "true");
+    assert_eq!(lines[22], "true");
+    assert_eq!(lines[23], "true");
+    assert_eq!(lines[24], "2024-02-29T12:30:45.678Z");
+    assert_eq!(lines[25], "true");
+    assert_eq!(lines[26], "true");
+    assert_eq!(lines[27], "2024-02-29T04:30:45.678Z");
+    assert_eq!(lines[28], "2024-02-29T12:00:00.000Z");
+    assert_eq!(lines[29], "2024-02-29T00:00:00.000Z");
+    assert_eq!(lines[30], "2024-02-29T04:00:00.000Z");
+    assert_eq!(lines[31], "2024-02-29T17:30:00.000Z");
+    assert_eq!(lines[32], "2024-02-29T12:00:00.100Z");
+    assert!(lines[33].starts_with("parse-rejected:Date.parse: invalid date \"2024-02-30\""));
+    assert!(lines[34].starts_with("parse-rejected:Date.parse: invalid date \"not-a-date\""));
+    assert_eq!(
+        lines[35],
+        "create-rejected:Date.create: invalid calendar date"
+    );
+    assert_eq!(
+        lines[36],
+        "create-rejected:Date.create: invalid calendar date"
+    );
+    assert_eq!(lines[37], "2024-03-29T12:30:45.678Z");
+    assert_eq!(lines[38], "1970-01-01T05:00:00.000Z");
+    assert_eq!(lines[39], "5");
+    assert_eq!(lines[40], "1970-01-15T00:00:00.000Z");
+    assert_eq!(lines[41], "with-rejected:Date: invalid calendar date");
+    assert_eq!(lines[42], "with-rejected:Date: invalid calendar date");
+}

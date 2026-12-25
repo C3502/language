@@ -13,9 +13,6 @@
 bool tsp_pending_error_flag = false;
 TspValue tsp_pending_error_value;
 
-static int tsp_std_process_argc = 0;
-static char **tsp_std_process_argv = NULL;
-
 void tsp_raise(TspValue error) {
   tsp_pending_error_flag = true;
   tsp_pending_error_value = error;
@@ -37,15 +34,6 @@ TspResult tsp_try_take(void) {
     result.value = tsp_undefined();
   }
   return result;
-}
-
-void tsp_process_set_arguments(int argc, char **argv) {
-  tsp_std_process_argc = argc;
-  tsp_std_process_argv = argv;
-#ifdef _WIN32
-  (void)_setmode(_fileno(stdout), _O_BINARY);
-  (void)_setmode(_fileno(stderr), _O_BINARY);
-#endif
 }
 
 TspValue tsp_std_error_new(const char *name, const char *message) {
@@ -183,261 +171,6 @@ static TspValue tsp_std_string_from_code_points(uint32_t argc,
   return result;
 }
 
-static bool tsp_std_number(TspValue value, double *out) {
-  if (value.tag == TSP_VAL_INT) {
-    *out = (double)value.as.i;
-    return true;
-  }
-  if (value.tag == TSP_VAL_FLOAT) {
-    *out = value.as.f;
-    return true;
-  }
-  return false;
-}
-
-static bool tsp_std_all_int(uint32_t argc, TspValue *args) {
-  for (uint32_t i = 0; i < argc; i++) {
-    if (args[i].tag != TSP_VAL_INT) {
-      return false;
-    }
-  }
-  return true;
-}
-
-static TspValue tsp_std_math_absolute(TspValue value) {
-  if (value.tag == TSP_VAL_INT) {
-    if (value.as.i == INT64_MIN) {
-      tsp_trap("Int absolute value overflow");
-    }
-    return tsp_int(value.as.i < 0 ? -value.as.i : value.as.i);
-  }
-  double number = 0.0;
-  if (!tsp_std_number(value, &number)) {
-    tsp_trap("absolute expects a number");
-  }
-  return tsp_float(fabs(number));
-}
-
-static TspValue tsp_std_math_minimum(uint32_t argc, TspValue *args) {
-  if (tsp_std_all_int(argc, args)) {
-    if (argc == 0) {
-      tsp_trap("Int minimum expects at least one argument");
-    }
-    int64_t result = args[0].as.i;
-    for (uint32_t i = 1; i < argc; i++) {
-      if (args[i].as.i < result) {
-        result = args[i].as.i;
-      }
-    }
-    return tsp_int(result);
-  }
-  double result = INFINITY;
-  for (uint32_t i = 0; i < argc; i++) {
-    double number = 0.0;
-    if (!tsp_std_number(args[i], &number)) {
-      tsp_trap("minimum expects numbers");
-    }
-    if (isnan(number)) {
-      return tsp_float(NAN);
-    }
-    if (number < result || (number == 0.0 && result == 0.0 &&
-                            signbit(number))) {
-      result = number;
-    }
-  }
-  return tsp_float(result);
-}
-
-static TspValue tsp_std_math_maximum(uint32_t argc, TspValue *args) {
-  if (tsp_std_all_int(argc, args)) {
-    if (argc == 0) {
-      tsp_trap("Int maximum expects at least one argument");
-    }
-    int64_t result = args[0].as.i;
-    for (uint32_t i = 1; i < argc; i++) {
-      if (args[i].as.i > result) {
-        result = args[i].as.i;
-      }
-    }
-    return tsp_int(result);
-  }
-  double result = -INFINITY;
-  for (uint32_t i = 0; i < argc; i++) {
-    double number = 0.0;
-    if (!tsp_std_number(args[i], &number)) {
-      tsp_trap("maximum expects numbers");
-    }
-    if (isnan(number)) {
-      return tsp_float(NAN);
-    }
-    if (number > result || (number == 0.0 && result == 0.0 &&
-                            !signbit(number))) {
-      result = number;
-    }
-  }
-  return tsp_float(result);
-}
-
-static TspValue tsp_std_math_clamp(uint32_t argc, TspValue *args) {
-  if (argc < 3) {
-    tsp_trap("clamp expects value, minimum, and maximum");
-  }
-  if (args[0].tag == TSP_VAL_INT && args[1].tag == TSP_VAL_INT &&
-      args[2].tag == TSP_VAL_INT) {
-    if (args[1].as.i > args[2].as.i) {
-      tsp_trap("clamp minimum is greater than maximum");
-    }
-    if (args[0].as.i < args[1].as.i) {
-      return args[1];
-    }
-    if (args[0].as.i > args[2].as.i) {
-      return args[2];
-    }
-    return args[0];
-  }
-  double value = 0.0;
-  double minimum = 0.0;
-  double maximum = 0.0;
-  if (!tsp_std_number(args[0], &value) ||
-      !tsp_std_number(args[1], &minimum) ||
-      !tsp_std_number(args[2], &maximum)) {
-    tsp_trap("clamp expects numbers");
-  }
-  if (minimum > maximum) {
-    tsp_trap("clamp minimum is greater than maximum");
-  }
-  if (isnan(value) || isnan(minimum) || isnan(maximum)) {
-    return tsp_float(NAN);
-  }
-  if (value < minimum) {
-    return tsp_float(minimum);
-  }
-  if (value > maximum) {
-    return tsp_float(maximum);
-  }
-  return tsp_float(value);
-}
-
-static TspValue tsp_std_math_unary(const char *name, uint32_t argc,
-                                   TspValue *args) {
-  double value = 0.0;
-  if (argc == 0 || !tsp_std_number(args[0], &value)) {
-    tsp_trap("math function expects a number");
-  }
-  if (strcmp(name, "floor") == 0) {
-    return tsp_float(floor(value));
-  }
-  if (strcmp(name, "ceiling") == 0) {
-    return tsp_float(ceil(value));
-  }
-  if (strcmp(name, "round") == 0) {
-    if (!isfinite(value)) {
-      return tsp_float(value);
-    }
-    if (value >= -0.5 && value < 0.0) {
-      return tsp_float(-0.0);
-    }
-    return tsp_float(floor(value + 0.5));
-  }
-  if (strcmp(name, "truncate") == 0) {
-    return tsp_float(trunc(value));
-  }
-  if (strcmp(name, "squareRoot") == 0) {
-    return tsp_float(sqrt(value));
-  }
-  if (strcmp(name, "cubeRoot") == 0) {
-    return tsp_float(cbrt(value));
-  }
-  if (strcmp(name, "sign") == 0) {
-    if (argc > 0 && args[0].tag == TSP_VAL_INT) {
-      return tsp_int(args[0].as.i < 0 ? -1 : (args[0].as.i > 0 ? 1 : 0));
-    }
-    if (isnan(value) || value == 0.0) {
-      return tsp_float(value);
-    }
-    return tsp_float(value < 0.0 ? -1.0 : 1.0);
-  }
-  tsp_trap("unknown math function");
-}
-
-static TspValue tsp_std_math_builtin(const char *name, uint32_t argc,
-                                     TspValue *args) {
-  if (strcmp(name, "getPi") == 0) {
-    return tsp_float(3.14159265358979323846);
-  }
-  if (strcmp(name, "getEulerNumber") == 0) {
-    return tsp_float(2.71828182845904523536);
-  }
-  if (strcmp(name, "getNaturalLogarithmOf2") == 0) {
-    return tsp_float(0.69314718055994530942);
-  }
-  if (strcmp(name, "getNaturalLogarithmOf10") == 0) {
-    return tsp_float(2.30258509299404568402);
-  }
-  if (strcmp(name, "getLogarithm2OfE") == 0) {
-    return tsp_float(1.44269504088896340736);
-  }
-  if (strcmp(name, "getLogarithm10OfE") == 0) {
-    return tsp_float(0.43429448190325182765);
-  }
-  if (strcmp(name, "getSquareRootOf2") == 0) {
-    return tsp_float(1.41421356237309504880);
-  }
-  if (strcmp(name, "getSquareRootOfHalf") == 0) {
-    return tsp_float(0.70710678118654752440);
-  }
-  if (strcmp(name, "absolute") == 0) {
-    if (argc == 0) {
-      tsp_trap("absolute expects a value");
-    }
-    return tsp_std_math_absolute(args[0]);
-  }
-  if (strcmp(name, "minimum") == 0) {
-    return tsp_std_math_minimum(argc, args);
-  }
-  if (strcmp(name, "maximum") == 0) {
-    return tsp_std_math_maximum(argc, args);
-  }
-  if (strcmp(name, "clamp") == 0) {
-    return tsp_std_math_clamp(argc, args);
-  }
-  if (strcmp(name, "power") == 0) {
-    double base = 0.0;
-    double exponent = 0.0;
-    if (argc < 2 || !tsp_std_number(args[0], &base) ||
-        !tsp_std_number(args[1], &exponent)) {
-      tsp_trap("power expects two numbers");
-    }
-    return tsp_float(pow(base, exponent));
-  }
-  if (strcmp(name, "hypotenuse") == 0) {
-    double sum = 0.0;
-    bool has_infinity = false;
-    bool has_nan = false;
-    for (uint32_t i = 0; i < argc; i++) {
-      double number = 0.0;
-      if (!tsp_std_number(args[i], &number)) {
-        tsp_trap("hypotenuse expects numbers");
-      }
-      if (isinf(number)) {
-        has_infinity = true;
-      } else if (isnan(number)) {
-        has_nan = true;
-      } else {
-        sum += number * number;
-      }
-    }
-    if (has_infinity) {
-      return tsp_float(INFINITY);
-    }
-    if (has_nan) {
-      return tsp_float(NAN);
-    }
-    return tsp_float(sqrt(sum));
-  }
-  return tsp_std_math_unary(name, argc, args);
-}
-
 static bool tsp_std_parse_int_text(TspValue value, char **out) {
   if (!tsp_is_obj_kind(value, TSP_OBJ_STRING)) {
     return false;
@@ -517,32 +250,6 @@ static TspValue tsp_std_float_parse(uint32_t argc, TspValue *args) {
   return tsp_promise_resolved(tsp_float(parsed));
 }
 
-static TspValue tsp_std_process_arguments(void) {
-  TspArray *array = (TspArray *)tsp_alloc(sizeof(TspArray));
-  array->header.kind = TSP_OBJ_ARRAY;
-  array->header.type_id = 0;
-  array->length = (uint32_t)tsp_std_process_argc;
-  array->capacity = array->length;
-  array->items = NULL;
-  TspValue array_value = tsp_obj(&array->header);
-  TspValue roots[2] = {array_value, tsp_undefined()};
-  TspRootFrame frame;
-  tsp_gc_push_roots(&frame, roots, 2);
-  if (array->length > 0) {
-    array->items = (TspValue *)malloc(sizeof(TspValue) * array->length);
-    if (array->items == NULL) {
-      tsp_trap("out of memory");
-    }
-    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)array->length);
-    for (uint32_t i = 0; i < array->length; i++) {
-      roots[1] = tsp_str_from_cstr(tsp_std_process_argv[i]);
-      array->items[i] = roots[1];
-    }
-  }
-  tsp_gc_pop_roots(&frame);
-  return array_value;
-}
-
 TspValue tsp_std_builtin(const char *module, const char *name) {
   (void)module;
   TspBuiltin *builtin = (TspBuiltin *)tsp_alloc(sizeof(TspBuiltin));
@@ -603,26 +310,6 @@ TspValue tsp_call_builtin_method(TspValue object, const char *name,
   TspValue result = tsp_call_builtin_name(full, argc, args);
   free(full);
   return result;
-}
-
-static bool tsp_std_math_name(const char *name, const char **out) {
-  if (strncmp(name, "Math.", 5u) == 0) {
-    *out = name + 5;
-    return true;
-  }
-  static const char *const names[] = {
-      "getPi", "getEulerNumber", "getNaturalLogarithmOf2",
-      "getNaturalLogarithmOf10", "getLogarithm2OfE", "getLogarithm10OfE",
-      "getSquareRootOf2", "getSquareRootOfHalf", "absolute", "minimum",
-      "maximum", "clamp", "floor", "ceiling", "round", "truncate",
-      "squareRoot", "cubeRoot", "sign", "power", "hypotenuse"};
-  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
-    if (strcmp(name, names[i]) == 0) {
-      *out = name;
-      return true;
-    }
-  }
-  return false;
 }
 
 TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
@@ -706,19 +393,18 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
       strncmp(name, "Json.", 5u) == 0) {
     return tsp_call_json_builtin(name, argc, args);
   }
-  if (strcmp(name, "Process.getCurrentProcess") == 0) {
-    return tsp_std_builtin("process", "Process");
-  }
-  if (strcmp(name, "Process.getArguments") == 0) {
-    return tsp_std_process_arguments();
-  }
-  if (strcmp(name, "Process.exit") == 0) {
-    int code = 0;
-    if (argc > 0 && args[0].tag == TSP_VAL_INT) {
-      code = (int)args[0].as.i;
+  if (strncmp(name, "Process.", 8u) == 0) {
+    TspValue out = tsp_undefined();
+    if (tsp_process_builtin(name, argc, args, &out)) {
+      return out;
     }
-    fflush(NULL);
-    exit(code);
+  }
+  if (strncmp(name, "Base64.", 7u) == 0 ||
+      strncmp(name, "TextEncoding.", 13u) == 0) {
+    return tsp_encoding_builtin(name, argc, args);
+  }
+  if (strncmp(name, "Date.", 5u) == 0) {
+    return tsp_date_builtin(name, argc, args);
   }
   if (strcmp(name, "String.fromCharCode") == 0) {
     return tsp_std_string_from_char_codes(argc, args);
@@ -733,9 +419,9 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
   if (strncmp(name, "Promise", 7u) == 0) {
     return tsp_promise_builtin(name, argc, args);
   }
-  const char *math_name = NULL;
-  if (tsp_std_math_name(name, &math_name)) {
-    return tsp_std_math_builtin(math_name, argc, args);
+  TspValue math_value = tsp_undefined();
+  if (tsp_math_builtin(name, argc, args, &math_value)) {
+    return math_value;
   }
   tsp_trapf("unknown standard library builtin: %s", name);
 }
@@ -1218,6 +904,9 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
     if (strcmp(name, "equals") == 0 && argc > 0) {
       return tsp_bool(tsp_eq(object, args[0]));
     }
+  }
+  if (tsp_is_obj_kind(object, TSP_OBJ_DATE)) {
+    return tsp_date_method(object, name, argc, args);
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_STRING)) {
     return tsp_std_string_method(object, name, argc, args);

@@ -266,6 +266,7 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
     }
     case TSP_OBJ_CLASS:
     case TSP_OBJ_BUILTIN:
+    case TSP_OBJ_DATE:
       break;
   }
 }

@@ -791,6 +791,16 @@ impl CEmitter<'_> {
             "&tsp_iterator_result_meta".to_string()
         } else if enum_id == JSON_VALUE_ENUM {
             "&tsp_std_json_value_meta".to_string()
+        } else if enum_id == tsp_ir::ORDERING_ENUM {
+            "&tsp_std_ordering_meta".to_string()
+        } else if enum_id == tsp_ir::MONTH_ENUM {
+            "&tsp_std_month_meta".to_string()
+        } else if enum_id == tsp_ir::WEEKDAY_ENUM {
+            "&tsp_std_weekday_meta".to_string()
+        } else if enum_id == tsp_ir::BASE64_ALPHABET_ENUM {
+            "&tsp_std_base64_alphabet_meta".to_string()
+        } else if enum_id == tsp_ir::TEXT_ENCODING_ENUM {
+            "&tsp_std_text_encoding_meta".to_string()
         } else {
             format!("&tsp_enum_meta_{}", enum_id.0)
         };

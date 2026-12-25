@@ -615,6 +615,12 @@ static void format_value_into(TspValue value, TspStrBuf *buf) {
     case TSP_OBJ_REACTION:
       tsp_sbuf_append_cstr(buf, "[Reaction]");
       return;
+    case TSP_OBJ_DATE: {
+      char iso[64];
+      tsp_date_format_iso(((TspDate *)header)->milliseconds, iso, sizeof iso);
+      tsp_sbuf_append_cstr(buf, iso);
+      return;
+    }
   }
   tsp_sbuf_append_cstr(buf, "[Object]");
 }

@@ -121,6 +121,11 @@ impl Lowerer<'_> {
         }
         self.register_iterator_result_enum();
         self.register_json_value_enum();
+        self.register_ordering_enum();
+        self.register_month_enum();
+        self.register_weekday_enum();
+        self.register_base64_alphabet_enum();
+        self.register_text_encoding_enum();
         // Enum-member symbols are indexed after enum ids exist.
         self.index_enum_variants();
     }
@@ -135,6 +140,31 @@ impl Lowerer<'_> {
     /// synthetic handle, since declaration modules emit no Core enums.
     pub(crate) fn register_json_value_enum(&mut self) {
         self.register_stdlib_enum("JsonValue", crate::ir::JSON_VALUE_ENUM);
+    }
+
+    /// Registers the stdlib declaration-file `Ordering` constant enum.
+    pub(crate) fn register_ordering_enum(&mut self) {
+        self.register_stdlib_enum("Ordering", crate::ir::ORDERING_ENUM);
+    }
+
+    /// Registers the stdlib declaration-file `Month` constant enum.
+    pub(crate) fn register_month_enum(&mut self) {
+        self.register_stdlib_enum("Month", crate::ir::MONTH_ENUM);
+    }
+
+    /// Registers the stdlib declaration-file `Weekday` constant enum.
+    pub(crate) fn register_weekday_enum(&mut self) {
+        self.register_stdlib_enum("Weekday", crate::ir::WEEKDAY_ENUM);
+    }
+
+    /// Registers `Base64.Alphabet` from `std/encoding`.
+    pub(crate) fn register_base64_alphabet_enum(&mut self) {
+        self.register_stdlib_enum("Alphabet", crate::ir::BASE64_ALPHABET_ENUM);
+    }
+
+    /// Registers `TextEncoding` from `std/encoding`.
+    pub(crate) fn register_text_encoding_enum(&mut self) {
+        self.register_stdlib_enum("TextEncoding", crate::ir::TEXT_ENCODING_ENUM);
     }
 
     /// Maps every stdlib enum declaration named `name` to the synthetic

@@ -51,6 +51,24 @@ pub const ITERATOR_RESULT_ENUM: EnumId = EnumId(u32::MAX);
 /// `String`, `Array`, and `Object`.
 pub const JSON_VALUE_ENUM: EnumId = EnumId(u32::MAX - 1);
 
+/// Synthetic enum identity for the standard-library `Ordering` constant enum
+/// declared in `std/operator`.
+pub const ORDERING_ENUM: EnumId = EnumId(u32::MAX - 2);
+
+/// Synthetic enum identity for the standard-library `Month` constant enum
+/// declared in `std/time`.
+pub const MONTH_ENUM: EnumId = EnumId(u32::MAX - 3);
+
+/// Synthetic enum identity for the standard-library `Weekday` constant enum
+/// declared in `std/time`.
+pub const WEEKDAY_ENUM: EnumId = EnumId(u32::MAX - 4);
+
+/// Synthetic enum identity for `Base64.Alphabet` declared in `std/encoding`.
+pub const BASE64_ALPHABET_ENUM: EnumId = EnumId(u32::MAX - 5);
+
+/// Synthetic enum identity for `TextEncoding` declared in `std/encoding`.
+pub const TEXT_ENCODING_ENUM: EnumId = EnumId(u32::MAX - 6);
+
 /// A complete lowered program ready for any backend or the evaluator.
 #[derive(Clone, Debug)]
 pub struct CoreProgram {

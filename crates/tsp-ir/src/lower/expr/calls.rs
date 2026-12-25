@@ -373,8 +373,23 @@ impl Lowerer<'_> {
 
     pub(crate) fn enum_symbol_of_namespace(&self, ctx: &FnCtx, expr: &Expr) -> Option<SymbolId> {
         match &expr.kind {
+            ExprKind::Paren(inner) => self.enum_symbol_of_namespace(ctx, inner),
             ExprKind::Ident(ident) => {
                 let symbol = self.resolve_value_symbol(ctx, expr.id, &ident.name)?;
+                matches!(
+                    self.model.symbols().symbol(symbol).kind,
+                    SymbolKind::Namespace | SymbolKind::Enum
+                )
+                .then_some(symbol)
+            }
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                let parent = self.enum_symbol_of_namespace(ctx, object)?;
+                let symbol = self
+                    .model
+                    .symbols()
+                    .lookup_member_in_namespace(parent, &property.name)?;
                 matches!(
                     self.model.symbols().symbol(symbol).kind,
                     SymbolKind::Namespace | SymbolKind::Enum

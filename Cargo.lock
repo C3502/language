@@ -210,6 +210,7 @@ name = "tsp-cli"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "serde_json",
  "tsp-backend-c",
  "tsp-backend-js",
  "tsp-diagnostics",
