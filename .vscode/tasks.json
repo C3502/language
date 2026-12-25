@@ -4,7 +4,7 @@
     {
       "label": "TSP: Prepare Extension",
       "type": "shell",
-      "command": "cargo build -p tsp-lsp --bin tsp-lsp && mkdir -p packages/vscode/server/language-server && cp target/debug/tsp-lsp packages/vscode/server/language-server/tsp-lsp",
+      "command": "cargo build -p tsp-lsp --bin tsp-lsp && mkdir -p packages/vscode/server/language-server/stdlib && cp target/debug/tsp-lsp packages/vscode/server/language-server/tsp-lsp && rm -rf packages/vscode/server/language-server/stdlib/std && ln -sfn \"${workspaceFolder}/stdlib/std\" packages/vscode/server/language-server/stdlib/std",
       "options": {
         "cwd": "${workspaceFolder}"
       },
