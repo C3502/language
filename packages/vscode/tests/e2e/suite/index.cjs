@@ -46,9 +46,12 @@ async function run() {
   )
   log('extension active; language server running')
   assert.equal(fixtureDocument.languageId, 'tsp')
-  const syntaxTokens = await withTimeout(
-    vscode.commands.executeCommand('_workbench.captureSyntaxTokens', fixtureUri),
-    'capturing TextMate tokens',
+  const syntaxTokens = await waitForResult(
+    () => vscode.commands.executeCommand('_workbench.captureSyntaxTokens', fixtureUri),
+    result =>
+      Array.isArray(result)
+      && result.some(token => token.c === 'const' && token.t.split(' ').includes('storage.type.variable.tsp')),
+    'capturing TextMate tokens for `const`',
   )
   assert.ok(syntaxTokens.some(token => token.c === 'const' && token.t.split(' ').includes('storage.type.variable.tsp')))
   log('TextMate grammar classified `const` as storage.type.variable.tsp')
@@ -139,13 +142,14 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
     `diagnostic received: ${diagnostic.code} (${diagnostic.message})`,
   )
 
-  const completionResult = await withTimeout(
-    vscode.commands.executeCommand(
+  const completionResult = await waitForResult(
+    () => vscode.commands.executeCommand(
       'vscode.executeCompletionItemProvider',
       fixtureUri,
       new vscode.Position(2, 'titl'.length),
     ),
-    'querying TSP completions',
+    result => completionLabels(result).includes('title'),
+    'TSP completion for "titl" to include "title"',
   )
   const labels = completionLabels(completionResult)
   assert.ok(
@@ -195,14 +199,17 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
   assert.equal(unresolved.message, 'cannot find type `TypeNode`')
   assert.equal(quickFixDocument.getText(unresolved.range), 'TypeNode')
 
-  const codeActions = await withTimeout(
-    vscode.commands.executeCommand(
+  const codeActions = await waitForResult(
+    () => vscode.commands.executeCommand(
       'vscode.executeCodeActionProvider',
       quickFixUri,
       unresolved.range,
       vscode.CodeActionKind.QuickFix.value,
     ),
-    'querying TSP quick fixes',
+    result =>
+      Array.isArray(result)
+      && result.some(action => action.title === 'Import \'TypeNode\' from "std/ast"'),
+    'TSP quick fix for TypeNode',
   )
   const quickFix = codeActions.find(action =>
     action.title === 'Import \'TypeNode\' from "std/ast"',
@@ -277,25 +284,55 @@ async function verifyEnumMembers(workspaceFolder, extensionUri) {
   const { uri, document } = await openFixture(workspaceFolder, 'enums.tsp')
   const operatorUri = stdlibUri(extensionUri, 'operator.d.tsp')
 
-  const [legend, encoded] = await withTimeout(Promise.all([
-    vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', uri),
-    vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', uri),
-  ]), 'reading enum semantic tokens')
-  const tokens = decodeSemanticTokens(legend, encoded)
-
   const cases = [
     { owner: 'Ordering', member: 'Less', targetUri: operatorUri, targetLine: 299 },
     { owner: 'Code', member: 'Ready', targetUri: uri, targetLine: 4 },
     { owner: 'Reply', member: 'Empty', targetUri: uri, targetLine: 6 },
-  ]
-  for (const { owner, member, targetUri, targetLine } of cases) {
-    const expression = `${owner}.${member}`
-    const ownerPosition = positionOfText(document, expression)
-    const memberPosition = positionAfterText(document, `${owner}.`)
-    const [completions, definitions] = await withTimeout(Promise.all([
-      vscode.commands.executeCommand('vscode.executeCompletionItemProvider', uri, memberPosition, '.'),
-      vscode.commands.executeCommand('vscode.executeDefinitionProvider', uri, memberPosition),
-    ]), `querying ${expression}`)
+  ].map((entry) => {
+    const expression = `${entry.owner}.${entry.member}`
+    return {
+      ...entry,
+      expression,
+      ownerPosition: positionOfText(document, expression),
+      memberPosition: positionAfterText(document, `${entry.owner}.`),
+    }
+  })
+
+  const tokens = await waitForResult(
+    async () => {
+      const [legend, encoded] = await Promise.all([
+        vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', uri),
+        vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', uri),
+      ])
+      return decodeSemanticTokens(legend, encoded)
+    },
+    result => cases.every(
+      ({ owner, member, ownerPosition, memberPosition }) =>
+        hasSemanticToken(result, ownerPosition, owner.length, 'enum')
+        && hasSemanticToken(result, memberPosition, member.length, 'enumMember'),
+    ),
+    'enum owner and enumMember semantic tokens',
+  )
+
+  for (const {
+    owner,
+    member,
+    targetUri,
+    targetLine,
+    expression,
+    ownerPosition,
+    memberPosition,
+  } of cases) {
+    const [completions, definitions] = await waitForResult(
+      () => Promise.all([
+        vscode.commands.executeCommand('vscode.executeCompletionItemProvider', uri, memberPosition, '.'),
+        vscode.commands.executeCommand('vscode.executeDefinitionProvider', uri, memberPosition),
+      ]),
+      ([completionResult, definitionResult]) =>
+        completionLabels(completionResult).includes(member)
+        && definitionLocations(definitionResult).length > 0,
+      `${expression} completions and definition`,
+    )
 
     const labels = completionLabels(completions)
     assert.ok(
@@ -442,14 +479,15 @@ async function verifyEditorAssistance(workspaceFolder) {
   log(`function hover received: ${signature}`)
 
   const signaturePosition = positionAfterText(document, 'choose(true, ')
-  const signatureHelp = await withTimeout(
-    vscode.commands.executeCommand(
+  const signatureHelp = await waitForResult(
+    () => vscode.commands.executeCommand(
       'vscode.executeSignatureHelpProvider',
       uri,
       signaturePosition,
       ',',
     ),
-    'querying function signature help',
+    result => result?.signatures?.length === 1,
+    'function signature help for `choose`',
   )
   assert.ok(signatureHelp, 'Signature help was not returned.')
   assert.equal(signatureHelp.activeParameter, 1)

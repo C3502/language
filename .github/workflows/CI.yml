@@ -270,6 +270,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
         with:
           prefix-key: backends-${{ matrix.name }}
 
@@ -496,7 +497,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && runner.environment != 'self-hosted' }}
         with:
           prefix-key: cli-${{ matrix.target }}
 
