@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use tsp_ir::ExpandedModel;
 use tsp_sema::{CompilationTarget, DiskFs, ModuleSource, SemanticModel};
 
 use crate::position::{path_to_uri, uri_to_path};
@@ -39,6 +40,7 @@ pub struct Workspace {
     path_by_uri: HashMap<String, String>,
     uri_by_path: HashMap<String, String>,
     models: HashMap<String, SemanticModel>,
+    expanded: HashMap<String, Option<ExpandedModel>>,
     stdlib_dir: Option<PathBuf>,
     target: CompilationTarget,
 }
@@ -50,6 +52,7 @@ impl Default for Workspace {
             path_by_uri: HashMap::new(),
             uri_by_path: HashMap::new(),
             models: HashMap::new(),
+            expanded: HashMap::new(),
             stdlib_dir: None,
             target: CompilationTarget::host(),
         }
@@ -187,6 +190,41 @@ impl Workspace {
         self.models.get(&path)
     }
 
+    /// Analyzes `uri` and returns the raw model together with its expanded
+    /// model, when the module declares user macros.
+    ///
+    /// Both snapshots are cached and cleared together by [`Self::invalidate`].
+    /// Modules without user macros cache `None`, so expansion costs nothing
+    /// for ordinary code.
+    pub fn analysis_with_expanded(
+        &mut self,
+        uri: &str,
+    ) -> Option<(&SemanticModel, Option<&ExpandedModel>)> {
+        let path = self.path_by_uri.get(uri)?.clone();
+        if !self.models.contains_key(&path) {
+            let model = {
+                let fs = OverlayFs { docs: &self.docs };
+                SemanticModel::analyze_project_with_target(&path, &fs, self.target)
+            };
+            self.models.insert(path.clone(), model);
+        }
+        if !self.expanded.contains_key(&path) {
+            let expanded = self
+                .models
+                .get(&path)
+                .and_then(|raw| tsp_ir::has_user_macros(raw).then(|| tsp_ir::expand_model(raw)));
+            self.expanded.insert(path.clone(), expanded);
+        }
+        let model = self.models.get(&path)?;
+        let expanded = self.expanded.get(&path).and_then(Option::as_ref);
+        Some((model, expanded))
+    }
+
+    /// Returns the cached expanded model for `uri`, computing it on demand.
+    pub fn expanded_analysis(&mut self, uri: &str) -> Option<&ExpandedModel> {
+        self.analysis_with_expanded(uri)?.1
+    }
+
     /// Analyzes `path` as the entry module without populating the model cache.
     ///
     /// Reference collection re-analyzes each non-stdlib module with itself as
@@ -205,5 +243,6 @@ impl Workspace {
 
     fn invalidate(&mut self) {
         self.models.clear();
+        self.expanded.clear();
     }
 }

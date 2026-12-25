@@ -237,6 +237,7 @@ version = "0.2.0"
 dependencies = [
  "serde_json",
  "tsp-diagnostics",
+ "tsp-ir",
  "tsp-sema",
  "tsp-syntax",
 ]

@@ -15,6 +15,7 @@ use tsp_diagnostics::Span;
 use tsp_sema::{LoadedModule, SemanticModel};
 
 use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::macro_symbols;
 use crate::handlers::members::{self, ResolvedDecl};
 use crate::handlers::{position_param, uri_param};
 use crate::position::{LineIndex, Position, Range};
@@ -128,7 +129,10 @@ pub(crate) fn target_at_cursor(
     let module = model.modules().module(entry_id);
     let source_id = module.source_id;
     let index = ModuleIndex::build(&module.ast);
-    let cursor_span = identifier_span_at(&index, offset)?;
+    let cursor_span = identifier_span_at(model, &index, source_id, offset).or_else(|| {
+        macro_symbols::annotation_at(&text, source_id, offset)
+            .map(|annotation| annotation.name_span)
+    })?;
     let cursor_name = text
         .get(cursor_span.start as usize..cursor_span.end as usize)?
         .to_string();
@@ -319,6 +323,18 @@ fn collect_module(
             if resolved_matches(model, &decl, target) {
                 push(site.specifier.name.span);
             }
+        }
+    }
+
+    for (span, symbol) in &model.analysis().span_refs {
+        if span.source != module.source_id || span_text(source, *span) != target.name {
+            continue;
+        }
+        if index.decls.iter().any(|entry| entry.name_span == *span) {
+            continue;
+        }
+        if symbol_matches(model, *symbol, target) {
+            push(*span);
         }
     }
 }

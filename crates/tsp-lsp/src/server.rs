@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use tsp_sema::{ArchitectureTarget, EvaluationPhase, PlatformTarget};
 
 use crate::handlers::{
-    code_action, completion, diagnostics, navigation, references, rename, signature_help, symbols,
+    code_action, completion, diagnostics, navigation, references, rename, semantic_tokens,
+    signature_help, symbols,
 };
 use crate::position::uri_to_path;
 use crate::protocol::{read_message, write_message};
@@ -129,7 +130,7 @@ impl LspServer {
             }
             "textDocument/semanticTokens/full" => respond(
                 id,
-                symbols::semantic_tokens_full(&mut self.workspace, &params),
+                semantic_tokens::semantic_tokens_full(&mut self.workspace, &params),
             ),
             "textDocument/signatureHelp" => respond(
                 id,
@@ -252,7 +253,7 @@ fn initialize_result() -> Value {
             "definitionProvider": true,
             "referencesProvider": true,
             "completionProvider": {
-                "triggerCharacters": ["."],
+                "triggerCharacters": [".", "@"],
             },
             "signatureHelpProvider": {
                 "triggerCharacters": ["(", ","],
@@ -266,8 +267,8 @@ fn initialize_result() -> Value {
             "documentSymbolProvider": true,
             "semanticTokensProvider": {
                 "legend": {
-                    "tokenTypes": symbols::TOKEN_TYPES,
-                    "tokenModifiers": [],
+                    "tokenTypes": semantic_tokens::TOKEN_TYPES,
+                    "tokenModifiers": semantic_tokens::TOKEN_MODIFIERS,
                 },
                 "full": true,
             },

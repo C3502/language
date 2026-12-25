@@ -7,10 +7,12 @@ pub mod diagnostics;
 pub mod format;
 pub mod hover;
 pub mod jsdoc;
+pub mod macro_symbols;
 pub mod members;
 pub mod navigation;
 pub mod references;
 pub mod rename;
+pub mod semantic_tokens;
 pub mod signature_help;
 pub mod symbols;
 

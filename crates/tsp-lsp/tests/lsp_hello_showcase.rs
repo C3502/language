@@ -1,0 +1,323 @@
+//! End-to-end showcase tests driven by the real `examples/hello.tsp` file.
+//!
+//! The suite exercises diagnostics, semantic tokens, hover, definition,
+//! references, completion, and signature help against the repository's
+//! standard library.
+
+mod common;
+
+use std::path::PathBuf;
+
+use serde_json::json;
+use tsp_lsp::LspServer;
+
+use common::{
+    assert_token, completion_labels, definition, hover, line_of, open, position_at, position_in,
+    repo_root, repo_stdlib, request, semantic_tokens,
+};
+
+fn hello_path() -> PathBuf {
+    std::fs::canonicalize(repo_root().join("examples/hello.tsp")).expect("canonical hello.tsp")
+}
+
+fn hello_uri() -> String {
+    format!("file://{}", hello_path().display())
+}
+
+fn hello_source() -> String {
+    std::fs::read_to_string(hello_path()).expect("read hello.tsp")
+}
+
+fn server_with_hello() -> (LspServer, String, String) {
+    let text = hello_source();
+    let uri = hello_uri();
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
+    let capabilities = common::initialize(&mut server);
+    assert_eq!(
+        capabilities["capabilities"]["completionProvider"]["triggerCharacters"],
+        json!([".", "@"])
+    );
+    (server, uri, text)
+}
+
+#[test]
+fn hello_has_no_diagnostics_and_precise_semantic_tokens() {
+    let (mut server, uri, text) = server_with_hello();
+    let diagnostics = open(&mut server, &uri, &text);
+    assert!(
+        diagnostics.is_empty(),
+        "expected zero diagnostics for hello.tsp, got {diagnostics:?}"
+    );
+
+    let tokens = semantic_tokens(&mut server, &uri, &text);
+    let describe_lines = [
+        line_of(&text, "function describe(value: Int)"),
+        line_of(&text, "function describe(value: Float)"),
+        line_of(&text, "function describe(value: String)"),
+    ];
+    for line in describe_lines {
+        assert_token(&tokens, line, "describe", "function", Some("declaration"));
+    }
+
+    let extends_line = line_of(&text, "class TaggedVec2 extends Vec2");
+    assert_token(&tokens, extends_line, "Vec2", "class", None);
+
+    let console_line = line_of(
+        &text,
+        "Console.info(\"=== 2. Static function overloads ===\")",
+    );
+    assert_token(
+        &tokens,
+        console_line,
+        "Console",
+        "namespace",
+        Some("defaultLibrary"),
+    );
+    assert_token(
+        &tokens,
+        console_line,
+        "info",
+        "function",
+        Some("defaultLibrary"),
+    );
+
+    let method_line = line_of(&text, "sum.label()");
+    assert_token(&tokens, method_line, "label", "method", None);
+    assert_token(&tokens, method_line, "describe", "method", None);
+    let to_string_line = line_of(&text, "value.toString()");
+    assert_token(&tokens, to_string_line, "toString", "method", None);
+
+    let this_line = line_of(&text, "this.x + other.x");
+    assert_token(&tokens, this_line, "x", "property", None);
+    let tagged_line = line_of(&text, "tagged.x + tagged.y");
+    assert_token(&tokens, tagged_line, "x", "property", None);
+    assert_token(&tokens, tagged_line, "y", "property", None);
+
+    let platform_line = line_of(&text, "@Platform(PlatformTarget.MacOS)");
+    assert_token(&tokens, platform_line, "@", "macro", None);
+    assert_token(&tokens, platform_line, "Platform", "macro", None);
+    assert_token(
+        &tokens,
+        platform_line,
+        "MacOS",
+        "enumMember",
+        Some("defaultLibrary"),
+    );
+    let linux_line = line_of(&text, "@Platform(PlatformTarget.Linux)");
+    assert_token(
+        &tokens,
+        linux_line,
+        "Linux",
+        "enumMember",
+        Some("defaultLibrary"),
+    );
+    let windows_line = line_of(&text, "@Platform(PlatformTarget.Windows)");
+    assert_token(
+        &tokens,
+        windows_line,
+        "Windows",
+        "enumMember",
+        Some("defaultLibrary"),
+    );
+
+    let generated_line = line_of(&text, "macroSeedValue().toString()");
+    assert_token(&tokens, generated_line, "macroSeedValue", "function", None);
+
+    let macro_decl_line = line_of(&text, "macro definePlatformValue");
+    assert_token(
+        &tokens,
+        macro_decl_line,
+        "definePlatformValue",
+        "macro",
+        Some("declaration"),
+    );
+    let macro_call_line = line_of(&text, "@definePlatformValue(41)");
+    assert_token(&tokens, macro_call_line, "@", "macro", None);
+    assert_token(
+        &tokens,
+        macro_call_line,
+        "definePlatformValue",
+        "macro",
+        None,
+    );
+}
+
+#[test]
+fn hello_hover_definition_and_references_cover_macros_and_inheritance() {
+    let (mut server, uri, text) = server_with_hello();
+    open(&mut server, &uri, &text);
+
+    let platform = position_in(&text, "@Platform(PlatformTarget.MacOS)", "Platform");
+    let platform_hover = hover(&mut server, &uri, platform.clone());
+    let platform_text = platform_hover["contents"]["value"]
+        .as_str()
+        .expect("Platform hover markdown");
+    assert!(
+        platform_text.contains("macro Platform<T extends Node>"),
+        "unexpected Platform hover: {platform_text}"
+    );
+    assert!(
+        platform_text.contains("Restricts a declaration"),
+        "missing Platform JSDoc: {platform_text}"
+    );
+    let platform_definition = definition(&mut server, &uri, platform);
+    assert!(
+        platform_definition["uri"]
+            .as_str()
+            .expect("Platform definition uri")
+            .ends_with("stdlib/std/index.d.tsp"),
+        "expected stdlib definition, got {platform_definition}"
+    );
+
+    let macro_decl = position_in(&text, "macro definePlatformValue", "definePlatformValue");
+    let macro_call = position_in(&text, "@definePlatformValue(41)", "definePlatformValue");
+    let macro_hover = hover(&mut server, &uri, macro_call.clone());
+    let macro_text = macro_hover["contents"]["value"]
+        .as_str()
+        .expect("macro hover markdown");
+    assert!(
+        macro_text.contains("macro definePlatformValue(fn: Node, seed: Int): Node"),
+        "unexpected macro hover: {macro_text}"
+    );
+    let macro_definition = definition(&mut server, &uri, macro_call);
+    assert_eq!(macro_definition["uri"], uri);
+    assert_eq!(macro_definition["range"]["start"], macro_decl);
+
+    let extends = position_in(&text, "extends Vec2", "Vec2");
+    let extends_hover = hover(&mut server, &uri, extends.clone());
+    assert!(
+        extends_hover["contents"]["value"]
+            .as_str()
+            .expect("Vec2 hover markdown")
+            .contains("class Vec2"),
+        "unexpected Vec2 hover: {extends_hover}"
+    );
+    let extends_definition = definition(&mut server, &uri, extends);
+    assert_eq!(extends_definition["uri"], uri);
+    assert_eq!(
+        extends_definition["range"]["start"],
+        position_in(&text, "class Vec2", "Vec2")
+    );
+
+    let generated_offset = text.rfind("macroSeedValue()").expect("macroSeedValue call");
+    let generated = position_at(&text, generated_offset);
+    let generated_hover = hover(&mut server, &uri, generated);
+    let generated_text = generated_hover["contents"]["value"]
+        .as_str()
+        .expect("macroSeedValue hover markdown");
+    assert!(
+        generated_text.contains("function macroSeedValue(): Int"),
+        "unexpected macroSeedValue hover: {generated_text}"
+    );
+    assert!(
+        generated_text.contains("Generated by compile-time macro"),
+        "missing generated marker: {generated_text}"
+    );
+
+    let references = request(
+        &mut server,
+        6,
+        "textDocument/references",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": macro_decl,
+            "context": { "includeDeclaration": true },
+        }),
+    );
+    let locations = references.as_array().expect("references array");
+    assert!(
+        locations.len() >= 2,
+        "expected declaration and @-call references, got {locations:?}"
+    );
+    assert!(
+        locations.iter().any(|location| {
+            location["range"]["start"]["line"] == line_of(&text, "@definePlatformValue(41)")
+        }),
+        "missing @definePlatformValue call reference in {locations:?}"
+    );
+}
+
+#[test]
+fn hello_completion_and_signature_help_cover_macros_and_generated_symbols() {
+    let (mut server, uri, text) = server_with_hello();
+    open(&mut server, &uri, &text);
+
+    let at_offset = text
+        .find("@Platform(PlatformTarget.MacOS)")
+        .expect("@Platform")
+        + 1;
+    let at_labels = completion_labels(&mut server, &uri, position_at(&text, at_offset));
+    for expected in [
+        "Platform",
+        "Architecture",
+        "Evaluation",
+        "definePlatformValue",
+    ] {
+        assert!(
+            at_labels.iter().any(|label| label == expected),
+            "missing `{expected}` in @ completion: {at_labels:?}"
+        );
+    }
+
+    let prefix_offset = text
+        .find("@Platform(PlatformTarget.MacOS)")
+        .expect("@Platform")
+        + "@Pla".len();
+    let prefix_labels = completion_labels(&mut server, &uri, position_at(&text, prefix_offset));
+    assert!(
+        prefix_labels.iter().any(|label| label == "Platform"),
+        "missing Platform in @Pla completion: {prefix_labels:?}"
+    );
+
+    let console_offset =
+        text.find("Console.info(\"=== 10").expect("Console.info") + "Console.in".len();
+    let console_labels = completion_labels(&mut server, &uri, position_at(&text, console_offset));
+    assert!(
+        console_labels.iter().any(|label| label == "info"),
+        "missing info in Console.in completion: {console_labels:?}"
+    );
+
+    let generated_offset = text.rfind("macroSeedValue()").expect("macroSeedValue call");
+    let generated_position = position_at(&text, generated_offset + "macroSeedValue".len());
+    let lexical = completion_labels(&mut server, &uri, generated_position);
+    assert!(
+        lexical.iter().any(|label| label == "macroSeedValue"),
+        "missing macroSeedValue in lexical completion"
+    );
+    for keyword in ["annotation", "global", "infer", "macro", "never", "quote"] {
+        assert!(
+            lexical.iter().any(|label| label == keyword),
+            "missing keyword `{keyword}` in lexical completion"
+        );
+    }
+
+    let generated_call = position_at(&text, generated_offset + "macroSeedValue(".len());
+    let signature = request(
+        &mut server,
+        7,
+        "textDocument/signatureHelp",
+        json!({ "textDocument": { "uri": uri }, "position": generated_call }),
+    );
+    assert_eq!(
+        signature["signatures"][0]["label"],
+        "function macroSeedValue(): Int"
+    );
+
+    let platform_call = position_at(
+        &text,
+        text.find("@Platform(").expect("@Platform(") + "@Platform(".len(),
+    );
+    let platform_signature = request(
+        &mut server,
+        8,
+        "textDocument/signatureHelp",
+        json!({ "textDocument": { "uri": uri }, "position": platform_call }),
+    );
+    assert!(
+        platform_signature["signatures"][0]["label"]
+            .as_str()
+            .expect("Platform signature")
+            .contains("macro Platform<T extends Node>"),
+        "unexpected Platform signature help: {platform_signature}"
+    );
+}

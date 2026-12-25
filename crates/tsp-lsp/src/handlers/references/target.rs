@@ -7,6 +7,7 @@ use tsp_diagnostics::{SourceId, Span};
 use tsp_sema::{LoadedModule, SemanticModel, SymbolId};
 
 use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex};
+use crate::handlers::macro_symbols;
 use crate::handlers::members::{self, ResolvedDecl};
 
 use super::TargetGroup;
@@ -40,15 +41,27 @@ pub(super) fn resolve_target_group(
     if let Some(entry) = index.decl_at(offset) {
         return Some(group_for_entry(model, module, index, entry, None));
     }
+    if let Some(annotation) = macro_symbols::annotation_at(text, source_id, offset) {
+        if let Some(symbol) = macro_symbols::annotation_symbol(model, module.id, annotation.name) {
+            if let Some(group) = group_for_symbol(model, symbol) {
+                return Some(group);
+            }
+        }
+    }
     let symbol = members::symbol_at_checked(model, index, source_id, text, offset)?;
     group_for_symbol(model, symbol)
 }
 
 /// Returns the narrowest identifier-like span containing `offset`.
-pub(super) fn identifier_span_at(index: &ModuleIndex<'_>, offset: u32) -> Option<Span> {
+pub(super) fn identifier_span_at(
+    model: &SemanticModel,
+    index: &ModuleIndex<'_>,
+    source_id: SourceId,
+    offset: u32,
+) -> Option<Span> {
     let mut best: Option<Span> = None;
     let mut consider = |span: Span| {
-        if span.is_empty() || !contains_offset(span, offset) {
+        if span.is_empty() || span.source != source_id || !contains_offset(span, offset) {
             return;
         }
         if best.is_none_or(|current| span.len() < current.len()) {
@@ -66,6 +79,9 @@ pub(super) fn identifier_span_at(index: &ModuleIndex<'_>, offset: u32) -> Option
         if let Some(alias) = &site.specifier.alias {
             consider(alias.span);
         }
+    }
+    for span in model.analysis().span_refs.keys() {
+        consider(*span);
     }
     best
 }

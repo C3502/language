@@ -299,6 +299,10 @@ fn signature_from_entry(
     let label = members::entry_signature(model, entry, symbol, source)?;
     let params: &[Parameter] = match &entry.kind {
         DeclKind::Function(function) => &function.params,
+        DeclKind::Macro(declaration) => &declaration.params,
+        DeclKind::Annotation(declaration) => {
+            declaration.constructor_params.as_deref().unwrap_or(&[])
+        }
         DeclKind::ClassMember {
             member: ClassMember::Method { params, .. },
             ..

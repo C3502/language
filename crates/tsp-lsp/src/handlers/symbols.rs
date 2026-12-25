@@ -1,46 +1,15 @@
-//! Document symbols outline and delta-encoded semantic tokens.
+//! Document symbols outline.
 
 use serde_json::{json, Value};
-use tsp_diagnostics::{SourceId, Span};
-use tsp_sema::{SemanticModel, SymbolKind};
+use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
     BindingPattern, ClassMember, Declaration, EnumBody, InterfaceMember, ModuleItem, NamespaceItem,
     Statement, StmtKind, VariableKind,
 };
-use tsp_syntax::{lex, TokenKind};
 
 use crate::handlers::uri_param;
 use crate::position::LineIndex;
 use crate::workspace::Workspace;
-
-/// Semantic token legend indices; must match the server capabilities.
-pub const TOKEN_TYPES: &[&str] = &[
-    "keyword",
-    "type",
-    "class",
-    "interface",
-    "enum",
-    "function",
-    "variable",
-    "parameter",
-    "property",
-    "number",
-    "string",
-    "operator",
-];
-
-const KEYWORD: u32 = 0;
-const TYPE: u32 = 1;
-const CLASS: u32 = 2;
-const INTERFACE: u32 = 3;
-const ENUM: u32 = 4;
-const FUNCTION: u32 = 5;
-const VARIABLE: u32 = 6;
-const PARAMETER: u32 = 7;
-const PROPERTY: u32 = 8;
-const NUMBER: u32 = 9;
-const STRING: u32 = 10;
-const OPERATOR: u32 = 11;
 
 /// Handles `textDocument/documentSymbol`.
 pub fn document_symbol(workspace: &mut Workspace, params: &Value) -> Value {
@@ -293,160 +262,4 @@ impl Outline<'_> {
             }
         }
     }
-}
-
-/// Handles `textDocument/semanticTokens/full`.
-pub fn semantic_tokens_full(workspace: &mut Workspace, params: &Value) -> Value {
-    let Some(uri) = uri_param(params) else {
-        return json!({ "data": [] });
-    };
-    let Some(path) = workspace.path(uri).map(str::to_string) else {
-        return json!({ "data": [] });
-    };
-    let Some(text) = workspace.text(uri).map(str::to_string) else {
-        return json!({ "data": [] });
-    };
-    let Some(model) = workspace.analysis(uri) else {
-        return json!({ "data": [] });
-    };
-    let Some(module) = model.modules().iter().find(|module| module.path == path) else {
-        return json!({ "data": [] });
-    };
-    let source_id = module.source_id;
-    let index = LineIndex::new(&text);
-    let lexed = lex(source_id, &text);
-
-    let mut data = Vec::new();
-    let mut prev_line = 0u32;
-    let mut prev_start = 0u32;
-    let mut prev_kind = None;
-    for token in &lexed.tokens {
-        let kind = token.kind;
-        if kind == TokenKind::Eof {
-            break;
-        }
-        if let Some(token_type) =
-            classify_token(kind, prev_kind, model, source_id, token.span.start)
-        {
-            let start = index.position(&text, token.span.start);
-            let end = index.position(&text, token.span.end);
-            if start.line == end.line && end.character > start.character {
-                let delta_line = start.line - prev_line;
-                let delta_start = if delta_line == 0 {
-                    start.character - prev_start
-                } else {
-                    start.character
-                };
-                data.extend([
-                    delta_line,
-                    delta_start,
-                    end.character - start.character,
-                    token_type,
-                    0,
-                ]);
-                prev_line = start.line;
-                prev_start = start.character;
-            }
-        }
-        prev_kind = Some(kind);
-    }
-    json!({ "data": data })
-}
-
-fn classify_token(
-    kind: TokenKind,
-    prev: Option<TokenKind>,
-    model: &SemanticModel,
-    source_id: SourceId,
-    start: u32,
-) -> Option<u32> {
-    match kind {
-        TokenKind::Keyword(_) => Some(KEYWORD),
-        TokenKind::IntLiteral | TokenKind::FloatLiteral => Some(NUMBER),
-        TokenKind::StringLiteral
-        | TokenKind::RegExpLiteral
-        | TokenKind::TemplateNoSub
-        | TokenKind::TemplateHead
-        | TokenKind::TemplateMiddle
-        | TokenKind::TemplateTail => Some(STRING),
-        TokenKind::Ident => {
-            if matches!(prev, Some(TokenKind::Dot | TokenKind::QuestionDot)) {
-                return Some(PROPERTY);
-            }
-            if let Some(symbol_id) = model.symbol_at(source_id, start) {
-                let symbol = model.symbols().symbol(symbol_id);
-                return Some(symbol_token_type(symbol.kind));
-            }
-            Some(VARIABLE)
-        }
-        other if is_operator(other) => Some(OPERATOR),
-        _ => None,
-    }
-}
-
-fn symbol_token_type(kind: SymbolKind) -> u32 {
-    match kind {
-        SymbolKind::Class => CLASS,
-        SymbolKind::Interface => INTERFACE,
-        SymbolKind::Enum => ENUM,
-        SymbolKind::Function => FUNCTION,
-        SymbolKind::Variable(_) => VARIABLE,
-        SymbolKind::Parameter => PARAMETER,
-        SymbolKind::EnumMember => PROPERTY,
-        SymbolKind::TypeAlias
-        | SymbolKind::TypeBlock
-        | SymbolKind::TypeParameter
-        | SymbolKind::Namespace => TYPE,
-        SymbolKind::Annotation | SymbolKind::Macro => FUNCTION,
-    }
-}
-
-fn is_operator(kind: TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::Assign
-            | TokenKind::Plus
-            | TokenKind::Minus
-            | TokenKind::Star
-            | TokenKind::Slash
-            | TokenKind::Percent
-            | TokenKind::StarStar
-            | TokenKind::PlusAssign
-            | TokenKind::MinusAssign
-            | TokenKind::StarAssign
-            | TokenKind::SlashAssign
-            | TokenKind::PercentAssign
-            | TokenKind::StarStarAssign
-            | TokenKind::AmpAssign
-            | TokenKind::PipeAssign
-            | TokenKind::CaretAssign
-            | TokenKind::AmpAmpAssign
-            | TokenKind::PipePipeAssign
-            | TokenKind::QuestionQuestionAssign
-            | TokenKind::Equal
-            | TokenKind::StrictEqual
-            | TokenKind::NotEqual
-            | TokenKind::StrictNotEqual
-            | TokenKind::Less
-            | TokenKind::LessEqual
-            | TokenKind::LessLess
-            | TokenKind::LessLessAssign
-            | TokenKind::Greater
-            | TokenKind::GreaterEqual
-            | TokenKind::GreaterGreater
-            | TokenKind::GreaterGreaterAssign
-            | TokenKind::GreaterGreaterGreater
-            | TokenKind::GreaterGreaterGreaterAssign
-            | TokenKind::AmpAmp
-            | TokenKind::PipePipe
-            | TokenKind::QuestionQuestion
-            | TokenKind::Amp
-            | TokenKind::Pipe
-            | TokenKind::Caret
-            | TokenKind::Tilde
-            | TokenKind::Bang
-            | TokenKind::PlusPlus
-            | TokenKind::MinusMinus
-            | TokenKind::Arrow
-    )
 }

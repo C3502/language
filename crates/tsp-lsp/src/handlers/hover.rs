@@ -5,12 +5,13 @@
 //! `---` separator and the declaration's rendered JSDoc comment.
 
 use serde_json::{json, Value};
-use tsp_diagnostics::Span;
+use tsp_diagnostics::{SourceId, Span};
+use tsp_ir::ExpandedModel;
 use tsp_sema::{ModuleId, SemanticModel};
 
 use crate::handlers::ast_index::ModuleIndex;
-use crate::handlers::jsdoc;
 use crate::handlers::members::{self, ResolvedDecl};
+use crate::handlers::{jsdoc, macro_symbols};
 use crate::handlers::{position_param, uri_param};
 use crate::position::{LineIndex, Range};
 use crate::workspace::Workspace;
@@ -31,15 +32,23 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
     let offset = line_index.offset(&text, position);
 
     let (markdown, range) = {
-        let Some(model) = workspace.analysis(uri) else {
+        let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
             return Value::Null;
         };
         let Some(module) = model.modules().iter().find(|module| module.path == path) else {
             return Value::Null;
         };
         let index = ModuleIndex::build(&module.ast);
-        let Some(hover) = hover_at(model, &index, module.id, module.source_id, &text, offset)
-        else {
+        let context = HoverContext {
+            model,
+            expanded,
+            index: &index,
+            module_id: module.id,
+            source_id: module.source_id,
+            path: &path,
+            text: &text,
+        };
+        let Some(hover) = context.hover_at(offset) else {
             return Value::Null;
         };
         hover
@@ -54,57 +63,98 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
     })
 }
 
-fn hover_at(
-    model: &SemanticModel,
-    index: &ModuleIndex<'_>,
+/// Borrowed state shared by every hover-resolution branch.
+struct HoverContext<'a, 'ast> {
+    model: &'a SemanticModel,
+    expanded: Option<&'a ExpandedModel>,
+    index: &'a ModuleIndex<'ast>,
     module_id: ModuleId,
-    source_id: tsp_diagnostics::SourceId,
-    text: &str,
-    offset: u32,
-) -> Option<(String, Range)> {
-    if let Some((specifier, span)) = index.module_specifier_at(offset) {
-        let markdown = module_hover(model, module_id, specifier);
-        let range = LineIndex::new(text).span_range(text, span);
-        return Some((markdown, range));
-    }
+    source_id: SourceId,
+    path: &'a str,
+    text: &'a str,
+}
 
-    if let Some(target) = members::resolve_member(model, index, module_id, offset) {
-        let markdown = render_target(model, &target);
-        return Some((markdown, word_range(text, offset)));
-    }
+impl HoverContext<'_, '_> {
+    fn hover_at(&self, offset: u32) -> Option<(String, Range)> {
+        let model = self.model;
+        let expanded = self.expanded;
+        let index = self.index;
+        let module_id = self.module_id;
+        let source_id = self.source_id;
+        let path = self.path;
+        let text = self.text;
+        if let Some((specifier, span)) = index.module_specifier_at(offset) {
+            let markdown = module_hover(model, module_id, specifier);
+            let range = LineIndex::new(text).span_range(text, span);
+            return Some((markdown, range));
+        }
 
-    if let Some(target) = members::resolve_declaration_at(model, index, source_id, offset) {
-        let markdown = render_target(model, &target);
-        return Some((markdown, word_range(text, offset)));
-    }
+        if let Some(annotation) = macro_symbols::annotation_at(text, source_id, offset) {
+            if let Some(symbol) =
+                macro_symbols::annotation_symbol(model, module_id, annotation.name)
+            {
+                if let Some(target) = members::resolve_symbol(model, symbol, None) {
+                    let markdown = render_target(model, &target);
+                    let range = LineIndex::new(text).span_range(text, annotation.full_span);
+                    return Some((markdown, range));
+                }
+            }
+        }
 
-    if let Some(symbol) = members::symbol_at_checked(model, index, source_id, text, offset) {
-        if let Some(target) = members::resolve_symbol(model, symbol, None) {
+        if let Some(target) = members::resolve_member(model, index, module_id, offset) {
             let markdown = render_target(model, &target);
             return Some((markdown, word_range(text, offset)));
         }
-    }
 
-    if let Some(site) = index.import_specifier_at(offset) {
-        let specifier = unquote(site.source);
-        if let Some(target) =
-            members::resolve_import_binding(model, module_id, specifier, &site.specifier.name.name)
-        {
+        if let Some(target) = members::resolve_declaration_at(model, index, source_id, offset) {
             let markdown = render_target(model, &target);
             return Some((markdown, word_range(text, offset)));
         }
-    }
 
-    // Unresolved identifiers should not inherit a type from a colliding
-    // syntax node; only non-identifier positions fall back to expression types.
-    if !members::cursor_word(text, offset).is_empty() {
-        return None;
+        if let Some(symbol) = members::symbol_at_checked(model, index, source_id, text, offset) {
+            if let Some(target) = members::resolve_symbol(model, symbol, None) {
+                let markdown = render_target(model, &target);
+                return Some((markdown, word_range(text, offset)));
+            }
+        }
+
+        if let Some(site) = index.import_specifier_at(offset) {
+            let specifier = unquote(site.source);
+            if let Some(target) = members::resolve_import_binding(
+                model,
+                module_id,
+                specifier,
+                &site.specifier.name.name,
+            ) {
+                let markdown = render_target(model, &target);
+                return Some((markdown, word_range(text, offset)));
+            }
+        }
+
+        if let Some(expanded) = expanded {
+            let word = members::cursor_word(text, offset);
+            if !word.is_empty() {
+                if let Some(symbol) = macro_symbols::expanded_symbol_by_name(expanded, path, word) {
+                    if let Some(target) = members::resolve_symbol(&expanded.model, symbol, None) {
+                        let hover = jsdoc::render_hover(&target.signature, None);
+                        let markdown = format!("{hover}\n\n*(Generated by compile-time macro)*");
+                        return Some((markdown, word_range(text, offset)));
+                    }
+                }
+            }
+        }
+
+        // Unresolved identifiers should not inherit a type from a colliding
+        // syntax node; only non-identifier positions fall back to expression types.
+        if !members::cursor_word(text, offset).is_empty() {
+            return None;
+        }
+        let ty = model.type_at(source_id, offset)?;
+        Some((
+            jsdoc::render_hover(&model.display_type(ty), None),
+            word_range(text, offset),
+        ))
     }
-    let ty = model.type_at(source_id, offset)?;
-    Some((
-        jsdoc::render_hover(&model.display_type(ty), None),
-        word_range(text, offset),
-    ))
 }
 
 fn module_hover(model: &SemanticModel, module_id: ModuleId, specifier: &str) -> String {

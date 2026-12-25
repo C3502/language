@@ -8,10 +8,12 @@ mod scan;
 mod signatures;
 
 use serde_json::{json, Value};
+use tsp_diagnostics::SourceId;
+use tsp_ir::ExpandedModel;
 use tsp_sema::{ModuleId, ResolvedCall, SemanticModel};
 
 use crate::handlers::ast_index::ModuleIndex;
-use crate::handlers::{members, position_param, uri_param};
+use crate::handlers::{macro_symbols, members, position_param, uri_param};
 use crate::position::LineIndex;
 use crate::workspace::Workspace;
 
@@ -37,7 +39,7 @@ pub fn signature_help(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(context) = locate_call(&text, offset) else {
         return Value::Null;
     };
-    let Some(model) = workspace.analysis(uri) else {
+    let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
         return Value::Null;
     };
     let Some(module) = model.modules().iter().find(|module| module.path == path) else {
@@ -47,18 +49,35 @@ pub fn signature_help(workspace: &mut Workspace, params: &Value) -> Value {
     if index.decl_at(context.callee_offset).is_some() {
         return Value::Null;
     }
-    build_response(model, &index, module.id, &context).unwrap_or(Value::Null)
+    let lookup = Lookup {
+        index: &index,
+        module_id: module.id,
+        source_id: module.source_id,
+        path: &path,
+        text: &text,
+        expanded,
+    };
+    build_response(model, &lookup, &context).unwrap_or(Value::Null)
+}
+
+/// Auxiliary context needed to resolve calls beyond the raw semantic model.
+struct Lookup<'a, 'ast> {
+    index: &'a ModuleIndex<'ast>,
+    module_id: ModuleId,
+    source_id: SourceId,
+    path: &'a str,
+    text: &'a str,
+    expanded: Option<&'a ExpandedModel>,
 }
 
 fn build_response(
     model: &SemanticModel,
-    index: &ModuleIndex<'_>,
-    module_id: ModuleId,
+    lookup: &Lookup<'_, '_>,
     context: &scan::CallContext,
 ) -> Option<Value> {
     let mut signatures = Vec::new();
     let mut preferred = None;
-    if let Some(call) = index.call_at(context.callee_offset) {
+    if let Some(call) = lookup.index.call_at(context.callee_offset) {
         if let Some(resolved) = model.resolved_call(call.call.id) {
             match resolved {
                 ResolvedCall::Function {
@@ -92,18 +111,51 @@ fn build_response(
     }
     if signatures.is_empty() {
         if let Some(target) =
-            members::resolve_member(model, index, module_id, context.callee_offset)
+            members::resolve_member(model, lookup.index, lookup.module_id, context.callee_offset)
         {
             signatures = signatures_for_resolved(model, &target);
         }
     }
     if signatures.is_empty() {
+        if let Some(annotation) =
+            macro_symbols::annotation_at(lookup.text, lookup.source_id, context.callee_offset)
+        {
+            if let Some(symbol) =
+                macro_symbols::annotation_symbol(model, lookup.module_id, annotation.name)
+            {
+                signatures = signatures_for_symbol(model, symbol);
+            }
+        }
+    }
+    if signatures.is_empty() {
+        if let Some(expanded) = lookup.expanded {
+            let word = members::cursor_word(lookup.text, context.callee_offset);
+            if let Some(symbol) =
+                macro_symbols::expanded_symbol_by_name(expanded, lookup.path, word)
+            {
+                signatures = signatures_for_symbol(&expanded.model, symbol);
+            }
+        }
+    }
+    if signatures.is_empty() {
         return None;
     }
-    let active_signature = select_signature(&signatures, context.active_parameter, preferred);
+    Some(render_response(
+        &signatures,
+        context.active_parameter,
+        preferred,
+    ))
+}
+
+fn render_response(
+    signatures: &[SignatureInfo],
+    active_parameter: usize,
+    preferred: Option<usize>,
+) -> Value {
+    let active_signature = select_signature(signatures, active_parameter, preferred);
     let selected = &signatures[active_signature];
     let last_param = selected.parameters.len().saturating_sub(1) as u32;
-    let active_parameter = (context.active_parameter as u32).min(last_param);
+    let active_parameter = (active_parameter as u32).min(last_param);
     let rendered: Vec<Value> = signatures
         .iter()
         .map(|signature| {
@@ -121,11 +173,11 @@ fn build_response(
             value
         })
         .collect();
-    Some(json!({
+    json!({
         "signatures": rendered,
         "activeSignature": active_signature,
         "activeParameter": active_parameter,
-    }))
+    })
 }
 
 fn parameter_json(param: &ParamInfo) -> Value {

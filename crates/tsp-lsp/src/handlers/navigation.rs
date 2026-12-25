@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use tsp_sema::SemanticModel;
 
 use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::macro_symbols;
 use crate::handlers::members::{self, ResolvedDecl};
 use crate::handlers::{hover, position_param, uri_param};
 use crate::position::{LineIndex, Position, Range};
@@ -49,6 +50,12 @@ pub fn definition(workspace: &mut Workspace, params: &Value) -> Value {
             members::resolve_declaration_at(model, &index, module.source_id, offset)
         {
             decl_location(model, &target)
+        } else if let Some(annotation) =
+            macro_symbols::annotation_at(&text, module.source_id, offset)
+        {
+            macro_symbols::annotation_symbol(model, module.id, annotation.name)
+                .and_then(|symbol| members::resolve_symbol(model, symbol, None))
+                .and_then(|target| decl_location(model, &target))
         } else if let Some(symbol) =
             members::symbol_at_checked(model, &index, module.source_id, &text, offset)
         {

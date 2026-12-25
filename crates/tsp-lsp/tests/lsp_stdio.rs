@@ -666,7 +666,7 @@ let message = greet(\"hi\");
         .iter()
         .map(|value| value.as_u64().expect("u32 token value"))
         .collect();
-    assert_eq!(&values[..5], &[0, 0, 5, 0, 0], "first token is `class`");
+    assert_eq!(&values[..5], &[0, 0, 5, 14, 0], "first token is `class`");
 
     let mut line = 0u64;
     let mut start = 0u64;
@@ -685,9 +685,9 @@ let message = greet(\"hi\");
             delta_start
         };
         assert!(line < 20, "token line must stay inside the document");
-        assert!(chunk[3] < 12, "token type index must be in the legend");
-        saw_number |= chunk[3] == 9;
-        saw_string |= chunk[3] == 10;
+        assert!(chunk[3] < 18, "token type index must be in the legend");
+        saw_number |= chunk[3] == 15;
+        saw_string |= chunk[3] == 16;
     }
     assert!(saw_number, "expected a number token");
     assert!(saw_string, "expected a string token");
