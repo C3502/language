@@ -6,7 +6,7 @@ use tsp_syntax::ast::{
 };
 
 use super::walker::Walker;
-use super::{pattern_name, type_parameter_display, DeclEntry, DeclKind, ImportSite, OwnerInfo};
+use super::{binding_idents, type_parameter_display, DeclEntry, DeclKind, ImportSite, OwnerInfo};
 
 impl<'a> Walker<'a> {
     pub(super) fn type_alias(
@@ -214,10 +214,10 @@ impl<'a> Walker<'a> {
     }
 
     pub(super) fn parameter(&mut self, param: &'a Parameter) {
-        if let Some((name, name_span)) = pattern_name(&param.pattern) {
+        for name in binding_idents(&param.pattern) {
             self.decls.push(DeclEntry {
-                name,
-                name_span,
+                name: name.name.clone(),
+                name_span: name.span,
                 full_span: param.span,
                 node: None,
                 owner: OwnerInfo::none(),

@@ -131,6 +131,16 @@ pub(crate) fn entry_signature(
                 source,
             ))
         }
+        DeclKind::PatternBinding { is_mutable, ty } => {
+            let ty_text = ty
+                .map(|ty| format::type_text(ty, source))
+                .or_else(|| symbol_type_text(model, symbol));
+            Some(format::pattern_binding_signature(
+                *is_mutable,
+                &entry.name,
+                ty_text.as_deref(),
+            ))
+        }
         DeclKind::TypeParameter {
             param,
             owner_display,

@@ -261,6 +261,7 @@ impl Resolver<'_> {
         }
         if let Some(existing) = self.symbols.lookup_value_in_scope(scope, &name.name) {
             self.value_refs.insert(node, existing);
+            self.span_refs.insert(name.span, existing);
             return;
         }
         let variable_kind = if is_mutable {
@@ -278,6 +279,7 @@ impl Resolver<'_> {
         );
         self.symbols.bind_value(scope, name.name.clone(), symbol);
         self.value_refs.insert(node, symbol);
+        self.span_refs.insert(name.span, symbol);
     }
 
     // ------------------------------------------------------------------

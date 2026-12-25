@@ -2,13 +2,13 @@
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    ArrowBody, ArrowFnParams, BindingPattern, ExportKind, Expr, ExprKind, ImportDeclaration,
+    ArrowBody, ArrowFnParams, BindingPattern, ExportKind, Expr, ExprKind, Ident, ImportDeclaration,
     MatchArmBody, ModuleItem, Pattern, PatternKind, QuotePart, SourceFile, Statement, StmtKind,
     TemplatePart, TypeNode, VariableKind, YieldValue,
 };
 
 use super::{
-    module_specifier_span, pattern_name, CallSite, DeclEntry, DeclKind, ImportSite, MemberSite,
+    binding_idents, module_specifier_span, CallSite, DeclEntry, DeclKind, ImportSite, MemberSite,
     ModuleIndex, OwnerInfo, RefSite,
 };
 
@@ -198,10 +198,10 @@ impl<'a> Walker<'a> {
     }
 
     fn variable(&mut self, site: VariableSite<'a>, owner: &OwnerInfo) {
-        if let Some((name, name_span)) = pattern_name(site.pattern) {
+        for name in binding_idents(site.pattern) {
             self.decls.push(DeclEntry {
-                name,
-                name_span,
+                name: name.name.clone(),
+                name_span: name.span,
                 full_span: site.span,
                 node: None,
                 owner: owner.clone(),
@@ -366,8 +366,13 @@ impl<'a> Walker<'a> {
                     self.pattern(pattern);
                 }
             }
-            PatternKind::Type { name, ty, .. } => {
+            PatternKind::Type {
+                is_mutable,
+                name,
+                ty,
+            } => {
                 self.record_ref(pattern.id, name.span);
+                self.push_pattern_binding(pattern, name, *is_mutable, Some(ty));
                 self.ty(ty);
             }
             PatternKind::Array { elements, rest } => {
@@ -386,12 +391,30 @@ impl<'a> Walker<'a> {
                     }
                 }
             }
-            PatternKind::Ident { name, .. } => {
+            PatternKind::Ident { is_mutable, name } => {
                 self.record_ref(pattern.id, name.span);
+                self.push_pattern_binding(pattern, name, *is_mutable, None);
             }
             PatternKind::Wildcard | PatternKind::Literal(_) => {}
             PatternKind::FloatConstant(_) => {}
         }
+    }
+
+    fn push_pattern_binding(
+        &mut self,
+        pattern: &'a Pattern,
+        name: &'a Ident,
+        is_mutable: bool,
+        ty: Option<&'a TypeNode>,
+    ) {
+        self.decls.push(DeclEntry {
+            name: name.name.clone(),
+            name_span: name.span,
+            full_span: pattern.span,
+            node: None,
+            owner: OwnerInfo::none(),
+            kind: DeclKind::PatternBinding { is_mutable, ty },
+        });
     }
 }
 

@@ -145,7 +145,7 @@ function describeShape(shape: Shape): String {
     Shape.Circle(radius) if (radius > 10.0) => "big-circle:" + radius.toString(),
     Shape.Circle(radius) => "circle:" + radius.toString(),
     Shape.Rectangle(width, height) => "rect:" + rectangleArea(width, height).toString(),
-    Shape.Empty() => "empty"
+    Shape.Empty => "empty"
   }
 }
 
@@ -496,4 +496,4 @@ async function main(): Promise<void> {
   Console.info("=== done ===")
 }
 
-main()
+await main()

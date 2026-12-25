@@ -143,6 +143,12 @@ impl Classifier<'_, '_> {
                 VARIABLE
             }
             DeclKind::Parameter { .. } => PARAMETER,
+            DeclKind::PatternBinding { is_mutable, .. } => {
+                if !is_mutable {
+                    modifiers |= READONLY;
+                }
+                VARIABLE
+            }
             DeclKind::TypeParameter { .. } => TYPE_PARAMETER,
             DeclKind::Annotation(_) => DECORATOR,
             DeclKind::Macro(_) => MACRO,

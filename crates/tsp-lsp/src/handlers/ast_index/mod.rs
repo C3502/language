@@ -175,6 +175,11 @@ pub enum DeclKind<'a> {
     Parameter {
         param: &'a Parameter,
     },
+    /// A binding introduced by a match or catch pattern.
+    PatternBinding {
+        is_mutable: bool,
+        ty: Option<&'a TypeNode>,
+    },
     TypeParameter {
         param: &'a TypeParameter,
         owner_display: String,
@@ -312,7 +317,9 @@ impl<'a> ModuleIndex<'a> {
                 && span_contains(entry.full_span, span.start)
                 && matches!(
                     entry.kind,
-                    DeclKind::Variable { .. } | DeclKind::Parameter { .. }
+                    DeclKind::Variable { .. }
+                        | DeclKind::Parameter { .. }
+                        | DeclKind::PatternBinding { .. }
                 )
         })
     }
@@ -472,9 +479,77 @@ pub(super) fn type_parameter_display(name: &str, params: &[TypeParameter]) -> St
         .collect();
     format!("{name}<{}>", names.join(", "))
 }
-pub(super) fn pattern_name(pattern: &BindingPattern) -> Option<(String, Span)> {
-    match pattern {
-        BindingPattern::Ident { name, span, .. } => Some((name.name.clone(), *span)),
-        BindingPattern::Array { span, .. } => Some(("<pattern>".to_string(), *span)),
+
+/// Collects every identifier bound by a binding pattern in source order.
+pub(super) fn binding_idents(pattern: &BindingPattern) -> Vec<&Ident> {
+    fn collect<'a>(pattern: &'a BindingPattern, out: &mut Vec<&'a Ident>) {
+        match pattern {
+            BindingPattern::Ident { name, .. } => {
+                if !name.name.is_empty() {
+                    out.push(name);
+                }
+            }
+            BindingPattern::Array { elements, rest, .. } => {
+                for element in elements.iter().flatten() {
+                    collect(element, out);
+                }
+                if let Some(rest) = rest {
+                    collect(rest, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    collect(pattern, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tsp_syntax::ast::{ExportKind, ModuleItem};
+
+    #[test]
+    fn module_specifier_span_covers_exact_literal_with_and_without_semicolon() {
+        for source in [
+            "import { X } from \"std/types\";",
+            "import { X } from \"std/types\";   \n",
+            "import { X } from \"std/types\"",
+            "import type { X } from 'std/types';\n",
+            "export { X } from \"./models\";",
+            "export type * as Ns from \"std/types\";",
+            "export * from \"./models\"",
+        ] {
+            let parsed = tsp_syntax::parse(SourceId(0), source);
+            assert!(
+                !parsed.diagnostics.has_errors(),
+                "unexpected diagnostics for {source:?}: {:?}",
+                parsed.diagnostics
+            );
+            let (decl_span, literal) = match &parsed.file.items[0] {
+                ModuleItem::Import(declaration) => (declaration.span, declaration.source.as_str()),
+                ModuleItem::Export(declaration) => {
+                    let literal = match &declaration.kind {
+                        ExportKind::Named(_, Some(literal)) | ExportKind::All(_, literal) => {
+                            literal.as_str()
+                        }
+                        other => panic!("unexpected export kind for {source:?}: {other:?}"),
+                    };
+                    (declaration.span, literal)
+                }
+                other => panic!("unexpected module item for {source:?}: {other:?}"),
+            };
+            let span = module_specifier_span(decl_span, literal)
+                .unwrap_or_else(|| panic!("missing module specifier span for {source:?}"));
+            assert_eq!(
+                &source[span.start as usize..span.end as usize],
+                literal,
+                "module specifier span must cover only the exact string literal for {source:?}"
+            );
+            assert!(
+                !source[span.start as usize..span.end as usize].contains(';'),
+                "module specifier span must exclude a trailing semicolon for {source:?}"
+            );
+        }
     }
 }

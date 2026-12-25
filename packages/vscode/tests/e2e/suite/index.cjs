@@ -425,6 +425,36 @@ async function verifyRelativeNamespaceMembers(workspaceFolder) {
     `namespace definition received: ${definition.uri.toString()}:${definition.range.start.line + 1}`,
   )
 
+  const specifierLinks = await waitForResult(
+    () =>
+      withTimeout(
+        vscode.commands.executeCommand(
+          'vscode.executeDefinitionProvider',
+          uri,
+          positionAfterText(document, './namespace-models'),
+        ),
+        'querying namespace module specifier definition',
+      ),
+    result =>
+      Array.isArray(result)
+      && result.some(link => link.targetUri && link.originSelectionRange),
+    'whole-specifier LocationLink for "./namespace-models"',
+  )
+  const specifierLink = specifierLinks.find(
+    link => link.targetUri && link.originSelectionRange,
+  )
+  assert.ok(specifierLink, 'Module specifier definition did not return a LocationLink.')
+  assert.ok(
+    uriEquals(specifierLink.targetUri, modelsUri),
+    `Module specifier definition targeted ${specifierLink.targetUri.toString()} instead of ${modelsUri.toString()}`,
+  )
+  assert.equal(
+    document.getText(specifierLink.originSelectionRange),
+    '"./namespace-models"',
+    'originSelectionRange must cover the entire module specifier literal.',
+  )
+  log('module specifier definition received: LocationLink for "./namespace-models"')
+
   const completionPosition = positionAfterText(document, 'Models.', 1)
   const completions = await waitForResult(
     () =>

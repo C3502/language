@@ -149,13 +149,25 @@ fn group_for_entry(
     entry: &DeclEntry<'_>,
     symbol_hint: Option<SymbolId>,
 ) -> TargetGroup {
-    let symbol = symbol_hint.or_else(|| symbol_for_entry(model, module, entry));
+    let symbol = symbol_hint
+        .or_else(|| symbol_for_entry(model, module, entry))
+        .or_else(|| model.symbol_at(module.source_id, entry.name_span.start));
     let mut group = TargetGroup {
         path: module.path.clone(),
         name: entry.name.clone(),
         spans: vec![(entry.name_span.start, entry.name_span.end)],
         is_stdlib: module.is_stdlib,
     };
+    // Non-canonical binding sites (such as the second alternative of an
+    // or-pattern) share a semantic symbol whose declaration span belongs to
+    // the canonical alternative. Include that span so references and renames
+    // started from any alias cover the whole binding.
+    if let Some(symbol) = symbol {
+        let info = model.symbols().symbol(symbol);
+        if info.module == module.id && info.name == entry.name {
+            group.add(info.decl_span);
+        }
+    }
     match &entry.kind {
         DeclKind::Function(_) => {
             if let Some(symbol) = symbol {

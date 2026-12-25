@@ -223,6 +223,19 @@ pub fn variable_signature(
     text
 }
 
+/// Formats a match or catch pattern binding as a `const`/`let` declaration.
+pub fn pattern_binding_signature(is_mutable: bool, name: &str, ty: Option<&str>) -> String {
+    let mut text = String::new();
+    text.push_str(if is_mutable { "let" } else { "const" });
+    text.push(' ');
+    text.push_str(name);
+    if let Some(ty) = ty {
+        text.push_str(": ");
+        text.push_str(ty);
+    }
+    text
+}
+
 /// Formats a parameter declaration line.
 pub fn parameter_signature(param: &Parameter, ty: Option<&str>, source: &str) -> String {
     let mut text = String::from("(parameter) ");

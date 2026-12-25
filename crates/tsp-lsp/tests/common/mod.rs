@@ -22,11 +22,20 @@ pub fn repo_stdlib() -> PathBuf {
 }
 
 pub fn initialize(server: &mut LspServer) -> Value {
+    initialize_with_options(server, Value::Null)
+}
+
+pub fn initialize_with_options(server: &mut LspServer, options: Value) -> Value {
     let messages = server.handle_message(json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
-        "params": { "processId": null, "rootUri": null, "capabilities": {} },
+        "params": {
+            "processId": null,
+            "rootUri": null,
+            "capabilities": {},
+            "initializationOptions": options,
+        },
     }));
     let response = messages.first().cloned().expect("initialize response");
     assert!(
@@ -34,6 +43,14 @@ pub fn initialize(server: &mut LspServer) -> Value {
         "initialize failed: {response}"
     );
     response["result"].clone()
+}
+
+pub fn notify(server: &mut LspServer, method: &str, params: Value) -> Vec<Value> {
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": params,
+    }))
 }
 
 pub fn server_with_stdlib() -> LspServer {

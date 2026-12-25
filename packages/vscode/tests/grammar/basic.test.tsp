@@ -13,17 +13,75 @@
 //         ^^^^ entity.name.type.tsp
 //              ^^ keyword.control.import.tsp
 //                 ^^^^^^ entity.name.type.tsp
-//                         ^^^^ storage.type.type.tsp
+//                         ^^^^ keyword.control.import.tsp
 //                              ^^^^^^^ entity.name.type.tsp
 //                                        ^^^^ keyword.control.import.tsp
 //                                             ^^^^^^^^^^ string.quoted.double.tsp
 
   import type { Account } from "./models"
 //^^^^^^ keyword.control.import.tsp
-//       ^^^^ storage.type.type.tsp
+//       ^^^^ keyword.control.import.tsp
 //              ^^^^^^^ entity.name.type.tsp
 //                        ^^^^ keyword.control.import.tsp
 //                             ^^^^^^^^^^ string.quoted.double.tsp
+
+  import type Foo from "./models"
+//^^^^^^ keyword.control.import.tsp
+//       ^^^^ keyword.control.import.tsp
+//            ^^^ entity.name.type.tsp
+//                ^^^^ keyword.control.import.tsp
+
+  import type * as Ns from "./models"
+//^^^^^^ keyword.control.import.tsp
+//       ^^^^ keyword.control.import.tsp
+//              ^^ keyword.control.import.tsp
+
+  import {
+//^^^^^^ keyword.control.import.tsp
+    type Foo,
+//  ^^^^ keyword.control.import.tsp
+    Bar as Baz,
+//      ^^ keyword.control.import.tsp
+    type Qux as Quux
+//  ^^^^ keyword.control.import.tsp
+  } from "./models"
+//^ punctuation.section.tsp
+//  ^^^^ keyword.control.import.tsp
+
+  export type { Account } from "./models"
+//^^^^^^ keyword.control.import.tsp
+//       ^^^^ keyword.control.import.tsp
+//              ^^^^^^^ entity.name.type.tsp
+//                        ^^^^ keyword.control.import.tsp
+//                             ^^^^^^^^^^ string.quoted.double.tsp
+
+  export type * from "./models"
+//^^^^^^ keyword.control.import.tsp
+//       ^^^^ keyword.control.import.tsp
+//            ^ keyword.operator.tsp
+
+  export type * as Ns from "./models"
+//^^^^^^ keyword.control.import.tsp
+//       ^^^^ keyword.control.import.tsp
+//              ^^ keyword.control.import.tsp
+
+  export { type Foo } from "./models"
+//^^^^^^ keyword.control.import.tsp
+//         ^^^^ keyword.control.import.tsp
+//              ^^^ entity.name.type.tsp
+
+  export { type Foo }
+//^^^^^^ keyword.control.import.tsp
+//         ^^^^ keyword.control.import.tsp
+//              ^^^ entity.name.type.tsp
+
+  export type Alias = Int
+//^^^^^^ keyword.control.import.tsp
+//       ^^^^ storage.type.type.tsp
+//            ^^^^^ entity.name.type.tsp
+
+  type Box {
+//^^^^ storage.type.type.tsp
 
   function choose(flag: Boolean): Boolean { return flag }
 //^^^^^^^^ storage.type.function.tsp

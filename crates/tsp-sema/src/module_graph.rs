@@ -21,7 +21,7 @@ use tsp_syntax::parse;
 
 use crate::stdlib::is_std_specifier;
 use crate::stdlib_cache::{cached_stdlib, CachedStdlib};
-use crate::target::{filter_source_file, CompilationTarget};
+use crate::target::{filter_source_file_with_inactive, CompilationTarget, InactiveRegion};
 
 /// Stable identity of a loaded module.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -89,6 +89,9 @@ pub struct LoadedModule {
     pub is_declaration_file: bool,
     pub source_id: SourceId,
     pub ast: Arc<SourceFile>,
+    /// Regions excluded from `ast` by conditional compilation for the active
+    /// target, each paired with a target where the region is active.
+    pub inactive_regions: Vec<InactiveRegion>,
 }
 
 /// The complete module graph for one analysis run.
@@ -253,6 +256,7 @@ impl<'a> Loader<'a> {
             is_declaration_file: module.path.ends_with(".d.tsp"),
             source_id: module.source_id,
             ast: Arc::clone(&module.ast),
+            inactive_regions: module.inactive_regions.clone(),
         });
         self.dependencies.push(Vec::new());
         self.requests.push(module.requests.clone());
@@ -300,7 +304,8 @@ impl<'a> Loader<'a> {
         let source_id = self.sources.add_file(path.to_string(), text);
         let result = parse(source_id, self.sources.get(source_id).text());
         self.diagnostics.extend(result.diagnostics);
-        let (ast, conditional_diagnostics) = filter_source_file(&result.file, self.target);
+        let (ast, conditional_diagnostics, inactive_regions) =
+            filter_source_file_with_inactive(&result.file, self.target);
         self.diagnostics.extend(conditional_diagnostics);
         let requests = collect_requests(&ast);
         let id = ModuleId(self.modules.len() as u32);
@@ -312,6 +317,7 @@ impl<'a> Loader<'a> {
             is_declaration_file: path.ends_with(".d.tsp"),
             source_id,
             ast: Arc::new(ast),
+            inactive_regions,
         });
         self.dependencies.push(Vec::new());
         self.requests.push(requests);

@@ -17,7 +17,9 @@ use tsp_sema::{ModuleId, SemanticModel, SymbolId, SymbolKind};
 use tsp_syntax::ast::VariableKind;
 use tsp_syntax::TokenKind;
 
-use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, ModuleIndexCache};
+use crate::handlers::ast_index::{
+    span_contains, DeclEntry, DeclKind, ModuleIndex, ModuleIndexCache,
+};
 use crate::handlers::macro_symbols;
 use types::{class_member_type, interface_member_type, kind_token_type};
 
@@ -237,11 +239,11 @@ impl Classifier<'_, '_> {
         if let Some(entry) = self.index.decl_at(token.span.start) {
             return self.declaration_class(entry);
         }
-        if let Some(class) = self.inactive_declaration_class(position) {
-            return Some(class);
-        }
         if let Some(symbol) = self.model.symbol_at(self.source_id, token.span.start) {
             return Some(self.symbol_class(symbol));
+        }
+        if let Some(class) = self.inactive_declaration_class(position) {
+            return Some(class);
         }
         if let Some(expanded) = self.expanded {
             if let Some(&symbol) = self.expanded_by_name.get(self.token_text(token)) {
@@ -257,6 +259,14 @@ impl Classifier<'_, '_> {
     /// Classifies the name of a declaration that the semantic model dropped
     /// because its `@Platform` filter excluded it from the active target.
     fn inactive_declaration_class(&self, position: usize) -> Option<TokenClass> {
+        let token = self.tokens.get(position)?;
+        let module = self.model.modules().module(self.module_id);
+        let in_inactive_region = module.inactive_regions.iter().any(|region| {
+            region.span.source == self.source_id && span_contains(region.span, token.span.start)
+        });
+        if !in_inactive_region {
+            return None;
+        }
         let keyword_index = position.checked_sub(1)?;
         let keyword = self.tokens.get(keyword_index)?;
         if !matches!(keyword.kind, TokenKind::Keyword(_)) {
@@ -276,7 +286,12 @@ impl Classifier<'_, '_> {
             "interface" => INTERFACE,
             "enum" => ENUM,
             "namespace" => NAMESPACE,
-            "type" => TYPE,
+            "type" => {
+                if !self.is_type_declaration_name(position) {
+                    return None;
+                }
+                TYPE
+            }
             "const" => {
                 modifiers |= READONLY;
                 VARIABLE
@@ -285,6 +300,20 @@ impl Classifier<'_, '_> {
             _ => return None,
         };
         Some(TokenClass::with(token_type, modifiers))
+    }
+
+    /// A `type` keyword only introduces a declaration when its name is
+    /// followed by type parameters, a type block, an alias assignment, or an
+    /// explicit colon. Import/export type modifiers (`import { type Name }`,
+    /// `import type Name from`, `export { type Name }`) end with `}`/`,`/`as`/
+    /// `from` instead.
+    fn is_type_declaration_name(&self, position: usize) -> bool {
+        self.tokens.get(position + 1).is_some_and(|next| {
+            matches!(
+                next.kind,
+                TokenKind::Assign | TokenKind::Less | TokenKind::LeftBrace | TokenKind::Colon
+            )
+        })
     }
 
     fn preceded_by_async(&self, keyword_index: usize) -> bool {
@@ -397,6 +426,12 @@ impl Classifier<'_, '_> {
                 } else {
                     Some(PARAMETER)
                 }
+            }
+            DeclKind::PatternBinding { is_mutable, .. } => {
+                if !is_mutable {
+                    modifiers |= READONLY;
+                }
+                Some(VARIABLE)
             }
             DeclKind::TypeParameter { .. } => {
                 modifiers &= !DECLARATION;

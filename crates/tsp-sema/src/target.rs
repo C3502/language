@@ -7,9 +7,11 @@
 //! imports, declarations, members, and statements are removed from the AST
 //! that enters the [`crate::module_graph::ModuleGraph`].
 
+use tsp_diagnostics::Span;
+
 mod filter;
 
-pub use filter::filter_source_file;
+pub use filter::{filter_source_file, filter_source_file_with_inactive};
 
 /// Operating-system family recognized by `@Platform`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -243,6 +245,53 @@ impl ConditionSet {
                 || self.architectures != other.architectures
                 || self.evaluations != other.evaluations)
     }
+
+    /// Picks a representative target inside this condition set, keeping each
+    /// dimension of `base` when it already matches and otherwise taking the
+    /// first matching value in declaration order (evaluation prefers
+    /// [`EvaluationPhase::Runtime`] over [`EvaluationPhase::CompileTime`]).
+    ///
+    /// Returns `None` when any dimension of the condition is empty, meaning
+    /// no compilation target can satisfy it.
+    pub fn sample_target(&self, base: CompilationTarget) -> Option<CompilationTarget> {
+        let platform = if self.platforms & base.platform.bit() != 0 {
+            base.platform
+        } else {
+            PlatformTarget::ALL
+                .into_iter()
+                .find(|platform| self.platforms & platform.bit() != 0)?
+        };
+        let architecture = if self.architectures & base.architecture.bit() != 0 {
+            base.architecture
+        } else {
+            ArchitectureTarget::ALL
+                .into_iter()
+                .find(|architecture| self.architectures & architecture.bit() != 0)?
+        };
+        let evaluation = if self.evaluations & base.evaluation.bit() != 0 {
+            base.evaluation
+        } else if self.evaluations & EvaluationPhase::Runtime.bit() != 0 {
+            EvaluationPhase::Runtime
+        } else if self.evaluations & EvaluationPhase::CompileTime.bit() != 0 {
+            EvaluationPhase::CompileTime
+        } else {
+            return None;
+        };
+        Some(CompilationTarget {
+            platform,
+            architecture,
+            evaluation,
+        })
+    }
+}
+
+/// A source span excluded by conditional compilation for the active target,
+/// paired with a representative target where that item is active (if
+/// satisfiable).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct InactiveRegion {
+    pub span: Span,
+    pub active_target: Option<CompilationTarget>,
 }
 
 /// A parsed `--platform` / `--arch` CLI pair (or defaults) resolved against

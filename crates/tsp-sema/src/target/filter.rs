@@ -18,7 +18,10 @@ use tsp_syntax::ast::{
     Statement, StmtKind, TemplatePart, TryStmt, TypeDeclaration, YieldValue,
 };
 
-use super::{ArchitectureTarget, CompilationTarget, ConditionSet, EvaluationPhase, PlatformTarget};
+use super::{
+    ArchitectureTarget, CompilationTarget, ConditionSet, EvaluationPhase, InactiveRegion,
+    PlatformTarget,
+};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Dimension {
@@ -40,11 +43,22 @@ pub fn filter_source_file(
     ast: &SourceFile,
     target: CompilationTarget,
 ) -> (SourceFile, DiagnosticBag) {
+    let (ast, diagnostics, _) = filter_source_file_with_inactive(ast, target);
+    (ast, diagnostics)
+}
+
+/// Filters `ast` for `target` and also returns every excluded source region
+/// together with a representative target where that region is active.
+pub fn filter_source_file_with_inactive(
+    ast: &SourceFile,
+    target: CompilationTarget,
+) -> (SourceFile, DiagnosticBag, Vec<InactiveRegion>) {
     let aliases = collect_aliases(ast);
     let mut context = FilterContext {
         target,
         aliases,
         diagnostics: DiagnosticBag::new(),
+        inactive: Vec::new(),
     };
     let items = context.filter_module_items(&ast.items);
     let filtered = SourceFile {
@@ -52,13 +66,14 @@ pub fn filter_source_file(
         items,
         span: ast.span,
     };
-    (filtered, context.diagnostics)
+    (filtered, context.diagnostics, context.inactive)
 }
 
 struct FilterContext {
     target: CompilationTarget,
     aliases: AliasMap,
     diagnostics: DiagnosticBag,
+    inactive: Vec<InactiveRegion>,
 }
 
 /// Information used to group conditional implementations in one scope.
@@ -70,42 +85,74 @@ struct GroupInfo {
     span: Span,
 }
 
+/// Outcome of specificity selection for one item or member.
+#[derive(Copy, Clone, Debug)]
+enum KeepDecision {
+    /// The item stays in the filtered scope.
+    Keep,
+    /// The item is excluded; `Some(condition)` is the unique more specific
+    /// winner's condition, `None` means the group was ambiguous.
+    Inactive(Option<ConditionSet>),
+}
+
 impl FilterContext {
-    fn annotations_active(&self, annotations: &[Annotation], all_phases: bool) -> bool {
-        let (condition, _) = evaluate_annotations(annotations, &self.aliases, all_phases);
-        condition.matches(self.target)
+    fn annotations_condition(&self, annotations: &[Annotation], all_phases: bool) -> ConditionSet {
+        evaluate_annotations(annotations, &self.aliases, all_phases).0
     }
 
-    fn module_item_active(&self, item: &ModuleItem) -> bool {
-        let all_phases = match item {
-            ModuleItem::Statement(statement) => !is_function_declaration(statement),
-            _ => true,
-        };
-        self.annotations_active(module_item_annotations(item), all_phases)
+    fn record_inactive(
+        &mut self,
+        span: Span,
+        annotations: &[Annotation],
+        active_target: Option<CompilationTarget>,
+    ) {
+        self.inactive.push(InactiveRegion {
+            span: span_with_annotations(span, annotations),
+            active_target,
+        });
     }
 
-    fn statement_active(&self, statement: &Statement) -> bool {
-        let all_phases = !is_function_declaration(statement);
-        self.annotations_active(statement_annotations(statement), all_phases)
+    fn record_shadowed(
+        &mut self,
+        span: Span,
+        annotations: &[Annotation],
+        condition: Option<ConditionSet>,
+        winner: Option<ConditionSet>,
+    ) {
+        let active_target =
+            condition.and_then(|condition| shadowed_active_target(condition, winner, self.target));
+        self.record_inactive(span, annotations, active_target);
     }
 
     fn filter_module_items(&mut self, items: &[ModuleItem]) -> Vec<ModuleItem> {
         let mut survivors: Vec<&ModuleItem> = Vec::new();
         let mut infos: Vec<Option<GroupInfo>> = Vec::new();
         for item in items {
-            if !self.module_item_active(item) {
+            let condition = self
+                .annotations_condition(module_item_annotations(item), module_item_all_phases(item));
+            if !condition.matches(self.target) {
+                self.record_inactive(
+                    module_item_span(item),
+                    module_item_annotations(item),
+                    condition.sample_target(self.target),
+                );
                 continue;
             }
             infos.push(function_info_from_module_item(item, &self.aliases));
             survivors.push(item);
         }
-        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let decisions = specificity_decisions(&infos, &mut self.diagnostics);
         let mut result = Vec::new();
-        for (item, keep) in survivors.into_iter().zip(keep) {
-            if !keep {
-                continue;
+        for ((item, info), decision) in survivors.into_iter().zip(infos).zip(decisions) {
+            match decision {
+                KeepDecision::Keep => result.push(self.filter_module_item_children(item)),
+                KeepDecision::Inactive(winner) => self.record_shadowed(
+                    module_item_span(item),
+                    module_item_annotations(item),
+                    info.map(|info| info.condition),
+                    winner,
+                ),
             }
-            result.push(self.filter_module_item_children(item));
         }
         result
     }
@@ -130,11 +177,16 @@ impl FilterContext {
         let mut survivors: Vec<&NamespaceItem> = Vec::new();
         let mut infos: Vec<Option<GroupInfo>> = Vec::new();
         for item in items {
-            let all_phases = match item {
-                NamespaceItem::Statement(statement) => !is_function_declaration(statement),
-                _ => true,
-            };
-            if !self.annotations_active(namespace_item_annotations(item), all_phases) {
+            let condition = self.annotations_condition(
+                namespace_item_annotations(item),
+                namespace_item_all_phases(item),
+            );
+            if !condition.matches(self.target) {
+                self.record_inactive(
+                    namespace_item_span(item),
+                    namespace_item_annotations(item),
+                    condition.sample_target(self.target),
+                );
                 continue;
             }
             let info = match item {
@@ -146,19 +198,26 @@ impl FilterContext {
             infos.push(info);
             survivors.push(item);
         }
-        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let decisions = specificity_decisions(&infos, &mut self.diagnostics);
         let mut result = Vec::new();
-        for (item, keep) in survivors.into_iter().zip(keep) {
-            if !keep {
-                continue;
-            }
-            match item {
-                NamespaceItem::Import(_) | NamespaceItem::Export(_) => result.push(item.clone()),
-                NamespaceItem::Statement(statement) => {
-                    result.push(NamespaceItem::Statement(
-                        self.filter_statement_children(statement),
-                    ));
-                }
+        for ((item, info), decision) in survivors.into_iter().zip(infos).zip(decisions) {
+            match decision {
+                KeepDecision::Keep => match item {
+                    NamespaceItem::Import(_) | NamespaceItem::Export(_) => {
+                        result.push(item.clone())
+                    }
+                    NamespaceItem::Statement(statement) => {
+                        result.push(NamespaceItem::Statement(
+                            self.filter_statement_children(statement),
+                        ));
+                    }
+                },
+                KeepDecision::Inactive(winner) => self.record_shadowed(
+                    namespace_item_span(item),
+                    namespace_item_annotations(item),
+                    info.map(|info| info.condition),
+                    winner,
+                ),
             }
         }
         result
@@ -168,24 +227,45 @@ impl FilterContext {
         let mut survivors: Vec<&Statement> = Vec::new();
         let mut infos: Vec<Option<GroupInfo>> = Vec::new();
         for statement in statements {
-            if !self.statement_active(statement) {
+            let annotations = statement_annotations(statement);
+            let condition =
+                self.annotations_condition(annotations, statement_all_phases(statement));
+            if !condition.matches(self.target) {
+                self.record_inactive(
+                    statement.span,
+                    annotations,
+                    condition.sample_target(self.target),
+                );
                 continue;
             }
             infos.push(function_info_from_statement(statement, &self.aliases));
             survivors.push(statement);
         }
-        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let decisions = specificity_decisions(&infos, &mut self.diagnostics);
         let mut result = Vec::new();
-        for (statement, keep) in survivors.into_iter().zip(keep) {
-            if keep {
-                result.push(self.filter_statement_children(statement));
+        for ((statement, info), decision) in survivors.into_iter().zip(infos).zip(decisions) {
+            match decision {
+                KeepDecision::Keep => result.push(self.filter_statement_children(statement)),
+                KeepDecision::Inactive(winner) => self.record_shadowed(
+                    statement.span,
+                    statement_annotations(statement),
+                    info.map(|info| info.condition),
+                    winner,
+                ),
             }
         }
         result
     }
 
     fn filter_statement(&mut self, statement: &Statement) -> Option<Statement> {
-        if !self.statement_active(statement) {
+        let annotations = statement_annotations(statement);
+        let condition = self.annotations_condition(annotations, statement_all_phases(statement));
+        if !condition.matches(self.target) {
+            self.record_inactive(
+                statement.span,
+                annotations,
+                condition.sample_target(self.target),
+            );
             return None;
         }
         Some(self.filter_statement_children(statement))
@@ -373,7 +453,13 @@ impl FilterContext {
         for member in members {
             if let Some(annotations) = class_member_annotations(member) {
                 let all_phases = matches!(member, ClassMember::Field { .. });
-                if !self.annotations_active(annotations, all_phases) {
+                let condition = self.annotations_condition(annotations, all_phases);
+                if !condition.matches(self.target) {
+                    self.record_inactive(
+                        class_member_span(member),
+                        annotations,
+                        condition.sample_target(self.target),
+                    );
                     continue;
                 }
             }
@@ -400,13 +486,18 @@ impl FilterContext {
             infos.push(info);
             survivors.push(member);
         }
-        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let decisions = specificity_decisions(&infos, &mut self.diagnostics);
         let mut result = Vec::new();
-        for (member, keep) in survivors.into_iter().zip(keep) {
-            if !keep {
-                continue;
+        for ((member, info), decision) in survivors.into_iter().zip(infos).zip(decisions) {
+            match decision {
+                KeepDecision::Keep => result.push(self.filter_class_member_children(member)),
+                KeepDecision::Inactive(winner) => self.record_shadowed(
+                    class_member_span(member),
+                    class_member_annotations(member).unwrap_or(&[]),
+                    info.map(|info| info.condition),
+                    winner,
+                ),
             }
-            result.push(self.filter_class_member_children(member));
         }
         result
     }
@@ -451,7 +542,14 @@ impl FilterContext {
         let mut infos: Vec<Option<GroupInfo>> = Vec::new();
         for member in members {
             let all_phases = !matches!(member, InterfaceMember::Method { .. });
-            if !self.annotations_active(interface_member_annotations(member), all_phases) {
+            let annotations = interface_member_annotations(member);
+            let condition = self.annotations_condition(annotations, all_phases);
+            if !condition.matches(self.target) {
+                self.record_inactive(
+                    interface_member_span(member),
+                    annotations,
+                    condition.sample_target(self.target),
+                );
                 continue;
             }
             let info = match member {
@@ -477,13 +575,18 @@ impl FilterContext {
             infos.push(info);
             survivors.push(member);
         }
-        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let decisions = specificity_decisions(&infos, &mut self.diagnostics);
         let mut result = Vec::new();
-        for (member, keep) in survivors.into_iter().zip(keep) {
-            if !keep {
-                continue;
+        for ((member, info), decision) in survivors.into_iter().zip(infos).zip(decisions) {
+            match decision {
+                KeepDecision::Keep => result.push(self.filter_interface_member_children(member)),
+                KeepDecision::Inactive(winner) => self.record_shadowed(
+                    interface_member_span(member),
+                    interface_member_annotations(member),
+                    info.map(|info| info.condition),
+                    winner,
+                ),
             }
-            result.push(self.filter_interface_member_children(member));
         }
         result
     }
@@ -721,12 +824,12 @@ fn function_info_from_module_item(item: &ModuleItem, aliases: &AliasMap) -> Opti
     }
 }
 
-/// Keeps the unique strict-subset winner of every group that contains at least
-/// one conditional implementation.
-fn specificity_keep_mask(
+/// Selects the unique strict-subset winner of every group that contains at
+/// least one conditional implementation.
+fn specificity_decisions(
     infos: &[Option<GroupInfo>],
     diagnostics: &mut DiagnosticBag,
-) -> Vec<bool> {
+) -> Vec<KeepDecision> {
     let mut groups: HashMap<(String, usize), Vec<usize>> = HashMap::new();
     for (index, info) in infos.iter().enumerate() {
         if let Some(info) = info {
@@ -737,7 +840,7 @@ fn specificity_keep_mask(
         }
     }
 
-    let mut keep = vec![true; infos.len()];
+    let mut decisions = vec![KeepDecision::Keep; infos.len()];
     for ((name, _), indices) in &groups {
         if indices.len() < 2 {
             continue;
@@ -770,8 +873,14 @@ fn specificity_keep_mask(
             })
             .collect();
         if winners.len() == 1 {
+            let winner_condition = infos[winners[0]]
+                .as_ref()
+                .expect("group index has info")
+                .condition;
             for &index in indices {
-                keep[index] = index == winners[0];
+                if index != winners[0] {
+                    decisions[index] = KeepDecision::Inactive(Some(winner_condition));
+                }
             }
         } else {
             let mut diagnostic = Diagnostic::error(format!(
@@ -791,11 +900,112 @@ fn specificity_keep_mask(
             }
             diagnostics.push(diagnostic);
             for &index in indices {
-                keep[index] = false;
+                decisions[index] = KeepDecision::Inactive(None);
             }
         }
     }
-    keep
+    decisions
+}
+
+/// Finds a representative target where a shadowed implementation would be
+/// active, avoiding the more specific winner's condition when possible.
+fn shadowed_active_target(
+    condition: ConditionSet,
+    winner: Option<ConditionSet>,
+    base: CompilationTarget,
+) -> Option<CompilationTarget> {
+    let sample = condition.sample_target(base)?;
+    let Some(winner) = winner else {
+        return Some(sample);
+    };
+    if !winner.matches(sample) {
+        return Some(sample);
+    }
+    for platform in PlatformTarget::ALL {
+        for architecture in ArchitectureTarget::ALL {
+            for evaluation in [EvaluationPhase::Runtime, EvaluationPhase::CompileTime] {
+                let target = CompilationTarget {
+                    platform,
+                    architecture,
+                    evaluation,
+                };
+                if condition.matches(target) && !winner.matches(target) {
+                    return Some(target);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Expands `span` to cover any leading annotations that start before it.
+fn span_with_annotations(span: Span, annotations: &[Annotation]) -> Span {
+    let start = annotations
+        .iter()
+        .map(|annotation| annotation.span.start)
+        .fold(span.start, u32::min);
+    let end = annotations
+        .iter()
+        .map(|annotation| annotation.span.end)
+        .fold(span.end, u32::max);
+    Span::new(span.source, start, end)
+}
+
+fn module_item_span(item: &ModuleItem) -> Span {
+    match item {
+        ModuleItem::Import(declaration) => declaration.span,
+        ModuleItem::Export(declaration) => declaration.span,
+        ModuleItem::ExportDefault(declaration) => declaration.span,
+        ModuleItem::Statement(statement) => statement.span,
+    }
+}
+
+fn module_item_all_phases(item: &ModuleItem) -> bool {
+    match item {
+        ModuleItem::Statement(statement) => !is_function_declaration(statement),
+        _ => true,
+    }
+}
+
+fn namespace_item_span(item: &NamespaceItem) -> Span {
+    match item {
+        NamespaceItem::Import(declaration) => declaration.span,
+        NamespaceItem::Export(declaration) => declaration.span,
+        NamespaceItem::Statement(statement) => statement.span,
+    }
+}
+
+fn namespace_item_all_phases(item: &NamespaceItem) -> bool {
+    match item {
+        NamespaceItem::Statement(statement) => !is_function_declaration(statement),
+        _ => true,
+    }
+}
+
+fn statement_all_phases(statement: &Statement) -> bool {
+    !is_function_declaration(statement)
+}
+
+fn class_member_span(member: &ClassMember) -> Span {
+    match member {
+        ClassMember::Field { span, .. }
+        | ClassMember::Method { span, .. }
+        | ClassMember::Getter { span, .. }
+        | ClassMember::Setter { span, .. }
+        | ClassMember::Constructor { span, .. }
+        | ClassMember::StaticBlock { span, .. } => *span,
+    }
+}
+
+fn interface_member_span(member: &InterfaceMember) -> Span {
+    match member {
+        InterfaceMember::Field { span, .. }
+        | InterfaceMember::Method { span, .. }
+        | InterfaceMember::Getter { span, .. }
+        | InterfaceMember::Setter { span, .. }
+        | InterfaceMember::CallSignature { span, .. }
+        | InterfaceMember::ConstructSignature { span, .. } => *span,
+    }
 }
 
 fn collect_aliases(ast: &SourceFile) -> AliasMap {

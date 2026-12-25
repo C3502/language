@@ -41,6 +41,7 @@ pub struct Workspace {
     uri_by_path: HashMap<String, String>,
     line_indexes: HashMap<String, LineIndex>,
     models: HashMap<String, SemanticModel>,
+    target_models: HashMap<(String, CompilationTarget), SemanticModel>,
     expanded: HashMap<String, Option<ExpandedModel>>,
     stdlib_dir: Option<PathBuf>,
     target: CompilationTarget,
@@ -54,6 +55,7 @@ impl Default for Workspace {
             uri_by_path: HashMap::new(),
             line_indexes: HashMap::new(),
             models: HashMap::new(),
+            target_models: HashMap::new(),
             expanded: HashMap::new(),
             stdlib_dir: None,
             target: CompilationTarget::host(),
@@ -203,6 +205,31 @@ impl Workspace {
         self.models.get(&path)
     }
 
+    /// Returns a semantic model for `uri` analyzed for `target`.
+    ///
+    /// The active target reuses [`Self::analysis`]; other targets are
+    /// analyzed lazily and cached separately so navigation inside
+    /// conditionally inactive code can resolve against that region's target.
+    pub fn analysis_for_target(
+        &mut self,
+        uri: &str,
+        target: CompilationTarget,
+    ) -> Option<&SemanticModel> {
+        if target == self.target {
+            return self.analysis(uri);
+        }
+        let path = self.path_by_uri.get(uri)?.clone();
+        let key = (path.clone(), target);
+        if !self.target_models.contains_key(&key) {
+            let model = {
+                let fs = OverlayFs { docs: &self.docs };
+                SemanticModel::analyze_project_with_target(&path, &fs, target)
+            };
+            self.target_models.insert(key.clone(), model);
+        }
+        self.target_models.get(&key)
+    }
+
     /// Analyzes `uri` and returns the raw model together with its expanded
     /// model, when the module declares user macros.
     ///
@@ -256,6 +283,7 @@ impl Workspace {
 
     fn invalidate(&mut self) {
         self.models.clear();
+        self.target_models.clear();
         self.expanded.clear();
     }
 }

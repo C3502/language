@@ -44,8 +44,8 @@ pub use symbol::{
     SymbolTable,
 };
 pub use target::{
-    filter_source_file, target_from_cli, ArchitectureTarget, CompilationTarget, EvaluationPhase,
-    PlatformTarget,
+    filter_source_file, filter_source_file_with_inactive, target_from_cli, ArchitectureTarget,
+    CompilationTarget, EvaluationPhase, InactiveRegion, PlatformTarget,
 };
 
 /// Read-only result of loading modules and resolving every name.

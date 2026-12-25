@@ -6,6 +6,8 @@
 //! Spans produced against expanded source text are mapped back onto matching
 //! lines of the original document and always clamped to a valid range.
 
+use std::collections::HashSet;
+
 use serde_json::{json, Value};
 use tsp_diagnostics::{Diagnostic, Severity, SourceId, Span};
 use tsp_ir::ExpandedModel;
@@ -51,6 +53,7 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
     let Some(raw_text) = model.sources().try_get(raw_source_id).map(|s| s.text()) else {
         return Vec::new();
     };
+    let inactive_regions = module.inactive_regions.clone();
     let expanded_source = expanded.and_then(|expanded| {
         let module = expanded
             .model
@@ -96,10 +99,32 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
         raw_lines: raw_text.lines().collect(),
         path: &path,
     };
-    diagnostics
+    let mut output: Vec<Value> = diagnostics
         .iter()
         .filter_map(|(diagnostic, from_expanded)| mapper.to_lsp(diagnostic, *from_expanded))
-        .collect()
+        .collect();
+
+    // Conditionally inactive regions are rendered as `Hint` diagnostics with
+    // the `Unnecessary` tag, which dims them without adding squiggles or
+    // Problems panel entries.
+    let mut seen_inactive = HashSet::new();
+    for region in &inactive_regions {
+        if !seen_inactive.insert((region.span.start, region.span.end)) {
+            continue;
+        }
+        let range = mapper
+            .raw_line_index
+            .span_range(mapper.raw_text, region.span);
+        output.push(json!({
+            "range": range.to_json(),
+            "severity": 4,
+            "code": "inactive-code",
+            "source": "tsp",
+            "message": "code is inactive due to conditional compilation for the active target",
+            "tags": [1],
+        }));
+    }
+    output
 }
 
 struct ExpandedMapping<'a> {

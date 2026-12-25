@@ -13,7 +13,9 @@ use tsp_syntax::ast::{ExportDeclaration, ExportKind, Ident};
 
 use crate::link::{Linker, ModuleCtx};
 use crate::module_graph::{specifier_text, ModuleId};
-use crate::symbol::{duplicate_export, ExportTarget, ScopeId, ScopeKind, SymbolKind, SymbolTable};
+use crate::symbol::{
+    duplicate_export, ExportTarget, ScopeId, ScopeKind, SymbolId, SymbolKind, SymbolTable,
+};
 
 /// Records a named export, merging compatible targets and diagnosing clashes.
 pub(crate) fn record_named_export(
@@ -167,6 +169,7 @@ impl Linker<'_> {
                     changed |= resolve_local_exports(
                         self.symbols,
                         self.diagnostics,
+                        &mut self.span_refs,
                         state,
                         site.scope,
                         site.is_type_only,
@@ -179,6 +182,7 @@ impl Linker<'_> {
                         changed |= resolve_reexport_specs(
                             self.symbols,
                             self.diagnostics,
+                            &mut self.span_refs,
                             state,
                             target_module,
                             site.is_type_only,
@@ -335,6 +339,7 @@ impl Linker<'_> {
 fn resolve_local_exports(
     symbols: &mut SymbolTable,
     diagnostics: &mut DiagnosticBag,
+    span_refs: &mut HashMap<Span, SymbolId>,
     state: &mut ModuleState,
     scope: ScopeId,
     site_type_only: bool,
@@ -368,6 +373,7 @@ fn resolve_local_exports(
             is_type_only: type_only || value.is_none(),
             span: spec.name.span,
         };
+        record_export_spec_spans(span_refs, spec, target);
         add_explicit_export(symbols, diagnostics, state, spec.exported_name(), target);
         changed = true;
         false
@@ -378,6 +384,7 @@ fn resolve_local_exports(
 fn resolve_reexport_specs(
     symbols: &mut SymbolTable,
     diagnostics: &mut DiagnosticBag,
+    span_refs: &mut HashMap<Span, SymbolId>,
     state: &mut ModuleState,
     target_module: ModuleId,
     site_type_only: bool,
@@ -400,11 +407,28 @@ fn resolve_reexport_specs(
             is_type_only: type_only || exported.is_type_only,
             span: spec.name.span,
         };
+        record_export_spec_spans(span_refs, spec, target);
         add_explicit_export(symbols, diagnostics, state, spec.exported_name(), target);
         changed = true;
         false
     });
     changed
+}
+
+/// Records the exported name and any alias of an export specifier so
+/// position queries resolve them to the underlying declaration.
+fn record_export_spec_spans(
+    span_refs: &mut HashMap<Span, SymbolId>,
+    spec: &ExportSpec,
+    target: ExportTarget,
+) {
+    let Some(symbol) = target.value.or(target.ty) else {
+        return;
+    };
+    span_refs.entry(spec.name.span).or_insert(symbol);
+    if let Some(alias) = &spec.alias {
+        span_refs.entry(alias.span).or_insert(symbol);
+    }
 }
 
 fn record_star_exports(

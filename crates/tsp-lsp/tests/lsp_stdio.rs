@@ -118,6 +118,35 @@ fn definition_at(server: &mut LspServer, uri: &str, position: Value) -> Value {
     ))
 }
 
+fn definition_link_at(server: &mut LspServer, uri: &str, position: Value) -> Value {
+    let response = definition_at(server, uri, position);
+    let links = response
+        .as_array()
+        .unwrap_or_else(|| panic!("expected LocationLink[] response, got {response}"));
+    assert_eq!(links.len(), 1, "expected one LocationLink, got {response}");
+    links[0].clone()
+}
+
+fn assert_module_specifier_link(link: &Value, expected_uri: &str, source: &str, literal: &str) {
+    assert_eq!(link["targetUri"], expected_uri);
+    assert_eq!(
+        link["targetRange"]["start"],
+        json!({ "line": 0, "character": 0 })
+    );
+    assert_eq!(link["targetSelectionRange"], link["targetRange"]);
+    let start = source
+        .find(literal)
+        .unwrap_or_else(|| panic!("`{literal}` not found in source"));
+    assert_eq!(
+        link["originSelectionRange"],
+        json!({
+            "start": position_at_offset(source, start),
+            "end": position_at_offset(source, start + literal.len()),
+        }),
+        "originSelectionRange must cover the entire `{literal}` string literal"
+    );
+}
+
 fn completion_at(server: &mut LspServer, uri: &str, position: Value) -> Value {
     result(request(
         server,
@@ -912,17 +941,68 @@ let i: Int = 1;
         "Optional",
     );
 
-    for (context, needle, expected_uri) in [
-        ("from \"std/process\"", "std/process", &process_uri),
-        ("from \"std/operator\"", "std/operator", &operator_uri),
-        ("from \"std/types\"", "std/types", &types_uri),
+    for (context, needle, literal, expected_uri) in [
+        (
+            "from \"std/process\"",
+            "std/process",
+            "\"std/process\"",
+            &process_uri,
+        ),
+        (
+            "from \"std/operator\"",
+            "std/operator",
+            "\"std/operator\"",
+            &operator_uri,
+        ),
+        (
+            "from \"std/types\"",
+            "std/types",
+            "\"std/types\"",
+            &types_uri,
+        ),
     ] {
-        let location = definition_at(&mut server, uri, find_after(source, context, needle));
-        assert_eq!(location["uri"], expected_uri.as_str());
-        assert_eq!(
-            location["range"]["start"],
-            json!({ "line": 0, "character": 0 })
-        );
+        let link = definition_link_at(&mut server, uri, find_after(source, context, needle));
+        assert_module_specifier_link(&link, expected_uri.as_str(), source, literal);
+    }
+}
+
+#[test]
+fn module_specifier_definition_returns_whole_specifier_location_link() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/module-links.tsp";
+    let source = "\
+import { Console } from \"std/process\"
+import { Addition } from \"std/operator\";
+import type { Optional } from \"std/types\";
+";
+    open(&mut server, uri, source);
+
+    let process_uri = stdlib_uri("std/process.d.tsp");
+    let operator_uri = stdlib_uri("std/operator.d.tsp");
+    let types_uri = stdlib_uri("std/types.d.tsp");
+
+    for (literal, expected_uri) in [
+        ("\"std/process\"", &process_uri),
+        ("\"std/operator\"", &operator_uri),
+        ("\"std/types\"", &types_uri),
+    ] {
+        let start = source.find(literal).expect("module literal");
+        let link = definition_link_at(&mut server, uri, position_at_offset(source, start + 1));
+        assert_module_specifier_link(&link, expected_uri.as_str(), source, literal);
+    }
+
+    // Every offset inside `"std/process"` (identifier, slash, and nested
+    // identifier) resolves to the same whole-specifier link, with or without
+    // a trailing semicolon on the import declaration.
+    let start = source.find("\"std/process\"").expect("module literal");
+    for offset in [start + 1, start + 4, start + 5, start + 12] {
+        let link = definition_link_at(&mut server, uri, position_at_offset(source, offset));
+        assert_module_specifier_link(&link, process_uri.as_str(), source, "\"std/process\"");
+    }
+    let with_semicolon = source.find("\"std/operator\"").expect("module literal");
+    for offset in [with_semicolon + 1, with_semicolon + 4, with_semicolon + 5] {
+        let link = definition_link_at(&mut server, uri, position_at_offset(source, offset));
+        assert_module_specifier_link(&link, operator_uri.as_str(), source, "\"std/operator\"");
     }
 }
 
@@ -1874,27 +1954,19 @@ let result = helper();
         );
     }
 
-    let location = definition_at(
+    let link = definition_link_at(
         &mut server,
         uri,
         find_after(source, "from \"std/process\"", "std/process"),
     );
-    assert_eq!(location["uri"], process_uri);
-    assert_eq!(
-        location["range"]["start"],
-        json!({ "line": 0, "character": 0 })
-    );
+    assert_module_specifier_link(&link, &process_uri, source, "\"std/process\"");
 
-    let location = definition_at(
+    let link = definition_link_at(
         &mut server,
         uri,
         find_after(source, "from \"./helper\"", "./helper"),
     );
-    assert_eq!(location["uri"], helper_uri);
-    assert_eq!(
-        location["range"]["start"],
-        json!({ "line": 0, "character": 0 })
-    );
+    assert_module_specifier_link(&link, helper_uri, source, "\"./helper\"");
 }
 
 #[test]

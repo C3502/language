@@ -52,7 +52,7 @@ pub(crate) struct Linker<'a> {
     pub(crate) diagnostics: &'a mut DiagnosticBag,
     pub(crate) graph: &'a ModuleGraph,
     module_scopes: &'a HashMap<ModuleId, ScopeId>,
-    span_refs: HashMap<Span, SymbolId>,
+    pub(crate) span_refs: HashMap<Span, SymbolId>,
     imports: Vec<ImportRequest>,
     pub(crate) exports: Vec<crate::exports::ExportSite>,
     pub(crate) states: Vec<ModuleState>,

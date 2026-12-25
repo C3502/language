@@ -695,6 +695,32 @@
           "match": "\\b(?:let|const|using)\\b"
         },
         {
+          "match": "\\b(import|export)(\\s+)(type)(?=\\s*[\\{*])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.tsp"
+            },
+            "3": {
+              "name": "keyword.control.import.tsp"
+            }
+          }
+        },
+        {
+          "match": "\\b(import)(\\s+)(type)(?=\\s+[\\p{L}_$])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.tsp"
+            },
+            "3": {
+              "name": "keyword.control.import.tsp"
+            }
+          }
+        },
+        {
+          "name": "keyword.control.import.tsp",
+          "match": "\\b(type)(?=\\s+[\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\s+as\\b\\s+[\\p{L}_$][\\p{L}\\p{N}_$]*)?\\s*(?:[,}]|$))"
+        },
+        {
           "name": "keyword.control.import.tsp",
           "match": "\\b(?:import|export|from|as|default)\\b"
         },

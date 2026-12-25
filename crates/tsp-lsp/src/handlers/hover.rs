@@ -34,30 +34,27 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
         .unwrap_or_else(|| LineIndex::new(&text));
     let offset = line_index.offset(&text, position);
 
-    let (markdown, range) = {
+    let (resolved, fallback_target) = {
         let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
             return Value::Null;
         };
-        let Some(module) = model.modules().iter().find(|module| module.path == path) else {
-            return Value::Null;
-        };
-        let cache = ModuleIndexCache::new();
-        let index = cache.get(module.source_id, &module.ast);
-        let context = HoverContext {
-            model,
-            expanded,
-            cache: &cache,
-            index: &index,
-            line_index: &line_index,
-            module_id: module.id,
-            source_id: module.source_id,
-            path: &path,
-            text: &text,
-        };
-        let Some(hover) = context.hover_at(offset) else {
-            return Value::Null;
-        };
-        hover
+        let fallback_target = model
+            .modules()
+            .iter()
+            .find(|module| module.path == path)
+            .and_then(|module| {
+                crate::handlers::navigation::inactive_target_at(&module.inactive_regions, offset)
+            });
+        let resolved = hover_in_model(model, expanded, &path, &text, &line_index, offset);
+        (resolved, fallback_target)
+    };
+    let resolved = resolved.or_else(|| {
+        let target = fallback_target?;
+        let model = workspace.analysis_for_target(uri, target)?;
+        hover_in_model(model, None, &path, &text, &line_index, offset)
+    });
+    let Some((markdown, range)) = resolved else {
+        return Value::Null;
     };
 
     json!({
@@ -67,6 +64,32 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
         },
         "range": range.to_json(),
     })
+}
+
+/// Resolves hover information under `offset` using one semantic model.
+fn hover_in_model(
+    model: &SemanticModel,
+    expanded: Option<&ExpandedModel>,
+    path: &str,
+    text: &str,
+    line_index: &LineIndex,
+    offset: u32,
+) -> Option<(String, Range)> {
+    let module = model.modules().iter().find(|module| module.path == path)?;
+    let cache = ModuleIndexCache::new();
+    let index = cache.get(module.source_id, &module.ast);
+    let context = HoverContext {
+        model,
+        expanded,
+        cache: &cache,
+        index: &index,
+        line_index,
+        module_id: module.id,
+        source_id: module.source_id,
+        path,
+        text,
+    };
+    context.hover_at(offset)
 }
 
 /// Borrowed state shared by every hover-resolution branch.

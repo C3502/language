@@ -3,8 +3,8 @@
 
 use tsp_diagnostics::render_all;
 use tsp_sema::{
-    check_file_with_target, ArchitectureTarget, CompilationTarget, EvaluationPhase, PlatformTarget,
-    TypeCheckOutput,
+    check_file_with_target, filter_source_file_with_inactive, ArchitectureTarget,
+    CompilationTarget, EvaluationPhase, PlatformTarget, TypeCheckOutput,
 };
 use tsp_syntax::ast::{Declaration, ModuleItem, StmtKind};
 
@@ -425,4 +425,126 @@ class Config {{
         }
     }
     assert_eq!(method_names, vec!["value"]);
+}
+
+#[test]
+fn inactive_regions_cover_annotations_and_pair_with_representative_targets() {
+    let source = format!(
+        "{HEADER}
+@Platform(PlatformTarget.Linux)
+function linuxFn(): String {{ return \"linux\" }}
+
+@Architecture(ArchitectureTarget.ARM64)
+function armFn(): String {{ return \"arm\" }}
+
+@Evaluation(EvaluationTarget.CompileTime)
+function compileOnly(): String {{ return \"compile\" }}
+
+@Platform(PlatformTarget.MacOS)
+function linuxFn(): String {{ return \"macos\" }}
+"
+    );
+    let host = target(
+        PlatformTarget::MacOS,
+        ArchitectureTarget::X64,
+        EvaluationPhase::Runtime,
+    );
+    let parsed = tsp_syntax::parse(tsp_diagnostics::SourceId(0), &source);
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "unexpected parse diagnostics: {:?}",
+        parsed.diagnostics
+    );
+    let (_filtered, diagnostics, regions) = filter_source_file_with_inactive(&parsed.file, host);
+    assert!(
+        diagnostics.is_empty(),
+        "unexpected conditional diagnostics: {:?}",
+        diagnostics.iter().collect::<Vec<_>>()
+    );
+
+    let covered: Vec<&str> = regions
+        .iter()
+        .map(|region| &source[region.span.start as usize..region.span.end as usize])
+        .collect();
+    assert_eq!(covered.len(), 3, "unexpected inactive regions: {covered:?}");
+    assert!(
+        covered[0].starts_with("@Platform(PlatformTarget.Linux)") && covered[0].ends_with('}'),
+        "platform region must cover annotation and body: {:?}",
+        covered[0]
+    );
+    assert!(
+        covered[1].starts_with("@Architecture(ArchitectureTarget.ARM64)")
+            && covered[1].ends_with('}'),
+        "architecture region must cover annotation and body: {:?}",
+        covered[1]
+    );
+    assert!(
+        covered[2].starts_with("@Evaluation(EvaluationTarget.CompileTime)")
+            && covered[2].ends_with('}'),
+        "evaluation region must cover annotation and body: {:?}",
+        covered[2]
+    );
+
+    let linux = regions[0]
+        .active_target
+        .expect("satisfiable platform condition");
+    assert_eq!(linux.platform, PlatformTarget::Linux);
+    assert_eq!(linux.architecture, host.architecture);
+    assert_eq!(linux.evaluation, host.evaluation);
+
+    let arm = regions[1]
+        .active_target
+        .expect("satisfiable architecture condition");
+    assert_eq!(arm.platform, host.platform);
+    assert_eq!(arm.architecture, ArchitectureTarget::ARM64);
+    assert_eq!(arm.evaluation, host.evaluation);
+
+    let compile_time = regions[2]
+        .active_target
+        .expect("satisfiable evaluation condition");
+    assert_eq!(compile_time.platform, host.platform);
+    assert_eq!(compile_time.architecture, host.architecture);
+    assert_eq!(compile_time.evaluation, EvaluationPhase::CompileTime);
+}
+
+#[test]
+fn shadowed_implementations_record_a_target_where_they_are_active() {
+    let source = format!(
+        "{HEADER}
+@Platform(PlatformTarget.Linux)
+function pick(): Int {{ return 1 }}
+
+@Platform(PlatformTarget.Linux)
+@Architecture(ArchitectureTarget.ARM64)
+function pick(): Int {{ return 2 }}
+
+function pick(): Int {{ return 3 }}
+"
+    );
+    let host = target(
+        PlatformTarget::Linux,
+        ArchitectureTarget::X64,
+        EvaluationPhase::Runtime,
+    );
+    let parsed = tsp_syntax::parse(tsp_diagnostics::SourceId(0), &source);
+    let (_filtered, diagnostics, regions) = filter_source_file_with_inactive(&parsed.file, host);
+    assert!(
+        diagnostics.is_empty(),
+        "unexpected conditional diagnostics: {:?}",
+        diagnostics.iter().collect::<Vec<_>>()
+    );
+
+    // The ARM64-specific overload is inactive on X64 and can be sampled as
+    // ARM64 Linux; the unannotated fallback is shadowed by the Linux overload
+    // and is active on a non-Linux platform.
+    assert_eq!(regions.len(), 2, "unexpected inactive regions: {regions:?}");
+    let arm64 = regions[0]
+        .active_target
+        .expect("ARM64 overload is satisfiable");
+    assert_eq!(arm64.platform, PlatformTarget::Linux);
+    assert_eq!(arm64.architecture, ArchitectureTarget::ARM64);
+    let fallback = regions[1]
+        .active_target
+        .expect("fallback overload is active on another platform");
+    assert_ne!(fallback.platform, PlatformTarget::Linux);
 }

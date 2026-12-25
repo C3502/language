@@ -129,7 +129,20 @@ fn hello_showcase_lsp_latency() {
     initialize(&mut server);
 
     let (diagnostics, did_open_ms) = timed("[hello] didOpen", || open(&mut server, &uri, &text));
-    assert!(diagnostics.is_empty(), "hello diagnostics: {diagnostics:?}");
+    assert!(
+        diagnostics.iter().all(|diagnostic| {
+            diagnostic["severity"]
+                .as_u64()
+                .is_some_and(|severity| severity == 4)
+                && diagnostic["code"] == "inactive-code"
+        }),
+        "expected only inactive-code hints for hello.tsp: {diagnostics:?}"
+    );
+    assert_eq!(
+        diagnostics.len(),
+        2,
+        "expected two inactive-code hints for hello.tsp: {diagnostics:?}"
+    );
     assert_budget("[hello] didOpen", did_open_ms, 2_000.0);
 
     let (tokens, semantic_ms) = timed("[hello] semanticTokens/full", || {
@@ -240,8 +253,18 @@ fn hello_showcase_lsp_latency() {
         did_change(&mut server, &uri, 2, &changed_text)
     });
     assert!(
-        changed_diagnostics.is_empty(),
-        "changed hello diagnostics: {changed_diagnostics:?}"
+        changed_diagnostics.iter().all(|diagnostic| {
+            diagnostic["severity"]
+                .as_u64()
+                .is_some_and(|severity| severity == 4)
+                && diagnostic["code"] == "inactive-code"
+        }),
+        "expected only inactive-code hints after change: {changed_diagnostics:?}"
+    );
+    assert_eq!(
+        changed_diagnostics.len(),
+        2,
+        "expected two inactive-code hints after change: {changed_diagnostics:?}"
     );
     assert_budget("[hello] didChange", did_change_ms, 2_000.0);
 

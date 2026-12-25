@@ -21,7 +21,7 @@ use tsp_syntax::parse;
 
 use crate::module_graph::{collect_requests, Request};
 use crate::stdlib::{std_source, ALL_STD_SPECIFIERS};
-use crate::target::CompilationTarget;
+use crate::target::{filter_source_file_with_inactive, CompilationTarget, InactiveRegion};
 
 /// One parsed standard-library module shared across analyses.
 pub(crate) struct CachedStdlibModule {
@@ -31,6 +31,9 @@ pub(crate) struct CachedStdlibModule {
     pub(crate) ast: Arc<SourceFile>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) requests: Vec<Request>,
+    /// Regions of the standard-library module excluded by conditional
+    /// compilation for the cache's target.
+    pub(crate) inactive_regions: Vec<InactiveRegion>,
 }
 
 /// Every embedded standard-library module parsed for one target.
@@ -59,12 +62,12 @@ pub(crate) fn cached_stdlib(target: CompilationTarget) -> Arc<CachedStdlib> {
     if let Some(cached) = guard.get(&target) {
         return Arc::clone(cached);
     }
-    let cached = Arc::new(build_cached_stdlib());
+    let cached = Arc::new(build_cached_stdlib(target));
     guard.insert(target, Arc::clone(&cached));
     cached
 }
 
-fn build_cached_stdlib() -> CachedStdlib {
+fn build_cached_stdlib(target: CompilationTarget) -> CachedStdlib {
     let mut sources = SourceMap::new();
     let mut modules = Vec::with_capacity(ALL_STD_SPECIFIERS.len());
     for &specifier in ALL_STD_SPECIFIERS {
@@ -73,18 +76,19 @@ fn build_cached_stdlib() -> CachedStdlib {
         };
         let source_id = sources.add_file(path.to_string(), text.to_string());
         let result = parse(source_id, sources.get(source_id).text());
-        // Standard-library declarations are target-independent and were never
-        // passed through `filter_source_file` by the original loader; they stay
-        // available in every phase and platform.
-        let diagnostics: Vec<Diagnostic> = result.diagnostics.into_vec();
-        let requests = collect_requests(&result.file);
+        let (ast, conditional_diagnostics, inactive_regions) =
+            filter_source_file_with_inactive(&result.file, target);
+        let mut diagnostics: Vec<Diagnostic> = result.diagnostics.into_vec();
+        diagnostics.extend(conditional_diagnostics);
+        let requests = collect_requests(&ast);
         modules.push(CachedStdlibModule {
             specifier,
             path,
             source_id,
-            ast: Arc::new(result.file),
+            ast: Arc::new(ast),
             diagnostics,
             requests,
+            inactive_regions,
         });
     }
     CachedStdlib { modules, sources }

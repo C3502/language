@@ -622,17 +622,18 @@ impl<'a> TypeChecker<'a> {
         scrutinee_ty: TypeId,
     ) -> Option<Vec<TypeId>> {
         let first = path.parts.first()?;
-        let mut symbol = self
+        let enum_symbol = self
             .analysis
             .symbols
             .lookup_type(self.module_scope, &first.name)?;
+        let mut member = enum_symbol;
         for part in path.parts.iter().skip(1) {
-            symbol = self
+            member = self
                 .analysis
                 .symbols
-                .lookup_member_in_namespace(symbol, &part.name)?;
+                .lookup_member_in_namespace(member, &part.name)?;
         }
-        let info = self.world.registry.enumeration(symbol)?.clone();
+        let info = self.world.registry.enumeration(enum_symbol)?.clone();
         let variant_name = path.parts.last().map(|part| part.name.as_str())?;
         let variant = info
             .variants
@@ -642,7 +643,7 @@ impl<'a> TypeChecker<'a> {
             .nominal_parts(scrutinee_ty)
             .map(|(_, args)| args)
             .unwrap_or_default();
-        let subst = self.nominal_subst(symbol, &type_args);
+        let subst = self.nominal_subst(enum_symbol, &type_args);
         let payloads = variant
             .payload
             .iter()
