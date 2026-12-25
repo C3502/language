@@ -1,0 +1,17 @@
+[package]
+name = "tsp-backend-c"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tsp-diagnostics = { workspace = true }
+tsp-ir = { workspace = true }
+tsp-sema = { workspace = true }
+
+[dev-dependencies]
+tsp-backend-js = { workspace = true }
+
+[lints]
+workspace = true

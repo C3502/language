@@ -187,6 +187,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsp-backend-c"
+version = "0.2.0"
+dependencies = [
+ "tsp-backend-js",
+ "tsp-diagnostics",
+ "tsp-ir",
+ "tsp-sema",
+]
+
+[[package]]
 name = "tsp-backend-js"
 version = "0.2.0"
 dependencies = [
@@ -200,6 +210,7 @@ name = "tsp-cli"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "tsp-backend-c",
  "tsp-backend-js",
  "tsp-diagnostics",
  "tsp-ir",
