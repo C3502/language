@@ -2237,3 +2237,229 @@ await main()
     let stdout = parity_stdout(lone_surrogate, "json-lone-surrogate");
     assert_eq!(stdout, "\"\\ud83d\"\nround\n\"😀\"\n\"a😀b\"\n0|0\n");
 }
+
+#[test]
+fn enum_structural_equality_parity() {
+    let source = r#"
+import { Console } from "std/process"
+
+enum Color {
+  Red,
+  Green
+}
+
+enum Option<T> {
+  Some(value: T),
+  None()
+}
+
+function main(): void {
+  Console.info((Color.Red === Color.Red).toString())
+  Console.info((Color.Red === Color.Green).toString())
+  Console.info((Option.Some(1) === Option.Some(1)).toString())
+  Console.info((Option.Some(1) === Option.Some(2)).toString())
+  Console.info((Option.Some(1) === Option.None()).toString())
+  Console.info((Option.None() === Option.None()).toString())
+  Console.info((Option.Some("a") === Option.Some("a")).toString())
+  Console.info((Option.Some(Option.Some(1)) === Option.Some(Option.Some(1))).toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "enum-equality");
+    assert_eq!(
+        stdout,
+        "true\nfalse\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn error_instanceof_and_stack_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+
+function main(): void {
+  const err = Error("boom")
+  Console.info((err instanceof Error).toString())
+  Console.info(err.name)
+  Console.info(err.message)
+  const stack = err.stack ?? ""
+  Console.info((stack.length > 0).toString())
+  Console.info(err.toString())
+  const typed: Error = err
+  Console.info((typed instanceof Error).toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "error-instanceof-stack");
+    assert_eq!(stdout, "true\nError\nboom\ntrue\nError: boom\ntrue\n");
+}
+
+#[test]
+fn getter_setter_dispatch_parity() {
+    let source = r#"
+import { Console } from "std/process"
+
+class Base {
+  public _value: Int = 0
+  get value(): Int { return this._value }
+  set value(next: Int) { this._value = next }
+  get doubled(): Int { return this._value * 2 }
+}
+
+class Child extends Base {
+  set value(next: Int) { this._value = next + 1 }
+}
+
+class Counter {
+  public static _count: Int = 0
+  static get count(): Int { return Counter._count }
+  static set count(next: Int) { Counter._count = next }
+}
+
+function main(): void {
+  const b = new Base()
+  b.value = 5
+  Console.info(b.value.toString())
+  Console.info(b.doubled.toString())
+  const c = new Child()
+  c.value = 10
+  Console.info(c.value.toString())
+  Console.info(c.doubled.toString())
+  Counter.count = 7
+  Console.info(Counter.count.toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "getter-setter");
+    assert_eq!(stdout, "5\n10\n11\n22\n7\n");
+}
+
+#[test]
+fn for_await_sync_iterable_of_promises_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void, Error> {
+  const items: Promise<Int, Error>[] = [Promise.resolve(1), Promise.resolve(2)]
+  let sum = 0
+  for await (const x of items) {
+    Console.info(x.toString())
+    sum = sum + x
+  }
+  Console.info(sum.toString())
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "for-await-promises");
+    assert_eq!(stdout, "1\n2\n3\n");
+}
+
+#[test]
+fn generator_pending_error_propagates_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+import { Generator } from "std/collections"
+
+async function* failing(): Generator<Int> {
+  Console.info("begin")
+  yield 1
+  await Promise.reject(Error("boom"))
+  yield 2
+}
+
+async function main(): Promise<void> {
+  try {
+    for await (const x of failing()) {
+      Console.info("item:" + x.toString())
+    }
+  } catch (e) {
+    Console.info("caught:" + e.message)
+  }
+  Console.info("done")
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "generator-pending-error");
+    assert_eq!(stdout, "begin\nitem:1\ncaught:boom\ndone\n");
+}
+
+#[test]
+fn float_tostring_tofixed_and_shift_parity() {
+    let source = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  const tiny: Float = 1.0 / 10000000.0
+  const millionth: Float = 1.0 / 1000000.0
+  const big: Float = 100000000000000000000.0
+  const huge: Float = 1000000000000000000000.0
+  const sum: Float = 0.1 + 0.2
+  const rounded: Float = 1.005
+  const third: Float = 1.0 / 3.0
+  Console.info(tiny.toString())
+  Console.info(millionth.toString())
+  Console.info(big.toString())
+  Console.info(huge.toString())
+  Console.info(sum.toString())
+  Console.info(Float.getNaN().toString())
+  Console.info(Float.getPositiveInfinity().toString())
+  Console.info(Float.getNegativeInfinity().toString())
+  Console.info(Float.getNaN().toFixed(2))
+  Console.info(Float.getPositiveInfinity().toFixed(2))
+  Console.info(Float.getNegativeInfinity().toFixed(2))
+  Console.info(rounded.toFixed(2))
+  Console.info(third.toFixed(4))
+  Console.info(huge.toFixed(2))
+  Console.info((1 << 0).toString())
+  Console.info((1 << 63).toString())
+  Console.info((-8 >> 1).toString())
+  Console.info((-1 >>> 63).toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "float-formatting");
+    assert_eq!(
+        stdout,
+        "1e-7\n0.000001\n100000000000000000000\n1e+21\n0.30000000000000004\nNaN\nInfinity\n-Infinity\nNaN\nInfinity\n-Infinity\n1.00\n0.3333\n1e+21\n1\n-9223372036854775808\n-4\n1\n"
+    );
+}
+
+#[test]
+fn shift_count_out_of_range_traps_parity() {
+    let negative = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  const shift = -1
+  Console.info((1 << shift).toString())
+}
+
+main()
+"#;
+    let output = assert_js_native_parity_failure(negative, "shift-negative");
+    assert_eq!(output.stdout, "");
+
+    let too_large = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  const shift = 64
+  Console.info((1 >>> shift).toString())
+}
+
+main()
+"#;
+    let output = assert_js_native_parity_failure(too_large, "shift-64");
+    assert_eq!(output.stdout, "");
+}

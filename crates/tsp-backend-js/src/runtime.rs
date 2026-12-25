@@ -165,24 +165,44 @@ function __tsp_ibitnot(value) {
 }
 
 function __tsp_ishl(left, right) {
-  const shift = Number(BigInt.asUintN(6, __tsp_i64(right)));
+  const shift = __tsp_shift_count(right);
   return BigInt.asIntN(64, __tsp_i64(left) << BigInt(shift));
 }
 
 function __tsp_ishr(left, right) {
-  const shift = Number(BigInt.asUintN(6, __tsp_i64(right)));
+  const shift = __tsp_shift_count(right);
   return BigInt.asIntN(64, __tsp_i64(left) >> BigInt(shift));
 }
 
 function __tsp_iushr(left, right) {
-  const shift = Number(BigInt.asUintN(6, __tsp_i64(right)));
+  const shift = __tsp_shift_count(right);
   return BigInt.asIntN(64, BigInt.asUintN(64, __tsp_i64(left)) >> BigInt(shift));
+}
+
+function __tsp_shift_count(value) {
+  const count = __tsp_i64(value);
+  if (count < 0n || count >= 64n) __tsp_trap("shift count out of range");
+  return Number(count);
 }
 
 // ----- Equality and ordering protocols -----
 
 function __tsp_eq(left, right) {
   if (left === null || left === undefined) return left === right;
+  if (left && left.__tsp_enum === true) {
+    if (!right || right.__tsp_enum !== true) return false;
+    if (
+      left.enumId !== right.enumId ||
+      left.tag !== right.tag ||
+      left.payload.length !== right.payload.length
+    ) {
+      return false;
+    }
+    for (let index = 0; index < left.payload.length; index++) {
+      if (!__tsp_eq(left.payload[index], right.payload[index])) return false;
+    }
+    return true;
+  }
   if ((typeof left === "object" || typeof left === "function") && typeof left.equals === "function") {
     return Boolean(left.equals(right));
   }
@@ -866,7 +886,7 @@ function __tsp_enum_tag(value) {
 
 function __tsp_enum_field(value, index) {
   if (!value || value.__tsp_enum !== true) __tsp_trap("expected an enum value");
-  if (index < 0 || index >= value.payload.length) __tsp_trap("enum payload index out of bounds");
+  if (index < 0 || index >= value.payload.length) return undefined;
   return value.payload[index];
 }
 
@@ -976,6 +996,18 @@ function __tsp_member_set(object, key, value) {
   if (object instanceof RegExp && key === "lastIndex") {
     object.lastIndex = __tsp_int_count(value, "lastIndex");
     return value;
+  }
+  if (typeof object === "object" || typeof object === "function") {
+    const hasOwn = Object.prototype.hasOwnProperty.call(object, key);
+    if (!hasOwn) {
+      const setter = object["set_" + String(key)];
+      if (typeof setter === "function") {
+        setter.call(object, value);
+        const table = __tsp_member_cache.get(object);
+        if (table) table.delete(key);
+        return value;
+      }
+    }
   }
   object[key] = value;
   if (typeof object === "object" || typeof object === "function") {
@@ -1570,6 +1602,13 @@ function __tsp_member_get(object, key) {
   if (object instanceof __TspMap || object instanceof Map) return __tsp_map_member(object, key);
   if (object instanceof __TspSet || object instanceof Set) return __tsp_set_member(object, key);
   if (object instanceof RegExp) return __tsp_regexp_member(object, key);
+  if (typeof object === "object" || typeof object === "function") {
+    const hasOwn = Object.prototype.hasOwnProperty.call(object, key);
+    if (!hasOwn) {
+      const getter = object["get_" + String(key)];
+      if (typeof getter === "function") return getter.call(object);
+    }
+  }
   const member = object[key];
   if (typeof member === "function") return __tsp_bind(object, key);
   return member;

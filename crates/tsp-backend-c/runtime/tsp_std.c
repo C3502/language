@@ -57,15 +57,36 @@ TspValue tsp_std_error_new(const char *name, const char *message) {
   error->cause = tsp_undefined();
   error->stack = tsp_undefined();
   TspValue error_value = tsp_obj(&error->header);
-  TspValue roots[3] = {error_value, tsp_undefined(), tsp_undefined()};
+  TspValue roots[4] = {error_value, tsp_undefined(), tsp_undefined(),
+                       tsp_undefined()};
   TspRootFrame frame;
-  tsp_gc_push_roots(&frame, roots, 3);
+  tsp_gc_push_roots(&frame, roots, 4);
   roots[1] = tsp_str_from_cstr(name);
   roots[2] = tsp_str_from_cstr(message);
   error->name = roots[1];
   error->message = roots[2];
   error->cause = tsp_undefined();
-  error->stack = tsp_undefined();
+  size_t name_len = strlen(name);
+  size_t message_len = strlen(message);
+  size_t stack_len = name_len + (message_len > 0 ? message_len + 2u : 0u);
+  if (stack_len == 0) {
+    roots[3] = tsp_str_from_cstr("Error");
+  } else {
+    char *stack_text = (char *)malloc(stack_len + 1u);
+    if (stack_text == NULL) {
+      tsp_trap("out of memory");
+    }
+    memcpy(stack_text, name, name_len);
+    if (message_len > 0) {
+      stack_text[name_len] = ':';
+      stack_text[name_len + 1u] = ' ';
+      memcpy(stack_text + name_len + 2u, message, message_len);
+    }
+    stack_text[stack_len] = '\0';
+    roots[3] = tsp_str_from_cstr(stack_text);
+    free(stack_text);
+  }
+  error->stack = roots[3];
   tsp_gc_pop_roots(&frame);
   return error_value;
 }
@@ -1163,8 +1184,24 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
       if (digits < 0 || digits > 100) {
         tsp_trap("toFixed digits out of range");
       }
+      if (!isfinite(value)) {
+        return tsp_str_from_cstr(isnan(value) ? "NaN"
+                                              : (value < 0 ? "-Infinity"
+                                                           : "Infinity"));
+      }
+      if (value <= -1e21 || value >= 1e21) {
+        char formatted[64];
+        tsp_format_ecmascript_double(value, formatted, sizeof formatted);
+        return tsp_str_from_cstr(formatted);
+      }
       char buffer[512];
-      snprintf(buffer, sizeof buffer, "%.*f", (int)digits, value);
+      snprintf(buffer, sizeof buffer, "%.*f", (int)digits,
+               value == 0.0 ? 0.0 : value);
+      for (char *cursor = buffer; *cursor != '\0'; cursor++) {
+        if (*cursor == ',') {
+          *cursor = '.';
+        }
+      }
       return tsp_str_from_cstr(buffer);
     }
     if (strcmp(name, "equals") == 0 && argc > 0) {

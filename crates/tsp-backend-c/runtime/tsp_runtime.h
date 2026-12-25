@@ -567,6 +567,7 @@ void tsp_process_set_arguments(int argc, char **argv);
 /* Standard library error construction and JSON support. */
 TspValue tsp_std_error_new(const char *name, const char *message);
 TspValue tsp_call_json_builtin(const char *name, uint32_t argc, TspValue *args);
+void tsp_format_ecmascript_double(double value, char *buf, size_t capacity);
 
 extern const TspEnumMeta tsp_iterator_result_meta;
 extern const TspEnumMeta tsp_std_json_value_meta;

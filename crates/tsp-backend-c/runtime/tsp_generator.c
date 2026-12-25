@@ -57,6 +57,10 @@ TspValue tsp_generator_next(TspValue value) {
     TspValue payload[1] = {tsp_undefined()};
     return tsp_enum_new(&tsp_iterator_result_meta, 1u, 1u, payload);
   }
+  if (tsp_error_pending()) {
+    generator->status = TSP_GENERATOR_COMPLETED;
+    return tsp_undefined();
+  }
 
   TspValue roots[2] = {value, tsp_undefined()};
   TspRootFrame frame;
@@ -99,6 +103,10 @@ TspValue tsp_generator_dispose(TspValue value) {
   if (generator->status == TSP_GENERATOR_RUNNING) {
     tsp_trap("cannot dispose a running generator");
   }
+  if (tsp_error_pending()) {
+    generator->status = TSP_GENERATOR_DISPOSED;
+    return tsp_undefined();
+  }
   if (generator->status == TSP_GENERATOR_CREATED) {
     generator->status = TSP_GENERATOR_DISPOSED;
     return tsp_undefined();
@@ -115,6 +123,9 @@ TspValue tsp_generator_dispose(TspValue value) {
     generator->status = TSP_GENERATOR_DISPOSED;
 
     tsp_gc_pop_roots(&frame);
+    if (tsp_error_pending()) {
+      return tsp_undefined();
+    }
   }
   return tsp_undefined();
 }

@@ -946,6 +946,10 @@ TspValue tsp_map_new(uint32_t argc, TspValue *args) {
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 5);
   roots[2] = tsp_iterable_to_array(roots[1]);
+  if (tsp_error_pending()) {
+    tsp_gc_pop_roots(&frame);
+    return roots[0];
+  }
   TspArray *items = (TspArray *)roots[2].as.obj;
   for (uint32_t i = 0; i < items->length; i++) {
     TspValue entry = items->items[i];
@@ -1367,6 +1371,10 @@ TspValue tsp_set_new(uint32_t argc, TspValue *args) {
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 4);
   roots[2] = tsp_iterable_to_array(roots[1]);
+  if (tsp_error_pending()) {
+    tsp_gc_pop_roots(&frame);
+    return roots[0];
+  }
   TspArray *items = (TspArray *)roots[2].as.obj;
   for (uint32_t i = 0; i < items->length; i++) {
     roots[3] = items->items[i];

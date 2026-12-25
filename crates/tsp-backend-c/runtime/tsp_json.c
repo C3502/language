@@ -181,98 +181,10 @@ static void tsp_json_append_string(TspJsonBuffer *buffer,
 // ECMAScript-compatible number formatting
 // ---------------------------------------------------------------------
 
-// Finds the shortest decimal representation that round-trips through
-// `strtod`, returning the significand digits and base-10 exponent.
-static bool tsp_json_shortest_digits(double value, char *digits,
-                                     size_t digits_capacity,
-                                     int *out_exponent) {
-  char buffer[64];
-  for (int precision = 1; precision <= 17; precision++) {
-    snprintf(buffer, sizeof buffer, "%.*e", precision - 1, value);
-    if (strtod(buffer, NULL) != value) {
-      continue;
-    }
-    size_t count = 0;
-    const char *cursor = buffer;
-    while (*cursor != '\0' && *cursor != 'e' && *cursor != 'E') {
-      if (*cursor >= '0' && *cursor <= '9' && count + 1u < digits_capacity) {
-        digits[count++] = *cursor;
-      }
-      cursor++;
-    }
-    while (count > 1u && digits[count - 1u] == '0') {
-      count--;
-    }
-    digits[count] = '\0';
-    int exponent = 0;
-    if (*cursor == 'e' || *cursor == 'E') {
-      exponent = (int)strtol(cursor + 1, NULL, 10);
-    }
-    *out_exponent = exponent;
-    return true;
-  }
-  return false;
-}
-
-static void tsp_json_append_exponent(TspJsonBuffer *buffer, int exponent) {
-  tsp_json_buf_char(buffer, 'e');
-  if (exponent < 0) {
-    tsp_json_buf_char(buffer, '-');
-    exponent = -exponent;
-  } else {
-    tsp_json_buf_char(buffer, '+');
-  }
-  char digits[16];
-  snprintf(digits, sizeof digits, "%d", exponent);
-  tsp_json_buf_append(buffer, digits, strlen(digits));
-}
-
 static void tsp_json_append_number(TspJsonBuffer *buffer, double value) {
-  if (value == 0.0) {
-    tsp_json_buf_char(buffer, '0');
-    return;
-  }
-  if (value < 0.0) {
-    tsp_json_buf_char(buffer, '-');
-    value = -value;
-  }
-  char digits[32];
-  int exponent = 0;
-  if (!tsp_json_shortest_digits(value, digits, sizeof digits, &exponent)) {
-    tsp_json_buf_append(buffer, "null", 4u);
-    return;
-  }
-  int count = (int)strlen(digits);
-  int n = exponent + 1;
-  if (count <= n && n <= 21) {
-    tsp_json_buf_append(buffer, digits, (size_t)count);
-    for (int i = count; i < n; i++) {
-      tsp_json_buf_char(buffer, '0');
-    }
-    return;
-  }
-  if (0 < n && n <= 21) {
-    tsp_json_buf_append(buffer, digits, (size_t)n);
-    tsp_json_buf_char(buffer, '.');
-    tsp_json_buf_append(buffer, digits + n, (size_t)(count - n));
-    return;
-  }
-  if (-6 < n && n <= 0) {
-    tsp_json_buf_append(buffer, "0.", 2u);
-    for (int i = 0; i < -n; i++) {
-      tsp_json_buf_char(buffer, '0');
-    }
-    tsp_json_buf_append(buffer, digits, (size_t)count);
-    return;
-  }
-  if (count == 1) {
-    tsp_json_buf_append(buffer, digits, 1u);
-  } else {
-    tsp_json_buf_char(buffer, digits[0]);
-    tsp_json_buf_char(buffer, '.');
-    tsp_json_buf_append(buffer, digits + 1, (size_t)(count - 1));
-  }
-  tsp_json_append_exponent(buffer, n - 1);
+  char formatted[64];
+  tsp_format_ecmascript_double(value, formatted, sizeof formatted);
+  tsp_json_buf_append(buffer, formatted, strlen(formatted));
 }
 
 // ---------------------------------------------------------------------

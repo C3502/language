@@ -835,7 +835,7 @@ await main()
     assert_success(&output);
     assert_eq!(
         output.stdout,
-        "1\n-1\n60\nError|boom\nhas\nCustom: changed\nunset\nset\nError: msg\n[]\n[OnlyName]\n3.141592653589793\n7\n2\n3\n3\n3\n2\n9\n10\n[1.5,\"x\",true,null]\n42\ninvalid Int text\n2.5\nfloat-failed:invalid Float text\ntrue\n"
+        "1\n-1\n60\nError|boom\nhas\nCustom: changed\nset\nset\nError: msg\n[]\n[OnlyName]\n3.141592653589793\n7\n2\n3\n3\n3\n2\n9\n10\n[1.5,\"x\",true,null]\n42\ninvalid Int text\n2.5\nfloat-failed:invalid Float text\ntrue\n"
     );
 }
 

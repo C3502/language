@@ -129,6 +129,18 @@ impl Lowerer<'_> {
             ty: unknown,
             span,
         };
+        // `for await...of` awaits each yielded value, so a synchronous
+        // iterable of Promises produces the resolved values rather than the
+        // Promise objects themselves (matching ECMAScript async iteration).
+        let item = if for_of.is_await {
+            CoreExpr {
+                kind: CoreExprKind::Await(Box::new(item)),
+                ty: unknown,
+                span,
+            }
+        } else {
+            item
+        };
         let mut per_iteration_dispose = None;
         match &*for_of.target {
             ForTarget::Variable(variable) => {
