@@ -10,8 +10,11 @@
         "--disable-extensions",
         "--disable-workspace-trust",
         "--new-window",
-        "${workspaceFolder}/crates/tsp-core/examples"
+        "${workspaceFolder}/examples"
       ],
+      "env": {
+        "TSP_LSP_PATH": "${workspaceFolder}/target/debug/tsp-lsp"
+      },
       "outFiles": [
         "${workspaceFolder}/packages/vscode/dist/**/*.cjs"
       ],
