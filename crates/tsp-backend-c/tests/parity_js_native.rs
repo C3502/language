@@ -203,8 +203,9 @@ fn assert_js_native_parity_failure(source: &str, label: &str) -> ProgramOutput {
 }
 
 /// Writes a multi-file project into a temporary directory, analyzes its entry
-/// module from disk, and asserts JS/native parity.
-fn assert_project_parity(files: &[(&str, &str)], entry: &str) {
+/// module from disk, asserts JS/native parity and a successful run, and
+/// returns the shared stdout.
+fn assert_project_parity(files: &[(&str, &str)], entry: &str) -> String {
     let dir = TempDir::new("project");
     for (relative_path, source) in files {
         let path = dir.path().join(relative_path);
@@ -224,6 +225,7 @@ fn assert_project_parity(files: &[(&str, &str)], entry: &str) {
         output.stdout,
         output.stderr
     );
+    output.stdout
 }
 
 #[test]
@@ -1292,4 +1294,670 @@ main()
     let linux = run_js_native_parity(&linux_model, "macro-platform-linux");
     assert_eq!(linux.code, Some(0), "{}", linux.stderr);
     assert_eq!(linux.stdout, "2\n");
+}
+
+// ----------------------------------------------------------------------
+// P0 parity regressions
+// ----------------------------------------------------------------------
+
+#[test]
+fn module_initialization_follows_import_dependency_order_parity() {
+    // main -> b -> a: `a` defines `base`, `b` derives `value = base + 1`, and
+    // `main` derives `value + 1`.  Every module must run after its imports.
+    let a = r#"
+import { Console } from "std/process"
+
+export const base: Int = 40
+Console.info("module-a")
+"#;
+    let b = r#"
+import { Console } from "std/process"
+import { base } from "./a"
+
+export const value: Int = base + 1
+Console.info("module-b")
+"#;
+    let main = r#"
+import { Console } from "std/process"
+import { value } from "./b"
+
+Console.info("module-main")
+Console.info((value + 1).toString())
+"#;
+    let stdout = assert_project_parity(
+        &[("a.tsp", a), ("b.tsp", b), ("main.tsp", main)],
+        "main.tsp",
+    );
+    assert_eq!(stdout, "module-a\nmodule-b\nmodule-main\n42\n");
+}
+
+#[test]
+fn module_initialization_shared_dependency_and_cycle_safety_parity() {
+    // Diamond: main -> {b, c} -> a.  `a` runs once, before both importers.
+    let a = r#"
+import { Console } from "std/process"
+
+export const base: Int = 40
+Console.info("module-a")
+"#;
+    let b = r#"
+import { Console } from "std/process"
+import { base } from "./a"
+
+export const valueB: Int = base + 1
+Console.info("module-b")
+"#;
+    let c = r#"
+import { Console } from "std/process"
+import { base } from "./a"
+
+export const valueC: Int = base + 2
+Console.info("module-c")
+"#;
+    let main = r#"
+import { Console } from "std/process"
+import { valueB } from "./b"
+import { valueC } from "./c"
+
+Console.info("module-main")
+Console.info((valueB + valueC).toString())
+"#;
+    let stdout = assert_project_parity(
+        &[("a.tsp", a), ("b.tsp", b), ("c.tsp", c), ("main.tsp", main)],
+        "main.tsp",
+    );
+    assert_eq!(stdout, "module-a\nmodule-b\nmodule-c\nmodule-main\n83\n");
+
+    // Import cycle a <-> b: the visited set must terminate and initialize each
+    // module once instead of recursing forever.
+    let a = r#"
+import { Console } from "std/process"
+import { bValue } from "./b"
+
+export const aValue: Int = 1
+Console.info("module-a")
+"#;
+    let b = r#"
+import { Console } from "std/process"
+import { aValue } from "./a"
+
+export const bValue: Int = 2
+Console.info("module-b")
+"#;
+    let main = r#"
+import { Console } from "std/process"
+import { bValue } from "./b"
+
+Console.info("module-main")
+Console.info(bValue.toString())
+"#;
+    let stdout = assert_project_parity(
+        &[("a.tsp", a), ("b.tsp", b), ("main.tsp", main)],
+        "main.tsp",
+    );
+    assert_eq!(stdout, "module-a\nmodule-b\nmodule-main\n2\n");
+}
+
+#[test]
+fn await_microtask_ordering_parity() {
+    // The await continuation is queued when the already-fulfilled promise is
+    // awaited; a `.then` registered afterwards must run after it (a, c, b).
+    let continuation_first = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+
+const logB: Promise.Handler<Int, void> = (_: Int): void => {
+  Console.info("b")
+}
+
+async function run(): Promise<void> {
+  Console.info("a")
+  await Promise.resolve(2)
+  Console.info("c")
+}
+
+run()
+Promise.resolve(1).then(logB)
+"#;
+    let stdout = parity_stdout(continuation_first, "await-continuation-first");
+    assert_eq!(stdout, "a\nc\nb\n");
+
+    // A `.then` registered before the await is queued first and must run
+    // before the continuation (a, b, c).
+    let reaction_first = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+
+const logB: Promise.Handler<Int, void> = (_: Int): void => {
+  Console.info("b")
+}
+
+async function run(): Promise<void> {
+  Console.info("a")
+  Promise.resolve(1).then(logB)
+  await Promise.resolve(2)
+  Console.info("c")
+}
+
+run()
+"#;
+    let stdout = parity_stdout(reaction_first, "await-reaction-first");
+    assert_eq!(stdout, "a\nb\nc\n");
+
+    // A running reaction queues another job; the await continuation is
+    // resumed only after the jobs already queued ahead of it (a, A, A2, c, b).
+    let nested = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+
+const logB: Promise.Handler<Int, void> = (_: Int): void => {
+  Console.info("b")
+}
+
+const inner: Promise.Handler<Int, void> = (_: Int): void => {
+  Console.info("A")
+  Promise.resolve(1).then(logB)
+  Console.info("A2")
+}
+
+async function run(): Promise<void> {
+  Console.info("a")
+  Promise.resolve(1).then(inner)
+  await Promise.resolve(2)
+  Console.info("c")
+}
+
+run()
+"#;
+    let stdout = parity_stdout(nested, "await-nested-reaction");
+    assert_eq!(stdout, "a\nA\nA2\nc\nb\n");
+}
+
+#[test]
+fn utf16_string_indexing_slicing_and_iteration_parity() {
+    // Non-ASCII slicing must use UTF-16 code-unit offsets, not UTF-8 bytes.
+    let slice = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  const s: String = "aé"
+  const p: String = s.slice(1, 2)
+  Console.info(p.length.toString())
+  Console.info("é".length.toString())
+  Console.info((p == "é" ? "equal" : "different"))
+  Console.info(p)
+  Console.info((p == "é").toString())
+  Console.info(s.length.toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(slice, "utf16-slice");
+    assert_eq!(stdout, "1\n1\nequal\né\ntrue\n2\n");
+
+    // Surrogate pairs occupy two UTF-16 code units for length, indexing,
+    // slicing, searching, and comparison.
+    let astral = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  const s: String = "a😀"
+  Console.info(s.length.toString())
+  const c: String = s.charAt(1)
+  Console.info(c.length.toString())
+  Console.info((c == "😀").toString())
+  Console.info((s.charCodeAt(1) ?? -1).toString())
+  Console.info((s.codePointAt(0) ?? -1).toString())
+  Console.info((s.codePointAt(1) ?? -1).toString())
+  const last: String = s.at(-1) ?? ""
+  Console.info(last.length.toString())
+  Console.info(s.substring(2, 1))
+  const big: String = String.fromCodePoint(0x10000)
+  const small: String = String.fromCodePoint(0xE000)
+  Console.info((big < small).toString())
+  Console.info((small < big).toString())
+  Console.info(s.indexOf("😀").toString())
+  Console.info(s.indexOf(String.fromCharCode(0xDE00)).toString())
+  Console.info(s.lastIndexOf("a").toString())
+  Console.info((s.startsWith("a")).toString())
+  Console.info((s.endsWith("😀")).toString())
+  Console.info(s.includes(String.fromCharCode(0xDE00)).toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(astral, "utf16-astral");
+    assert_eq!(
+        stdout,
+        "3\n1\nfalse\n55357\n97\n128512\n1\n\u{FFFD}\ntrue\nfalse\n1\n2\n0\ntrue\ntrue\ntrue\n"
+    );
+
+    // `for...of` iterates Unicode code points, so an astral pair yields one
+    // two-unit item and never an extra U+FFFD item.
+    let iterate = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  let parts = 0
+  let total = 0
+  for (const ch of "a😀b") {
+    Console.info("[" + ch + "]:" + ch.length.toString())
+    parts = parts + 1
+    total = total + ch.length
+  }
+  Console.info("parts=" + parts.toString() + " total=" + total.toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(iterate, "utf16-iteration");
+    assert_eq!(stdout, "[a]:1\n[😀]:2\n[b]:1\nparts=3 total=4\n");
+}
+
+#[test]
+fn utf16_string_construction_and_growable_buffer_parity() {
+    // Valid surrogate pairs recombine into one astral scalar so the string
+    // equals the literal "😀" and prints valid UTF-8.  A lone surrogate keeps
+    // its code unit and prints as U+FFFD.
+    let from_char_code = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  const s = String.fromCharCode(0xD83D, 0xDE00)
+  Console.info(s.length.toString())
+  Console.info((s === "😀").toString())
+  Console.info(s)
+  const lone = String.fromCharCode(0xD83D)
+  Console.info(lone.length.toString())
+  Console.info(lone)
+}
+
+main()
+"#;
+    let stdout = parity_stdout(from_char_code, "utf16-from-char-code");
+    assert_eq!(stdout, "2\ntrue\n😀\n1\n\u{FFFD}\n");
+
+    // `fromCodePoint` builds 200 astral code points (400 UTF-16 units) without
+    // hitting the old fixed 512-byte buffer truncation.
+    let long = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  let s = ""
+  let i = 0
+  while (i < 200) {
+    s = s + String.fromCodePoint(0x10000)
+    i = i + 1
+  }
+  Console.info(s.length.toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(long, "utf16-from-code-point-length");
+    assert_eq!(stdout, "400\n");
+}
+
+#[test]
+fn async_generator_function_and_method_parity() {
+    // `async function*` can await between yields and is consumed by `for await`.
+    let free_function = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Generator } from "std/collections"
+
+async function* gen(): Generator<Int> {
+  Console.info("start")
+  await Promise.resolve(0)
+  Console.info("after-await")
+  yield 10
+  await Promise.resolve(0)
+  yield 20
+  Console.info("end")
+}
+
+async function main(): Promise<void> {
+  const items: Int[] = []
+  for await (const x of gen()) {
+    Console.info("got:" + x.toString())
+    items.push(x)
+  }
+  Console.info(items.join(","))
+}
+
+main()
+"#;
+    let stdout = parity_stdout(free_function, "async-generator-function");
+    assert_eq!(stdout, "start\nafter-await\ngot:10\ngot:20\nend\n10,20\n");
+
+    // Async generator class method: `for await` and manual `await next()`
+    // returning `Promise<IteratorResult<T>>` both match across backends.
+    let method = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Generator, IteratorResult } from "std/collections"
+
+class Counter {
+  constructor(private base: Int) {}
+
+  async *range(count: Int): Generator<Int> {
+    let i = 0
+    while (i < count) {
+      await Promise.resolve(0)
+      yield this.base + i
+      i = i + 1
+    }
+  }
+}
+
+function describe(step: IteratorResult<Int, void>): String {
+  return match (step) {
+    IteratorResult.Yield(v) => "yield:" + v.toString(),
+    IteratorResult.Done(_) => "done"
+  }
+}
+
+async function main(): Promise<void> {
+  const c = Counter(5)
+  for await (const x of c.range(3)) {
+    Console.info("got:" + x.toString())
+  }
+  const g = c.range(2)
+  const first = await g.next()
+  Console.info(describe(first))
+  const second = await g.next()
+  Console.info(describe(second))
+  const third = await g.next()
+  Console.info(describe(third))
+}
+
+main()
+"#;
+    let stdout = parity_stdout(method, "async-generator-method");
+    assert_eq!(stdout, "got:5\ngot:6\ngot:7\nyield:5\nyield:6\ndone\n");
+}
+
+#[test]
+fn json_value_parse_stringify_contract_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Json, JsonValue } from "std/encoding"
+import { Promise } from "std/async"
+import { Map } from "std/collections"
+
+function describe(value: JsonValue): String {
+  return match (value) {
+    JsonValue.Null() => "null",
+    JsonValue.Boolean(b) => "bool:" + b.toString(),
+    JsonValue.Number(n) => "num:" + n.toString(),
+    JsonValue.String(s) => "str:" + s,
+    JsonValue.Array(items) => "arr:" + items.length.toString(),
+    JsonValue.Object(entries) => "obj:" + entries.size.toString()
+  }
+}
+
+async function main(): Promise<void, Error> {
+  const entries = new Map<String, JsonValue>()
+  entries.set("name", JsonValue.String("tsp"))
+  entries.set("count", JsonValue.Number(2.5))
+  entries.set("ok", JsonValue.Boolean(true))
+  entries.set("none", JsonValue.Null())
+  entries.set("list", JsonValue.Array([JsonValue.Number(1.0), JsonValue.Number(2.0), JsonValue.String("a\"b\\c\nd")]))
+  const root = JsonValue.Object(entries)
+
+  const compact: String = await Json.stringify(root)
+  Console.info(compact)
+  const indented: String = await Json.stringify(root, 2)
+  Console.info(indented)
+  const negative: String = await Json.stringify(root, -3)
+  Console.info(negative)
+
+  const parsed: JsonValue = await Json.parse(compact)
+  Console.info(describe(parsed))
+  const reparsed: String = await Json.stringify(parsed)
+  Console.info(reparsed)
+
+  const nested: JsonValue = await Json.parse("{\"a\":[1,true,null,\"x\\u00e9\\ud83d\\ude00\"],\"b\":{\"c\":-2.5e2}}")
+  Console.info(describe(nested))
+  const nestedText: String = await Json.stringify(nested)
+  Console.info(nestedText)
+  Console.info(describe(await Json.parse(nestedText)))
+
+  const scalars: JsonValue = await Json.parse("  [ 0, -0, 1.0, 1e3, \"\\u0041\" ]  ")
+  Console.info(await Json.stringify(scalars))
+
+  try {
+    const bad: JsonValue = await Json.parse("{\"a\":")
+    Console.info("unexpected:" + describe(bad))
+  } catch (e) {
+    Console.info("parse-rejected")
+  }
+  try {
+    const bad2: JsonValue = await Json.parse("[1,2,]")
+    Console.info("unexpected:" + describe(bad2))
+  } catch (e) {
+    Console.info("trailing-comma-rejected")
+  }
+  try {
+    const bad3: JsonValue = await Json.parse("")
+    Console.info("unexpected:" + describe(bad3))
+  } catch (e) {
+    Console.info("empty-rejected")
+  }
+  try {
+    const text: String = await Json.stringify(JsonValue.Number(Float.getNaN()))
+    Console.info("unexpected:" + text)
+  } catch (e) {
+    Console.info("nan-rejected")
+  }
+  try {
+    const text: String = await Json.stringify(JsonValue.Number(Float.getPositiveInfinity()))
+    Console.info("unexpected:" + text)
+  } catch (e) {
+    Console.info("inf-rejected")
+  }
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "json-contract");
+    assert_eq!(
+        stdout,
+        r#"{"name":"tsp","count":2.5,"ok":true,"none":null,"list":[1,2,"a\"b\\c\nd"]}
+{
+  "name": "tsp",
+  "count": 2.5,
+  "ok": true,
+  "none": null,
+  "list": [
+    1,
+    2,
+    "a\"b\\c\nd"
+  ]
+}
+{"name":"tsp","count":2.5,"ok":true,"none":null,"list":[1,2,"a\"b\\c\nd"]}
+obj:5
+{"name":"tsp","count":2.5,"ok":true,"none":null,"list":[1,2,"a\"b\\c\nd"]}
+obj:2
+{"a":[1,true,null,"xé😀"],"b":{"c":-250}}
+obj:2
+[0,0,1,1000,"A"]
+parse-rejected
+trailing-comma-rejected
+empty-rejected
+nan-rejected
+inf-rejected
+"#
+    );
+}
+
+#[test]
+fn json_number_formatting_and_escaping_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Json, JsonValue } from "std/encoding"
+import { Promise } from "std/async"
+
+async function show(value: Float): Promise<void, Error> {
+  const text: String = await Json.stringify(JsonValue.Number(value))
+  Console.info(text)
+}
+
+async function main(): Promise<void, Error> {
+  await show(0.0)
+  await show(-0.0)
+  await show(1.5)
+  await show(0.1)
+  await show(0.1 + 0.2)
+  await show(1.0 / 3.0)
+  await show(2.5e-10)
+  await show(1.0 / 1000000.0)
+  await show(1.0 / 10000000.0)
+  await show(100000000000000000000.0)
+  await show(1000000000000000000000.0)
+  await show(5.0e-324)
+  await show(1.7976931348623157e308)
+  await show(123456789.125)
+  await show(-123456789.125)
+  await show(12345678901234567890.0)
+
+  const parsed: JsonValue = await Json.parse("[1e21,1e-7,1e-6,0.000001,1.5e-7,5e-324,1.7976931348623157e308,-0,0.30000000000000004,123456789012345678901234567890]")
+  Console.info(await Json.stringify(parsed))
+
+  const strs: JsonValue = await Json.parse("[\"a\\u0001b\\u001fc\",\"\\u2028\\u2029\",\"\\ud83d\\ude00\",\"\\ud83d\",\"quote\\\"slash\\\\tab\\t\"]")
+  Console.info(await Json.stringify(strs))
+  const round: JsonValue = await Json.parse(await Json.stringify(strs))
+  Console.info(await Json.stringify(round))
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "json-number-formatting");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "0",
+            "0",
+            "1.5",
+            "0.1",
+            "0.30000000000000004",
+            "0.3333333333333333",
+            "2.5e-10",
+            "0.000001",
+            "1e-7",
+            "100000000000000000000",
+            "1e+21",
+            "5e-324",
+            "1.7976931348623157e+308",
+            "123456789.125",
+            "-123456789.125",
+            "12345678901234567000",
+            "[1e+21,1e-7,0.000001,0.000001,1.5e-7,5e-324,1.7976931348623157e+308,0,0.30000000000000004,1.2345678901234568e+29]",
+            "[\"a\\u0001b\\u001fc\",\"\u{2028}\u{2029}\",\"😀\",\"\\ud83d\",\"quote\\\"slash\\\\tab\\t\"]",
+            "[\"a\\u0001b\\u001fc\",\"\u{2028}\u{2029}\",\"😀\",\"\\ud83d\",\"quote\\\"slash\\\\tab\\t\"]",
+        ]
+    );
+}
+
+#[test]
+fn json_promise_contract_deep_nesting_and_lone_surrogate_parity() {
+    // `Json.parse`/`Json.stringify` return real Promises: callbacks run as
+    // asynchronous microtasks, invalid JSON rejects with an `Error`, and the
+    // error carries the same kind/prefix on both backends.
+    let promises = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Json, JsonValue } from "std/encoding"
+import { Promise } from "std/async"
+
+const onValue: Promise.Handler<String, void> = (v: String): void => {
+  Console.info("then-ran:" + v)
+}
+
+const onError: Promise.Handler<Error, void> = (e: Error): void => {
+  Console.info("rejected-prefix:" + e.message.startsWith("Json.parse failed:").toString())
+}
+
+async function main(): Promise<void, Error> {
+  Console.info("before-stringify")
+  Json.stringify(JsonValue.Null()).then(onValue)
+  Console.info("after-stringify")
+  Json.parse("{bad").catch(onError)
+  Console.info("after-parse")
+  await Promise.resolve(0)
+  Console.info("after-await")
+  await Promise.resolve(0)
+
+  try {
+    const bad: JsonValue = await Json.parse("[1,")
+    Console.info("unexpected")
+  } catch (e) {
+    Console.info("name=" + e.name)
+    Console.info("prefix=" + e.message.startsWith("Json.parse failed:").toString())
+  }
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(promises, "json-promise-contract");
+    assert_eq!(
+        stdout,
+        "before-stringify\nafter-stringify\nafter-parse\nthen-ran:null\nrejected-prefix:true\nafter-await\nname=Error\nprefix=true\n"
+    );
+
+    // Nesting beyond the old hard-coded 64-level limit round-trips intact.
+    let deep = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Json, JsonValue } from "std/encoding"
+import { Promise } from "std/async"
+
+async function main(): Promise<void, Error> {
+  let text: String = "1"
+  let i = 0
+  while (i < 200) {
+    text = "[" + text + "]"
+    i = i + 1
+  }
+  const value: JsonValue = await Json.parse(text)
+  const out: String = await Json.stringify(value)
+  Console.info((out == text ? "same" : "different"))
+  Console.info(out.length.toString())
+  const pretty: String = await Json.stringify(value, 1)
+  Console.info((pretty.length > text.length ? "grown" : "short"))
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(deep, "json-deep-nesting");
+    assert_eq!(stdout, "same\n401\ngrown\n");
+
+    // Lone surrogates survive parse/stringify as escapes, surrogate pairs
+    // print as one astral character, and negative zero formats as `0`.
+    let lone_surrogate = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Json, JsonValue } from "std/encoding"
+import { Promise } from "std/async"
+
+async function main(): Promise<void, Error> {
+  const lone: JsonValue = await Json.parse("\"\\ud83d\"")
+  const text: String = await Json.stringify(lone)
+  Console.info(text)
+  const round: JsonValue = await Json.parse(text)
+  Console.info((await Json.stringify(round) == text ? "round" : "diff"))
+  const pair: JsonValue = await Json.parse("\"\\ud83d\\ude00\"")
+  Console.info(await Json.stringify(pair))
+  const raw: JsonValue = JsonValue.String("a" + String.fromCharCode(0xD83D, 0xDE00) + "b")
+  Console.info(await Json.stringify(raw))
+  Console.info((await Json.stringify(JsonValue.Number(0.0 - 0.0))) + "|" + (await Json.stringify(JsonValue.Number(-0.0))))
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(lone_surrogate, "json-lone-surrogate");
+    assert_eq!(stdout, "\"\\ud83d\"\nround\n\"😀\"\n\"a😀b\"\n0|0\n");
 }

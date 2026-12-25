@@ -25,6 +25,20 @@ impl Lowerer<'_> {
                 variants: vec!["Yield".to_string(), "Done".to_string()],
             });
         }
+        if enum_id == crate::ir::JSON_VALUE_ENUM {
+            return Some(EnumMeta {
+                name: "JsonValue".to_string(),
+                is_tagged: true,
+                variants: vec![
+                    "Null".to_string(),
+                    "Boolean".to_string(),
+                    "Number".to_string(),
+                    "String".to_string(),
+                    "Array".to_string(),
+                    "Object".to_string(),
+                ],
+            });
+        }
         self.program
             .enumeration(enum_id)
             .map(|enumeration| EnumMeta {

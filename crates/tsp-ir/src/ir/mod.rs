@@ -43,6 +43,14 @@ pub struct LoopId(pub u32);
 /// code for the embedded standard library.
 pub const ITERATOR_RESULT_ENUM: EnumId = EnumId(u32::MAX);
 
+/// Synthetic enum identity used for the standard-library `JsonValue` tagged
+/// enum declared in `std/encoding`.
+///
+/// Declaration modules emit no Core enums, so the handle is reserved here.
+/// Variant order matches the declaration: `Null`, `Boolean`, `Number`,
+/// `String`, `Array`, and `Object`.
+pub const JSON_VALUE_ENUM: EnumId = EnumId(u32::MAX - 1);
+
 /// A complete lowered program ready for any backend or the evaluator.
 #[derive(Clone, Debug)]
 pub struct CoreProgram {

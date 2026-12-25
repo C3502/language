@@ -120,6 +120,7 @@ impl Lowerer<'_> {
             }
         }
         self.register_iterator_result_enum();
+        self.register_json_value_enum();
         // Enum-member symbols are indexed after enum ids exist.
         self.index_enum_variants();
     }
@@ -127,20 +128,31 @@ impl Lowerer<'_> {
     /// Registers the stdlib declaration-file `IteratorResult` enum under its
     /// synthetic handle, since declaration modules emit no Core enums.
     pub(crate) fn register_iterator_result_enum(&mut self) {
+        self.register_stdlib_enum("IteratorResult", crate::ir::ITERATOR_RESULT_ENUM);
+    }
+
+    /// Registers the stdlib declaration-file `JsonValue` enum under its
+    /// synthetic handle, since declaration modules emit no Core enums.
+    pub(crate) fn register_json_value_enum(&mut self) {
+        self.register_stdlib_enum("JsonValue", crate::ir::JSON_VALUE_ENUM);
+    }
+
+    /// Maps every stdlib enum declaration named `name` to the synthetic
+    /// `enum_id` handle reserved for it.
+    fn register_stdlib_enum(&mut self, name: &str, enum_id: EnumId) {
         let symbols: Vec<SymbolId> = self
             .model
             .symbols()
             .iter_symbols()
             .filter(|symbol| {
                 symbol.kind == SymbolKind::Enum
-                    && symbol.name == "IteratorResult"
+                    && symbol.name == name
                     && self.model.modules().module(symbol.module).is_stdlib
             })
             .map(|symbol| symbol.id)
             .collect();
         for symbol in symbols {
-            self.enum_ids
-                .insert(symbol, crate::ir::ITERATOR_RESULT_ENUM);
+            self.enum_ids.insert(symbol, enum_id);
         }
     }
 

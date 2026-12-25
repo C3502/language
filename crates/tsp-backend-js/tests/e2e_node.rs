@@ -827,3 +827,170 @@ Console.info("answer=" + answer().toString());
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn async_generator_function_and_method_emit_async_syntax_and_run() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Generator } from "std/collections"
+
+async function* ticks(): Generator<Int> {
+  Console.info("start")
+  await Promise.resolve(0)
+  Console.info("after-await")
+  yield 10
+  await Promise.resolve(0)
+  yield 20
+  Console.info("end")
+}
+
+class Counter {
+  constructor(private base: Int) {}
+
+  async *range(count: Int): Generator<Int> {
+    let i = 0
+    while (i < count) {
+      await Promise.resolve(0)
+      yield this.base + i
+      i = i + 1
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  const items: Int[] = []
+  for await (const x of ticks()) {
+    Console.info("got:" + x.toString())
+    items.push(x)
+  }
+  Console.info(items.join(","))
+  for await (const x of Counter(5).range(2)) {
+    Console.info("range:" + x.toString())
+  }
+}
+
+main()
+"#;
+
+    let code = compile_source(source);
+    assert!(
+        code.contains("async function* "),
+        "generated module must keep `async` on async generators:\n{code}"
+    );
+
+    let run = run_js(&code);
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec![
+            "start",
+            "after-await",
+            "got:10",
+            "got:20",
+            "end",
+            "10,20",
+            "range:5",
+            "range:6"
+        ]
+    );
+}
+
+#[test]
+fn utf16_string_semantics_run_under_node() {
+    let source = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  const s: String = "a😀"
+  Console.info(s.length.toString())
+  Console.info(s.slice(1, 2).length.toString())
+  Console.info(s.charAt(1).length.toString())
+  Console.info(((s.charCodeAt(1) ?? -1) == 0xD83D).toString())
+  Console.info((s.codePointAt(1) ?? -1).toString())
+
+  for (const ch of "a😀b") {
+    Console.info("[" + ch + "]:" + ch.length.toString())
+  }
+
+  const pair = String.fromCharCode(0xD83D, 0xDE00)
+  Console.info((pair.length == 2).toString())
+  Console.info((pair === "😀").toString())
+  Console.info(pair)
+
+  let long = ""
+  let i = 0
+  while (i < 200) {
+    long = long + String.fromCodePoint(0x10000)
+    i = i + 1
+  }
+  Console.info(long.length.toString())
+}
+
+main()
+"#;
+
+    let run = run_source(source);
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec![
+            "3", "1", "1", "true", "128512", "[a]:1", "[😀]:2", "[b]:1", "true", "true", "😀",
+            "400"
+        ]
+    );
+}
+
+#[test]
+fn json_value_parse_stringify_and_rejection_run_under_node() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Json, JsonValue } from "std/encoding"
+import { Promise } from "std/async"
+import { Map } from "std/collections"
+
+function describe(value: JsonValue): String {
+  return match (value) {
+    JsonValue.Null() => "null",
+    JsonValue.Boolean(b) => "bool:" + b.toString(),
+    JsonValue.Number(n) => "num:" + n.toString(),
+    JsonValue.String(s) => "str:" + s,
+    JsonValue.Array(items) => "arr:" + items.length.toString(),
+    JsonValue.Object(entries) => "obj:" + entries.size.toString()
+  }
+}
+
+async function main(): Promise<void, Error> {
+  const entries = new Map<String, JsonValue>()
+  entries.set("count", JsonValue.Number(2.5))
+  entries.set("items", JsonValue.Array([JsonValue.Boolean(true), JsonValue.Null()]))
+  const root = JsonValue.Object(entries)
+
+  const compact: String = await Json.stringify(root)
+  Console.info(compact)
+  Console.info(await Json.stringify(root, 2))
+
+  const parsed: JsonValue = await Json.parse(compact)
+  Console.info(describe(parsed))
+  const reparsed: String = await Json.stringify(parsed)
+  Console.info(reparsed == compact ? "same" : "different")
+
+  try {
+    const bad: JsonValue = await Json.parse("nope")
+    Console.info("unexpected:" + describe(bad))
+  } catch (e) {
+    Console.info("rejected:" + e.name + ":" + e.message.startsWith("Json.parse failed:").toString())
+  }
+}
+
+await main()
+"#;
+
+    let run = run_source(source);
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "{\"count\":2.5,\"items\":[true,null]}\n{\n  \"count\": 2.5,\n  \"items\": [\n    true,\n    null\n  ]\n}\nobj:2\nsame\nrejected:Error:true\n"
+    );
+}

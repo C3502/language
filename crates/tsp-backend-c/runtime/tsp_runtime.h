@@ -272,7 +272,8 @@ typedef enum {
   TSP_REACTION_ADOPT = 1,
   TSP_REACTION_FINALLY = 2,
   TSP_REACTION_FINALLY_FORWARD = 3,
-  TSP_REACTION_ALL = 4
+  TSP_REACTION_ALL = 4,
+  TSP_REACTION_AWAIT = 5
 } TspReactionKind;
 
 typedef struct TspPromise TspPromise;
@@ -297,6 +298,7 @@ struct TspPromiseReaction {
   bool source_rejected;
   TspValue original_value;
   bool original_rejected;
+  bool await_done;
   TspPromiseReaction *next;
 };
 
@@ -431,10 +433,19 @@ const char *tsp_value_to_cstr(TspValue value);
 /* Strings. */
 TspValue tsp_str_from_literal(const char *data, size_t byte_len);
 TspValue tsp_str_from_cstr(const char *data);
+TspValue tsp_str_from_utf16_units(const uint16_t *units, size_t length);
 TspValue tsp_str_concat(TspValue a, TspValue b);
 bool tsp_str_eq(TspValue a, TspValue b);
 int tsp_str_cmp(TspValue a, TspValue b);
 TspValue tsp_str_index(TspValue string, TspValue index);
+TspValue tsp_str_slice_units(TspValue string, int64_t start, int64_t end);
+bool tsp_str_char_code_at(TspValue string, int64_t index, uint32_t *out_unit);
+bool tsp_str_code_point_at(TspValue string, int64_t index,
+                           uint32_t *out_code_point);
+uint16_t *tsp_str_to_utf16_units(TspValue string, size_t *out_length);
+size_t tsp_str_code_point_count(TspValue string);
+TspValue tsp_str_code_point_at_ordinal(TspValue string, size_t ordinal);
+void tsp_str_write_utf8(TspValue string, FILE *stream);
 
 /* Objects, enums, closures, methods, equality, RTTI. */
 void tsp_register_class_meta(const TspClassMeta *meta);
@@ -472,6 +483,7 @@ TspValue tsp_checked_cast(TspValue value, const TspTypeDesc *desc);
 
 /* Arrays, tuples, indices, and builtins. */
 TspValue tsp_array_new(uint32_t count, TspValue *items);
+void tsp_array_push(TspValue array, TspValue value);
 TspValue tsp_tuple_new(uint32_t count, TspValue *items, bool is_readonly);
 TspValue tsp_index_get(TspValue object, TspValue index);
 void tsp_index_set(TspValue object, TspValue index, TspValue value);
@@ -519,6 +531,11 @@ int tsp_finish_program(void);
 /* Process bridge. */
 void tsp_process_set_arguments(int argc, char **argv);
 
+/* Standard library error construction and JSON support. */
+TspValue tsp_std_error_new(const char *name, const char *message);
+TspValue tsp_call_json_builtin(const char *name, uint32_t argc, TspValue *args);
+
 extern const TspEnumMeta tsp_iterator_result_meta;
+extern const TspEnumMeta tsp_std_json_value_meta;
 
 #endif

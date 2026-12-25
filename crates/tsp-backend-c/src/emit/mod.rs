@@ -41,6 +41,7 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ),
     ("tsp_promise.c", include_str!("../../runtime/tsp_promise.c")),
     ("tsp_std.c", include_str!("../../runtime/tsp_std.c")),
+    ("tsp_json.c", include_str!("../../runtime/tsp_json.c")),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +266,9 @@ impl<'a> CEmitter<'a> {
     pub(crate) fn enum_type_id(&self, enumeration: EnumId) -> u32 {
         if enumeration == tsp_ir::ITERATOR_RESULT_ENUM {
             return 0xFFFF_FFF0;
+        }
+        if enumeration == tsp_ir::JSON_VALUE_ENUM {
+            return 0xFFFF_FFE0;
         }
         *self.enum_type_ids.get(&enumeration).unwrap_or(&0)
     }

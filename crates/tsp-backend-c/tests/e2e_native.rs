@@ -969,3 +969,110 @@ main()
     assert_success(&run);
     assert_eq!(run.stdout.trim(), "42");
 }
+
+#[test]
+fn native_utf16_string_semantics_and_growable_construction() {
+    let source = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  const text: String = "aé"
+  const slice: String = text.slice(1, 2)
+  Console.info(slice)
+  Console.info((slice == "é").toString())
+  Console.info(slice.length.toString())
+
+  const s: String = "a😀"
+  Console.info(s.length.toString())
+  Console.info(s.charAt(1).length.toString())
+  Console.info((s.charCodeAt(1) ?? -1).toString())
+  Console.info((s.codePointAt(1) ?? -1).toString())
+  Console.info(s.substring(2, 1))
+
+  for (const ch of "a😀b") {
+    Console.info("[" + ch + "]:" + ch.length.toString())
+  }
+
+  const pair = String.fromCharCode(0xD83D, 0xDE00)
+  Console.info(pair.length.toString())
+  Console.info((pair === "😀").toString())
+  Console.info(pair)
+
+  const big: String = String.fromCodePoint(0x10000)
+  const small: String = String.fromCodePoint(0xE000)
+  Console.info((big < small).toString())
+  Console.info((small < big).toString())
+
+  let long = ""
+  let i = 0
+  while (i < 200) {
+    long = long + String.fromCodePoint(0x10000)
+    i = i + 1
+  }
+  Console.info(long.length.toString())
+}
+
+main()
+"#;
+    let output = run_source(source, "native-utf16");
+    assert_success(&output);
+    assert_eq!(
+        output.stdout,
+        "é\ntrue\n1\n3\n1\n55357\n128512\n\u{FFFD}\n[a]:1\n[😀]:2\n[b]:1\n2\ntrue\n😀\ntrue\nfalse\n400\n"
+    );
+}
+
+#[test]
+fn native_async_generator_and_json_parse_contract() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise } from "std/async"
+import { Generator } from "std/collections"
+import { Json, JsonValue } from "std/encoding"
+
+async function* gen(): Generator<Int> {
+  Console.info("start")
+  await Promise.resolve(0)
+  Console.info("after-await")
+  yield 10
+  await Promise.resolve(0)
+  yield 20
+  Console.info("end")
+}
+
+async function main(): Promise<void, Error> {
+  const items: Int[] = []
+  for await (const x of gen()) {
+    Console.info("got:" + x.toString())
+    items.push(x)
+  }
+  Console.info(items.join(","))
+
+  const parsed: JsonValue = await Json.parse("{\"a\":[1,true,null,\"x\\u00e9\\ud83d\\ude00\"]}")
+  Console.info(await Json.stringify(parsed))
+  Console.info(await Json.stringify(parsed, 2))
+
+  try {
+    const bad: JsonValue = await Json.parse("{")
+    Console.info("unexpected")
+  } catch (e) {
+    Console.info("parse-rejected")
+  }
+  try {
+    const badText: String = await Json.stringify(JsonValue.Number(Float.getNaN()))
+    Console.info("unexpected:" + badText)
+  } catch (e) {
+    Console.info("nan-rejected")
+  }
+}
+
+await main()
+"#;
+    let output = run_source(source, "native-async-json");
+    assert_success(&output);
+    assert_eq!(
+        output.stdout,
+        "start\nafter-await\ngot:10\ngot:20\nend\n10,20\n{\"a\":[1,true,null,\"xé😀\"]}\n{\n  \"a\": [\n    1,\n    true,\n    null,\n    \"xé😀\"\n  ]\n}\nparse-rejected\nnan-rejected\n"
+    );
+}

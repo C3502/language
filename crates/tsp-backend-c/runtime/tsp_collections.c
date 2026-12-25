@@ -97,7 +97,7 @@ static void tsp_col_array_reserve(TspValue object, uint32_t needed) {
   }
 }
 
-static void tsp_col_array_append(TspValue object, TspValue value) {
+void tsp_array_push(TspValue object, TspValue value) {
   TspArray *array = (TspArray *)object.as.obj;
   tsp_col_array_reserve(object, array->length + 1u);
   array->items[array->length++] = value;
@@ -192,9 +192,10 @@ static bool tsp_col_iterator_item(TspValue source, uint32_t index,
     return false;
   }
   if (tsp_is_obj_kind(source, TSP_OBJ_STRING)) {
-    TspString *string = (TspString *)source.as.obj;
-    if ((size_t)index < string->length) {
-      *out = tsp_str_index(source, tsp_int((int64_t)index));
+    // String iteration yields one item per Unicode code point, matching
+    // `String.prototype[Symbol.iterator]`.
+    if ((size_t)index < tsp_str_code_point_count(source)) {
+      *out = tsp_str_code_point_at_ordinal(source, (size_t)index);
       return true;
     }
     return false;
@@ -252,14 +253,14 @@ TspValue tsp_iterable_to_array(TspValue value) {
     return tsp_array_new(tuple->length, tuple->items);
   }
   if (tsp_is_obj_kind(value, TSP_OBJ_STRING)) {
-    TspString *string = (TspString *)value.as.obj;
-    TspValue roots[3] = {value, tsp_col_array_capacity((uint32_t)string->length),
+    size_t count = tsp_str_code_point_count(value);
+    TspValue roots[3] = {value, tsp_col_array_capacity((uint32_t)count),
                          tsp_undefined()};
     TspRootFrame frame;
     tsp_gc_push_roots(&frame, roots, 3);
     TspArray *result = (TspArray *)roots[1].as.obj;
     for (uint32_t i = 0; i < result->length; i++) {
-      roots[2] = tsp_str_index(value, tsp_int((int64_t)i));
+      roots[2] = tsp_str_code_point_at_ordinal(value, (size_t)i);
       result->items[i] = roots[2];
     }
     tsp_gc_pop_roots(&frame);
@@ -295,7 +296,7 @@ TspValue tsp_iterable_to_array(TspValue value) {
       if (item->variant == 1u) {
         break;
       }
-      tsp_col_array_append(roots[1], item->payload[0]);
+      tsp_array_push(roots[1], item->payload[0]);
     }
     tsp_gc_pop_roots(&frame);
     return roots[1];
@@ -315,7 +316,7 @@ TspValue tsp_iterable_to_array(TspValue value) {
       if (item->variant == 1u) {
         break;
       }
-      tsp_col_array_append(roots[1], item->payload[0]);
+      tsp_array_push(roots[1], item->payload[0]);
     }
     tsp_gc_pop_roots(&frame);
     return roots[1];
@@ -412,7 +413,7 @@ static TspValue tsp_col_array_filter(TspValue object, uint32_t argc,
     TspValue call_args[3] = {roots[4], tsp_int((int64_t)i), object};
     roots[3] = tsp_call_value(roots[1], 3u, call_args);
     if (tsp_truthy(roots[3])) {
-      tsp_col_array_append(roots[2], roots[4]);
+      tsp_array_push(roots[2], roots[4]);
     }
   }
   tsp_gc_pop_roots(&frame);

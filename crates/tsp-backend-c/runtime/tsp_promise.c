@@ -112,6 +112,7 @@ static TspValue tsp_prom_reaction_new(TspReactionKind kind) {
   reaction->source_rejected = false;
   reaction->original_value = tsp_undefined();
   reaction->original_rejected = false;
+  reaction->await_done = false;
   reaction->next = NULL;
   return tsp_prom_obj(&reaction->header);
 }
@@ -341,6 +342,10 @@ static void tsp_prom_run_all(TspPromiseReaction *reaction) {
 
 static void tsp_prom_run_reaction(TspValue reaction_value) {
   TspPromiseReaction *reaction = (TspPromiseReaction *)reaction_value.as.obj;
+  if (reaction->kind == TSP_REACTION_AWAIT) {
+    reaction->await_done = true;
+    return;
+  }
   if (reaction->kind == TSP_REACTION_ALL) {
     tsp_prom_run_all(reaction);
     return;
@@ -395,41 +400,63 @@ static void tsp_prom_run_reaction(TspValue reaction_value) {
   tsp_gc_pop_roots(&frame);
 }
 
+static bool tsp_prom_step_microtask(void) {
+  TspPromiseReaction *reaction = tsp_prom_microtask_head;
+  if (reaction == NULL) {
+    return false;
+  }
+  tsp_prom_microtask_head = reaction->next;
+  if (tsp_prom_microtask_head == NULL) {
+    tsp_prom_microtask_tail = NULL;
+    tsp_prom_microtask_root = tsp_undefined();
+  } else {
+    tsp_prom_microtask_root = tsp_prom_obj(&tsp_prom_microtask_head->header);
+  }
+  reaction->next = NULL;
+  TspValue reaction_value = tsp_prom_obj(&reaction->header);
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, &reaction_value, 1);
+  tsp_prom_run_reaction(reaction_value);
+  tsp_gc_pop_roots(&frame);
+  return true;
+}
+
 void tsp_drain_microtasks(void) {
   tsp_promise_init();
-  while (tsp_prom_microtask_head != NULL) {
-    TspPromiseReaction *reaction = tsp_prom_microtask_head;
-    tsp_prom_microtask_head = reaction->next;
-    if (tsp_prom_microtask_head == NULL) {
-      tsp_prom_microtask_tail = NULL;
-      tsp_prom_microtask_root = tsp_undefined();
-    } else {
-      tsp_prom_microtask_root = tsp_prom_obj(&tsp_prom_microtask_head->header);
-    }
-    reaction->next = NULL;
-    TspValue reaction_value = tsp_prom_obj(&reaction->header);
-    TspRootFrame frame;
-    tsp_gc_push_roots(&frame, &reaction_value, 1);
-    tsp_prom_run_reaction(reaction_value);
-    tsp_gc_pop_roots(&frame);
+  while (tsp_prom_step_microtask()) {
   }
 }
 
 TspValue tsp_await(TspValue value) {
-  tsp_drain_microtasks();
-  if (!tsp_is_obj_kind(value, TSP_OBJ_PROMISE)) {
-    return value;
+  tsp_promise_init();
+  TspValue roots[3] = {value, tsp_undefined(), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 3);
+  /* Awaiting a non-promise still yields to the microtask queue: wrap the
+   * value in a fulfilled promise so the resumption marker below is queued
+   * exactly like a real reaction job. */
+  roots[0] = tsp_promise_resolved(roots[0]);
+  TspPromise *promise = (TspPromise *)roots[0].as.obj;
+  roots[1] = tsp_prom_reaction_new(TSP_REACTION_AWAIT);
+  TspPromiseReaction *marker = (TspPromiseReaction *)roots[1].as.obj;
+  /* Attaching queues the marker at the tail of the microtask list right now
+   * when the promise is already settled, or when it settles later.  This
+   * mirrors `await`'s PerformPromiseThen and preserves FIFO job ordering. */
+  tsp_prom_attach(roots[0], roots[1]);
+  while (!marker->await_done) {
+    if (!tsp_prom_step_microtask()) {
+      tsp_gc_pop_roots(&frame);
+      tsp_trap("await on an unresolved Promise");
+    }
   }
-  TspPromise *promise = (TspPromise *)value.as.obj;
-  if (promise->state == TSP_PROMISE_PENDING) {
-    tsp_trap("await on an unresolved Promise");
-  }
-  promise->handled = true;
-  if (promise->state == TSP_PROMISE_REJECTED) {
-    tsp_raise(promise->value);
+  bool rejected = promise->state == TSP_PROMISE_REJECTED;
+  TspValue result = promise->value;
+  tsp_gc_pop_roots(&frame);
+  if (rejected) {
+    tsp_raise(result);
     return tsp_undefined();
   }
-  return promise->value;
+  return result;
 }
 
 TspValue tsp_async_return(TspValue value) {

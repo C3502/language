@@ -565,6 +565,48 @@ fn class_init_order(classes: &[CoreClass]) -> Vec<ClassId> {
     ordered
 }
 
+/// Computes module initialization order: imported modules before importers,
+/// starting from the entry module, with a visited set to stay cycle-safe.
+/// Mirrors `module_init_order` in the JavaScript backend.
+fn module_init_order(program: &CoreProgram) -> Vec<usize> {
+    fn visit(program: &CoreProgram, index: usize, visited: &mut [bool], ordered: &mut Vec<usize>) {
+        if visited[index] {
+            return;
+        }
+        visited[index] = true;
+        let module = &program.modules[index];
+        if !module.is_stdlib {
+            for import in &module.imports {
+                let Some(dependency) = &import.module else {
+                    continue;
+                };
+                if let Some(dependency_index) = program
+                    .modules
+                    .iter()
+                    .position(|candidate| &candidate.id == dependency)
+                {
+                    visit(program, dependency_index, visited, ordered);
+                }
+            }
+        }
+        ordered.push(index);
+    }
+
+    let mut ordered = Vec::new();
+    let mut visited = vec![false; program.modules.len()];
+    if let Some(entry) = program
+        .modules
+        .iter()
+        .position(|module| module.id == program.entry)
+    {
+        visit(program, entry, &mut visited, &mut ordered);
+    }
+    for index in 0..program.modules.len() {
+        visit(program, index, &mut visited, &mut ordered);
+    }
+    ordered
+}
+
 pub(crate) fn emit_main(emitter: &CEmitter) -> String {
     let mut out = String::new();
     out.push_str("int main(int argc, char **argv) {\n");
@@ -626,7 +668,7 @@ pub(crate) fn emit_main(emitter: &CEmitter) -> String {
             id.0
         ));
     }
-    for index in 0..emitter.program.modules.len() {
+    for index in module_init_order(emitter.program) {
         out.push_str(&format!(
             "  if (!tsp_error_pending()) {{\n    tsp_init_module_{index}(tsp_undefined(), NULL, 0, NULL);\n  }}\n"
         ));

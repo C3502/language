@@ -134,9 +134,12 @@ fn emit_free_function(
     emitter.begin_body(&function.body);
     let params = emitter.emit_params(&function.params);
     if function.is_generator {
+        let inner_keyword = function_keyword(function.is_async, true);
         emitter.line(&format!("function {name}({params}) {{"));
         emitter.indent();
-        emitter.line("return __tsp_wrap_generator((function* () {");
+        emitter.line(&format!(
+            "return __tsp_wrap_generator(({inner_keyword}() {{"
+        ));
         emitter.indent();
         emitter.emit_stmts(&function.body);
         emitter.dedent();
@@ -315,7 +318,10 @@ fn emit_method(
     emitter.line(&format!("{prefix}{key}({params}) {{"));
     emitter.indent();
     if function.is_generator {
-        emitter.line("return __tsp_wrap_generator((function* () {");
+        let inner_keyword = function_keyword(function.is_async, true);
+        emitter.line(&format!(
+            "return __tsp_wrap_generator(({inner_keyword}() {{"
+        ));
         emitter.indent();
         emitter.emit_stmts(&function.body);
         emitter.dedent();

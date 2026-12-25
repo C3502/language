@@ -183,6 +183,8 @@ struct ConstructorDecl {
 /// The AST pieces of one method overload used to build a candidate.
 struct MethodDecl {
     is_async: bool,
+    is_generator: bool,
+    span: Span,
     type_params: Vec<TypeParameter>,
     params: Vec<Parameter>,
     return_type: Option<TypeNode>,
@@ -1194,12 +1196,22 @@ impl<'a> TypeChecker<'a> {
             let mut env = TypeEnv::new(scope);
             env.subst = owner_subst.clone();
             let params = self.parameter_specs(&declaration.params, &env, Some(receiver_ty));
-            let return_type = self.lower_return_type(
+            let mut return_type = self.lower_return_type(
                 declaration.return_type.as_ref(),
                 declaration.is_async,
                 &env,
                 Some(receiver_ty),
             );
+            if declaration.is_generator {
+                let module = self.analysis.symbols.symbol(owner).module;
+                if let Some(generator_type) = self
+                    .generator_return_types
+                    .get(&(module, declaration.span))
+                    .copied()
+                {
+                    return_type = generator_type;
+                }
+            }
             let generics = self.lower_generics(&declaration.type_params, &env);
             candidates.push(Candidate {
                 kind: CallKind::Method {
@@ -1229,16 +1241,20 @@ impl<'a> TypeChecker<'a> {
                     if let ClassMember::Method {
                         is_static: member_static,
                         is_async,
+                        is_generator,
                         name: member_name,
                         type_params,
                         params,
                         return_type,
+                        span,
                         ..
                     } = member
                     {
                         if *member_static == is_static && member_name.name == name {
                             declarations.push(MethodDecl {
                                 is_async: *is_async,
+                                is_generator: *is_generator,
+                                span: *span,
                                 type_params: type_params.clone(),
                                 params: params.clone(),
                                 return_type: return_type.clone(),
@@ -1260,6 +1276,8 @@ impl<'a> TypeChecker<'a> {
                         if member_name.name == name {
                             declarations.push(MethodDecl {
                                 is_async: false,
+                                is_generator: false,
+                                span: member_name.span,
                                 type_params: type_params.clone(),
                                 params: params.clone(),
                                 return_type: return_type.clone(),

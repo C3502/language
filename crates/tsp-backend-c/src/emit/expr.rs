@@ -8,7 +8,7 @@
 
 use tsp_ir::{
     ClassId, CoreBinaryOp, CoreConst, CoreExpr, CoreExprKind, CoreUnaryOp, FuncId,
-    ITERATOR_RESULT_ENUM,
+    ITERATOR_RESULT_ENUM, JSON_VALUE_ENUM,
 };
 
 use super::decl::arity_bounds;
@@ -789,6 +789,8 @@ impl CEmitter<'_> {
         let pointer = args_pointer(count, base);
         let meta = if enum_id == ITERATOR_RESULT_ENUM {
             "&tsp_iterator_result_meta".to_string()
+        } else if enum_id == JSON_VALUE_ENUM {
+            "&tsp_std_json_value_meta".to_string()
         } else {
             format!("&tsp_enum_meta_{}", enum_id.0)
         };

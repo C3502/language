@@ -48,7 +48,7 @@ void tsp_process_set_arguments(int argc, char **argv) {
 #endif
 }
 
-static TspValue tsp_std_error_new(const char *name, const char *message) {
+TspValue tsp_std_error_new(const char *name, const char *message) {
   TspError *error = (TspError *)tsp_alloc(sizeof(TspError));
   error->header.kind = TSP_OBJ_ERROR;
   error->header.type_id = 0;
@@ -95,36 +95,71 @@ static TspValue tsp_std_console_write(FILE *stream, uint32_t argc,
                                       TspValue *args) {
   TspValue argument = argc > 0 ? args[0] : tsp_undefined();
   TspValue text = tsp_to_string(argument);
-  TspString *string = (TspString *)text.as.obj;
-  if (string->byte_len > 0) {
-    fwrite(string->bytes, 1, string->byte_len, stream);
-  }
+  tsp_str_write_utf8(text, stream);
   fputc('\n', stream);
   fflush(stream);
   return tsp_undefined();
 }
 
-static size_t tsp_std_encode_utf8(uint32_t codepoint, char out[4]) {
-  if (codepoint < 0x80) {
-    out[0] = (char)codepoint;
-    return 1;
+static void tsp_std_units_push(uint16_t **units, size_t *length,
+                               size_t *capacity, uint16_t unit) {
+  if (*length == *capacity) {
+    size_t next = *capacity == 0 ? 16u : *capacity * 2u;
+    uint16_t *grown = (uint16_t *)realloc(*units, next * sizeof(uint16_t));
+    if (grown == NULL) {
+      tsp_trap("out of memory");
+    }
+    *units = grown;
+    *capacity = next;
   }
-  if (codepoint < 0x800) {
-    out[0] = (char)(0xC0 | (codepoint >> 6));
-    out[1] = (char)(0x80 | (codepoint & 0x3F));
-    return 2;
+  (*units)[(*length)++] = unit;
+}
+
+static TspValue tsp_std_string_from_char_codes(uint32_t argc, TspValue *args) {
+  uint16_t *units = NULL;
+  size_t length = 0;
+  size_t capacity = 0;
+  for (uint32_t i = 0; i < argc; i++) {
+    if (args[i].tag != TSP_VAL_INT) {
+      free(units);
+      tsp_trap("String.fromCharCode expects Int arguments");
+    }
+    tsp_std_units_push(&units, &length, &capacity,
+                       (uint16_t)((uint64_t)args[i].as.i & 0xFFFFu));
   }
-  if (codepoint < 0x10000) {
-    out[0] = (char)(0xE0 | (codepoint >> 12));
-    out[1] = (char)(0x80 | ((codepoint >> 6) & 0x3F));
-    out[2] = (char)(0x80 | (codepoint & 0x3F));
-    return 3;
+  TspValue result = tsp_str_from_utf16_units(units, length);
+  free(units);
+  return result;
+}
+
+static TspValue tsp_std_string_from_code_points(uint32_t argc,
+                                                TspValue *args) {
+  uint16_t *units = NULL;
+  size_t length = 0;
+  size_t capacity = 0;
+  for (uint32_t i = 0; i < argc; i++) {
+    if (args[i].tag != TSP_VAL_INT) {
+      free(units);
+      tsp_trap("String.fromCodePoint expects Int arguments");
+    }
+    int64_t code = args[i].as.i;
+    if (code < 0 || code > 0x10FFFF) {
+      free(units);
+      tsp_trap("invalid code point");
+    }
+    if (code >= 0x10000) {
+      uint32_t value = (uint32_t)(code - 0x10000);
+      tsp_std_units_push(&units, &length, &capacity,
+                         (uint16_t)(0xD800u + (value >> 10)));
+      tsp_std_units_push(&units, &length, &capacity,
+                         (uint16_t)(0xDC00u + (value & 0x3FFu)));
+    } else {
+      tsp_std_units_push(&units, &length, &capacity, (uint16_t)code);
+    }
   }
-  out[0] = (char)(0xF0 | (codepoint >> 18));
-  out[1] = (char)(0x80 | ((codepoint >> 12) & 0x3F));
-  out[2] = (char)(0x80 | ((codepoint >> 6) & 0x3F));
-  out[3] = (char)(0x80 | (codepoint & 0x3F));
-  return 4;
+  TspValue result = tsp_str_from_utf16_units(units, length);
+  free(units);
+  return result;
 }
 
 static bool tsp_std_number(TspValue value, double *out) {
@@ -382,254 +417,6 @@ static TspValue tsp_std_math_builtin(const char *name, uint32_t argc,
   return tsp_std_math_unary(name, argc, args);
 }
 
-static void tsp_std_buf_append(char **buffer, size_t *used, size_t *capacity,
-                               const char *bytes, size_t byte_len) {
-  if (*used + byte_len + 1u > *capacity) {
-    size_t next = *capacity == 0 ? 64u : *capacity;
-    while (next < *used + byte_len + 1u) {
-      next *= 2u;
-    }
-    char *grown = (char *)realloc(*buffer, next);
-    if (grown == NULL) {
-      tsp_trap("out of memory");
-    }
-    *buffer = grown;
-    *capacity = next;
-  }
-  memcpy(*buffer + *used, bytes, byte_len);
-  *used += byte_len;
-}
-
-static const char *const tsp_std_json_value_variants[] = {
-    "Null", "Boolean", "Number", "String", "Array", "Object"};
-
-static const TspEnumMeta tsp_std_json_value_meta = {
-    .name = "JsonValue",
-    .type_id = 0xFFFFFFE0u,
-    .variant_names = tsp_std_json_value_variants,
-    .variant_count = 6u,
-};
-
-static TspValue tsp_std_json_value_construct(const char *name, uint32_t argc,
-                                             TspValue *args) {
-  uint32_t variant = 0;
-  if (strcmp(name, "JsonValue.Null") == 0) {
-    variant = 0;
-  } else if (strcmp(name, "JsonValue.Boolean") == 0) {
-    variant = 1;
-  } else if (strcmp(name, "JsonValue.Number") == 0) {
-    variant = 2;
-  } else if (strcmp(name, "JsonValue.String") == 0) {
-    variant = 3;
-  } else if (strcmp(name, "JsonValue.Array") == 0) {
-    variant = 4;
-  } else {
-    variant = 5;
-  }
-  uint32_t count = variant == 0 ? 0u : 1u;
-  TspValue payload[1] = {argc > 0 ? args[0] : tsp_undefined()};
-  return tsp_enum_new(&tsp_std_json_value_meta, variant, count, payload);
-}
-
-static bool tsp_std_json_string(char **buffer, size_t *used, size_t *capacity,
-                                TspString *string) {
-  tsp_std_buf_append(buffer, used, capacity, "\"", 1u);
-  for (size_t i = 0; i < string->byte_len; i++) {
-    unsigned char ch = (unsigned char)string->bytes[i];
-    if (ch == '"') {
-      tsp_std_buf_append(buffer, used, capacity, "\\\"", 2u);
-    } else if (ch == '\\') {
-      tsp_std_buf_append(buffer, used, capacity, "\\\\", 2u);
-    } else if (ch == '\n') {
-      tsp_std_buf_append(buffer, used, capacity, "\\n", 2u);
-    } else if (ch == '\r') {
-      tsp_std_buf_append(buffer, used, capacity, "\\r", 2u);
-    } else if (ch == '\t') {
-      tsp_std_buf_append(buffer, used, capacity, "\\t", 2u);
-    } else if (ch < 0x20u) {
-      char escaped[7];
-      snprintf(escaped, sizeof escaped, "\\u%04x", ch);
-      tsp_std_buf_append(buffer, used, capacity, escaped, 6u);
-    } else {
-      char byte = (char)ch;
-      tsp_std_buf_append(buffer, used, capacity, &byte, 1u);
-    }
-  }
-  tsp_std_buf_append(buffer, used, capacity, "\"", 1u);
-  return true;
-}
-
-static bool tsp_std_json_encode(char **buffer, size_t *used, size_t *capacity,
-                                TspValue value, TspHeader **stack,
-                                size_t depth, size_t limit) {
-  if (value.tag == TSP_VAL_UNDEFINED) {
-    return false;
-  }
-  if (value.tag == TSP_VAL_NULL) {
-    tsp_std_buf_append(buffer, used, capacity, "null", 4u);
-    return true;
-  }
-  if (value.tag == TSP_VAL_BOOL) {
-    const char *text = value.as.b ? "true" : "false";
-    tsp_std_buf_append(buffer, used, capacity, text, strlen(text));
-    return true;
-  }
-  if (value.tag == TSP_VAL_INT) {
-    char number[64];
-    int length = snprintf(number, sizeof number, "%" PRId64, value.as.i);
-    tsp_std_buf_append(buffer, used, capacity, number, (size_t)length);
-    return true;
-  }
-  if (value.tag == TSP_VAL_FLOAT) {
-    if (!isfinite(value.as.f)) {
-      return false;
-    }
-    char number[64];
-    int length = snprintf(number, sizeof number, "%.17g", value.as.f);
-    tsp_std_buf_append(buffer, used, capacity, number, (size_t)length);
-    return true;
-  }
-  if (value.tag != TSP_VAL_OBJ || value.as.obj == NULL) {
-    return false;
-  }
-  TspHeader *header = value.as.obj;
-  if (header->kind == TSP_OBJ_STRING) {
-    return tsp_std_json_string(buffer, used, capacity, (TspString *)header);
-  }
-  for (size_t i = 0; i < depth; i++) {
-    if (stack[i] == header) {
-      return false;
-    }
-  }
-  if (depth >= limit) {
-    return false;
-  }
-  stack[depth] = header;
-  if (header->kind == TSP_OBJ_ENUM) {
-    TspEnum *enumeration = (TspEnum *)header;
-    if (enumeration->meta == &tsp_std_json_value_meta) {
-      if (enumeration->variant == 0u) {
-        tsp_std_buf_append(buffer, used, capacity, "null", 4u);
-        return true;
-      }
-      if (enumeration->variant == 1u && enumeration->payload_count > 0u &&
-          enumeration->payload[0].tag == TSP_VAL_BOOL) {
-        const char *text = enumeration->payload[0].as.b ? "true" : "false";
-        tsp_std_buf_append(buffer, used, capacity, text, strlen(text));
-        return true;
-      }
-      if (enumeration->variant == 2u && enumeration->payload_count > 0u &&
-          enumeration->payload[0].tag == TSP_VAL_FLOAT) {
-        double number = enumeration->payload[0].as.f;
-        if (!isfinite(number)) {
-          return false;
-        }
-        char rendered[64];
-        int length = snprintf(rendered, sizeof rendered, "%.17g", number);
-        tsp_std_buf_append(buffer, used, capacity, rendered, (size_t)length);
-        return true;
-      }
-      if (enumeration->variant == 3u && enumeration->payload_count > 0u &&
-          tsp_is_obj_kind(enumeration->payload[0], TSP_OBJ_STRING)) {
-        return tsp_std_json_string(buffer, used, capacity,
-                                   (TspString *)enumeration->payload[0].as.obj);
-      }
-      if (enumeration->variant == 4u && enumeration->payload_count > 0u) {
-        TspValue items_value = enumeration->payload[0];
-        if (!tsp_is_obj_kind(items_value, TSP_OBJ_ARRAY)) {
-          return false;
-        }
-        TspArray *array = (TspArray *)items_value.as.obj;
-        tsp_std_buf_append(buffer, used, capacity, "[", 1u);
-        for (uint32_t i = 0; i < array->length; i++) {
-          if (i > 0) {
-            tsp_std_buf_append(buffer, used, capacity, ",", 1u);
-          }
-          if (!tsp_std_json_encode(buffer, used, capacity, array->items[i],
-                                   stack, depth + 1u, limit)) {
-            return false;
-          }
-        }
-        tsp_std_buf_append(buffer, used, capacity, "]", 1u);
-        return true;
-      }
-      if (enumeration->variant == 5u && enumeration->payload_count > 0u &&
-          tsp_is_obj_kind(enumeration->payload[0], TSP_OBJ_MAP)) {
-        TspMap *map = (TspMap *)enumeration->payload[0].as.obj;
-        tsp_std_buf_append(buffer, used, capacity, "{", 1u);
-        for (uint32_t i = 0; i < map->size; i++) {
-          if (!tsp_is_obj_kind(map->entries[i].key, TSP_OBJ_STRING)) {
-            return false;
-          }
-          if (i > 0) {
-            tsp_std_buf_append(buffer, used, capacity, ",", 1u);
-          }
-          if (!tsp_std_json_string(
-                  buffer, used, capacity,
-                  (TspString *)map->entries[i].key.as.obj)) {
-            return false;
-          }
-          tsp_std_buf_append(buffer, used, capacity, ":", 1u);
-          if (!tsp_std_json_encode(buffer, used, capacity,
-                                   map->entries[i].value, stack, depth + 1u,
-                                   limit)) {
-            return false;
-          }
-        }
-        tsp_std_buf_append(buffer, used, capacity, "}", 1u);
-        return true;
-      }
-    }
-    return false;
-  }
-  if (header->kind == TSP_OBJ_ARRAY || header->kind == TSP_OBJ_TUPLE) {
-    uint32_t count = 0;
-    TspValue *items = NULL;
-    if (header->kind == TSP_OBJ_ARRAY) {
-      TspArray *array = (TspArray *)header;
-      count = array->length;
-      items = array->items;
-    } else {
-      TspTuple *tuple = (TspTuple *)header;
-      count = tuple->length;
-      items = tuple->items;
-    }
-    tsp_std_buf_append(buffer, used, capacity, "[", 1u);
-    for (uint32_t i = 0; i < count; i++) {
-      if (i > 0) {
-        tsp_std_buf_append(buffer, used, capacity, ",", 1u);
-      }
-      if (items[i].tag == TSP_VAL_UNDEFINED) {
-        tsp_std_buf_append(buffer, used, capacity, "null", 4u);
-      } else if (!tsp_std_json_encode(buffer, used, capacity, items[i], stack,
-                                      depth + 1u, limit)) {
-        return false;
-      }
-    }
-    tsp_std_buf_append(buffer, used, capacity, "]", 1u);
-    return true;
-  }
-  return false;
-}
-
-static TspValue tsp_std_json_stringify(uint32_t argc, TspValue *args) {
-  TspValue value = argc > 0 ? args[0] : tsp_undefined();
-  char *buffer = NULL;
-  size_t used = 0;
-  size_t capacity = 0;
-  TspHeader *stack[64];
-  bool success = tsp_std_json_encode(&buffer, &used, &capacity, value, stack,
-                                     0u, 64u);
-  if (!success) {
-    free(buffer);
-    return tsp_promise_rejected(
-        tsp_std_error_new("Error", "value is not JSON serializable"));
-  }
-  TspValue text = tsp_str_from_literal(buffer == NULL ? "" : buffer, used);
-  free(buffer);
-  return tsp_promise_resolved(text);
-}
-
 static bool tsp_std_parse_int_text(TspValue value, char **out) {
   if (!tsp_is_obj_kind(value, TSP_OBJ_STRING)) {
     return false;
@@ -878,11 +665,9 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
   if (strcmp(name, "Float.parse") == 0) {
     return tsp_std_float_parse(argc, args);
   }
-  if (strncmp(name, "JsonValue.", 10u) == 0) {
-    return tsp_std_json_value_construct(name, argc, args);
-  }
-  if (strcmp(name, "Json.stringify") == 0) {
-    return tsp_std_json_stringify(argc, args);
+  if (strncmp(name, "JsonValue.", 10u) == 0 ||
+      strncmp(name, "Json.", 5u) == 0) {
+    return tsp_call_json_builtin(name, argc, args);
   }
   if (strcmp(name, "Process.getCurrentProcess") == 0) {
     return tsp_std_builtin("process", "Process");
@@ -899,43 +684,10 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
     exit(code);
   }
   if (strcmp(name, "String.fromCharCode") == 0) {
-    char buffer[512];
-    size_t used = 0;
-    for (uint32_t i = 0; i < argc; i++) {
-      if (args[i].tag != TSP_VAL_INT) {
-        tsp_trap("String.fromCharCode expects Int arguments");
-      }
-      uint32_t code = (uint32_t)(args[i].as.i & 0xFFFF);
-      char encoded[4];
-      size_t length = tsp_std_encode_utf8(code, encoded);
-      if (used + length >= sizeof buffer) {
-        break;
-      }
-      memcpy(buffer + used, encoded, length);
-      used += length;
-    }
-    return tsp_str_from_literal(buffer, used);
+    return tsp_std_string_from_char_codes(argc, args);
   }
   if (strcmp(name, "String.fromCodePoint") == 0) {
-    char buffer[512];
-    size_t used = 0;
-    for (uint32_t i = 0; i < argc; i++) {
-      if (args[i].tag != TSP_VAL_INT) {
-        tsp_trap("String.fromCodePoint expects Int arguments");
-      }
-      int64_t code = args[i].as.i;
-      if (code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
-        tsp_trap("invalid code point");
-      }
-      char encoded[4];
-      size_t length = tsp_std_encode_utf8((uint32_t)code, encoded);
-      if (used + length >= sizeof buffer) {
-        break;
-      }
-      memcpy(buffer + used, encoded, length);
-      used += length;
-    }
-    return tsp_str_from_literal(buffer, used);
+    return tsp_std_string_from_code_points(argc, args);
   }
   if (strcmp(name, "Map") == 0 || strcmp(name, "Map.constructor") == 0 ||
       strcmp(name, "Set") == 0 || strcmp(name, "Set.constructor") == 0) {
@@ -989,33 +741,137 @@ static TspValue tsp_std_string_slice(TspValue string_value, uint32_t argc,
   if (argc > 1 && args[1].tag == TSP_VAL_INT) {
     end = args[1].as.i;
   }
-  if (start < 0) {
-    start = length + start;
+  return tsp_str_slice_units(string_value, start, end);
+}
+
+static TspValue tsp_std_string_substring(TspValue string_value, uint32_t argc,
+                                         TspValue *args) {
+  TspString *string = (TspString *)string_value.as.obj;
+  int64_t length = (int64_t)string->length;
+  int64_t start = 0;
+  int64_t end = length;
+  if (argc > 0 && args[0].tag == TSP_VAL_INT) {
+    start = args[0].as.i;
   }
-  if (end < 0) {
-    end = length + end;
+  if (argc > 1 && args[1].tag == TSP_VAL_INT) {
+    end = args[1].as.i;
   }
   if (start < 0) {
     start = 0;
   }
+  if (start > length) {
+    start = length;
+  }
+  if (end < 0) {
+    end = 0;
+  }
   if (end > length) {
     end = length;
   }
-  if (end < start) {
-    end = start;
+  if (start > end) {
+    int64_t swap = start;
+    start = end;
+    end = swap;
   }
-  size_t byte_start = (size_t)start;
-  size_t byte_end = (size_t)end;
-  if (byte_end > string->byte_len) {
-    byte_end = string->byte_len;
+  return tsp_str_slice_units(string_value, start, end);
+}
+
+static bool tsp_std_units_find(const uint16_t *haystack, size_t haystack_len,
+                               const uint16_t *needle, size_t needle_len,
+                               size_t start, size_t *out_index) {
+  if (needle_len == 0) {
+    *out_index = start <= haystack_len ? start : haystack_len;
+    return true;
   }
-  if (byte_start > string->byte_len) {
-    byte_start = string->byte_len;
+  if (start > haystack_len || needle_len > haystack_len - start) {
+    return false;
   }
-  if (byte_end < byte_start) {
-    byte_end = byte_start;
+  for (size_t i = start; i + needle_len <= haystack_len; i++) {
+    if (haystack[i] == needle[0] &&
+        (needle_len == 1 ||
+         memcmp(haystack + i, needle, needle_len * sizeof(uint16_t)) == 0)) {
+      *out_index = i;
+      return true;
+    }
   }
-  return tsp_str_from_literal(string->bytes + byte_start, byte_end - byte_start);
+  return false;
+}
+
+static int64_t tsp_std_clamp_unit_position(int64_t position, size_t length) {
+  if (position < 0) {
+    return 0;
+  }
+  if (position > (int64_t)length) {
+    return (int64_t)length;
+  }
+  return position;
+}
+
+static TspValue tsp_std_string_index_of(TspValue object, uint32_t argc,
+                                        TspValue *args, bool last) {
+  size_t haystack_len = 0;
+  size_t needle_len = 0;
+  uint16_t *haystack = tsp_str_to_utf16_units(object, &haystack_len);
+  uint16_t *needle = tsp_str_to_utf16_units(args[0], &needle_len);
+  int64_t position = last ? (int64_t)haystack_len : 0;
+  if (argc > 1 && args[1].tag == TSP_VAL_INT) {
+    position = args[1].as.i;
+  }
+  position = tsp_std_clamp_unit_position(position, haystack_len);
+  int64_t result = -1;
+  if (needle_len == 0) {
+    result = position;
+  } else if (!last) {
+    size_t found = 0;
+    if (tsp_std_units_find(haystack, haystack_len, needle, needle_len,
+                           (size_t)position, &found)) {
+      result = (int64_t)found;
+    }
+  } else if (needle_len <= haystack_len) {
+    size_t latest = haystack_len - needle_len;
+    size_t candidate = (size_t)position < latest ? (size_t)position : latest;
+    for (size_t i = candidate + 1u; i > 0; i--) {
+      size_t probe = i - 1u;
+      if (memcmp(haystack + probe, needle,
+                 needle_len * sizeof(uint16_t)) == 0) {
+        result = (int64_t)probe;
+        break;
+      }
+    }
+  }
+  free(haystack);
+  free(needle);
+  return tsp_int(result);
+}
+
+static TspValue tsp_std_string_starts_with(TspValue object, uint32_t argc,
+                                           TspValue *args, bool ends) {
+  size_t haystack_len = 0;
+  size_t needle_len = 0;
+  uint16_t *haystack = tsp_str_to_utf16_units(object, &haystack_len);
+  uint16_t *needle = tsp_str_to_utf16_units(args[0], &needle_len);
+  int64_t position = ends ? (int64_t)haystack_len : 0;
+  if (argc > 1 && args[1].tag == TSP_VAL_INT) {
+    position = args[1].as.i;
+  }
+  position = tsp_std_clamp_unit_position(position, haystack_len);
+  bool matches = false;
+  if (!ends) {
+    if ((size_t)position + needle_len <= haystack_len) {
+      matches =
+          needle_len == 0 ||
+          memcmp(haystack + position, needle,
+                 needle_len * sizeof(uint16_t)) == 0;
+    }
+  } else if (needle_len <= (size_t)position) {
+    matches =
+        needle_len == 0 ||
+        memcmp(haystack + ((size_t)position - needle_len), needle,
+               needle_len * sizeof(uint16_t)) == 0;
+  }
+  free(haystack);
+  free(needle);
+  return tsp_bool(matches);
 }
 
 static TspValue tsp_std_string_case(TspValue string_value, bool upper) {
@@ -1058,6 +914,28 @@ static TspValue tsp_std_string_method(TspValue object, const char *name,
     }
     return tsp_str_index(object, tsp_int(index));
   }
+  if (strcmp(name, "charCodeAt") == 0) {
+    int64_t index = 0;
+    if (argc > 0 && args[0].tag == TSP_VAL_INT) {
+      index = args[0].as.i;
+    }
+    uint32_t unit = 0;
+    if (!tsp_str_char_code_at(object, index, &unit)) {
+      return tsp_undefined();
+    }
+    return tsp_int((int64_t)unit);
+  }
+  if (strcmp(name, "codePointAt") == 0) {
+    int64_t index = 0;
+    if (argc > 0 && args[0].tag == TSP_VAL_INT) {
+      index = args[0].as.i;
+    }
+    uint32_t code_point = 0;
+    if (!tsp_str_code_point_at(object, index, &code_point)) {
+      return tsp_undefined();
+    }
+    return tsp_int((int64_t)code_point);
+  }
   if (strcmp(name, "at") == 0) {
     int64_t index = 0;
     if (argc > 0 && args[0].tag == TSP_VAL_INT) {
@@ -1087,6 +965,9 @@ static TspValue tsp_std_string_method(TspValue object, const char *name,
   if (strcmp(name, "slice") == 0) {
     return tsp_std_string_slice(object, argc, args);
   }
+  if (strcmp(name, "substring") == 0) {
+    return tsp_std_string_substring(object, argc, args);
+  }
   if (strcmp(name, "toUpperCase") == 0) {
     return tsp_std_string_case(object, true);
   }
@@ -1112,33 +993,37 @@ static TspValue tsp_std_string_method(TspValue object, const char *name,
   }
   if (strcmp(name, "includes") == 0 && argc > 0 &&
       tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
-    TspString *needle = (TspString *)args[0].as.obj;
-    if (needle->byte_len == 0) {
-      return tsp_bool(true);
+    size_t haystack_len = 0;
+    size_t needle_len = 0;
+    uint16_t *haystack = tsp_str_to_utf16_units(object, &haystack_len);
+    uint16_t *needle = tsp_str_to_utf16_units(args[0], &needle_len);
+    int64_t position = 0;
+    if (argc > 1 && args[1].tag == TSP_VAL_INT) {
+      position = tsp_std_clamp_unit_position(args[1].as.i, haystack_len);
     }
-    if (needle->byte_len > string->byte_len) {
-      return tsp_bool(false);
-    }
-    for (size_t i = 0; i + needle->byte_len <= string->byte_len; i++) {
-      if (memcmp(string->bytes + i, needle->bytes, needle->byte_len) == 0) {
-        return tsp_bool(true);
-      }
-    }
-    return tsp_bool(false);
+    size_t found = 0;
+    bool present =
+        tsp_std_units_find(haystack, haystack_len, needle, needle_len,
+                           (size_t)position, &found);
+    free(haystack);
+    free(needle);
+    return tsp_bool(present);
+  }
+  if (strcmp(name, "indexOf") == 0 && argc > 0 &&
+      tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
+    return tsp_std_string_index_of(object, argc, args, false);
+  }
+  if (strcmp(name, "lastIndexOf") == 0 && argc > 0 &&
+      tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
+    return tsp_std_string_index_of(object, argc, args, true);
   }
   if (strcmp(name, "startsWith") == 0 && argc > 0 &&
       tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
-    TspString *prefix = (TspString *)args[0].as.obj;
-    return tsp_bool(prefix->byte_len <= string->byte_len &&
-                    memcmp(string->bytes, prefix->bytes, prefix->byte_len) ==
-                        0);
+    return tsp_std_string_starts_with(object, argc, args, false);
   }
   if (strcmp(name, "endsWith") == 0 && argc > 0 &&
       tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
-    TspString *suffix = (TspString *)args[0].as.obj;
-    return tsp_bool(suffix->byte_len <= string->byte_len &&
-                    memcmp(string->bytes + string->byte_len - suffix->byte_len,
-                           suffix->bytes, suffix->byte_len) == 0);
+    return tsp_std_string_starts_with(object, argc, args, true);
   }
   if (strcmp(name, "repeat") == 0 && argc > 0 &&
       args[0].tag == TSP_VAL_INT) {
