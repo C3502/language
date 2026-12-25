@@ -123,9 +123,10 @@ fn clamp_boundary(text: &str, offset: u32) -> u32 {
 
 /// Converts an LSP document URI into the canonical path used by `tsp-sema`.
 ///
-/// `file://` URIs map to decoded absolute disk paths, `tsp://stdlib/...` URIs
-/// map to embedded standard-library module paths, and other `tsp://` URIs map
-/// into the virtual `/...` workspace namespace.
+/// `file://` URIs map to decoded absolute disk paths (including Windows drive
+/// paths such as `file:///C:/...`), `tsp://stdlib/...` URIs map to embedded
+/// standard-library module paths, and other `tsp://` URIs map into the virtual
+/// `/...` workspace namespace.
 pub fn uri_to_path(uri: &str) -> String {
     if let Some(rest) = uri.strip_prefix("file://") {
         let path = if let Some(local) = rest.strip_prefix("localhost/") {
@@ -133,7 +134,7 @@ pub fn uri_to_path(uri: &str) -> String {
         } else {
             rest.to_string()
         };
-        return percent_decode(&path);
+        return normalize_file_path(&percent_decode(&path));
     }
     if let Some(rest) = uri.strip_prefix("tsp://stdlib/") {
         return percent_decode(rest);
@@ -148,15 +149,37 @@ pub fn uri_to_path(uri: &str) -> String {
     percent_decode(uri)
 }
 
+/// Normalizes a decoded `file://` path into the canonical forward-slash form.
+///
+/// Backslashes become `/`, and a leading `/` before a Windows drive letter
+/// (`/C:/...`) is stripped so drive paths match `tsp-sema` module paths.
+fn normalize_file_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        return path[1..].to_string();
+    }
+    path
+}
+
 /// Converts a canonical module path into an LSP document URI.
 pub fn path_to_uri(path: &str, is_stdlib: bool) -> String {
+    let path = path.replace('\\', "/");
     if is_stdlib {
-        return format!("tsp://stdlib/{}", percent_encode(path));
+        return format!("tsp://stdlib/{}", percent_encode(&path));
+    }
+    if is_windows_drive_path(&path) {
+        return format!("file:///{}", percent_encode(&path));
     }
     if path.starts_with('/') {
-        return format!("file://{}", percent_encode(path));
+        return format!("file://{}", percent_encode(&path));
     }
-    format!("tsp://workspace/{}", percent_encode(path))
+    format!("tsp://workspace/{}", percent_encode(&path))
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
 }
 
 fn percent_decode(input: &str) -> String {
@@ -278,6 +301,42 @@ mod tests {
         assert_eq!(
             path_to_uri("std/index.d.tsp", true),
             "tsp://stdlib/std/index.d.tsp"
+        );
+    }
+
+    #[test]
+    fn windows_file_uris_round_trip() {
+        assert_eq!(
+            uri_to_path("file:///C:/Users/foo/main.tsp"),
+            "C:/Users/foo/main.tsp"
+        );
+        assert_eq!(
+            uri_to_path("file:///c%3A/Users/foo/main.tsp"),
+            "c:/Users/foo/main.tsp"
+        );
+        assert_eq!(
+            uri_to_path("file:///C:\\Users\\foo\\main.tsp"),
+            "C:/Users/foo/main.tsp"
+        );
+        assert_eq!(
+            uri_to_path("file://localhost/C:/Users/foo/main.tsp"),
+            "C:/Users/foo/main.tsp"
+        );
+        assert_eq!(
+            path_to_uri("C:/Users/foo/main.tsp", false),
+            "file:///C:/Users/foo/main.tsp"
+        );
+        assert_eq!(
+            path_to_uri("C:\\Users\\foo\\main.tsp", false),
+            "file:///C:/Users/foo/main.tsp"
+        );
+        assert_eq!(
+            path_to_uri(&uri_to_path("file:///C:/Users/foo/main.tsp"), false),
+            "file:///C:/Users/foo/main.tsp"
+        );
+        assert_eq!(
+            path_to_uri(&uri_to_path("file:///c%3A/Users/foo/main.tsp"), false),
+            "file:///c:/Users/foo/main.tsp"
         );
     }
 }
