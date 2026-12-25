@@ -1,0 +1,779 @@
+/*
+ * Heap objects, closures, boxes, bound methods, enums, equality/comparison
+ * protocols, and runtime type information (instanceof / checked casts).
+ *
+ * Instance method extraction is cached on the receiver so that extracting the
+ * same method from the same instance twice returns the identical
+ * TspBoundMethod object, making `a.inc === a.inc` evaluate to true.
+ */
+
+#include "tsp_runtime.h"
+
+#define TSP_CLASS_REGISTRY_LIMIT 1024
+
+static const TspClassMeta *tsp_class_registry[TSP_CLASS_REGISTRY_LIMIT];
+static size_t tsp_class_registry_count = 0;
+
+void tsp_register_class_meta(const TspClassMeta *meta) {
+  for (size_t i = 0; i < tsp_class_registry_count; i++) {
+    if (tsp_class_registry[i]->type_id == meta->type_id) {
+      tsp_class_registry[i] = meta;
+      return;
+    }
+  }
+  if (tsp_class_registry_count >= TSP_CLASS_REGISTRY_LIMIT) {
+    tsp_trap("too many classes registered");
+  }
+  tsp_class_registry[tsp_class_registry_count++] = meta;
+}
+
+const TspClassMeta *tsp_class_meta_by_id(uint32_t type_id) {
+  for (size_t i = 0; i < tsp_class_registry_count; i++) {
+    if (tsp_class_registry[i]->type_id == type_id) {
+      return tsp_class_registry[i];
+    }
+  }
+  return NULL;
+}
+
+const TspClassMeta *tsp_class_meta_for_value(TspValue value) {
+  if (value.tag != TSP_VAL_OBJ || value.as.obj == NULL) {
+    return NULL;
+  }
+  if (value.as.obj->kind == TSP_OBJ_OBJECT) {
+    return ((TspObject *)value.as.obj)->meta;
+  }
+  if (value.as.obj->kind == TSP_OBJ_CLASS) {
+    return ((TspClass *)value.as.obj)->meta;
+  }
+  return NULL;
+}
+
+TspValue tsp_obj_new(const TspClassMeta *meta) {
+  TspObject *object = (TspObject *)tsp_alloc(sizeof(TspObject));
+  object->header.kind = TSP_OBJ_OBJECT;
+  object->header.type_id = meta->type_id;
+  object->meta = meta;
+  object->fields = NULL;
+  object->field_count = 0;
+  object->field_capacity = 0;
+  object->bound_cache = NULL;
+  object->bound_count = 0;
+  object->bound_capacity = 0;
+  return tsp_obj(&object->header);
+}
+
+TspValue tsp_class_new(const TspClassMeta *meta) {
+  TspClass *class_value = (TspClass *)tsp_alloc(sizeof(TspClass));
+  class_value->header.kind = TSP_OBJ_CLASS;
+  class_value->header.type_id = meta->type_id;
+  class_value->meta = meta;
+  return tsp_obj(&class_value->header);
+}
+
+TspValue tsp_box_new(TspValue initial) {
+  TspBox *box = (TspBox *)tsp_alloc(sizeof(TspBox));
+  box->header.kind = TSP_OBJ_BOX;
+  box->header.type_id = 0;
+  box->value = initial;
+  return tsp_obj(&box->header);
+}
+
+TspValue tsp_box_get(TspValue box_value) {
+  if (!tsp_is_obj_kind(box_value, TSP_OBJ_BOX)) {
+    tsp_trap("expected a capture box");
+  }
+  return ((TspBox *)box_value.as.obj)->value;
+}
+
+void tsp_box_set(TspValue box_value, TspValue value) {
+  if (!tsp_is_obj_kind(box_value, TSP_OBJ_BOX)) {
+    tsp_trap("expected a capture box");
+  }
+  ((TspBox *)box_value.as.obj)->value = value;
+}
+
+TspValue tsp_closure_new(TspFn fn, uint32_t capture_count, TspValue *captures) {
+  TspClosure *closure = (TspClosure *)tsp_alloc(sizeof(TspClosure));
+  closure->header.kind = TSP_OBJ_CLOSURE;
+  closure->header.type_id = 0;
+  closure->fn = fn;
+  closure->capture_count = capture_count;
+  closure->captures = NULL;
+  if (capture_count > 0) {
+    closure->captures = (TspValue *)malloc(sizeof(TspValue) * capture_count);
+    if (closure->captures == NULL) {
+      tsp_trap("out of memory");
+    }
+    memcpy(closure->captures, captures, sizeof(TspValue) * capture_count);
+  }
+  return tsp_obj(&closure->header);
+}
+
+TspValue tsp_call_value(TspValue callee, uint32_t argc, TspValue *args) {
+  if (tsp_is_obj_kind(callee, TSP_OBJ_CLOSURE)) {
+    TspClosure *closure = (TspClosure *)callee.as.obj;
+    return closure->fn(tsp_undefined(), closure, argc, args);
+  }
+  if (tsp_is_obj_kind(callee, TSP_OBJ_BOUND_METHOD)) {
+    TspBoundMethod *bound = (TspBoundMethod *)callee.as.obj;
+    if (bound->start_meta != NULL) {
+      TspValue self = bound->receiver;
+      const TspClassMeta *meta = bound->start_meta;
+      while (meta != NULL) {
+        for (uint32_t i = 0; i < meta->method_count; i++) {
+          const TspMethodEntry *entry = &meta->methods[i];
+          if (strcmp(entry->name, bound->name) == 0 &&
+              argc >= entry->min_args && argc <= entry->max_args) {
+            return entry->fn(self, NULL, argc, args);
+          }
+        }
+        meta = meta->parent_type_id == 0
+                   ? NULL
+                   : tsp_class_meta_by_id(meta->parent_type_id);
+      }
+      tsp_trap("super method not found");
+    }
+    return tsp_call_method(bound->receiver, bound->name, argc, args);
+  }
+  if (tsp_is_obj_kind(callee, TSP_OBJ_BUILTIN)) {
+    TspBuiltin *builtin = (TspBuiltin *)callee.as.obj;
+    char full[256];
+    if (builtin->member != NULL) {
+      snprintf(full, sizeof full, "%s.%s", builtin->name, builtin->member);
+    } else {
+      snprintf(full, sizeof full, "%s", builtin->name);
+    }
+    return tsp_call_builtin_name(full, argc, args);
+  }
+  tsp_trap("value is not callable");
+}
+
+TspValue tsp_get_bound_method(TspValue receiver, const char *name) {
+  if (tsp_is_obj_kind(receiver, TSP_OBJ_OBJECT)) {
+    TspObject *object = (TspObject *)receiver.as.obj;
+    for (uint32_t i = 0; i < object->bound_count; i++) {
+      if (strcmp(object->bound_cache[i]->name, name) == 0) {
+        return tsp_obj(&object->bound_cache[i]->header);
+      }
+    }
+    TspBoundMethod *bound = (TspBoundMethod *)tsp_alloc(sizeof(TspBoundMethod));
+    bound->header.kind = TSP_OBJ_BOUND_METHOD;
+    bound->header.type_id = 0;
+    bound->receiver = receiver;
+    bound->name = name;
+    bound->start_meta = NULL;
+    if (object->bound_count == object->bound_capacity) {
+      uint32_t next_capacity =
+          object->bound_capacity == 0 ? 4 : object->bound_capacity * 2;
+      TspBoundMethod **next = (TspBoundMethod **)realloc(
+          object->bound_cache, sizeof(TspBoundMethod *) * next_capacity);
+      if (next == NULL) {
+        tsp_trap("out of memory");
+      }
+      object->bound_cache = next;
+      object->bound_capacity = next_capacity;
+    }
+    object->bound_cache[object->bound_count++] = bound;
+    return tsp_obj(&bound->header);
+  }
+  TspBoundMethod *bound = (TspBoundMethod *)tsp_alloc(sizeof(TspBoundMethod));
+  bound->header.kind = TSP_OBJ_BOUND_METHOD;
+  bound->header.type_id = 0;
+  bound->receiver = receiver;
+  bound->name = name;
+  bound->start_meta = NULL;
+  return tsp_obj(&bound->header);
+}
+
+static const TspMethodEntry *tsp_find_method_in(const TspClassMeta *meta,
+                                                const char *name,
+                                                uint32_t argc) {
+  while (meta != NULL) {
+    for (uint32_t i = 0; i < meta->method_count; i++) {
+      const TspMethodEntry *entry = &meta->methods[i];
+      if (strcmp(entry->name, name) == 0 && argc >= entry->min_args &&
+          argc <= entry->max_args) {
+        return entry;
+      }
+    }
+    meta = meta->parent_type_id == 0
+               ? NULL
+               : tsp_class_meta_by_id(meta->parent_type_id);
+  }
+  return NULL;
+}
+
+static const TspMethodEntry *tsp_find_static_method_in(const TspClassMeta *meta,
+                                                       const char *name,
+                                                       uint32_t argc) {
+  while (meta != NULL) {
+    for (uint32_t i = 0; i < meta->static_method_count; i++) {
+      const TspMethodEntry *entry = &meta->static_methods[i];
+      if (strcmp(entry->name, name) == 0 && argc >= entry->min_args &&
+          argc <= entry->max_args) {
+        return entry;
+      }
+    }
+    meta = meta->parent_type_id == 0
+               ? NULL
+               : tsp_class_meta_by_id(meta->parent_type_id);
+  }
+  return NULL;
+}
+
+static bool tsp_has_method_named(const TspClassMeta *meta, const char *name) {
+  while (meta != NULL) {
+    for (uint32_t i = 0; i < meta->method_count; i++) {
+      if (strcmp(meta->methods[i].name, name) == 0) {
+        return true;
+      }
+    }
+    meta = meta->parent_type_id == 0
+               ? NULL
+               : tsp_class_meta_by_id(meta->parent_type_id);
+  }
+  return false;
+}
+
+static bool tsp_has_static_method_named(const TspClassMeta *meta,
+                                        const char *name) {
+  while (meta != NULL) {
+    for (uint32_t i = 0; i < meta->static_method_count; i++) {
+      if (strcmp(meta->static_methods[i].name, name) == 0) {
+        return true;
+      }
+    }
+    meta = meta->parent_type_id == 0
+               ? NULL
+               : tsp_class_meta_by_id(meta->parent_type_id);
+  }
+  return false;
+}
+
+static bool tsp_find_field(const TspObject *object, const char *name,
+                           uint32_t *index) {
+  for (uint32_t i = 0; i < object->field_count; i++) {
+    if (strcmp(object->fields[i].name, name) == 0) {
+      if (index != NULL) {
+        *index = i;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool tsp_find_static_field(const TspClassMeta *meta, const char *name,
+                                  const TspClassMeta **owner,
+                                  uint32_t *index) {
+  while (meta != NULL) {
+    for (uint32_t i = 0; i < meta->static_field_count; i++) {
+      if (strcmp(meta->static_fields[i].name, name) == 0) {
+        if (owner != NULL) {
+          *owner = meta;
+        }
+        if (index != NULL) {
+          *index = meta->static_fields[i].index;
+        }
+        return true;
+      }
+    }
+    meta = meta->parent_type_id == 0
+               ? NULL
+               : tsp_class_meta_by_id(meta->parent_type_id);
+  }
+  return false;
+}
+
+TspValue tsp_member_get(TspValue object_value, const char *name) {
+  if (tsp_is_nullish(object_value)) {
+    tsp_trap("cannot read a member of null or undefined");
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_OBJECT)) {
+    TspObject *object = (TspObject *)object_value.as.obj;
+    uint32_t index = 0;
+    if (tsp_find_field(object, name, &index)) {
+      return object->fields[index].value;
+    }
+    if (tsp_has_method_named(object->meta, name)) {
+      return tsp_get_bound_method(object_value, name);
+    }
+    return tsp_undefined();
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_CLASS)) {
+    TspClass *class_value = (TspClass *)object_value.as.obj;
+    const TspClassMeta *owner = NULL;
+    uint32_t index = 0;
+    if (tsp_find_static_field(class_value->meta, name, &owner, &index)) {
+      return owner->static_values[index];
+    }
+    if (tsp_has_static_method_named(class_value->meta, name)) {
+      return tsp_get_bound_method(object_value, name);
+    }
+    return tsp_undefined();
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_BUILTIN)) {
+    return tsp_builtin_member(object_value, name);
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_STRING)) {
+    if (strcmp(name, "length") == 0) {
+      return tsp_int((int64_t)((TspString *)object_value.as.obj)->length);
+    }
+    return tsp_get_bound_method(object_value, name);
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_ARRAY)) {
+    if (strcmp(name, "length") == 0) {
+      return tsp_int((int64_t)((TspArray *)object_value.as.obj)->length);
+    }
+    return tsp_get_bound_method(object_value, name);
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_TUPLE)) {
+    if (strcmp(name, "length") == 0) {
+      return tsp_int((int64_t)((TspTuple *)object_value.as.obj)->length);
+    }
+    return tsp_undefined();
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_ERROR)) {
+    TspError *error = (TspError *)object_value.as.obj;
+    if (strcmp(name, "name") == 0) {
+      return error->name;
+    }
+    if (strcmp(name, "message") == 0) {
+      return error->message;
+    }
+    if (strcmp(name, "cause") == 0) {
+      return error->cause;
+    }
+    if (strcmp(name, "stack") == 0) {
+      return error->stack;
+    }
+    return tsp_get_bound_method(object_value, name);
+  }
+  return tsp_get_bound_method(object_value, name);
+}
+
+void tsp_member_set(TspValue object_value, const char *name, TspValue value) {
+  if (tsp_is_nullish(object_value)) {
+    tsp_trap("cannot set a member of null or undefined");
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_OBJECT)) {
+    TspObject *object = (TspObject *)object_value.as.obj;
+    uint32_t index = 0;
+    if (tsp_find_field(object, name, &index)) {
+      object->fields[index].value = value;
+      return;
+    }
+    if (object->field_count == object->field_capacity) {
+      uint32_t next_capacity =
+          object->field_capacity == 0 ? 4 : object->field_capacity * 2;
+      TspField *next = (TspField *)realloc(
+          object->fields, sizeof(TspField) * next_capacity);
+      if (next == NULL) {
+        tsp_trap("out of memory");
+      }
+      object->fields = next;
+      object->field_capacity = next_capacity;
+    }
+    object->fields[object->field_count].name = name;
+    object->fields[object->field_count].value = value;
+    object->field_count++;
+    return;
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_CLASS)) {
+    TspClass *class_value = (TspClass *)object_value.as.obj;
+    const TspClassMeta *owner = NULL;
+    uint32_t index = 0;
+    if (tsp_find_static_field(class_value->meta, name, &owner, &index)) {
+      owner->static_values[index] = value;
+      return;
+    }
+    tsp_trap("unknown static field");
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_ERROR)) {
+    TspError *error = (TspError *)object_value.as.obj;
+    if (strcmp(name, "name") == 0) {
+      error->name = value;
+      return;
+    }
+    if (strcmp(name, "message") == 0) {
+      error->message = value;
+      return;
+    }
+    if (strcmp(name, "cause") == 0) {
+      error->cause = value;
+      return;
+    }
+    if (strcmp(name, "stack") == 0) {
+      error->stack = value;
+      return;
+    }
+  }
+  tsp_trap("member is not writable");
+}
+
+TspValue tsp_member_get_super(TspValue self, const TspClassMeta *base,
+                              const char *name) {
+  if (!tsp_is_obj_kind(self, TSP_OBJ_OBJECT) || base == NULL) {
+    return tsp_undefined();
+  }
+  TspObject *object = (TspObject *)self.as.obj;
+  uint32_t index = 0;
+  if (tsp_find_field(object, name, &index)) {
+    return object->fields[index].value;
+  }
+  const TspClassMeta *meta = base;
+  while (meta != NULL) {
+    for (uint32_t i = 0; i < meta->method_count; i++) {
+      if (strcmp(meta->methods[i].name, name) == 0) {
+        TspBoundMethod *bound =
+            (TspBoundMethod *)tsp_alloc(sizeof(TspBoundMethod));
+        bound->header.kind = TSP_OBJ_BOUND_METHOD;
+        bound->header.type_id = 0;
+        bound->receiver = self;
+        bound->name = name;
+        bound->start_meta = base;
+        return tsp_obj(&bound->header);
+      }
+    }
+    meta = meta->parent_type_id == 0
+               ? NULL
+               : tsp_class_meta_by_id(meta->parent_type_id);
+  }
+  return tsp_undefined();
+}
+
+TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
+                         TspValue *args) {
+  if (tsp_is_nullish(object_value)) {
+    tsp_trap("cannot call a method on null or undefined");
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_OBJECT)) {
+    TspObject *object = (TspObject *)object_value.as.obj;
+    const TspMethodEntry *entry =
+        tsp_find_method_in(object->meta, name, argc);
+    if (entry != NULL) {
+      return entry->fn(object_value, NULL, argc, args);
+    }
+    uint32_t index = 0;
+    if (tsp_find_field(object, name, &index)) {
+      return tsp_call_value(object->fields[index].value, argc, args);
+    }
+    char message[256];
+    snprintf(message, sizeof message, "method not found: %s", name);
+    tsp_trap(message);
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_CLASS)) {
+    TspClass *class_value = (TspClass *)object_value.as.obj;
+    const TspMethodEntry *entry =
+        tsp_find_static_method_in(class_value->meta, name, argc);
+    if (entry != NULL) {
+      return entry->fn(object_value, NULL, argc, args);
+    }
+    const TspClassMeta *owner = NULL;
+    uint32_t index = 0;
+    if (tsp_find_static_field(class_value->meta, name, &owner, &index)) {
+      return tsp_call_value(owner->static_values[index], argc, args);
+    }
+    char message[256];
+    snprintf(message, sizeof message, "static method not found: %s", name);
+    tsp_trap(message);
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_BUILTIN)) {
+    return tsp_call_builtin_method(object_value, name, argc, args);
+  }
+  return tsp_call_primitive_method(object_value, name, argc, args);
+}
+
+TspValue tsp_call_super_method(TspValue self, const TspClassMeta *base,
+                               const char *name, uint32_t argc, TspValue *args) {
+  const TspMethodEntry *entry = tsp_find_method_in(base, name, argc);
+  if (entry == NULL) {
+    char message[256];
+    snprintf(message, sizeof message, "super method not found: %s", name);
+    tsp_trap(message);
+  }
+  return entry->fn(self, NULL, argc, args);
+}
+
+TspValue tsp_enum_new(const TspEnumMeta *meta, uint32_t variant,
+                      uint32_t payload_count, TspValue *payload) {
+  if (variant >= meta->variant_count) {
+    tsp_trap("invalid enum variant");
+  }
+  TspEnum *enumeration = (TspEnum *)tsp_alloc(sizeof(TspEnum));
+  enumeration->header.kind = TSP_OBJ_ENUM;
+  enumeration->header.type_id = meta->type_id;
+  enumeration->meta = meta;
+  enumeration->variant = variant;
+  enumeration->payload_count = payload_count;
+  enumeration->payload = NULL;
+  if (payload_count > 0) {
+    enumeration->payload = (TspValue *)malloc(sizeof(TspValue) * payload_count);
+    if (enumeration->payload == NULL) {
+      tsp_trap("out of memory");
+    }
+    memcpy(enumeration->payload, payload, sizeof(TspValue) * payload_count);
+  }
+  return tsp_obj(&enumeration->header);
+}
+
+TspValue tsp_enum_tag(TspValue value) {
+  if (!tsp_is_obj_kind(value, TSP_OBJ_ENUM)) {
+    tsp_trap("expected an enum value");
+  }
+  return tsp_int((int64_t)((TspEnum *)value.as.obj)->variant);
+}
+
+TspValue tsp_enum_field(TspValue value, uint32_t index) {
+  if (!tsp_is_obj_kind(value, TSP_OBJ_ENUM)) {
+    tsp_trap("expected an enum value");
+  }
+  TspEnum *enumeration = (TspEnum *)value.as.obj;
+  if (index >= enumeration->payload_count) {
+    return tsp_undefined();
+  }
+  return enumeration->payload[index];
+}
+
+bool tsp_eq(TspValue a, TspValue b) {
+  if (a.tag != b.tag) {
+    return false;
+  }
+  switch (a.tag) {
+    case TSP_VAL_UNDEFINED:
+    case TSP_VAL_NULL:
+      return true;
+    case TSP_VAL_BOOL:
+      return a.as.b == b.as.b;
+    case TSP_VAL_INT:
+      return a.as.i == b.as.i;
+    case TSP_VAL_FLOAT:
+      if (isnan(a.as.f) || isnan(b.as.f)) {
+        return false;
+      }
+      return a.as.f == b.as.f;
+    case TSP_VAL_OBJ:
+      break;
+  }
+  if (a.as.obj == b.as.obj) {
+    return true;
+  }
+  if (a.as.obj == NULL || b.as.obj == NULL) {
+    return false;
+  }
+  if (a.as.obj->kind == TSP_OBJ_STRING && b.as.obj->kind == TSP_OBJ_STRING) {
+    return tsp_str_eq(a, b);
+  }
+  if (a.as.obj->kind == TSP_OBJ_ENUM && b.as.obj->kind == TSP_OBJ_ENUM) {
+    TspEnum *left = (TspEnum *)a.as.obj;
+    TspEnum *right = (TspEnum *)b.as.obj;
+    if (left->meta->type_id != right->meta->type_id ||
+        left->variant != right->variant ||
+        left->payload_count != right->payload_count) {
+      return false;
+    }
+    for (uint32_t i = 0; i < left->payload_count; i++) {
+      if (!tsp_eq(left->payload[i], right->payload[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (a.as.obj->kind == TSP_OBJ_OBJECT) {
+    TspObject *object = (TspObject *)a.as.obj;
+    if (tsp_has_method_named(object->meta, "equals")) {
+      TspValue result = tsp_call_method(a, "equals", 1, &b);
+      return tsp_truthy(result);
+    }
+  }
+  return false;
+}
+
+static int tsp_ordering_from_enum(TspValue value, bool *unordered) {
+  if (!tsp_is_obj_kind(value, TSP_OBJ_ENUM)) {
+    tsp_trap("compareTo must return an Ordering value");
+  }
+  TspEnum *enumeration = (TspEnum *)value.as.obj;
+  if (enumeration->variant < enumeration->meta->variant_count) {
+    const char *name = enumeration->meta->variant_names[enumeration->variant];
+    if (strcmp(name, "Less") == 0) {
+      return -1;
+    }
+    if (strcmp(name, "Equal") == 0) {
+      return 0;
+    }
+    if (strcmp(name, "Greater") == 0) {
+      return 1;
+    }
+    if (strcmp(name, "Unordered") == 0) {
+      *unordered = true;
+      return 0;
+    }
+  }
+  if (enumeration->variant == 0) {
+    return -1;
+  }
+  if (enumeration->variant == 1) {
+    return 0;
+  }
+  if (enumeration->variant == 2) {
+    return 1;
+  }
+  *unordered = true;
+  return 0;
+}
+
+int tsp_cmp(TspValue a, TspValue b, bool *unordered) {
+  *unordered = false;
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) {
+    if (a.as.i < b.as.i) {
+      return -1;
+    }
+    if (a.as.i > b.as.i) {
+      return 1;
+    }
+    return 0;
+  }
+  if (a.tag == TSP_VAL_FLOAT && b.tag == TSP_VAL_FLOAT) {
+    if (isnan(a.as.f) || isnan(b.as.f)) {
+      *unordered = true;
+      return 0;
+    }
+    if (a.as.f < b.as.f) {
+      return -1;
+    }
+    if (a.as.f > b.as.f) {
+      return 1;
+    }
+    return 0;
+  }
+  if (a.tag == TSP_VAL_OBJ && b.tag == TSP_VAL_OBJ &&
+      a.as.obj->kind == TSP_OBJ_STRING && b.as.obj->kind == TSP_OBJ_STRING) {
+    return tsp_str_cmp(a, b);
+  }
+  if (a.tag == TSP_VAL_OBJ && a.as.obj->kind == TSP_OBJ_OBJECT) {
+    TspObject *object = (TspObject *)a.as.obj;
+    if (tsp_has_method_named(object->meta, "compareTo")) {
+      TspValue result = tsp_call_method(a, "compareTo", 1, &b);
+      if (result.tag == TSP_VAL_INT) {
+        if (result.as.i < 0) {
+          return -1;
+        }
+        if (result.as.i > 0) {
+          return 1;
+        }
+        return 0;
+      }
+      return tsp_ordering_from_enum(result, unordered);
+    }
+  }
+  tsp_trap("values are not comparable");
+}
+
+TspValue tsp_lt(TspValue a, TspValue b) {
+  bool unordered = false;
+  int order = tsp_cmp(a, b, &unordered);
+  return tsp_bool(!unordered && order < 0);
+}
+
+TspValue tsp_le(TspValue a, TspValue b) {
+  bool unordered = false;
+  int order = tsp_cmp(a, b, &unordered);
+  return tsp_bool(!unordered && order <= 0);
+}
+
+TspValue tsp_gt(TspValue a, TspValue b) {
+  bool unordered = false;
+  int order = tsp_cmp(a, b, &unordered);
+  return tsp_bool(!unordered && order > 0);
+}
+
+TspValue tsp_ge(TspValue a, TspValue b) {
+  bool unordered = false;
+  int order = tsp_cmp(a, b, &unordered);
+  return tsp_bool(!unordered && order >= 0);
+}
+
+static bool tsp_class_implements(const TspClassMeta *meta, uint32_t interface_id) {
+  while (meta != NULL) {
+    for (uint32_t i = 0; i < meta->interface_count; i++) {
+      if (meta->interfaces[i] == interface_id) {
+        return true;
+      }
+    }
+    meta = meta->parent_type_id == 0
+               ? NULL
+               : tsp_class_meta_by_id(meta->parent_type_id);
+  }
+  return false;
+}
+
+bool tsp_instanceof(TspValue value, const TspTypeDesc *desc) {
+  switch (desc->kind) {
+    case TSP_TYPE_UNKNOWN:
+      return true;
+    case TSP_TYPE_INT:
+      return value.tag == TSP_VAL_INT;
+    case TSP_TYPE_FLOAT:
+      return value.tag == TSP_VAL_FLOAT;
+    case TSP_TYPE_STRING:
+      return tsp_is_obj_kind(value, TSP_OBJ_STRING);
+    case TSP_TYPE_BOOL:
+      return value.tag == TSP_VAL_BOOL;
+    case TSP_TYPE_NULL:
+      return value.tag == TSP_VAL_NULL;
+    case TSP_TYPE_UNDEFINED:
+      return value.tag == TSP_VAL_UNDEFINED;
+    case TSP_TYPE_CLASS: {
+      if (!tsp_is_obj_kind(value, TSP_OBJ_OBJECT)) {
+        return false;
+      }
+      const TspClassMeta *meta = ((TspObject *)value.as.obj)->meta;
+      while (meta != NULL) {
+        if (meta->type_id == desc->type_id) {
+          return true;
+        }
+        meta = meta->parent_type_id == 0
+                   ? NULL
+                   : tsp_class_meta_by_id(meta->parent_type_id);
+      }
+      return false;
+    }
+    case TSP_TYPE_INTERFACE: {
+      if (!tsp_is_obj_kind(value, TSP_OBJ_OBJECT)) {
+        return false;
+      }
+      return tsp_class_implements(((TspObject *)value.as.obj)->meta,
+                                  desc->type_id);
+    }
+    case TSP_TYPE_ENUM:
+      return tsp_is_obj_kind(value, TSP_OBJ_ENUM) &&
+             value.as.obj->type_id == desc->type_id;
+    case TSP_TYPE_UNION:
+      for (uint32_t i = 0; i < desc->member_count; i++) {
+        if (tsp_instanceof(value, desc->members[i])) {
+          return true;
+        }
+      }
+      return false;
+    case TSP_TYPE_INTERSECTION:
+      for (uint32_t i = 0; i < desc->member_count; i++) {
+        if (!tsp_instanceof(value, desc->members[i])) {
+          return false;
+        }
+      }
+      return true;
+  }
+  return false;
+}
+
+TspValue tsp_checked_cast(TspValue value, const TspTypeDesc *desc) {
+  if (tsp_instanceof(value, desc)) {
+    return value;
+  }
+  char message[256];
+  snprintf(message, sizeof message, "checked cast failed for %s",
+           desc->name != NULL ? desc->name : "target type");
+  tsp_trap(message);
+}

@@ -1,11 +1,12 @@
 //! TSP command-line entry point.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Arg, ArgAction, Command};
+use tsp_backend_c::NativeOptions;
 use tsp_diagnostics::{render_all, SourceMap};
 
 fn main() -> ExitCode {
@@ -67,14 +68,22 @@ fn main() -> ExitCode {
                         .long("target")
                         .value_name("TARGET")
                         .default_value("js")
-                        .help("Output target (currently only \"js\")"),
+                        .help("Output target: \"js\" or \"native\""),
                 )
                 .arg(
                     Arg::new("output")
                         .short('o')
                         .long("output")
                         .value_name("FILE")
-                        .help("Write the generated JavaScript to FILE instead of stdout"),
+                        .help(
+                            "Write generated JavaScript/C11 to FILE or the native binary to FILE",
+                        ),
+                )
+                .arg(
+                    Arg::new("emit-c")
+                        .long("emit-c")
+                        .action(ArgAction::SetTrue)
+                        .help("With --target native, emit readable C11 source instead of a binary"),
                 ),
         )
         .subcommand(
@@ -84,6 +93,13 @@ fn main() -> ExitCode {
                     Arg::new("file")
                         .required(true)
                         .help("Path to the source file"),
+                )
+                .arg(
+                    Arg::new("target")
+                        .long("target")
+                        .value_name("TARGET")
+                        .default_value("js")
+                        .help("Execution target: \"js\" or \"native\""),
                 ),
         )
         .get_matches();
@@ -106,8 +122,14 @@ fn main() -> ExitCode {
                 .map(String::as_str)
                 .unwrap_or("js"),
             sub.get_one::<String>("output").map(String::as_str),
+            sub.get_flag("emit-c"),
         ),
-        "run" => run_file(Path::new(file)),
+        "run" => run_file(
+            Path::new(file),
+            sub.get_one::<String>("target")
+                .map(String::as_str)
+                .unwrap_or("js"),
+        ),
         _ => unreachable!("clap only accepts known subcommands"),
     }
 }
@@ -254,34 +276,114 @@ fn compile_to_js(path: &Path) -> Result<tsp_backend_js::JsEmitOutput, ExitCode> 
     Ok(output)
 }
 
-/// Compiles `path` to ESM JavaScript and either writes it to `output_path` or
-/// prints it to stdout.
-fn build_file(path: &Path, target: &str, output_path: Option<&str>) -> ExitCode {
-    if target != "js" {
-        eprintln!("error: unsupported build target \"{target}\" (supported: js)");
-        return ExitCode::FAILURE;
-    }
-
-    let output = match compile_to_js(path) {
-        Ok(output) => output,
-        Err(code) => return code,
+/// Lowers and emits C11 for `path`, reporting diagnostics to stderr.
+fn compile_to_native_c(path: &Path) -> Result<tsp_backend_c::CEmitOutput, ExitCode> {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file(path) {
+        Ok(model) => model,
+        Err(error) => {
+            eprintln!("error: failed to read {}: {error}", path.display());
+            return Err(ExitCode::FAILURE);
+        }
     };
 
-    match output_path {
-        Some(file) => {
-            if let Err(error) = fs::write(file, &output.code) {
-                eprintln!("error: failed to write {file}: {error}");
+    if model.has_errors() {
+        let diagnostics = model.diagnostics();
+        eprintln!("{}", render_all(&diagnostics, model.sources()));
+        return Err(ExitCode::FAILURE);
+    }
+
+    let output = tsp_backend_c::compile_model_to_c(&model);
+    if output.diagnostics.has_errors() {
+        let diagnostics = output.diagnostics.clone().into_vec();
+        eprintln!("{}", render_all(&diagnostics, model.sources()));
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(output)
+}
+
+/// Compiles `path` to ESM JavaScript, C11 source, or a native executable.
+fn build_file(path: &Path, target: &str, output_path: Option<&str>, emit_c: bool) -> ExitCode {
+    match target {
+        "js" => {
+            if emit_c {
+                eprintln!("error: --emit-c is only supported with --target native");
                 return ExitCode::FAILURE;
             }
+            let output = match compile_to_js(path) {
+                Ok(output) => output,
+                Err(code) => return code,
+            };
+            match output_path {
+                Some(file) => {
+                    if let Err(error) = fs::write(file, &output.code) {
+                        eprintln!("error: failed to write {file}: {error}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                None => print!("{}", output.code),
+            }
+            ExitCode::SUCCESS
         }
-        None => print!("{}", output.code),
+        "native" => {
+            let output = match compile_to_native_c(path) {
+                Ok(output) => output,
+                Err(code) => return code,
+            };
+            if emit_c {
+                match output_path {
+                    Some(file) => {
+                        if let Err(error) = fs::write(file, &output.code) {
+                            eprintln!("error: failed to write {file}: {error}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                    None => print!("{}", output.code),
+                }
+                return ExitCode::SUCCESS;
+            }
+
+            let binary_path = match output_path {
+                Some(file) => PathBuf::from(file),
+                None => {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .filter(|stem| !stem.is_empty())
+                        .unwrap_or("tsp-program");
+                    PathBuf::from(format!("./{stem}"))
+                }
+            };
+            if let Err(error) = tsp_backend_c::compile_c_to_binary(
+                &output.code,
+                &binary_path,
+                &NativeOptions::default(),
+            ) {
+                eprintln!("error: {error}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("error: unsupported build target \"{other}\" (supported: js, native)");
+            ExitCode::FAILURE
+        }
     }
-    ExitCode::SUCCESS
 }
 
 /// Compiles `path` to a temporary `.mjs` file and runs it with Node.js,
 /// inheriting stdio and forwarding the child exit status.
-fn run_file(path: &Path) -> ExitCode {
+fn run_file(path: &Path, target: &str) -> ExitCode {
+    match target {
+        "js" => run_js_file(path),
+        "native" => run_native_file(path),
+        other => {
+            eprintln!("error: unsupported run target \"{other}\" (supported: js, native)");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_js_file(path: &Path) -> ExitCode {
     let output = match compile_to_js(path) {
         Ok(output) => output,
         Err(code) => return code,
@@ -314,6 +416,47 @@ fn run_file(path: &Path) -> ExitCode {
         },
         Err(error) => {
             eprintln!("error: failed to execute node: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Compiles `path` to a temporary native executable, runs it with inherited
+/// stdio, and forwards its exit status.
+fn run_native_file(path: &Path) -> ExitCode {
+    let output = match compile_to_native_c(path) {
+        Ok(output) => output,
+        Err(code) => return code,
+    };
+
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp_path =
+        std::env::temp_dir().join(format!("tsp-run-{}-{timestamp}", std::process::id()));
+    if let Err(error) =
+        tsp_backend_c::compile_c_to_binary(&output.code, &temp_path, &NativeOptions::default())
+    {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
+
+    let status = std::process::Command::new(&temp_path)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status();
+    let _ = fs::remove_file(&temp_path);
+
+    match status {
+        Ok(status) => match status.code() {
+            Some(0) => ExitCode::SUCCESS,
+            Some(code) => ExitCode::from((code & 0xff) as u8),
+            None => ExitCode::FAILURE,
+        },
+        Err(error) => {
+            eprintln!("error: failed to execute native binary: {error}");
             ExitCode::FAILURE
         }
     }

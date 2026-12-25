@@ -1,0 +1,417 @@
+/*
+ * TSP native runtime public contract.
+ *
+ * This header is embedded into every generated C11 translation unit.  It
+ * defines the tagged value representation, the shared object header used by
+ * the garbage collector, static type metadata, and every runtime entry point
+ * used by generated code.
+ */
+
+#ifndef TSP_RUNTIME_H
+#define TSP_RUNTIME_H
+
+#include <float.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef TSP_USE_BOEHM_GC
+#include <gc.h>
+#endif
+
+typedef enum {
+  TSP_VAL_UNDEFINED = 0,
+  TSP_VAL_NULL,
+  TSP_VAL_BOOL,
+  TSP_VAL_INT,
+  TSP_VAL_FLOAT,
+  TSP_VAL_OBJ
+} TspValTag;
+
+typedef enum {
+  TSP_OBJ_STRING = 0,
+  TSP_OBJ_ARRAY,
+  TSP_OBJ_TUPLE,
+  TSP_OBJ_OBJECT,
+  TSP_OBJ_ENUM,
+  TSP_OBJ_CLOSURE,
+  TSP_OBJ_BOX,
+  TSP_OBJ_BOUND_METHOD,
+  TSP_OBJ_PROMISE,
+  TSP_OBJ_MAP,
+  TSP_OBJ_SET,
+  TSP_OBJ_ERROR,
+  TSP_OBJ_CLASS,
+  TSP_OBJ_BUILTIN,
+  TSP_OBJ_ITERATOR
+} TspObjKind;
+
+typedef struct TspHeader TspHeader;
+struct TspHeader {
+  TspObjKind kind;
+  uint32_t type_id;
+  uint8_t gc_mark;
+  TspHeader *gc_next;
+};
+
+typedef struct {
+  TspValTag tag;
+  union {
+    bool b;
+    int64_t i;
+    double f;
+    TspHeader *obj;
+  } as;
+} TspValue;
+
+typedef struct {
+  bool rejected;
+  TspValue value;
+} TspResult;
+
+typedef struct TspClassMeta TspClassMeta;
+typedef struct TspEnumMeta TspEnumMeta;
+typedef struct TspTypeDesc TspTypeDesc;
+typedef struct TspClosure TspClosure;
+
+typedef TspValue (*TspFn)(TspValue self, TspClosure *closure, uint32_t argc,
+                          TspValue *args);
+
+typedef struct {
+  const char *name;
+  TspFn fn;
+  uint32_t min_args;
+  uint32_t max_args;
+} TspMethodEntry;
+
+typedef struct {
+  const char *name;
+  uint32_t index;
+} TspFieldEntry;
+
+struct TspClassMeta {
+  const char *name;
+  uint32_t type_id;
+  uint32_t parent_type_id;
+  const uint32_t *interfaces;
+  uint32_t interface_count;
+  const TspMethodEntry *methods;
+  uint32_t method_count;
+  const TspMethodEntry *static_methods;
+  uint32_t static_method_count;
+  const TspFieldEntry *static_fields;
+  uint32_t static_field_count;
+  TspValue *static_values;
+  const TspFieldEntry *fields;
+  uint32_t field_count;
+};
+
+struct TspEnumMeta {
+  const char *name;
+  uint32_t type_id;
+  const char *const *variant_names;
+  uint32_t variant_count;
+};
+
+typedef enum {
+  TSP_TYPE_UNKNOWN = 0,
+  TSP_TYPE_INT,
+  TSP_TYPE_FLOAT,
+  TSP_TYPE_STRING,
+  TSP_TYPE_BOOL,
+  TSP_TYPE_NULL,
+  TSP_TYPE_UNDEFINED,
+  TSP_TYPE_CLASS,
+  TSP_TYPE_INTERFACE,
+  TSP_TYPE_ENUM,
+  TSP_TYPE_UNION,
+  TSP_TYPE_INTERSECTION
+} TspTypeKind;
+
+struct TspTypeDesc {
+  TspTypeKind kind;
+  uint32_t type_id;
+  const char *name;
+  const TspTypeDesc *const *members;
+  uint32_t member_count;
+};
+
+typedef struct TspString {
+  TspHeader header;
+  size_t byte_len;
+  size_t length;
+  char bytes[];
+} TspString;
+
+typedef struct TspArray {
+  TspHeader header;
+  TspValue *items;
+  uint32_t length;
+  uint32_t capacity;
+} TspArray;
+
+typedef struct TspTuple {
+  TspHeader header;
+  TspValue *items;
+  uint32_t length;
+  bool is_readonly;
+} TspTuple;
+
+typedef struct TspField {
+  const char *name;
+  TspValue value;
+} TspField;
+
+typedef struct TspBoundMethod TspBoundMethod;
+
+typedef struct TspObject {
+  TspHeader header;
+  const TspClassMeta *meta;
+  TspField *fields;
+  uint32_t field_count;
+  uint32_t field_capacity;
+  TspBoundMethod **bound_cache;
+  uint32_t bound_count;
+  uint32_t bound_capacity;
+} TspObject;
+
+typedef struct TspEnum {
+  TspHeader header;
+  const TspEnumMeta *meta;
+  uint32_t variant;
+  uint32_t payload_count;
+  TspValue *payload;
+} TspEnum;
+
+struct TspClosure {
+  TspHeader header;
+  TspFn fn;
+  uint32_t capture_count;
+  TspValue *captures;
+};
+
+typedef struct TspBox {
+  TspHeader header;
+  TspValue value;
+} TspBox;
+
+struct TspBoundMethod {
+  TspHeader header;
+  TspValue receiver;
+  const char *name;
+  const TspClassMeta *start_meta;
+};
+
+typedef struct TspError {
+  TspHeader header;
+  TspValue name;
+  TspValue message;
+  TspValue cause;
+  TspValue stack;
+} TspError;
+
+typedef struct TspClass {
+  TspHeader header;
+  const TspClassMeta *meta;
+} TspClass;
+
+typedef struct TspBuiltin {
+  TspHeader header;
+  const char *module;
+  const char *name;
+  const char *member;
+} TspBuiltin;
+
+typedef struct TspIterator {
+  TspHeader header;
+  TspValue source;
+  uint32_t index;
+} TspIterator;
+
+typedef struct TspPromise {
+  TspHeader header;
+  bool settled;
+  bool rejected;
+  TspValue value;
+} TspPromise;
+
+typedef struct TspMap {
+  TspHeader header;
+  uint32_t size;
+} TspMap;
+
+typedef struct TspSet {
+  TspHeader header;
+  uint32_t size;
+} TspSet;
+
+typedef struct TspRootFrame {
+  TspValue *slots;
+  size_t count;
+  struct TspRootFrame *prev;
+} TspRootFrame;
+
+#if defined(__GNUC__) || defined(__clang__)
+#define TSP_MAYBE_UNUSED __attribute__((unused))
+#else
+#define TSP_MAYBE_UNUSED
+#endif
+
+static inline TSP_MAYBE_UNUSED TspValue tsp_undefined(void) {
+  TspValue value;
+  value.tag = TSP_VAL_UNDEFINED;
+  value.as.i = 0;
+  return value;
+}
+
+static inline TSP_MAYBE_UNUSED TspValue tsp_null(void) {
+  TspValue value;
+  value.tag = TSP_VAL_NULL;
+  value.as.i = 0;
+  return value;
+}
+
+static inline TSP_MAYBE_UNUSED TspValue tsp_bool(bool b) {
+  TspValue value;
+  value.tag = TSP_VAL_BOOL;
+  value.as.b = b;
+  return value;
+}
+
+static inline TSP_MAYBE_UNUSED TspValue tsp_int(int64_t i) {
+  TspValue value;
+  value.tag = TSP_VAL_INT;
+  value.as.i = i;
+  return value;
+}
+
+static inline TSP_MAYBE_UNUSED TspValue tsp_float(double f) {
+  TspValue value;
+  value.tag = TSP_VAL_FLOAT;
+  value.as.f = f;
+  return value;
+}
+
+static inline TSP_MAYBE_UNUSED TspValue tsp_obj(TspHeader *header) {
+  TspValue value;
+  value.tag = TSP_VAL_OBJ;
+  value.as.obj = header;
+  return value;
+}
+
+static inline TSP_MAYBE_UNUSED bool tsp_is_obj_kind(TspValue value,
+                                                    TspObjKind kind) {
+  return value.tag == TSP_VAL_OBJ && value.as.obj != NULL &&
+         value.as.obj->kind == kind;
+}
+
+static inline TSP_MAYBE_UNUSED bool tsp_is_nullish(TspValue value) {
+  return value.tag == TSP_VAL_UNDEFINED || value.tag == TSP_VAL_NULL;
+}
+
+/* Garbage collector and allocation. */
+void tsp_gc_init(void);
+void *tsp_alloc(size_t size);
+void tsp_gc_collect(void);
+void tsp_gc_push_roots(TspRootFrame *frame, TspValue *slots, size_t count);
+void tsp_gc_pop_roots(TspRootFrame *frame);
+void tsp_gc_add_root(TspValue *slots, size_t count);
+
+/* Checked Int, Float, traps, and conversion to string. */
+_Noreturn void tsp_trap(const char *msg);
+TspValue tsp_iadd(TspValue a, TspValue b);
+TspValue tsp_isub(TspValue a, TspValue b);
+TspValue tsp_imul(TspValue a, TspValue b);
+TspValue tsp_idiv(TspValue a, TspValue b);
+TspValue tsp_irem(TspValue a, TspValue b);
+TspValue tsp_ipow(TspValue a, TspValue b);
+TspValue tsp_ineg(TspValue a);
+TspValue tsp_bitand(TspValue a, TspValue b);
+TspValue tsp_bitor(TspValue a, TspValue b);
+TspValue tsp_bitxor(TspValue a, TspValue b);
+TspValue tsp_bitnot(TspValue a);
+TspValue tsp_shl(TspValue a, TspValue b);
+TspValue tsp_shr(TspValue a, TspValue b);
+TspValue tsp_ushr(TspValue a, TspValue b);
+TspValue tsp_fadd(TspValue a, TspValue b);
+TspValue tsp_fsub(TspValue a, TspValue b);
+TspValue tsp_fmul(TspValue a, TspValue b);
+TspValue tsp_fdiv(TspValue a, TspValue b);
+TspValue tsp_frem(TspValue a, TspValue b);
+TspValue tsp_fpow(TspValue a, TspValue b);
+TspValue tsp_fneg(TspValue a);
+bool tsp_truthy(TspValue value);
+TspValue tsp_to_string(TspValue value);
+const char *tsp_value_to_cstr(TspValue value);
+
+/* Strings. */
+TspValue tsp_str_from_literal(const char *data, size_t byte_len);
+TspValue tsp_str_from_cstr(const char *data);
+TspValue tsp_str_concat(TspValue a, TspValue b);
+bool tsp_str_eq(TspValue a, TspValue b);
+int tsp_str_cmp(TspValue a, TspValue b);
+TspValue tsp_str_index(TspValue string, TspValue index);
+
+/* Objects, enums, closures, methods, equality, RTTI. */
+void tsp_register_class_meta(const TspClassMeta *meta);
+const TspClassMeta *tsp_class_meta_by_id(uint32_t type_id);
+const TspClassMeta *tsp_class_meta_for_value(TspValue value);
+TspValue tsp_obj_new(const TspClassMeta *meta);
+TspValue tsp_class_new(const TspClassMeta *meta);
+TspValue tsp_box_new(TspValue initial);
+TspValue tsp_box_get(TspValue box);
+void tsp_box_set(TspValue box, TspValue value);
+TspValue tsp_closure_new(TspFn fn, uint32_t capture_count, TspValue *captures);
+TspValue tsp_call_value(TspValue callee, uint32_t argc, TspValue *args);
+TspValue tsp_call_method(TspValue object, const char *name, uint32_t argc,
+                         TspValue *args);
+TspValue tsp_call_super_method(TspValue self, const TspClassMeta *base,
+                               const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_get_bound_method(TspValue receiver, const char *name);
+TspValue tsp_member_get(TspValue object, const char *name);
+void tsp_member_set(TspValue object, const char *name, TspValue value);
+TspValue tsp_member_get_super(TspValue self, const TspClassMeta *base,
+                              const char *name);
+TspValue tsp_enum_new(const TspEnumMeta *meta, uint32_t variant,
+                      uint32_t payload_count, TspValue *payload);
+TspValue tsp_enum_tag(TspValue value);
+TspValue tsp_enum_field(TspValue value, uint32_t index);
+bool tsp_eq(TspValue a, TspValue b);
+int tsp_cmp(TspValue a, TspValue b, bool *unordered);
+TspValue tsp_lt(TspValue a, TspValue b);
+TspValue tsp_le(TspValue a, TspValue b);
+TspValue tsp_gt(TspValue a, TspValue b);
+TspValue tsp_ge(TspValue a, TspValue b);
+bool tsp_instanceof(TspValue value, const TspTypeDesc *desc);
+TspValue tsp_checked_cast(TspValue value, const TspTypeDesc *desc);
+
+/* Arrays, tuples, indices, and builtins. */
+TspValue tsp_array_new(uint32_t count, TspValue *items);
+TspValue tsp_tuple_new(uint32_t count, TspValue *items, bool is_readonly);
+TspValue tsp_index_get(TspValue object, TspValue index);
+void tsp_index_set(TspValue object, TspValue index, TspValue value);
+TspValue tsp_std_builtin(const char *module, const char *name);
+TspValue tsp_builtin_member(TspValue object, const char *name);
+TspValue tsp_call_builtin_method(TspValue object, const char *name,
+                                 uint32_t argc, TspValue *args);
+TspValue tsp_call_primitive_method(TspValue object, const char *name,
+                                   uint32_t argc, TspValue *args);
+TspValue tsp_call_builtin_name(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_iterator_next(TspValue iterator);
+
+/* Explicit error propagation for try/catch/finally. */
+void tsp_raise(TspValue error);
+bool tsp_error_pending(void);
+TspResult tsp_try_take(void);
+TspValue tsp_await(TspValue value);
+TspValue tsp_unsupported(const char *what);
+
+extern const TspEnumMeta tsp_iterator_result_meta;
+
+#endif
