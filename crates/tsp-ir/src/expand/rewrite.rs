@@ -8,12 +8,14 @@
 use tsp_diagnostics::{Diagnostic, Span};
 use tsp_sema::{ModuleId, SemanticModel, SymbolId, SymbolKind};
 use tsp_syntax::ast::{
-    Annotation, Argument, BlockStmt, ClassMember, Declaration, ModuleItem, NamespaceItem,
+    Annotation, Argument, BlockStmt, ClassMember, Declaration, ExportDeclaration,
+    ExportDefaultDeclaration, ImportDeclaration, InterfaceMember, ModuleItem, NamespaceItem,
     Statement, StmtKind,
 };
 
 use super::ast_bridge::{
-    build_target_value, class_member_target, render_macro_result, statement_target, TargetNode,
+    build_target_value, class_member_target, export_default_target, export_target, import_target,
+    interface_member_target, render_macro_result_info, statement_target, TargetNode,
 };
 use crate::eval::exec::Evaluator;
 use crate::eval::host::MacroHost;
@@ -27,6 +29,8 @@ pub(crate) struct MacroInvocation {
     pub rewrite_start: u32,
     pub rewrite_end: u32,
     pub remaining_prefix: String,
+    /// Whether another non-stdlib user macro remains on this same target.
+    pub has_pending_user_macro: bool,
     pub macro_symbol: SymbolId,
     pub target_value: RuntimeValue,
     pub args: Vec<Argument>,
@@ -69,18 +73,58 @@ struct Collector<'a> {
 impl Collector<'_> {
     fn collect_module(&mut self, module: ModuleId, text: &str, items: &[ModuleItem]) {
         for item in items {
-            if let ModuleItem::Statement(statement) = item {
-                self.visit_statement(module, text, statement);
+            match item {
+                ModuleItem::Statement(statement) => {
+                    self.visit_statement(module, text, statement);
+                }
+                ModuleItem::Import(import) => self.visit_import(module, text, import),
+                ModuleItem::Export(export) => self.visit_export(module, text, export),
+                ModuleItem::ExportDefault(default) => {
+                    self.visit_export_default(module, text, default);
+                }
             }
         }
     }
 
-    fn visit_statement(&mut self, module: ModuleId, text: &str, statement: &Statement) {
-        let target = statement_target(statement);
+    fn visit_import(&mut self, module: ModuleId, text: &str, import: &ImportDeclaration) {
+        let target = import_target(import);
+        self.visit_annotated_target(module, text, &target);
+    }
+
+    fn visit_export(&mut self, module: ModuleId, text: &str, export: &ExportDeclaration) {
+        let target = export_target(export);
+        self.visit_annotated_target(module, text, &target);
+    }
+
+    fn visit_export_default(
+        &mut self,
+        module: ModuleId,
+        text: &str,
+        default: &ExportDefaultDeclaration,
+    ) {
+        let target = export_default_target(default);
+        self.visit_annotated_target(module, text, &target);
+    }
+
+    /// Returns `true` when the target was fully handled by a macro invocation.
+    fn visit_annotated_target(
+        &mut self,
+        module: ModuleId,
+        text: &str,
+        target: &TargetNode<'_>,
+    ) -> bool {
         if let Some((annotation, macro_symbol)) =
             find_user_macro(self.model, module, target.annotations)
         {
-            self.push_invocation(module, text, &target, annotation, macro_symbol);
+            self.push_invocation(module, text, target, annotation, macro_symbol);
+            return true;
+        }
+        false
+    }
+
+    fn visit_statement(&mut self, module: ModuleId, text: &str, statement: &Statement) {
+        let target = statement_target(statement);
+        if self.visit_annotated_target(module, text, &target) {
             return;
         }
         match &statement.kind {
@@ -138,10 +182,19 @@ impl Collector<'_> {
                     self.visit_class_member(module, text, member);
                 }
             }
+            Declaration::Interface(interface) => {
+                for member in &interface.members {
+                    self.visit_interface_member(module, text, member);
+                }
+            }
             Declaration::Namespace(namespace) => {
                 for item in &namespace.items {
-                    if let NamespaceItem::Statement(statement) = item {
-                        self.visit_statement(module, text, statement);
+                    match item {
+                        NamespaceItem::Statement(statement) => {
+                            self.visit_statement(module, text, statement);
+                        }
+                        NamespaceItem::Import(import) => self.visit_import(module, text, import),
+                        NamespaceItem::Export(export) => self.visit_export(module, text, export),
                     }
                 }
             }
@@ -156,10 +209,7 @@ impl Collector<'_> {
 
     fn visit_class_member(&mut self, module: ModuleId, text: &str, member: &ClassMember) {
         if let Some(target) = class_member_target(member) {
-            if let Some((annotation, macro_symbol)) =
-                find_user_macro(self.model, module, target.annotations)
-            {
-                self.push_invocation(module, text, &target, annotation, macro_symbol);
+            if self.visit_annotated_target(module, text, &target) {
                 return;
             }
         }
@@ -185,6 +235,25 @@ impl Collector<'_> {
         }
     }
 
+    fn visit_interface_member(&mut self, module: ModuleId, text: &str, member: &InterfaceMember) {
+        let target = interface_member_target(member);
+        if self.visit_annotated_target(module, text, &target) {
+            return;
+        }
+        match member {
+            InterfaceMember::Method {
+                body: Some(body), ..
+            }
+            | InterfaceMember::Getter {
+                body: Some(body), ..
+            }
+            | InterfaceMember::Setter {
+                body: Some(body), ..
+            } => self.visit_block(module, text, body),
+            _ => {}
+        }
+    }
+
     fn push_invocation(
         &mut self,
         module: ModuleId,
@@ -196,10 +265,15 @@ impl Collector<'_> {
         let source = self.model.modules().module(module).source_id;
         let text_start = annotation.span.end.min(text.len() as u32);
         let rewrite_end = extend_trailing_semicolon(text, target.span.end);
-        let has_remaining_annotations = target
+        let remaining_annotations: Vec<&Annotation> = target
             .annotations
             .iter()
-            .any(|item| item.span.start >= annotation.span.end);
+            .filter(|item| item.span.start >= annotation.span.end)
+            .collect();
+        let has_remaining_annotations = !remaining_annotations.is_empty();
+        let has_pending_user_macro = remaining_annotations
+            .iter()
+            .any(|item| resolve_macro_symbol(self.model, module, item).is_some());
         let remaining_prefix = if has_remaining_annotations {
             let last_annotation_end = target
                 .annotations
@@ -223,6 +297,7 @@ impl Collector<'_> {
             rewrite_start: annotation.span.start,
             rewrite_end,
             remaining_prefix,
+            has_pending_user_macro,
             macro_symbol,
             target_value,
             args: annotation.arguments.clone().unwrap_or_default(),
@@ -333,6 +408,7 @@ pub(crate) fn evaluate_invocations(
 
         let mut evaluator = Evaluator::new(&program);
         evaluator.set_macro_host(Some(MacroHost::new(target, invocation.annotation_span)));
+        evaluator.set_hygiene_seed(u64::from(invocation.annotation_span.start));
         let mut call_args = Vec::with_capacity(arg_exprs.len() + 1);
         call_args.push(invocation.target_value.clone());
 
@@ -343,7 +419,7 @@ pub(crate) fn evaluate_invocations(
                     if arg.is_spread {
                         match value {
                             RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
-                                call_args.extend(items);
+                                call_args.extend(items.borrow().iter().cloned());
                             }
                             other => call_args.push(other),
                         }
@@ -374,17 +450,32 @@ pub(crate) fn evaluate_invocations(
 
         let rendered = result
             .map_err(|error| format!("macro expansion failed: {error}"))
-            .and_then(|value| render_macro_result(&invocation.target_value, &value));
+            .and_then(|value| render_macro_result_info(&invocation.target_value, &value));
 
         match rendered {
             Ok(rendered) => {
-                let replacement = with_remaining_prefix(rendered, &invocation.remaining_prefix);
-                edits.push(SourceEdit {
-                    path,
-                    start: invocation.rewrite_start,
-                    end: invocation.rewrite_end,
-                    replacement,
-                });
+                if rendered.multi_node && invocation.has_pending_user_macro {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "macro returned multiple nodes while another macro remains on the same target",
+                        )
+                        .with_code("E5005")
+                        .with_primary(
+                            invocation.annotation_span,
+                            "multi-node macro result cannot be piped to another macro",
+                        ),
+                    );
+                    edits.push(removal_edit(&invocation, path));
+                } else {
+                    let replacement =
+                        with_remaining_prefix(rendered.text, &invocation.remaining_prefix);
+                    edits.push(SourceEdit {
+                        path,
+                        start: invocation.rewrite_start,
+                        end: invocation.rewrite_end,
+                        replacement,
+                    });
+                }
             }
             Err(message) => {
                 diagnostics.push(

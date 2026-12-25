@@ -23,13 +23,14 @@ impl Evaluator<'_> {
         {
             return Ok(());
         }
-        let Some(core_module) = self.program.module(module).cloned() else {
+        let program = self.program;
+        let Some(core_module) = program.module(module) else {
             return Ok(());
         };
         self.initializing_modules.insert(module);
         for import in &core_module.imports {
             if let Some(target) = import.module {
-                if target != module && self.program.module(target).is_some() {
+                if target != module && program.module(target).is_some() {
                     self.ensure_module(target, false)?;
                 }
             }
@@ -60,7 +61,8 @@ impl Evaluator<'_> {
                 global.0
             ))));
         }
-        let Some(core) = self.program.global(global).cloned() else {
+        let program = self.program;
+        let Some(core) = program.global(global) else {
             self.initializing_globals.remove(&global);
             return Err(Signal::Error(EvalError::Trap(format!(
                 "unknown global {}",
@@ -89,14 +91,15 @@ impl Evaluator<'_> {
         if self.depth >= self.capabilities.max_call_depth {
             return Err(EvalError::DepthLimitExceeded);
         }
-        let Some(core) = self.program.function(func).cloned() else {
+        let program = self.program;
+        let Some(core) = program.function(func) else {
             return Err(EvalError::Trap(format!("unknown function {}", func.0)));
         };
         if core.is_async && !self.capabilities.allow_async {
             return Err(EvalError::CapabilityDenied("async"));
         }
         self.depth += 1;
-        let result = self.invoke_function_inner(&core, args, this, captures);
+        let result = self.invoke_function_inner(core, args, this, captures);
         self.depth -= 1;
         result
     }
@@ -112,12 +115,7 @@ impl Evaluator<'_> {
         if core.is_generator {
             frame.yields = Some(Vec::new());
         }
-        for capture in &core.captures {
-            let index = core
-                .captures
-                .iter()
-                .position(|item| item.local == capture.local)
-                .unwrap_or(0);
+        for (index, capture) in core.captures.iter().enumerate() {
             frame.set_local(
                 capture.local,
                 captures
@@ -133,7 +131,7 @@ impl Evaluator<'_> {
                     .get(arg_index..)
                     .map(<[RuntimeValue]>::to_vec)
                     .unwrap_or_default();
-                frame.set_local(param.local, RuntimeValue::Array(rest));
+                frame.set_local(param.local, RuntimeValue::array(rest));
                 arg_index = args.len();
                 continue;
             }
@@ -146,6 +144,9 @@ impl Evaluator<'_> {
                 if let Some(default) = &param.default {
                     value = match self.eval_expr(&mut frame, default) {
                         Ok(value) => value,
+                        Err(Signal::Throw(value)) => {
+                            return reject_async(core, value);
+                        }
                         Err(Signal::Error(error)) => return Err(error),
                         Err(other) => return Err(signal_error(other)),
                     };
@@ -157,31 +158,27 @@ impl Evaluator<'_> {
         let value = match body_result {
             Ok(()) => {
                 if core.is_generator {
-                    RuntimeValue::Array(frame.yields.take().unwrap_or_default())
+                    RuntimeValue::array(frame.yields.take().unwrap_or_default())
                 } else {
                     RuntimeValue::Undefined
                 }
             }
             Err(Signal::Return(value)) => {
                 if core.is_generator {
-                    RuntimeValue::Array(frame.yields.take().unwrap_or_default())
+                    RuntimeValue::array(frame.yields.take().unwrap_or_default())
                 } else {
                     value
                 }
             }
-            Err(Signal::Error(error)) => {
-                if core.is_async && matches!(error, EvalError::Trap(_)) {
-                    let message = error.to_string();
-                    return Ok(RuntimeValue::PromiseRejected(Box::new(
-                        RuntimeValue::String(message),
-                    )));
-                }
-                return Err(error);
-            }
+            Err(Signal::Throw(value)) => return reject_async(core, value),
+            Err(Signal::Error(error)) => return Err(error),
             Err(other) => return Err(signal_error(other)),
         };
         if core.is_async {
-            Ok(RuntimeValue::PromiseResolved(Box::new(value)))
+            match value {
+                RuntimeValue::PromiseResolved(_) | RuntimeValue::PromiseRejected(_) => Ok(value),
+                other => Ok(RuntimeValue::PromiseResolved(Box::new(other))),
+            }
         } else {
             Ok(value)
         }
@@ -196,5 +193,15 @@ impl Evaluator<'_> {
     ) -> EvalResult<RuntimeValue> {
         self.invoke_function(func, args, this, captures)
             .map_err(Signal::Error)
+    }
+}
+
+/// Converts an internal thrown rejection into an async rejection or a public
+/// unhandled-rejection error depending on the enclosing function kind.
+fn reject_async(core: &CoreFunction, value: RuntimeValue) -> Result<RuntimeValue, EvalError> {
+    if core.is_async {
+        Ok(RuntimeValue::PromiseRejected(Box::new(value)))
+    } else {
+        Err(EvalError::UnhandledRejection(value))
     }
 }

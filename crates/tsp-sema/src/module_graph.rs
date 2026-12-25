@@ -107,6 +107,10 @@ pub struct ModuleGraph {
     pub dependencies: Vec<Vec<ModuleId>>,
     /// Target used to evaluate conditional compilation directives.
     pub target: CompilationTarget,
+    /// Lookup table for loader keys (`file:<path>` and `std:<specifier>`).
+    pub by_key: HashMap<String, ModuleId>,
+    /// Lookup table for canonical module paths.
+    pub by_path: HashMap<String, ModuleId>,
 }
 
 impl ModuleGraph {
@@ -138,8 +142,13 @@ impl ModuleGraph {
             dependencies,
             sources,
             diagnostics,
+            by_key,
             ..
         } = loader;
+        let mut by_path = HashMap::with_capacity(modules.len());
+        for module in &modules {
+            by_path.entry(module.path.clone()).or_insert(module.id);
+        }
         Self {
             modules,
             entry: entry_id,
@@ -148,6 +157,8 @@ impl ModuleGraph {
             diagnostics,
             dependencies,
             target,
+            by_key,
+            by_path,
         }
     }
 
@@ -157,7 +168,7 @@ impl ModuleGraph {
 
     pub fn module_by_path(&self, path: &str) -> Option<&LoadedModule> {
         let path = canonicalize_path(path);
-        self.modules.iter().find(|module| module.path == path)
+        self.by_path.get(&path).map(|&id| self.module(id))
     }
 
     pub fn dependencies(&self, id: ModuleId) -> &[ModuleId] {
@@ -183,11 +194,7 @@ impl ModuleGraph {
     pub fn resolve_specifier(&self, from: ModuleId, specifier: &str) -> Option<ModuleId> {
         let specifier = specifier_text(specifier);
         if is_std_specifier(specifier) {
-            return self
-                .modules
-                .iter()
-                .find(|module| module.is_stdlib && module.specifier == specifier)
-                .map(|module| module.id);
+            return self.by_key.get(&format!("std:{specifier}")).copied();
         }
         if !is_relative_specifier(specifier) {
             return None;
@@ -196,10 +203,10 @@ impl ModuleGraph {
         candidate_paths(&base, specifier)
             .into_iter()
             .find_map(|path| {
-                self.modules
-                    .iter()
-                    .find(|module| !module.is_stdlib && module.path == path)
-                    .map(|module| module.id)
+                self.by_path
+                    .get(&path)
+                    .copied()
+                    .filter(|&id| !self.module(id).is_stdlib)
             })
     }
 }

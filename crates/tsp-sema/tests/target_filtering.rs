@@ -324,7 +324,7 @@ function conflict(): Int {{ return 2 }}
         ambiguous
             .all_diagnostics()
             .iter()
-            .any(|diagnostic| diagnostic.code == Some("E1001")
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E1001")
                 && diagnostic
                     .message
                     .contains("ambiguous conditional implementation")),
@@ -703,7 +703,7 @@ function same(value: Int): Int {{ return value }}
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.code == Some("E1001")
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E1001")
                 && diagnostic
                     .message
                     .contains("ambiguous conditional implementation")),
@@ -734,7 +734,7 @@ function unknown_identifier(): Int {{ return 5 }}
 "
     );
     let (filtered, diagnostics) = filter_only(&source, runtime_target(PlatformTarget::Linux));
-    let codes: Vec<Option<&str>> = diagnostics.iter().map(|d| d.code).collect();
+    let codes: Vec<Option<&str>> = diagnostics.iter().map(|d| d.code.as_deref()).collect();
     assert_eq!(codes, vec![Some("E1002"); 5]);
     let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
     assert!(messages[0].contains("unrecognized argument to `@Platform`"));
@@ -758,7 +758,7 @@ function mixed(): Int {{ return 1 }}
     let (filtered, diagnostics) = filter_only(&source, runtime_target(PlatformTarget::Linux));
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
-        diagnostics.iter().next().map(|d| d.code),
+        diagnostics.iter().next().map(|d| d.code.as_deref()),
         Some(Some("E1002"))
     );
     assert_eq!(filtered_function_names(&filtered), vec!["mixed"]);
@@ -782,7 +782,7 @@ function local_enum(): Int { return 1 }
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.code == Some("E1002")
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E1002")
                 && diagnostic
                     .message
                     .contains("unrecognized argument to `@Platform`")),
@@ -819,7 +819,7 @@ function foreign_enum(): Int { return 1 }
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.code == Some("E1002")),
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E1002")),
         "foreign PlatformTarget import must shadow the builtin: {:?}",
         diagnostics.iter().collect::<Vec<_>>()
     );
@@ -852,7 +852,7 @@ function alpha(): Int {{ return 2 }}
         let (filtered, diagnostics) = filter_only(&source, arm64);
         let ambiguous: Vec<&str> = diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic.code == Some("E1001"))
+            .filter(|diagnostic| diagnostic.code.as_deref() == Some("E1001"))
             .map(|diagnostic| diagnostic.message.as_str())
             .collect();
         assert_eq!(ambiguous.len(), 2, "expected two ambiguous groups");

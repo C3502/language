@@ -6,7 +6,9 @@
 //! the remaining set and surface missing units or unreachable arms.
 
 use tsp_diagnostics::DiagnosticBag;
-use tsp_syntax::ast::{FloatConstant, Literal, LiteralKind, MatchExpr, Pattern, PatternKind};
+use tsp_syntax::ast::{
+    FloatConstant, Ident, Literal, LiteralKind, MatchExpr, Pattern, PatternKind,
+};
 
 use crate::symbol::SymbolId;
 use crate::ty::lower::{parse_float, parse_int, unescape_string};
@@ -58,10 +60,20 @@ pub(super) fn check_match(
     if matches!(scrutinee_ty, TypeId::ERROR | TypeId::UNKNOWN) {
         return;
     }
-    let original = units_for_type(context, scrutinee_ty, 0);
-    if original.is_empty() {
-        return;
-    }
+    let original = match units_for_type(context, scrutinee_ty, 0) {
+        Some(units) if !units.is_empty() => units,
+        Some(_) => return,
+        None => {
+            context.error(
+                diagnostics,
+                "E4004",
+                "match exhaustiveness analysis exceeded the maximum type depth".to_string(),
+                match_expr.scrutinee.span,
+                "exhaustiveness could not be proven within the nesting limit",
+            );
+            return;
+        }
+    };
     let mut remaining = original.clone();
     let mut covered_all_before = false;
 
@@ -122,24 +134,24 @@ pub(super) fn check_match(
     }
 }
 
-fn units_for_type(context: &FlowContext<'_>, ty: TypeId, depth: u32) -> Vec<Unit> {
+fn units_for_type(context: &FlowContext<'_>, ty: TypeId, depth: u32) -> Option<Vec<Unit>> {
     if depth > 16 {
-        return Vec::new();
+        return None;
     }
     let arena = context.arena();
     match arena.get(ty) {
         Type::Union(members) => {
             let mut units = Vec::new();
             for &member in members {
-                units.extend(units_for_type(context, member, depth + 1));
+                units.extend(units_for_type(context, member, depth + 1)?);
             }
             dedupe_units(&mut units);
-            units
+            Some(units)
         }
         Type::Nominal { symbol, .. } => {
             let symbol = *symbol;
             if arena.well_known().is_boolean(symbol) {
-                vec![
+                Some(vec![
                     Unit {
                         ty,
                         bool_value: Some(true),
@@ -154,31 +166,33 @@ fn units_for_type(context: &FlowContext<'_>, ty: TypeId, depth: u32) -> Vec<Unit
                         enum_symbol: None,
                         label: Some("false".to_string()),
                     },
-                ]
+                ])
             } else if let Some(info) = context.registry().enumeration(symbol) {
                 let enum_name = context.symbols().symbol(symbol).name.clone();
-                info.variants
-                    .iter()
-                    .map(|variant| Unit {
-                        ty,
-                        bool_value: None,
-                        variant: Some(variant.symbol),
-                        enum_symbol: Some(symbol),
-                        label: Some(format!("{enum_name}.{}", variant.name)),
-                    })
-                    .collect()
+                Some(
+                    info.variants
+                        .iter()
+                        .map(|variant| Unit {
+                            ty,
+                            bool_value: None,
+                            variant: Some(variant.symbol),
+                            enum_symbol: Some(symbol),
+                            label: Some(format!("{enum_name}.{}", variant.name)),
+                        })
+                        .collect(),
+                )
             } else {
-                vec![simple_unit(ty)]
+                Some(vec![simple_unit(ty)])
             }
         }
-        Type::Literal(LiteralTypeValue::Bool(value)) => vec![Unit {
+        Type::Literal(LiteralTypeValue::Bool(value)) => Some(vec![Unit {
             ty,
             bool_value: Some(*value),
             variant: None,
             enum_symbol: None,
             label: Some(value.to_string()),
-        }],
-        _ => vec![simple_unit(ty)],
+        }]),
+        _ => Some(vec![simple_unit(ty)]),
     }
 }
 
@@ -216,18 +230,7 @@ fn pattern_covers_unit(
         PatternKind::Or(alternatives) => alternatives
             .iter()
             .any(|alternative| pattern_covers_unit(context, alternative, unit, depth + 1)),
-        PatternKind::Type { name, .. } => {
-            let Some(pattern_ty) = context
-                .symbol_at_span(name.span)
-                .and_then(|symbol| context.binding_type(symbol))
-            else {
-                return false;
-            };
-            if matches!(pattern_ty, TypeId::ERROR | TypeId::UNKNOWN) {
-                return false;
-            }
-            context.is_assignable(unit.ty, pattern_ty)
-        }
+        PatternKind::Type { name, .. } => type_pattern_covers(context, name, unit.ty),
         PatternKind::Literal(literal) => literal_covers_unit(context, literal, unit),
         PatternKind::FloatConstant(constant) => {
             float_constant_covers_unit(context, *constant, unit)
@@ -266,47 +269,201 @@ fn pattern_covers_unit(
             if !matches_variant {
                 return false;
             }
-            match args {
-                None => true,
-                Some(args) => args.iter().all(|arg| pattern_irrefutable(arg, depth + 1)),
+            match (args, variant_info.payload.as_slice()) {
+                (None, []) => true,
+                (None, _) => false,
+                (Some(args), payload) if args.len() == payload.len() => {
+                    args.iter().zip(payload).all(|(arg, &payload_ty)| {
+                        pattern_irrefutable(context, arg, payload_ty, depth + 1)
+                    })
+                }
+                (Some(_), _) => false,
             }
         }
-        PatternKind::Array { elements, rest } => {
-            let infallible = elements
-                .iter()
-                .flatten()
-                .all(|element| pattern_irrefutable(element, depth + 1))
-                && rest
-                    .as_ref()
-                    .is_none_or(|rest| pattern_irrefutable(rest, depth + 1));
-            infallible
-                && matches!(
-                    context.arena().get(unit.ty),
-                    Type::Tuple { .. } | Type::Nominal { .. }
-                )
-        }
+        PatternKind::Array { .. } => pattern_irrefutable(context, pattern, unit.ty, depth + 1),
     }
 }
 
-fn pattern_irrefutable(pattern: &Pattern, depth: u32) -> bool {
+fn type_pattern_covers(context: &FlowContext<'_>, name: &Ident, ty: TypeId) -> bool {
+    if matches!(ty, TypeId::ERROR | TypeId::UNKNOWN) {
+        return false;
+    }
+    let Some(pattern_ty) = context
+        .symbol_at_span(name.span)
+        .and_then(|symbol| context.binding_type(symbol))
+    else {
+        return false;
+    };
+    if matches!(pattern_ty, TypeId::ERROR | TypeId::UNKNOWN) {
+        return false;
+    }
+    context.is_assignable(ty, pattern_ty)
+}
+
+fn pattern_irrefutable(
+    context: &FlowContext<'_>,
+    pattern: &Pattern,
+    ty: TypeId,
+    depth: u32,
+) -> bool {
     if depth > 32 {
         return false;
     }
     match &pattern.kind {
-        PatternKind::Wildcard | PatternKind::Ident { .. } | PatternKind::Type { .. } => true,
+        PatternKind::Wildcard | PatternKind::Ident { .. } => true,
+        PatternKind::Type { name, .. } => type_pattern_covers(context, name, ty),
         PatternKind::Or(alternatives) => alternatives
             .iter()
-            .any(|alternative| pattern_irrefutable(alternative, depth + 1)),
+            .any(|alternative| pattern_irrefutable(context, alternative, ty, depth + 1)),
         PatternKind::Array { elements, rest } => {
-            elements
-                .iter()
-                .flatten()
-                .all(|element| pattern_irrefutable(element, depth + 1))
-                && rest
-                    .as_ref()
-                    .is_none_or(|rest| pattern_irrefutable(rest, depth + 1))
+            array_pattern_irrefutable(context, elements, rest.as_deref(), ty, depth + 1)
         }
         PatternKind::Literal(_) | PatternKind::FloatConstant(_) | PatternKind::Enum { .. } => false,
+    }
+}
+
+fn array_pattern_irrefutable(
+    context: &FlowContext<'_>,
+    elements: &[Option<Pattern>],
+    rest: Option<&Pattern>,
+    ty: TypeId,
+    depth: u32,
+) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match context.arena().get(ty) {
+        Type::Tuple {
+            elements: tuple_elements,
+            ..
+        } => {
+            let fixed_end = tuple_elements
+                .iter()
+                .position(|element| element.is_rest)
+                .unwrap_or(tuple_elements.len());
+            let fixed = &tuple_elements[..fixed_end];
+            let variadic = tuple_elements
+                .get(fixed_end)
+                .filter(|element| element.is_rest);
+
+            if elements.len() > fixed.len() {
+                return false;
+            }
+            if !elements_match_slice(context, elements, &fixed[..elements.len()], depth + 1) {
+                return false;
+            }
+
+            match (rest, variadic) {
+                (None, None) => elements.len() == fixed.len(),
+                (None, Some(_)) => false,
+                (Some(rest), Some(variadic)) if elements.len() == fixed.len() => {
+                    pattern_irrefutable_slice_tail(context, rest, variadic.ty, depth + 1)
+                }
+                (Some(rest), Some(_)) => pattern_irrefutable_unknown_type(rest, depth + 1),
+                (Some(rest), None) => {
+                    tuple_slice_irrefutable(context, rest, &fixed[elements.len()..], depth + 1)
+                }
+            }
+        }
+        Type::Nominal { symbol, args }
+            if (context.arena().well_known().is_array(*symbol)
+                || context.arena().well_known().is_readonly_array(*symbol))
+                && args.len() == 1 =>
+        {
+            // Array<T>/ReadonlyArray<T> may have any length. Only a pure
+            // `[...rest]` pattern can cover every empty and non-empty array.
+            if !elements.is_empty() {
+                return false;
+            }
+            rest.is_some_and(|rest| pattern_irrefutable(context, rest, ty, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+fn elements_match_slice(
+    context: &FlowContext<'_>,
+    elements: &[Option<Pattern>],
+    tuple_elements: &[crate::ty::TupleElementType],
+    depth: u32,
+) -> bool {
+    elements
+        .iter()
+        .zip(tuple_elements)
+        .all(|(element, tuple_element)| {
+            element.as_ref().is_none_or(|pattern| {
+                pattern_irrefutable(context, pattern, tuple_element.ty, depth + 1)
+            })
+        })
+}
+
+fn tuple_slice_irrefutable(
+    context: &FlowContext<'_>,
+    pattern: &Pattern,
+    slice: &[crate::ty::TupleElementType],
+    depth: u32,
+) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Ident { .. } => true,
+        PatternKind::Or(alternatives) => alternatives
+            .iter()
+            .any(|alternative| tuple_slice_irrefutable(context, alternative, slice, depth + 1)),
+        PatternKind::Array { elements, rest } => {
+            if elements.len() > slice.len() {
+                return false;
+            }
+            if !elements_match_slice(context, elements, &slice[..elements.len()], depth + 1) {
+                return false;
+            }
+            match rest.as_deref() {
+                None => elements.len() == slice.len(),
+                Some(rest) => {
+                    tuple_slice_irrefutable(context, rest, &slice[elements.len()..], depth + 1)
+                }
+            }
+        }
+        PatternKind::Type { name, .. } => {
+            // A tuple slice type is not a materialized arena type. Only a
+            // single exact element can be checked directly; composite tails
+            // remain conservatively non-irrefutable for type patterns.
+            slice.len() == 1 && type_pattern_covers(context, name, slice[0].ty)
+        }
+        PatternKind::Literal(_) | PatternKind::FloatConstant(_) | PatternKind::Enum { .. } => false,
+    }
+}
+
+fn pattern_irrefutable_slice_tail(
+    context: &FlowContext<'_>,
+    pattern: &Pattern,
+    variadic_ty: TypeId,
+    depth: u32,
+) -> bool {
+    if matches!(
+        pattern.kind,
+        PatternKind::Wildcard | PatternKind::Ident { .. }
+    ) {
+        return true;
+    }
+    if context.arena().array_element(variadic_ty).is_some() {
+        pattern_irrefutable(context, pattern, variadic_ty, depth + 1)
+    } else {
+        pattern_irrefutable_unknown_type(pattern, depth + 1)
+    }
+}
+
+fn pattern_irrefutable_unknown_type(pattern: &Pattern, depth: u32) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Ident { .. } => true,
+        PatternKind::Or(alternatives) => alternatives
+            .iter()
+            .any(|alternative| pattern_irrefutable_unknown_type(alternative, depth + 1)),
+        _ => false,
     }
 }
 
@@ -325,11 +482,17 @@ fn literal_covers_unit(context: &FlowContext<'_>, literal: &Literal, unit: &Unit
                 && matches!(arena.get(unit.ty), Type::Undefined)
         }
         LiteralKind::Int(raw) => {
-            let value = LiteralTypeValue::Int(parse_int(false, raw).unwrap_or(0));
+            let Some(parsed) = parse_int(false, raw) else {
+                return false;
+            };
+            let value = LiteralTypeValue::Int(parsed);
             matches_literal_type(arena.get(unit.ty), &value)
         }
         LiteralKind::Float(raw) => {
-            let value = LiteralTypeValue::float(parse_float(false, raw).unwrap_or(0.0));
+            let Some(parsed) = parse_float(false, raw) else {
+                return false;
+            };
+            let value = LiteralTypeValue::float(parsed);
             matches_literal_type(arena.get(unit.ty), &value)
         }
         LiteralKind::String(raw) => {

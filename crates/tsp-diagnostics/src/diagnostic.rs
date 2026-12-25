@@ -1,5 +1,7 @@
 //! Diagnostic data model and collection.
 
+use std::borrow::Cow;
+
 use crate::Span;
 
 /// Severity of a diagnostic.
@@ -33,7 +35,7 @@ pub struct Label {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: Severity,
-    pub code: Option<&'static str>,
+    pub code: Option<Cow<'static, str>>,
     pub message: String,
     pub labels: Vec<Label>,
     pub notes: Vec<String>,
@@ -62,8 +64,8 @@ impl Diagnostic {
         Self::new(Severity::Info, message)
     }
 
-    pub fn with_code(mut self, code: &'static str) -> Self {
-        self.code = Some(code);
+    pub fn with_code(mut self, code: impl Into<Cow<'static, str>>) -> Self {
+        self.code = Some(code.into());
         self
     }
 
@@ -164,7 +166,7 @@ mod tests {
             .with_note("second");
 
         assert_eq!(diag.severity, Severity::Error);
-        assert_eq!(diag.code, Some("E0001"));
+        assert_eq!(diag.code.as_deref(), Some("E0001"));
         assert_eq!(diag.message, "bad");
         assert_eq!(diag.labels.len(), 2);
         assert!(diag.labels[0].is_primary);

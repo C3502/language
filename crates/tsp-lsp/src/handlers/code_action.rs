@@ -263,7 +263,7 @@ fn missing_from_diagnostic(
     source_text: &str,
     source_id: SourceId,
 ) -> Option<(String, Slot)> {
-    let slot = match diagnostic.code? {
+    let slot = match diagnostic.code.as_deref()? {
         "E2008" => Slot::Value,
         "E2009" => Slot::Type,
         _ => return None,

@@ -52,7 +52,10 @@ fn world_diagnostics(world: &TypeWorld, analysis: &NameAnalysis) -> String {
 }
 
 fn world_has_code(world: &TypeWorld, code: &str) -> bool {
-    world.diagnostics.iter().any(|d| d.code == Some(code))
+    world
+        .diagnostics
+        .iter()
+        .any(|d| d.code.as_deref() == Some(code))
 }
 
 fn assert_same_probe(

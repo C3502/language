@@ -663,7 +663,7 @@ function spread(items: String[]): QuoteExpression {
     let spread = eval_compile_time(
         &program,
         "spread",
-        vec![RuntimeValue::Array(vec![
+        vec![RuntimeValue::array(vec![
             string("const a = 1;"),
             string("const b = 2;"),
         ])],
@@ -718,7 +718,7 @@ macro identCheck(): String {
     assert_eq!(diagnostics.len(), 2);
     assert_eq!(diagnostics[0].severity, tsp_diagnostics::Severity::Warning);
     assert_eq!(diagnostics[0].message, "updated");
-    assert_eq!(diagnostics[0].code, Some("W001"));
+    assert_eq!(diagnostics[0].code.as_deref(), Some("W001"));
     assert_eq!(diagnostics[0].labels[0].span, call_span);
     assert_eq!(diagnostics[1].severity, tsp_diagnostics::Severity::Info);
     assert_eq!(diagnostics[1].message, "plain");
@@ -1077,7 +1077,7 @@ export const value: Int = 7;
     let diagnostic = program
         .diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == Some("E5004"))
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("E5004"))
         .unwrap_or_else(|| {
             panic!(
                 "expected an explicit E5004 diagnostic, got {:?}",
@@ -1114,7 +1114,7 @@ const loaded = import("./missing");
     let diagnostic = program
         .diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == Some("E5004"))
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("E5004"))
         .unwrap_or_else(|| {
             panic!(
                 "expected E5004 for unresolved dynamic import, got {:?}",

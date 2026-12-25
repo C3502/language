@@ -2699,6 +2699,7 @@ fn assert_all_codes_e1xxx(result: &ParseResult, context: &str) {
     for diagnostic in diagnostics {
         let code = diagnostic
             .code
+            .as_deref()
             .unwrap_or_else(|| panic!("missing code for {context}: {diagnostic:?}"));
         assert!(
             code.starts_with("E1"),
@@ -2716,7 +2717,7 @@ fn rejects_readonly_get_and_set_accessors() {
     assert!(getter
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.code == Some("E1101")));
+        .any(|diagnostic| diagnostic.code.as_deref() == Some("E1101")));
 
     let setter = parse_err(
         "class C { readonly set x(value: Int) { } }",
@@ -2725,7 +2726,7 @@ fn rejects_readonly_get_and_set_accessors() {
     assert!(setter
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.code == Some("E1101")));
+        .any(|diagnostic| diagnostic.code.as_deref() == Some("E1101")));
 }
 
 #[test]
@@ -2741,7 +2742,7 @@ fn interface_default_requires_declaration_file() {
         assert!(
             diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.code == Some("E1102")
+                .any(|diagnostic| diagnostic.code.as_deref() == Some("E1102")
                     && diagnostic.message.contains("declaration")),
             "expected E1102 for {source:?}, got {diagnostics:?}"
         );
@@ -2808,7 +2809,7 @@ fn deeply_nested_parenthesized_expressions_report_depth_limit() {
         1,
         "expected a single nesting diagnostic, got {diagnostics:?}"
     );
-    assert_eq!(diagnostics[0].code, Some("E1103"));
+    assert_eq!(diagnostics[0].code.as_deref(), Some("E1103"));
     assert!(diagnostics[0].message.contains("nesting depth"));
 
     let deeper = format!("let x = {}1{};", "(".repeat(5_000), ")".repeat(5_000));
@@ -2817,7 +2818,7 @@ fn deeply_nested_parenthesized_expressions_report_depth_limit() {
         result
             .diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic.code == Some("E1103"))
+            .filter(|diagnostic| diagnostic.code.as_deref() == Some("E1103"))
             .count(),
         1
     );
@@ -2830,7 +2831,7 @@ fn deeply_nested_unary_expressions_report_depth_limit() {
     assert!(result
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.code == Some("E1103")));
+        .any(|diagnostic| diagnostic.code.as_deref() == Some("E1103")));
 }
 
 #[test]
@@ -2840,7 +2841,7 @@ fn deeply_nested_types_report_depth_limit() {
     assert!(result
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.code == Some("E1103")));
+        .any(|diagnostic| diagnostic.code.as_deref() == Some("E1103")));
 }
 
 #[test]
@@ -2850,7 +2851,7 @@ fn deeply_nested_blocks_report_depth_limit() {
     assert!(result
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.code == Some("E1103")));
+        .any(|diagnostic| diagnostic.code.as_deref() == Some("E1103")));
 }
 
 #[test]
@@ -2864,7 +2865,7 @@ fn deeply_nested_patterns_report_depth_limit() {
     assert!(result
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.code == Some("E1103")));
+        .any(|diagnostic| diagnostic.code.as_deref() == Some("E1103")));
 }
 
 #[test]

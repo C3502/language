@@ -158,7 +158,7 @@ impl Mapper<'_> {
             "source": "tsp",
             "message": diagnostic.message,
         });
-        if let Some(code) = diagnostic.code {
+        if let Some(code) = diagnostic.code.as_deref() {
             value["code"] = json!(code);
         }
         Some(value)

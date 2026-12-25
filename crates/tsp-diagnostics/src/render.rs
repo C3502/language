@@ -9,7 +9,7 @@ use crate::{Diagnostic, Label, SourceFile, SourceId, SourceMap};
 pub fn render_diagnostic(diag: &Diagnostic, sources: &SourceMap) -> String {
     let mut out = String::new();
     let _ = write!(out, "{}", diag.severity.as_str());
-    if let Some(code) = diag.code {
+    if let Some(code) = diag.code.as_deref() {
         let _ = write!(out, "[{code}]");
     }
     let _ = writeln!(out, ": {}", diag.message);

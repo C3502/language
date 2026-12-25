@@ -35,7 +35,7 @@ fn diagnostic_messages(model: &SemanticModel, code: &str) -> Vec<String> {
     model
         .diagnostics()
         .into_iter()
-        .filter(|diagnostic| diagnostic.code == Some(code))
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some(code))
         .map(|diagnostic| diagnostic.message)
         .collect()
 }
@@ -309,6 +309,106 @@ function choose(signal: Signal): Int {
     assert_clean(&matching);
 }
 
+#[test]
+fn type_pattern_does_not_cover_unrelated_union_members() {
+    let top_level = model_of(
+        r#"
+function choose(value: Int | String): Int {
+  return match (value) {
+    (n: Int) => n
+  };
+}
+"#,
+    );
+    assert_message_mentions(&top_level, "E4001", "String");
+
+    let nested = model_of(
+        r#"
+enum Boxed { Value(Int | String) }
+function unwrap(boxed: Boxed): Int {
+  return match (boxed) {
+    Boxed.Value((n: Int)) => n
+  };
+}
+"#,
+    );
+    assert_message_mentions(&nested, "E4001", "Boxed.Value");
+}
+
+#[test]
+fn array_pattern_exhaustiveness_respects_exact_length_and_rest() {
+    let clean = model_of(
+        r#"
+function exact(pair: [Int, String]): Int {
+  return match (pair) {
+    [first, second] => 1
+  };
+}
+
+function withRest(pair: [Int, String]): Int {
+  return match (pair) {
+    [first, ...rest] => 1
+  };
+}
+"#,
+    );
+    assert_clean(&clean);
+
+    let too_short = model_of(
+        r#"
+function short(pair: [Int, String]): Int {
+  return match (pair) {
+    [first] => 1
+  };
+}
+"#,
+    );
+    assert_message_mentions(&too_short, "E4001", "[Int, String]");
+
+    let array_needs_empty = model_of(
+        r#"
+function nonEmpty(items: Int[]): Int {
+  return match (items) {
+    [first, ...rest] => 1
+  };
+}
+"#,
+    );
+    assert_message_mentions(&array_needs_empty, "E4001", "Array<Int>");
+}
+
+#[test]
+fn malformed_numeric_literal_pattern_does_not_alias_zero() {
+    let missing_zero = model_of(
+        r#"
+function pick(value: 0 | 1): Int {
+  return match (value) {
+    0x1g => 1,
+    1 => 2
+  };
+}
+"#,
+    );
+    assert_message_mentions(&missing_zero, "E4001", "0");
+
+    let not_unreachable = model_of(
+        r#"
+function pick(value: 0 | 1): Int {
+  return match (value) {
+    0x1g => 1,
+    0 => 2,
+    1 => 3
+  };
+}
+"#,
+    );
+    assert!(
+        diagnostic_messages(&not_unreachable, "E4002").is_empty(),
+        "malformed literal must not make the `0` arm unreachable:\n{}",
+        render(&not_unreachable)
+    );
+}
+
 // ----------------------------------------------------------------------
 // Promise rejection flow
 // ----------------------------------------------------------------------
@@ -434,6 +534,45 @@ async function load(cond: Boolean): Promise<Int, never> {
 }
 
 #[test]
+fn array_catch_pattern_does_not_cover_all_rejections() {
+    let model = promise_model(
+        r#"
+async function load(): Promise<Int, never> {
+  try {
+    return await failSub();
+  } catch ([code]) {
+    return 0;
+  }
+}
+"#,
+    );
+    assert_message_mentions(&model, "E4011", "SubErr");
+    let load = entry_symbol(&model, "load");
+    let inferred = *model
+        .flow()
+        .inferred_async_errors
+        .get(&load)
+        .expect("array catch pattern leaves the rejection unhandled");
+    assert_eq!(model.display_type(inferred), "SubErr");
+}
+
+#[test]
+fn guarded_catch_all_does_not_clear_rejections() {
+    let model = promise_model(
+        r#"
+async function load(cond: Boolean): Promise<Int, never> {
+  try {
+    return await failSub();
+  } catch (e) if (cond) {
+    return 0;
+  }
+}
+"#,
+    );
+    assert_message_mentions(&model, "E4011", "SubErr");
+}
+
+#[test]
 fn catch_all_clears_remaining_rejections() {
     let model = promise_model(
         r#"
@@ -499,7 +638,7 @@ const label = match (flag) {
     assert!(flow
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.code == Some("E4001")));
+        .any(|diagnostic| diagnostic.code.as_deref() == Some("E4001")));
 }
 
 // ----------------------------------------------------------------------

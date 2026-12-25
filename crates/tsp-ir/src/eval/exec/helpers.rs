@@ -15,6 +15,7 @@ pub(super) enum NumericArg {
 pub(super) fn signal_error(signal: Signal) -> EvalError {
     match signal {
         Signal::Error(error) => error,
+        Signal::Throw(value) => EvalError::UnhandledRejection(value),
         Signal::Return(_) => EvalError::Trap("unexpected return at module boundary".to_string()),
         Signal::Break(_) | Signal::Continue(_) => {
             EvalError::Trap("break or continue outside loop".to_string())
@@ -50,10 +51,25 @@ pub(super) fn expect_int(value: &RuntimeValue) -> EvalResult<i64> {
     }
 }
 
+pub(super) fn float_to_int(value: f64) -> EvalResult<i64> {
+    if !value.is_finite() {
+        return Err(Signal::Error(EvalError::Trap(format!(
+            "cannot convert non-finite Float `{value}` to Int"
+        ))));
+    }
+    let truncated = value.trunc();
+    if truncated < i64::MIN as f64 || truncated >= 9_223_372_036_854_775_808.0 {
+        return Err(Signal::Error(EvalError::Trap(format!(
+            "Float `{value}` is out of Int range"
+        ))));
+    }
+    Ok(truncated as i64)
+}
+
 pub(super) fn int_from_value(value: &RuntimeValue) -> EvalResult<i64> {
     match value {
         RuntimeValue::Int(value) => Ok(*value),
-        RuntimeValue::Float(value) => Ok(*value as i64),
+        RuntimeValue::Float(value) => float_to_int(*value),
         other => Err(Signal::Error(EvalError::Trap(format!(
             "expected a number, got {}",
             other.type_name()

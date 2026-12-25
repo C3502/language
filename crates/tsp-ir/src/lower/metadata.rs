@@ -110,8 +110,8 @@ impl Lowerer<'_> {
         }
     }
 
-    pub(crate) fn fill_module_metadata(&mut self, modules: &[LoadedModule]) {
-        for module in modules {
+    pub(crate) fn fill_module_metadata(&mut self, modules: &[&LoadedModule]) {
+        for &module in modules {
             let Some(index) = self.module_index(module.id) else {
                 continue;
             };

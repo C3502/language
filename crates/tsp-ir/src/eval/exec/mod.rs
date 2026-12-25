@@ -14,6 +14,8 @@
 #[derive(Clone, Debug)]
 enum Signal {
     Error(EvalError),
+    /// A rejected promise propagating through `await` and `try`/`catch`.
+    Throw(RuntimeValue),
     Return(RuntimeValue),
     Break(Option<LoopId>),
     Continue(Option<LoopId>),
@@ -72,6 +74,7 @@ pub struct Evaluator<'a> {
     initialized_classes: HashSet<ClassId>,
     output: Vec<String>,
     macro_host: Option<MacroHost>,
+    hygiene_counter: u64,
 }
 
 impl<'a> Evaluator<'a> {
@@ -94,6 +97,7 @@ impl<'a> Evaluator<'a> {
             initialized_classes: HashSet::new(),
             output: Vec::new(),
             macro_host: None,
+            hygiene_counter: 0,
         }
     }
 
@@ -110,6 +114,11 @@ impl<'a> Evaluator<'a> {
     /// Installs or clears the compile-time macro host for this evaluator.
     pub fn set_macro_host(&mut self, host: Option<MacroHost>) {
         self.macro_host = host;
+    }
+
+    /// Sets the deterministic starting point for hygienic identifier names.
+    pub(crate) fn set_hygiene_seed(&mut self, seed: u64) {
+        self.hygiene_counter = seed;
     }
 
     /// Returns the active compile-time macro host, if one is installed.

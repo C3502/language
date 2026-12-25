@@ -136,6 +136,9 @@ impl Evaluator<'_> {
                 {
                     return self.call_std_ast_method(&receiver, &name, method, args);
                 }
+                if matches!(name.as_str(), "Map" | "Set") {
+                    return self.collection_method(handle, &name, method, args);
+                }
                 return self.call_builtin_method(&module, &name, method, args);
             }
             // Release the borrow before entering user code: a method body may
@@ -154,8 +157,9 @@ impl Evaluator<'_> {
             }
         }
         match receiver {
-            RuntimeValue::Array(items) => self.array_method(items, method, args),
-            RuntimeValue::Tuple(items) => self.array_method(items, method, args),
+            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+                self.array_method(items, method, args)
+            }
             RuntimeValue::String(text) => self.string_method(&text, method, args),
             RuntimeValue::Int(value) => self.int_method(value, method, args),
             RuntimeValue::Float(value) => self.float_method(value, method, args),
@@ -240,6 +244,9 @@ impl Evaluator<'_> {
                 if let Some(value) = self.builtin_constant(&module, &name, member) {
                     return Ok(value);
                 }
+                if matches!(name.as_str(), "Map" | "Set") && member == "size" {
+                    return Ok(RuntimeValue::Int(self.collection_size(handle)));
+                }
             }
             if let Some(value) = handle.borrow().get(member) {
                 return Ok(value);
@@ -255,7 +262,7 @@ impl Evaluator<'_> {
         }
         match receiver {
             RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => match member {
-                "length" => Ok(RuntimeValue::Int(items.len() as i64)),
+                "length" => Ok(RuntimeValue::Int(items.borrow().len() as i64)),
                 _ => Ok(RuntimeValue::Undefined),
             },
             RuntimeValue::String(text) => match member {
@@ -288,6 +295,7 @@ impl Evaluator<'_> {
                     return Ok(RuntimeValue::Undefined);
                 }
                 Ok(items
+                    .borrow()
                     .get(*index as usize)
                     .cloned()
                     .unwrap_or(RuntimeValue::Undefined))
@@ -309,6 +317,7 @@ impl Evaluator<'_> {
                 let array = handle.borrow().get("__array");
                 if let Some(RuntimeValue::Array(items)) = array {
                     Ok(items
+                        .borrow()
                         .get(*index as usize)
                         .cloned()
                         .unwrap_or(RuntimeValue::Undefined))
@@ -324,7 +333,7 @@ impl Evaluator<'_> {
 fn for_in_keys(receiver: &RuntimeValue) -> RuntimeValue {
     let keys: Vec<RuntimeValue> = match receiver {
         RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
-            (0..items.len()).map(index_key).collect()
+            (0..items.borrow().len()).map(index_key).collect()
         }
         RuntimeValue::String(text) => (0..text.chars().count()).map(index_key).collect(),
         RuntimeValue::Object(handle) => {
@@ -340,7 +349,7 @@ fn for_in_keys(receiver: &RuntimeValue) -> RuntimeValue {
         }
         _ => Vec::new(),
     };
-    RuntimeValue::Array(keys)
+    RuntimeValue::array(keys)
 }
 
 fn index_key(index: usize) -> RuntimeValue {

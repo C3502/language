@@ -35,7 +35,7 @@ fn check_with_error(source: &str, code: &str) -> TypeCheckOutput {
         output
             .all_diagnostics()
             .iter()
-            .any(|diagnostic| diagnostic.code == Some(code)),
+            .any(|diagnostic| diagnostic.code.as_deref() == Some(code)),
         "expected diagnostic `{code}`, got:\n{}",
         render_output(&output)
     );

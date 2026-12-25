@@ -103,10 +103,7 @@ impl Evaluator<'_> {
         };
         let code = match diagnostic.get_field("code") {
             Some(RuntimeValue::String(code)) if !code.is_empty() => {
-                // `Diagnostic::code` stores static strings; macro codes are
-                // dynamic, so intern each reported code for the process.
-                let leaked: &'static str = Box::leak(code.into_boxed_str());
-                Some(leaked)
+                Some(std::borrow::Cow::Owned(code))
             }
             _ => None,
         };
@@ -203,7 +200,7 @@ impl Evaluator<'_> {
         args: Vec<RuntimeValue>,
     ) -> EvalResult<RuntimeValue> {
         match method {
-            "create" => Ok(create_identifier(&args)),
+            "create" => Ok(self.create_identifier_call(&args)),
             "getText" | "getName" => Ok(RuntimeValue::String(identifier_text(receiver))),
             "setText" | "setName" => {
                 let text = args
@@ -219,6 +216,20 @@ impl Evaluator<'_> {
                 "unknown Identifier method `{other}`"
             )))),
         }
+    }
+
+    fn create_identifier_call(&mut self, args: &[RuntimeValue]) -> RuntimeValue {
+        let text = args
+            .first()
+            .map(RuntimeValue::stringify)
+            .unwrap_or_default();
+        let unique = args.get(1).is_some_and(RuntimeValue::is_truthy);
+        if !unique {
+            return create_identifier_text(text);
+        }
+        let suffix = self.hygiene_counter;
+        self.hygiene_counter = self.hygiene_counter.wrapping_add(1);
+        create_identifier_text(format!("{text}__hyg{suffix}"))
     }
 }
 
@@ -253,9 +264,9 @@ fn render_quote_part(value: &RuntimeValue) -> String {
         .is_some_and(|flag| flag.is_truthy());
     if is_spread {
         let inner = value.get_field("value").unwrap_or(RuntimeValue::Undefined);
-        let items = match inner {
-            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items,
-            other => vec![other],
+        let items = match &inner {
+            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items.borrow().clone(),
+            other => vec![other.clone()],
         };
         return items
             .iter()
@@ -381,11 +392,7 @@ fn create_diagnostic(args: &[RuntimeValue]) -> RuntimeValue {
     object
 }
 
-fn create_identifier(args: &[RuntimeValue]) -> RuntimeValue {
-    let text = args
-        .first()
-        .map(RuntimeValue::stringify)
-        .unwrap_or_default();
+fn create_identifier_text(text: String) -> RuntimeValue {
     let object = RuntimeValue::object(None);
     object.set_field("__builtin", RuntimeValue::String("Identifier".to_string()));
     object.set_field(

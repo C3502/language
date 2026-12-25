@@ -15,7 +15,8 @@ impl Evaluator<'_> {
         if !self.initialized_classes.insert(class) {
             return Ok(());
         }
-        let Some(core) = self.program.class(class).cloned() else {
+        let program = self.program;
+        let Some(core) = program.class(class) else {
             return Ok(());
         };
         let this = RuntimeValue::class_ref(class);
@@ -32,14 +33,15 @@ impl Evaluator<'_> {
         ctor: Option<FuncId>,
         args: Vec<RuntimeValue>,
     ) -> Result<RuntimeValue, EvalError> {
-        let Some(core) = self.program.class(class).cloned() else {
+        let program = self.program;
+        let Some(core) = program.class(class) else {
             return Err(EvalError::Trap(format!("unknown class {}", class.0)));
         };
         self.ensure_class_static(class).map_err(signal_error)?;
         let instance = RuntimeValue::object(Some(class));
         let chain = self.class_chain(class);
         for id in chain.into_iter().rev() {
-            let Some(class_info) = self.program.class(id).cloned() else {
+            let Some(class_info) = program.class(id) else {
                 continue;
             };
             for field in &class_info.fields {
@@ -190,7 +192,8 @@ impl Evaluator<'_> {
     }
 
     pub(super) fn static_field(&mut self, class: ClassId, name: &str) -> Option<RuntimeValue> {
-        let core = self.program.class(class)?.clone();
+        let program = self.program;
+        let core = program.class(class)?;
         let field = core
             .fields
             .iter()

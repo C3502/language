@@ -132,10 +132,15 @@ impl Evaluator<'_> {
         finally_body: &[CoreStmt],
     ) -> EvalResult<()> {
         let mut outcome = self.exec_stmts(frame, body);
-        if let Err(Signal::Error(EvalError::Trap(message))) = &outcome {
-            if let Some((local, _name)) = catch_local {
-                let message = message.clone();
-                frame.set_local(local, RuntimeValue::String(message));
+        if let Some((local, _name)) = catch_local {
+            // Only rejected promises (`Throw`) are catchable. Traps are
+            // unrecoverable runtime failures and must bypass `try`/`catch`.
+            let caught = match &outcome {
+                Err(Signal::Throw(value)) => Some(value.clone()),
+                _ => None,
+            };
+            if let Some(value) = caught {
+                frame.set_local(local, value);
                 outcome = self.exec_stmts(frame, catch_body);
             }
         }

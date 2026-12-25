@@ -43,6 +43,13 @@ impl RuntimeObject {
     }
 }
 
+/// Shared mutable sequence handle backing `Array` and `Tuple` values.
+///
+/// Arrays and tuples use reference semantics: copying a `RuntimeValue` copies
+/// the handle, so mutating operations such as `push` and `pop` are visible
+/// through every alias.
+pub type RuntimeArray = Rc<RefCell<Vec<RuntimeValue>>>;
+
 /// Value produced by evaluating Core IR.
 #[derive(Clone, Debug)]
 pub enum RuntimeValue {
@@ -58,10 +65,10 @@ pub enum RuntimeValue {
     Null,
     /// `undefined`.
     Undefined,
-    /// Ordered array value.
-    Array(Vec<RuntimeValue>),
-    /// Fixed tuple value.
-    Tuple(Vec<RuntimeValue>),
+    /// Ordered array value with reference semantics.
+    Array(RuntimeArray),
+    /// Fixed tuple value with reference semantics.
+    Tuple(RuntimeArray),
     /// Tagged or constant enum value.
     Enum {
         /// Enum identity.
@@ -90,6 +97,24 @@ impl RuntimeValue {
     /// Creates an empty shared object.
     pub fn object(class: Option<ClassId>) -> Self {
         Self::Object(Rc::new(RefCell::new(RuntimeObject::new(class))))
+    }
+
+    /// Creates an array value from an owned element list.
+    pub fn array(items: Vec<RuntimeValue>) -> Self {
+        Self::Array(Rc::new(RefCell::new(items)))
+    }
+
+    /// Creates a tuple value from an owned element list.
+    pub fn tuple(items: Vec<RuntimeValue>) -> Self {
+        Self::Tuple(Rc::new(RefCell::new(items)))
+    }
+
+    /// Returns the shared sequence handle when this is an array or tuple.
+    pub fn as_sequence(&self) -> Option<RuntimeArray> {
+        match self {
+            Self::Array(items) | Self::Tuple(items) => Some(Rc::clone(items)),
+            _ => None,
+        }
     }
 
     /// Creates a class-reference marker object.
@@ -203,6 +228,7 @@ impl RuntimeValue {
             Self::Undefined => "undefined".to_string(),
             Self::Array(values) | Self::Tuple(values) => {
                 let items = values
+                    .borrow()
                     .iter()
                     .map(|value| value.stringify())
                     .collect::<Vec<_>>()
@@ -241,7 +267,8 @@ impl RuntimeValue {
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Null, Self::Null) | (Self::Undefined, Self::Undefined) => true,
             (Self::Array(a), Self::Array(b)) | (Self::Tuple(a), Self::Tuple(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.equals(y))
+                // Arrays and tuples are reference types; equality is identity.
+                Rc::ptr_eq(a, b)
             }
             (
                 Self::Enum {
@@ -260,18 +287,8 @@ impl RuntimeValue {
                     && a_payload.len() == b_payload.len()
                     && a_payload.iter().zip(b_payload).all(|(x, y)| x.equals(y))
             }
-            (Self::Object(a), Self::Object(b)) => {
-                if Rc::ptr_eq(a, b) {
-                    return true;
-                }
-                let a = a.borrow();
-                let b = b.borrow();
-                a.class == b.class
-                    && a.fields.len() == b.fields.len()
-                    && a.fields.iter().all(|(name, value)| {
-                        b.fields.get(name).is_some_and(|other| value.equals(other))
-                    })
-            }
+            // Objects are reference types; equality is identity.
+            (Self::Object(a), Self::Object(b)) => Rc::ptr_eq(a, b),
             (
                 Self::Closure {
                     func: a_func,

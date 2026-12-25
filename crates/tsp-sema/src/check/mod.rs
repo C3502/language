@@ -301,7 +301,8 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn check_module(&mut self, module: ModuleId) {
-        let loaded = self.analysis.modules.module(module).clone();
+        let analysis = self.analysis;
+        let loaded = analysis.modules.module(module);
         self.module = module;
         self.module_scope = self.analysis.module_scopes[&module];
         self.type_envs = vec![TypeEnv::new(self.module_scope)];
@@ -349,8 +350,11 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(crate) fn lower_type(&mut self, ty: &TypeNode) -> TypeId {
-        let env = self.current_env().clone();
-        self.lower_type_in(ty, &env)
+        let env = self
+            .type_envs
+            .last()
+            .expect("type environment stack is never empty");
+        self.world.lower(self.analysis, ty, env)
     }
 
     pub(crate) fn lower_type_in(&mut self, ty: &TypeNode, env: &TypeEnv) -> TypeId {

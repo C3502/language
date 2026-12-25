@@ -243,9 +243,12 @@ fn collect_catch_coverage(
         return;
     }
     match &pattern.kind {
-        PatternKind::Ident { .. } | PatternKind::Wildcard | PatternKind::Array { .. } => {
+        PatternKind::Ident { .. } | PatternKind::Wildcard => {
             *catches_all = true;
         }
+        // Array patterns do not cover every rejection shape. In particular a
+        // destructuring pattern must never suppress unhandled rejections.
+        PatternKind::Array { .. } => {}
         PatternKind::Type { name, .. } => {
             if let Some(ty) = context
                 .symbol_at_span(name.span)

@@ -500,7 +500,25 @@ impl<'a> Lexer<'a> {
     }
 
     fn peek_at(&self, n: usize) -> Option<char> {
-        self.text[self.position..].chars().nth(n)
+        let bytes = self.text.as_bytes();
+        let mut position = self.position;
+        let mut remaining = n;
+        while remaining > 0 {
+            let &byte = bytes.get(position)?;
+            if byte < 0x80 {
+                position += 1;
+            } else {
+                let ch = self.text.get(position..)?.chars().next()?;
+                position += ch.len_utf8();
+            }
+            remaining -= 1;
+        }
+        let &byte = bytes.get(position)?;
+        if byte < 0x80 {
+            Some(byte as char)
+        } else {
+            self.text.get(position..)?.chars().next()
+        }
     }
 
     fn advance(&mut self) -> Option<char> {

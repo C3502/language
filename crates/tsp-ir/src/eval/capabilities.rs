@@ -17,6 +17,8 @@ pub struct EvalCapabilities {
     pub allow_io: bool,
     /// Whether `await` and asynchronous execution are permitted.
     pub allow_async: bool,
+    /// Whether reading the system clock (`Date.now`) is permitted.
+    pub allow_time: bool,
     /// Maximum number of evaluator steps before `StepLimitExceeded`.
     pub max_steps: u64,
     /// Maximum nested call depth before `DepthLimitExceeded`.
@@ -32,6 +34,7 @@ impl EvalCapabilities {
             allow_mutation: false,
             allow_io: false,
             allow_async: false,
+            allow_time: false,
             max_steps: 100_000,
             max_call_depth: 256,
         }
@@ -45,6 +48,7 @@ impl EvalCapabilities {
             allow_mutation: true,
             allow_io: false,
             allow_async: false,
+            allow_time: false,
             max_steps: 1_000_000,
             max_call_depth: 512,
         }
@@ -58,6 +62,7 @@ impl EvalCapabilities {
             allow_mutation: true,
             allow_io: true,
             allow_async: true,
+            allow_time: true,
             max_steps: 10_000_000,
             max_call_depth: 1024,
         }

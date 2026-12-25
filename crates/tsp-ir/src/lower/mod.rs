@@ -282,14 +282,13 @@ impl<'a> Lowerer<'a> {
         self.collect_globals();
         self.materialize_default_methods();
 
-        let modules: Vec<LoadedModule> = self
-            .model
+        let model = self.model;
+        let modules: Vec<&LoadedModule> = model
             .modules()
             .iter()
             .filter(|module| !module.is_declaration_file)
-            .cloned()
             .collect();
-        for module in &modules {
+        for &module in &modules {
             self.lower_function_bodies(module);
             self.lower_class_bodies(module);
             self.lower_module_globals_and_init(module);

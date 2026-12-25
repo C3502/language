@@ -125,6 +125,9 @@ pub fn expand_model(model: &SemanticModel) -> ExpandedModel {
     let target = model.modules().target;
     let entry = model.modules().module(model.modules().entry).path.clone();
     let mut current = model.clone();
+    // Expansion diagnostics accumulate across every fixed-point iteration:
+    // re-analyzing a rewritten program must never discard diagnostics that
+    // earlier macro passes already reported.
     let mut diagnostics = Vec::new();
 
     for _ in 0..MAX_MACRO_EXPANSION_DEPTH {

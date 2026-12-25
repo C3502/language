@@ -13,10 +13,95 @@ impl Evaluator<'_> {
 
     pub(super) fn array_method(
         &mut self,
-        items: Vec<RuntimeValue>,
+        receiver: RuntimeArray,
         method: &str,
         args: Vec<RuntimeValue>,
     ) -> EvalResult<RuntimeValue> {
+        match method {
+            "push" => {
+                if !self.capabilities.allow_mutation {
+                    return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
+                }
+                let mut items = receiver.borrow_mut();
+                items.extend(args);
+                Ok(RuntimeValue::Int(items.len() as i64))
+            }
+            "pop" => {
+                if !self.capabilities.allow_mutation {
+                    return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
+                }
+                Ok(receiver
+                    .borrow_mut()
+                    .pop()
+                    .unwrap_or(RuntimeValue::Undefined))
+            }
+            "shift" => {
+                if !self.capabilities.allow_mutation {
+                    return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
+                }
+                let mut items = receiver.borrow_mut();
+                if items.is_empty() {
+                    Ok(RuntimeValue::Undefined)
+                } else {
+                    Ok(items.remove(0))
+                }
+            }
+            "unshift" => {
+                if !self.capabilities.allow_mutation {
+                    return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
+                }
+                let mut items = receiver.borrow_mut();
+                items.splice(0..0, args);
+                Ok(RuntimeValue::Int(items.len() as i64))
+            }
+            "reverse" => {
+                if !self.capabilities.allow_mutation {
+                    return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
+                }
+                receiver.borrow_mut().reverse();
+                Ok(RuntimeValue::Array(receiver))
+            }
+            "sort" => {
+                if !self.capabilities.allow_mutation {
+                    return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
+                }
+                receiver.borrow_mut().sort_by(|left, right| {
+                    left.compare(right)
+                        .unwrap_or_else(|| left.stringify().cmp(&right.stringify()))
+                });
+                Ok(RuntimeValue::Array(receiver))
+            }
+            "splice" => {
+                if !self.capabilities.allow_mutation {
+                    return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
+                }
+                let len = receiver.borrow().len();
+                let start = int_arg(&args, 0, 0)?;
+                let start_index = normalize_array_index(start, len);
+                let delete_count = match args.get(1) {
+                    Some(value) => int_from_value(value)?.max(0) as usize,
+                    None => len.saturating_sub(start_index),
+                };
+                let end = start_index.saturating_add(delete_count).min(len);
+                let additions: Vec<RuntimeValue> = args.into_iter().skip(2).collect();
+                let removed: Vec<RuntimeValue> = receiver
+                    .borrow_mut()
+                    .splice(start_index..end, additions)
+                    .collect();
+                Ok(RuntimeValue::array(removed))
+            }
+            _ => self.array_read_method(receiver, method, args),
+        }
+    }
+
+    /// Snapshot-receiving methods that do not mutate the underlying array.
+    fn array_read_method(
+        &mut self,
+        receiver: RuntimeArray,
+        method: &str,
+        args: Vec<RuntimeValue>,
+    ) -> EvalResult<RuntimeValue> {
+        let items = receiver.borrow().clone();
         match method {
             "slice" => {
                 let start = int_arg(&args, 0, 0)?.max(0) as usize;
@@ -26,19 +111,19 @@ impl Evaluator<'_> {
                 };
                 let start = start.min(items.len());
                 let end = end.min(items.len()).max(start);
-                Ok(RuntimeValue::Array(items[start..end].to_vec()))
+                Ok(RuntimeValue::array(items[start..end].to_vec()))
             }
             "concat" => {
                 let mut result = items;
                 for arg in args {
                     match arg {
                         RuntimeValue::Array(other) | RuntimeValue::Tuple(other) => {
-                            result.extend(other)
+                            result.extend(other.borrow().iter().cloned());
                         }
                         other => result.push(other),
                     }
                 }
-                Ok(RuntimeValue::Array(result))
+                Ok(RuntimeValue::array(result))
             }
             "join" => {
                 let separator = match args.first() {
@@ -51,20 +136,6 @@ impl Evaluator<'_> {
                     .collect::<Vec<_>>()
                     .join(&separator);
                 Ok(RuntimeValue::String(text))
-            }
-            "push" => {
-                if !self.capabilities.allow_mutation {
-                    return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
-                }
-                let mut result = items;
-                result.extend(args);
-                Ok(RuntimeValue::Int(result.len() as i64))
-            }
-            "pop" => {
-                if !self.capabilities.allow_mutation {
-                    return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
-                }
-                Ok(items.last().cloned().unwrap_or(RuntimeValue::Undefined))
             }
             "includes" => {
                 let needle = args.first().cloned().unwrap_or(RuntimeValue::Undefined);
@@ -92,7 +163,7 @@ impl Evaluator<'_> {
                                 vec![item, RuntimeValue::Int(index as i64)],
                             )?);
                         }
-                        Ok(RuntimeValue::Array(mapped))
+                        Ok(RuntimeValue::array(mapped))
                     }
                     "filter" => {
                         let mut kept = Vec::new();
@@ -105,7 +176,7 @@ impl Evaluator<'_> {
                                 kept.push(item);
                             }
                         }
-                        Ok(RuntimeValue::Array(kept))
+                        Ok(RuntimeValue::array(kept))
                     }
                     "forEach" => {
                         for (index, item) in items.into_iter().enumerate() {
@@ -133,17 +204,17 @@ impl Evaluator<'_> {
                 }
                 Ok(accumulator)
             }
-            "toString" => Ok(RuntimeValue::String(RuntimeValue::Array(items).stringify())),
+            "toString" => Ok(RuntimeValue::String(
+                RuntimeValue::Array(Rc::clone(&receiver)).stringify(),
+            )),
             "iterator" | "values" => {
                 let mut object = RuntimeObject::new(None);
-                object.set("__iterator_source", RuntimeValue::Array(items));
+                object.set("__iterator_source", RuntimeValue::Array(receiver));
                 object.set("__iterator_index", RuntimeValue::Int(0));
                 object.set("__iterator_done", RuntimeValue::Bool(false));
-                Ok(RuntimeValue::Object(std::rc::Rc::new(
-                    std::cell::RefCell::new(object),
-                )))
+                Ok(RuntimeValue::Object(Rc::new(RefCell::new(object))))
             }
-            "keys" => Ok(RuntimeValue::Array(
+            "keys" => Ok(RuntimeValue::array(
                 (0..items.len())
                     .map(|index| RuntimeValue::Int(index as i64))
                     .collect(),
@@ -238,13 +309,13 @@ impl Evaluator<'_> {
                     .unwrap_or(RuntimeValue::Undefined)
                     .stringify();
                 if separator.is_empty() {
-                    Ok(RuntimeValue::Array(
+                    Ok(RuntimeValue::array(
                         text.chars()
                             .map(|ch| RuntimeValue::String(ch.to_string()))
                             .collect(),
                     ))
                 } else {
-                    Ok(RuntimeValue::Array(
+                    Ok(RuntimeValue::array(
                         text.split(&separator)
                             .map(|part| RuntimeValue::String(part.to_string()))
                             .collect(),
@@ -259,7 +330,7 @@ impl Evaluator<'_> {
                 let mut object = RuntimeObject::new(None);
                 object.set(
                     "__iterator_source",
-                    RuntimeValue::Array(
+                    RuntimeValue::array(
                         text.chars()
                             .map(|ch| RuntimeValue::String(ch.to_string()))
                             .collect(),
@@ -395,11 +466,13 @@ impl Evaluator<'_> {
             object.set("__iterator_index", RuntimeValue::Int(index + 1));
             (source, index)
         };
-        let items = match source {
-            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items,
-            _ => Vec::new(),
+        let item = match &source {
+            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+                items.borrow().get(index as usize).cloned()
+            }
+            _ => None,
         };
-        if let Some(item) = items.get(index as usize).cloned() {
+        if let Some(item) = item {
             Ok(Some(RuntimeValue::Enum {
                 enum_id: ITERATOR_RESULT_ENUM,
                 variant: 0,
@@ -412,5 +485,13 @@ impl Evaluator<'_> {
                 payload: vec![RuntimeValue::Undefined],
             }))
         }
+    }
+}
+
+fn normalize_array_index(index: i64, len: usize) -> usize {
+    if index < 0 {
+        (len as i64 + index).max(0) as usize
+    } else {
+        (index as usize).min(len)
     }
 }

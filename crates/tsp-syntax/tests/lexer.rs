@@ -576,7 +576,7 @@ fn string_literal_line_continuations_are_rejected() {
             1,
             "expected one diagnostic for {source:?}, got {diagnostics:?}"
         );
-        assert_eq!(diagnostics[0].code, Some("E1012"));
+        assert_eq!(diagnostics[0].code.as_deref(), Some("E1012"));
         assert_eq!(recovered_kinds(source), [TokenKind::StringLiteral]);
     }
 }
@@ -601,7 +601,7 @@ fn invalid_string_escapes_report_e1012() {
             1,
             "expected one diagnostic for {source:?}, got {diagnostics:?}"
         );
-        assert_eq!(diagnostics[0].code, Some("E1012"));
+        assert_eq!(diagnostics[0].code.as_deref(), Some("E1012"));
         assert!(
             diagnostics[0].message.contains(needle),
             "diagnostic for {source:?} should mention {needle:?}, got {:?}",
@@ -637,6 +637,7 @@ fn every_lexer_diagnostic_carries_an_e1xxx_code() {
         for diagnostic in diagnostics {
             let code = diagnostic
                 .code
+                .as_deref()
                 .unwrap_or_else(|| panic!("missing code for {input:?}: {diagnostic:?}"));
             assert!(
                 code.starts_with("E10"),
@@ -651,7 +652,7 @@ fn regex_errors_carry_e1016() {
     for (text, offset) in [("/", 0), ("//", 0), ("/[a/", 0), ("/a/z", 0), ("/a/gg", 0)] {
         let diagnostic = regex_error(text, offset);
         assert_eq!(
-            diagnostic.code,
+            diagnostic.code.as_deref(),
             Some("E1016"),
             "regex error for {text:?}: {diagnostic:?}"
         );

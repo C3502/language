@@ -298,12 +298,12 @@ function main(): Int {
     let diagnostics = &macos.diagnostics;
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].severity, Severity::Warning);
-    assert_eq!(diagnostics[0].code, Some("W042"));
+    assert_eq!(diagnostics[0].code.as_deref(), Some("W042"));
     assert_eq!(diagnostics[0].message, "macro warning");
     assert!(macos
         .all_diagnostics()
         .iter()
-        .any(|diag| diag.code == Some("W042")));
+        .any(|diag| diag.code.as_deref() == Some("W042")));
 
     assert!(entry_source(&macos).contains("return 1"));
     assert!(entry_source(&linux).contains("return 2"));
@@ -334,7 +334,7 @@ function start(): Int { return 0 }
     let limit = expanded
         .diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == Some("E5001"))
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("E5001"))
         .expect("recursion limit diagnostic");
     assert_eq!(limit.severity, Severity::Error);
     assert!(limit.message.contains("maximum recursion depth"));

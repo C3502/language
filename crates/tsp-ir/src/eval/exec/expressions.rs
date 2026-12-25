@@ -59,10 +59,10 @@ impl Evaluator<'_> {
                 optional,
             } => self.eval_index_get(frame, object, index, *optional),
             CoreExprKind::MakeArray(elements) => {
-                Ok(RuntimeValue::Array(self.eval_args(frame, elements)?))
+                Ok(RuntimeValue::array(self.eval_args(frame, elements)?))
             }
             CoreExprKind::MakeTuple { elements, .. } => {
-                Ok(RuntimeValue::Tuple(self.eval_args(frame, elements)?))
+                Ok(RuntimeValue::tuple(self.eval_args(frame, elements)?))
             }
             CoreExprKind::MakeClosure { func, captures } => {
                 let mut values = Vec::with_capacity(captures.len());
@@ -132,9 +132,7 @@ impl Evaluator<'_> {
                 let value = self.eval_expr(frame, value)?;
                 match value {
                     RuntimeValue::PromiseResolved(value) => Ok(*value),
-                    RuntimeValue::PromiseRejected(reason) => {
-                        Err(Signal::Error(EvalError::Trap(reason.stringify())))
-                    }
+                    RuntimeValue::PromiseRejected(reason) => Err(Signal::Throw(*reason)),
                     other => Ok(other),
                 }
             }
@@ -147,7 +145,7 @@ impl Evaluator<'_> {
                     if *delegate {
                         match &value {
                             RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
-                                yields.extend(items.iter().cloned());
+                                yields.extend(items.borrow().iter().cloned());
                             }
                             other => yields.push(other.clone()),
                         }
