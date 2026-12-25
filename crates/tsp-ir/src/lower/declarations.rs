@@ -9,6 +9,7 @@ use super::Lowerer;
 
 impl Lowerer<'_> {
     pub(crate) fn index_symbols(&mut self) {
+        self.enum_parents = build_enum_parents(self.model.symbols());
         let symbols = self.model.symbols();
         for symbol in symbols.iter_symbols() {
             self.span_symbols
@@ -35,20 +36,7 @@ impl Lowerer<'_> {
 
     /// Finds the parent enum symbol of an `EnumMember` symbol.
     pub(crate) fn enum_parent_of(&self, member: SymbolId) -> Option<SymbolId> {
-        let symbols = self.model.symbols();
-        for symbol in symbols.iter_symbols() {
-            if symbol.kind != SymbolKind::Enum {
-                continue;
-            }
-            let Some(scope) = symbol.namespace_scope else {
-                continue;
-            };
-            let scope = symbols.scope(scope);
-            if scope.value_bindings.values().any(|id| *id == member) {
-                return Some(symbol.id);
-            }
-        }
-        None
+        self.enum_parents.get(&member).copied()
     }
 
     pub(crate) fn enum_variant_index(&self, enum_symbol: SymbolId, name: &str) -> Option<usize> {
@@ -233,22 +221,38 @@ impl Lowerer<'_> {
     }
 
     pub(crate) fn index_enum_variants(&mut self) {
-        let symbols: Vec<tsp_sema::symbol::Symbol> =
-            self.model.symbols().iter_symbols().cloned().collect();
-        for symbol in symbols {
-            if symbol.kind != SymbolKind::EnumMember {
-                continue;
-            }
-            let Some(enum_symbol) = self.enum_parent_of(symbol.id) else {
-                continue;
-            };
-            let Some(enum_id) = self.enum_ids.get(&enum_symbol).copied() else {
-                continue;
-            };
-            let Some(index) = self.enum_variant_index(enum_symbol, &symbol.name) else {
-                continue;
-            };
-            self.enum_variant_ids.insert(symbol.id, (enum_id, index));
+        let updates: Vec<(SymbolId, (EnumId, usize))> = {
+            let symbols = self.model.symbols();
+            symbols
+                .iter_symbols()
+                .filter(|symbol| symbol.kind == SymbolKind::EnumMember)
+                .filter_map(|symbol| {
+                    let enum_symbol = self.enum_parent_of(symbol.id)?;
+                    let enum_id = *self.enum_ids.get(&enum_symbol)?;
+                    let index = self.enum_variant_index(enum_symbol, &symbol.name)?;
+                    Some((symbol.id, (enum_id, index)))
+                })
+                .collect()
+        };
+        for (symbol, entry) in updates {
+            self.enum_variant_ids.insert(symbol, entry);
         }
     }
+}
+
+/// Maps every enum member symbol to its declaring enum symbol in one pass.
+fn build_enum_parents(symbols: &tsp_sema::SymbolTable) -> HashMap<SymbolId, SymbolId> {
+    let mut parents = HashMap::new();
+    for symbol in symbols.iter_symbols() {
+        if symbol.kind != SymbolKind::Enum {
+            continue;
+        }
+        let Some(scope) = symbol.namespace_scope else {
+            continue;
+        };
+        for &member in symbols.scope(scope).value_bindings.values() {
+            parents.entry(member).or_insert(symbol.id);
+        }
+    }
+    parents
 }

@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::sync::Arc;
 
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, SourceId, SourceMap, Span};
 use tsp_syntax::ast::{
@@ -17,7 +18,8 @@ use tsp_syntax::ast::{
 };
 use tsp_syntax::parse;
 
-use crate::stdlib::{is_std_specifier, std_source};
+use crate::stdlib::is_std_specifier;
+use crate::stdlib_cache::{cached_stdlib, CachedStdlib};
 use crate::target::{filter_source_file, CompilationTarget};
 
 /// Stable identity of a loaded module.
@@ -82,7 +84,7 @@ pub struct LoadedModule {
     pub is_stdlib: bool,
     pub is_declaration_file: bool,
     pub source_id: SourceId,
-    pub ast: SourceFile,
+    pub ast: Arc<SourceFile>,
 }
 
 /// The complete module graph for one analysis run.
@@ -193,9 +195,10 @@ impl ModuleGraph {
     }
 }
 
-struct Request {
-    specifier: String,
-    span: Span,
+#[derive(Clone, Debug)]
+pub(crate) struct Request {
+    pub(crate) specifier: String,
+    pub(crate) span: Span,
 }
 
 struct Loader<'a> {
@@ -206,35 +209,55 @@ struct Loader<'a> {
     diagnostics: DiagnosticBag,
     by_key: HashMap<String, ModuleId>,
     target: CompilationTarget,
+    stdlib: Arc<CachedStdlib>,
+    requests: Vec<Vec<Request>>,
 }
 
 impl<'a> Loader<'a> {
     fn new(fs: &'a dyn ModuleSource, target: CompilationTarget) -> Self {
+        let stdlib = cached_stdlib(target);
+        let sources = stdlib.sources.clone();
         Self {
             fs,
             modules: Vec::new(),
             dependencies: Vec::new(),
-            sources: SourceMap::new(),
+            sources,
             diagnostics: DiagnosticBag::new(),
             by_key: HashMap::new(),
             target,
+            stdlib,
+            requests: Vec::new(),
         }
     }
 
     fn load_std(&mut self, specifier: &str) -> Option<ModuleId> {
-        let (path, source) = std_source(specifier)?;
-        Some(self.intern(
-            format!("std:{specifier}"),
-            specifier,
-            path,
-            source.to_string(),
-            true,
-        ))
+        let key = format!("std:{specifier}");
+        if let Some(&id) = self.by_key.get(&key) {
+            return Some(id);
+        }
+        let module = self.stdlib.module(specifier)?;
+        for diagnostic in &module.diagnostics {
+            self.diagnostics.push(diagnostic.clone());
+        }
+        let id = ModuleId(self.modules.len() as u32);
+        self.modules.push(LoadedModule {
+            id,
+            specifier: specifier.to_string(),
+            path: module.path.to_string(),
+            is_stdlib: true,
+            is_declaration_file: module.path.ends_with(".d.tsp"),
+            source_id: module.source_id,
+            ast: Arc::clone(&module.ast),
+        });
+        self.dependencies.push(Vec::new());
+        self.requests.push(module.requests.clone());
+        self.by_key.insert(key, id);
+        Some(id)
     }
 
     fn load_entry(&mut self, entry: &str) -> ModuleId {
         match self.fs.read_module(entry) {
-            Some(text) => self.intern(format!("file:{entry}"), entry, entry, text, false),
+            Some(text) => self.intern(format!("file:{entry}"), entry, entry, text),
             None => self.load_missing(
                 entry,
                 format!("cannot resolve entry module `{entry}`"),
@@ -252,44 +275,35 @@ impl<'a> Loader<'a> {
     }
 
     fn load_missing(&mut self, path: &str, message: String, label: &str) -> ModuleId {
-        let id = self.intern(format!("file:{path}"), path, path, String::new(), false);
+        let id = self.intern(format!("file:{path}"), path, path, String::new());
         let source_id = self.modules[id.0 as usize].source_id;
         self.diagnostics
             .push(Diagnostic::error(message).with_primary(Span::empty(source_id, 0), label));
         id
     }
 
-    fn intern(
-        &mut self,
-        key: String,
-        specifier: &str,
-        path: &str,
-        text: String,
-        is_stdlib: bool,
-    ) -> ModuleId {
+    fn intern(&mut self, key: String, specifier: &str, path: &str, text: String) -> ModuleId {
         if let Some(&id) = self.by_key.get(&key) {
             return id;
         }
         let source_id = self.sources.add_file(path.to_string(), text);
         let result = parse(source_id, self.sources.get(source_id).text());
         self.diagnostics.extend(result.diagnostics);
-        let (ast, conditional_diagnostics) = if is_stdlib {
-            (result.file, DiagnosticBag::new())
-        } else {
-            filter_source_file(&result.file, self.target)
-        };
+        let (ast, conditional_diagnostics) = filter_source_file(&result.file, self.target);
         self.diagnostics.extend(conditional_diagnostics);
+        let requests = collect_requests(&ast);
         let id = ModuleId(self.modules.len() as u32);
         self.modules.push(LoadedModule {
             id,
             specifier: specifier.to_string(),
             path: path.to_string(),
-            is_stdlib,
+            is_stdlib: false,
             is_declaration_file: path.ends_with(".d.tsp"),
             source_id,
-            ast,
+            ast: Arc::new(ast),
         });
         self.dependencies.push(Vec::new());
+        self.requests.push(requests);
         self.by_key.insert(key, id);
         id
     }
@@ -301,7 +315,7 @@ impl<'a> Loader<'a> {
             queue.push_back(entry_id);
         }
         while let Some(id) = queue.pop_front() {
-            let requests = collect_requests(&self.modules[id.0 as usize].ast);
+            let requests = self.requests[id.0 as usize].clone();
             for request in requests {
                 let Some(target) = self.resolve_request(id, &request) else {
                     continue;
@@ -342,7 +356,7 @@ impl<'a> Loader<'a> {
         for candidate in candidate_paths(base, specifier) {
             if let Some(text) = self.fs.read_module(&candidate) {
                 let key = format!("file:{candidate}");
-                return Some(self.intern(key, specifier, &candidate, text, false));
+                return Some(self.intern(key, specifier, &candidate, text));
             }
         }
         self.diagnostics.push(
@@ -410,7 +424,7 @@ fn normalize_path(base_dir: &str, specifier: &str) -> String {
     }
 }
 
-fn collect_requests(ast: &SourceFile) -> Vec<Request> {
+pub(crate) fn collect_requests(ast: &SourceFile) -> Vec<Request> {
     let mut requests = Vec::new();
     for item in &ast.items {
         match item {

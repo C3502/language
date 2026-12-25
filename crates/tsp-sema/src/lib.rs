@@ -22,6 +22,7 @@ mod exports;
 mod link;
 mod references;
 mod resolve;
+mod stdlib_cache;
 mod types;
 
 pub use check::{

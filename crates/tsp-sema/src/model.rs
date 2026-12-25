@@ -11,16 +11,19 @@ mod query;
 mod walk;
 
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::io;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use tsp_diagnostics::{Diagnostic, SourceMap, Span};
+use tsp_diagnostics::{Diagnostic, SourceId, SourceMap, Span};
 use tsp_syntax::ast::NodeId;
 
 use crate::module_graph::{DiskFs, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
 use crate::symbol::{SymbolId, SymbolKind, SymbolTable};
 use crate::target::CompilationTarget;
 use crate::ty::{NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
+use query::SourceQueryIndex;
 
 pub use crate::check::ResolvedCall;
 pub use crate::check::TypeCheckResult;
@@ -49,6 +52,7 @@ pub struct SemanticModel {
     world: TypeWorld,
     checked: TypeCheckResult,
     flow: FlowCheckResult,
+    query_cache: Arc<Mutex<HashMap<SourceId, Arc<SourceQueryIndex>>>>,
 }
 
 impl SemanticModel {
@@ -113,6 +117,7 @@ impl SemanticModel {
             world,
             checked,
             flow,
+            query_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 

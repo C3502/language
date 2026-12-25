@@ -4,6 +4,7 @@
 //! and generic defaults expand with cycle and depth guards. Indexed access,
 //! conditional types, `infer`, and `typeof` lower into the arena.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, Span};
@@ -60,25 +61,18 @@ impl TypeEnv {
 pub struct TypeLowerer<'a> {
     pub(crate) analysis: &'a NameAnalysis,
     pub(crate) world: &'a mut TypeWorld,
-    pub(crate) decls: HashMap<(ModuleId, NodeId), DeclRef<'a>>,
+    /// Declaration index built only when alias or type-block expansion needs it.
+    pub(crate) decls: OnceCell<HashMap<(ModuleId, NodeId), DeclRef<'a>>>,
     pub(crate) active: Vec<(SymbolId, Vec<TypeId>)>,
     pub(crate) depth: u32,
     pub(crate) pending_return: Option<TypeId>,
 }
 impl<'a> TypeLowerer<'a> {
     pub fn new(analysis: &'a NameAnalysis, world: &'a mut TypeWorld) -> Self {
-        let mut decls = HashMap::new();
-        for m in analysis.modules.iter() {
-            for i in &m.ast.items {
-                if let ModuleItem::Statement(s) = i {
-                    index_statement(s, m.id, &mut decls);
-                }
-            }
-        }
         Self {
             analysis,
             world,
-            decls,
+            decls: OnceCell::new(),
             active: Vec::new(),
             depth: 0,
             pending_return: None,
@@ -86,7 +80,18 @@ impl<'a> TypeLowerer<'a> {
     }
     pub(crate) fn decl_ref(&self, symbol: SymbolId) -> Option<DeclRef<'a>> {
         let info = self.analysis.symbols.symbol(symbol);
-        self.decls.get(&(info.module, info.decl_node?)).copied()
+        let decls = self.decls.get_or_init(|| {
+            let mut decls = HashMap::new();
+            for module in self.analysis.modules.iter() {
+                for item in &module.ast.items {
+                    if let ModuleItem::Statement(statement) = item {
+                        index_statement(statement, module.id, &mut decls);
+                    }
+                }
+            }
+            decls
+        });
+        decls.get(&(info.module, info.decl_node?)).copied()
     }
     pub(crate) fn type_scope_for_params(
         &self,

@@ -1,12 +1,16 @@
 //! Position-based symbol and type queries for [`super::SemanticModel`].
 //!
-//! Inputs are a source file and byte offset. The walker finds the smallest
-//! containing declaration or reference span for [`SemanticModel::symbol_at`],
-//! and the smallest typed expression span, falling back to the symbol type,
-//! for [`SemanticModel::type_at`].
+//! Inputs are a source file and byte offset. Queries are answered from a lazy
+//! per-source index built once on first use: spans are sorted by
+//! `(start, length)` with a prefix maximum of span ends, so containment
+//! lookups run in `O(log N + k)` instead of scanning every symbol, reference,
+//! and AST node on each query. The winning span is always the strictly
+//! narrowest containing span, matching the original linear scan.
+
+use std::sync::Arc;
 
 use tsp_diagnostics::{SourceId, Span};
-use tsp_syntax::ast::{Expr, Pattern, PatternKind, TypeKind, TypeNode, TypeQuery};
+use tsp_syntax::ast::{Expr, ExprKind, Pattern, PatternKind, TypeKind, TypeNode, TypeQuery};
 
 use crate::symbol::SymbolId;
 use crate::ty::TypeId;
@@ -18,103 +22,219 @@ use super::SemanticModel;
 impl SemanticModel {
     /// Finds the innermost symbol referenced or declared at a byte `offset`.
     pub fn symbol_at(&self, source: SourceId, offset: u32) -> Option<SymbolId> {
-        let mut best: Option<(u32, SymbolId)> = None;
-        for symbol in self.analysis.symbols.iter_symbols() {
-            let span = symbol.decl_span;
-            if span.source != source || !span_contains(span, offset) {
-                continue;
-            }
-            consider_span(&mut best, span, symbol.id);
-        }
-        for (&span, &symbol) in &self.analysis.span_refs {
-            if span.source != source || !span_contains(span, offset) {
-                continue;
-            }
-            consider_span(&mut best, span, symbol);
-        }
-        let mut visitor = SymbolVisitor {
-            analysis: &self.analysis,
-            source,
-            offset,
-            best,
-        };
-        if let Some(module) = self
-            .analysis
-            .modules
-            .iter()
-            .find(|module| module.source_id == source)
-        {
-            walk::walk_source_file(&mut visitor, &module.ast);
-        }
-        visitor.best.map(|(_, symbol)| symbol)
+        self.source_index(source).symbol_at(offset)
     }
 
     /// Finds the innermost expression type or symbol type at a byte `offset`.
     pub fn type_at(&self, source: SourceId, offset: u32) -> Option<TypeId> {
-        let mut visitor = TypeVisitor {
-            checked: &self.checked,
+        let index = self.source_index(source);
+        if let Some(ty) = index.type_at(offset) {
+            return Some(ty);
+        }
+        let symbol = index.symbol_at(offset)?;
+        self.type_of_symbol(symbol)
+    }
+
+    /// Returns the cached index for `source`, building it on first use.
+    fn source_index(&self, source: SourceId) -> Arc<SourceQueryIndex> {
+        let mut cache = self
+            .query_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(index) = cache.get(&source) {
+            return Arc::clone(index);
+        }
+        let index = Arc::new(SourceQueryIndex::build(
+            &self.analysis,
+            &self.checked,
             source,
-            offset,
-            best: None,
-        };
-        if let Some(module) = self
-            .analysis
+        ));
+        cache.insert(source, Arc::clone(&index));
+        index
+    }
+}
+
+/// One span-backed value in a [`SpanIndex`].
+struct SpanEntry<T> {
+    start: u32,
+    end: u32,
+    /// Collection order, used to break equal-length ties like the original scan.
+    priority: u32,
+    value: T,
+}
+
+impl<T> SpanEntry<T> {
+    fn new(span: Span, priority: u32, value: T) -> Self {
+        Self {
+            start: span.start,
+            end: span.end,
+            priority,
+            value,
+        }
+    }
+}
+
+/// Sorted span table with a prefix maximum of effective ends.
+struct SpanIndex<T> {
+    entries: Vec<SpanEntry<T>>,
+    max_end: Vec<u32>,
+}
+
+impl<T: Copy> SpanIndex<T> {
+    fn new(mut entries: Vec<SpanEntry<T>>) -> Self {
+        entries.sort_by_key(|entry| (entry.start, entry.end - entry.start));
+        let mut max_end = Vec::with_capacity(entries.len());
+        let mut running = 0u32;
+        for entry in &entries {
+            running = running.max(effective_end(entry.start, entry.end));
+            max_end.push(running);
+        }
+        Self { entries, max_end }
+    }
+
+    /// Returns the narrowest span containing `offset`.
+    fn lookup(&self, offset: u32) -> Option<T> {
+        let limit = self.entries.partition_point(|entry| entry.start <= offset);
+        let mut best: Option<(u32, u32, T)> = None;
+        let mut index = limit;
+        while index > 0 {
+            index -= 1;
+            if self.max_end[index] <= offset {
+                break;
+            }
+            let entry = &self.entries[index];
+            if !span_contains(entry.start, entry.end, offset) {
+                continue;
+            }
+            let candidate = (entry.end - entry.start, entry.priority, entry.value);
+            match best {
+                Some((best_len, best_priority, _))
+                    if (best_len, best_priority) <= (candidate.0, candidate.1) => {}
+                _ => best = Some(candidate),
+            }
+        }
+        best.map(|(_, _, value)| value)
+    }
+}
+
+/// Per-source symbol and expression-type indexes.
+pub(super) struct SourceQueryIndex {
+    symbols: SpanIndex<SymbolId>,
+    types: SpanIndex<TypeId>,
+}
+
+impl SourceQueryIndex {
+    fn build(analysis: &NameAnalysis, checked: &TypeCheckResult, source: SourceId) -> Self {
+        let mut symbol_entries = Vec::new();
+        let mut symbol_priority = 0u32;
+        for symbol in analysis.symbols.iter_symbols() {
+            if symbol.decl_span.source == source {
+                symbol_entries.push(SpanEntry::new(symbol.decl_span, symbol_priority, symbol.id));
+                symbol_priority += 1;
+            }
+        }
+        for (&span, &symbol) in &analysis.span_refs {
+            if span.source == source {
+                symbol_entries.push(SpanEntry::new(span, symbol_priority, symbol));
+                symbol_priority += 1;
+            }
+        }
+
+        let mut type_entries = Vec::new();
+        let mut type_priority = 0u32;
+        if let Some(module) = analysis
             .modules
             .iter()
             .find(|module| module.source_id == source)
         {
+            let mut visitor = IndexVisitor {
+                analysis,
+                checked,
+                source,
+                symbol_entries: &mut symbol_entries,
+                symbol_priority: &mut symbol_priority,
+                type_entries: &mut type_entries,
+                type_priority: &mut type_priority,
+            };
             walk::walk_source_file(&mut visitor, &module.ast);
         }
-        if let Some((_, ty)) = visitor.best {
-            return Some(ty);
+
+        Self {
+            symbols: SpanIndex::new(symbol_entries),
+            types: SpanIndex::new(type_entries),
         }
-        let symbol = self.symbol_at(source, offset)?;
-        self.type_of_symbol(symbol)
+    }
+
+    fn symbol_at(&self, offset: u32) -> Option<SymbolId> {
+        self.symbols.lookup(offset)
+    }
+
+    fn type_at(&self, offset: u32) -> Option<TypeId> {
+        self.types.lookup(offset)
     }
 }
 
-fn span_contains(span: Span, offset: u32) -> bool {
-    if span.is_empty() {
-        return offset == span.start;
-    }
-    span.start <= offset && offset < span.end
-}
-
-fn consider_span(best: &mut Option<(u32, SymbolId)>, span: Span, symbol: SymbolId) {
-    let len = span.len();
-    match best {
-        Some((best_len, _)) if *best_len <= len => {}
-        _ => *best = Some((len, symbol)),
+/// `end` adjusted so empty spans still match exactly at their start offset.
+fn effective_end(start: u32, end: u32) -> u32 {
+    if end > start {
+        end
+    } else {
+        start.saturating_add(1)
     }
 }
 
-struct SymbolVisitor<'a> {
+fn span_contains(start: u32, end: u32, offset: u32) -> bool {
+    if end == start {
+        offset == start
+    } else {
+        start <= offset && offset < end
+    }
+}
+
+struct IndexVisitor<'a> {
     analysis: &'a NameAnalysis,
+    checked: &'a TypeCheckResult,
     source: SourceId,
-    offset: u32,
-    best: Option<(u32, SymbolId)>,
+    symbol_entries: &'a mut Vec<SpanEntry<SymbolId>>,
+    symbol_priority: &'a mut u32,
+    type_entries: &'a mut Vec<SpanEntry<TypeId>>,
+    type_priority: &'a mut u32,
 }
 
-impl SymbolVisitor<'_> {
-    fn consider(&mut self, span: Span, symbol: SymbolId) {
-        if span.source != self.source || !span_contains(span, self.offset) {
+impl IndexVisitor<'_> {
+    fn consider_symbol(&mut self, span: Span, symbol: SymbolId) {
+        if span.source != self.source {
             return;
         }
-        consider_span(&mut self.best, span, symbol);
+        self.symbol_entries
+            .push(SpanEntry::new(span, *self.symbol_priority, symbol));
+        *self.symbol_priority += 1;
+    }
+
+    fn consider_type(&mut self, span: Span, ty: TypeId) {
+        if span.source != self.source {
+            return;
+        }
+        self.type_entries
+            .push(SpanEntry::new(span, *self.type_priority, ty));
+        *self.type_priority += 1;
     }
 }
 
-impl AstVisitor for SymbolVisitor<'_> {
+impl AstVisitor for IndexVisitor<'_> {
     fn expr(&mut self, expr: &Expr) {
+        if let Some(&ty) = self.checked.expr_types.get(&expr.id) {
+            self.consider_type(expr.span, ty);
+        }
         match &expr.kind {
-            tsp_syntax::ast::ExprKind::Ident(ident) => {
+            ExprKind::Ident(ident) => {
                 if let Some(&symbol) = self.analysis.value_refs.get(&expr.id) {
-                    self.consider(ident.span, symbol);
+                    self.consider_symbol(ident.span, symbol);
                 }
             }
-            tsp_syntax::ast::ExprKind::Member { property, .. } => {
+            ExprKind::Member { property, .. } => {
                 if let Some(&symbol) = self.analysis.value_refs.get(&expr.id) {
-                    self.consider(property.span, symbol);
+                    self.consider_symbol(property.span, symbol);
                 }
             }
             _ => {}
@@ -135,7 +255,7 @@ impl AstVisitor for SymbolVisitor<'_> {
             .or_else(|| self.analysis.value_refs.get(&ty.id))
             .copied();
         if let Some(symbol) = symbol {
-            self.consider(span, symbol);
+            self.consider_symbol(span, symbol);
         }
     }
 
@@ -148,31 +268,7 @@ impl AstVisitor for SymbolVisitor<'_> {
             _ => return,
         };
         if let Some(&symbol) = self.analysis.value_refs.get(&pattern.id) {
-            self.consider(span, symbol);
-        }
-    }
-}
-
-struct TypeVisitor<'a> {
-    checked: &'a TypeCheckResult,
-    source: SourceId,
-    offset: u32,
-    best: Option<(u32, TypeId)>,
-}
-
-impl AstVisitor for TypeVisitor<'_> {
-    fn expr(&mut self, expr: &Expr) {
-        let span = expr.span;
-        if span.source != self.source || !span_contains(span, self.offset) {
-            return;
-        }
-        let Some(&ty) = self.checked.expr_types.get(&expr.id) else {
-            return;
-        };
-        let len = span.len();
-        match self.best {
-            Some((best_len, _)) if best_len <= len => {}
-            _ => self.best = Some((len, ty)),
+            self.consider_symbol(span, symbol);
         }
     }
 }
