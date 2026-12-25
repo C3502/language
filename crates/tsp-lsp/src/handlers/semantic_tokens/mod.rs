@@ -55,6 +55,7 @@ pub fn semantic_tokens_full(workspace: &mut Workspace, params: &Value) -> Value 
     let Some(path) = workspace.path(uri).map(str::to_string) else {
         return empty();
     };
+    let is_stdlib_doc = crate::stdlib::is_stdlib_file(workspace.stdlib_dir(), &path);
     let Some(text) = workspace.text(uri).map(str::to_string) else {
         return empty();
     };
@@ -79,7 +80,16 @@ pub fn semantic_tokens_full(workspace: &mut Workspace, params: &Value) -> Value 
         })
         .collect();
     let classifier = Classifier::new(
-        model, expanded, &cache, &index, module.id, source_id, &path, &text, &tokens,
+        model,
+        expanded,
+        &cache,
+        &index,
+        module.id,
+        source_id,
+        is_stdlib_doc,
+        &path,
+        &text,
+        &tokens,
     );
 
     let line_index = cached_line_index.unwrap_or_else(|| LineIndex::new(&text));

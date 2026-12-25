@@ -21,6 +21,27 @@ pub fn normalize_dir(dir: PathBuf) -> PathBuf {
     std::fs::canonicalize(&dir).unwrap_or(dir)
 }
 
+/// Returns whether `file_path` belongs to the local standard library.
+///
+/// Disk paths are compared after canonicalization so symlinked checkouts such
+/// as `packages/stdlib/std/index.d.tsp` are recognized. Virtual module paths
+/// (`std/<name>.d.tsp`) are accepted directly.
+pub fn is_stdlib_file(stdlib_dir: Option<&Path>, file_path: &str) -> bool {
+    if !file_path.ends_with(".d.tsp") {
+        return false;
+    }
+    let path = Path::new(file_path);
+    if !path.is_absolute() {
+        return path.starts_with("std");
+    }
+    let Some(dir) = stdlib_dir else {
+        return false;
+    };
+    let dir = normalize_dir(dir.to_path_buf());
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    path.starts_with(&dir)
+}
+
 /// Parses `--stdlib-dir <path>` and `--stdlib-dir=<path>` from CLI arguments.
 pub fn parse_stdlib_dir_args<I>(args: I) -> Option<PathBuf>
 where
@@ -117,6 +138,46 @@ mod tests {
         let nested = root.join("nested");
         fs::create_dir_all(&nested).expect("create nested");
         assert_eq!(probe_root_dir(&nested), Some(normalize_dir(stdlib.clone())));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_stdlib_files_through_normal_and_symlink_paths() {
+        let root = std::env::temp_dir().join(format!("tsp-lsp-stdlib-file-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let stdlib = root.join("stdlib");
+        let index = stdlib.join("std/index.d.tsp");
+        fs::create_dir_all(index.parent().expect("index parent")).expect("create stdlib/std");
+        fs::write(&index, "// index\n").expect("write index");
+        let normalized = normalize_dir(stdlib.clone());
+
+        assert!(is_stdlib_file(
+            Some(&normalized),
+            index.to_string_lossy().as_ref()
+        ));
+        assert!(is_stdlib_file(Some(&normalized), "std/index.d.tsp"));
+        assert!(is_stdlib_file(None, "std/index.d.tsp"));
+        assert!(!is_stdlib_file(
+            Some(&normalized),
+            root.join("src/main.tsp").to_string_lossy().as_ref()
+        ));
+        assert!(!is_stdlib_file(None, index.to_string_lossy().as_ref()));
+
+        #[cfg(unix)]
+        {
+            let link = root.join("linked-stdlib");
+            std::os::unix::fs::symlink(&stdlib, &link).expect("symlink stdlib");
+            let linked_index = link.join("std/index.d.tsp");
+            assert!(is_stdlib_file(
+                Some(&normalized),
+                linked_index.to_string_lossy().as_ref()
+            ));
+            assert!(is_stdlib_file(
+                Some(&link),
+                index.to_string_lossy().as_ref()
+            ));
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

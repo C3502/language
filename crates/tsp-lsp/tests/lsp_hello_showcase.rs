@@ -13,7 +13,7 @@ use tsp_lsp::LspServer;
 
 use common::{
     assert_token, completion_labels, definition, hover, line_of, open, position_at, position_in,
-    repo_root, repo_stdlib, request, semantic_tokens,
+    repo_root, repo_stdlib, request, semantic_tokens, tokens_on_line,
 };
 
 fn hello_path() -> PathBuf {
@@ -373,5 +373,52 @@ fn hello_completion_and_signature_help_cover_macros_and_generated_symbols() {
             .expect("Platform signature")
             .contains("macro Platform<T extends Node>"),
         "unexpected Platform signature help: {platform_signature}"
+    );
+}
+
+#[test]
+fn opening_disk_stdlib_marks_same_file_declarations_as_default_library() {
+    let stdlib = repo_stdlib();
+    let path = std::fs::canonicalize(stdlib.join("std/index.d.tsp")).expect("canonical index");
+    let text = std::fs::read_to_string(&path).expect("read index.d.tsp");
+    let uri = format!("file://{}", path.display());
+    let mut server = LspServer::with_stdlib_dir(Some(stdlib));
+    open(&mut server, &uri, &text);
+    let tokens = semantic_tokens(&mut server, &uri, &text);
+
+    let boolean_line = line_of(
+        &text,
+        "export class Boolean implements LogicalNot, Equatable, Hashable",
+    );
+    let boolean = tokens_on_line(&tokens, boolean_line, "Boolean");
+    assert!(
+        boolean.iter().any(|token| {
+            token.token_type == "class" && token.modifiers == vec!["declaration", "defaultLibrary"]
+        }),
+        "expected Boolean declaration to be a default-library class, got {boolean:?}"
+    );
+
+    let boolean_offset = text
+        .find("export class Boolean implements LogicalNot, Equatable, Hashable")
+        .expect("Boolean declaration");
+    let to_string_offset = boolean_offset
+        + text[boolean_offset..]
+            .find("toString(): String")
+            .expect("Boolean.toString declaration");
+    let to_string_line = text[..to_string_offset].matches('\n').count() as u32;
+
+    let to_string = tokens_on_line(&tokens, to_string_line, "toString");
+    assert!(
+        to_string.iter().any(|token| {
+            token.token_type == "method" && token.modifiers == vec!["declaration", "defaultLibrary"]
+        }),
+        "expected Boolean.toString declaration to be a default-library method, got {to_string:?}"
+    );
+    let return_type = tokens_on_line(&tokens, to_string_line, "String");
+    assert!(
+        return_type
+            .iter()
+            .any(|token| token.token_type == "class" && token.modifiers == vec!["defaultLibrary"]),
+        "expected Boolean.toString result type String to be a default-library class, got {return_type:?}"
     );
 }

@@ -101,6 +101,7 @@ pub fn line_of(text: &str, needle: &str) -> u32 {
     text[..index].matches('\n').count() as u32
 }
 
+#[derive(Debug)]
 pub struct DecodedToken {
     pub line: u32,
     pub text: String,

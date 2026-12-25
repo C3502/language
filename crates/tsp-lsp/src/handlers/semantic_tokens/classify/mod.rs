@@ -80,6 +80,7 @@ pub(super) struct Classifier<'a, 'c> {
     pub(super) index: &'c ModuleIndex<'a>,
     pub(super) module_id: ModuleId,
     pub(super) source_id: SourceId,
+    pub(super) is_stdlib_doc: bool,
     pub(super) text: &'a str,
     pub(super) tokens: &'a [LexToken],
     pub(super) stdlib_type_by_name: HashMap<&'a str, SymbolId>,
@@ -97,6 +98,7 @@ impl<'a, 'c> Classifier<'a, 'c> {
         index: &'c ModuleIndex<'a>,
         module_id: ModuleId,
         source_id: SourceId,
+        is_stdlib_doc: bool,
         path: &'a str,
         text: &'a str,
         tokens: &'a [LexToken],
@@ -136,6 +138,7 @@ impl<'a, 'c> Classifier<'a, 'c> {
             index,
             module_id,
             source_id,
+            is_stdlib_doc,
             text,
             tokens,
             stdlib_type_by_name,
@@ -317,9 +320,25 @@ impl Classifier<'_, '_> {
         after_dot || self.index.member_at(token.span.start).is_some()
     }
 
+    fn is_stdlib_module(&self, module_id: ModuleId) -> bool {
+        let module = self.model.modules().module(module_id);
+        module.is_stdlib || (module_id == self.module_id && self.is_stdlib_doc)
+    }
+
+    fn is_stdlib_source(&self, source_id: SourceId) -> bool {
+        if source_id == self.source_id && self.is_stdlib_doc {
+            return true;
+        }
+        self.model
+            .modules()
+            .iter()
+            .find(|module| module.source_id == source_id)
+            .is_some_and(|module| module.is_stdlib)
+    }
+
     fn symbol_class(&self, symbol: SymbolId) -> TokenClass {
         let info = self.model.symbols().symbol(symbol);
-        let mut modifiers = if self.model.modules().module(info.module).is_stdlib {
+        let mut modifiers = if self.is_stdlib_module(info.module) {
             DEFAULT_LIBRARY
         } else {
             0
@@ -336,7 +355,8 @@ impl Classifier<'_, '_> {
 
     fn expanded_class(&self, expanded: &ExpandedModel, symbol: SymbolId) -> TokenClass {
         let info = expanded.model.symbols().symbol(symbol);
-        let mut modifiers = if expanded.model.modules().module(info.module).is_stdlib {
+        let source_id = expanded.model.modules().module(info.module).source_id;
+        let mut modifiers = if self.is_stdlib_source(source_id) {
             DEFAULT_LIBRARY
         } else {
             0
@@ -347,7 +367,7 @@ impl Classifier<'_, '_> {
 
     fn declaration_class(&self, entry: &DeclEntry<'_>) -> Option<TokenClass> {
         let mut modifiers = DECLARATION;
-        if self.model.modules().module(self.module_id).is_stdlib {
+        if self.is_stdlib_module(self.module_id) {
             modifiers |= DEFAULT_LIBRARY;
         }
         let token_type = match &entry.kind {

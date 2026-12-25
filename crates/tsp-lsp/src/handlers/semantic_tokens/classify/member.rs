@@ -112,7 +112,11 @@ impl Classifier<'_, '_> {
         let entry = index
             .decl_by_span(target.name_span)
             .or_else(|| index.decl_at(target.name_span.start))?;
-        let mut modifiers = if module.is_stdlib { DEFAULT_LIBRARY } else { 0 };
+        let mut modifiers = if self.is_stdlib_source(target.source_id) {
+            DEFAULT_LIBRARY
+        } else {
+            0
+        };
         let token_type = match &entry.kind {
             DeclKind::ClassMember { owner, member } => {
                 class_member_type(owner, member, &entry.name, &mut modifiers)?
