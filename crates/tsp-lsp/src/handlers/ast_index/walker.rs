@@ -30,6 +30,8 @@ pub(super) struct Walker<'a> {
     pub(super) imports: Vec<ImportSite<'a>>,
     pub(super) module_specifiers: Vec<(&'a str, Span)>,
     pub(super) ref_sites: Vec<RefSite>,
+    pub(super) this_spans: Vec<Span>,
+    pub(super) super_spans: Vec<Span>,
     pub(super) namespace_path: Vec<String>,
 }
 
@@ -221,7 +223,9 @@ impl<'a> Walker<'a> {
 
     pub(super) fn expr(&mut self, expr: &'a Expr) {
         match &expr.kind {
-            ExprKind::Literal(_) | ExprKind::This | ExprKind::Super | ExprKind::Import(_) => {}
+            ExprKind::Literal(_) | ExprKind::Import(_) => {}
+            ExprKind::This => self.this_spans.push(expr.span),
+            ExprKind::Super => self.super_spans.push(expr.span),
             ExprKind::Ident(ident) => self.record_ref(expr.id, ident.span),
             ExprKind::Paren(inner) | ExprKind::Await(inner) => self.expr(inner),
             ExprKind::Array(elements) => {
@@ -404,5 +408,7 @@ pub(super) fn walk_module<'a>(ast: &'a SourceFile) -> ModuleIndex<'a> {
         imports: walker.imports,
         module_specifiers: walker.module_specifiers,
         ref_sites: walker.ref_sites,
+        this_spans: walker.this_spans,
+        super_spans: walker.super_spans,
     }
 }

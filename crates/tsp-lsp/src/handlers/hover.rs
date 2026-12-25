@@ -98,6 +98,29 @@ impl HoverContext<'_, '_> {
             return Some((markdown, range));
         }
 
+        if let Some(span) = index.this_span_at(offset) {
+            let owner = index.enclosing_owner_at(offset)?;
+            let target =
+                members::resolve_declaration_at(model, index, source_id, owner.name_span.start)?;
+            let markdown = format!(
+                "`this: {}`\n\n{}",
+                owner.name(),
+                render_target(model, &target)
+            );
+            let range = line_index.span_range(text, span);
+            return Some((markdown, range));
+        }
+
+        if let Some(span) = index.super_span_at(offset) {
+            let owner = index.enclosing_owner_at(offset)?;
+            let extends = owner.extends_span()?;
+            let symbol = model.symbol_at(source_id, extends.start)?;
+            let target = members::resolve_symbol_cached(model, self.cache, symbol, None)?;
+            let markdown = render_target(model, &target);
+            let range = line_index.span_range(text, span);
+            return Some((markdown, range));
+        }
+
         if let Some(annotation) = macro_symbols::annotation_at(text, source_id, offset) {
             if let Some(symbol) =
                 macro_symbols::annotation_symbol(model, module_id, annotation.name)

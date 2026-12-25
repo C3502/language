@@ -49,6 +49,25 @@ pub fn definition(workspace: &mut Workspace, params: &Value) -> Value {
         let index = cache.get(module.source_id, &module.ast);
         if let Some((specifier, _)) = index.module_specifier_at(offset) {
             module_location(model, module.id, specifier)
+        } else if index.this_span_at(offset).is_some() {
+            index
+                .enclosing_owner_at(offset)
+                .and_then(|owner| {
+                    members::resolve_declaration_at(
+                        model,
+                        &index,
+                        module.source_id,
+                        owner.name_span.start,
+                    )
+                })
+                .and_then(|target| decl_location(model, &target, module.source_id, &line_index))
+        } else if index.super_span_at(offset).is_some() {
+            index
+                .enclosing_owner_at(offset)
+                .and_then(|owner| owner.extends_span())
+                .and_then(|extends| model.symbol_at(module.source_id, extends.start))
+                .and_then(|symbol| members::resolve_symbol_cached(model, &cache, symbol, None))
+                .and_then(|target| decl_location(model, &target, module.source_id, &line_index))
         } else if let Some(target) =
             members::resolve_member_cached(model, &cache, &index, module.id, offset)
         {

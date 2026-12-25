@@ -422,3 +422,230 @@ fn opening_disk_stdlib_marks_same_file_declarations_as_default_library() {
         "expected Boolean.toString result type String to be a default-library class, got {return_type:?}"
     );
 }
+
+#[test]
+fn stdlib_interface_this_definition_and_hover() {
+    let stdlib = repo_stdlib();
+    let path =
+        std::fs::canonicalize(stdlib.join("std/operator.d.tsp")).expect("canonical operator.d.tsp");
+    let text = std::fs::read_to_string(&path).expect("read operator.d.tsp");
+    let uri = format!("file://{}", path.display());
+    let mut server = LspServer::with_stdlib_dir(Some(stdlib));
+    common::initialize(&mut server);
+    open(&mut server, &uri, &text);
+
+    let context = "export interface Comparable<Operand = this>";
+    let this_position = position_in(&text, context, "this");
+
+    let this_definition = definition(&mut server, &uri, this_position.clone());
+    assert_eq!(this_definition["uri"], uri);
+    assert_eq!(
+        this_definition["range"]["start"],
+        position_in(&text, context, "Comparable"),
+        "unexpected Comparable definition: {this_definition}"
+    );
+
+    let this_hover = hover(&mut server, &uri, this_position);
+    let hover_text = this_hover["contents"]["value"]
+        .as_str()
+        .expect("this hover markdown");
+    assert!(
+        hover_text.contains("this: Comparable"),
+        "missing owner binding in hover: {hover_text}"
+    );
+    assert!(
+        hover_text.contains("interface Comparable<Operand = this>"),
+        "missing host signature in hover: {hover_text}"
+    );
+    assert!(
+        hover_text.contains("Relational comparison protocol"),
+        "missing host JSDoc in hover: {hover_text}"
+    );
+}
+
+#[test]
+fn hello_this_and_super_definition_and_hover() {
+    let (mut server, uri, text) = server_with_hello();
+    open(&mut server, &uri, &text);
+
+    // Interface default method: `this` resolves to `Labeled`.
+    let labeled_this = position_in(&text, "return \"labeled(\" + this.label() + \")\"", "this");
+    let labeled_definition = definition(&mut server, &uri, labeled_this.clone());
+    assert_eq!(labeled_definition["uri"], uri);
+    assert_eq!(
+        labeled_definition["range"]["start"],
+        position_in(&text, "interface Labeled", "Labeled"),
+        "unexpected interface this definition: {labeled_definition}"
+    );
+    let labeled_hover = hover(&mut server, &uri, labeled_this);
+    let labeled_text = labeled_hover["contents"]["value"]
+        .as_str()
+        .expect("Labeled this hover");
+    assert!(
+        labeled_text.contains("this: Labeled") && labeled_text.contains("interface Labeled"),
+        "unexpected Labeled this hover: {labeled_text}"
+    );
+
+    // Class method: `this.x` resolves to the innermost class `Vec2`.
+    let vec2_this = position_in(
+        &text,
+        "return Vec2(this.x + other.x, this.y + other.y)",
+        "this",
+    );
+    let vec2_definition = definition(&mut server, &uri, vec2_this.clone());
+    assert_eq!(vec2_definition["uri"], uri);
+    assert_eq!(
+        vec2_definition["range"]["start"],
+        position_in(&text, "class Vec2 implements", "Vec2"),
+        "unexpected Vec2 this definition: {vec2_definition}"
+    );
+    let vec2_hover = hover(&mut server, &uri, vec2_this);
+    let vec2_text = vec2_hover["contents"]["value"]
+        .as_str()
+        .expect("Vec2 this hover");
+    assert!(
+        vec2_text.contains("this: Vec2")
+            && vec2_text.contains("class Vec2 implements Addition<Vec2, Vec2>, Labeled"),
+        "unexpected Vec2 this hover: {vec2_text}"
+    );
+
+    // Subclass method: `this` resolves to `TaggedVec2`, not the parent `Vec2`.
+    let tagged_this = position_in(&text, "return this.tag + \":\"", "this");
+    let tagged_definition = definition(&mut server, &uri, tagged_this.clone());
+    assert_eq!(tagged_definition["uri"], uri);
+    assert_eq!(
+        tagged_definition["range"]["start"],
+        position_in(&text, "class TaggedVec2 extends Vec2", "TaggedVec2"),
+        "unexpected TaggedVec2 this definition: {tagged_definition}"
+    );
+    let tagged_hover = hover(&mut server, &uri, tagged_this);
+    let tagged_text = tagged_hover["contents"]["value"]
+        .as_str()
+        .expect("TaggedVec2 this hover");
+    assert!(
+        tagged_text.contains("this: TaggedVec2")
+            && tagged_text.contains("class TaggedVec2 extends Vec2"),
+        "unexpected TaggedVec2 this hover: {tagged_text}"
+    );
+
+    // Constructor `super(x, y)` resolves to the parent class declaration.
+    let super_position = position_in(&text, "super(x, y)", "super");
+    let super_definition = definition(&mut server, &uri, super_position.clone());
+    assert_eq!(super_definition["uri"], uri);
+    assert_eq!(
+        super_definition["range"]["start"],
+        position_in(&text, "class Vec2 implements", "Vec2"),
+        "unexpected super definition: {super_definition}"
+    );
+    let super_hover = hover(&mut server, &uri, super_position);
+    let super_text = super_hover["contents"]["value"]
+        .as_str()
+        .expect("super hover");
+    assert!(
+        super_text.contains("class Vec2 implements Addition<Vec2, Vec2>, Labeled"),
+        "unexpected super hover: {super_text}"
+    );
+}
+
+#[test]
+fn comments_and_strings_do_not_trigger_this_or_super_navigation() {
+    let text = "\
+// this in a line comment and super too
+/* block comment mentions this and super */
+class Base {
+  clone(): this {
+    return this
+  }
+
+  label(): String {
+    return \"base\"
+  }
+}
+
+class Child extends Base {
+  text: String = \"this string mentions super\"
+
+  label(): String {
+    // this comment also mentions super
+    return super.label() + this.text
+  }
+}
+";
+    let uri = "tsp://workspace/this_super_comments.tsp";
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
+    common::initialize(&mut server);
+    open(&mut server, uri, text);
+
+    for (context, needle) in [
+        ("// this in a line comment and super too", "this"),
+        ("// this in a line comment and super too", "super"),
+        ("/* block comment mentions this and super */", "this"),
+        ("/* block comment mentions this and super */", "super"),
+        ("\"this string mentions super\"", "this"),
+        ("\"this string mentions super\"", "super"),
+        ("// this comment also mentions super", "this"),
+        ("// this comment also mentions super", "super"),
+    ] {
+        let position = position_in(text, context, needle);
+        assert!(
+            definition(&mut server, uri, position.clone()).is_null(),
+            "`{needle}` in `{context}` must not resolve"
+        );
+        assert!(
+            hover(&mut server, uri, position).is_null(),
+            "`{needle}` in `{context}` must not hover"
+        );
+    }
+
+    // Real `super` as a member receiver resolves to the parent class.
+    let super_position = position_in(text, "return super.label() + this.text", "super");
+    let super_definition = definition(&mut server, uri, super_position.clone());
+    assert_eq!(super_definition["uri"], uri);
+    assert_eq!(
+        super_definition["range"]["start"],
+        position_in(text, "class Base", "Base"),
+        "unexpected super definition: {super_definition}"
+    );
+    let super_hover = hover(&mut server, uri, super_position);
+    assert!(
+        super_hover["contents"]["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("class Base")),
+        "unexpected super hover: {super_hover}"
+    );
+
+    // Real `this` still resolves to the innermost enclosing class.
+    let this_position = position_in(text, "return super.label() + this.text", "this");
+    let this_definition = definition(&mut server, uri, this_position.clone());
+    assert_eq!(this_definition["uri"], uri);
+    assert_eq!(
+        this_definition["range"]["start"],
+        position_in(text, "class Child extends Base", "Child"),
+        "unexpected this definition: {this_definition}"
+    );
+    let this_hover = hover(&mut server, uri, this_position);
+    assert!(
+        this_hover["contents"]["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("class Child extends Base")),
+        "unexpected this hover: {this_hover}"
+    );
+
+    // Type-position `this` in a method return type resolves to its host class.
+    let type_this = position_in(text, "clone(): this", "this");
+    let type_definition = definition(&mut server, uri, type_this.clone());
+    assert_eq!(type_definition["uri"], uri);
+    assert_eq!(
+        type_definition["range"]["start"],
+        position_in(text, "class Base", "Base"),
+        "unexpected type-position this definition: {type_definition}"
+    );
+    let type_hover = hover(&mut server, uri, type_this);
+    let type_hover_text = type_hover["contents"]["value"]
+        .as_str()
+        .expect("type-position this hover");
+    assert!(
+        type_hover_text.contains("this: Base") && type_hover_text.contains("class Base"),
+        "unexpected type-position this hover: {type_hover_text}"
+    );
+}

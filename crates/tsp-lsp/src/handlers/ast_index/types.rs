@@ -1,7 +1,8 @@
 //! Type node walking used to discover nested declarations.
 
 use tsp_syntax::ast::{
-    TypeKind, TypeMatchArmBody, TypeMatchBlockItem, TypeMatchPattern, TypeNode, TypeQuery,
+    KeywordType, TypeKind, TypeMatchArmBody, TypeMatchBlockItem, TypeMatchPattern, TypeNode,
+    TypeQuery,
 };
 
 use super::walker::Walker;
@@ -44,7 +45,9 @@ impl<'a> Walker<'a> {
                     self.ty(&element.ty);
                 }
             }
-            TypeKind::Literal(_) | TypeKind::Keyword(_) => {}
+            TypeKind::Literal(_) => {}
+            TypeKind::Keyword(KeywordType::This) => self.this_spans.push(ty.span),
+            TypeKind::Keyword(_) => {}
             TypeKind::TypeQuery(TypeQuery::QualifiedName(name)) => {
                 self.record_qualified_ref(ty.id, name);
             }

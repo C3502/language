@@ -86,6 +86,51 @@ impl OwnerInfo {
     }
 }
 
+/// The class or interface declaration enclosing a byte offset.
+#[derive(Clone, Copy, Debug)]
+pub struct EnclosingOwner<'a> {
+    /// Span of the class or interface name.
+    pub name_span: Span,
+    /// Span of the whole class or interface declaration.
+    pub full_span: Span,
+    /// The enclosing declaration node.
+    pub declaration: EnclosingDeclaration<'a>,
+}
+
+/// The declaration kind behind an [`EnclosingOwner`].
+#[derive(Clone, Copy, Debug)]
+pub enum EnclosingDeclaration<'a> {
+    Class(&'a ClassDeclaration),
+    Interface(&'a InterfaceDeclaration),
+}
+
+impl<'a> EnclosingOwner<'a> {
+    /// Returns the declared class or interface name.
+    pub fn name(&self) -> &'a str {
+        match self.declaration {
+            EnclosingDeclaration::Class(class) => class
+                .name
+                .as_ref()
+                .map(|name| name.name.as_str())
+                .unwrap_or("default"),
+            EnclosingDeclaration::Interface(interface) => interface.name.name.as_str(),
+        }
+    }
+
+    /// Returns the parent class reference span in a class `extends` clause.
+    ///
+    /// The span covers the parent type name without type arguments, so its
+    /// start offset can be passed to `SemanticModel::symbol_at`.
+    pub fn extends_span(&self) -> Option<Span> {
+        match self.declaration {
+            EnclosingDeclaration::Class(class) => {
+                class.extends.as_ref().map(|extends| extends.name.span)
+            }
+            EnclosingDeclaration::Interface(_) => None,
+        }
+    }
+}
+
 /// A constant or tagged enum member.
 #[derive(Clone, Copy)]
 pub enum EnumMemberRef<'a> {
@@ -194,6 +239,8 @@ pub struct ModuleIndex<'a> {
     pub imports: Vec<ImportSite<'a>>,
     pub module_specifiers: Vec<(&'a str, Span)>,
     pub ref_sites: Vec<RefSite>,
+    pub this_spans: Vec<Span>,
+    pub super_spans: Vec<Span>,
 }
 
 /// Request-scoped cache of syntax indexes keyed by [`SourceId`].
@@ -282,6 +329,55 @@ impl<'a> ModuleIndex<'a> {
             }
         }
         best
+    }
+
+    /// Returns the precise `this` keyword span containing `offset`, if any.
+    ///
+    /// Only AST keyword nodes (type and expression positions) are recorded, so
+    /// comments and string literals containing the word `this` never match.
+    pub fn this_span_at(&self, offset: u32) -> Option<Span> {
+        self.this_spans
+            .iter()
+            .copied()
+            .find(|span| span_contains(*span, offset))
+    }
+
+    /// Returns the precise `super` keyword span containing `offset`, if any.
+    ///
+    /// Only AST expression nodes are recorded, so comments and string
+    /// literals containing the word `super` never match.
+    pub fn super_span_at(&self, offset: u32) -> Option<Span> {
+        self.super_spans
+            .iter()
+            .copied()
+            .find(|span| span_contains(*span, offset))
+    }
+
+    /// Returns the innermost class or interface declaration containing `offset`.
+    pub fn enclosing_owner_at(&self, offset: u32) -> Option<EnclosingOwner<'a>> {
+        let mut best: Option<&DeclEntry<'a>> = None;
+        for entry in &self.decls {
+            if !matches!(entry.kind, DeclKind::Class(_) | DeclKind::Interface(_)) {
+                continue;
+            }
+            if !span_contains(entry.full_span, offset) {
+                continue;
+            }
+            if best.is_none_or(|current| entry.full_span.len() < current.full_span.len()) {
+                best = Some(entry);
+            }
+        }
+        let entry = best?;
+        let declaration = match &entry.kind {
+            DeclKind::Class(class) => EnclosingDeclaration::Class(class),
+            DeclKind::Interface(interface) => EnclosingDeclaration::Interface(interface),
+            _ => return None,
+        };
+        Some(EnclosingOwner {
+            name_span: entry.name_span,
+            full_span: entry.full_span,
+            declaration,
+        })
     }
 
     /// Returns the innermost call whose callee name contains `offset`.
