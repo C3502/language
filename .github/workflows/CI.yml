@@ -169,7 +169,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - name: linux-x64
@@ -277,6 +277,7 @@ jobs:
             test: true
           - host: windows-11-arm
             target: aarch64-pc-windows-msvc
+            core: true
             test: true
           - host: windows-latest
             target: i686-pc-windows-msvc

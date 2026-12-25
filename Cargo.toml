@@ -24,11 +24,8 @@ tsp-sema = { path = "crates/tsp-sema" }
 tsp-ir = { path = "crates/tsp-ir" }
 tsp-backend-js = { path = "crates/tsp-backend-js" }
 tsp-backend-c = { path = "crates/tsp-backend-c" }
-tsp-lsp = { path = "crates/tsp-lsp" }
-tsp-cli = { path = "crates/tsp-cli" }
 unicode-ident = "1.0"
 clap = "=4.6.7"
 serde_json = "1.0"
 
-[workspace.lints.cargo]
-unused_workspace_dependencies = "allow"
+[workspace.lints]

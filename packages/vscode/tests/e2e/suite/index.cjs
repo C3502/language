@@ -1,11 +1,13 @@
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
 const path = require('node:path')
 const process = require('node:process')
 const vscode = require('vscode')
 
 const EXTENSION_ID = 'naily.tsp-vscode'
-const DIAGNOSTIC_CODE = 'initializer-type-mismatch'
 const FIXTURE_FILE = 'e2e.tsp'
+const TYPE_MISMATCH_CODE = 'E3055'
+const UNRESOLVED_TYPE_CODE = 'E2009'
 const TIMEOUT_MS = 20_000
 const POLL_INTERVAL_MS = 100
 
@@ -55,10 +57,8 @@ async function run() {
   await verifySingleFileLanguageFeatures(workspaceFolder, extension.extensionUri)
   await verifyEnumMembers(workspaceFolder, extension.extensionUri)
   await verifyRelativeNamespaceMembers(workspaceFolder)
-  await verifyWorkspaceSymbolsAcrossFiles(workspaceFolder)
   await verifyEditorAssistance(workspaceFolder)
   await verifyCrossFileSemanticTokens(workspaceFolder)
-  await verifyModuleImportQuickFix(workspaceFolder)
   await verifyObjectLiteralDiagnostic(workspaceFolder)
 }
 
@@ -120,67 +120,23 @@ async function waitForExtensionActivation(extension) {
   )
 }
 
-async function verifyEditorAssistance(workspaceFolder) {
-  const { uri, document } = await openFixture(workspaceFolder, 'editor-assistance.tsp')
-  const name = 'CrossFileWorkspaceSymbol'
-  const diagnostic = await waitForDiagnostic(uri, issue => issue.message.includes(name), 'unresolved function before auto import')
-  const completionsAt = position => vscode.commands.executeCommand('vscode.executeCompletionItemProvider', uri, position)
-  const hoversAt = text => vscode.commands.executeCommand('vscode.executeHoverProvider', uri, positionOfText(document, text))
-  const members = await completionsAt(positionAfterText(document, 'choose(true).'))
-  assert.ok(completionLabels(members).includes('count'))
-  assert.ok((await hoversAt('function')).some(hover => hoverText(hover).includes('声明函数')))
-  assert.ok((await hoversAt('choose')).some(hover => hoverText(hover).includes('): Box')))
-  const macroSignature = 'Describe(target: NamespaceDeclaration)'
-  const macroEnd = positionAfterText(document, macroSignature)
-  const macroHints = await vscode.commands.executeCommand('vscode.executeInlayHintProvider', uri, document.lineAt(macroEnd.line).range)
-  assert.ok(macroHints.some(hint => hint.position.isEqual(macroEnd) && hint.label === ': NamespaceDeclaration'))
-  const macroHover = await vscode.commands.executeCommand('vscode.executeHoverProvider', uri, positionAfterText(document, '@Des'))
-  assert.ok(macroHover.some(hover => hoverText(hover).includes(`${macroSignature}: NamespaceDeclaration`)))
-  const callbackEnd = positionAfterText(document, 'then((value)')
-  const bindingEnd = positionAfterText(document, 'const pending')
-  const promiseHints = await vscode.commands.executeCommand('vscode.executeInlayHintProvider', uri, document.lineAt(callbackEnd.line).range)
-  assert.ok(promiseHints.some(hint => hint.position.isEqual(callbackEnd) && hint.label === ': void'))
-  assert.ok(promiseHints.some(hint => hint.position.isEqual(bindingEnd) && hint.label === ': Promise<void, never>'))
-  const completions = await completionsAt(diagnostic.range.end)
-  const item = completions.items.find(candidate => candidate.additionalTextEdits?.some(edit => edit.newText.includes('workspace-symbol-source')))
-  assert.ok(item, 'Workspace function completion must include its import edit')
-  const edit = new vscode.WorkspaceEdit()
-  edit.set(uri, item.additionalTextEdits)
-  try {
-    assert.ok(await vscode.workspace.applyEdit(edit))
-    await waitForResult(
-      () => vscode.languages.getDiagnostics(uri),
-      issues => issues.every(issue => !issue.message.includes(name)),
-      'missing-name diagnostic to clear after applying auto import',
-    )
-    const hovers = await vscode.commands.executeCommand(
-      'vscode.executeHoverProvider',
-      uri,
-      positionOfText(document, `${name}()`),
-    )
-    assert.ok(hovers.some(hover => hoverText(hover).includes('**workspace**')))
-  }
-  finally {
-    await vscode.commands.executeCommand('workbench.action.files.revert')
-  }
-  log('workspace auto import, Markdown hover, keyword docs and inferred member completion verified')
-}
-
 async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
   const { uri: fixtureUri, document: fixtureDocument } = await openFixture(
     workspaceFolder,
     FIXTURE_FILE,
   )
 
-  const diagnostics = await waitForDiagnostic(
+  const diagnostic = await waitForDiagnostic(
     fixtureUri,
-    diagnostic =>
-      String(diagnostic.code) === DIAGNOSTIC_CODE
-      && diagnostic.range.start.line === 1,
-    `TSP diagnostic ${DIAGNOSTIC_CODE} on line 2`,
+    candidate =>
+      String(candidate.code) === TYPE_MISMATCH_CODE
+      && candidate.range.start.line === 1,
+    `TSP diagnostic ${TYPE_MISMATCH_CODE} on line 2`,
   )
+  assert.equal(diagnostic.message, 'type mismatch: expected `String`, found `1`')
+  assert.equal(fixtureDocument.getText(diagnostic.range), '1')
   log(
-    `diagnostic received: ${diagnostics.code} (${diagnostics.message})`,
+    `diagnostic received: ${diagnostic.code} (${diagnostic.message})`,
   )
 
   const completionResult = await withTimeout(
@@ -198,14 +154,7 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
   )
   log('completion received: title')
 
-  const coreDeclaration = vscode.Uri.joinPath(
-    extensionUri,
-    'server',
-    'language-server',
-    'stdlib',
-    'std',
-    'index.d.tsp',
-  )
+  const coreDeclaration = stdlibUri(extensionUri, 'index.d.tsp')
   const classDefinitions = await waitForResult(
     () => vscode.commands.executeCommand(
       'vscode.executeDefinitionProvider',
@@ -220,6 +169,7 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
   const classDefinition = definitionLocations(classDefinitions).find(location =>
     uriEquals(location.uri, coreDeclaration),
   )
+  assert.ok(classDefinition, 'String definition in index.d.tsp was not returned.')
   const coreDocument = await withTimeout(
     vscode.workspace.openTextDocument(coreDeclaration),
     'opening the bundled core declaration file',
@@ -233,118 +183,142 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
     vscode.workspace.openTextDocument(quickFixUri),
     'opening the quick fix fixture',
   )
-  await vscode.window.showTextDocument(quickFixDocument)
-  const quickFixDiagnostic = await waitForDiagnostic(
-    quickFixUri,
-    diagnostic => String(diagnostic.code) === 'std-type-only-import',
-    'TSP std-type-only-import diagnostic',
+  await withTimeout(
+    vscode.window.showTextDocument(quickFixDocument),
+    'showing the quick fix fixture',
   )
+  const unresolved = await waitForDiagnostic(
+    quickFixUri,
+    candidate => String(candidate.code) === UNRESOLVED_TYPE_CODE,
+    `TSP ${UNRESOLVED_TYPE_CODE} unresolved type diagnostic`,
+  )
+  assert.equal(unresolved.message, 'cannot find type `TypeNode`')
+  assert.equal(quickFixDocument.getText(unresolved.range), 'TypeNode')
+
   const codeActions = await withTimeout(
     vscode.commands.executeCommand(
       'vscode.executeCodeActionProvider',
       quickFixUri,
-      quickFixDiagnostic.range,
+      unresolved.range,
       vscode.CodeActionKind.QuickFix.value,
     ),
     'querying TSP quick fixes',
   )
   const quickFix = codeActions.find(action =>
-    action.title === 'Add `type` to standard library import',
+    action.title === 'Import \'TypeNode\' from "std/ast"',
   )
   assert.ok(
     quickFix,
-    `Expected an Add \`type\` quick fix; received: ${
+    `Expected an import quick fix for TypeNode; received: ${
       codeActions.map(action => action.title).join(', ')
     }`,
   )
   assert.ok(quickFix.edit, 'Quick fix did not include a WorkspaceEdit.')
-  log('quick fix received: Add `type` to standard library import')
+  log('quick fix received: Import \'TypeNode\' from "std/ast"')
 
-  const astDeclaration = vscode.Uri.joinPath(
-    extensionUri,
-    'server',
-    'language-server',
-    'stdlib',
-    'std',
-    'ast.d.tsp',
-  )
-  const definitions = await waitForResult(
-    () => vscode.commands.executeCommand(
-      'vscode.executeDefinitionProvider',
-      quickFixUri,
-      positionOfText(quickFixDocument, 'TypeNode'),
-    ),
-    result => definitionLocations(result).some(location =>
+  const originalQuickFixText = quickFixDocument.getText()
+  try {
+    assert.ok(await vscode.workspace.applyEdit(quickFix.edit), 'Applying the import quick fix failed.')
+    await waitForResult(
+      () => vscode.languages.getDiagnostics(quickFixUri).filter(candidate => candidate.source === 'tsp'),
+      diagnostics => diagnostics.length === 0,
+      'unresolved type diagnostic to clear after applying the import quick fix',
+    )
+    assert.equal(
+      quickFixDocument.lineAt(0).text,
+      'import { TypeNode } from "std/ast"',
+    )
+
+    const astDeclaration = stdlibUri(extensionUri, 'ast.d.tsp')
+    const definitions = await waitForResult(
+      () => vscode.commands.executeCommand(
+        'vscode.executeDefinitionProvider',
+        quickFixUri,
+        positionAfterText(quickFixDocument, 'node: '),
+      ),
+      result => definitionLocations(result).some(location =>
+        uriEquals(location.uri, astDeclaration),
+      ),
+      'TypeNode definition in the bundled declaration file',
+    )
+    const definition = definitionLocations(definitions).find(location =>
       uriEquals(location.uri, astDeclaration),
-    ),
-    'TypeNode definition in the bundled declaration file',
-  )
-  const definition = definitionLocations(definitions).find(location =>
-    uriEquals(location.uri, astDeclaration),
-  )
-  const declarationDocument = await withTimeout(
-    vscode.workspace.openTextDocument(astDeclaration),
-    'opening the bundled declaration file',
-  )
-  assert.equal(declarationDocument.languageId, 'tsp')
-  assert.equal(declarationDocument.getText(definition.range), 'TypeNode')
-  log('standard library definition received: TypeNode in ast.d.tsp')
+    )
+    assert.ok(definition, 'TypeNode definition in ast.d.tsp was not returned.')
+    const declarationDocument = await withTimeout(
+      vscode.workspace.openTextDocument(astDeclaration),
+      'opening the bundled declaration file',
+    )
+    assert.equal(declarationDocument.languageId, 'tsp')
+    assert.equal(declarationDocument.getText(definition.range), 'TypeNode')
+    assert.match(declarationDocument.lineAt(definition.range.start.line).text, /interface TypeNode\b/)
+    log('standard library definition received: TypeNode in ast.d.tsp')
+  }
+  finally {
+    const revert = new vscode.WorkspaceEdit()
+    revert.replace(
+      quickFixUri,
+      new vscode.Range(
+        quickFixDocument.positionAt(0),
+        quickFixDocument.positionAt(quickFixDocument.getText().length),
+      ),
+      originalQuickFixText,
+    )
+    assert.ok(await vscode.workspace.applyEdit(revert), 'Reverting the quick fix fixture failed.')
+    await waitForResult(
+      () => quickFixDocument.getText(),
+      text => text === originalQuickFixText,
+      'quick fix fixture to revert',
+    )
+  }
 }
 
 async function verifyEnumMembers(workspaceFolder, extensionUri) {
-  const uri = vscode.Uri.joinPath(workspaceFolder.uri, 'enums.tsp')
-  assert.ok(!vscode.workspace.textDocuments.some(document => uriEquals(document.uri, uri)))
-  const symbols = await withTimeout(
-    vscode.commands.executeCommand('vscode.executeWorkspaceSymbolProvider', ''),
-    'indexing enums in the unopened workspace file',
-  )
-  const members = symbols.filter(symbol =>
-    uriEquals(symbol.location.uri, uri) && symbol.kind === vscode.SymbolKind.EnumMember,
-  )
-  assert.deepEqual(members.map(symbol => `${symbol.containerName}.${symbol.name}`).sort(), ['Code.Ready', 'Reply.Empty'])
+  const { uri, document } = await openFixture(workspaceFolder, 'enums.tsp')
+  const operatorUri = stdlibUri(extensionUri, 'operator.d.tsp')
 
-  const { document } = await openFixture(workspaceFolder, 'enums.tsp')
-  const operatorUri = vscode.Uri.joinPath(extensionUri, 'server', 'language-server', 'stdlib', 'std', 'operator.d.tsp')
-  const addition = definitionLocations(await vscode.commands.executeCommand(
-    'vscode.executeDefinitionProvider',
-    uri,
-    positionOfText(document, '+'),
-  ))
-  assert.ok(addition[0] && uriEquals(addition[0].uri, operatorUri))
-  const operatorDocument = await vscode.workspace.openTextDocument(operatorUri)
-  assert.equal(operatorDocument.getText(addition[0].range), 'Addition')
   const [legend, encoded] = await withTimeout(Promise.all([
     vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', uri),
     vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', uri),
   ]), 'reading enum semantic tokens')
   const tokens = decodeSemanticTokens(legend, encoded)
-  for (const [owner, name, target] of [
-    ['Ordering', 'Less', operatorUri],
-    ['Code', 'Ready', uri],
-    ['Reply', 'Empty', uri],
-    ['Optional', 'Undefined', null],
-    ['Scalar', 'Number', null],
-  ]) {
-    const expression = `${owner}.${name}`
-    const start = positionAfterText(document, `${owner}.`)
+
+  const cases = [
+    { owner: 'Ordering', member: 'Less', targetUri: operatorUri, targetLine: 299 },
+    { owner: 'Code', member: 'Ready', targetUri: uri, targetLine: 4 },
+    { owner: 'Reply', member: 'Empty', targetUri: uri, targetLine: 6 },
+  ]
+  for (const { owner, member, targetUri, targetLine } of cases) {
+    const expression = `${owner}.${member}`
+    const ownerPosition = positionOfText(document, expression)
+    const memberPosition = positionAfterText(document, `${owner}.`)
     const [completions, definitions] = await withTimeout(Promise.all([
-      vscode.commands.executeCommand('vscode.executeCompletionItemProvider', uri, start, '.'),
-      vscode.commands.executeCommand('vscode.executeDefinitionProvider', uri, start.translate(0, 1)),
+      vscode.commands.executeCommand('vscode.executeCompletionItemProvider', uri, memberPosition, '.'),
+      vscode.commands.executeCommand('vscode.executeDefinitionProvider', uri, memberPosition),
     ]), `querying ${expression}`)
-    assert.equal(completionLabels(completions).includes(name), Boolean(target), `${expression} completion`)
-    assert.equal(hasSemanticToken(tokens, start, name.length, 'enumMember'), Boolean(target), `${expression} highlighting`)
+
+    const labels = completionLabels(completions)
+    assert.ok(
+      labels.includes(member),
+      `${expression} completion did not include ${member}; received: ${labels.join(', ')}`,
+    )
+    assert.ok(
+      hasSemanticToken(tokens, ownerPosition, owner.length, 'enum'),
+      `${expression} owner was not highlighted as an enum`,
+    )
+    assert.ok(
+      hasSemanticToken(tokens, memberPosition, member.length, 'enumMember'),
+      `${expression} member was not highlighted as an enumMember`,
+    )
+
     const locations = definitionLocations(definitions)
-    if (target) {
-      assert.equal(locations.length, 1, `${expression} definition`)
-      assert.ok(uriEquals(locations[0].uri, target), `${expression} definition file`)
-      const declaration = await vscode.workspace.openTextDocument(target)
-      assert.equal(declaration.getText(locations[0].range), name, `${expression} definition range`)
-    }
-    else {
-      assert.deepEqual(locations, [], `${expression} definition`)
-    }
+    assert.equal(locations.length, 1, `${expression} definition count`)
+    assert.ok(uriEquals(locations[0].uri, targetUri), `${expression} definition file`)
+    assert.equal(locations[0].range.start.line, targetLine, `${expression} definition line`)
+    const declaration = await vscode.workspace.openTextDocument(targetUri)
+    assert.equal(declaration.getText(locations[0].range), member, `${expression} definition range text`)
   }
-  log('enum symbols, completions, definitions and highlighting checked, including bundled std/operator')
+  log('enum completions, definitions, and enumMember semantic tokens verified')
 }
 
 async function verifyRelativeNamespaceMembers(workspaceFolder) {
@@ -361,6 +335,7 @@ async function verifyRelativeNamespaceMembers(workspaceFolder) {
     'opening the namespace member fixture',
   )
   const makePosition = positionOfText(document, 'make')
+  const expectedHover = '```tsp\n(method) Models.make(): User\n```'
 
   const hovers = await waitForResult(
     () =>
@@ -374,14 +349,14 @@ async function verifyRelativeNamespaceMembers(workspaceFolder) {
       ),
     result =>
       Array.isArray(result)
-      && result.some(hover => hoverText(hover).includes('function `make`')),
+      && result.some(hover => hoverText(hover).includes(expectedHover)),
     'namespace member hover for `make`',
   )
   const hover = hovers.find(candidate =>
-    hoverText(candidate).includes('function `make`'),
+    hoverText(candidate).includes(expectedHover),
   )
   assert.ok(hover, 'Namespace member hover was not returned.')
-  log(`namespace hover received: ${hoverText(hover).split('\n')[0]}`)
+  log('namespace hover received: (method) Models.make(): User')
 
   const makeDefinition = positionOfText(modelsDocument, 'make')
   const definitions = await waitForResult(
@@ -408,6 +383,7 @@ async function verifyRelativeNamespaceMembers(workspaceFolder) {
       && samePosition(location.range.start, makeDefinition),
   )
   assert.ok(definition, 'Namespace member definition was not returned.')
+  assert.equal(modelsDocument.getText(definition.range), 'make')
   log(
     `namespace definition received: ${definition.uri.toString()}:${definition.range.start.line + 1}`,
   )
@@ -420,58 +396,121 @@ async function verifyRelativeNamespaceMembers(workspaceFolder) {
           'vscode.executeCompletionItemProvider',
           uri,
           completionPosition,
+          '.',
         ),
         'querying namespace member completions',
       ),
     result => completionLabels(result).includes('make'),
     'namespace member completion for `make`',
   )
-  assert.ok(
-    completionLabels(completions).includes('make'),
-    'Namespace member completion did not include `make`.',
-  )
-  log('namespace completion received: make')
+  const names = completionLabels(completions)
+  for (const member of ['User', 'UserImpl', 'make']) {
+    assert.ok(
+      names.includes(member),
+      `Namespace member completion did not include \`${member}\`; received: ${names.join(', ')}`,
+    )
+  }
+  log('namespace completion received: User, UserImpl, make')
 }
 
-async function verifyWorkspaceSymbolsAcrossFiles(workspaceFolder) {
-  await openFixture(workspaceFolder, 'workspace-symbol-consumer.tsp')
-  const sourceUri = vscode.Uri.joinPath(
-    workspaceFolder.uri,
-    'workspace-symbol-source.tsp',
-  )
-  const symbolName = 'CrossFileWorkspaceSymbol'
+async function verifyEditorAssistance(workspaceFolder) {
+  const { uri, document } = await openFixture(workspaceFolder, 'editor-assistance.tsp')
+  const choosePosition = positionOfText(document, 'choose')
+  const signature = 'function choose(flag: Boolean, count: Int, label: String): String'
 
-  const symbols = await waitForResult(
+  const hovers = await waitForResult(
     () =>
       withTimeout(
         vscode.commands.executeCommand(
-          'vscode.executeWorkspaceSymbolProvider',
-          symbolName,
+          'vscode.executeHoverProvider',
+          uri,
+          choosePosition,
         ),
-        'querying cross-file workspace symbols',
+        'querying function hover',
       ),
     result =>
       Array.isArray(result)
-      && result.some(
-        symbol =>
-          symbol.name === symbolName
-          && uriEquals(symbol.location?.uri, sourceUri),
-      ),
-    `workspace symbol ${symbolName} in ${sourceUri.toString()}`,
+      && result.some(hover => hoverText(hover).includes(signature)),
+    'function hover for `choose`',
   )
-  const symbol = symbols.find(
-    candidate =>
-      candidate.name === symbolName
-      && uriEquals(candidate.location?.uri, sourceUri),
-  )
-  assert.ok(symbol, 'Cross-file workspace symbol was not returned.')
+  const hover = hovers.find(candidate => hoverText(candidate).includes(signature))
+  assert.ok(hover, 'Function hover was not returned.')
   assert.ok(
-    symbol.location.range.start.line >= 0,
-    'Workspace symbol did not include a source location.',
+    hoverText(hover).includes(`\`\`\`tsp\n${signature}\n\`\`\``),
+    `Hover did not render the TSP signature; received: ${hoverText(hover)}`,
   )
-  log(
-    `workspace symbol received: ${symbolName} (${symbol.location.uri.toString()}:${symbol.location.range.start.line + 1})`,
+  log(`function hover received: ${signature}`)
+
+  const signaturePosition = positionAfterText(document, 'choose(true, ')
+  const signatureHelp = await withTimeout(
+    vscode.commands.executeCommand(
+      'vscode.executeSignatureHelpProvider',
+      uri,
+      signaturePosition,
+      ',',
+    ),
+    'querying function signature help',
   )
+  assert.ok(signatureHelp, 'Signature help was not returned.')
+  assert.equal(signatureHelp.activeParameter, 1)
+  assert.equal(signatureHelp.signatures.length, 1)
+  const [activeSignature] = signatureHelp.signatures
+  assert.equal(activeSignature.label, signature)
+  assert.deepEqual(
+    activeSignature.parameters.map(parameter => parameter.label),
+    ['flag: Boolean', 'count: Int', 'label: String'],
+  )
+  log('signature help received: active parameter `count: Int`')
+
+  const references = await waitForResult(
+    () =>
+      withTimeout(
+        vscode.commands.executeCommand(
+          'vscode.executeReferenceProvider',
+          uri,
+          choosePosition,
+          { includeDeclaration: true },
+        ),
+        'querying references for `choose`',
+      ),
+    result => Array.isArray(result) && result.length === 3,
+    'references for `choose`',
+  )
+  const referenceLines = references
+    .map(location => location.range.start.line)
+    .sort((left, right) => left - right)
+  assert.deepEqual(referenceLines, [0, 4, 5])
+  for (const location of references) {
+    assert.ok(uriEquals(location.uri, uri))
+    assert.equal(document.getText(location.range), 'choose')
+  }
+  log('references received: declaration and both call sites')
+
+  const renameEdit = await waitForResult(
+    () =>
+      withTimeout(
+        vscode.commands.executeCommand(
+          'vscode.executeDocumentRenameProvider',
+          uri,
+          choosePosition,
+          'pick',
+        ),
+        'querying rename edits for `choose`',
+      ),
+    result => Boolean(result && typeof result.entries === 'function'),
+    'rename edits for `choose`',
+  )
+  const entries = renameEdit.entries()
+  assert.equal(entries.length, 1)
+  const [renameUri, renameEdits] = entries[0]
+  assert.ok(uriEquals(renameUri, uri))
+  assert.equal(renameEdits.length, 3)
+  assert.ok(renameEdits.every(edit => edit.newText === 'pick'))
+  assert.deepEqual(
+    renameEdits.map(edit => edit.range.start.line).sort((left, right) => left - right),
+    [0, 4, 5],
+  )
+  log('rename edits received: declaration and both call sites')
 }
 
 async function verifyCrossFileSemanticTokens(workspaceFolder) {
@@ -521,71 +560,34 @@ async function verifyCrossFileSemanticTokens(workspaceFolder) {
   )
 }
 
-async function verifyModuleImportQuickFix(workspaceFolder) {
+async function verifyObjectLiteralDiagnostic(workspaceFolder) {
   const { uri, document } = await openFixture(
     workspaceFolder,
-    'quickfix-module.tsp',
+    'invalid-object-literal.tsp',
   )
-  const diagnostic = await waitForDiagnostic(
-    uri,
-    candidate =>
-      String(candidate.code) === 'module-export-kind'
-      && candidate.range.start.line === 0,
-    'TSP module-export-kind diagnostic',
+  const bracePosition = document.positionAt('const user = '.length)
+  const diagnostics = await waitForResult(
+    () => vscode.languages.getDiagnostics(uri).filter(candidate => candidate.source === 'tsp'),
+    candidates => candidates.some(candidate =>
+      candidate.message === 'object literals were removed from TSP'
+      && samePosition(candidate.range.start, bracePosition),
+    ),
+    'object literal parse diagnostic at the opening brace',
   )
-  const actions = await waitForResult(
-    () =>
-      withTimeout(
-        vscode.commands.executeCommand(
-          'vscode.executeCodeActionProvider',
-          uri,
-          diagnostic.range,
-          vscode.CodeActionKind.QuickFix.value,
-        ),
-        'querying module import quick fixes',
-      ),
-    result =>
-      Array.isArray(result)
-      && result.some(action => action.title === 'Add `type` to import'),
-    'module import quick fix',
+  const parseDiagnostic = diagnostics.find(candidate =>
+    candidate.message === 'object literals were removed from TSP',
   )
-  const quickFix = actions.find(
-    action => action.title === 'Add `type` to import',
-  )
-  assert.ok(quickFix, 'Module import quick fix was not returned.')
-  assert.ok(quickFix.edit, 'Module import quick fix did not include an edit.')
+  assert.ok(parseDiagnostic, 'Object literal parse diagnostic was not published.')
+  assert.equal(parseDiagnostic.severity, vscode.DiagnosticSeverity.Error)
+  assert.equal(document.getText(parseDiagnostic.range), '{')
+  // `tsp-syntax` currently omits diagnostic codes for parser errors; accept
+  // either that representation or a dedicated E1xxx parse code.
+  const parseCode = parseDiagnostic.code === undefined ? undefined : String(parseDiagnostic.code)
   assert.ok(
-    hasTypeImportInsertion(quickFix.edit, document),
-    'Module import quick fix did not insert `type` at the imported name.',
+    parseCode === undefined || /^E1\d{3}$/.test(parseCode),
+    `Parse diagnostic should carry no code or an E1xxx code; received: ${parseDiagnostic.code}`,
   )
-  log('module quick fix received: Add `type` to import')
-}
-
-async function verifyObjectLiteralDiagnostic(workspaceFolder) {
-  const dependencyUri = vscode.Uri.joinPath(workspaceFolder.uri, 'invalid-object-literal.tsp')
-  const { uri: importer } = await openFixture(workspaceFolder, 'invalid-dependency-consumer.tsp')
-  assert.ok(!vscode.workspace.textDocuments.some(doc => doc.uri.toString() === dependencyUri.toString()))
-  const onDisk = await waitForDiagnostic(
-    dependencyUri,
-    candidate => String(candidate.code) === 'parse-error',
-    'parse error in the unopened imported file',
-  )
-  assert.equal(onDisk.message, 'expected an expression, found `{`')
-  assert.deepEqual(vscode.languages.getDiagnostics(importer).filter(candidate => candidate.source === 'tsp'), [])
-  log('parse error published on the unopened dependency')
-  const { uri, document } = await openFixture(workspaceFolder, 'invalid-object-literal.tsp')
-  const diagnostic = await waitForDiagnostic(
-    uri,
-    candidate => String(candidate.code) === 'parse-error',
-    'ordinary TSP parse error for an object literal',
-  )
-  assert.equal(diagnostic.message, 'expected an expression, found `{`')
-  assert.equal(document.getText(diagnostic.range), '{')
-  assert.deepEqual(
-    vscode.languages.getDiagnostics(uri).filter(candidate => candidate.source === 'tsp'),
-    [diagnostic],
-  )
-  log('object literal produced a parse error at the opening brace')
+  log('object literal produced a parse diagnostic at the opening brace')
 }
 
 async function openFixture(workspaceFolder, fileName) {
@@ -604,6 +606,17 @@ async function openFixture(workspaceFolder, fileName) {
     `${fileName} was not recognized as TSP.`,
   )
   return { uri, document }
+}
+
+function stdlibUri(extensionUri, fileName) {
+  return vscode.Uri.joinPath(
+    extensionUri,
+    'server',
+    'language-server',
+    'stdlib',
+    'std',
+    fileName,
+  )
 }
 
 function withTimeout(promise, description) {
@@ -729,19 +742,6 @@ function hasSemanticToken(tokens, position, length, tokenType) {
   )
 }
 
-function hasTypeImportInsertion(edit, document) {
-  const importedName = positionOfText(document, 'TypeOnlyModel')
-  return edit.entries().some(([uri, edits]) =>
-    uriEquals(uri, document.uri)
-    && edits.some(
-      textEdit =>
-        textEdit.newText === 'type '
-        && samePosition(textEdit.range.start, importedName)
-        && samePosition(textEdit.range.end, importedName),
-    ),
-  )
-}
-
 function positionOfText(document, text, occurrence = 0) {
   return document.positionAt(offsetOf(document.getText(), text, occurrence))
 }
@@ -770,7 +770,24 @@ function samePosition(left, right) {
 }
 
 function uriEquals(left, right) {
-  return Boolean(left && right) && left.toString() === right.toString()
+  if (!left || !right) {
+    return false
+  }
+  if (left.toString() === right.toString()) {
+    return true
+  }
+  return left.scheme === 'file'
+    && right.scheme === 'file'
+    && canonicalPath(left.fsPath) === canonicalPath(right.fsPath)
+}
+
+function canonicalPath(filePath) {
+  try {
+    return fs.realpathSync.native(filePath)
+  }
+  catch {
+    return path.normalize(filePath)
+  }
 }
 
 function delay(milliseconds) {

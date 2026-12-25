@@ -434,7 +434,7 @@ fn build_file(
                         .and_then(|stem| stem.to_str())
                         .filter(|stem| !stem.is_empty())
                         .unwrap_or("tsp-program");
-                    PathBuf::from(format!("./{stem}"))
+                    PathBuf::from(format!("./{stem}{}", std::env::consts::EXE_SUFFIX))
                 }
             };
             if let Err(error) = tsp_backend_c::compile_c_to_binary(
@@ -521,8 +521,11 @@ fn run_native_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let temp_path =
-        std::env::temp_dir().join(format!("tsp-run-{}-{timestamp}", std::process::id()));
+    let temp_path = std::env::temp_dir().join(format!(
+        "tsp-run-{}-{timestamp}{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
     if let Err(error) =
         tsp_backend_c::compile_c_to_binary(&output.code, &temp_path, &NativeOptions::default())
     {

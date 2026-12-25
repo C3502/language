@@ -125,7 +125,9 @@ fn run_js_native_parity(model: &SemanticModel, label: &str) -> ProgramOutput {
             render_all(&diagnostics, model.sources())
         );
     }
-    let native_path = dir.path().join("program-native");
+    let native_path = dir
+        .path()
+        .join(format!("program-native{}", std::env::consts::EXE_SUFFIX));
     compile_c_to_binary(&native.code, &native_path, &native_options()).unwrap_or_else(|error| {
         panic!(
             "native compilation failed for {label}: {error}\n--- generated C ---\n{}",

@@ -1,17 +1,6 @@
-import type { NamespaceDeclaration } from "std/ast"
-import { Promise } from "std/async"
-
-class Box { count: Number = 0 }
-
-function choose(flag: Boolean) {
-  if (flag) { return new Box() }
-  return new Box()
+function choose(flag: Boolean, count: Int, label: String): String {
+  return label
 }
 
-const count = choose(true).count
-const marker = CrossFileWorkspaceSymbol()
-
-macro Describe(target: NamespaceDeclaration) { return target }
-@Describe namespace Example {}
-
-const pending = new Promise().then((value) => {})
+const result = choose(true, 1, "TSP")
+const answer = choose(false, 2, "X")

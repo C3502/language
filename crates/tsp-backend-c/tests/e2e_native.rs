@@ -83,7 +83,9 @@ fn compile_source(source: &str, label: &str) -> (TempDir, PathBuf) {
             render_all(&diagnostics, model.sources())
         );
     }
-    let binary = dir.path.join("program");
+    let binary = dir
+        .path
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     if let Err(error) = compile_c_to_binary(&output.code, &binary, &native_options()) {
         panic!("native compilation failed for {label}: {error}");
     }
@@ -562,7 +564,9 @@ main()
         .stdout
         .contains("int main(int argc, char **argv)"));
 
-    let from_c_binary = dir.path.join("from-c");
+    let from_c_binary = dir
+        .path
+        .join(format!("from-c{}", std::env::consts::EXE_SUFFIX));
     compile_c_to_binary(&c_source, &from_c_binary, &native_options())
         .expect("compile emitted C with sanitizers");
     let run_from_c = capture(
@@ -573,7 +577,9 @@ main()
     assert_success(&run_from_c);
     assert_eq!(run_from_c.stdout, "3\n");
 
-    let built_binary = dir.path.join("hello-bin");
+    let built_binary = dir
+        .path
+        .join(format!("hello-bin{}", std::env::consts::EXE_SUFFIX));
     let build_binary = Command::new(&cli)
         .arg("build")
         .arg(&source_path)
@@ -954,7 +960,9 @@ main()
     assert!(output.code.contains("answer"), "{}", output.code);
 
     let dir = TempDir::new("macro-skip");
-    let binary = dir.path.join("program");
+    let binary = dir
+        .path
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     compile_c_to_binary(&output.code, &binary, &native_options()).expect("compile C11");
     let run = Command::new(&binary).output().expect("run native binary");
     let run = capture(run);

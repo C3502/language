@@ -5,6 +5,10 @@
 
 #include "tsp_runtime.h"
 #include <errno.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 bool tsp_pending_error_flag = false;
 TspValue tsp_pending_error_value;
@@ -38,6 +42,10 @@ TspResult tsp_try_take(void) {
 void tsp_process_set_arguments(int argc, char **argv) {
   tsp_std_process_argc = argc;
   tsp_std_process_argv = argv;
+#ifdef _WIN32
+  (void)_setmode(_fileno(stdout), _O_BINARY);
+  (void)_setmode(_fileno(stderr), _O_BINARY);
+#endif
 }
 
 static TspValue tsp_std_error_new(const char *name, const char *message) {

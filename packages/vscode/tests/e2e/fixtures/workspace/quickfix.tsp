@@ -1,3 +1,1 @@
-import { TypeNode } from "std/ast"
-
-const marker = 1
+function marker(node: TypeNode): void {}

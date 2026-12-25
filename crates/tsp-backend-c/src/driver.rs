@@ -104,7 +104,10 @@ fn compile_in_temp_dir(
         .arg("-Wextra")
         .arg("-Werror");
 
-    if options.sanitize {
+    if cfg!(target_os = "windows") {
+        command.arg("-D_CRT_SECURE_NO_WARNINGS");
+    }
+    if options.sanitize && !cfg!(target_os = "windows") {
         command
             .arg("-fsanitize=address,undefined")
             .arg("-fno-omit-frame-pointer")
@@ -134,7 +137,9 @@ fn compile_in_temp_dir(
 
     command.arg(&source_path);
     command.arg("-o").arg(output_bin);
-    command.arg("-lm");
+    if !cfg!(target_os = "windows") {
+        command.arg("-lm");
+    }
 
     let output = command
         .output()
