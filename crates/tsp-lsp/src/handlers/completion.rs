@@ -9,6 +9,7 @@ use tsp_ir::ExpandedModel;
 use tsp_sema::ty::TypeId;
 use tsp_sema::{ModuleId, SemanticModel, SymbolKind};
 
+use crate::handlers::ast_index::ModuleIndexCache;
 use crate::handlers::members::{self, is_word_byte};
 use crate::handlers::{macro_symbols, position_param, uri_param};
 use crate::position::LineIndex;
@@ -89,7 +90,11 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
         return completion_list(Vec::new());
     };
     let text = workspace.text(uri).unwrap_or_default().to_string();
-    let offset = LineIndex::new(&text).offset(&text, position);
+    let line_index = workspace
+        .line_index(uri)
+        .cloned()
+        .unwrap_or_else(|| LineIndex::new(&text));
+    let offset = line_index.offset(&text, position);
 
     let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
         return completion_list(Vec::new());
@@ -100,7 +105,8 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     let source_id = module.source_id;
 
     if macro_symbols::annotation_completion_prefix(&text, offset).is_some() {
-        return completion_list(annotation_completions(model, module.id));
+        let cache = ModuleIndexCache::new();
+        return completion_list(annotation_completions(model, &cache, module.id));
     }
 
     if let Some(expression_offset) = member_access_offset(&text, offset) {
@@ -180,7 +186,11 @@ fn completion_list(items: Vec<Value>) -> Value {
     })
 }
 
-fn annotation_completions(model: &SemanticModel, module: ModuleId) -> Vec<Value> {
+fn annotation_completions<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    module: ModuleId,
+) -> Vec<Value> {
     macro_symbols::visible_annotations(model, module)
         .into_iter()
         .map(|symbol_id| {
@@ -190,7 +200,7 @@ fn annotation_completions(model: &SemanticModel, module: ModuleId) -> Vec<Value>
                 "kind": completion_kind(symbol.kind),
                 "insertText": symbol.name,
             });
-            if let Some(target) = members::resolve_symbol(model, symbol_id, None) {
+            if let Some(target) = members::resolve_symbol_cached(model, cache, symbol_id, None) {
                 item["detail"] = json!(target.signature);
             }
             item

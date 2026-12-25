@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use tsp_ir::ExpandedModel;
 use tsp_sema::{CompilationTarget, DiskFs, ModuleSource, SemanticModel};
 
-use crate::position::{path_to_uri, uri_to_path};
+use crate::position::{path_to_uri, uri_to_path, LineIndex};
 
 /// Module source that prefers open/virtual documents over disk.
 pub struct OverlayFs<'a> {
@@ -39,6 +39,7 @@ pub struct Workspace {
     docs: HashMap<String, String>,
     path_by_uri: HashMap<String, String>,
     uri_by_path: HashMap<String, String>,
+    line_indexes: HashMap<String, LineIndex>,
     models: HashMap<String, SemanticModel>,
     expanded: HashMap<String, Option<ExpandedModel>>,
     stdlib_dir: Option<PathBuf>,
@@ -51,6 +52,7 @@ impl Default for Workspace {
             docs: HashMap::new(),
             path_by_uri: HashMap::new(),
             uri_by_path: HashMap::new(),
+            line_indexes: HashMap::new(),
             models: HashMap::new(),
             expanded: HashMap::new(),
             stdlib_dir: None,
@@ -112,6 +114,8 @@ impl Workspace {
         self.remember_uri(uri);
         let path = uri_to_path(uri);
         self.docs.insert(path, text.to_string());
+        self.line_indexes
+            .insert(uri.to_string(), LineIndex::new(text));
         self.invalidate();
     }
 
@@ -121,6 +125,8 @@ impl Workspace {
             return false;
         };
         self.docs.insert(path, text.to_string());
+        self.line_indexes
+            .insert(uri.to_string(), LineIndex::new(text));
         self.invalidate();
         true
     }
@@ -130,6 +136,7 @@ impl Workspace {
         if let Some(path) = self.path_by_uri.get(uri) {
             self.docs.remove(path);
         }
+        self.line_indexes.remove(uri);
         self.invalidate();
     }
 
@@ -145,6 +152,7 @@ impl Workspace {
             return false;
         };
         let removed = self.docs.remove(&path).is_some();
+        self.line_indexes.remove(uri);
         self.invalidate();
         removed
     }
@@ -153,6 +161,11 @@ impl Workspace {
     pub fn text(&self, uri: &str) -> Option<&str> {
         let path = self.path_by_uri.get(uri)?;
         self.docs.get(path).map(String::as_str)
+    }
+
+    /// Returns the cached line index for an open document.
+    pub fn line_index(&self, uri: &str) -> Option<&LineIndex> {
+        self.line_indexes.get(uri)
     }
 
     /// Returns the canonical module path of `uri`.

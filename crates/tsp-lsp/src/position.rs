@@ -56,6 +56,7 @@ impl Range {
 }
 
 /// Precomputed line starts for byte-offset to UTF-16 position lookup.
+#[derive(Clone)]
 pub struct LineIndex {
     line_starts: Vec<u32>,
 }

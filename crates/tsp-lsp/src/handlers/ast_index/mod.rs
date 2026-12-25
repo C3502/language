@@ -12,7 +12,11 @@ mod ref_sites;
 mod types;
 mod walker;
 
-use tsp_diagnostics::Span;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use tsp_diagnostics::{SourceId, Span};
 use tsp_syntax::ast::{
     BindingPattern, ClassDeclaration, ClassMember, EnumDeclaration, Expr, FunctionDeclaration,
     Ident, ImportSpecifier, InterfaceDeclaration, InterfaceMember, MacroDeclaration,
@@ -190,6 +194,41 @@ pub struct ModuleIndex<'a> {
     pub imports: Vec<ImportSite<'a>>,
     pub module_specifiers: Vec<(&'a str, Span)>,
     pub ref_sites: Vec<RefSite>,
+}
+
+/// Request-scoped cache of syntax indexes keyed by [`SourceId`].
+///
+/// Handlers that resolve many member accesses share one cache so each module
+/// AST is walked at most once per request.
+pub struct ModuleIndexCache<'a> {
+    entries: RefCell<HashMap<SourceId, Rc<ModuleIndex<'a>>>>,
+}
+
+impl Default for ModuleIndexCache<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<'a> ModuleIndexCache<'a> {
+    /// Creates an empty index cache.
+    pub fn new() -> Self {
+        Self {
+            entries: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Returns the cached index for `source_id`, building it once from `ast`.
+    pub fn get(&self, source_id: SourceId, ast: &'a SourceFile) -> Rc<ModuleIndex<'a>> {
+        if let Some(index) = self.entries.borrow().get(&source_id) {
+            return Rc::clone(index);
+        }
+        let index = Rc::new(ModuleIndex::build(ast));
+        self.entries
+            .borrow_mut()
+            .insert(source_id, Rc::clone(&index));
+        index
+    }
 }
 
 impl<'a> ModuleIndex<'a> {

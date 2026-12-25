@@ -169,26 +169,6 @@ pub(crate) fn expanded_symbol_by_name(
         .or_else(|| expanded.model.symbols().lookup_type_in_scope(scope, name))
 }
 
-/// Finds a standard-library symbol by name when the raw model has no binding
-/// for a reference inside a target-filtered declaration.
-pub(crate) fn stdlib_symbol(
-    model: &SemanticModel,
-    name: &str,
-    accept: impl Fn(SymbolKind) -> bool,
-) -> Option<SymbolId> {
-    let mut found = None;
-    for symbol in model.symbols().iter_symbols() {
-        if symbol.name != name
-            || !accept(symbol.kind)
-            || !model.modules().module(symbol.module).is_stdlib
-        {
-            continue;
-        }
-        found = Some(symbol.id);
-    }
-    found
-}
-
 fn scan_ident(bytes: &[u8], start: usize) -> usize {
     let mut end = start;
     while end < bytes.len() && is_word_byte(bytes[end]) {

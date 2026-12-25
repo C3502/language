@@ -9,13 +9,15 @@
 mod member;
 mod types;
 
+use std::collections::HashMap;
+
 use tsp_diagnostics::{SourceId, Span};
 use tsp_ir::ExpandedModel;
 use tsp_sema::{ModuleId, SemanticModel, SymbolId, SymbolKind};
 use tsp_syntax::ast::VariableKind;
 use tsp_syntax::TokenKind;
 
-use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex};
+use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, ModuleIndexCache};
 use crate::handlers::macro_symbols;
 use types::{class_member_type, interface_member_type, is_operator, kind_token_type};
 
@@ -75,15 +77,123 @@ impl TokenClass {
 }
 
 /// Classification context for one module's token stream.
-pub(super) struct Classifier<'a, 'ast> {
+pub(super) struct Classifier<'a, 'c> {
     pub(super) model: &'a SemanticModel,
     pub(super) expanded: Option<&'a ExpandedModel>,
-    pub(super) index: &'a ModuleIndex<'ast>,
+    pub(super) cache: &'c ModuleIndexCache<'a>,
+    pub(super) index: &'c ModuleIndex<'a>,
     pub(super) module_id: ModuleId,
     pub(super) source_id: SourceId,
-    pub(super) path: &'a str,
     pub(super) text: &'a str,
     pub(super) tokens: &'a [LexToken],
+    pub(super) stdlib_type_by_name: HashMap<&'a str, SymbolId>,
+    pub(super) stdlib_receiver_by_name: HashMap<&'a str, SymbolId>,
+    pub(super) expanded_by_name: HashMap<&'a str, SymbolId>,
+    pub(super) annotation_by_name: HashMap<&'a str, SymbolId>,
+}
+
+impl<'a, 'c> Classifier<'a, 'c> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        model: &'a SemanticModel,
+        expanded: Option<&'a ExpandedModel>,
+        cache: &'c ModuleIndexCache<'a>,
+        index: &'c ModuleIndex<'a>,
+        module_id: ModuleId,
+        source_id: SourceId,
+        path: &'a str,
+        text: &'a str,
+        tokens: &'a [LexToken],
+    ) -> Self {
+        let mut stdlib_type_by_name = HashMap::new();
+        let mut stdlib_receiver_by_name = HashMap::new();
+        for symbol in model.symbols().iter_symbols() {
+            if !model.modules().module(symbol.module).is_stdlib {
+                continue;
+            }
+            match symbol.kind {
+                SymbolKind::Class
+                | SymbolKind::Interface
+                | SymbolKind::Enum
+                | SymbolKind::TypeAlias
+                | SymbolKind::TypeBlock => {
+                    stdlib_type_by_name.insert(symbol.name.as_str(), symbol.id);
+                }
+                _ => {}
+            }
+            if matches!(
+                symbol.kind,
+                SymbolKind::Class
+                    | SymbolKind::Interface
+                    | SymbolKind::Enum
+                    | SymbolKind::Namespace
+            ) {
+                stdlib_receiver_by_name.insert(symbol.name.as_str(), symbol.id);
+            }
+        }
+        let expanded_by_name = build_expanded_table(expanded, path);
+        let annotation_by_name = build_annotation_table(model, module_id);
+        Self {
+            model,
+            expanded,
+            cache,
+            index,
+            module_id,
+            source_id,
+            text,
+            tokens,
+            stdlib_type_by_name,
+            stdlib_receiver_by_name,
+            expanded_by_name,
+            annotation_by_name,
+        }
+    }
+}
+
+fn build_expanded_table<'a>(
+    expanded: Option<&'a ExpandedModel>,
+    path: &str,
+) -> HashMap<&'a str, SymbolId> {
+    let Some(expanded) = expanded else {
+        return HashMap::new();
+    };
+    let Some(module) = expanded
+        .model
+        .modules()
+        .iter()
+        .find(|module| module.path == path)
+    else {
+        return HashMap::new();
+    };
+    let Some(scope_id) = expanded
+        .model
+        .analysis()
+        .module_scopes
+        .get(&module.id)
+        .copied()
+    else {
+        return HashMap::new();
+    };
+    let scope = expanded.model.symbols().scope(scope_id);
+    let mut table = HashMap::new();
+    for (name, &symbol) in &scope.type_bindings {
+        table.insert(name.as_str(), symbol);
+    }
+    for (name, &symbol) in &scope.value_bindings {
+        table.insert(name.as_str(), symbol);
+    }
+    table
+}
+
+fn build_annotation_table(model: &SemanticModel, module_id: ModuleId) -> HashMap<&str, SymbolId> {
+    let mut table = HashMap::new();
+    for symbol_id in model.visible_symbols_in_module(module_id) {
+        let symbol = model.symbols().symbol(symbol_id);
+        if macro_symbols::is_annotation_kind(symbol.kind) {
+            table.entry(symbol.name.as_str()).or_insert(symbol.id);
+        }
+    }
+    table
 }
 
 impl Classifier<'_, '_> {
@@ -144,24 +254,11 @@ impl Classifier<'_, '_> {
             return self.symbol_class(symbol);
         }
         if let Some(expanded) = self.expanded {
-            let name = self.token_text(token);
-            if let Some(symbol) = macro_symbols::expanded_symbol_by_name(expanded, self.path, name)
-            {
+            if let Some(&symbol) = self.expanded_by_name.get(self.token_text(token)) {
                 return self.expanded_class(expanded, symbol);
             }
         }
-        if let Some(symbol) =
-            macro_symbols::stdlib_symbol(self.model, self.token_text(token), |kind| {
-                matches!(
-                    kind,
-                    SymbolKind::Class
-                        | SymbolKind::Interface
-                        | SymbolKind::Enum
-                        | SymbolKind::TypeAlias
-                        | SymbolKind::TypeBlock
-                )
-            })
-        {
+        if let Some(&symbol) = self.stdlib_type_by_name.get(self.token_text(token)) {
             return self.symbol_class(symbol);
         }
         TokenClass::plain(VARIABLE)
@@ -217,8 +314,9 @@ impl Classifier<'_, '_> {
             }
         }
         let name = self.token_text(token);
-        macro_symbols::annotation_symbol(self.model, self.module_id, name)
-            .map(|symbol| self.model.symbols().symbol(symbol).kind)
+        self.annotation_by_name
+            .get(name)
+            .map(|symbol| self.model.symbols().symbol(*symbol).kind)
     }
 
     fn is_member(&self, position: usize) -> bool {

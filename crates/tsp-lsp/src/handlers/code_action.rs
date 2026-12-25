@@ -49,7 +49,10 @@ pub fn code_action(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(current_path) = workspace.path(uri).map(str::to_string) else {
         return json!([]);
     };
-    let line_index = LineIndex::new(&text);
+    let line_index = workspace
+        .line_index(uri)
+        .cloned()
+        .unwrap_or_else(|| LineIndex::new(&text));
     let requested_start = line_index.offset(&text, range.start);
     let requested_end = line_index.offset(&text, range.end);
 
@@ -93,7 +96,7 @@ pub fn code_action(workspace: &mut Workspace, params: &Value) -> Value {
                 continue;
             }
             let Some((edit_range, new_text)) =
-                build_import_edit(&parsed.items, &text, name, &specifier, *slot)
+                build_import_edit(&parsed.items, &text, &line_index, name, &specifier, *slot)
             else {
                 continue;
             };
@@ -310,6 +313,7 @@ fn strip_module_extension(path: &str) -> String {
 fn build_import_edit(
     items: &[ModuleItem],
     text: &str,
+    line_index: &LineIndex,
     name: &str,
     specifier: &str,
     slot: Slot,
@@ -344,7 +348,6 @@ fn build_import_edit(
         } else {
             format!(", {name}")
         };
-        let line_index = LineIndex::new(text);
         let range = line_index.range(text, insert as u32, insert as u32);
         return Some((range, new_text));
     }
@@ -352,7 +355,6 @@ fn build_import_edit(
         ModuleItem::Import(declaration) => Some(declaration.span.end),
         _ => None,
     });
-    let line_index = LineIndex::new(text);
     let (insert, prefix) = match last_import_end {
         Some(end) => {
             let bytes = text.as_bytes();

@@ -6,35 +6,37 @@
 use tsp_diagnostics::{SourceId, Span};
 use tsp_sema::{LoadedModule, SemanticModel, SymbolId};
 
-use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex};
+use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, ModuleIndexCache};
 use crate::handlers::macro_symbols;
-use crate::handlers::members::{self, ResolvedDecl};
+use crate::handlers::members::{self, ResolvedDecl, ResolvedMemberTarget};
 
 use super::TargetGroup;
 
 /// Resolves the group of declarations referenced at `offset`.
-pub(super) fn resolve_target_group(
-    model: &SemanticModel,
+pub(super) fn resolve_target_group<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
     module: &LoadedModule,
-    index: &ModuleIndex<'_>,
+    index: &ModuleIndex<'a>,
     source_id: SourceId,
     text: &str,
     offset: u32,
 ) -> Option<TargetGroup> {
     if let Some(site) = index.import_specifier_at(offset) {
-        if let Some(target) = members::resolve_import_binding(
+        if let Some(target) = members::resolve_import_binding_cached(
             model,
+            cache,
             module.id,
             unquote(site.source),
             &site.specifier.name.name,
         ) {
-            if let Some(group) = group_for_resolved(model, &target) {
+            if let Some(group) = group_for_resolved(model, cache, &target) {
                 return Some(group);
             }
         }
     }
-    if let Some(target) = members::resolve_member(model, index, module.id, offset) {
-        if let Some(group) = group_for_resolved(model, &target) {
+    if let Some(target) = members::resolve_member_target(model, cache, index, module.id, offset) {
+        if let Some(group) = group_for_target(model, cache, &target) {
             return Some(group);
         }
     }
@@ -43,13 +45,13 @@ pub(super) fn resolve_target_group(
     }
     if let Some(annotation) = macro_symbols::annotation_at(text, source_id, offset) {
         if let Some(symbol) = macro_symbols::annotation_symbol(model, module.id, annotation.name) {
-            if let Some(group) = group_for_symbol(model, symbol) {
+            if let Some(group) = group_for_symbol(model, cache, symbol) {
                 return Some(group);
             }
         }
     }
     let symbol = members::symbol_at_checked(model, index, source_id, text, offset)?;
-    group_for_symbol(model, symbol)
+    group_for_symbol(model, cache, symbol)
 }
 
 /// Returns the narrowest identifier-like span containing `offset`.
@@ -86,10 +88,14 @@ pub(super) fn identifier_span_at(
     best
 }
 
-fn group_for_symbol(model: &SemanticModel, symbol: SymbolId) -> Option<TargetGroup> {
+fn group_for_symbol<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    symbol: SymbolId,
+) -> Option<TargetGroup> {
     let info = model.symbols().symbol(symbol);
     let module = model.modules().module(info.module);
-    let index = ModuleIndex::build(&module.ast);
+    let index = cache.get(module.source_id, &module.ast);
     if let Some(entry) = index
         .decl_by_span(info.decl_span)
         .or_else(|| index.decl_at(info.decl_span.start))
@@ -104,12 +110,32 @@ fn group_for_symbol(model: &SemanticModel, symbol: SymbolId) -> Option<TargetGro
     })
 }
 
-fn group_for_resolved(model: &SemanticModel, target: &ResolvedDecl) -> Option<TargetGroup> {
+fn group_for_resolved<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    target: &ResolvedDecl,
+) -> Option<TargetGroup> {
     let module = model
         .modules()
         .iter()
         .find(|module| module.source_id == target.source_id)?;
-    let index = ModuleIndex::build(&module.ast);
+    let index = cache.get(module.source_id, &module.ast);
+    let entry = index
+        .decl_by_span(target.name_span)
+        .or_else(|| index.decl_at(target.name_span.start))?;
+    Some(group_for_entry(model, module, &index, entry, None))
+}
+
+fn group_for_target<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    target: &ResolvedMemberTarget,
+) -> Option<TargetGroup> {
+    let module = model
+        .modules()
+        .iter()
+        .find(|module| module.source_id == target.source_id)?;
+    let index = cache.get(module.source_id, &module.ast);
     let entry = index
         .decl_by_span(target.name_span)
         .or_else(|| index.decl_at(target.name_span.start))?;

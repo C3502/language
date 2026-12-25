@@ -6,18 +6,21 @@
 use tsp_sema::{SymbolId, SymbolKind};
 use tsp_syntax::TokenKind;
 
-use crate::handlers::ast_index::{DeclKind, ModuleIndex};
-use crate::handlers::macro_symbols;
-use crate::handlers::members::{self, ResolvedDecl};
+use crate::handlers::ast_index::DeclKind;
+use crate::handlers::members::{self, ResolvedMemberTarget};
 
 use super::*;
 
 impl Classifier<'_, '_> {
     pub(super) fn classify_member(&self, position: usize) -> TokenClass {
         let token = &self.tokens[position];
-        if let Some(target) =
-            members::resolve_member(self.model, self.index, self.module_id, token.span.start)
-        {
+        if let Some(target) = members::resolve_member_target(
+            self.model,
+            self.cache,
+            self.index,
+            self.module_id,
+            token.span.start,
+        ) {
             if let Some(class) = self.resolved_member_class(&target) {
                 return class;
             }
@@ -59,22 +62,8 @@ impl Classifier<'_, '_> {
             .model
             .symbol_at(self.source_id, receiver.span.start)
             .or_else(|| self.module_binding(receiver_name))
-            .or_else(|| {
-                self.expanded.and_then(|expanded| {
-                    macro_symbols::expanded_symbol_by_name(expanded, self.path, receiver_name)
-                })
-            })
-            .or_else(|| {
-                macro_symbols::stdlib_symbol(self.model, receiver_name, |kind| {
-                    matches!(
-                        kind,
-                        SymbolKind::Class
-                            | SymbolKind::Interface
-                            | SymbolKind::Enum
-                            | SymbolKind::Namespace
-                    )
-                })
-            })?;
+            .or_else(|| self.expanded_by_name.get(receiver_name).copied())
+            .or_else(|| self.stdlib_receiver_by_name.get(receiver_name).copied())?;
         let kind = self.model.symbols().symbol(receiver_symbol).kind;
         let member_name = self.token_text(&self.tokens[position]);
         if matches!(
@@ -113,13 +102,13 @@ impl Classifier<'_, '_> {
             .or_else(|| self.model.symbols().lookup_type(scope, name))
     }
 
-    fn resolved_member_class(&self, target: &ResolvedDecl) -> Option<TokenClass> {
+    fn resolved_member_class(&self, target: &ResolvedMemberTarget) -> Option<TokenClass> {
         let module = self
             .model
             .modules()
             .iter()
             .find(|module| module.source_id == target.source_id)?;
-        let index = ModuleIndex::build(&module.ast);
+        let index = self.cache.get(module.source_id, &module.ast);
         let entry = index
             .decl_by_span(target.name_span)
             .or_else(|| index.decl_at(target.name_span.start))?;

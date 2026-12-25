@@ -6,11 +6,11 @@ use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, OwnerKind};
 use crate::handlers::format;
 use tsp_sema::{SemanticModel, SymbolId};
 
-pub(super) fn select_overload_entry<'a>(
-    index: &'a ModuleIndex<'a>,
-    base: &'a DeclEntry<'a>,
+pub(super) fn select_overload_entry<'i, 'ast>(
+    index: &'i ModuleIndex<'ast>,
+    base: &'i DeclEntry<'ast>,
     overload_index: Option<usize>,
-) -> &'a DeclEntry<'a> {
+) -> &'i DeclEntry<'ast> {
     let Some(index_in_group) = overload_index else {
         return base;
     };

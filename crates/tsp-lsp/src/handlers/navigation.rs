@@ -5,9 +5,10 @@
 //! plain symbol references. Hover rendering lives in [`super::hover`].
 
 use serde_json::{json, Value};
+use tsp_diagnostics::SourceId;
 use tsp_sema::SemanticModel;
 
-use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::ast_index::ModuleIndexCache;
 use crate::handlers::macro_symbols;
 use crate::handlers::members::{self, ResolvedDecl};
 use crate::handlers::{hover, position_param, uri_param};
@@ -31,7 +32,10 @@ pub fn definition(workspace: &mut Workspace, params: &Value) -> Value {
         return Value::Null;
     };
     let text = workspace.text(uri).unwrap_or_default().to_string();
-    let line_index = LineIndex::new(&text);
+    let line_index = workspace
+        .line_index(uri)
+        .cloned()
+        .unwrap_or_else(|| LineIndex::new(&text));
     let offset = line_index.offset(&text, position);
 
     let target = {
@@ -41,30 +45,39 @@ pub fn definition(workspace: &mut Workspace, params: &Value) -> Value {
         let Some(module) = model.modules().iter().find(|module| module.path == path) else {
             return Value::Null;
         };
-        let index = ModuleIndex::build(&module.ast);
+        let cache = ModuleIndexCache::new();
+        let index = cache.get(module.source_id, &module.ast);
         if let Some((specifier, _)) = index.module_specifier_at(offset) {
             module_location(model, module.id, specifier)
-        } else if let Some(target) = members::resolve_member(model, &index, module.id, offset) {
-            decl_location(model, &target)
+        } else if let Some(target) =
+            members::resolve_member_cached(model, &cache, &index, module.id, offset)
+        {
+            decl_location(model, &target, module.source_id, &line_index)
         } else if let Some(target) =
             members::resolve_declaration_at(model, &index, module.source_id, offset)
         {
-            decl_location(model, &target)
+            decl_location(model, &target, module.source_id, &line_index)
         } else if let Some(annotation) =
             macro_symbols::annotation_at(&text, module.source_id, offset)
         {
             macro_symbols::annotation_symbol(model, module.id, annotation.name)
-                .and_then(|symbol| members::resolve_symbol(model, symbol, None))
-                .and_then(|target| decl_location(model, &target))
+                .and_then(|symbol| members::resolve_symbol_cached(model, &cache, symbol, None))
+                .and_then(|target| decl_location(model, &target, module.source_id, &line_index))
         } else if let Some(symbol) =
             members::symbol_at_checked(model, &index, module.source_id, &text, offset)
         {
-            members::resolve_symbol(model, symbol, None)
-                .and_then(|target| decl_location(model, &target))
+            members::resolve_symbol_cached(model, &cache, symbol, None)
+                .and_then(|target| decl_location(model, &target, module.source_id, &line_index))
         } else if let Some(site) = index.import_specifier_at(offset) {
             let specifier = unquote(site.source);
-            members::resolve_import_binding(model, module.id, specifier, &site.specifier.name.name)
-                .and_then(|target| decl_location(model, &target))
+            members::resolve_import_binding_cached(
+                model,
+                &cache,
+                module.id,
+                specifier,
+                &site.specifier.name.name,
+            )
+            .and_then(|target| decl_location(model, &target, module.source_id, &line_index))
         } else {
             None
         }
@@ -96,14 +109,22 @@ fn module_location(
     ))
 }
 
-fn decl_location(model: &SemanticModel, target: &ResolvedDecl) -> Option<(String, bool, Range)> {
+fn decl_location(
+    model: &SemanticModel,
+    target: &ResolvedDecl,
+    current_source_id: SourceId,
+    current_line_index: &LineIndex,
+) -> Option<(String, bool, Range)> {
     let source = model.sources().try_get(target.source_id)?;
     let is_stdlib = model
         .modules()
         .iter()
         .any(|module| module.source_id == target.source_id && module.is_stdlib);
-    let line_index = LineIndex::new(source.text());
-    let range = line_index.span_range(source.text(), target.name_span);
+    let range = if target.source_id == current_source_id {
+        current_line_index.span_range(source.text(), target.name_span)
+    } else {
+        LineIndex::new(source.text()).span_range(source.text(), target.name_span)
+    };
     Some((source.path().to_string(), is_stdlib, range))
 }
 

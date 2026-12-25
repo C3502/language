@@ -6,10 +6,11 @@ use tsp_sema::{SemanticModel, SymbolId};
 use tsp_syntax::ast::{ClassMember, InterfaceMember};
 
 use super::{format, ResolvedDecl};
-use crate::handlers::ast_index::{DeclKind, ModuleIndex};
+use crate::handlers::ast_index::{DeclKind, ModuleIndexCache};
 
-pub(super) fn find_member_decl(
-    model: &SemanticModel,
+pub(super) fn find_member_decl_cached<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
     owner: SymbolId,
     name: &str,
     static_filter: Option<bool>,
@@ -23,7 +24,7 @@ pub(super) fn find_member_decl(
     let owner_symbol = model.symbols().symbol(owner);
     let module = model.modules().module(owner_symbol.module);
     let source = model.sources().try_get(module.source_id)?.text();
-    let index = ModuleIndex::build(&module.ast);
+    let index = cache.get(module.source_id, &module.ast);
     let entry = index.decl_by_span(owner_symbol.decl_span)?;
 
     let direct = match entry.kind {
@@ -52,9 +53,15 @@ pub(super) fn find_member_decl(
     }
     for supertype in model.registry().supertypes(owner) {
         if let Type::Nominal { symbol, .. } = model.types().get(supertype) {
-            if let Some(decl) =
-                find_member_decl(model, *symbol, name, static_filter, overload_index, visited)
-            {
+            if let Some(decl) = find_member_decl_cached(
+                model,
+                cache,
+                *symbol,
+                name,
+                static_filter,
+                overload_index,
+                visited,
+            ) {
                 return Some(decl);
             }
         }
@@ -209,7 +216,9 @@ fn find_enum_member(
     }
 }
 
-fn class_member_head(member: &ClassMember) -> Option<(&tsp_syntax::ast::Ident, Span, bool)> {
+pub(super) fn class_member_head(
+    member: &ClassMember,
+) -> Option<(&tsp_syntax::ast::Ident, Span, bool)> {
     match member {
         ClassMember::Field {
             name,
@@ -239,7 +248,9 @@ fn class_member_head(member: &ClassMember) -> Option<(&tsp_syntax::ast::Ident, S
     }
 }
 
-fn interface_member_head(member: &InterfaceMember) -> Option<(&tsp_syntax::ast::Ident, Span)> {
+pub(super) fn interface_member_head(
+    member: &InterfaceMember,
+) -> Option<(&tsp_syntax::ast::Ident, Span)> {
     match member {
         InterfaceMember::Field { name, span, .. }
         | InterfaceMember::Method { name, span, .. }
@@ -249,7 +260,7 @@ fn interface_member_head(member: &InterfaceMember) -> Option<(&tsp_syntax::ast::
     }
 }
 
-fn select_member<'a, T>(
+pub(super) fn select_member<'a, T>(
     methods: &'a [(&'a tsp_syntax::ast::Ident, Span, T)],
     overload_index: Option<usize>,
 ) -> Option<&'a (&'a tsp_syntax::ast::Ident, Span, T)> {

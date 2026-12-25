@@ -8,18 +8,20 @@
 
 mod entry;
 mod find;
+mod target;
 
 use tsp_diagnostics::{SourceId, Span};
 use tsp_sema::ty::{Type, TypeId};
 use tsp_sema::{ModuleId, ResolvedCall, SemanticModel, SymbolId, SymbolKind};
 use tsp_syntax::ast::{Expr, ExprKind};
 
-use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::ast_index::{ModuleIndex, ModuleIndexCache};
 use crate::handlers::format;
 use entry::{overload_total, select_overload_entry};
-use find::find_member_decl;
+use find::find_member_decl_cached;
 
 pub(crate) use entry::entry_signature;
+pub use target::{resolve_member_target, ResolvedMemberTarget};
 
 /// A declaration target found for hover or go-to-definition.
 #[derive(Clone, Debug)]
@@ -43,10 +45,21 @@ pub fn resolve_symbol(
     symbol: SymbolId,
     overload_index: Option<usize>,
 ) -> Option<ResolvedDecl> {
+    let cache = ModuleIndexCache::new();
+    resolve_symbol_cached(model, &cache, symbol, overload_index)
+}
+
+/// Cached variant of [`resolve_symbol`] sharing one request-level index map.
+pub fn resolve_symbol_cached<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    symbol: SymbolId,
+    overload_index: Option<usize>,
+) -> Option<ResolvedDecl> {
     let sym = model.symbols().symbol(symbol);
     let module = model.modules().module(sym.module);
     let source = model.sources().try_get(module.source_id)?.text();
-    let index = ModuleIndex::build(&module.ast);
+    let index = cache.get(module.source_id, &module.ast);
     let base = index.decl_by_span(sym.decl_span)?;
     let entry = select_overload_entry(&index, base, overload_index);
     let overload_total = overload_total(&index, entry);
@@ -72,9 +85,21 @@ pub fn resolve_member(
     module_id: ModuleId,
     offset: u32,
 ) -> Option<ResolvedDecl> {
+    let cache = ModuleIndexCache::new();
+    resolve_member_cached(model, &cache, index, module_id, offset)
+}
+
+/// Cached variant of [`resolve_member`] sharing one request-level index map.
+pub fn resolve_member_cached<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    index: &ModuleIndex<'a>,
+    module_id: ModuleId,
+    offset: u32,
+) -> Option<ResolvedDecl> {
     if let Some(call) = index.call_at(offset) {
         if let Some(resolved) = model.resolved_call(call.call.id) {
-            if let Some(decl) = resolve_call(model, resolved) {
+            if let Some(decl) = resolve_call_cached(model, cache, resolved) {
                 return Some(decl);
             }
         }
@@ -84,22 +109,21 @@ pub fn resolve_member(
     let module = model.modules().module(module_id);
     let source_id = module.source_id;
     for (owner, is_static) in receiver_candidates(model, module_id, source_id, site.object) {
-        if is_static {
-            if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
-                if let Some(decl) = resolve_symbol(model, member, None) {
-                    return Some(decl);
-                }
-            }
-        }
         if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
-            if let Some(decl) = resolve_symbol(model, member, None) {
+            if let Some(decl) = resolve_symbol_cached(model, cache, member, None) {
                 return Some(decl);
             }
         }
         let mut visited = Vec::new();
-        if let Some(decl) =
-            find_member_decl(model, owner, property, Some(is_static), None, &mut visited)
-        {
+        if let Some(decl) = find_member_decl_cached(
+            model,
+            cache,
+            owner,
+            property,
+            Some(is_static),
+            None,
+            &mut visited,
+        ) {
             return Some(decl);
         }
     }
@@ -138,45 +162,70 @@ pub fn resolve_import_binding(
     specifier: &str,
     name: &str,
 ) -> Option<ResolvedDecl> {
+    let cache = ModuleIndexCache::new();
+    resolve_import_binding_cached(model, &cache, module_id, specifier, name)
+}
+
+/// Cached variant of [`resolve_import_binding`].
+pub fn resolve_import_binding_cached<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    module_id: ModuleId,
+    specifier: &str,
+    name: &str,
+) -> Option<ResolvedDecl> {
     let target = model.modules().resolve_specifier(module_id, specifier)?;
     let exports = model.symbols().module_exports(target)?;
     let export = exports.named.get(name)?;
     let symbol = export.value.or(export.ty)?;
-    resolve_symbol(model, symbol, None)
+    resolve_symbol_cached(model, cache, symbol, None)
 }
 
-fn resolve_call(model: &SemanticModel, resolved: &ResolvedCall) -> Option<ResolvedDecl> {
+fn resolve_call_cached<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    resolved: &ResolvedCall,
+) -> Option<ResolvedDecl> {
     match resolved {
         ResolvedCall::Function {
             symbol,
             overload_index,
-        } => resolve_symbol(model, *symbol, Some(*overload_index)),
+        } => resolve_symbol_cached(model, cache, *symbol, Some(*overload_index)),
         ResolvedCall::Method {
             owner,
             name,
             overload_index,
-        } => resolve_method(model, *owner, name, Some(*overload_index)),
+        } => resolve_method_cached(model, cache, *owner, name, Some(*overload_index)),
         ResolvedCall::OperatorProtocol { protocol, method } => {
             let mut visited = Vec::new();
-            find_member_decl(model, *protocol, method, None, Some(0), &mut visited)
+            find_member_decl_cached(model, cache, *protocol, method, None, Some(0), &mut visited)
         }
         ResolvedCall::Constructor { .. } | ResolvedCall::CallableValue => None,
     }
 }
 
-fn resolve_method(
-    model: &SemanticModel,
+fn resolve_method_cached<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
     owner: SymbolId,
     name: &str,
     overload_index: Option<usize>,
 ) -> Option<ResolvedDecl> {
     if let Some(member) = model.symbols().lookup_member_in_namespace(owner, name) {
-        if let Some(decl) = resolve_symbol(model, member, overload_index) {
+        if let Some(decl) = resolve_symbol_cached(model, cache, member, overload_index) {
             return Some(decl);
         }
     }
     let mut visited = Vec::new();
-    find_member_decl(model, owner, name, None, overload_index, &mut visited)
+    find_member_decl_cached(
+        model,
+        cache,
+        owner,
+        name,
+        None,
+        overload_index,
+        &mut visited,
+    )
 }
 
 /// Finds a class, interface, or enum member declaration on `owner` or any of

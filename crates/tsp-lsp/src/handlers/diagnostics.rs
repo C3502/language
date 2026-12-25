@@ -40,6 +40,7 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
     let Some(path) = workspace.path(uri).map(str::to_string) else {
         return Vec::new();
     };
+    let cached_line_index = workspace.line_index(uri).cloned();
     let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
         return Vec::new();
     };
@@ -57,13 +58,19 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
             .iter()
             .find(|module| module.path == path)?;
         let text = expanded.model.sources().try_get(module.source_id)?.text();
-        Some((expanded, module.source_id, text))
+        Some(ExpandedMapping {
+            expanded,
+            text,
+            line_index: LineIndex::new(text),
+            lines: text.lines().collect(),
+        })
     });
 
     let diagnostics: Vec<(Diagnostic, bool)> = match &expanded_source {
-        Some((expanded, _, _)) => {
+        Some(_) => {
             // `all_diagnostics` yields expansion diagnostics first, then the
             // final model's diagnostics. Only the latter use expanded spans.
+            let expanded = expanded.expect("expanded mapping implies an expanded model");
             let expansion_count = expanded.diagnostics.len();
             expanded
                 .all_diagnostics()
@@ -85,6 +92,8 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
         expanded: expanded_source,
         raw_source_id,
         raw_text,
+        raw_line_index: cached_line_index.unwrap_or_else(|| LineIndex::new(raw_text)),
+        raw_lines: raw_text.lines().collect(),
         path: &path,
     };
     diagnostics
@@ -93,11 +102,20 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
         .collect()
 }
 
+struct ExpandedMapping<'a> {
+    expanded: &'a ExpandedModel,
+    text: &'a str,
+    line_index: LineIndex,
+    lines: Vec<&'a str>,
+}
+
 struct Mapper<'a> {
     model: &'a SemanticModel,
-    expanded: Option<(&'a ExpandedModel, SourceId, &'a str)>,
+    expanded: Option<ExpandedMapping<'a>>,
     raw_source_id: SourceId,
     raw_text: &'a str,
+    raw_line_index: LineIndex,
+    raw_lines: Vec<&'a str>,
     path: &'a str,
 }
 
@@ -107,7 +125,7 @@ impl Mapper<'_> {
         let range = if from_expanded {
             self.map_expanded_span(span)
         } else {
-            LineIndex::new(self.raw_text).span_range(self.raw_text, span)
+            self.raw_line_index.span_range(self.raw_text, span)
         };
         let mut value = json!({
             "range": range.to_json(),
@@ -143,7 +161,8 @@ impl Mapper<'_> {
         if from_expanded {
             return self
                 .expanded
-                .and_then(|(expanded, _, _)| expanded.model.sources().try_get(source))
+                .as_ref()
+                .and_then(|mapping| mapping.expanded.model.sources().try_get(source))
                 .is_some_and(|source| source.path() == self.path);
         }
         self.model
@@ -153,40 +172,40 @@ impl Mapper<'_> {
     }
 
     fn map_expanded_span(&self, span: Span) -> Range {
-        let Some((_, _, expanded_text)) = self.expanded else {
-            return LineIndex::new(self.raw_text).span_range(self.raw_text, span);
+        let Some(expanded) = &self.expanded else {
+            return self.raw_line_index.span_range(self.raw_text, span);
         };
-        if expanded_text == self.raw_text {
-            return LineIndex::new(self.raw_text).span_range(self.raw_text, span);
+        if expanded.text == self.raw_text {
+            return self.raw_line_index.span_range(self.raw_text, span);
         }
-        let expanded_index = LineIndex::new(expanded_text);
-        let start = expanded_index.position(expanded_text, span.start);
-        let end = expanded_index.position(expanded_text, span.end);
-        let start = self.map_position(expanded_text, start);
-        let end = self.map_position(expanded_text, end);
+        let start = expanded.line_index.position(expanded.text, span.start);
+        let end = expanded.line_index.position(expanded.text, span.end);
+        let start = self.map_position(expanded, start);
+        let end = self.map_position(expanded, end);
         let end = if end < start { start } else { end };
         Range::new(start, end)
     }
 
-    fn map_position(&self, expanded_text: &str, position: Position) -> Position {
-        let expanded_lines: Vec<&str> = expanded_text.lines().collect();
-        let raw_lines: Vec<&str> = self.raw_text.lines().collect();
-        let line_text = expanded_lines
+    fn map_position(&self, expanded: &ExpandedMapping<'_>, position: Position) -> Position {
+        let line_text = expanded
+            .lines
             .get(position.line as usize)
             .copied()
             .unwrap_or("");
-        if let Some((line, raw_line)) = raw_lines
+        if let Some((line, raw_line)) = self
+            .raw_lines
             .iter()
             .enumerate()
             .find(|(_, raw_line)| **raw_line == line_text)
         {
             return Position::new(line as u32, clamp_character(position.character, raw_line));
         }
-        let anchor = raw_lines
+        let anchor = self
+            .raw_lines
             .iter()
             .position(|line| line.trim_start().starts_with('@'))
             .unwrap_or(0);
-        let raw_line = raw_lines.get(anchor).copied().unwrap_or("");
+        let raw_line = self.raw_lines.get(anchor).copied().unwrap_or("");
         Position::new(anchor as u32, clamp_character(position.character, raw_line))
     }
 }

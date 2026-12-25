@@ -8,7 +8,7 @@ use tsp_sema::ty::Type;
 use tsp_sema::{SemanticModel, SymbolId};
 use tsp_syntax::ast::{BindingPattern, ClassMember, InterfaceMember, Parameter};
 
-use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, OwnerKind};
+use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, ModuleIndexCache, OwnerKind};
 use crate::handlers::format;
 use crate::handlers::jsdoc::{self, DocComment};
 use crate::handlers::members::{self, ResolvedDecl};
@@ -49,13 +49,17 @@ impl SignatureInfo {
 }
 
 /// Renders every overload of a free function or declared symbol.
-pub(super) fn signatures_for_symbol(model: &SemanticModel, symbol: SymbolId) -> Vec<SignatureInfo> {
+pub(super) fn signatures_for_symbol<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    symbol: SymbolId,
+) -> Vec<SignatureInfo> {
     let info = model.symbols().symbol(symbol);
     let module = model.modules().module(info.module);
     let Some(source) = model.sources().try_get(module.source_id).map(|s| s.text()) else {
         return Vec::new();
     };
-    let index = ModuleIndex::build(&module.ast);
+    let index = cache.get(module.source_id, &module.ast);
     let Some(base) = index
         .decl_by_span(info.decl_span)
         .or_else(|| index.decl_at(info.decl_span.start))
@@ -66,8 +70,9 @@ pub(super) fn signatures_for_symbol(model: &SemanticModel, symbol: SymbolId) -> 
 }
 
 /// Finds method overloads on `owner`, walking supertypes as a fallback.
-pub(super) fn signatures_for_method(
-    model: &SemanticModel,
+pub(super) fn signatures_for_method<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
     owner: SymbolId,
     name: &str,
     depth: u32,
@@ -80,7 +85,7 @@ pub(super) fn signatures_for_method(
     let Some(source) = model.sources().try_get(module.source_id).map(|s| s.text()) else {
         return Vec::new();
     };
-    let index = ModuleIndex::build(&module.ast);
+    let index = cache.get(module.source_id, &module.ast);
     let Some(owner_entry) = index
         .decl_by_span(info.decl_span)
         .or_else(|| index.decl_at(info.decl_span.start))
@@ -120,7 +125,9 @@ pub(super) fn signatures_for_method(
         let found = match model.types().get(supertype) {
             Type::Nominal { symbol, .. }
             | Type::ConstructorOf(symbol)
-            | Type::Namespace(symbol) => signatures_for_method(model, *symbol, name, depth + 1),
+            | Type::Namespace(symbol) => {
+                signatures_for_method(model, cache, *symbol, name, depth + 1)
+            }
             _ => Vec::new(),
         };
         if !found.is_empty() {
@@ -131,8 +138,9 @@ pub(super) fn signatures_for_method(
 }
 
 /// Renders all constructor overloads of a class.
-pub(super) fn signatures_for_constructor(
-    model: &SemanticModel,
+pub(super) fn signatures_for_constructor<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
     class_symbol: SymbolId,
 ) -> Vec<SignatureInfo> {
     let info = model.symbols().symbol(class_symbol);
@@ -140,7 +148,7 @@ pub(super) fn signatures_for_constructor(
     let Some(source) = model.sources().try_get(module.source_id).map(|s| s.text()) else {
         return Vec::new();
     };
-    let index = ModuleIndex::build(&module.ast);
+    let index = cache.get(module.source_id, &module.ast);
     let Some(entry) = index
         .decl_by_span(info.decl_span)
         .or_else(|| index.decl_at(info.decl_span.start))
@@ -183,8 +191,9 @@ pub(super) fn signatures_for_constructor(
 }
 
 /// Renders signatures for a declaration resolved from a member access.
-pub(super) fn signatures_for_resolved(
-    model: &SemanticModel,
+pub(super) fn signatures_for_resolved<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
     target: &ResolvedDecl,
 ) -> Vec<SignatureInfo> {
     let Some(module) = model
@@ -197,7 +206,7 @@ pub(super) fn signatures_for_resolved(
     let Some(source) = model.sources().try_get(module.source_id).map(|s| s.text()) else {
         return Vec::new();
     };
-    let index = ModuleIndex::build(&module.ast);
+    let index = cache.get(module.source_id, &module.ast);
     let Some(base) = index
         .decl_at(target.name_span.start)
         .or_else(|| index.decl_by_span(target.name_span))

@@ -9,7 +9,7 @@ use tsp_diagnostics::{SourceId, Span};
 use tsp_ir::ExpandedModel;
 use tsp_sema::{ModuleId, SemanticModel};
 
-use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::ast_index::{ModuleIndex, ModuleIndexCache};
 use crate::handlers::members::{self, ResolvedDecl};
 use crate::handlers::{jsdoc, macro_symbols};
 use crate::handlers::{position_param, uri_param};
@@ -28,7 +28,10 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
         return Value::Null;
     };
     let text = workspace.text(uri).unwrap_or_default().to_string();
-    let line_index = LineIndex::new(&text);
+    let line_index = workspace
+        .line_index(uri)
+        .cloned()
+        .unwrap_or_else(|| LineIndex::new(&text));
     let offset = line_index.offset(&text, position);
 
     let (markdown, range) = {
@@ -38,11 +41,14 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
         let Some(module) = model.modules().iter().find(|module| module.path == path) else {
             return Value::Null;
         };
-        let index = ModuleIndex::build(&module.ast);
+        let cache = ModuleIndexCache::new();
+        let index = cache.get(module.source_id, &module.ast);
         let context = HoverContext {
             model,
             expanded,
+            cache: &cache,
             index: &index,
+            line_index: &line_index,
             module_id: module.id,
             source_id: module.source_id,
             path: &path,
@@ -64,10 +70,12 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
 }
 
 /// Borrowed state shared by every hover-resolution branch.
-struct HoverContext<'a, 'ast> {
+struct HoverContext<'a, 'c> {
     model: &'a SemanticModel,
     expanded: Option<&'a ExpandedModel>,
-    index: &'a ModuleIndex<'ast>,
+    cache: &'c ModuleIndexCache<'a>,
+    index: &'c ModuleIndex<'a>,
+    line_index: &'c LineIndex,
     module_id: ModuleId,
     source_id: SourceId,
     path: &'a str,
@@ -79,13 +87,14 @@ impl HoverContext<'_, '_> {
         let model = self.model;
         let expanded = self.expanded;
         let index = self.index;
+        let line_index = self.line_index;
         let module_id = self.module_id;
         let source_id = self.source_id;
         let path = self.path;
         let text = self.text;
         if let Some((specifier, span)) = index.module_specifier_at(offset) {
             let markdown = module_hover(model, module_id, specifier);
-            let range = LineIndex::new(text).span_range(text, span);
+            let range = line_index.span_range(text, span);
             return Some((markdown, range));
         }
 
@@ -93,41 +102,46 @@ impl HoverContext<'_, '_> {
             if let Some(symbol) =
                 macro_symbols::annotation_symbol(model, module_id, annotation.name)
             {
-                if let Some(target) = members::resolve_symbol(model, symbol, None) {
+                if let Some(target) =
+                    members::resolve_symbol_cached(model, self.cache, symbol, None)
+                {
                     let markdown = render_target(model, &target);
-                    let range = LineIndex::new(text).span_range(text, annotation.full_span);
+                    let range = line_index.span_range(text, annotation.full_span);
                     return Some((markdown, range));
                 }
             }
         }
 
-        if let Some(target) = members::resolve_member(model, index, module_id, offset) {
+        if let Some(target) =
+            members::resolve_member_cached(model, self.cache, index, module_id, offset)
+        {
             let markdown = render_target(model, &target);
-            return Some((markdown, word_range(text, offset)));
+            return Some((markdown, word_range(line_index, text, offset)));
         }
 
         if let Some(target) = members::resolve_declaration_at(model, index, source_id, offset) {
             let markdown = render_target(model, &target);
-            return Some((markdown, word_range(text, offset)));
+            return Some((markdown, word_range(line_index, text, offset)));
         }
 
         if let Some(symbol) = members::symbol_at_checked(model, index, source_id, text, offset) {
-            if let Some(target) = members::resolve_symbol(model, symbol, None) {
+            if let Some(target) = members::resolve_symbol_cached(model, self.cache, symbol, None) {
                 let markdown = render_target(model, &target);
-                return Some((markdown, word_range(text, offset)));
+                return Some((markdown, word_range(line_index, text, offset)));
             }
         }
 
         if let Some(site) = index.import_specifier_at(offset) {
             let specifier = unquote(site.source);
-            if let Some(target) = members::resolve_import_binding(
+            if let Some(target) = members::resolve_import_binding_cached(
                 model,
+                self.cache,
                 module_id,
                 specifier,
                 &site.specifier.name.name,
             ) {
                 let markdown = render_target(model, &target);
-                return Some((markdown, word_range(text, offset)));
+                return Some((markdown, word_range(line_index, text, offset)));
             }
         }
 
@@ -138,7 +152,7 @@ impl HoverContext<'_, '_> {
                     if let Some(target) = members::resolve_symbol(&expanded.model, symbol, None) {
                         let hover = jsdoc::render_hover(&target.signature, None);
                         let markdown = format!("{hover}\n\n*(Generated by compile-time macro)*");
-                        return Some((markdown, word_range(text, offset)));
+                        return Some((markdown, word_range(line_index, text, offset)));
                     }
                 }
             }
@@ -152,7 +166,7 @@ impl HoverContext<'_, '_> {
         let ty = model.type_at(source_id, offset)?;
         Some((
             jsdoc::render_hover(&model.display_type(ty), None),
-            word_range(text, offset),
+            word_range(line_index, text, offset),
         ))
     }
 }
@@ -180,7 +194,7 @@ fn unquote(source: &str) -> &str {
     source.trim_matches(|ch| ch == '"' || ch == '\'')
 }
 
-fn word_range(text: &str, offset: u32) -> Range {
+fn word_range(line_index: &LineIndex, text: &str, offset: u32) -> Range {
     let bytes = text.as_bytes();
     let mut start = (offset as usize).min(bytes.len());
     while start > 0 && is_word_byte(bytes[start - 1]) {
@@ -196,7 +210,7 @@ fn word_range(text: &str, offset: u32) -> Range {
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    LineIndex::new(text).range(text, start as u32, end as u32)
+    line_index.range(text, start as u32, end as u32)
 }
 
 fn is_word_byte(byte: u8) -> bool {

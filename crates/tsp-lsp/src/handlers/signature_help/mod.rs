@@ -12,7 +12,7 @@ use tsp_diagnostics::SourceId;
 use tsp_ir::ExpandedModel;
 use tsp_sema::{ModuleId, ResolvedCall, SemanticModel};
 
-use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::ast_index::{ModuleIndex, ModuleIndexCache};
 use crate::handlers::{macro_symbols, members, position_param, uri_param};
 use crate::position::LineIndex;
 use crate::workspace::Workspace;
@@ -35,7 +35,11 @@ pub fn signature_help(workspace: &mut Workspace, params: &Value) -> Value {
         return Value::Null;
     };
     let text = workspace.text(uri).unwrap_or_default().to_string();
-    let offset = LineIndex::new(&text).offset(&text, position);
+    let line_index = workspace
+        .line_index(uri)
+        .cloned()
+        .unwrap_or_else(|| LineIndex::new(&text));
+    let offset = line_index.offset(&text, position);
     let Some(context) = locate_call(&text, offset) else {
         return Value::Null;
     };
@@ -45,11 +49,13 @@ pub fn signature_help(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(module) = model.modules().iter().find(|module| module.path == path) else {
         return Value::Null;
     };
-    let index = ModuleIndex::build(&module.ast);
+    let cache = ModuleIndexCache::new();
+    let index = cache.get(module.source_id, &module.ast);
     if index.decl_at(context.callee_offset).is_some() {
         return Value::Null;
     }
     let lookup = Lookup {
+        cache: &cache,
         index: &index,
         module_id: module.id,
         source_id: module.source_id,
@@ -61,8 +67,9 @@ pub fn signature_help(workspace: &mut Workspace, params: &Value) -> Value {
 }
 
 /// Auxiliary context needed to resolve calls beyond the raw semantic model.
-struct Lookup<'a, 'ast> {
-    index: &'a ModuleIndex<'ast>,
+struct Lookup<'a, 'c> {
+    cache: &'c ModuleIndexCache<'a>,
+    index: &'c ModuleIndex<'a>,
     module_id: ModuleId,
     source_id: SourceId,
     path: &'a str,
@@ -70,9 +77,9 @@ struct Lookup<'a, 'ast> {
     expanded: Option<&'a ExpandedModel>,
 }
 
-fn build_response(
-    model: &SemanticModel,
-    lookup: &Lookup<'_, '_>,
+fn build_response<'a>(
+    model: &'a SemanticModel,
+    lookup: &Lookup<'a, '_>,
     context: &scan::CallContext,
 ) -> Option<Value> {
     let mut signatures = Vec::new();
@@ -84,7 +91,7 @@ fn build_response(
                     symbol,
                     overload_index,
                 } => {
-                    signatures = signatures_for_symbol(model, *symbol);
+                    signatures = signatures_for_symbol(model, lookup.cache, *symbol);
                     preferred = Some(*overload_index);
                 }
                 ResolvedCall::Method {
@@ -92,28 +99,32 @@ fn build_response(
                     name,
                     overload_index,
                 } => {
-                    signatures = signatures_for_method(model, *owner, name, 0);
+                    signatures = signatures_for_method(model, lookup.cache, *owner, name, 0);
                     preferred = Some(*overload_index);
                 }
                 ResolvedCall::Constructor {
                     class_symbol,
                     overload_index,
                 } => {
-                    signatures = signatures_for_constructor(model, *class_symbol);
+                    signatures = signatures_for_constructor(model, lookup.cache, *class_symbol);
                     preferred = Some(*overload_index);
                 }
                 ResolvedCall::OperatorProtocol { protocol, method } => {
-                    signatures = signatures_for_method(model, *protocol, method, 0);
+                    signatures = signatures_for_method(model, lookup.cache, *protocol, method, 0);
                 }
                 ResolvedCall::CallableValue => {}
             }
         }
     }
     if signatures.is_empty() {
-        if let Some(target) =
-            members::resolve_member(model, lookup.index, lookup.module_id, context.callee_offset)
-        {
-            signatures = signatures_for_resolved(model, &target);
+        if let Some(target) = members::resolve_member_cached(
+            model,
+            lookup.cache,
+            lookup.index,
+            lookup.module_id,
+            context.callee_offset,
+        ) {
+            signatures = signatures_for_resolved(model, lookup.cache, &target);
         }
     }
     if signatures.is_empty() {
@@ -123,7 +134,7 @@ fn build_response(
             if let Some(symbol) =
                 macro_symbols::annotation_symbol(model, lookup.module_id, annotation.name)
             {
-                signatures = signatures_for_symbol(model, symbol);
+                signatures = signatures_for_symbol(model, lookup.cache, symbol);
             }
         }
     }
@@ -133,7 +144,8 @@ fn build_response(
             if let Some(symbol) =
                 macro_symbols::expanded_symbol_by_name(expanded, lookup.path, word)
             {
-                signatures = signatures_for_symbol(&expanded.model, symbol);
+                let cache = ModuleIndexCache::new();
+                signatures = signatures_for_symbol(&expanded.model, &cache, symbol);
             }
         }
     }

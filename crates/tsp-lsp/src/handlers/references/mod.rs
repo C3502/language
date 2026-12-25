@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 use tsp_diagnostics::Span;
 use tsp_sema::{LoadedModule, SemanticModel};
 
-use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::ast_index::{ModuleIndex, ModuleIndexCache};
 use crate::handlers::macro_symbols;
-use crate::handlers::members::{self, ResolvedDecl};
+use crate::handlers::members::{self, ResolvedDecl, ResolvedMemberTarget};
 use crate::handlers::{position_param, uri_param};
 use crate::position::{LineIndex, Position, Range};
 use crate::workspace::Workspace;
@@ -123,12 +123,17 @@ pub(crate) fn target_at_cursor(
     position: Position,
 ) -> Option<CursorTarget> {
     let text = workspace.text(uri)?.to_string();
-    let offset = LineIndex::new(&text).offset(&text, position);
+    let line_index = workspace
+        .line_index(uri)
+        .cloned()
+        .unwrap_or_else(|| LineIndex::new(&text));
+    let offset = line_index.offset(&text, position);
     let model = workspace.analysis(uri)?;
+    let cache = ModuleIndexCache::new();
     let entry_id = model.modules().entry;
     let module = model.modules().module(entry_id);
     let source_id = module.source_id;
-    let index = ModuleIndex::build(&module.ast);
+    let index = cache.get(source_id, &module.ast);
     let cursor_span = identifier_span_at(model, &index, source_id, offset).or_else(|| {
         macro_symbols::annotation_at(&text, source_id, offset)
             .map(|annotation| annotation.name_span)
@@ -136,10 +141,10 @@ pub(crate) fn target_at_cursor(
     let cursor_name = text
         .get(cursor_span.start as usize..cursor_span.end as usize)?
         .to_string();
-    let group = resolve_target_group(model, module, &index, source_id, &text, offset)?;
+    let group = resolve_target_group(model, &cache, module, &index, source_id, &text, offset)?;
     Some(CursorTarget {
         group,
-        cursor_range: LineIndex::new(&text).span_range(&text, cursor_span),
+        cursor_range: line_index.span_range(&text, cursor_span),
         cursor_name,
     })
 }
@@ -158,10 +163,12 @@ pub(crate) fn collect_references(
 
     {
         let model = workspace.analysis(uri)?;
+        let cache = ModuleIndexCache::new();
         let module = model.modules().module(model.modules().entry);
-        let index = ModuleIndex::build(&module.ast);
+        let index = cache.get(module.source_id, &module.ast);
         collect_module(
             model,
+            &cache,
             module,
             &index,
             &target,
@@ -197,9 +204,11 @@ pub(crate) fn collect_references(
         if module.is_stdlib || module.path != path {
             continue;
         }
-        let index = ModuleIndex::build(&module.ast);
+        let cache = ModuleIndexCache::new();
+        let index = cache.get(module.source_id, &module.ast);
         collect_module(
             &model,
+            &cache,
             module,
             &index,
             &target,
@@ -243,17 +252,29 @@ fn symbol_matches(model: &SemanticModel, symbol: tsp_sema::SymbolId, target: &Ta
     module.path == target.path && target.contains(info.decl_span)
 }
 
-fn resolved_matches(model: &SemanticModel, decl: &ResolvedDecl, target: &TargetGroup) -> bool {
+fn resolved_matches(
+    model: &SemanticModel,
+    decl: &ResolvedMemberTarget,
+    target: &TargetGroup,
+) -> bool {
     let Some(source) = model.sources().try_get(decl.source_id) else {
         return false;
     };
     source.path() == target.path && target.contains(decl.name_span)
 }
 
-fn collect_module(
-    model: &SemanticModel,
+fn resolved_decl_matches(model: &SemanticModel, decl: &ResolvedDecl, target: &TargetGroup) -> bool {
+    let Some(source) = model.sources().try_get(decl.source_id) else {
+        return false;
+    };
+    source.path() == target.path && target.contains(decl.name_span)
+}
+
+fn collect_module<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
     module: &LoadedModule,
-    index: &ModuleIndex<'_>,
+    index: &ModuleIndex<'a>,
     target: &TargetGroup,
     include_declaration: bool,
     out: &mut Vec<RefEntry>,
@@ -302,7 +323,7 @@ fn collect_module(
             continue;
         }
         if let Some(decl) =
-            members::resolve_member(model, index, module.id, site.property.span.start)
+            members::resolve_member_target(model, cache, index, module.id, site.property.span.start)
         {
             if resolved_matches(model, &decl, target) {
                 push(site.property.span);
@@ -314,13 +335,14 @@ fn collect_module(
         if site.specifier.name.name != target.name {
             continue;
         }
-        if let Some(decl) = members::resolve_import_binding(
+        if let Some(decl) = members::resolve_import_binding_cached(
             model,
+            cache,
             module.id,
             unquote(site.source),
             &site.specifier.name.name,
         ) {
-            if resolved_matches(model, &decl, target) {
+            if resolved_decl_matches(model, &decl, target) {
                 push(site.specifier.name.span);
             }
         }

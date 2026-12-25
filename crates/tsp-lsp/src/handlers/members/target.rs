@@ -1,0 +1,256 @@
+//! Signature-free member target resolution used by semantic tokens.
+//!
+//! The normal member resolver also renders TypeScript-style hover
+//! signatures. Semantic tokens only need the declaration identity, so this
+//! fast path reuses the request index cache and stops before formatting.
+
+use tsp_diagnostics::{SourceId, Span};
+use tsp_sema::ty::Type;
+use tsp_sema::{ModuleId, ResolvedCall, SemanticModel, SymbolId};
+use tsp_syntax::ast::{
+    ClassDeclaration, ClassMember, EnumBody, InterfaceDeclaration, InterfaceMember,
+};
+
+use super::entry::select_overload_entry;
+use super::find::{class_member_head, interface_member_head, select_member};
+use super::receiver_candidates;
+use crate::handlers::ast_index::{DeclKind, ModuleIndex, ModuleIndexCache};
+
+/// Lightweight declaration identity returned by [`resolve_member_target`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedMemberTarget {
+    pub source_id: SourceId,
+    pub name_span: Span,
+}
+
+/// Resolves the member or callee under `offset` without building a signature.
+pub fn resolve_member_target<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    index: &ModuleIndex<'a>,
+    module_id: ModuleId,
+    offset: u32,
+) -> Option<ResolvedMemberTarget> {
+    if let Some(call) = index.call_at(offset) {
+        if let Some(resolved) = model.resolved_call(call.call.id) {
+            if let Some(target) = resolve_call_target(model, cache, resolved) {
+                return Some(target);
+            }
+        }
+    }
+    let site = index.member_at(offset)?;
+    let property = site.property.name.as_str();
+    let module = model.modules().module(module_id);
+    let source_id = module.source_id;
+    for (owner, is_static) in receiver_candidates(model, module_id, source_id, site.object) {
+        if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
+            if let Some(target) = resolve_symbol_target(model, cache, member, None) {
+                return Some(target);
+            }
+        }
+        let mut visited = Vec::new();
+        if let Some(target) = find_member_target_cached(
+            model,
+            cache,
+            owner,
+            property,
+            Some(is_static),
+            None,
+            &mut visited,
+        ) {
+            return Some(target);
+        }
+    }
+    None
+}
+
+fn resolve_call_target<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    resolved: &ResolvedCall,
+) -> Option<ResolvedMemberTarget> {
+    match resolved {
+        ResolvedCall::Function {
+            symbol,
+            overload_index,
+        } => resolve_symbol_target(model, cache, *symbol, Some(*overload_index)),
+        ResolvedCall::Method {
+            owner,
+            name,
+            overload_index,
+        } => resolve_method_target(model, cache, *owner, name, Some(*overload_index)),
+        ResolvedCall::OperatorProtocol { protocol, method } => {
+            let mut visited = Vec::new();
+            find_member_target_cached(model, cache, *protocol, method, None, Some(0), &mut visited)
+        }
+        ResolvedCall::Constructor { .. } | ResolvedCall::CallableValue => None,
+    }
+}
+
+fn resolve_method_target<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    owner: SymbolId,
+    name: &str,
+    overload_index: Option<usize>,
+) -> Option<ResolvedMemberTarget> {
+    if let Some(member) = model.symbols().lookup_member_in_namespace(owner, name) {
+        if let Some(target) = resolve_symbol_target(model, cache, member, overload_index) {
+            return Some(target);
+        }
+    }
+    let mut visited = Vec::new();
+    find_member_target_cached(
+        model,
+        cache,
+        owner,
+        name,
+        None,
+        overload_index,
+        &mut visited,
+    )
+}
+
+pub(super) fn resolve_symbol_target<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    symbol: SymbolId,
+    overload_index: Option<usize>,
+) -> Option<ResolvedMemberTarget> {
+    let sym = model.symbols().symbol(symbol);
+    let module = model.modules().module(sym.module);
+    let index = cache.get(module.source_id, &module.ast);
+    let base = index.decl_by_span(sym.decl_span)?;
+    let entry = select_overload_entry(&index, base, overload_index);
+    Some(ResolvedMemberTarget {
+        source_id: module.source_id,
+        name_span: entry.name_span,
+    })
+}
+
+fn find_member_target_cached<'a>(
+    model: &'a SemanticModel,
+    cache: &ModuleIndexCache<'a>,
+    owner: SymbolId,
+    name: &str,
+    static_filter: Option<bool>,
+    overload_index: Option<usize>,
+    visited: &mut Vec<SymbolId>,
+) -> Option<ResolvedMemberTarget> {
+    if visited.contains(&owner) {
+        return None;
+    }
+    visited.push(owner);
+    let owner_symbol = model.symbols().symbol(owner);
+    let module = model.modules().module(owner_symbol.module);
+    let index = cache.get(module.source_id, &module.ast);
+    let entry = index.decl_by_span(owner_symbol.decl_span)?;
+    let direct = match &entry.kind {
+        DeclKind::Class(class) => class_member_target(class, name, static_filter, overload_index),
+        DeclKind::Interface(interface) => interface_member_target(interface, name, overload_index),
+        DeclKind::Enum(enumeration) => enum_member_target(enumeration, name),
+        _ => None,
+    };
+    if let Some(name_span) = direct {
+        return Some(ResolvedMemberTarget {
+            source_id: module.source_id,
+            name_span,
+        });
+    }
+    for supertype in model.registry().supertypes(owner) {
+        if let Type::Nominal { symbol, .. } = model.types().get(supertype) {
+            if let Some(target) = find_member_target_cached(
+                model,
+                cache,
+                *symbol,
+                name,
+                static_filter,
+                overload_index,
+                visited,
+            ) {
+                return Some(target);
+            }
+        }
+    }
+    None
+}
+
+fn class_member_target(
+    class: &ClassDeclaration,
+    name: &str,
+    static_filter: Option<bool>,
+    overload_index: Option<usize>,
+) -> Option<Span> {
+    let mut methods = Vec::new();
+    for member in &class.members {
+        let Some((member_name, member_span, is_static)) = class_member_head(member) else {
+            continue;
+        };
+        if member_name.name != name {
+            continue;
+        }
+        if static_filter.is_some_and(|want| want != is_static) {
+            continue;
+        }
+        if matches!(member, ClassMember::Method { .. }) {
+            methods.push((member_name, member_span, member));
+        }
+    }
+    if let Some((member_name, _, _)) = select_member(&methods, overload_index) {
+        return Some(member_name.span);
+    }
+    for member in &class.members {
+        let Some((member_name, _, is_static)) = class_member_head(member) else {
+            continue;
+        };
+        if member_name.name != name
+            || static_filter.is_some_and(|want| want != is_static)
+            || matches!(member, ClassMember::Method { .. })
+        {
+            continue;
+        }
+        return Some(member_name.span);
+    }
+    None
+}
+
+fn interface_member_target(
+    interface: &InterfaceDeclaration,
+    name: &str,
+    overload_index: Option<usize>,
+) -> Option<Span> {
+    let mut methods = Vec::new();
+    for member in &interface.members {
+        let Some((member_name, member_span)) = interface_member_head(member) else {
+            continue;
+        };
+        if member_name.name == name && matches!(member, InterfaceMember::Method { .. }) {
+            methods.push((member_name, member_span, member));
+        }
+    }
+    if let Some((member_name, _, _)) = select_member(&methods, overload_index) {
+        return Some(member_name.span);
+    }
+    for member in &interface.members {
+        let Some((member_name, _)) = interface_member_head(member) else {
+            continue;
+        };
+        if member_name.name == name && !matches!(member, InterfaceMember::Method { .. }) {
+            return Some(member_name.span);
+        }
+    }
+    None
+}
+
+fn enum_member_target(enumeration: &tsp_syntax::ast::EnumDeclaration, name: &str) -> Option<Span> {
+    match &enumeration.body {
+        EnumBody::Constant(members) => members
+            .iter()
+            .find(|member| member.name.name == name)
+            .map(|member| member.name.span),
+        EnumBody::Tagged(members) => members
+            .iter()
+            .find(|member| member.name.name == name)
+            .map(|member| member.name.span),
+    }
+}
