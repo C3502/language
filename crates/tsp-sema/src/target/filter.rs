@@ -1,0 +1,1030 @@
+//! AST filtering and conditional-implementation selection.
+//!
+//! This module implements the early, syntax-only phase of conditional
+//! compilation. It walks a parsed [`SourceFile`], removes every import,
+//! declaration, member, and statement whose `@Platform`, `@Architecture`, or
+//! `@Evaluation` condition does not match the active [`CompilationTarget`], and
+//! resolves competing implementations of the same signature by strict
+//! condition-set containment.
+
+use std::collections::HashMap;
+
+use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use tsp_syntax::ast::{
+    Annotation, BlockStmt, ClassDeclaration, ClassMember, Declaration, DeclareGlobalDeclaration,
+    EnumDeclaration, ExportDefaultDeclaration, Expr, ExprKind, FunctionDeclaration, IfStmt,
+    ImportDeclaration, InterfaceDeclaration, InterfaceMember, LiteralKind, MacroDeclaration,
+    MatchArmBody, ModuleItem, NamespaceDeclaration, NamespaceItem, ReturnValue, SourceFile,
+    Statement, StmtKind, TemplatePart, TryStmt, TypeDeclaration, YieldValue,
+};
+
+use super::{ArchitectureTarget, CompilationTarget, ConditionSet, EvaluationPhase, PlatformTarget};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Dimension {
+    Platform,
+    Architecture,
+    Evaluation,
+}
+
+#[derive(Default)]
+struct AliasMap {
+    macros: HashMap<String, Dimension>,
+    enums: HashMap<String, Dimension>,
+    namespace: Option<String>,
+}
+
+/// Removes conditionally inactive items and resolves conditional
+/// implementations for `target`.
+pub fn filter_source_file(
+    ast: &SourceFile,
+    target: CompilationTarget,
+) -> (SourceFile, DiagnosticBag) {
+    let aliases = collect_aliases(ast);
+    let mut context = FilterContext {
+        target,
+        aliases,
+        diagnostics: DiagnosticBag::new(),
+    };
+    let items = context.filter_module_items(&ast.items);
+    let filtered = SourceFile {
+        source: ast.source,
+        items,
+        span: ast.span,
+    };
+    (filtered, context.diagnostics)
+}
+
+struct FilterContext {
+    target: CompilationTarget,
+    aliases: AliasMap,
+    diagnostics: DiagnosticBag,
+}
+
+/// Information used to group conditional implementations in one scope.
+struct GroupInfo {
+    name: String,
+    arity: usize,
+    condition: ConditionSet,
+    conditional: bool,
+    span: Span,
+}
+
+impl FilterContext {
+    fn annotations_active(&self, annotations: &[Annotation], all_phases: bool) -> bool {
+        let (condition, _) = evaluate_annotations(annotations, &self.aliases, all_phases);
+        condition.matches(self.target)
+    }
+
+    fn module_item_active(&self, item: &ModuleItem) -> bool {
+        let all_phases = match item {
+            ModuleItem::Statement(statement) => !is_function_declaration(statement),
+            _ => true,
+        };
+        self.annotations_active(module_item_annotations(item), all_phases)
+    }
+
+    fn statement_active(&self, statement: &Statement) -> bool {
+        let all_phases = !is_function_declaration(statement);
+        self.annotations_active(statement_annotations(statement), all_phases)
+    }
+
+    fn filter_module_items(&mut self, items: &[ModuleItem]) -> Vec<ModuleItem> {
+        let mut survivors: Vec<&ModuleItem> = Vec::new();
+        let mut infos: Vec<Option<GroupInfo>> = Vec::new();
+        for item in items {
+            if !self.module_item_active(item) {
+                continue;
+            }
+            infos.push(function_info_from_module_item(item, &self.aliases));
+            survivors.push(item);
+        }
+        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let mut result = Vec::new();
+        for (item, keep) in survivors.into_iter().zip(keep) {
+            if !keep {
+                continue;
+            }
+            result.push(self.filter_module_item_children(item));
+        }
+        result
+    }
+
+    fn filter_module_item_children(&mut self, item: &ModuleItem) -> ModuleItem {
+        match item {
+            ModuleItem::Import(_) => item.clone(),
+            ModuleItem::Export(_) => item.clone(),
+            ModuleItem::ExportDefault(declaration) => {
+                ModuleItem::ExportDefault(ExportDefaultDeclaration {
+                    expr: self.filter_expr(&declaration.expr),
+                    ..declaration.clone()
+                })
+            }
+            ModuleItem::Statement(statement) => {
+                ModuleItem::Statement(self.filter_statement_children(statement))
+            }
+        }
+    }
+
+    fn filter_namespace_items(&mut self, items: &[NamespaceItem]) -> Vec<NamespaceItem> {
+        let mut survivors: Vec<&NamespaceItem> = Vec::new();
+        let mut infos: Vec<Option<GroupInfo>> = Vec::new();
+        for item in items {
+            let all_phases = match item {
+                NamespaceItem::Statement(statement) => !is_function_declaration(statement),
+                _ => true,
+            };
+            if !self.annotations_active(namespace_item_annotations(item), all_phases) {
+                continue;
+            }
+            let info = match item {
+                NamespaceItem::Statement(statement) => {
+                    function_info_from_statement(statement, &self.aliases)
+                }
+                _ => None,
+            };
+            infos.push(info);
+            survivors.push(item);
+        }
+        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let mut result = Vec::new();
+        for (item, keep) in survivors.into_iter().zip(keep) {
+            if !keep {
+                continue;
+            }
+            match item {
+                NamespaceItem::Import(_) | NamespaceItem::Export(_) => result.push(item.clone()),
+                NamespaceItem::Statement(statement) => {
+                    result.push(NamespaceItem::Statement(
+                        self.filter_statement_children(statement),
+                    ));
+                }
+            }
+        }
+        result
+    }
+
+    fn filter_statement_list(&mut self, statements: &[Statement]) -> Vec<Statement> {
+        let mut survivors: Vec<&Statement> = Vec::new();
+        let mut infos: Vec<Option<GroupInfo>> = Vec::new();
+        for statement in statements {
+            if !self.statement_active(statement) {
+                continue;
+            }
+            infos.push(function_info_from_statement(statement, &self.aliases));
+            survivors.push(statement);
+        }
+        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let mut result = Vec::new();
+        for (statement, keep) in survivors.into_iter().zip(keep) {
+            if keep {
+                result.push(self.filter_statement_children(statement));
+            }
+        }
+        result
+    }
+
+    fn filter_statement(&mut self, statement: &Statement) -> Option<Statement> {
+        if !self.statement_active(statement) {
+            return None;
+        }
+        Some(self.filter_statement_children(statement))
+    }
+
+    fn filter_statement_or_empty(&mut self, statement: &Statement) -> Statement {
+        self.filter_statement(statement)
+            .unwrap_or_else(|| empty_statement_from(statement))
+    }
+
+    fn filter_statement_children(&mut self, statement: &Statement) -> Statement {
+        let kind = match &statement.kind {
+            StmtKind::Block(block) => StmtKind::Block(self.filter_block(block)),
+            StmtKind::Variable(variable) => {
+                let mut variable = variable.clone();
+                if let Some(default) = &mut variable.default {
+                    **default = self.filter_expr(default);
+                }
+                StmtKind::Variable(variable)
+            }
+            StmtKind::TypeAlias(alias) => StmtKind::TypeAlias(alias.clone()),
+            StmtKind::If(branch) => StmtKind::If(self.filter_if(branch)),
+            StmtKind::While(loop_stmt) => {
+                let mut loop_stmt = loop_stmt.clone();
+                loop_stmt.condition = self.filter_expr(&loop_stmt.condition);
+                *loop_stmt.body = self.filter_statement_or_empty(&loop_stmt.body);
+                StmtKind::While(loop_stmt)
+            }
+            StmtKind::DoWhile(loop_stmt) => {
+                let mut loop_stmt = loop_stmt.clone();
+                *loop_stmt.body = self.filter_statement_or_empty(&loop_stmt.body);
+                loop_stmt.condition = self.filter_expr(&loop_stmt.condition);
+                StmtKind::DoWhile(loop_stmt)
+            }
+            StmtKind::For(loop_stmt) => {
+                let mut loop_stmt = loop_stmt.clone();
+                if let Some(init) = &mut loop_stmt.init {
+                    **init = self.filter_for_target(init);
+                }
+                if let Some(condition) = &mut loop_stmt.condition {
+                    **condition = self.filter_expr(condition);
+                }
+                if let Some(update) = &mut loop_stmt.update {
+                    **update = self.filter_expr(update);
+                }
+                *loop_stmt.body = self.filter_statement_or_empty(&loop_stmt.body);
+                StmtKind::For(loop_stmt)
+            }
+            StmtKind::ForIn(loop_stmt) => {
+                let mut loop_stmt = loop_stmt.clone();
+                *loop_stmt.target = self.filter_for_target(&loop_stmt.target);
+                loop_stmt.iterable = Box::new(self.filter_expr(&loop_stmt.iterable));
+                *loop_stmt.body = self.filter_statement_or_empty(&loop_stmt.body);
+                StmtKind::ForIn(loop_stmt)
+            }
+            StmtKind::ForOf(loop_stmt) => {
+                let mut loop_stmt = loop_stmt.clone();
+                *loop_stmt.target = self.filter_for_target(&loop_stmt.target);
+                loop_stmt.iterable = Box::new(self.filter_expr(&loop_stmt.iterable));
+                *loop_stmt.body = self.filter_statement_or_empty(&loop_stmt.body);
+                StmtKind::ForOf(loop_stmt)
+            }
+            StmtKind::Return(return_stmt) => {
+                let mut return_stmt = return_stmt.clone();
+                if let Some(ReturnValue::Expr(expr)) = &mut return_stmt.value {
+                    *expr = self.filter_expr(expr);
+                }
+                StmtKind::Return(return_stmt)
+            }
+            StmtKind::Break(break_stmt) => StmtKind::Break(break_stmt.clone()),
+            StmtKind::Continue(continue_stmt) => StmtKind::Continue(continue_stmt.clone()),
+            StmtKind::Try(try_stmt) => StmtKind::Try(self.filter_try(try_stmt)),
+            StmtKind::Expr(expr) => StmtKind::Expr(self.filter_expr(expr)),
+            StmtKind::Decl(declaration) => {
+                StmtKind::Decl(Box::new(self.filter_declaration_children(declaration)))
+            }
+        };
+        Statement {
+            id: statement.id,
+            annotations: statement.annotations.clone(),
+            kind,
+            span: statement.span,
+        }
+    }
+
+    fn filter_if(&mut self, branch: &IfStmt) -> IfStmt {
+        IfStmt {
+            condition: self.filter_expr(&branch.condition),
+            then_branch: Box::new(self.filter_statement_or_empty(&branch.then_branch)),
+            else_branch: branch
+                .else_branch
+                .as_ref()
+                .map(|else_branch| Box::new(self.filter_statement_or_empty(else_branch))),
+            span: branch.span,
+        }
+    }
+
+    fn filter_for_target(
+        &mut self,
+        target: &tsp_syntax::ast::ForTarget,
+    ) -> tsp_syntax::ast::ForTarget {
+        match target {
+            tsp_syntax::ast::ForTarget::Variable(variable) => {
+                let mut variable = variable.clone();
+                if let Some(default) = &mut variable.default {
+                    **default = self.filter_expr(default);
+                }
+                tsp_syntax::ast::ForTarget::Variable(variable)
+            }
+            tsp_syntax::ast::ForTarget::Expr(expr) => {
+                tsp_syntax::ast::ForTarget::Expr(self.filter_expr(expr))
+            }
+        }
+    }
+
+    fn filter_try(&mut self, try_stmt: &TryStmt) -> TryStmt {
+        TryStmt {
+            body: self.filter_block(&try_stmt.body),
+            catches: try_stmt
+                .catches
+                .iter()
+                .map(|catch| tsp_syntax::ast::CatchClause {
+                    pattern: catch.pattern.clone(),
+                    guard: catch.guard.as_ref().map(|guard| self.filter_expr(guard)),
+                    body: self.filter_block(&catch.body),
+                    span: catch.span,
+                })
+                .collect(),
+            finally: try_stmt
+                .finally
+                .as_ref()
+                .map(|block| self.filter_block(block)),
+            span: try_stmt.span,
+        }
+    }
+
+    fn filter_block(&mut self, block: &BlockStmt) -> BlockStmt {
+        BlockStmt {
+            statements: self.filter_statement_list(&block.statements),
+            span: block.span,
+        }
+    }
+
+    fn filter_declaration_children(&mut self, declaration: &Declaration) -> Declaration {
+        match declaration {
+            Declaration::Class(class) => Declaration::Class(ClassDeclaration {
+                members: self.filter_class_members(&class.members),
+                ..class.clone()
+            }),
+            Declaration::Interface(interface) => Declaration::Interface(InterfaceDeclaration {
+                members: self.filter_interface_members(&interface.members),
+                ..interface.clone()
+            }),
+            Declaration::Enum(enum_decl) => Declaration::Enum(EnumDeclaration {
+                ..enum_decl.clone()
+            }),
+            Declaration::TypeBlock(type_decl) => Declaration::TypeBlock(TypeDeclaration {
+                ..type_decl.clone()
+            }),
+            Declaration::Function(function) => Declaration::Function(FunctionDeclaration {
+                body: function.body.as_ref().map(|body| self.filter_block(body)),
+                ..function.clone()
+            }),
+            Declaration::Namespace(namespace) => Declaration::Namespace(NamespaceDeclaration {
+                items: self.filter_namespace_items(&namespace.items),
+                ..namespace.clone()
+            }),
+            Declaration::Annotation(annotation) => Declaration::Annotation(annotation.clone()),
+            Declaration::Macro(macro_decl) => Declaration::Macro(MacroDeclaration {
+                body: macro_decl.body.as_ref().map(|body| self.filter_block(body)),
+                ..macro_decl.clone()
+            }),
+            Declaration::DeclareGlobal(global) => {
+                Declaration::DeclareGlobal(DeclareGlobalDeclaration {
+                    statements: self.filter_statement_list(&global.statements),
+                    span: global.span,
+                })
+            }
+        }
+    }
+
+    fn filter_class_members(&mut self, members: &[ClassMember]) -> Vec<ClassMember> {
+        let mut survivors: Vec<&ClassMember> = Vec::new();
+        let mut infos: Vec<Option<GroupInfo>> = Vec::new();
+        for member in members {
+            if let Some(annotations) = class_member_annotations(member) {
+                let all_phases = matches!(member, ClassMember::Field { .. });
+                if !self.annotations_active(annotations, all_phases) {
+                    continue;
+                }
+            }
+            let info = match member {
+                ClassMember::Method {
+                    annotations,
+                    name,
+                    params,
+                    span,
+                    ..
+                } => {
+                    let (condition, conditional) =
+                        evaluate_annotations(annotations, &self.aliases, false);
+                    Some(GroupInfo {
+                        name: name.name.clone(),
+                        arity: params.len(),
+                        condition,
+                        conditional,
+                        span: *span,
+                    })
+                }
+                _ => None,
+            };
+            infos.push(info);
+            survivors.push(member);
+        }
+        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let mut result = Vec::new();
+        for (member, keep) in survivors.into_iter().zip(keep) {
+            if !keep {
+                continue;
+            }
+            result.push(self.filter_class_member_children(member));
+        }
+        result
+    }
+
+    fn filter_class_member_children(&mut self, member: &ClassMember) -> ClassMember {
+        let mut member = member.clone();
+        match &mut member {
+            ClassMember::Field { default, .. } => {
+                if let Some(default) = default {
+                    *default = self.filter_expr(default);
+                }
+            }
+            ClassMember::Method { body, .. } => {
+                if let Some(body) = body {
+                    *body = self.filter_block(body);
+                }
+            }
+            ClassMember::Getter { body, .. } => {
+                if let Some(body) = body {
+                    *body = self.filter_block(body);
+                }
+            }
+            ClassMember::Setter { body, .. } => {
+                if let Some(body) = body {
+                    *body = self.filter_block(body);
+                }
+            }
+            ClassMember::Constructor { body, .. } => {
+                if let Some(body) = body {
+                    *body = self.filter_block(body);
+                }
+            }
+            ClassMember::StaticBlock { body, .. } => {
+                *body = self.filter_block(body);
+            }
+        }
+        member
+    }
+
+    fn filter_interface_members(&mut self, members: &[InterfaceMember]) -> Vec<InterfaceMember> {
+        let mut survivors: Vec<&InterfaceMember> = Vec::new();
+        let mut infos: Vec<Option<GroupInfo>> = Vec::new();
+        for member in members {
+            let all_phases = !matches!(member, InterfaceMember::Method { .. });
+            if !self.annotations_active(interface_member_annotations(member), all_phases) {
+                continue;
+            }
+            let info = match member {
+                InterfaceMember::Method {
+                    annotations,
+                    name,
+                    params,
+                    span,
+                    ..
+                } => {
+                    let (condition, conditional) =
+                        evaluate_annotations(annotations, &self.aliases, false);
+                    Some(GroupInfo {
+                        name: name.name.clone(),
+                        arity: params.len(),
+                        condition,
+                        conditional,
+                        span: *span,
+                    })
+                }
+                _ => None,
+            };
+            infos.push(info);
+            survivors.push(member);
+        }
+        let keep = specificity_keep_mask(&infos, &mut self.diagnostics);
+        let mut result = Vec::new();
+        for (member, keep) in survivors.into_iter().zip(keep) {
+            if !keep {
+                continue;
+            }
+            result.push(self.filter_interface_member_children(member));
+        }
+        result
+    }
+
+    fn filter_interface_member_children(&mut self, member: &InterfaceMember) -> InterfaceMember {
+        let mut member = member.clone();
+        match &mut member {
+            InterfaceMember::Method {
+                body: Some(body), ..
+            } => *body = self.filter_block(body),
+            InterfaceMember::Getter {
+                body: Some(body), ..
+            } => *body = self.filter_block(body),
+            InterfaceMember::Setter {
+                body: Some(body), ..
+            } => *body = self.filter_block(body),
+            _ => {}
+        }
+        member
+    }
+
+    fn filter_expr(&mut self, expr: &Expr) -> Expr {
+        let mut expr = expr.clone();
+        self.filter_expr_in_place(&mut expr);
+        expr
+    }
+
+    fn filter_expr_in_place(&mut self, expr: &mut Expr) {
+        match &mut expr.kind {
+            ExprKind::Literal(_)
+            | ExprKind::Ident(_)
+            | ExprKind::This
+            | ExprKind::Super
+            | ExprKind::Import(_) => {}
+            ExprKind::Paren(inner) => self.filter_expr_in_place(inner),
+            ExprKind::Array(elements) => {
+                for element in elements.iter_mut().flatten() {
+                    self.filter_expr_in_place(&mut element.expr);
+                }
+            }
+            ExprKind::Template(template) => {
+                if let Some(tag) = &mut template.tag {
+                    self.filter_expr_in_place(tag);
+                }
+                for part in &mut template.parts {
+                    if let TemplatePart::Interpolation(interpolation) = part {
+                        self.filter_expr_in_place(&mut interpolation.expr);
+                    }
+                }
+            }
+            ExprKind::Unary { operand, .. } | ExprKind::Update { operand, .. } => {
+                self.filter_expr_in_place(operand);
+            }
+            ExprKind::Binary { left, right, .. } | ExprKind::Assign { left, right, .. } => {
+                self.filter_expr_in_place(left);
+                self.filter_expr_in_place(right);
+            }
+            ExprKind::Conditional {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.filter_expr_in_place(condition);
+                self.filter_expr_in_place(then_branch);
+                self.filter_expr_in_place(else_branch);
+            }
+            ExprKind::InstanceOf { expr, .. } | ExprKind::As { expr, .. } => {
+                self.filter_expr_in_place(expr);
+            }
+            ExprKind::Await(inner) => self.filter_expr_in_place(inner),
+            ExprKind::Yield { value, .. } => {
+                if let Some(YieldValue::Expr(value)) = value {
+                    self.filter_expr_in_place(value);
+                }
+            }
+            ExprKind::Member { object, .. } => self.filter_expr_in_place(object),
+            ExprKind::Index { object, index, .. } => {
+                self.filter_expr_in_place(object);
+                self.filter_expr_in_place(index);
+            }
+            ExprKind::Call {
+                callee,
+                args,
+                trailing_closure,
+                ..
+            } => {
+                self.filter_expr_in_place(callee);
+                for argument in args {
+                    self.filter_expr_in_place(&mut argument.expr);
+                }
+                if let Some(closure) = trailing_closure {
+                    *closure = self.filter_block(closure);
+                }
+            }
+            ExprKind::ArrowFunction(arrow) => {
+                self.filter_arrow_body(&mut arrow.body);
+            }
+            ExprKind::GeneratorFunction(generator) => {
+                generator.body = self.filter_block(&generator.body);
+            }
+            ExprKind::Match(match_expr) => {
+                self.filter_expr_in_place(&mut match_expr.scrutinee);
+                for arm in &mut match_expr.arms {
+                    if let Some(guard) = &mut arm.guard {
+                        self.filter_expr_in_place(guard);
+                    }
+                    match &mut arm.body {
+                        MatchArmBody::Block(block) => *block = self.filter_block(block),
+                        MatchArmBody::Expr(expr) => self.filter_expr_in_place(expr),
+                    }
+                }
+            }
+            ExprKind::Quote(quote) => {
+                for part in &mut quote.parts {
+                    if let tsp_syntax::ast::QuotePart::Interpolation(interpolation) = part {
+                        self.filter_expr_in_place(&mut interpolation.expr);
+                    }
+                }
+            }
+        }
+    }
+
+    fn filter_arrow_body(&mut self, body: &mut tsp_syntax::ast::ArrowBody) {
+        match body {
+            tsp_syntax::ast::ArrowBody::Block(block) => *block = self.filter_block(block),
+            tsp_syntax::ast::ArrowBody::Expr(expr) => self.filter_expr_in_place(expr),
+        }
+    }
+}
+
+fn empty_statement_from(statement: &Statement) -> Statement {
+    Statement {
+        id: statement.id,
+        annotations: Vec::new(),
+        kind: StmtKind::Block(BlockStmt {
+            statements: Vec::new(),
+            span: statement.span,
+        }),
+        span: statement.span,
+    }
+}
+
+fn module_item_annotations(item: &ModuleItem) -> &[Annotation] {
+    match item {
+        ModuleItem::Import(declaration) => &declaration.annotations,
+        ModuleItem::Export(declaration) => &declaration.annotations,
+        ModuleItem::ExportDefault(declaration) => &declaration.annotations,
+        ModuleItem::Statement(statement) => statement_annotations(statement),
+    }
+}
+
+fn namespace_item_annotations(item: &NamespaceItem) -> &[Annotation] {
+    match item {
+        NamespaceItem::Import(declaration) => &declaration.annotations,
+        NamespaceItem::Export(declaration) => &declaration.annotations,
+        NamespaceItem::Statement(statement) => statement_annotations(statement),
+    }
+}
+
+fn statement_annotations(statement: &Statement) -> &[Annotation] {
+    match &statement.kind {
+        StmtKind::Decl(declaration) => match declaration.as_ref() {
+            Declaration::DeclareGlobal(_) => &statement.annotations,
+            other => declaration_annotations(other),
+        },
+        _ => &statement.annotations,
+    }
+}
+
+fn declaration_annotations(declaration: &Declaration) -> &[Annotation] {
+    match declaration {
+        Declaration::Class(declaration) => &declaration.annotations,
+        Declaration::Interface(declaration) => &declaration.annotations,
+        Declaration::Enum(declaration) => &declaration.annotations,
+        Declaration::TypeBlock(declaration) => &declaration.annotations,
+        Declaration::Function(declaration) => &declaration.annotations,
+        Declaration::Namespace(declaration) => &declaration.annotations,
+        Declaration::Annotation(declaration) => &declaration.annotations,
+        Declaration::Macro(declaration) => &declaration.annotations,
+        Declaration::DeclareGlobal(_) => &[],
+    }
+}
+
+fn class_member_annotations(member: &ClassMember) -> Option<&[Annotation]> {
+    match member {
+        ClassMember::Field { annotations, .. }
+        | ClassMember::Method { annotations, .. }
+        | ClassMember::Getter { annotations, .. }
+        | ClassMember::Setter { annotations, .. }
+        | ClassMember::Constructor { annotations, .. } => Some(annotations),
+        ClassMember::StaticBlock { .. } => None,
+    }
+}
+
+fn interface_member_annotations(member: &InterfaceMember) -> &[Annotation] {
+    match member {
+        InterfaceMember::Field { annotations, .. }
+        | InterfaceMember::Method { annotations, .. }
+        | InterfaceMember::Getter { annotations, .. }
+        | InterfaceMember::Setter { annotations, .. }
+        | InterfaceMember::CallSignature { annotations, .. }
+        | InterfaceMember::ConstructSignature { annotations, .. } => annotations,
+    }
+}
+
+fn is_function_declaration(statement: &Statement) -> bool {
+    matches!(
+        &statement.kind,
+        StmtKind::Decl(declaration) if matches!(declaration.as_ref(), Declaration::Function(_))
+    )
+}
+
+fn function_info_from_statement(statement: &Statement, aliases: &AliasMap) -> Option<GroupInfo> {
+    let StmtKind::Decl(declaration) = &statement.kind else {
+        return None;
+    };
+    let Declaration::Function(function) = declaration.as_ref() else {
+        return None;
+    };
+    let name = function.name.as_ref()?.name.clone();
+    let (condition, conditional) = evaluate_annotations(&function.annotations, aliases, false);
+    Some(GroupInfo {
+        name,
+        arity: function.params.len(),
+        condition,
+        conditional,
+        span: function.span,
+    })
+}
+
+fn function_info_from_module_item(item: &ModuleItem, aliases: &AliasMap) -> Option<GroupInfo> {
+    match item {
+        ModuleItem::Statement(statement) => function_info_from_statement(statement, aliases),
+        _ => None,
+    }
+}
+
+/// Keeps the unique strict-subset winner of every group that contains at least
+/// one conditional implementation.
+fn specificity_keep_mask(
+    infos: &[Option<GroupInfo>],
+    diagnostics: &mut DiagnosticBag,
+) -> Vec<bool> {
+    let mut groups: HashMap<(String, usize), Vec<usize>> = HashMap::new();
+    for (index, info) in infos.iter().enumerate() {
+        if let Some(info) = info {
+            groups
+                .entry((info.name.clone(), info.arity))
+                .or_default()
+                .push(index);
+        }
+    }
+
+    let mut keep = vec![true; infos.len()];
+    for ((name, _), indices) in &groups {
+        if indices.len() < 2 {
+            continue;
+        }
+        let has_conditional = indices
+            .iter()
+            .any(|&index| infos[index].as_ref().is_some_and(|info| info.conditional));
+        if !has_conditional {
+            continue;
+        }
+        let winners: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&candidate| {
+                let candidate_condition = infos[candidate]
+                    .as_ref()
+                    .expect("group index has info")
+                    .condition;
+                indices.iter().all(|&other| {
+                    if other == candidate {
+                        true
+                    } else {
+                        let other_condition = infos[other]
+                            .as_ref()
+                            .expect("group index has info")
+                            .condition;
+                        candidate_condition.is_strict_subset_of(&other_condition)
+                    }
+                })
+            })
+            .collect();
+        if winners.len() == 1 {
+            for &index in indices {
+                keep[index] = index == winners[0];
+            }
+        } else {
+            let mut diagnostic = Diagnostic::error(format!(
+                "ambiguous conditional implementation of `{name}`: {} matching implementations are not comparable by specificity",
+                indices.len()
+            ))
+            .with_code("E1001")
+            .with_primary(
+                infos[indices[0]].as_ref().expect("group index has info").span,
+                "competing implementation",
+            );
+            for &index in indices.iter().skip(1) {
+                diagnostic = diagnostic.with_secondary(
+                    infos[index].as_ref().expect("group index has info").span,
+                    "competing implementation",
+                );
+            }
+            diagnostics.push(diagnostic);
+            for &index in indices {
+                keep[index] = false;
+            }
+        }
+    }
+    keep
+}
+
+fn collect_aliases(ast: &SourceFile) -> AliasMap {
+    let mut aliases = AliasMap::default();
+    for item in &ast.items {
+        match item {
+            ModuleItem::Import(declaration) => record_import_aliases(declaration, &mut aliases),
+            ModuleItem::Statement(statement) => collect_statement_aliases(statement, &mut aliases),
+            _ => {}
+        }
+    }
+    aliases
+}
+
+fn collect_statement_aliases(statement: &Statement, aliases: &mut AliasMap) {
+    let StmtKind::Decl(declaration) = &statement.kind else {
+        return;
+    };
+    match declaration.as_ref() {
+        Declaration::Namespace(namespace) => {
+            for item in &namespace.items {
+                match item {
+                    NamespaceItem::Import(declaration) => {
+                        record_import_aliases(declaration, aliases)
+                    }
+                    NamespaceItem::Statement(statement) => {
+                        collect_statement_aliases(statement, aliases)
+                    }
+                    NamespaceItem::Export(_) => {}
+                }
+            }
+        }
+        Declaration::DeclareGlobal(global) => {
+            for statement in &global.statements {
+                collect_statement_aliases(statement, aliases);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn record_import_aliases(declaration: &ImportDeclaration, aliases: &mut AliasMap) {
+    if crate::module_graph::specifier_text(&declaration.source) != "std" {
+        return;
+    }
+    let Some(clause) = &declaration.clause else {
+        return;
+    };
+    if let Some(namespace) = &clause.namespace {
+        aliases
+            .namespace
+            .get_or_insert_with(|| namespace.name.clone());
+    }
+    let Some(named) = &clause.named else {
+        return;
+    };
+    for specifier in named {
+        let local = specifier
+            .alias
+            .as_ref()
+            .map_or_else(|| specifier.name.name.clone(), |alias| alias.name.clone());
+        match specifier.name.name.as_str() {
+            "Platform" => {
+                aliases.macros.insert(local, Dimension::Platform);
+            }
+            "Architecture" => {
+                aliases.macros.insert(local, Dimension::Architecture);
+            }
+            "Evaluation" => {
+                aliases.macros.insert(local, Dimension::Evaluation);
+            }
+            "PlatformTarget" => {
+                aliases.enums.insert(local, Dimension::Platform);
+            }
+            "ArchitectureTarget" => {
+                aliases.enums.insert(local, Dimension::Architecture);
+            }
+            "EvaluationTarget" => {
+                aliases.enums.insert(local, Dimension::Evaluation);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn annotation_dimension(annotation: &Annotation, aliases: &AliasMap) -> Option<Dimension> {
+    match annotation.name.parts.as_slice() {
+        [single] => aliases.macros.get(&single.name).copied(),
+        [first, second] if aliases.namespace.as_deref() == Some(first.name.as_str()) => {
+            dimension_from_macro_name(&second.name)
+        }
+        _ => None,
+    }
+}
+
+fn dimension_from_macro_name(name: &str) -> Option<Dimension> {
+    match name {
+        "Platform" => Some(Dimension::Platform),
+        "Architecture" => Some(Dimension::Architecture),
+        "Evaluation" => Some(Dimension::Evaluation),
+        _ => None,
+    }
+}
+
+fn evaluate_annotations(
+    annotations: &[Annotation],
+    aliases: &AliasMap,
+    all_phases: bool,
+) -> (ConditionSet, bool) {
+    let mut platforms: Option<u32> = None;
+    let mut architectures: Option<u32> = None;
+    let mut evaluations: Option<u32> = None;
+    let mut conditional = false;
+
+    for annotation in annotations {
+        let Some(dimension) = annotation_dimension(annotation, aliases) else {
+            continue;
+        };
+        conditional = true;
+        let Some(arguments) = annotation.arguments.as_ref() else {
+            continue;
+        };
+        if arguments.is_empty() {
+            continue;
+        }
+        let mut mask = 0u32;
+        for argument in arguments {
+            if let Some(bit) = argument_value_bit(&argument.expr, dimension, aliases) {
+                mask |= bit;
+            }
+        }
+        match dimension {
+            Dimension::Platform => {
+                platforms = Some(platforms.unwrap_or(0) | mask);
+            }
+            Dimension::Architecture => {
+                architectures = Some(architectures.unwrap_or(0) | mask);
+            }
+            Dimension::Evaluation => {
+                evaluations = Some(evaluations.unwrap_or(0) | mask);
+            }
+        }
+    }
+
+    let default_evaluation = if all_phases {
+        3
+    } else {
+        ConditionSet::EVALUATION_RUNTIME
+    };
+    let condition = ConditionSet {
+        platforms: platforms.unwrap_or(ConditionSet::PLATFORM_ALL),
+        architectures: architectures.unwrap_or(ConditionSet::ARCHITECTURE_ALL),
+        evaluations: evaluations.unwrap_or(default_evaluation),
+    };
+    (condition, conditional)
+}
+
+fn argument_value_bit(expr: &Expr, dimension: Dimension, aliases: &AliasMap) -> Option<u32> {
+    let expr = strip_parens(expr);
+    if let ExprKind::Literal(literal) = &expr.kind {
+        let LiteralKind::String(raw) = &literal.kind else {
+            return None;
+        };
+        let text = raw
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+            .or_else(|| {
+                raw.strip_prefix('\'')
+                    .and_then(|text| text.strip_suffix('\''))
+            })
+            .unwrap_or(raw);
+        return member_bit(dimension, text);
+    }
+
+    let path = expr_path(expr)?;
+    if path.is_empty() {
+        return None;
+    }
+    if path.len() == 1 {
+        return member_bit(dimension, path[0]);
+    }
+    let qualifier = path[path.len() - 2];
+    let qualifier_matches = aliases
+        .enums
+        .get(qualifier)
+        .is_some_and(|enum_dimension| *enum_dimension == dimension)
+        || canonical_enum_matches(dimension, qualifier);
+    if !qualifier_matches {
+        return None;
+    }
+    member_bit(dimension, path[path.len() - 1])
+}
+
+fn strip_parens(mut expr: &Expr) -> &Expr {
+    while let ExprKind::Paren(inner) = &expr.kind {
+        expr = inner;
+    }
+    expr
+}
+
+fn expr_path(expr: &Expr) -> Option<Vec<&str>> {
+    match &expr.kind {
+        ExprKind::Ident(identifier) => Some(vec![identifier.name.as_str()]),
+        ExprKind::Member {
+            object, property, ..
+        } => {
+            let mut path = expr_path(object)?;
+            path.push(property.name.as_str());
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+fn canonical_enum_matches(dimension: Dimension, qualifier: &str) -> bool {
+    match dimension {
+        Dimension::Platform => qualifier == "PlatformTarget",
+        Dimension::Architecture => qualifier == "ArchitectureTarget",
+        Dimension::Evaluation => qualifier == "EvaluationTarget",
+    }
+}
+
+fn member_bit(dimension: Dimension, name: &str) -> Option<u32> {
+    match dimension {
+        Dimension::Platform => PlatformTarget::parse(name).map(|value| 1 << (value as u32)),
+        Dimension::Architecture => ArchitectureTarget::parse(name).map(|value| 1 << (value as u32)),
+        Dimension::Evaluation => EvaluationPhase::parse(name).map(|value| match value {
+            EvaluationPhase::CompileTime => 1,
+            EvaluationPhase::Runtime => 2,
+        }),
+    }
+}
