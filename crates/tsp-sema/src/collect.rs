@@ -5,20 +5,22 @@
 //! and re-export linking are handled afterwards by [`crate::link`]. The pass
 //! only reads AST nodes and never rewrites them.
 
+mod members;
+
 use std::collections::HashMap;
 
 use tsp_diagnostics::{DiagnosticBag, Span};
 use tsp_syntax::ast::{
-    BindingPattern, ClassDeclaration, ClassMember, Declaration, EnumBody, EnumDeclaration,
-    ExportModifier, FunctionDeclaration, Ident, ModuleItem, NamespaceDeclaration, NamespaceItem,
-    NodeId, Statement, StmtKind, TypeAliasStmt, VariableKind,
+    Declaration, ExportModifier, FunctionDeclaration, Ident, ModuleItem, NamespaceDeclaration,
+    NamespaceItem, NodeId, Statement, StmtKind, TypeAliasStmt, VariableKind,
 };
 
+use crate::bindings::{declare_binding_pattern, BindingDecl};
 use crate::exports::{record_default_export, record_named_export};
 use crate::module_graph::{LoadedModule, ModuleGraph, ModuleId};
 use crate::symbol::{
-    declare_in_scope, duplicate_declaration, ensure_namespace_scope, existing_symbols, DeclareSpec,
-    ExportTarget, ScopeId, ScopeKind, Slots, SymbolId, SymbolKind, SymbolTable,
+    declare_in_scope, ensure_namespace_scope, DeclareSpec, ExportTarget, ScopeId, ScopeKind, Slots,
+    SymbolId, SymbolKind, SymbolTable,
 };
 
 #[derive(Copy, Clone)]
@@ -51,11 +53,13 @@ pub(crate) fn collect_module_declarations(
     diagnostics: &mut DiagnosticBag,
     module: &LoadedModule,
     module_scope: ScopeId,
+    span_refs: &mut HashMap<Span, SymbolId>,
 ) {
     let mut ctx = DeclareCtx {
         symbols,
         diagnostics,
         module: module.id,
+        span_refs,
     };
     for item in &module.ast.items {
         match item {
@@ -87,11 +91,13 @@ pub(crate) fn declare_block_statement(
     module: ModuleId,
     scope: ScopeId,
     statement: &Statement,
+    span_refs: &mut HashMap<Span, SymbolId>,
 ) {
     let mut ctx = DeclareCtx {
         symbols,
         diagnostics,
         module,
+        span_refs,
     };
     ctx.statement(scope, statement, false);
 }
@@ -100,6 +106,7 @@ struct DeclareCtx<'a> {
     symbols: &'a mut SymbolTable,
     diagnostics: &'a mut DiagnosticBag,
     module: ModuleId,
+    span_refs: &'a mut HashMap<Span, SymbolId>,
 }
 
 #[derive(Copy, Clone)]
@@ -120,6 +127,7 @@ impl DeclareCtx<'_> {
                 let bindings = declare_binding_pattern(
                     self.symbols,
                     self.diagnostics,
+                    self.span_refs,
                     scope,
                     &variable.pattern,
                     BindingDecl {
@@ -177,7 +185,7 @@ impl DeclareCtx<'_> {
             }
             Declaration::Interface(interface) => {
                 let export = (module_level && interface.is_export).then_some(ExportShape::Type);
-                self.simple(
+                let symbol = self.simple(
                     scope,
                     &interface.name,
                     SymbolKind::Interface,
@@ -185,6 +193,7 @@ impl DeclareCtx<'_> {
                     export,
                     decl_node,
                 );
+                self.interface_members(scope, symbol, &interface.members);
             }
             Declaration::Enum(enumeration) => {
                 self.enum_decl(scope, enumeration, decl_node, module_level);
@@ -232,30 +241,6 @@ impl DeclareCtx<'_> {
                     self.statement(scope, statement, false);
                 }
             }
-        }
-    }
-
-    fn class(
-        &mut self,
-        scope: ScopeId,
-        class: &ClassDeclaration,
-        decl_node: Option<NodeId>,
-        module_level: bool,
-    ) {
-        let decl = ModifierDecl {
-            name: class.name.as_ref(),
-            export: class.export,
-            kind: SymbolKind::Class,
-            slots: Slots::Both,
-            decl_node,
-            span: class.span,
-        };
-        let Some(symbol) = self.declare_with_modifier(scope, module_level, decl) else {
-            return;
-        };
-        let member_scope = ensure_namespace_scope(self.symbols, symbol, scope);
-        for member in &class.members {
-            self.class_member(member_scope, member);
         }
     }
 
@@ -340,65 +325,6 @@ impl DeclareCtx<'_> {
         symbol
     }
 
-    fn class_member(&mut self, scope: ScopeId, member: &ClassMember) {
-        match member {
-            ClassMember::Field { name, .. } => {
-                self.member(scope, name, SymbolKind::Variable(VariableKind::Const));
-            }
-            ClassMember::Method { name, .. }
-            | ClassMember::Getter { name, .. }
-            | ClassMember::Setter { name, .. } => {
-                self.member(scope, name, SymbolKind::Function);
-            }
-            ClassMember::Constructor { .. } | ClassMember::StaticBlock { .. } => {}
-        }
-    }
-
-    fn member(&mut self, scope: ScopeId, name: &Ident, kind: SymbolKind) {
-        if name.name.is_empty() || !existing_symbols(self.symbols, scope, &name.name).is_empty() {
-            return;
-        }
-        let symbol = self.new_symbol(&name.name, kind, name.span, None, false);
-        self.symbols.bind_value(scope, name.name.clone(), symbol);
-    }
-
-    fn enum_decl(
-        &mut self,
-        scope: ScopeId,
-        enumeration: &EnumDeclaration,
-        decl_node: Option<NodeId>,
-        module_level: bool,
-    ) {
-        let symbol = self.declare(
-            scope,
-            &enumeration.name,
-            SymbolKind::Enum,
-            Slots::Both,
-            decl_node,
-            enumeration.is_export,
-        );
-        let enum_scope = ensure_namespace_scope(self.symbols, symbol, scope);
-        let names: Vec<&Ident> = match &enumeration.body {
-            EnumBody::Constant(members) => members.iter().map(|member| &member.name).collect(),
-            EnumBody::Tagged(members) => members.iter().map(|member| &member.name).collect(),
-        };
-        for name in names {
-            self.declare(
-                enum_scope,
-                name,
-                SymbolKind::EnumMember,
-                Slots::Both,
-                None,
-                false,
-            );
-        }
-        self.export_if(
-            module_level && enumeration.is_export,
-            &enumeration.name,
-            ExportTarget::both(symbol, enumeration.name.span),
-        );
-    }
-
     fn namespace(
         &mut self,
         scope: ScopeId,
@@ -456,7 +382,11 @@ impl DeclareCtx<'_> {
             decl_node,
             is_exported,
         };
-        declare_in_scope(self.symbols, self.diagnostics, self.module, spec)
+        let symbol = declare_in_scope(self.symbols, self.diagnostics, self.module, spec);
+        if !name.name.is_empty() {
+            self.span_refs.insert(name.span, symbol);
+        }
+        symbol
     }
 
     fn new_symbol(
@@ -483,88 +413,5 @@ impl DeclareCtx<'_> {
 
     fn export_default(&mut self, target: ExportTarget) {
         record_default_export(self.symbols, self.diagnostics, self.module, target);
-    }
-}
-
-/// Context shared by every binding introduced through a binding pattern.
-#[derive(Copy, Clone)]
-pub(crate) struct BindingDecl {
-    pub module: ModuleId,
-    pub kind: SymbolKind,
-    pub decl_node: Option<NodeId>,
-    pub is_exported: bool,
-}
-
-/// Declares a `type Name = ...` alias in `scope`.
-pub(crate) fn declare_type_alias(
-    symbols: &mut SymbolTable,
-    diagnostics: &mut DiagnosticBag,
-    module: ModuleId,
-    scope: ScopeId,
-    name: &Ident,
-    is_exported: bool,
-    decl_node: Option<NodeId>,
-) -> SymbolId {
-    let spec = DeclareSpec {
-        scope,
-        name,
-        kind: SymbolKind::TypeAlias,
-        slots: Slots::Type,
-        decl_node,
-        is_exported,
-    };
-    declare_in_scope(symbols, diagnostics, module, spec)
-}
-
-/// Declares all names bound by `pattern` in `scope`.
-pub(crate) fn declare_binding_pattern(
-    symbols: &mut SymbolTable,
-    diagnostics: &mut DiagnosticBag,
-    scope: ScopeId,
-    pattern: &BindingPattern,
-    decl: BindingDecl,
-) -> Vec<(String, SymbolId, Span)> {
-    let mut bindings = Vec::new();
-    declare_pattern_into(symbols, diagnostics, scope, pattern, decl, &mut bindings);
-    bindings
-}
-
-fn declare_pattern_into(
-    symbols: &mut SymbolTable,
-    diagnostics: &mut DiagnosticBag,
-    scope: ScopeId,
-    pattern: &BindingPattern,
-    decl: BindingDecl,
-    bindings: &mut Vec<(String, SymbolId, Span)>,
-) {
-    match pattern {
-        BindingPattern::Ident { name, span, .. } => {
-            if name.name.is_empty() {
-                return;
-            }
-            if let Some(existing) = symbols.lookup_value_in_scope(scope, &name.name) {
-                let previous_span = symbols.symbol(existing).decl_span;
-                duplicate_declaration(diagnostics, &name.name, name.span, previous_span);
-                return;
-            }
-            let symbol = symbols.add_symbol(
-                name.name.clone(),
-                decl.kind,
-                decl.module,
-                name.span,
-                decl.decl_node,
-                decl.is_exported,
-            );
-            symbols.bind_value(scope, name.name.clone(), symbol);
-            bindings.push((name.name.clone(), symbol, *span));
-        }
-        BindingPattern::Array { elements, rest, .. } => {
-            for element in elements.iter().flatten() {
-                declare_pattern_into(symbols, diagnostics, scope, element, decl, bindings);
-            }
-            if let Some(rest) = rest {
-                declare_pattern_into(symbols, diagnostics, scope, rest, decl, bindings);
-            }
-        }
     }
 }

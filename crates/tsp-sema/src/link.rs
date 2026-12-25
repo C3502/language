@@ -18,8 +18,8 @@ use crate::exports::{lookup_export, ModuleState};
 use crate::module_graph::{specifier_text, ModuleGraph, ModuleId};
 use crate::stdlib::PRELUDE_NAMES;
 use crate::symbol::{
-    duplicate_declaration, namespace_scope_for, ExportTarget, ScopeId, ScopeKind, SymbolKind,
-    SymbolTable,
+    duplicate_declaration, namespace_scope_for, ExportTarget, ScopeId, ScopeKind, SymbolId,
+    SymbolKind, SymbolTable,
 };
 
 /// Records a named export, merging compatible targets and diagnosing clashes.
@@ -52,6 +52,7 @@ pub(crate) struct Linker<'a> {
     pub(crate) diagnostics: &'a mut DiagnosticBag,
     pub(crate) graph: &'a ModuleGraph,
     module_scopes: &'a HashMap<ModuleId, ScopeId>,
+    span_refs: HashMap<Span, SymbolId>,
     imports: Vec<ImportRequest>,
     pub(crate) exports: Vec<crate::exports::ExportSite>,
     pub(crate) states: Vec<ModuleState>,
@@ -64,18 +65,21 @@ pub(crate) fn link_modules(
     graph: &ModuleGraph,
     module_scopes: &HashMap<ModuleId, ScopeId>,
     prelude: ScopeId,
-) {
-    Linker {
+    span_refs: HashMap<Span, SymbolId>,
+) -> HashMap<Span, SymbolId> {
+    let mut linker = Linker {
         symbols,
         diagnostics,
         graph,
         module_scopes,
+        span_refs,
         imports: Vec::new(),
         exports: Vec::new(),
         states: Vec::new(),
         namespaces: Vec::new(),
-    }
-    .run(prelude);
+    };
+    linker.run(prelude);
+    linker.span_refs
 }
 
 impl Linker<'_> {
@@ -254,12 +258,14 @@ impl Linker<'_> {
                     let Some(exported) = lookup_export(self.symbols, target, "default") else {
                         continue;
                     };
+                    self.record_import_span(local.span, exported);
                     self.bind_import(request, local, exported);
                 }
                 ImportKind::Named(imported, local) => {
                     let Some(exported) = lookup_export(self.symbols, target, &imported.name) else {
                         continue;
                     };
+                    self.record_named_import_spans(imported.span, local.span, exported);
                     self.bind_import(request, local, exported);
                 }
             }
@@ -306,6 +312,7 @@ impl Linker<'_> {
             None,
             false,
         );
+        self.span_refs.entry(local.span).or_insert(symbol);
         let namespace_scope = self.symbols.add_scope(None, ScopeKind::Namespace(symbol));
         self.symbols.symbol_mut(symbol).namespace_scope = Some(namespace_scope);
         self.namespaces.push((namespace_scope, target));
@@ -337,6 +344,19 @@ impl Linker<'_> {
                 self.symbols
                     .bind_type(request.scope, local.name.clone(), symbol);
             }
+        }
+    }
+
+    fn record_import_span(&mut self, span: Span, exported: ExportTarget) {
+        if let Some(symbol) = exported.value.or(exported.ty) {
+            self.span_refs.entry(span).or_insert(symbol);
+        }
+    }
+
+    fn record_named_import_spans(&mut self, imported: Span, local: Span, exported: ExportTarget) {
+        if let Some(symbol) = exported.value.or(exported.ty) {
+            self.span_refs.entry(imported).or_insert(symbol);
+            self.span_refs.entry(local).or_insert(symbol);
         }
     }
 

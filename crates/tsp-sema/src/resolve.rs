@@ -15,15 +15,22 @@ use tsp_syntax::ast::{
     Statement, StmtKind, TypeAliasStmt, TypeBlockItem, TypeDeclaration, VariableDeclaration,
 };
 
-use crate::collect::{
-    declare_binding_pattern, declare_block_statement, declare_type_alias, BindingDecl,
-};
+use crate::bindings::{declare_binding_pattern, declare_type_alias, BindingDecl};
+use crate::collect::declare_block_statement;
 use crate::module_graph::{LoadedModule, ModuleGraph, ModuleId};
 use crate::symbol::{namespace_scope_for, ScopeId, ScopeKind, SymbolId, SymbolKind, SymbolTable};
 
 pub(crate) struct LoopContext {
     label: Option<String>,
     statement: NodeId,
+}
+
+/// Reference maps produced by Pass 2, including the carried-over `span_refs`.
+pub(crate) struct ResolveOutput {
+    pub(crate) value_refs: HashMap<NodeId, SymbolId>,
+    pub(crate) type_refs: HashMap<NodeId, SymbolId>,
+    pub(crate) loop_targets: HashMap<NodeId, NodeId>,
+    pub(crate) span_refs: HashMap<Span, SymbolId>,
 }
 
 /// Owns per-analysis mutable resolution state and reference maps.
@@ -33,6 +40,7 @@ pub(crate) struct Resolver<'a> {
     pub(crate) module: ModuleId,
     pub(crate) value_refs: HashMap<NodeId, SymbolId>,
     pub(crate) type_refs: HashMap<NodeId, SymbolId>,
+    pub(crate) span_refs: HashMap<Span, SymbolId>,
     pub(crate) loop_targets: HashMap<NodeId, NodeId>,
     pub(crate) loop_stack: Vec<LoopContext>,
 }
@@ -45,11 +53,8 @@ pub(crate) fn resolve_modules(
     diagnostics: &mut DiagnosticBag,
     graph: &ModuleGraph,
     module_scopes: &HashMap<ModuleId, ScopeId>,
-) -> (
-    HashMap<NodeId, SymbolId>,
-    HashMap<NodeId, SymbolId>,
-    HashMap<NodeId, NodeId>,
-) {
+    span_refs: HashMap<Span, SymbolId>,
+) -> ResolveOutput {
     let mut order: Vec<ModuleId> = graph.iter().map(|module| module.id).collect();
     order.retain(|id| *id != graph.entry);
     order.push(graph.entry);
@@ -60,6 +65,7 @@ pub(crate) fn resolve_modules(
         module: ModuleId(0),
         value_refs: HashMap::new(),
         type_refs: HashMap::new(),
+        span_refs,
         loop_targets: HashMap::new(),
         loop_stack: Vec::new(),
     };
@@ -68,11 +74,12 @@ pub(crate) fn resolve_modules(
         let module = graph.module(module_id);
         resolver.resolve_module(module, module_scopes[&module_id]);
     }
-    (
-        resolver.value_refs,
-        resolver.type_refs,
-        resolver.loop_targets,
-    )
+    ResolveOutput {
+        value_refs: resolver.value_refs,
+        type_refs: resolver.type_refs,
+        loop_targets: resolver.loop_targets,
+        span_refs: resolver.span_refs,
+    }
 }
 
 impl Resolver<'_> {
@@ -202,6 +209,7 @@ impl Resolver<'_> {
             self.module,
             scope,
             statement,
+            &mut self.span_refs,
         );
         self.resolve_statement(statement, scope);
     }
@@ -215,6 +223,7 @@ impl Resolver<'_> {
                 self.module,
                 scope,
                 statement,
+                &mut self.span_refs,
             );
         }
         for statement in &block.statements {
@@ -293,6 +302,7 @@ impl Resolver<'_> {
         declare_binding_pattern(
             self.symbols,
             self.diagnostics,
+            &mut self.span_refs,
             scope,
             &declaration.pattern,
             BindingDecl {
@@ -404,11 +414,10 @@ impl Resolver<'_> {
                 declare_type_alias(
                     self.symbols,
                     self.diagnostics,
+                    &mut self.span_refs,
                     self.module,
                     block_scope,
                     &alias.name,
-                    false,
-                    None,
                 );
             }
         }

@@ -320,6 +320,7 @@ impl Resolver<'_> {
     ) -> Option<SymbolId> {
         let first = name.parts.first()?;
         let mut symbol = self.resolve_value_ident(first, node, scope)?;
+        self.span_refs.entry(first.span).or_insert(symbol);
         let mut seen = HashSet::new();
         seen.insert(symbol);
         for part in &name.parts[1..] {
@@ -331,8 +332,10 @@ impl Resolver<'_> {
                 return None;
             }
             symbol = next;
+            self.span_refs.entry(part.span).or_insert(symbol);
         }
         self.value_refs.insert(node, symbol);
+        self.span_refs.entry(name.span).or_insert(symbol);
         Some(symbol)
     }
 

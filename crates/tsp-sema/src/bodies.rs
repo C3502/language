@@ -10,7 +10,7 @@ use tsp_syntax::ast::{
     MacroDeclaration, Parameter, TypeNode, TypeParameter,
 };
 
-use crate::collect::{declare_binding_pattern, BindingDecl};
+use crate::bindings::{declare_binding_pattern, BindingDecl};
 use crate::resolve::Resolver;
 use crate::symbol::{ScopeId, ScopeKind, SymbolId, SymbolKind};
 
@@ -53,6 +53,7 @@ impl Resolver<'_> {
             false,
         );
         self.symbols.bind_type(scope, name.name.clone(), symbol);
+        self.span_refs.insert(name.span, symbol);
         symbol
     }
 
@@ -61,6 +62,7 @@ impl Resolver<'_> {
             declare_binding_pattern(
                 self.symbols,
                 self.diagnostics,
+                &mut self.span_refs,
                 scope,
                 &param.pattern,
                 BindingDecl {

@@ -7,13 +7,13 @@
 
 use std::collections::HashSet;
 
-use tsp_diagnostics::Diagnostic;
+use tsp_diagnostics::{Diagnostic, Span};
 use tsp_syntax::ast::{
     Annotation, Ident, NodeId, QualifiedName, TypeKind, TypeMatch, TypeMatchArmBody,
     TypeMatchBlock, TypeMatchBlockItem, TypeMatchPattern, TypeNode, TypeQuery, TypeReference,
 };
 
-use crate::collect::declare_type_alias;
+use crate::bindings::declare_type_alias;
 use crate::resolve::Resolver;
 use crate::symbol::{ScopeId, ScopeKind, SymbolId};
 
@@ -25,16 +25,16 @@ impl Resolver<'_> {
     /// Resolves annotation names and their argument expressions.
     pub(crate) fn resolve_annotations(&mut self, annotations: &[Annotation], scope: ScopeId) {
         for annotation in annotations {
-            if self
-                .lookup_qualified(scope, &annotation.name, false)
-                .is_none()
-            {
-                let display = display_qualified(&annotation.name);
-                self.diagnostics.push(
-                    Diagnostic::error(format!("cannot find annotation `{display}`"))
-                        .with_code("E2008")
-                        .with_primary(annotation.name.span, "annotation not found"),
-                );
+            match self.lookup_qualified_segments(scope, &annotation.name, false) {
+                Some(segments) => self.record_qualified_refs(&annotation.name, &segments),
+                None => {
+                    let display = display_qualified(&annotation.name);
+                    self.diagnostics.push(
+                        Diagnostic::error(format!("cannot find annotation `{display}`"))
+                            .with_code("E2008")
+                            .with_primary(annotation.name.span, "annotation not found"),
+                    );
+                }
             }
             if let Some(arguments) = &annotation.arguments {
                 for argument in arguments {
@@ -106,10 +106,13 @@ impl Resolver<'_> {
         scope: ScopeId,
         node: Option<NodeId>,
     ) {
-        match self.lookup_qualified(scope, &reference.name, true) {
-            Some(symbol) => {
+        match self.lookup_qualified_segments(scope, &reference.name, true) {
+            Some(segments) => {
+                self.record_qualified_refs(&reference.name, &segments);
                 if let Some(node) = node {
-                    self.type_refs.insert(node, symbol);
+                    if let Some(&(_, symbol)) = segments.last() {
+                        self.type_refs.insert(node, symbol);
+                    }
                 }
             }
             None => {
@@ -149,11 +152,10 @@ impl Resolver<'_> {
                 declare_type_alias(
                     self.symbols,
                     self.diagnostics,
+                    &mut self.span_refs,
                     self.module,
                     scope,
                     &alias.name,
-                    false,
-                    None,
                 );
             }
         }
@@ -205,17 +207,17 @@ impl Resolver<'_> {
         }
     }
 
-    /// Follows a qualified path; `type_only` selects the type namespace for
-    /// the first segment (type references) or values with type fallback
-    /// (annotations).
-    fn lookup_qualified(
+    /// Resolves a qualified path segment by segment, returning each segment's
+    /// span and symbol. `type_only` selects the type namespace for the first
+    /// segment (type references) or values with type fallback (annotations).
+    fn lookup_qualified_segments(
         &self,
         scope: ScopeId,
         name: &QualifiedName,
         type_only: bool,
-    ) -> Option<SymbolId> {
+    ) -> Option<Vec<(Span, SymbolId)>> {
         let first = name.parts.first()?;
-        let symbol = if type_only {
+        let mut symbol = if type_only {
             self.symbols.lookup_type(scope, &first.name)?
         } else {
             self.symbols
@@ -223,8 +225,8 @@ impl Resolver<'_> {
                 .or_else(|| self.symbols.lookup_type(scope, &first.name))?
         };
         let mut seen = HashSet::new();
-        let mut symbol = symbol;
         seen.insert(symbol);
+        let mut segments = vec![(first.span, symbol)];
         for part in &name.parts[1..] {
             symbol = self
                 .symbols
@@ -232,8 +234,18 @@ impl Resolver<'_> {
             if !seen.insert(symbol) {
                 return None;
             }
+            segments.push((part.span, symbol));
         }
-        Some(symbol)
+        Some(segments)
+    }
+
+    fn record_qualified_refs(&mut self, name: &QualifiedName, segments: &[(Span, SymbolId)]) {
+        if let Some(&(_, symbol)) = segments.last() {
+            self.span_refs.insert(name.span, symbol);
+        }
+        for &(span, symbol) in segments {
+            self.span_refs.entry(span).or_insert(symbol);
+        }
     }
 }
 

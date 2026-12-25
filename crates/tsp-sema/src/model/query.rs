@@ -26,6 +26,12 @@ impl SemanticModel {
             }
             consider_span(&mut best, span, symbol.id);
         }
+        for (&span, &symbol) in &self.analysis.span_refs {
+            if span.source != source || !span_contains(span, offset) {
+                continue;
+            }
+            consider_span(&mut best, span, symbol);
+        }
         let mut visitor = SymbolVisitor {
             analysis: &self.analysis,
             source,

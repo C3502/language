@@ -15,6 +15,7 @@ pub mod symbol;
 pub mod target;
 pub mod ty;
 
+mod bindings;
 mod bodies;
 mod collect;
 mod exports;
@@ -33,7 +34,7 @@ pub use model::{MemberSummary, SemanticModel};
 use std::collections::HashMap;
 use std::path::Path;
 
-use tsp_diagnostics::{DiagnosticBag, SourceMap};
+use tsp_diagnostics::{DiagnosticBag, SourceMap, Span};
 use tsp_syntax::ast::NodeId;
 
 pub use module_graph::{DiskFs, LoadedModule, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
@@ -55,6 +56,8 @@ pub struct NameAnalysis {
     pub module_scopes: HashMap<ModuleId, ScopeId>,
     pub value_refs: HashMap<NodeId, SymbolId>,
     pub type_refs: HashMap<NodeId, SymbolId>,
+    /// Declaration and reference spans mapped to the symbol they denote.
+    pub span_refs: HashMap<Span, SymbolId>,
     pub loop_targets: HashMap<NodeId, NodeId>,
     pub diagnostics: DiagnosticBag,
 }
@@ -108,19 +111,37 @@ fn analyze_graph(graph: ModuleGraph) -> NameAnalysis {
 
     let mut symbols = SymbolTable::new();
     let (prelude, module_scopes) = collect::create_scope_graph(&mut symbols, &graph);
+    let mut span_refs = HashMap::new();
     for module in graph.iter() {
         let scope = module_scopes[&module.id];
-        collect::collect_module_declarations(&mut symbols, &mut diagnostics, module, scope);
+        collect::collect_module_declarations(
+            &mut symbols,
+            &mut diagnostics,
+            module,
+            scope,
+            &mut span_refs,
+        );
     }
-    link::link_modules(
+    let span_refs = link::link_modules(
         &mut symbols,
         &mut diagnostics,
         &graph,
         &module_scopes,
         prelude,
+        span_refs,
     );
-    let (value_refs, type_refs, loop_targets) =
-        resolve::resolve_modules(&mut symbols, &mut diagnostics, &graph, &module_scopes);
+    let resolve::ResolveOutput {
+        value_refs,
+        type_refs,
+        loop_targets,
+        span_refs,
+    } = resolve::resolve_modules(
+        &mut symbols,
+        &mut diagnostics,
+        &graph,
+        &module_scopes,
+        span_refs,
+    );
 
     NameAnalysis {
         sources: graph.sources.clone(),
@@ -129,6 +150,7 @@ fn analyze_graph(graph: ModuleGraph) -> NameAnalysis {
         module_scopes,
         value_refs,
         type_refs,
+        span_refs,
         loop_targets,
         diagnostics,
     }
