@@ -8,34 +8,41 @@
 //! [`declarations`] handles classes, interfaces, enums, and functions,
 //! [`types`] handles type nodes and patterns, and [`expr`] handles expressions.
 
+use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    Annotation, BlockStmt, Expr, ForTarget, ModuleItem, Parameter, Pattern, SourceFile, Statement,
-    StmtKind, TypeAliasStmt, TypeNode, TypeParameter,
+    Annotation, BlockStmt, ExportDeclaration, ExportKind, Expr, ForTarget, ModuleItem, Parameter,
+    Pattern, SourceFile, Statement, StmtKind, TypeAliasStmt, TypeNode, TypeParameter,
 };
 
-use declarations::walk_declaration;
-use expr::walk_expr;
-use types::{walk_pattern, walk_type};
+pub(crate) use declarations::walk_declaration;
+pub(crate) use expr::walk_expr;
+pub(crate) use types::{walk_pattern, walk_type};
 
-mod declarations;
-mod expr;
-mod types;
+pub(crate) mod declarations;
+pub(crate) mod expr;
+pub(crate) mod types;
 
-pub(super) trait AstVisitor {
+pub(crate) trait AstVisitor {
     fn expr(&mut self, _expr: &Expr) {}
     fn ty(&mut self, _ty: &TypeNode) {}
     fn pattern(&mut self, _pattern: &Pattern) {}
+    /// Reports a module specifier referenced by an import/export declaration,
+    /// a dynamic `import(...)` expression, or a `typeof import(...)` type.
+    fn module_request(&mut self, _source: &str, _span: Span) {}
 }
 
-pub(super) fn walk_source_file<V: AstVisitor>(visitor: &mut V, file: &SourceFile) {
+pub(crate) fn walk_source_file<V: AstVisitor>(visitor: &mut V, file: &SourceFile) {
     walk_module_items(visitor, &file.items);
 }
 
 fn walk_module_items<V: AstVisitor>(visitor: &mut V, items: &[ModuleItem]) {
     for item in items {
         match item {
-            ModuleItem::Import(import) => walk_annotations(visitor, &import.annotations),
-            ModuleItem::Export(export) => walk_annotations(visitor, &export.annotations),
+            ModuleItem::Import(import) => {
+                visitor.module_request(&import.source, import.span);
+                walk_annotations(visitor, &import.annotations);
+            }
+            ModuleItem::Export(export) => walk_export_declaration(visitor, export),
             ModuleItem::ExportDefault(default) => {
                 walk_annotations(visitor, &default.annotations);
                 walk_expr(visitor, &default.expr);
@@ -45,7 +52,21 @@ fn walk_module_items<V: AstVisitor>(visitor: &mut V, items: &[ModuleItem]) {
     }
 }
 
-pub(super) fn walk_annotations<V: AstVisitor>(visitor: &mut V, annotations: &[Annotation]) {
+/// Reports the module specifier of an `export ... from` declaration, if any.
+pub(crate) fn walk_export_declaration<V: AstVisitor>(
+    visitor: &mut V,
+    declaration: &ExportDeclaration,
+) {
+    match &declaration.kind {
+        ExportKind::Named(_, Some(source)) | ExportKind::All(_, source) => {
+            visitor.module_request(source, declaration.span);
+        }
+        ExportKind::Named(_, None) => {}
+    }
+    walk_annotations(visitor, &declaration.annotations);
+}
+
+pub(crate) fn walk_annotations<V: AstVisitor>(visitor: &mut V, annotations: &[Annotation]) {
     for annotation in annotations {
         if let Some(arguments) = &annotation.arguments {
             for argument in arguments {
@@ -55,13 +76,13 @@ pub(super) fn walk_annotations<V: AstVisitor>(visitor: &mut V, annotations: &[An
     }
 }
 
-pub(super) fn walk_block<V: AstVisitor>(visitor: &mut V, block: &BlockStmt) {
+pub(crate) fn walk_block<V: AstVisitor>(visitor: &mut V, block: &BlockStmt) {
     for statement in &block.statements {
         walk_statement(visitor, statement);
     }
 }
 
-pub(super) fn walk_statement<V: AstVisitor>(visitor: &mut V, statement: &Statement) {
+pub(crate) fn walk_statement<V: AstVisitor>(visitor: &mut V, statement: &Statement) {
     walk_annotations(visitor, &statement.annotations);
     match &statement.kind {
         StmtKind::Block(block) => walk_block(visitor, block),
@@ -132,7 +153,7 @@ pub(super) fn walk_statement<V: AstVisitor>(visitor: &mut V, statement: &Stateme
                 walk_block(visitor, finally);
             }
         }
-        StmtKind::Expr(expr) => walk_expr(visitor, expr),
+        StmtKind::Expr { expr, .. } => walk_expr(visitor, expr),
         StmtKind::Decl(declaration) => walk_declaration(visitor, declaration),
     }
 }
@@ -151,14 +172,14 @@ fn walk_for_target<V: AstVisitor>(visitor: &mut V, target: &ForTarget) {
     }
 }
 
-pub(super) fn walk_type_alias<V: AstVisitor>(visitor: &mut V, alias: &TypeAliasStmt) {
+pub(crate) fn walk_type_alias<V: AstVisitor>(visitor: &mut V, alias: &TypeAliasStmt) {
     for param in &alias.type_params {
         walk_type_param(visitor, param);
     }
     walk_type(visitor, &alias.ty);
 }
 
-pub(super) fn walk_type_param<V: AstVisitor>(visitor: &mut V, param: &TypeParameter) {
+pub(crate) fn walk_type_param<V: AstVisitor>(visitor: &mut V, param: &TypeParameter) {
     if let Some(constraint) = &param.constraint {
         walk_type(visitor, constraint);
     }
@@ -167,7 +188,7 @@ pub(super) fn walk_type_param<V: AstVisitor>(visitor: &mut V, param: &TypeParame
     }
 }
 
-pub(super) fn walk_params<V: AstVisitor>(visitor: &mut V, params: &[Parameter]) {
+pub(crate) fn walk_params<V: AstVisitor>(visitor: &mut V, params: &[Parameter]) {
     for param in params {
         walk_annotations(visitor, &param.annotations);
         if let Some(ty) = &param.ty {

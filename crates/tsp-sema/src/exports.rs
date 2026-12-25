@@ -206,6 +206,7 @@ impl Linker<'_> {
                             self.diagnostics,
                             state,
                             &mut self.namespaces,
+                            &mut self.namespace_modules,
                             target_module,
                             alias,
                         );
@@ -468,6 +469,7 @@ fn record_star_as(
     diagnostics: &mut DiagnosticBag,
     state: &mut ModuleState,
     namespaces: &mut Vec<(ScopeId, ModuleId)>,
+    namespace_modules: &mut HashMap<SymbolId, ModuleId>,
     target_module: ModuleId,
     alias: &Ident,
 ) -> bool {
@@ -485,6 +487,7 @@ fn record_star_as(
     let scope = symbols.add_scope(None, ScopeKind::Namespace(symbol));
     symbols.symbol_mut(symbol).namespace_scope = Some(scope);
     namespaces.push((scope, target_module));
+    namespace_modules.insert(symbol, target_module);
     add_explicit_export(
         symbols,
         diagnostics,

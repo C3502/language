@@ -126,7 +126,7 @@ impl Lowerer<'_> {
                         ty,
                         span: param.span,
                     };
-                    self.lower_binding_pattern(ctx, pattern, value, true, &mut prologue);
+                    let _ = self.lower_binding_pattern(ctx, pattern, value, true, &mut prologue);
                 }
             }
         }

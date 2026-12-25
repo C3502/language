@@ -11,13 +11,13 @@ use tsp_syntax::ast::{
 
 use super::{walk_type_alias, AstVisitor};
 
-pub(super) fn walk_type_reference<V: AstVisitor>(visitor: &mut V, reference: &TypeReference) {
+pub(crate) fn walk_type_reference<V: AstVisitor>(visitor: &mut V, reference: &TypeReference) {
     for argument in &reference.type_args {
         walk_type(visitor, argument);
     }
 }
 
-pub(super) fn walk_type_block<V: AstVisitor>(visitor: &mut V, block: &TypeBlock) {
+pub(crate) fn walk_type_block<V: AstVisitor>(visitor: &mut V, block: &TypeBlock) {
     for item in &block.items {
         match item {
             TypeBlockItem::TypeAlias(alias) => walk_type_alias(visitor, alias),
@@ -31,7 +31,7 @@ pub(super) fn walk_type_block<V: AstVisitor>(visitor: &mut V, block: &TypeBlock)
     }
 }
 
-pub(super) fn walk_type_match<V: AstVisitor>(visitor: &mut V, type_match: &TypeMatch) {
+pub(crate) fn walk_type_match<V: AstVisitor>(visitor: &mut V, type_match: &TypeMatch) {
     walk_type(visitor, &type_match.scrutinee);
     for arm in &type_match.arms {
         if let TypeMatchPattern::Type(pattern) = &arm.pattern {
@@ -44,7 +44,7 @@ pub(super) fn walk_type_match<V: AstVisitor>(visitor: &mut V, type_match: &TypeM
     }
 }
 
-pub(super) fn walk_type_match_block<V: AstVisitor>(visitor: &mut V, block: &TypeMatchBlock) {
+pub(crate) fn walk_type_match_block<V: AstVisitor>(visitor: &mut V, block: &TypeMatchBlock) {
     for item in &block.items {
         match item {
             TypeMatchBlockItem::TypeAlias(alias) => walk_type_alias(visitor, alias),
@@ -62,7 +62,7 @@ pub(super) fn walk_type_match_block<V: AstVisitor>(visitor: &mut V, block: &Type
     }
 }
 
-pub(super) fn walk_type<V: AstVisitor>(visitor: &mut V, ty: &TypeNode) {
+pub(crate) fn walk_type<V: AstVisitor>(visitor: &mut V, ty: &TypeNode) {
     visitor.ty(ty);
     match &ty.kind {
         TypeKind::Conditional {
@@ -95,7 +95,9 @@ pub(super) fn walk_type<V: AstVisitor>(visitor: &mut V, ty: &TypeNode) {
             }
         }
         TypeKind::Literal(_) | TypeKind::Keyword(_) => {}
-        TypeKind::TypeQuery(TypeQuery::Import(_)) => {}
+        TypeKind::TypeQuery(TypeQuery::Import(source)) => {
+            visitor.module_request(source, ty.span);
+        }
         TypeKind::TypeQuery(TypeQuery::QualifiedName(_)) => {}
         TypeKind::Infer { constraint, .. } => {
             if let Some(constraint) = constraint {
@@ -106,7 +108,7 @@ pub(super) fn walk_type<V: AstVisitor>(visitor: &mut V, ty: &TypeNode) {
     }
 }
 
-pub(super) fn walk_pattern<V: AstVisitor>(visitor: &mut V, pattern: &Pattern) {
+pub(crate) fn walk_pattern<V: AstVisitor>(visitor: &mut V, pattern: &Pattern) {
     visitor.pattern(pattern);
     match &pattern.kind {
         PatternKind::Or(alternatives) => {

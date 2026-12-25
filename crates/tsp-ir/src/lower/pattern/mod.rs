@@ -141,7 +141,7 @@ impl Lowerer<'_> {
             .model
             .analysis()
             .value_refs
-            .get(&pattern_node)
+            .get(&(ctx.module, pattern_node))
             .copied()
             .or_else(|| self.symbol_at_span(ctx.module, name_span));
         let local = match symbol {

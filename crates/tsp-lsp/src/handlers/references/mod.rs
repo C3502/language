@@ -310,8 +310,8 @@ fn collect_module<'a>(
         let symbol = model
             .analysis()
             .value_refs
-            .get(&site.node)
-            .or_else(|| model.analysis().type_refs.get(&site.node))
+            .get(&(module.id, site.node))
+            .or_else(|| model.analysis().type_refs.get(&(module.id, site.node)))
             .copied();
         if symbol.is_some_and(|symbol| symbol_matches(model, symbol, target)) {
             push(site.span);

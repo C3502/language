@@ -456,7 +456,8 @@ impl<'a> Parser<'a> {
     }
 
     /// Consumes a statement terminator: an explicit `;`, or an implicit EOS
-    /// before a newline, `}`, or EOF.
+    /// before a newline, `}`, or EOF. Returns whether an explicit `;` was
+    /// consumed.
     fn expect_eos(&mut self) -> bool {
         if self.at(TokenKind::Semicolon) {
             self.bump();
@@ -467,7 +468,7 @@ impl<'a> Parser<'a> {
             || token.kind == TokenKind::RightBrace
             || token.preceded_by_newline
         {
-            return true;
+            return false;
         }
         self.error(
             token.span,

@@ -88,7 +88,7 @@ fn only_statement(source: &str) -> Statement {
 fn only_expr(source: &str) -> Expr {
     let statement = only_statement(source);
     match statement.kind {
-        StmtKind::Expr(expr) => expr,
+        StmtKind::Expr { expr, .. } => expr,
         other => panic!("expected an expression statement, got {other:?}"),
     }
 }
@@ -1182,7 +1182,7 @@ fn parses_return_break_continue_and_asi() {
         },
         _ => unreachable!(),
     }
-    assert!(matches!(body.statements[1].kind, StmtKind::Expr(_)));
+    assert!(matches!(body.statements[1].kind, StmtKind::Expr { .. }));
     assert!(matches!(
         body.statements[2].kind,
         StmtKind::Return(ReturnStmt {
@@ -1468,13 +1468,16 @@ fn parses_unary_prefix_and_postfix() {
             ..
         }) => {
             assert_eq!(block.statements.len(), 2);
-            assert!(matches!(block.statements[0].kind, StmtKind::Expr(_)));
+            assert!(matches!(block.statements[0].kind, StmtKind::Expr { .. }));
             assert!(matches!(
                 block.statements[1].kind,
-                StmtKind::Expr(Expr {
-                    kind: ExprKind::Update { prefix: true, .. },
+                StmtKind::Expr {
+                    expr: Expr {
+                        kind: ExprKind::Update { prefix: true, .. },
+                        ..
+                    },
                     ..
-                })
+                }
             ));
         }
         other => panic!("expected block, got {other:?}"),
@@ -1549,13 +1552,16 @@ fn parses_postfix_calls_members_and_closures() {
     assert!(matches!(
         &file.items[0],
         ModuleItem::Statement(Statement {
-            kind: StmtKind::Expr(Expr {
-                kind: ExprKind::Call {
-                    trailing_closure: None,
+            kind: StmtKind::Expr {
+                expr: Expr {
+                    kind: ExprKind::Call {
+                        trailing_closure: None,
+                        ..
+                    },
                     ..
                 },
                 ..
-            }),
+            },
             ..
         })
     ));
@@ -1695,13 +1701,16 @@ fn parses_literals_arrays_regex_and_templates() {
     assert!(matches!(
         &file.items[3],
         ModuleItem::Statement(Statement {
-            kind: StmtKind::Expr(Expr {
-                kind: ExprKind::Assign {
-                    op: AssignOp::DivideAssign,
+            kind: StmtKind::Expr {
+                expr: Expr {
+                    kind: ExprKind::Assign {
+                        op: AssignOp::DivideAssign,
+                        ..
+                    },
                     ..
                 },
                 ..
-            }),
+            },
             ..
         })
     ));
@@ -2558,5 +2567,106 @@ fn rejects_default_on_non_method_interface_members() {
     parse_err(
         "interface I { default readonly x: Int; }",
         "`default` is only allowed on interface methods and accessors",
+    );
+}
+
+// ----------------------------------------------------------------------
+// Explicit-semicolon tail markers and `using` loop targets (P1-1, P0-3)
+// ----------------------------------------------------------------------
+
+fn expr_statement_has_semicolon(statement: &Statement) -> bool {
+    match &statement.kind {
+        StmtKind::Expr { has_semicolon, .. } => *has_semicolon,
+        other => panic!("expected an expression statement, got {other:?}"),
+    }
+}
+
+fn block_semicolon_flags(statement: &Statement) -> Vec<bool> {
+    match &statement.kind {
+        StmtKind::Block(block) => block
+            .statements
+            .iter()
+            .map(expr_statement_has_semicolon)
+            .collect(),
+        other => panic!("expected a block statement, got {other:?}"),
+    }
+}
+
+#[test]
+fn records_explicit_semicolons_on_expression_statements() {
+    assert!(expr_statement_has_semicolon(&only_statement("1;")));
+    assert!(expr_statement_has_semicolon(&only_statement(
+        "1; // trailing"
+    )));
+    assert!(!expr_statement_has_semicolon(&only_statement("1")));
+    assert!(!expr_statement_has_semicolon(&only_statement("1\n")));
+
+    assert_eq!(block_semicolon_flags(&only_statement("{ 1; }")), [true]);
+    assert_eq!(block_semicolon_flags(&only_statement("{ 1 }")), [false]);
+    assert_eq!(block_semicolon_flags(&only_statement("{ 1\n }")), [false]);
+    // U+2028 (line separator) is trivia that forces ASI, not an explicit `;`.
+    assert_eq!(
+        block_semicolon_flags(&only_statement("{ 1\u{2028}2 }")),
+        [false, false]
+    );
+    assert_eq!(
+        block_semicolon_flags(&only_statement("{ 1\u{00A0}; 2 }")),
+        [true, false]
+    );
+}
+
+fn for_variable_target(source: &str) -> VariableDeclaration {
+    match only_statement(source).kind {
+        StmtKind::For(for_stmt) => match for_stmt.init.expect("for initializer").as_ref() {
+            ForTarget::Variable(declaration) => declaration.clone(),
+            other => panic!("expected a variable initializer, got {other:?}"),
+        },
+        other => panic!("expected a for statement, got {other:?}"),
+    }
+}
+
+fn for_of_variable_target(source: &str) -> (bool, VariableDeclaration) {
+    match only_statement(source).kind {
+        StmtKind::ForOf(for_of) => match for_of.target.as_ref() {
+            ForTarget::Variable(declaration) => (for_of.is_await, declaration.clone()),
+            other => panic!("expected a variable target, got {other:?}"),
+        },
+        other => panic!("expected a for...of statement, got {other:?}"),
+    }
+}
+
+#[test]
+fn records_using_and_await_using_on_loop_declarations() {
+    let classic = for_variable_target("for (using resource = open(); false; ) { }");
+    assert_eq!(classic.kind, VariableKind::Using);
+    assert!(!classic.is_await);
+
+    let classic_await = for_variable_target("for (await using resource = open(); false; ) { }");
+    assert_eq!(classic_await.kind, VariableKind::Using);
+    assert!(classic_await.is_await);
+
+    let (loop_await, target) = for_of_variable_target("for (using item of items) { }");
+    assert!(!loop_await);
+    assert_eq!(target.kind, VariableKind::Using);
+    assert!(!target.is_await);
+
+    let (loop_await, target) = for_of_variable_target("for (await using item of items) { }");
+    assert!(!loop_await);
+    assert_eq!(target.kind, VariableKind::Using);
+    assert!(target.is_await);
+
+    let (loop_await, target) = for_of_variable_target("for await (using item of items) { }");
+    assert!(loop_await);
+    assert_eq!(target.kind, VariableKind::Using);
+    assert!(!target.is_await);
+
+    let (loop_await, target) = for_of_variable_target("for await (await using item of items) { }");
+    assert!(loop_await);
+    assert_eq!(target.kind, VariableKind::Using);
+    assert!(target.is_await);
+
+    parse_err(
+        "for (using key in object) { }",
+        "`using` declarations are only allowed in `for...of`",
     );
 }

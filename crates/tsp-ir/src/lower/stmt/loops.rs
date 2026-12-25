@@ -129,21 +129,38 @@ impl Lowerer<'_> {
             ty: unknown,
             span,
         };
+        let mut per_iteration_dispose = None;
         match &*for_of.target {
             ForTarget::Variable(variable) => {
-                self.lower_binding_pattern(
+                let bound = self.lower_binding_pattern(
                     ctx,
                     &variable.pattern,
                     item,
                     variable.kind == VariableKind::Let,
                     &mut body,
                 );
+                if variable.kind == VariableKind::Using {
+                    if let Some(bound) = bound {
+                        per_iteration_dispose =
+                            Some(self.dispose_stmt(bound, variable.is_await, variable.span));
+                    }
+                }
             }
             ForTarget::Expr(expr) => {
                 self.lower_assign_to_expr(ctx, expr, item, &mut body);
             }
         }
-        body.extend(self.lower_stmt(ctx, &for_of.body));
+        let iteration_body = self.lower_stmt(ctx, &for_of.body);
+        if let Some(dispose) = per_iteration_dispose {
+            body.push(CoreStmt::Try {
+                body: iteration_body,
+                catch_local: None,
+                catch_body: Vec::new(),
+                finally_body: vec![dispose],
+            });
+        } else {
+            body.extend(iteration_body);
+        }
 
         ctx.pop_scope();
         ctx.loops.pop();
@@ -153,6 +170,31 @@ impl Lowerer<'_> {
             cond: None,
             body,
             step: Vec::new(),
+        };
+        let dispose_call = CoreExpr {
+            kind: CoreExprKind::CallMethod {
+                object: Box::new(CoreExpr {
+                    kind: CoreExprKind::Local(iter_local),
+                    ty: unknown,
+                    span,
+                }),
+                method: "__tsp_dispose_if_present".to_string(),
+                optional: false,
+                args: Vec::new(),
+            },
+            ty: unknown,
+            span,
+        };
+        // A `for await...of` loop must wait for the early-exit iterator
+        // disposal to settle before control leaves the loop.
+        let dispose_expr = if for_of.is_await {
+            CoreExpr {
+                kind: CoreExprKind::Await(Box::new(dispose_call)),
+                ty: unknown,
+                span,
+            }
+        } else {
+            dispose_call
         };
         let dispose_if_incomplete = CoreStmt::If {
             cond: CoreExpr {
@@ -167,20 +209,7 @@ impl Lowerer<'_> {
                 ty: self.bool_type(),
                 span,
             },
-            then_branch: vec![CoreStmt::Expr(CoreExpr {
-                kind: CoreExprKind::CallMethod {
-                    object: Box::new(CoreExpr {
-                        kind: CoreExprKind::Local(iter_local),
-                        ty: unknown,
-                        span,
-                    }),
-                    method: "__tsp_dispose_if_present".to_string(),
-                    optional: false,
-                    args: Vec::new(),
-                },
-                ty: unknown,
-                span,
-            })],
+            then_branch: vec![CoreStmt::Expr(dispose_expr)],
             else_branch: Vec::new(),
         };
         out.push(CoreStmt::Try {
@@ -283,21 +312,38 @@ impl Lowerer<'_> {
             span,
         };
         let mut body = Vec::new();
+        let mut per_iteration_dispose = None;
         match &*for_in.target {
             ForTarget::Variable(variable) => {
-                self.lower_binding_pattern(
+                let bound = self.lower_binding_pattern(
                     ctx,
                     &variable.pattern,
                     key,
                     variable.kind == VariableKind::Let,
                     &mut body,
                 );
+                if variable.kind == VariableKind::Using {
+                    if let Some(bound) = bound {
+                        per_iteration_dispose =
+                            Some(self.dispose_stmt(bound, variable.is_await, variable.span));
+                    }
+                }
             }
             ForTarget::Expr(expr) => {
                 self.lower_assign_to_expr(ctx, expr, key, &mut body);
             }
         }
-        body.extend(self.lower_stmt(ctx, &for_in.body));
+        let iteration_body = self.lower_stmt(ctx, &for_in.body);
+        if let Some(dispose) = per_iteration_dispose {
+            body.push(CoreStmt::Try {
+                body: iteration_body,
+                catch_local: None,
+                catch_body: Vec::new(),
+                finally_body: vec![dispose],
+            });
+        } else {
+            body.extend(iteration_body);
+        }
 
         let step = vec![CoreStmt::Assign {
             target: CoreTarget::Local(index_local),

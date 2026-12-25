@@ -116,7 +116,7 @@ pub(super) fn visit_statement(
                 visit_block(context, finally, diagnostics);
             }
         }
-        StmtKind::Expr(expr) => visit_expr(context, expr, diagnostics),
+        StmtKind::Expr { expr, .. } => visit_expr(context, expr, diagnostics),
         StmtKind::Decl(declaration) => visit_declaration(context, declaration, diagnostics),
     }
 }

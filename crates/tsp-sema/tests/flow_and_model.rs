@@ -725,13 +725,14 @@ fn model_resolves_expressions_and_calls() {
     let model = model_of(MODEL_SOURCE);
     assert_clean(&model);
 
+    let entry = model.modules().entry;
     let increment_call = top_level_variable_expr(&model, "next");
     let increment_ty = model
-        .type_of_expr(increment_call.id)
+        .type_of_expr(entry, increment_call.id)
         .expect("increment call type");
     assert_eq!(model.display_type(increment_ty), "Int");
     match model
-        .resolved_call(increment_call.id)
+        .resolved_call(entry, increment_call.id)
         .expect("increment call resolution")
     {
         ResolvedCall::Method { name, .. } => assert_eq!(name, "increment"),
@@ -739,10 +740,12 @@ fn model_resolves_expressions_and_calls() {
     }
 
     let add_call = top_level_variable_expr(&model, "total");
-    let add_ty = model.type_of_expr(add_call.id).expect("add call type");
+    let add_ty = model
+        .type_of_expr(entry, add_call.id)
+        .expect("add call type");
     assert_eq!(model.display_type(add_ty), "Int");
     match model
-        .resolved_call(add_call.id)
+        .resolved_call(entry, add_call.id)
         .expect("add call resolution")
     {
         ResolvedCall::Function { symbol, .. } => {
@@ -953,4 +956,501 @@ function pick(flag: Boolean): Int {
         "declaration files must skip flow checks:\n{}",
         render(&model)
     );
+}
+
+// ----------------------------------------------------------------------
+// Multi-module flow checks and `(ModuleId, NodeId)` keying (P0-1)
+// ----------------------------------------------------------------------
+
+fn module_id_by_path(model: &SemanticModel, suffix: &str) -> tsp_sema::ModuleId {
+    model
+        .modules()
+        .iter()
+        .find(|module| module.path.ends_with(suffix))
+        .unwrap_or_else(|| panic!("no loaded module with path ending in `{suffix}`"))
+        .id
+}
+
+fn module_var_init<'a>(
+    model: &'a SemanticModel,
+    module: tsp_sema::ModuleId,
+    name: &str,
+) -> &'a Expr {
+    let loaded = model
+        .modules()
+        .iter()
+        .find(|loaded| loaded.id == module)
+        .expect("module is loaded");
+    for item in &loaded.ast.items {
+        let ModuleItem::Statement(statement) = item else {
+            continue;
+        };
+        let StmtKind::Variable(variable) = &statement.kind else {
+            continue;
+        };
+        let BindingPattern::Ident { name: ident, .. } = &variable.pattern else {
+            continue;
+        };
+        if ident.name == name {
+            return variable
+                .default
+                .as_deref()
+                .unwrap_or_else(|| panic!("variable `{name}` has no initializer"));
+        }
+    }
+    panic!("no variable named `{name}` in module");
+}
+
+#[test]
+fn imported_module_non_exhaustive_match_is_reported() {
+    let fs = MemoryFs::new()
+        .with(
+            "/project/main.tsp",
+            r#"
+import { classify } from "./lib";
+"#,
+        )
+        .with(
+            "/project/lib.tsp",
+            r#"
+export function classify(flag: Boolean): String {
+  return match (flag) {
+    true => "yes"
+  };
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert_message_mentions(&model, "E4001", "false");
+}
+
+#[test]
+fn imported_module_unhandled_await_rejection_is_reported() {
+    let fs = MemoryFs::new()
+        .with(
+            "/project/main.tsp",
+            r#"
+import { load } from "./lib";
+"#,
+        )
+        .with(
+            "/project/lib.tsp",
+            r#"
+import { Promise } from "std/async";
+import { Error } from "std";
+
+class LibErr extends Error {}
+
+function fail(): Promise<Int, LibErr> {
+  return Promise.reject<Int, LibErr>(new LibErr());
+}
+
+export async function load(): Promise<Int, never> {
+  const value = await fail();
+  return value;
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert_message_mentions(&model, "E4011", "LibErr");
+}
+
+#[test]
+fn imported_module_invalid_using_resource_is_reported() {
+    let fs = MemoryFs::new()
+        .with(
+            "/project/main.tsp",
+            r#"
+import { run } from "./lib";
+"#,
+        )
+        .with(
+            "/project/lib.tsp",
+            r#"
+export function run(): void {
+  using bad = 1;
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert_message_mentions(&model, "E4020", "does not implement `Disposable`");
+}
+
+#[test]
+fn colliding_node_ids_keep_distinct_expr_types_across_modules() {
+    let fs = MemoryFs::new()
+        .with(
+            "/project/main.tsp",
+            r#"
+import { result } from "./lib";
+const marker: Int = 1;
+export const total: Int = marker;
+"#,
+        )
+        .with(
+            "/project/lib.tsp",
+            r#"
+import { Promise } from "std/async";
+const marker: String = "text";
+export const result: String = marker;
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert_clean(&model);
+
+    let entry = model.modules().entry;
+    let lib = module_id_by_path(&model, "lib.tsp");
+    assert_ne!(entry, lib);
+
+    let entry_literal = module_var_init(&model, entry, "marker");
+    let lib_literal = module_var_init(&model, lib, "marker");
+    // The two files have identical statement shapes, so their node ids collide.
+    assert_eq!(
+        entry_literal.id, lib_literal.id,
+        "expected the two literal nodes to share a numeric NodeId"
+    );
+
+    let entry_ty = model
+        .type_of_expr(entry, entry_literal.id)
+        .expect("entry literal type");
+    let lib_ty = model
+        .type_of_expr(lib, lib_literal.id)
+        .expect("lib literal type");
+    assert_ne!(entry_ty, lib_ty);
+    assert_eq!(model.display_type(entry_ty), "1");
+    assert!(
+        model.display_type(lib_ty).contains("text"),
+        "expected the library literal type, got {}",
+        model.display_type(lib_ty)
+    );
+
+    let entry_marker = module_var_init(&model, entry, "total");
+    let lib_marker = module_var_init(&model, lib, "result");
+    assert_eq!(entry_marker.id, lib_marker.id);
+    let entry_ref = model
+        .analysis()
+        .value_refs
+        .get(&(entry, entry_marker.id))
+        .copied()
+        .expect("entry marker reference");
+    let lib_ref = model
+        .analysis()
+        .value_refs
+        .get(&(lib, lib_marker.id))
+        .copied()
+        .expect("lib marker reference");
+    assert_ne!(entry_ref, lib_ref);
+    assert_eq!(model.symbols().symbol(entry_ref).name, "marker");
+    assert_eq!(model.symbols().symbol(entry_ref).module, entry);
+    assert_eq!(model.symbols().symbol(lib_ref).name, "marker");
+    assert_eq!(model.symbols().symbol(lib_ref).module, lib);
+}
+
+// ----------------------------------------------------------------------
+// Dynamic `import()` and `typeof import(...)` (P0-2)
+// ----------------------------------------------------------------------
+
+const DYNAMIC_IMPORT_MAIN: &str = r#"
+import { Promise } from "std/async";
+import { Error } from "std";
+import { value } from "./lib";
+
+const loaded = import("./lib");
+const modulePromise: Promise<typeof import("./lib"), Error> = import("./lib");
+
+async function load(): Promise<Int, Error> {
+  const namespace = await import("./lib");
+  return namespace.value;
+}
+"#;
+
+const DYNAMIC_IMPORT_LIB: &str = r#"
+export const value: Int = 7;
+"#;
+
+#[test]
+fn dynamic_import_loads_target_and_types_as_promise_namespace() {
+    let fs = MemoryFs::new()
+        .with("/project/main.tsp", DYNAMIC_IMPORT_MAIN)
+        .with("/project/lib.tsp", DYNAMIC_IMPORT_LIB);
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert_clean(&model);
+
+    let entry = model.modules().entry;
+    let lib = module_id_by_path(&model, "lib.tsp");
+    // The dynamic specifier alone must pull `./lib` into the module graph.
+    assert_ne!(entry, lib);
+
+    let loaded = module_var_init(&model, entry, "loaded");
+    assert!(matches!(loaded.kind, tsp_syntax::ast::ExprKind::Import(_)));
+    let loaded_ty = model
+        .type_of_expr(entry, loaded.id)
+        .expect("dynamic import type");
+    let display = model.display_type(loaded_ty);
+    assert!(
+        display.starts_with("Promise<") && display.contains("typeof"),
+        "expected `Promise<typeof ...>`, got `{display}`"
+    );
+}
+
+#[test]
+fn typeof_import_resolves_to_the_target_namespace_type() {
+    let fs = MemoryFs::new()
+        .with(
+            "/project/main.tsp",
+            r#"
+type LibNamespace = typeof import("./lib");
+
+function readValue(lib: LibNamespace): Int {
+  return lib.value + lib.twice(1);
+}
+"#,
+        )
+        .with(
+            "/project/lib.tsp",
+            r#"
+export const value: Int = 7;
+export function twice(input: Int): Int {
+  return input * 2;
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert_clean(&model);
+    let lib = module_id_by_path(&model, "lib.tsp");
+    assert_ne!(model.modules().entry, lib);
+}
+
+#[test]
+fn dynamic_import_of_a_missing_module_is_reported() {
+    let model = model_of(
+        r#"
+const loaded = import("./missing");
+"#,
+    );
+    assert_message_mentions(&model, "E2103", "cannot resolve module `./missing`");
+}
+
+#[test]
+fn typeof_import_of_a_missing_module_is_reported() {
+    let model = model_of(
+        r#"
+type Missing = typeof import("./missing");
+
+function read(missing: Missing): void {}
+"#,
+    );
+    assert_message_mentions(&model, "E2103", "cannot resolve module `./missing`");
+}
+
+// ----------------------------------------------------------------------
+// `using` / `await using` completions (P0-3)
+// ----------------------------------------------------------------------
+
+#[test]
+fn using_declaration_requires_an_initializer() {
+    let model = model_of(
+        r#"
+function f(): void {
+  using missing;
+  await using alsoMissing;
+}
+"#,
+    );
+    let messages = diagnostic_messages(&model, "E4023");
+    assert_eq!(
+        messages.len(),
+        2,
+        "expected one missing-initializer diagnostic per declaration, got {messages:?}\n{}",
+        render(&model)
+    );
+}
+
+#[test]
+fn annotated_await_using_keeps_await_semantics() {
+    let clean = model_of(
+        r#"
+import { Promise } from "std/async";
+
+class AsyncResource {
+  async dispose(): Promise<void> {}
+}
+
+async function create(): Promise<AsyncResource> {
+  return new AsyncResource();
+}
+
+async function f(): Promise<void> {
+  await using direct: AsyncResource = new AsyncResource();
+  await using awaited: AsyncResource = create();
+}
+"#,
+    );
+    assert_clean(&clean);
+
+    let mismatch = model_of(
+        r#"
+import { Promise } from "std/async";
+
+class AsyncResource {
+  async dispose(): Promise<void> {}
+}
+
+async function f(): Promise<void> {
+  await using wrong: Int = new AsyncResource();
+}
+"#,
+    );
+    assert_has_code(&mismatch, "E3055");
+}
+
+#[test]
+fn for_using_initializer_and_loop_bindings_are_checked() {
+    let clean = model_of(
+        r#"
+import { Promise } from "std/async";
+
+class SyncResource {
+  dispose(): void {}
+}
+
+class AsyncResource {
+  async dispose(): Promise<void> {}
+}
+
+function classic(): void {
+  for (using resource = new SyncResource(); false; ) {
+  }
+}
+
+async function loops(): Promise<void> {
+  const syncItems = [new SyncResource()];
+  for (using item of syncItems) {
+  }
+  for (await using item of syncItems) {
+  }
+  for await (using item of syncItems) {
+  }
+  const asyncItems = [new AsyncResource()];
+  for (await using item of asyncItems) {
+  }
+  for await (await using item of asyncItems) {
+  }
+}
+"#,
+    );
+    assert_clean(&clean);
+
+    let bad_initializer = model_of(
+        r#"
+function classic(): void {
+  for (using bad = 1; false; ) {
+  }
+}
+"#,
+    );
+    assert_has_code(&bad_initializer, "E4020");
+
+    let missing_initializer = model_of(
+        r#"
+function classic(): void {
+  for (using missing; false; ) {
+  }
+}
+"#,
+    );
+    assert_has_code(&missing_initializer, "E4023");
+
+    let bad_binding = model_of(
+        r#"
+function loops(): void {
+  const items = [1, 2, 3];
+  for (using item of items) {
+  }
+}
+"#,
+    );
+    assert_has_code(&bad_binding, "E4020");
+
+    let sync_await_binding = model_of(
+        r#"
+import { Promise } from "std/async";
+
+class AsyncResource {
+  async dispose(): Promise<void> {}
+}
+
+function loops(): void {
+  const items = [new AsyncResource()];
+  for (await using item of items) {
+  }
+}
+"#,
+    );
+    assert_has_code(&sync_await_binding, "E4022");
+}
+
+#[test]
+fn union_resource_requires_every_member_to_be_disposable() {
+    let bad = model_of(
+        r#"
+class DisposableResource {
+  dispose(): void {}
+}
+
+class PlainResource {}
+
+function f(resource: DisposableResource | PlainResource): void {
+  using active = resource;
+}
+"#,
+    );
+    assert_message_mentions(&bad, "E4020", "PlainResource");
+
+    let clean = model_of(
+        r#"
+class FirstResource {
+  dispose(): void {}
+}
+
+class SecondResource {
+  dispose(): void {}
+}
+
+function f(resource: FirstResource | SecondResource | null): void {
+  using active = resource;
+}
+"#,
+    );
+    assert_clean(&clean);
+}
+
+#[test]
+fn intersection_and_deep_inheritance_resources_are_disposable() {
+    let intersection = model_of(
+        r#"
+class DisposableResource {
+  dispose(): void {}
+}
+
+class Marker {}
+
+function f(resource: DisposableResource & Marker): void {
+  using active = resource;
+}
+"#,
+    );
+    assert_clean(&intersection);
+
+    let mut source = String::from("class Base {\n  dispose(): void {}\n}\n");
+    source.push_str("class Level0 extends Base {}\n");
+    for level in 1..20 {
+        source.push_str(&format!(
+            "class Level{level} extends Level{} {{}}\n",
+            level - 1
+        ));
+    }
+    source.push_str("function deep(resource: Level19): void {\n  using active = resource;\n}\n");
+    let deep = model_of(&source);
+    assert_clean(&deep);
 }

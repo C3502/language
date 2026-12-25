@@ -270,7 +270,7 @@ impl FunctionFlow<'_, '_> {
     pub(super) fn arrow_function(&mut self, id: tsp_syntax::ast::NodeId, arrow: &ArrowFnExpr) {
         let declared_error = if arrow.return_type.is_some() {
             self.context
-                .expr_type_id(id)
+                .expr_type_id(arrow.span.source, id)
                 .and_then(|ty| callable_return_type(self.context.arena(), ty))
                 .and_then(|ret| promise_error_type(self.context.arena(), ret))
         } else {
@@ -307,7 +307,7 @@ impl FunctionFlow<'_, '_> {
     ) {
         let declared_error = if generator.return_type.is_some() {
             self.context
-                .expr_type_id(id)
+                .expr_type_id(generator.span.source, id)
                 .and_then(|ty| callable_return_type(self.context.arena(), ty))
                 .and_then(|ret| promise_error_type(self.context.arena(), ret))
         } else {

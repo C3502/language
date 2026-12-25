@@ -32,7 +32,7 @@ pub fn resolve_member_target<'a>(
     offset: u32,
 ) -> Option<ResolvedMemberTarget> {
     if let Some(call) = index.call_at(offset) {
-        if let Some(resolved) = model.resolved_call(call.call.id) {
+        if let Some(resolved) = model.resolved_call(module_id, call.call.id) {
             if let Some(target) = resolve_call_target(model, cache, resolved) {
                 return Some(target);
             }

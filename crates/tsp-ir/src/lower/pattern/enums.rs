@@ -220,7 +220,12 @@ impl Lowerer<'_> {
         pattern_node: tsp_syntax::ast::NodeId,
         path: &QualifiedName,
     ) -> Option<(crate::ir::EnumId, usize)> {
-        if let Some(symbol) = self.model.analysis().value_refs.get(&pattern_node) {
+        if let Some(symbol) = self
+            .model
+            .analysis()
+            .value_refs
+            .get(&(ctx.module, pattern_node))
+        {
             if let Some(pair) = self.enum_variant_ids.get(symbol) {
                 return Some(*pair);
             }

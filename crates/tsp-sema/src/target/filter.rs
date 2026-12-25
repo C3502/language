@@ -338,7 +338,13 @@ impl FilterContext {
             StmtKind::Break(break_stmt) => StmtKind::Break(break_stmt.clone()),
             StmtKind::Continue(continue_stmt) => StmtKind::Continue(continue_stmt.clone()),
             StmtKind::Try(try_stmt) => StmtKind::Try(self.filter_try(try_stmt)),
-            StmtKind::Expr(expr) => StmtKind::Expr(self.filter_expr(expr)),
+            StmtKind::Expr {
+                expr,
+                has_semicolon,
+            } => StmtKind::Expr {
+                expr: self.filter_expr(expr),
+                has_semicolon: *has_semicolon,
+            },
             StmtKind::Decl(declaration) => {
                 StmtKind::Decl(Box::new(self.filter_declaration_children(declaration)))
             }

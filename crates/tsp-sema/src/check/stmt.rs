@@ -13,11 +13,11 @@
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    BindingPattern, BlockStmt, ClassDeclaration, ClassMember, Declaration, Expr, ForInStmt,
-    ForOfStmt, ForStmt, ForTarget, FunctionDeclaration, Ident, IfStmt, InterfaceDeclaration,
-    InterfaceMember, NamespaceItem, Parameter, Pattern, PatternKind, QualifiedName, ReturnStmt,
-    ReturnValue, Statement, StmtKind, TryStmt, TypeNode, TypeParameter, VariableDeclaration,
-    VariableKind, VariableStmt,
+    BindingPattern, BlockStmt, ClassDeclaration, ClassMember, Declaration, Expr, ExprKind,
+    ForInStmt, ForOfStmt, ForStmt, ForTarget, FunctionDeclaration, Ident, IfStmt,
+    InterfaceDeclaration, InterfaceMember, NamespaceItem, Parameter, Pattern, PatternKind,
+    QualifiedName, ReturnStmt, ReturnValue, Statement, StmtKind, TryStmt, TypeNode, TypeParameter,
+    VariableDeclaration, VariableKind, VariableStmt,
 };
 
 use super::{ClassContext, GeneratorContext, LocalBinding, ReturnContext, TypeChecker};
@@ -72,7 +72,11 @@ impl<'a> TypeChecker<'a> {
         for statement in rest {
             self.check_statement(statement);
         }
-        let tail = if let StmtKind::Expr(expr) = &last.kind {
+        let tail = if let StmtKind::Expr {
+            expr,
+            has_semicolon: false,
+        } = &last.kind
+        {
             Some(self.check_expr(expr, expected_tail))
         } else {
             self.check_statement(last);
@@ -103,7 +107,7 @@ impl<'a> TypeChecker<'a> {
             StmtKind::Return(return_stmt) => self.check_return_statement(return_stmt),
             StmtKind::Break(_) | StmtKind::Continue(_) => {}
             StmtKind::Try(try_stmt) => self.check_try_statement(try_stmt),
-            StmtKind::Expr(expr) => {
+            StmtKind::Expr { expr, .. } => {
                 self.synth_expr(expr);
             }
             StmtKind::Decl(declaration) => self.check_declaration(declaration),
@@ -241,7 +245,19 @@ impl<'a> TypeChecker<'a> {
         match target {
             ForTarget::Variable(declaration) => self.check_variable_declaration(declaration),
             ForTarget::Expr(expr) => {
-                self.synth_expr(expr);
+                if is_lvalue_shaped(expr) {
+                    let lvalue = self.check_lvalue(expr);
+                    if !lvalue.mutable && lvalue.ty != TypeId::ERROR {
+                        let display = self.display(lvalue.ty);
+                        self.error(
+                            "E3046",
+                            format!("cannot assign to immutable value of type `{display}`"),
+                            expr.span,
+                        );
+                    }
+                } else {
+                    self.synth_expr(expr);
+                }
             }
         }
     }
@@ -256,6 +272,12 @@ impl<'a> TypeChecker<'a> {
         match target {
             ForTarget::Variable(declaration) => {
                 let mutable = matches!(declaration.kind, VariableKind::Let);
+                let element_ty =
+                    if declaration.is_await && matches!(declaration.kind, VariableKind::Using) {
+                        self.unwrap_promise(element_ty)
+                    } else {
+                        element_ty
+                    };
                 let declared = declaration.ty.as_ref().map(|ty| self.lower_type(ty));
                 let ty = if let Some(declared) = declared {
                     self.check_loop_assignable(element_ty, declared, declaration.span);
@@ -323,7 +345,12 @@ impl<'a> TypeChecker<'a> {
     fn check_variable_declaration(&mut self, declaration: &VariableDeclaration) {
         let mutable = matches!(declaration.kind, VariableKind::Let);
         let declared = declaration.ty.as_ref().map(|ty| self.lower_type(ty));
-        let ty = self.check_initializer(declared, declaration.default.as_deref(), mutable, false);
+        let ty = self.check_initializer(
+            declared,
+            declaration.default.as_deref(),
+            mutable,
+            declaration.is_await,
+        );
         self.bind_binding_pattern(&declaration.pattern, ty, mutable);
     }
 
@@ -338,7 +365,26 @@ impl<'a> TypeChecker<'a> {
     ) -> TypeId {
         if let Some(declared) = declared {
             if let Some(default) = default {
-                self.check_expr(default, Some(declared));
+                if is_await {
+                    // `await using` awaits a Promise initializer before it is
+                    // bound to the annotated resource type.
+                    let ty = self.synth_expr(default);
+                    let awaited = self.unwrap_promise(ty);
+                    if !matches!(awaited, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER)
+                        && !matches!(declared, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER)
+                        && !self.is_assignable(awaited, declared)
+                    {
+                        let found = self.display(awaited);
+                        let wanted = self.display(declared);
+                        self.error(
+                            "E3055",
+                            format!("type mismatch: expected `{wanted}`, found `{found}`"),
+                            default.span,
+                        );
+                    }
+                } else {
+                    self.check_expr(default, Some(declared));
+                }
             }
             return declared;
         }
@@ -1231,6 +1277,19 @@ impl<'a> TypeChecker<'a> {
                 .lookup_member_in_namespace(symbol, &part.name)?;
         }
         Some(symbol)
+    }
+}
+
+/// Returns whether `expr` syntactically names an assignable location.
+///
+/// Non-lvalue expressions (calls, literals, operator results) are allowed as
+/// `for` initializers for their side effects and must not be flagged as
+/// immutable assignments.
+fn is_lvalue_shaped(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Paren(inner) => is_lvalue_shaped(inner),
+        ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::Index { .. } => true,
+        _ => false,
     }
 }
 

@@ -133,9 +133,43 @@ impl Lowerer<'_> {
                 self.lower_generator(ctx, generator, ty, &span)
             }
             ExprKind::Match(match_expr) => self.lower_match(ctx, match_expr, ty, &span),
-            ExprKind::Import(_) => CoreExpr::undefined(TypeId::UNKNOWN, span),
+            ExprKind::Import(source) => self.lower_import(ctx, source, &span),
             ExprKind::Quote(quote) => self.lower_quote(ctx, quote, ty, span),
         }
+    }
+
+    /// Rejects a dynamic `import(...)` during Core IR lowering.
+    ///
+    /// The type checker resolves the target module and types the expression as
+    /// `Promise<typeof import("./target"), Error>`. The Core IR runtime has no
+    /// module namespace object or dynamic loader, so lowering must not silently
+    /// produce `undefined`: it reports an explicit, documented diagnostic.
+    fn lower_import(&mut self, ctx: &mut FnCtx, raw_source: &str, span: &Span) -> CoreExpr {
+        let specifier = tsp_sema::module_graph::specifier_text(raw_source);
+        let resolved = self
+            .model
+            .modules()
+            .resolve_specifier(ctx.module, specifier)
+            .is_some();
+        let (message, label) = if resolved {
+            (
+                format!(
+                    "dynamic `import(\"{specifier}\")` has no Core IR lowering: runtime module namespace loading is not supported"
+                ),
+                "unsupported dynamic import",
+            )
+        } else {
+            (
+                format!("cannot resolve module `{specifier}` while lowering dynamic `import`"),
+                "module not found",
+            )
+        };
+        self.program.diagnostics.push(
+            tsp_diagnostics::Diagnostic::error(message)
+                .with_code("E5004")
+                .with_primary(*span, label),
+        );
+        CoreExpr::undefined(TypeId::ERROR, *span)
     }
 
     /// Lowers `quote { ... }` into a call to the `std/ast` compile-time quote

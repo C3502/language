@@ -11,7 +11,7 @@ use tsp_syntax::ast::{
 use super::types::{walk_pattern, walk_type};
 use super::{walk_block, walk_params, walk_type_param, AstVisitor};
 
-pub(super) fn walk_expr<V: AstVisitor>(visitor: &mut V, expr: &Expr) {
+pub(crate) fn walk_expr<V: AstVisitor>(visitor: &mut V, expr: &Expr) {
     visitor.expr(expr);
     match &expr.kind {
         ExprKind::Literal(_) | ExprKind::Ident(_) | ExprKind::This | ExprKind::Super => {}
@@ -98,7 +98,7 @@ pub(super) fn walk_expr<V: AstVisitor>(visitor: &mut V, expr: &Expr) {
                 }
             }
         }
-        ExprKind::Import(_) => {}
+        ExprKind::Import(source) => visitor.module_request(source, expr.span),
         ExprKind::Quote(quote) => {
             for part in &quote.parts {
                 if let tsp_syntax::ast::QuotePart::Interpolation(interpolation) = part {
@@ -109,7 +109,7 @@ pub(super) fn walk_expr<V: AstVisitor>(visitor: &mut V, expr: &Expr) {
     }
 }
 
-pub(super) fn walk_arrow<V: AstVisitor>(visitor: &mut V, arrow: &ArrowFnExpr) {
+pub(crate) fn walk_arrow<V: AstVisitor>(visitor: &mut V, arrow: &ArrowFnExpr) {
     if let ArrowFnParams::List {
         type_params,
         params,
@@ -129,7 +129,7 @@ pub(super) fn walk_arrow<V: AstVisitor>(visitor: &mut V, arrow: &ArrowFnExpr) {
     }
 }
 
-pub(super) fn walk_generator<V: AstVisitor>(visitor: &mut V, generator: &GeneratorFnExpr) {
+pub(crate) fn walk_generator<V: AstVisitor>(visitor: &mut V, generator: &GeneratorFnExpr) {
     for param in &generator.type_params {
         walk_type_param(visitor, param);
     }

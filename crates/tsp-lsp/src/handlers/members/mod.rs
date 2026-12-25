@@ -98,7 +98,7 @@ pub fn resolve_member_cached<'a>(
     offset: u32,
 ) -> Option<ResolvedDecl> {
     if let Some(call) = index.call_at(offset) {
-        if let Some(resolved) = model.resolved_call(call.call.id) {
+        if let Some(resolved) = model.resolved_call(module_id, call.call.id) {
             if let Some(decl) = resolve_call_cached(model, cache, resolved) {
                 return Some(decl);
             }
@@ -236,7 +236,7 @@ pub(super) fn receiver_candidates(
     object: &Expr,
 ) -> Vec<(SymbolId, bool)> {
     let mut out = Vec::new();
-    if let Some(ty) = model.type_of_expr(object.id) {
+    if let Some(ty) = model.type_of_expr(module_id, object.id) {
         collect_type_owners(model, ty, &mut out, 0);
     }
     if let ExprKind::Ident(ident) = &object.kind {

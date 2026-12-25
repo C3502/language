@@ -12,8 +12,8 @@ impl Lowerer<'_> {
     // Unary, update, binary, and assignment operators
     // ------------------------------------------------------------------
 
-    pub(crate) fn operator_protocol_method(&self, expr: &Expr) -> Option<String> {
-        match self.model.resolved_call(expr.id) {
+    pub(crate) fn operator_protocol_method(&self, module: ModuleId, expr: &Expr) -> Option<String> {
+        match self.model.resolved_call(module, expr.id) {
             Some(ResolvedCall::OperatorProtocol { method, .. }) => Some(method.clone()),
             _ => None,
         }
@@ -29,7 +29,7 @@ impl Lowerer<'_> {
         span: &Span,
     ) -> CoreExpr {
         let value = self.lower_expr(ctx, operand);
-        if let Some(method) = self.operator_protocol_method(expr) {
+        if let Some(method) = self.operator_protocol_method(ctx.module, expr) {
             return CoreExpr {
                 kind: CoreExprKind::CallMethod {
                     object: Box::new(value),
@@ -112,7 +112,7 @@ impl Lowerer<'_> {
         } else {
             CoreExpr::int(1, self.int_type(), *span)
         };
-        let updated = match self.operator_protocol_method(expr) {
+        let updated = match self.operator_protocol_method(ctx.module, expr) {
             Some(method) => CoreExpr {
                 kind: CoreExprKind::CallMethod {
                     object: Box::new(old_value.clone()),
@@ -181,7 +181,7 @@ impl Lowerer<'_> {
     ) -> CoreExpr {
         let left_value = self.lower_expr(ctx, left);
         let right_value = self.lower_expr(ctx, right);
-        if let Some(method) = self.operator_protocol_method(expr) {
+        if let Some(method) = self.operator_protocol_method(ctx.module, expr) {
             return self.lower_protocol_binary(ctx, op, method, left_value, right_value, ty, span);
         }
         let left_ty = effective_type(

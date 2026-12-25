@@ -20,10 +20,11 @@ mod promise_flow;
 
 use std::collections::HashMap;
 
-use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use tsp_diagnostics::{Diagnostic, DiagnosticBag, SourceId, Span};
 use tsp_syntax::ast::{Expr, NodeId};
 
 use crate::check::TypeCheckResult;
+use crate::module_graph::ModuleId;
 use crate::symbol::{SymbolId, SymbolTable};
 use crate::ty::{NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
 use crate::NameAnalysis;
@@ -151,6 +152,7 @@ pub(crate) struct FlowContext<'a> {
     pub(crate) world: &'a TypeWorld,
     pub(crate) checked: &'a TypeCheckResult,
     span_symbols: HashMap<Span, SymbolId>,
+    module_by_source: HashMap<SourceId, ModuleId>,
 }
 
 impl<'a> FlowContext<'a> {
@@ -159,11 +161,17 @@ impl<'a> FlowContext<'a> {
         for symbol in analysis.symbols.iter_symbols() {
             span_symbols.entry(symbol.decl_span).or_insert(symbol.id);
         }
+        let module_by_source = analysis
+            .modules
+            .iter()
+            .map(|module| (module.source_id, module.id))
+            .collect();
         Self {
             analysis,
             world,
             checked,
             span_symbols,
+            module_by_source,
         }
     }
 
@@ -181,12 +189,19 @@ impl<'a> FlowContext<'a> {
 
     /// Returns the inferred type of an expression, when recorded.
     pub(crate) fn expr_type(&self, expr: &Expr) -> Option<TypeId> {
-        self.checked.expr_types.get(&expr.id).copied()
+        let module = self.module_by_source.get(&expr.span.source)?;
+        self.checked.expr_types.get(&(*module, expr.id)).copied()
     }
 
     /// Returns the inferred type stored for a node id, when recorded.
-    pub(crate) fn expr_type_id(&self, node: NodeId) -> Option<TypeId> {
-        self.checked.expr_types.get(&node).copied()
+    pub(crate) fn expr_type_id(&self, source: SourceId, node: NodeId) -> Option<TypeId> {
+        let module = self.module_by_source.get(&source)?;
+        self.checked.expr_types.get(&(*module, node)).copied()
+    }
+
+    /// Returns the module that owns `source`, when it was loaded.
+    pub(crate) fn module_for_source(&self, source: SourceId) -> Option<ModuleId> {
+        self.module_by_source.get(&source).copied()
     }
 
     /// Returns the checked binding type of a symbol, when recorded.

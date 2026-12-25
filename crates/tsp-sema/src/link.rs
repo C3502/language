@@ -57,6 +57,19 @@ pub(crate) struct Linker<'a> {
     pub(crate) exports: Vec<crate::exports::ExportSite>,
     pub(crate) states: Vec<ModuleState>,
     pub(crate) namespaces: Vec<(ScopeId, ModuleId)>,
+    /// Synthetic namespace symbol for each module, used as the nominal type
+    /// identity of `typeof import("./m")` and dynamic `import("./m")`.
+    pub(crate) module_namespaces: HashMap<ModuleId, SymbolId>,
+    /// Maps every namespace symbol (including `import * as` and `export * as`
+    /// aliases) to the module whose exports it mirrors.
+    pub(crate) namespace_modules: HashMap<SymbolId, ModuleId>,
+}
+
+/// Output of Pass 1 linking.
+pub(crate) struct LinkOutput {
+    pub(crate) span_refs: HashMap<Span, SymbolId>,
+    pub(crate) module_namespaces: HashMap<ModuleId, SymbolId>,
+    pub(crate) namespace_modules: HashMap<SymbolId, ModuleId>,
 }
 
 pub(crate) fn link_modules(
@@ -66,7 +79,7 @@ pub(crate) fn link_modules(
     module_scopes: &HashMap<ModuleId, ScopeId>,
     prelude: ScopeId,
     span_refs: HashMap<Span, SymbolId>,
-) -> HashMap<Span, SymbolId> {
+) -> LinkOutput {
     let mut linker = Linker {
         symbols,
         diagnostics,
@@ -77,14 +90,21 @@ pub(crate) fn link_modules(
         exports: Vec::new(),
         states: Vec::new(),
         namespaces: Vec::new(),
+        module_namespaces: HashMap::new(),
+        namespace_modules: HashMap::new(),
     };
     linker.run(prelude);
-    linker.span_refs
+    LinkOutput {
+        span_refs: linker.span_refs,
+        module_namespaces: linker.module_namespaces,
+        namespace_modules: linker.namespace_modules,
+    }
 }
 
 impl Linker<'_> {
     fn run(&mut self, prelude: ScopeId) {
         self.collect_all();
+        self.allocate_module_namespaces();
         self.states = self
             .graph
             .iter()
@@ -111,6 +131,33 @@ impl Linker<'_> {
         self.report_unresolved_exports();
         self.report_star_ambiguities();
         self.inject_prelude(self.graph.std, prelude);
+    }
+
+    /// Allocates one synthetic namespace symbol per module. The symbol is the
+    /// canonical type identity of the module namespace: `typeof import("./m")`,
+    /// dynamic `import("./m")`, and `import * as ns` all refer to it.
+    fn allocate_module_namespaces(&mut self) {
+        let modules: Vec<(ModuleId, String, Span)> = self
+            .graph
+            .iter()
+            .map(|module| {
+                (
+                    module.id,
+                    module.specifier.clone(),
+                    Span::empty(module.source_id, 0),
+                )
+            })
+            .collect();
+        for (module, specifier, span) in modules {
+            let symbol =
+                self.symbols
+                    .add_synthetic_symbol(specifier, SymbolKind::Namespace, module, span);
+            let scope = self.symbols.add_scope(None, ScopeKind::Namespace(symbol));
+            self.symbols.symbol_mut(symbol).namespace_scope = Some(scope);
+            self.namespaces.push((scope, module));
+            self.module_namespaces.insert(module, symbol);
+            self.namespace_modules.insert(symbol, module);
+        }
     }
 
     fn collect_all(&mut self) {
@@ -316,6 +363,7 @@ impl Linker<'_> {
         let namespace_scope = self.symbols.add_scope(None, ScopeKind::Namespace(symbol));
         self.symbols.symbol_mut(symbol).namespace_scope = Some(namespace_scope);
         self.namespaces.push((namespace_scope, target));
+        self.namespace_modules.insert(symbol, target);
         if request.is_type_only {
             self.symbols
                 .bind_type_only(request.scope, local.name.clone(), symbol);

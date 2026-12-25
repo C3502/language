@@ -31,7 +31,7 @@ use tsp_syntax::ast::{
     ModuleItem, NamespaceItem, Statement, StmtKind, TypeNode, TypeParameter,
 };
 
-use crate::module_graph::{DiskFs, MemoryFs, ModuleId, ModuleSource};
+use crate::module_graph::{DiskFs, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
 use crate::symbol::{ScopeId, SymbolId, SymbolKind};
 use crate::target::CompilationTarget;
 use crate::ty::arena::TypeArena;
@@ -40,7 +40,7 @@ use crate::ty::{
     build_type_world, is_assignable, is_equivalent, CallableType, MemberSig, Type, TypeId,
     TypeWorld, WellKnownTypes,
 };
-use crate::NameAnalysis;
+use crate::{ModuleNodeId, NameAnalysis};
 
 /// How one call expression was resolved.
 ///
@@ -73,12 +73,12 @@ pub enum ResolvedCall {
 /// Output of the bidirectional type-checking pass.
 #[derive(Clone, Debug, Default)]
 pub struct TypeCheckResult {
-    /// Inferred type of each expression in the entry module.
-    pub expr_types: HashMap<tsp_syntax::ast::NodeId, TypeId>,
+    /// Inferred type of each expression, keyed by module and node id.
+    pub expr_types: HashMap<ModuleNodeId, TypeId>,
     /// Inferred type of each declared parameter, variable, and field.
     pub binding_types: HashMap<SymbolId, TypeId>,
     /// How each call expression was resolved.
-    pub resolved_calls: HashMap<tsp_syntax::ast::NodeId, ResolvedCall>,
+    pub resolved_calls: HashMap<ModuleNodeId, ResolvedCall>,
     /// Diagnostics produced during type checking.
     pub diagnostics: DiagnosticBag,
 }
@@ -292,18 +292,9 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// Checks every module: declaration contracts for all modules and runtime
-    /// bodies for user `.tsp` modules. The entry module is checked last so its
-    /// `NodeId` keys never collide in the result maps.
+    /// bodies for user `.tsp` modules.
     pub(crate) fn check_modules(mut self) -> TypeCheckResult {
-        let mut order: Vec<ModuleId> = self
-            .analysis
-            .modules
-            .iter()
-            .map(|module| module.id)
-            .collect();
-        order.retain(|id| *id != self.analysis.modules.entry);
-        order.push(self.analysis.modules.entry);
-        for module in order {
+        for module in module_check_order(&self.analysis.modules) {
             self.check_module(module);
         }
         self.result
@@ -406,15 +397,13 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(crate) fn record_expr(&mut self, expr: &Expr, ty: TypeId) {
-        if self.module == self.analysis.modules.entry {
-            self.result.expr_types.insert(expr.id, ty);
-        }
+        self.result.expr_types.insert((self.module, expr.id), ty);
     }
 
     pub(crate) fn record_call(&mut self, expr: &Expr, call: ResolvedCall) {
-        if self.module == self.analysis.modules.entry {
-            self.result.resolved_calls.insert(expr.id, call);
-        }
+        self.result
+            .resolved_calls
+            .insert((self.module, expr.id), call);
     }
 
     pub(crate) fn error(
@@ -936,6 +925,11 @@ impl<'a> TypeChecker<'a> {
                 }
                 None
             }
+            // Module namespaces and namespace aliases expose their exports as
+            // readonly members whose types come from the exported symbols.
+            Type::Namespace(symbol) if self.world.registry.class(symbol).is_none() => {
+                self.lookup_namespace_export(symbol, name)
+            }
             Type::Nominal { symbol, args } => {
                 if self.world.registry.class(symbol).is_some() {
                     let receiver = receiver_ty;
@@ -981,6 +975,31 @@ impl<'a> TypeChecker<'a> {
             }
             _ => None,
         }
+    }
+
+    /// Looks up `name` among the exports mirrored by a namespace symbol.
+    fn lookup_namespace_export(&mut self, symbol: SymbolId, name: &str) -> Option<MemberLookup> {
+        let member = self
+            .analysis
+            .symbols
+            .lookup_member_in_namespace(symbol, name)?;
+        let ty = self.symbol_value_type(member);
+        if ty == TypeId::UNKNOWN {
+            return None;
+        }
+        Some(MemberLookup {
+            owner: symbol,
+            sig: MemberSig {
+                ty,
+                is_readonly: true,
+                is_optional: false,
+                is_static: true,
+                access: tsp_syntax::ast::AccessModifier::Public,
+                is_abstract: false,
+                has_default: false,
+            },
+            ty,
+        })
     }
 
     fn nominal_args(&self, ty: TypeId) -> Vec<TypeId> {
@@ -1029,6 +1048,37 @@ impl<'a> TypeChecker<'a> {
         let substituted = self.substitute_type(ty, &subst);
         self.replace_this(substituted, receiver)
     }
+}
+
+/// Orders modules so dependencies are checked before their importers.
+///
+/// Imported values record binding types while their defining module is
+/// checked, so importers must come later to observe those types (for example
+/// when typing a member access on a module namespace). Cycles fall back to a
+/// deterministic first-visit order.
+fn module_check_order(graph: &ModuleGraph) -> Vec<ModuleId> {
+    fn visit(graph: &ModuleGraph, module: ModuleId, state: &mut [u8], order: &mut Vec<ModuleId>) {
+        let index = module.0 as usize;
+        if state[index] != 0 {
+            return;
+        }
+        state[index] = 1;
+        for &dependency in graph.dependencies(module) {
+            if state[dependency.0 as usize] == 0 {
+                visit(graph, dependency, state, order);
+            }
+        }
+        state[index] = 2;
+        order.push(module);
+    }
+
+    let mut state = vec![0u8; graph.len()];
+    let mut order = Vec::with_capacity(graph.len());
+    visit(graph, graph.entry, &mut state, &mut order);
+    for module in graph.iter() {
+        visit(graph, module.id, &mut state, &mut order);
+    }
+    order
 }
 
 /// Builds an index from `(module, statement node)` to its declaration.

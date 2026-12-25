@@ -249,7 +249,15 @@ fn pattern_covers_unit(
             else {
                 return false;
             };
-            let resolved = context.analysis.value_refs.get(&pattern.id).copied();
+            let resolved = context
+                .module_for_source(pattern.span.source)
+                .and_then(|module| {
+                    context
+                        .analysis
+                        .value_refs
+                        .get(&(module, pattern.id))
+                        .copied()
+                });
             let last = path.parts.last().map(|part| part.name.as_str());
             let matches_variant = match resolved {
                 Some(symbol) => symbol == variant_info.symbol,

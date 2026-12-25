@@ -8,18 +8,14 @@
 use tsp_syntax::ast::Expr;
 
 use crate::symbol::SymbolId;
-use crate::ty::{Type, TypeId};
+use crate::ty::{Type, TypeArena, TypeId};
 
-use super::super::{callable_return_type, non_nullish_members, type_param_subst};
+use super::super::{non_nullish_members, type_param_subst};
 use super::DisposalChecker;
 
 impl DisposalChecker<'_, '_> {
-    pub(super) fn check_using(
-        &mut self,
-        is_await: bool,
-        default: Option<&Expr>,
-        span: tsp_diagnostics::Span,
-    ) {
+    /// Rejects `await using` outside an async function or the module top level.
+    pub(super) fn check_await_context(&mut self, is_await: bool, span: tsp_diagnostics::Span) {
         if is_await && (self.in_trailing || !self.async_allowed) {
             self.context.error(
                 &mut *self.diagnostics,
@@ -30,13 +26,38 @@ impl DisposalChecker<'_, '_> {
                 "`await using` is not allowed in this synchronous context",
             );
         }
+    }
+
+    pub(super) fn check_using(
+        &mut self,
+        is_await: bool,
+        default: Option<&Expr>,
+        span: tsp_diagnostics::Span,
+    ) {
+        self.check_await_context(is_await, span);
         let Some(default) = default else {
+            let keyword = if is_await { "await using" } else { "using" };
+            self.context.error(
+                &mut *self.diagnostics,
+                "E4023",
+                format!("`{keyword}` declaration requires an initializer"),
+                span,
+                "missing resource initializer",
+            );
             return;
         };
         let Some(ty) = self.context.expr_type(default) else {
             return;
         };
-        self.check_resource_type(ty, is_await, span);
+        if is_await {
+            let mut members = Vec::new();
+            awaited_members(self.context.arena(), ty, &mut members, 0);
+            for member in members {
+                self.check_resource_type(member, is_await, span);
+            }
+        } else {
+            self.check_resource_type(ty, is_await, span);
+        }
     }
 
     pub(super) fn check_resource_type(
@@ -68,7 +89,8 @@ impl DisposalChecker<'_, '_> {
                 );
                 continue;
             };
-            let Some(return_ty) = callable_return_type(arena, dispose_ty) else {
+            let return_types = callable_return_types(arena, dispose_ty, 0);
+            if return_types.is_empty() {
                 let message = format!(
                     "type `{display}` does not implement `Disposable`: `dispose` is not callable"
                 );
@@ -80,8 +102,15 @@ impl DisposalChecker<'_, '_> {
                     "`dispose` must be a method",
                 );
                 continue;
-            };
-            if !is_await && contains_promise(arena, return_ty) {
+            }
+            if is_await {
+                continue;
+            }
+            if let Some(return_ty) = return_types
+                .iter()
+                .copied()
+                .find(|return_ty| contains_promise(arena, *return_ty))
+            {
                 let message = format!(
                     "`{display}.dispose()` returns `{}`, which is asynchronous; use `await using` instead of `using`",
                     self.context.display(return_ty)
@@ -99,7 +128,7 @@ impl DisposalChecker<'_, '_> {
 
     /// Resolves a member type through a nominal type's inheritance chain.
     pub(super) fn lookup_member(&self, ty: TypeId, name: &str, depth: u32) -> Option<TypeId> {
-        if depth > 16 {
+        if depth > 64 {
             return None;
         }
         let arena = self.context.arena();
@@ -127,13 +156,55 @@ impl DisposalChecker<'_, '_> {
     }
 }
 
+/// Expands a (possibly unioned or promise-wrapped) `await using` initializer
+/// type into the resource types that are actually disposed.
+fn awaited_members(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+    if depth > 32 {
+        return;
+    }
+    match arena.get(ty) {
+        Type::Union(members) => {
+            for &member in members {
+                awaited_members(arena, member, out, depth + 1);
+            }
+        }
+        Type::Nominal { symbol, args } if arena.well_known().is_promise(*symbol) => {
+            let inner = args.first().copied().unwrap_or(TypeId::UNKNOWN);
+            awaited_members(arena, inner, out, depth + 1);
+        }
+        _ => out.push(ty),
+    }
+}
+
+/// Collects the return types of every callable member of `ty`.
+fn callable_return_types(arena: &TypeArena, ty: TypeId, depth: u32) -> Vec<TypeId> {
+    if depth > 32 {
+        return Vec::new();
+    }
+    match arena.get(ty) {
+        Type::Callable(callable) => vec![callable.return_type],
+        Type::Union(members) => members
+            .iter()
+            .flat_map(|member| callable_return_types(arena, *member, depth + 1))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Returns whether a type is or directly contains a `Promise`.
-fn contains_promise(arena: &crate::ty::TypeArena, ty: TypeId) -> bool {
+fn contains_promise(arena: &TypeArena, ty: TypeId) -> bool {
+    contains_promise_at(arena, ty, 0)
+}
+
+fn contains_promise_at(arena: &TypeArena, ty: TypeId, depth: u32) -> bool {
+    if depth > 32 {
+        return false;
+    }
     match arena.get(ty) {
         Type::Nominal { symbol, .. } => arena.well_known().is_promise(*symbol),
         Type::Union(members) | Type::Intersection(members) => members
             .iter()
-            .any(|member| contains_promise(arena, *member)),
+            .any(|member| contains_promise_at(arena, *member, depth + 1)),
         _ => false,
     }
 }

@@ -1229,3 +1229,113 @@ fn every_stdlib_declaration_file_checks_cleanly() {
         );
     }
 }
+
+// ----------------------------------------------------------------------
+// Tail-expression semicolon semantics (P1-1)
+// ----------------------------------------------------------------------
+
+#[test]
+fn arrow_block_tail_value_requires_absence_of_semicolon() {
+    check_clean(
+        r#"
+const good = (): Int => { 1 };
+interface IntThunk {
+  (): Int;
+}
+function evaluate(thunk: IntThunk): Int {
+  return thunk();
+}
+const trailing = evaluate { 1 };
+"#,
+    );
+    // An explicit return type makes the discarded tail a missing-return error.
+    check_with_error(
+        r#"
+const bad = (): Int => { 1; };
+"#,
+        "E3063",
+    );
+    check_with_error(
+        r#"
+interface IntThunk {
+  (): Int;
+}
+function evaluate(thunk: IntThunk): Int {
+  return thunk();
+}
+const trailing = evaluate { 1; };
+"#,
+        "E3063",
+    );
+}
+
+#[test]
+fn unicode_line_terminators_and_spaces_do_not_change_tail_semantics() {
+    let good = "const arrow = (): Int => {\u{2028}\u{00A0}1\u{00A0}\u{2029}};\n";
+    check_clean(good);
+
+    let bad = "const arrow = (): Int => {\u{2028}\u{00A0}1;\u{00A0}\u{2029}};\n";
+    check_with_error(bad, "E3063");
+
+    let asi = "const arrow = (): Int => {\u{00A0}1\u{2028}};\n";
+    check_clean(asi);
+}
+
+// ----------------------------------------------------------------------
+// `for` target and `await using` initializer typing (P0-3)
+// ----------------------------------------------------------------------
+
+#[test]
+fn for_initializer_enforces_lvalue_mutability_only_for_lvalues() {
+    check_clean(
+        r#"
+function reset(): void {}
+let counter = 0;
+for (counter = 1; false; ) {
+}
+for (counter; false; ) {
+}
+for (reset(); false; ) {
+}
+"#,
+    );
+    check_with_error(
+        r#"
+const fixed = 1;
+for (fixed; false; ) {
+}
+"#,
+        "E3046",
+    );
+}
+
+#[test]
+fn annotated_await_using_initializer_is_awaited_before_assignment() {
+    check_clean(
+        r#"
+import { Promise } from "std/async";
+class AsyncResource {
+  async dispose(): Promise<void> {}
+}
+async function create(): Promise<AsyncResource> {
+  return new AsyncResource();
+}
+async function f(): Promise<void> {
+  await using direct: AsyncResource = new AsyncResource();
+  await using awaited: AsyncResource = create();
+}
+"#,
+    );
+    check_with_error(
+        r#"
+import { Promise } from "std/async";
+class AsyncResource {
+  async dispose(): Promise<void> {}
+}
+async function f(): Promise<void> {
+  await using wrong: Int = new AsyncResource();
+}
+"#,
+        "E3055",
+    );
+}

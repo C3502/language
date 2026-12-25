@@ -150,6 +150,7 @@ impl SourceQueryIndex {
             let mut visitor = IndexVisitor {
                 analysis,
                 checked,
+                module: module.id,
                 source,
                 symbol_entries: &mut symbol_entries,
                 symbol_priority: &mut symbol_priority,
@@ -194,6 +195,7 @@ fn span_contains(start: u32, end: u32, offset: u32) -> bool {
 struct IndexVisitor<'a> {
     analysis: &'a NameAnalysis,
     checked: &'a TypeCheckResult,
+    module: crate::ModuleId,
     source: SourceId,
     symbol_entries: &'a mut Vec<SpanEntry<SymbolId>>,
     symbol_priority: &'a mut u32,
@@ -223,17 +225,17 @@ impl IndexVisitor<'_> {
 
 impl AstVisitor for IndexVisitor<'_> {
     fn expr(&mut self, expr: &Expr) {
-        if let Some(&ty) = self.checked.expr_types.get(&expr.id) {
+        if let Some(&ty) = self.checked.expr_types.get(&(self.module, expr.id)) {
             self.consider_type(expr.span, ty);
         }
         match &expr.kind {
             ExprKind::Ident(ident) => {
-                if let Some(&symbol) = self.analysis.value_refs.get(&expr.id) {
+                if let Some(&symbol) = self.analysis.value_refs.get(&(self.module, expr.id)) {
                     self.consider_symbol(ident.span, symbol);
                 }
             }
             ExprKind::Member { property, .. } => {
-                if let Some(&symbol) = self.analysis.value_refs.get(&expr.id) {
+                if let Some(&symbol) = self.analysis.value_refs.get(&(self.module, expr.id)) {
                     self.consider_symbol(property.span, symbol);
                 }
             }
@@ -251,8 +253,8 @@ impl AstVisitor for IndexVisitor<'_> {
         let symbol = self
             .analysis
             .type_refs
-            .get(&ty.id)
-            .or_else(|| self.analysis.value_refs.get(&ty.id))
+            .get(&(self.module, ty.id))
+            .or_else(|| self.analysis.value_refs.get(&(self.module, ty.id)))
             .copied();
         if let Some(symbol) = symbol {
             self.consider_symbol(span, symbol);
@@ -267,7 +269,7 @@ impl AstVisitor for IndexVisitor<'_> {
             PatternKind::Ident { name, .. } | PatternKind::Type { name, .. } => name.span,
             _ => return,
         };
-        if let Some(&symbol) = self.analysis.value_refs.get(&pattern.id) {
+        if let Some(&symbol) = self.analysis.value_refs.get(&(self.module, pattern.id)) {
             self.consider_symbol(span, symbol);
         }
     }

@@ -14,7 +14,7 @@ impl Lowerer<'_> {
         block: &BlockStmt,
         tail: TailMode,
     ) -> Vec<CoreStmt> {
-        self.lower_stmt_list(ctx, &block.statements, &block.span, tail)
+        self.lower_stmt_list(ctx, &block.statements, tail)
     }
 
     /// Lowers a statement list, wrapping any `using` binding in a `Try`.
@@ -22,7 +22,6 @@ impl Lowerer<'_> {
         &mut self,
         ctx: &mut FnCtx,
         statements: &[Statement],
-        block_span: &Span,
         tail: TailMode,
     ) -> Vec<CoreStmt> {
         let mut out = Vec::new();
@@ -44,8 +43,7 @@ impl Lowerer<'_> {
                     out.extend(bindings);
                     // Bindings are hoisted out of the protected region so a
                     // failing initializer never disposes an unregistered value.
-                    let rest =
-                        self.lower_stmt_list(ctx, &statements[index + 1..], block_span, tail);
+                    let rest = self.lower_stmt_list(ctx, &statements[index + 1..], tail);
                     let mut finally_body = Vec::new();
                     if let Some(bound) = bound {
                         let dispose = self.dispose_stmt(bound, variable.is_await, variable.span);
@@ -61,11 +59,13 @@ impl Lowerer<'_> {
                 }
             }
 
-            let is_expression_statement = matches!(statement.kind, StmtKind::Expr(_));
             let mut lowered = self.lower_stmt(ctx, statement);
-            if is_last && is_expression_statement && tail != TailMode::Discard {
-                let keeps_value = !self.has_semicolon_after(&statement.span, block_span);
-                if keeps_value {
+            if is_last && tail != TailMode::Discard {
+                if let StmtKind::Expr {
+                    has_semicolon: false,
+                    ..
+                } = &statement.kind
+                {
                     if let Some(CoreStmt::Expr(expr)) = lowered.pop() {
                         lowered.push(match tail {
                             TailMode::Return => CoreStmt::Return(Some(expr)),
@@ -146,13 +146,17 @@ impl Lowerer<'_> {
                     ty,
                     span: *span,
                 };
-                self.lower_binding_pattern(ctx, pattern, bound, kind == VariableKind::Let, out);
+                let _ =
+                    self.lower_binding_pattern(ctx, pattern, bound, kind == VariableKind::Let, out);
                 None
             }
         }
     }
 
-    /// Lowers a destructuring pattern into local bindings.
+    /// Lowers a binding pattern into local bindings.
+    ///
+    /// Returns the local holding the bound value for an identifier pattern;
+    /// destructuring patterns bind several locals and return `None`.
     pub(crate) fn lower_binding_pattern(
         &mut self,
         ctx: &mut FnCtx,
@@ -160,9 +164,9 @@ impl Lowerer<'_> {
         value: CoreExpr,
         mutable: bool,
         out: &mut Vec<CoreStmt>,
-    ) {
+    ) -> Option<CoreExpr> {
         match pattern {
-            BindingPattern::Ident { name, .. } => {
+            BindingPattern::Ident { name, span, .. } => {
                 let symbol = self.symbol_at_span(ctx.module, name.span);
                 let local = match symbol {
                     Some(symbol) => {
@@ -182,6 +186,11 @@ impl Lowerer<'_> {
                     ty,
                     init: Some(value),
                 });
+                Some(CoreExpr {
+                    kind: CoreExprKind::Local(local),
+                    ty,
+                    span: *span,
+                })
             }
             BindingPattern::Array {
                 elements,
@@ -201,7 +210,7 @@ impl Lowerer<'_> {
                         ty: TypeId::UNKNOWN,
                         span: *binding_pattern_span(element),
                     };
-                    self.lower_binding_pattern(ctx, element, element_value, mutable, out);
+                    let _ = self.lower_binding_pattern(ctx, element, element_value, mutable, out);
                 }
                 if let Some(rest) = rest {
                     let rest_value = CoreExpr {
@@ -218,8 +227,9 @@ impl Lowerer<'_> {
                         ty: TypeId::UNKNOWN,
                         span: *binding_pattern_span(rest),
                     };
-                    self.lower_binding_pattern(ctx, rest, rest_value, mutable, out);
+                    let _ = self.lower_binding_pattern(ctx, rest, rest_value, mutable, out);
                 }
+                None
             }
         }
     }
@@ -290,7 +300,12 @@ impl Lowerer<'_> {
         statement: NodeId,
         label: Option<&str>,
     ) -> Option<LoopId> {
-        if let Some(target) = self.model.analysis().loop_targets.get(&statement) {
+        if let Some(target) = self
+            .model
+            .analysis()
+            .loop_targets
+            .get(&(ctx.module, statement))
+        {
             if let Some(loop_id) = ctx.loop_nodes.get(target) {
                 return Some(*loop_id);
             }

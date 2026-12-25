@@ -61,11 +61,11 @@ fn std_export(analysis: &NameAnalysis, name: &str) -> SymbolId {
         .unwrap_or_else(|| panic!("`std` export `{name}` has no symbol"))
 }
 
-/// Re-parses an entry source with the same parser to recover its `NodeId`s.
+/// Re-parses a source with the same parser to recover its `NodeId`s.
 ///
 /// `NodeId`s are allocated per source file, so the same text always yields
-/// identical ids. Entry modules are resolved last, which makes their ids the
-/// authoritative keys in the analysis reference maps.
+/// identical ids. Reference maps are keyed by `(ModuleId, NodeId)`, so
+/// identical ids in different modules never collide.
 fn parse_entry(text: &str) -> SourceFile {
     let result = tsp_syntax::parse(SourceId(0), text);
     assert!(
@@ -176,7 +176,7 @@ fn prelude_symbols_are_implicit_and_shared_with_explicit_imports() {
     let file = parse_entry("let a: Int = 0;");
     let ty_id = variable_type_ids(&file)[0];
     assert_eq!(
-        analysis.type_refs.get(&ty_id),
+        analysis.type_refs.get(&(analysis.modules.entry, ty_id)),
         Some(&std_export(&analysis, "Int"))
     );
 
@@ -248,7 +248,7 @@ let encoded = TextEncoding.encode;
     for (ty_id, expected) in type_ids.into_iter().zip(expected_types) {
         let symbol = analysis
             .type_refs
-            .get(&ty_id)
+            .get(&(analysis.modules.entry, ty_id))
             .unwrap_or_else(|| panic!("missing type ref for `{expected}`"));
         assert_eq!(analysis.symbols.symbol(*symbol).name, expected);
     }
@@ -265,13 +265,13 @@ let encoded = TextEncoding.encode;
     for (node, expected) in chain {
         let symbol = analysis
             .value_refs
-            .get(&node)
+            .get(&(analysis.modules.entry, node))
             .unwrap_or_else(|| panic!("missing value ref for `{expected}`"));
         assert_eq!(analysis.symbols.symbol(*symbol).name, expected);
     }
     let standard = analysis
         .value_refs
-        .get(&chain_last_node(&file, "g"))
+        .get(&(analysis.modules.entry, chain_last_node(&file, "g")))
         .map(|id| analysis.symbols.symbol(*id))
         .expect("Standard member");
     assert_eq!(standard.kind, SymbolKind::EnumMember);
@@ -288,7 +288,7 @@ let encoded = TextEncoding.encode;
     for (node, expected) in chain {
         let symbol = analysis
             .value_refs
-            .get(&node)
+            .get(&(analysis.modules.entry, node))
             .unwrap_or_else(|| panic!("missing value ref for `{expected}`"));
         assert_eq!(analysis.symbols.symbol(*symbol).name, expected);
     }
@@ -305,13 +305,13 @@ let encoded = TextEncoding.encode;
     for (node, expected) in chain {
         let symbol = analysis
             .value_refs
-            .get(&node)
+            .get(&(analysis.modules.entry, node))
             .unwrap_or_else(|| panic!("missing value ref for `{expected}`"));
         assert_eq!(analysis.symbols.symbol(*symbol).name, expected);
     }
     let encode = analysis
         .value_refs
-        .get(&chain_last_node(&file, "encoded"))
+        .get(&(analysis.modules.entry, chain_last_node(&file, "encoded")))
         .map(|id| analysis.symbols.symbol(*id))
         .expect("encode member");
     assert_eq!(encode.kind, SymbolKind::Function);
@@ -951,9 +951,19 @@ let out = helper();
     let file = parse_entry(source);
     let value = find_variable(&file, "value");
     let value_ty = value.ty.as_ref().expect("value type");
-    assert_eq!(analysis.type_refs.get(&value_ty.id), Some(&g_type));
+    assert_eq!(
+        analysis
+            .type_refs
+            .get(&(analysis.modules.entry, value_ty.id)),
+        Some(&g_type)
+    );
     let value_init = value.default.as_ref().expect("value initializer");
-    assert_eq!(analysis.value_refs.get(&value_init.id), Some(&g));
+    assert_eq!(
+        analysis
+            .value_refs
+            .get(&(analysis.modules.entry, value_init.id)),
+        Some(&g)
+    );
 
     let refs: Vec<SymbolId> = analysis.value_refs.values().copied().collect();
     assert!(refs.contains(&helper));
@@ -1069,4 +1079,125 @@ type Resolved<T> = match (T) {
             "type binding `{name}` is referenced"
         );
     }
+}
+
+#[test]
+fn colliding_node_ids_keep_references_and_loops_per_module() {
+    let entry_source = r#"
+import { result } from "./lib";
+class LocalType {}
+const marker: LocalType = new LocalType();
+export const total: LocalType = marker;
+function loop(): Int {
+  let sum = 0;
+  for (let index = 0; index < 3; index = index + 1) {
+    if (index == 1) {
+      break;
+    }
+    sum = sum + index;
+  }
+  return sum;
+}
+"#;
+    let lib_source = r#"
+import { Promise } from "std/async";
+class LocalType {}
+const marker: LocalType = new LocalType();
+export const result: LocalType = marker;
+function loop(): Int {
+  let sum = 0;
+  for (let index = 0; index < 3; index = index + 1) {
+    if (index == 1) {
+      break;
+    }
+    sum = sum + index;
+  }
+  return sum;
+}
+"#;
+    let fs = memory_fs(&[("main.tsp", entry_source), ("lib.tsp", lib_source)]);
+    let analysis = analyze_project("main.tsp", &fs);
+    assert_clean(&analysis);
+
+    let entry = analysis.modules.entry;
+    let lib = analysis
+        .modules
+        .module_by_path("lib.tsp")
+        .expect("library module is loaded")
+        .id;
+    assert_ne!(entry, lib);
+
+    let entry_file = parse_entry(entry_source);
+    let lib_file = parse_entry(lib_source);
+
+    let entry_marker = find_variable(&entry_file, "marker");
+    let lib_marker = find_variable(&lib_file, "marker");
+    let entry_ty_node = entry_marker.ty.as_ref().expect("entry type annotation");
+    let lib_ty_node = lib_marker.ty.as_ref().expect("lib type annotation");
+    assert_eq!(
+        entry_ty_node.id, lib_ty_node.id,
+        "expected colliding type-annotation NodeIds"
+    );
+    let entry_type_ref = analysis
+        .type_refs
+        .get(&(entry, entry_ty_node.id))
+        .copied()
+        .expect("entry type reference");
+    let lib_type_ref = analysis
+        .type_refs
+        .get(&(lib, lib_ty_node.id))
+        .copied()
+        .expect("lib type reference");
+    assert_ne!(entry_type_ref, lib_type_ref);
+    assert_eq!(analysis.symbols.symbol(entry_type_ref).name, "LocalType");
+    assert_eq!(analysis.symbols.symbol(entry_type_ref).module, entry);
+    assert_eq!(analysis.symbols.symbol(lib_type_ref).name, "LocalType");
+    assert_eq!(analysis.symbols.symbol(lib_type_ref).module, lib);
+
+    let entry_total = find_variable(&entry_file, "total");
+    let lib_result = find_variable(&lib_file, "result");
+    let entry_ref_expr = entry_total.default.as_deref().expect("entry initializer");
+    let lib_ref_expr = lib_result.default.as_deref().expect("lib initializer");
+    assert_eq!(
+        entry_ref_expr.id, lib_ref_expr.id,
+        "expected colliding reference NodeIds"
+    );
+    let entry_value_ref = analysis
+        .value_refs
+        .get(&(entry, entry_ref_expr.id))
+        .copied()
+        .expect("entry value reference");
+    let lib_value_ref = analysis
+        .value_refs
+        .get(&(lib, lib_ref_expr.id))
+        .copied()
+        .expect("lib value reference");
+    assert_ne!(entry_value_ref, lib_value_ref);
+    assert_eq!(analysis.symbols.symbol(entry_value_ref).name, "marker");
+    assert_eq!(analysis.symbols.symbol(entry_value_ref).module, entry);
+    assert_eq!(analysis.symbols.symbol(lib_value_ref).name, "marker");
+    assert_eq!(analysis.symbols.symbol(lib_value_ref).module, lib);
+
+    let entry_break_ids: Vec<NodeId> = analysis
+        .loop_targets
+        .keys()
+        .filter(|(module, _)| *module == entry)
+        .map(|(_, node)| *node)
+        .collect();
+    let lib_break_ids: Vec<NodeId> = analysis
+        .loop_targets
+        .keys()
+        .filter(|(module, _)| *module == lib)
+        .map(|(_, node)| *node)
+        .collect();
+    assert_eq!(entry_break_ids.len(), 1);
+    assert_eq!(lib_break_ids.len(), 1);
+    assert_eq!(
+        entry_break_ids[0], lib_break_ids[0],
+        "expected colliding break NodeIds"
+    );
+    assert!(analysis
+        .loop_targets
+        .contains_key(&(entry, entry_break_ids[0])));
+    assert!(analysis.loop_targets.contains_key(&(lib, lib_break_ids[0])));
 }

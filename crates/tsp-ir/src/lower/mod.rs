@@ -196,7 +196,6 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) next_global: u32,
     pub(crate) next_loop: u32,
     pub(crate) next_lambda: u32,
-    pub(crate) entry: ModuleId,
 }
 
 /// Lowers a complete semantic snapshot into shared Core IR.
@@ -242,7 +241,6 @@ impl<'a> Lowerer<'a> {
             next_global: 0,
             next_loop: 0,
             next_lambda: 0,
-            entry,
         }
     }
 

@@ -19,6 +19,7 @@ use crate::bindings::{declare_binding_pattern, declare_type_alias, BindingDecl};
 use crate::collect::declare_block_statement;
 use crate::module_graph::{LoadedModule, ModuleGraph, ModuleId};
 use crate::symbol::{namespace_scope_for, ScopeId, ScopeKind, SymbolId, SymbolKind, SymbolTable};
+use crate::ModuleNodeId;
 
 pub(crate) struct LoopContext {
     label: Option<String>,
@@ -27,9 +28,9 @@ pub(crate) struct LoopContext {
 
 /// Reference maps produced by Pass 2, including the carried-over `span_refs`.
 pub(crate) struct ResolveOutput {
-    pub(crate) value_refs: HashMap<NodeId, SymbolId>,
-    pub(crate) type_refs: HashMap<NodeId, SymbolId>,
-    pub(crate) loop_targets: HashMap<NodeId, NodeId>,
+    pub(crate) value_refs: HashMap<ModuleNodeId, SymbolId>,
+    pub(crate) type_refs: HashMap<ModuleNodeId, SymbolId>,
+    pub(crate) loop_targets: HashMap<ModuleNodeId, NodeId>,
     pub(crate) span_refs: HashMap<Span, SymbolId>,
 }
 
@@ -38,16 +39,15 @@ pub(crate) struct Resolver<'a> {
     pub(crate) symbols: &'a mut SymbolTable,
     pub(crate) diagnostics: &'a mut DiagnosticBag,
     pub(crate) module: ModuleId,
-    pub(crate) value_refs: HashMap<NodeId, SymbolId>,
-    pub(crate) type_refs: HashMap<NodeId, SymbolId>,
+    pub(crate) value_refs: HashMap<ModuleNodeId, SymbolId>,
+    pub(crate) type_refs: HashMap<ModuleNodeId, SymbolId>,
     pub(crate) span_refs: HashMap<Span, SymbolId>,
-    pub(crate) loop_targets: HashMap<NodeId, NodeId>,
+    pub(crate) loop_targets: HashMap<ModuleNodeId, NodeId>,
     pub(crate) loop_stack: Vec<LoopContext>,
 }
 
-/// Resolves every module, placing the entry module last so its `NodeId` keys
-/// remain visible in the output maps even though each file numbers nodes
-/// independently.
+/// Resolves every module in graph order. Reference keys include the module id,
+/// so independently numbered modules cannot collide.
 pub(crate) fn resolve_modules(
     symbols: &mut SymbolTable,
     diagnostics: &mut DiagnosticBag,
@@ -55,10 +55,6 @@ pub(crate) fn resolve_modules(
     module_scopes: &HashMap<ModuleId, ScopeId>,
     span_refs: HashMap<Span, SymbolId>,
 ) -> ResolveOutput {
-    let mut order: Vec<ModuleId> = graph.iter().map(|module| module.id).collect();
-    order.retain(|id| *id != graph.entry);
-    order.push(graph.entry);
-
     let mut resolver = Resolver {
         symbols,
         diagnostics,
@@ -69,10 +65,9 @@ pub(crate) fn resolve_modules(
         loop_targets: HashMap::new(),
         loop_stack: Vec::new(),
     };
-    for module_id in order {
-        resolver.module = module_id;
-        let module = graph.module(module_id);
-        resolver.resolve_module(module, module_scopes[&module_id]);
+    for module in graph.iter() {
+        resolver.module = module.id;
+        resolver.resolve_module(module, module_scopes[&module.id]);
     }
     ResolveOutput {
         value_refs: resolver.value_refs,
@@ -179,7 +174,7 @@ impl Resolver<'_> {
                     self.resolve_block(finally, scope);
                 }
             }
-            StmtKind::Expr(expr) => self.resolve_expr(expr, scope),
+            StmtKind::Expr { expr, .. } => self.resolve_expr(expr, scope),
             StmtKind::Decl(declaration) => self.resolve_declaration(declaration, scope),
         }
     }
@@ -341,12 +336,14 @@ impl Resolver<'_> {
                 );
                 return;
             };
-            self.loop_targets.insert(statement, target.statement);
+            self.loop_targets
+                .insert((self.module, statement), target.statement);
             return;
         }
         match self.loop_stack.last() {
             Some(target) => {
-                self.loop_targets.insert(statement, target.statement);
+                self.loop_targets
+                    .insert((self.module, statement), target.statement);
             }
             None => self.diagnostics.push(
                 Diagnostic::error(format!("`{keyword}` outside of a loop"))

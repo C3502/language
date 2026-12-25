@@ -90,7 +90,7 @@ impl Resolver<'_> {
                     .symbols
                     .lookup_type(scope, &name.name)
                     .unwrap_or_else(|| self.bind_type_parameter(scope, name));
-                self.type_refs.insert(ty.id, symbol);
+                self.type_refs.insert((self.module, ty.id), symbol);
                 if let Some(constraint) = constraint {
                     self.resolve_type(constraint, scope);
                 }
@@ -111,7 +111,7 @@ impl Resolver<'_> {
                 self.record_qualified_refs(&reference.name, &segments);
                 if let Some(node) = node {
                     if let Some(&(_, symbol)) = segments.last() {
-                        self.type_refs.insert(node, symbol);
+                        self.type_refs.insert((self.module, node), symbol);
                     }
                 }
             }

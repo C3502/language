@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
     AccessModifier, ArrayElement, ArrowBody, ArrowFnExpr, ArrowFnParams, AssignOp, BindingPattern,
-    Expr, ExprKind, Ident, Literal, LiteralKind, MatchArmBody, NodeId, QuotePart, TemplatePart,
-    UnaryOp, UpdateOp, VariableKind, YieldValue,
+    Expr, ExprKind, Ident, Literal, LiteralKind, MatchArmBody, NodeId, QuotePart, StmtKind,
+    TemplatePart, UnaryOp, UpdateOp, VariableKind, YieldValue,
 };
 
 use super::{DeclRef, LocalBinding, ReturnContext, TypeChecker};
@@ -139,9 +139,53 @@ impl<'a> TypeChecker<'a> {
             ExprKind::ArrowFunction(arrow) => self.check_arrow_fn(arrow, expected),
             ExprKind::GeneratorFunction(generator) => self.check_generator_fn(generator),
             ExprKind::Match(match_expr) => self.check_match_expr(match_expr, expected),
-            ExprKind::Import(_) => TypeId::UNKNOWN,
+            ExprKind::Import(source) => self.check_import(expr, source),
             ExprKind::Quote(quote) => self.check_quote(quote),
         }
+    }
+
+    /// Types a compile-time-determinable dynamic `import("./target")` as
+    /// `Promise<typeof import("./target"), Error>`.
+    ///
+    /// The target module is already loaded by the module graph; the module
+    /// namespace type is the nominal identity shared with `typeof import(...)`
+    /// and `import * as ns`. Runtime loading of the module object is a backend
+    /// concern, so IR lowering reports a hard diagnostic when it cannot lower
+    /// the expression.
+    fn check_import(&mut self, expr: &Expr, raw_source: &str) -> TypeId {
+        let specifier = crate::module_graph::specifier_text(raw_source);
+        let Some(target) = self
+            .analysis
+            .modules
+            .resolve_specifier(self.module, specifier)
+        else {
+            return self.error(
+                "E2103",
+                format!("cannot resolve module `{specifier}`"),
+                expr.span,
+            );
+        };
+        let Some(namespace) = self.analysis.module_namespace(target) else {
+            return self.error(
+                "E2103",
+                format!("module `{specifier}` has no namespace type"),
+                expr.span,
+            );
+        };
+        let Some(promise) = self.well_known().promise else {
+            return self.error(
+                "E2103",
+                "cannot type dynamic `import(...)`: `std/async` does not export `Promise`",
+                expr.span,
+            );
+        };
+        let namespace_ty = self.arena_mut().intern(Type::Namespace(namespace));
+        let error_ty = match self.well_known().error {
+            Some(error) => self.arena_mut().nominal(error, Vec::new()),
+            None => TypeId::ERROR,
+        };
+        self.arena_mut()
+            .nominal(promise, vec![namespace_ty, error_ty])
     }
 
     // ------------------------------------------------------------------
@@ -213,10 +257,8 @@ impl<'a> TypeChecker<'a> {
 
     /// Resolves the symbol denoted by an identifier expression.
     pub(crate) fn resolve_ident_symbol(&self, expr_id: NodeId, ident: &Ident) -> Option<SymbolId> {
-        if self.module == self.analysis.modules.entry {
-            if let Some(symbol) = self.analysis.value_refs.get(&expr_id) {
-                return Some(*symbol);
-            }
+        if let Some(symbol) = self.analysis.value_refs.get(&(self.module, expr_id)) {
+            return Some(*symbol);
         }
         if let Some(binding) = self.lookup_local(&ident.name) {
             if binding.symbol.is_some() {
@@ -284,8 +326,10 @@ impl<'a> TypeChecker<'a> {
         let info = self.analysis.symbols.symbol(symbol).clone();
         match info.kind {
             SymbolKind::Class => self.arena_mut().intern(Type::ConstructorOf(symbol)),
-            SymbolKind::Enum | SymbolKind::Namespace => {
-                self.arena_mut().intern(Type::Namespace(symbol))
+            SymbolKind::Enum => self.arena_mut().intern(Type::Namespace(symbol)),
+            SymbolKind::Namespace => {
+                let namespace = self.analysis.canonical_namespace(symbol);
+                self.arena_mut().intern(Type::Namespace(namespace))
             }
             SymbolKind::Function => self.function_value_type(symbol),
             SymbolKind::Variable(_) | SymbolKind::Parameter => self
@@ -790,10 +834,8 @@ impl<'a> TypeChecker<'a> {
         object: &Expr,
         property: &Ident,
     ) -> Option<SymbolId> {
-        if self.module == self.analysis.modules.entry {
-            if let Some(symbol) = self.analysis.value_refs.get(&expr.id) {
-                return Some(*symbol);
-            }
+        if let Some(symbol) = self.analysis.value_refs.get(&(self.module, expr.id)) {
+            return Some(*symbol);
         }
         let parent = self.object_symbol_of_expr(object)?;
         let info = self.analysis.symbols.symbol(parent);
@@ -1663,7 +1705,13 @@ impl<'a> TypeChecker<'a> {
                     self.push_locals();
                     let tail = self.check_block_with_tail(block, expected);
                     self.pop_locals();
-                    tail.unwrap_or(TypeId::VOID)
+                    match tail {
+                        Some(ty) => ty,
+                        // A branch that delivers through `yield` has no normal
+                        // fallthrough value, so it does not contribute `void`.
+                        None if block_ends_with_match_yield(block) => TypeId::UNKNOWN,
+                        None => TypeId::VOID,
+                    }
                 }
             };
             self.match_arm_depth -= 1;
@@ -1858,6 +1906,19 @@ pub(crate) fn const_int_of_expr(expr: &Expr) -> Option<i64> {
 
 fn statement_returns_block(block: &tsp_syntax::ast::BlockStmt) -> bool {
     super::stmt::block_returns(block)
+}
+
+/// Returns whether `block` ends with a `yield` statement delivering to the
+/// enclosing match arm.
+fn block_ends_with_match_yield(block: &tsp_syntax::ast::BlockStmt) -> bool {
+    block
+        .statements
+        .last()
+        .is_some_and(|statement| match &statement.kind {
+            StmtKind::Expr { expr, .. } => matches!(expr.kind, ExprKind::Yield { .. }),
+            StmtKind::Block(inner) => block_ends_with_match_yield(inner),
+            _ => false,
+        })
 }
 
 fn return_types_satisfy(types: &[TypeId], expected: TypeId) -> bool {

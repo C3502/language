@@ -13,12 +13,10 @@ use std::fs;
 use std::sync::Arc;
 
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, SourceId, SourceMap, Span};
-use tsp_syntax::ast::{
-    Declaration, ExportDeclaration, ExportKind, ModuleItem, NamespaceDeclaration, NamespaceItem,
-    SourceFile, Statement, StmtKind,
-};
+use tsp_syntax::ast::SourceFile;
 use tsp_syntax::parse;
 
+use crate::model::walk::{walk_source_file, AstVisitor};
 use crate::stdlib::is_std_specifier;
 use crate::stdlib_cache::{cached_stdlib, CachedStdlib};
 use crate::target::{filter_source_file_with_inactive, CompilationTarget, InactiveRegion};
@@ -392,7 +390,7 @@ fn is_relative_specifier(specifier: &str) -> bool {
 }
 
 /// Strips the enclosing string-literal quotes from a raw module specifier.
-pub(crate) fn specifier_text(raw: &str) -> &str {
+pub fn specifier_text(raw: &str) -> &str {
     let bytes = raw.as_bytes();
     if bytes.len() >= 2 && matches!(bytes[0], b'"' | b'\'') && bytes[bytes.len() - 1] == bytes[0] {
         &raw[1..raw.len() - 1]
@@ -528,22 +526,21 @@ fn normalize_path(base_dir: &str, specifier: &str) -> String {
 }
 
 pub(crate) fn collect_requests(ast: &SourceFile) -> Vec<Request> {
-    let mut requests = Vec::new();
-    for item in &ast.items {
-        match item {
-            ModuleItem::Import(declaration) => {
-                push_request(&mut requests, &declaration.source, declaration.span);
-            }
-            ModuleItem::Export(declaration) => {
-                collect_export_request(declaration, &mut requests);
-            }
-            ModuleItem::ExportDefault(_) => {}
-            ModuleItem::Statement(statement) => {
-                collect_statement_requests(statement, &mut requests);
-            }
+    struct RequestCollector {
+        requests: Vec<Request>,
+    }
+
+    impl AstVisitor for RequestCollector {
+        fn module_request(&mut self, source: &str, span: Span) {
+            push_request(&mut self.requests, source, span);
         }
     }
-    requests
+
+    let mut collector = RequestCollector {
+        requests: Vec::new(),
+    };
+    walk_source_file(&mut collector, ast);
+    collector.requests
 }
 
 fn push_request(requests: &mut Vec<Request>, source: &str, span: Span) {
@@ -551,46 +548,6 @@ fn push_request(requests: &mut Vec<Request>, source: &str, span: Span) {
         specifier: specifier_text(source).to_string(),
         span,
     });
-}
-
-fn collect_export_request(declaration: &ExportDeclaration, requests: &mut Vec<Request>) {
-    match &declaration.kind {
-        ExportKind::Named(_, Some(source)) | ExportKind::All(_, source) => {
-            push_request(requests, source, declaration.span);
-        }
-        ExportKind::Named(_, None) => {}
-    }
-}
-
-fn collect_statement_requests(statement: &Statement, requests: &mut Vec<Request>) {
-    let StmtKind::Decl(declaration) = &statement.kind else {
-        return;
-    };
-    match declaration.as_ref() {
-        Declaration::Namespace(namespace) => collect_namespace_requests(namespace, requests),
-        Declaration::DeclareGlobal(global) => {
-            for statement in &global.statements {
-                collect_statement_requests(statement, requests);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_namespace_requests(namespace: &NamespaceDeclaration, requests: &mut Vec<Request>) {
-    for item in &namespace.items {
-        match item {
-            NamespaceItem::Import(declaration) => {
-                push_request(requests, &declaration.source, declaration.span);
-            }
-            NamespaceItem::Export(declaration) => {
-                collect_export_request(declaration, requests);
-            }
-            NamespaceItem::Statement(statement) => {
-                collect_statement_requests(statement, requests);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

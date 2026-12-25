@@ -8,7 +8,7 @@
 
 mod members;
 mod query;
-mod walk;
+pub(crate) mod walk;
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -184,9 +184,9 @@ impl SemanticModel {
         &self.world
     }
 
-    /// Inferred type of an expression node in the entry module.
-    pub fn type_of_expr(&self, node: NodeId) -> Option<TypeId> {
-        self.checked.expr_types.get(&node).copied()
+    /// Inferred type of an expression node in `module`.
+    pub fn type_of_expr(&self, module: ModuleId, node: NodeId) -> Option<TypeId> {
+        self.checked.expr_types.get(&(module, node)).copied()
     }
 
     /// Inferred type of a declared symbol.
@@ -209,9 +209,9 @@ impl SemanticModel {
         }
     }
 
-    /// Resolved call information for a call expression node.
-    pub fn resolved_call(&self, node: NodeId) -> Option<&ResolvedCall> {
-        self.checked.resolved_calls.get(&node)
+    /// Resolved call information for a call expression node in `module`.
+    pub fn resolved_call(&self, module: ModuleId, node: NodeId) -> Option<&ResolvedCall> {
+        self.checked.resolved_calls.get(&(module, node))
     }
 
     /// Human-readable spelling of `ty`.
@@ -267,6 +267,11 @@ fn ensure_declaration_types(analysis: &NameAnalysis, world: &mut TypeWorld) {
                 });
             }
             _ => {}
+        }
+    }
+    for module in analysis.modules.iter() {
+        if let Some(symbol) = analysis.module_namespace(module.id) {
+            world.arena.intern(Type::Namespace(symbol));
         }
     }
 }

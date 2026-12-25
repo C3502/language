@@ -79,7 +79,7 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            StmtKind::Expr(expr) => {
+            StmtKind::Expr { expr, .. } => {
                 let stmts = self.lower_expr_statement(ctx, expr);
                 init_stmts.extend(stmts);
             }

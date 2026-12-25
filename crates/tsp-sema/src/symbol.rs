@@ -53,6 +53,9 @@ pub struct Symbol {
     /// Member scope for namespaces, enums, and declarations merged with a
     /// same-named namespace. Enables qualified names such as `Int.Int32`.
     pub namespace_scope: Option<ScopeId>,
+    /// Synthetic symbols are allocated by later passes (such as the synthetic
+    /// namespace symbol for each module) and have no source-level declaration.
+    pub is_synthetic: bool,
 }
 
 /// What a module exports under one name.
@@ -262,11 +265,14 @@ impl SymbolTable {
     }
 
     pub fn symbol_count(&self) -> usize {
-        self.symbols.len()
+        self.symbols
+            .iter()
+            .filter(|symbol| !symbol.is_synthetic)
+            .count()
     }
 
     pub fn iter_symbols(&self) -> impl Iterator<Item = &Symbol> {
-        self.symbols.iter()
+        self.symbols.iter().filter(|symbol| !symbol.is_synthetic)
     }
 
     pub fn iter_scopes(&self) -> impl Iterator<Item = &Scope> {
@@ -321,6 +327,36 @@ impl SymbolTable {
             is_exported,
             overloads,
             namespace_scope: None,
+            is_synthetic: false,
+        });
+        id
+    }
+
+    /// Allocates a symbol that has no source-level declaration.
+    ///
+    /// Synthetic symbols back compiler-created entities such as the namespace
+    /// of a module. They are excluded from [`SymbolTable::iter_symbols`] and
+    /// [`SymbolTable::symbol_count`] so declaration-oriented passes never
+    /// mistake them for user declarations.
+    pub(crate) fn add_synthetic_symbol(
+        &mut self,
+        name: impl Into<String>,
+        kind: SymbolKind,
+        module: ModuleId,
+        decl_span: Span,
+    ) -> SymbolId {
+        let id = SymbolId(self.symbols.len() as u32);
+        self.symbols.push(Symbol {
+            id,
+            name: name.into(),
+            kind,
+            module,
+            decl_span,
+            decl_node: None,
+            is_exported: true,
+            overloads: Vec::new(),
+            namespace_scope: None,
+            is_synthetic: true,
         });
         id
     }

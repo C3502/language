@@ -113,7 +113,7 @@ impl Lowerer<'_> {
                 span: *span,
             };
         }
-        if let Some(resolved) = self.model.resolved_call(expr.id).cloned() {
+        if let Some(resolved) = self.model.resolved_call(ctx.module, expr.id).cloned() {
             match resolved {
                 ResolvedCall::Function {
                     symbol,

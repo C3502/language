@@ -818,3 +818,402 @@ macro macroConstant(): PlatformTarget {
     assert_eq!(host.architecture_target(), 4);
     assert_eq!(host.architecture_target_name(), "riscv64");
 }
+
+// ----------------------------------------------------------------------
+// 13. `using` / `await using` lowering shapes (P0-3)
+// ----------------------------------------------------------------------
+
+const RESOURCE_PRELUDE: &str = r#"
+let log: String = "";
+
+class Resource {
+  name: String;
+
+  constructor(name: String) {
+    this.name = name;
+  }
+
+  dispose(): void {
+    log = log + this.name;
+  }
+}
+"#;
+
+#[test]
+fn using_disposes_when_it_is_the_last_statement_of_a_block() {
+    let program = lower_ok(&format!(
+        "{RESOURCE_PRELUDE}\n{}",
+        r#"
+function lastStatement(): void {
+  using only = new Resource("a");
+}
+
+function nestedLast(): void {
+  using first = new Resource("b");
+  using second = new Resource("c");
+}
+
+function runLast(): String {
+  lastStatement();
+  return log;
+}
+
+function runNested(): String {
+  nestedLast();
+  return log;
+}
+"#
+    ));
+
+    expect_string(&program, "runLast", vec![], "a");
+    expect_string(&program, "runNested", vec![], "cb");
+}
+
+#[test]
+fn for_using_initializer_disposes_after_the_loop_exits() {
+    let program = lower_ok(&format!(
+        "{RESOURCE_PRELUDE}\n{}",
+        r#"
+function loopInit(): String {
+  for (using init = new Resource("i"); false; ) {
+  }
+  return log;
+}
+
+function loopInitBreak(): String {
+  for (using init = new Resource("j"); true; ) {
+    break;
+  }
+  return log;
+}
+"#
+    ));
+
+    expect_string(&program, "loopInit", vec![], "i");
+    expect_string(&program, "loopInitBreak", vec![], "j");
+}
+
+#[test]
+fn for_of_using_binding_disposes_every_iteration_and_on_break() {
+    let program = lower_ok(&format!(
+        "{RESOURCE_PRELUDE}\n{}",
+        r#"
+function eachIteration(): String {
+  const items = [new Resource("1"), new Resource("2")];
+  for (using item of items) {
+    log = log + ".";
+  }
+  return log;
+}
+
+function breakIteration(): String {
+  const items = [new Resource("x"), new Resource("y")];
+  for (using item of items) {
+    log = log + "!";
+    break;
+  }
+  return log;
+}
+"#
+    ));
+
+    expect_string(&program, "eachIteration", vec![], ".1.2");
+    expect_string(&program, "breakIteration", vec![], "!x");
+}
+
+#[test]
+fn await_using_loop_bindings_await_disposal_and_early_iterator_exit() {
+    let program = lower_ok(&format!(
+        "{RESOURCE_PRELUDE}\n{}",
+        r#"
+import { Promise } from "std/async";
+import type { Iterable, Iterator } from "std/collections";
+import { IteratorResult } from "std/collections";
+
+class Cursor implements Iterator<Int, undefined> {
+  index: Int = 0;
+
+  dispose(): void {
+    log = log + "d";
+  }
+
+  next(): IteratorResult<Int, undefined> {
+    if (this.index < 2) {
+      this.index = this.index + 1;
+      return IteratorResult.Yield(this.index);
+    }
+    return IteratorResult.Done(undefined);
+  }
+}
+
+class Source implements Iterable<Int, undefined> {
+  iterator(): Cursor {
+    return new Cursor();
+  }
+}
+
+class AsyncResource {
+  name: String;
+
+  constructor(name: String) {
+    this.name = name;
+  }
+
+  async dispose(): Promise<void> {
+    log = log + this.name;
+  }
+}
+
+function earlyIteratorExit(): Int {
+  const source = new Source();
+  for await (const item of source) {
+    if (item == 1) {
+      break;
+    }
+  }
+  return 1;
+}
+
+function earlyIteratorDisposeLog(): String {
+  const source = new Source();
+  for await (const item of source) {
+    if (item == 1) {
+      break;
+    }
+  }
+  return log;
+}
+
+async function awaitUsingIteration(): Promise<String> {
+  const items = [new AsyncResource("p"), new AsyncResource("q")];
+  for (await using item of items) {
+    log = log + ".";
+  }
+  return log;
+}
+
+async function forAwaitUsingIteration(): Promise<String> {
+  const items = [new AsyncResource("m")];
+  for await (await using item of items) {
+    log = log + "-";
+  }
+  return log;
+}
+
+async function forAwaitUsingSyncResource(): Promise<String> {
+  const items = [new Resource("s")];
+  for await (using item of items) {
+    log = log + ":";
+  }
+  return log;
+}
+"#
+    ));
+
+    let mut evaluator = Evaluator::with_capabilities(&program, EvalCapabilities::macro_runtime());
+    assert_eq!(
+        evaluator
+            .call_function_by_name("earlyIteratorExit", vec![])
+            .expect("for await early exit"),
+        int(1)
+    );
+    assert_eq!(
+        evaluator.get_global("log").expect("log global"),
+        string("d"),
+        "for await...of must await cursor disposal on early exit"
+    );
+    assert_eq!(
+        evaluator
+            .call_function_by_name("earlyIteratorDisposeLog", vec![])
+            .expect("second early exit"),
+        string("dd")
+    );
+    assert_eq!(
+        evaluator
+            .call_function_by_name("awaitUsingIteration", vec![])
+            .expect("await using iteration"),
+        RuntimeValue::PromiseResolved(Box::new(string("dd.p.q")))
+    );
+    assert_eq!(
+        evaluator
+            .call_function_by_name("forAwaitUsingIteration", vec![])
+            .expect("for await + await using"),
+        RuntimeValue::PromiseResolved(Box::new(string("dd.p.q-m")))
+    );
+    assert_eq!(
+        evaluator
+            .call_function_by_name("forAwaitUsingSyncResource", vec![])
+            .expect("for await + using"),
+        RuntimeValue::PromiseResolved(Box::new(string("dd.p.q-m:s")))
+    );
+}
+
+// ----------------------------------------------------------------------
+// 14. Dynamic `import()` and `typeof import(...)` lowering (P0-2)
+// ----------------------------------------------------------------------
+
+#[test]
+fn dynamic_import_reports_an_explicit_core_ir_diagnostic() {
+    let fs = tsp_sema::MemoryFs::new()
+        .with(
+            "/project/main.tsp",
+            r#"
+const loaded = import("./lib");
+"#,
+        )
+        .with(
+            "/project/lib.tsp",
+            r#"
+export const value: Int = 7;
+"#,
+        );
+    let model = tsp_sema::SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert!(
+        !model.has_errors(),
+        "semantic analysis should resolve dynamic import: {:?}",
+        model.diagnostics()
+    );
+    let program = lower_program(&model);
+    let diagnostic = program
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == Some("E5004"))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected an explicit E5004 diagnostic, got {:?}",
+                program.diagnostics
+            )
+        });
+    assert!(
+        diagnostic.message.contains("dynamic `import(\"./lib\")`"),
+        "unexpected diagnostic message: {}",
+        diagnostic.message
+    );
+    assert!(
+        diagnostic.labels.iter().any(|label| {
+            label
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("unsupported dynamic import"))
+        }),
+        "expected the unsupported-dynamic-import label, got {:?}",
+        diagnostic.labels
+    );
+}
+
+#[test]
+fn dynamic_import_of_a_missing_module_reports_unresolved_module() {
+    let model = tsp_sema::SemanticModel::analyze_file(
+        "main.tsp",
+        r#"
+const loaded = import("./missing");
+"#,
+    );
+    assert!(model.has_errors());
+    let program = lower_program(&model);
+    let diagnostic = program
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == Some("E5004"))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected E5004 for unresolved dynamic import, got {:?}",
+                program.diagnostics
+            )
+        });
+    assert!(
+        diagnostic
+            .message
+            .contains("cannot resolve module `./missing`"),
+        "unexpected diagnostic message: {}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn typeof_import_lowers_without_core_ir_diagnostics() {
+    let fs = tsp_sema::MemoryFs::new()
+        .with(
+            "/project/main.tsp",
+            r#"
+type Lib = typeof import("./lib");
+
+function read(lib: Lib): Int {
+  return lib.value;
+}
+"#,
+        )
+        .with(
+            "/project/lib.tsp",
+            r#"
+export const value: Int = 7;
+"#,
+        );
+    let model = tsp_sema::SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert!(
+        !model.has_errors(),
+        "semantic analysis should resolve `typeof import`: {:?}",
+        model.diagnostics()
+    );
+    let program = lower_program(&model);
+    assert!(
+        program
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity != tsp_diagnostics::Severity::Error),
+        "unexpected lowering diagnostics: {:?}",
+        program.diagnostics
+    );
+}
+
+// ----------------------------------------------------------------------
+// 15. Tail-expression semicolon semantics in IR (P1-1)
+// ----------------------------------------------------------------------
+
+#[test]
+fn arrow_block_tail_value_respects_explicit_semicolon() {
+    let source = r#"
+interface IntThunk {
+  (): Int;
+}
+
+interface VoidThunk {
+  (): void;
+}
+
+function arrowTail(): Int {
+  const thunk: IntThunk = (): Int => { 1 };
+  return thunk();
+}
+
+function arrowDiscard(): Int {
+  const thunk: VoidThunk = (): void => { 1; };
+  if (thunk() == undefined) {
+    return 1;
+  }
+  return 0;
+}
+
+function trailingTail(): Int {
+  const evaluate = (thunk: IntThunk): Int => thunk();
+  return evaluate { 7 };
+}
+"#;
+    let program = lower_ok(source);
+    expect_int(&program, "arrowTail", vec![], 1);
+    expect_int(&program, "arrowDiscard", vec![], 1);
+    expect_int(&program, "trailingTail", vec![], 7);
+}
+
+#[test]
+fn unicode_terminators_do_not_change_ir_tail_classification() {
+    let source = "interface IntThunk {\n  (): Int;\n}\n\
+         interface VoidThunk {\n  (): void;\n}\n\
+         function unicodeTail(): Int {\n  const thunk: IntThunk = (): Int => {\u{2028}\u{00A0}1\u{00A0}\u{2029}};\n  return thunk();\n}\n\
+         function unicodeDiscard(): Int {\n  const thunk: VoidThunk = (): void => {\u{2028}\u{00A0}1;\u{00A0}\u{2029}};\n  if (thunk() == undefined) {\n    return 1;\n  }\n  return 0;\n}\n\
+         function nbspTail(): Int {\n  const thunk: IntThunk = (): Int => {\u{00A0}5};\n  return thunk();\n}\n";
+    let program = lower_ok(source);
+    expect_int(&program, "unicodeTail", vec![], 1);
+    expect_int(&program, "unicodeDiscard", vec![], 1);
+    expect_int(&program, "nbspTail", vec![], 5);
+}

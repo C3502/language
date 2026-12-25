@@ -98,7 +98,7 @@ impl Resolver<'_> {
                     .lookup_member_in_namespace(object_symbol, &property.name)
                 {
                     Some(symbol) => {
-                        self.value_refs.insert(expr.id, symbol);
+                        self.value_refs.insert((self.module, expr.id), symbol);
                         Some(symbol)
                     }
                     None => {
@@ -260,7 +260,7 @@ impl Resolver<'_> {
             return;
         }
         if let Some(existing) = self.symbols.lookup_value_in_scope(scope, &name.name) {
-            self.value_refs.insert(node, existing);
+            self.value_refs.insert((self.module, node), existing);
             self.span_refs.insert(name.span, existing);
             return;
         }
@@ -278,7 +278,7 @@ impl Resolver<'_> {
             false,
         );
         self.symbols.bind_value(scope, name.name.clone(), symbol);
-        self.value_refs.insert(node, symbol);
+        self.value_refs.insert((self.module, node), symbol);
         self.span_refs.insert(name.span, symbol);
     }
 
@@ -293,7 +293,7 @@ impl Resolver<'_> {
         scope: ScopeId,
     ) -> Option<SymbolId> {
         if let Some(symbol) = self.symbols.lookup_value(scope, &ident.name) {
-            self.value_refs.insert(node, symbol);
+            self.value_refs.insert((self.module, node), symbol);
             return Some(symbol);
         }
         if let Some(symbol) = self.symbols.lookup_type_only_binding(scope, &ident.name) {
@@ -336,7 +336,7 @@ impl Resolver<'_> {
             symbol = next;
             self.span_refs.entry(part.span).or_insert(symbol);
         }
-        self.value_refs.insert(node, symbol);
+        self.value_refs.insert((self.module, node), symbol);
         self.span_refs.entry(name.span).or_insert(symbol);
         Some(symbol)
     }

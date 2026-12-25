@@ -56,7 +56,7 @@ pub struct TypeWorld {
     pub(crate) symbol_scopes: HashMap<SymbolId, ScopeId>,
     pub(crate) type_param_scopes: HashMap<SymbolId, ScopeId>,
     pub(crate) span_symbols: HashMap<Span, SymbolId>,
-    pub(crate) entry_source: SourceId,
+    pub(crate) source_modules: HashMap<SourceId, ModuleId>,
     pub(crate) type_params_in_progress: HashSet<SymbolId>,
 }
 
@@ -71,7 +71,11 @@ impl TypeWorld {
                 span_symbols.entry(symbol.decl_span).or_insert(symbol.id);
             }
         }
-        let entry_source = analysis.modules.module(analysis.modules.entry).source_id;
+        let source_modules = analysis
+            .modules
+            .iter()
+            .map(|module| (module.source_id, module.id))
+            .collect();
         Self {
             arena,
             registry: NominalRegistry::new(),
@@ -82,13 +86,18 @@ impl TypeWorld {
             symbol_scopes,
             type_param_scopes,
             span_symbols,
-            entry_source,
+            source_modules,
             type_params_in_progress: HashSet::new(),
         }
     }
 
     pub fn well_known(&self) -> &WellKnownTypes {
         self.arena.well_known()
+    }
+
+    /// Returns the module that owns `source`, when it was loaded.
+    pub(crate) fn module_for_source(&self, source: SourceId) -> Option<ModuleId> {
+        self.source_modules.get(&source).copied()
     }
 
     /// Lowers one `TypeNode` using a fresh [`TypeLowerer`].

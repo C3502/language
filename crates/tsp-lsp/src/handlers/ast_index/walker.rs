@@ -165,7 +165,7 @@ impl<'a> Walker<'a> {
                     self.block(finally);
                 }
             }
-            StmtKind::Expr(expr) => self.expr(expr),
+            StmtKind::Expr { expr, .. } => self.expr(expr),
             StmtKind::Decl(declaration) => {
                 self.declaration(declaration, Some(statement.id), owner);
             }

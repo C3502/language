@@ -85,7 +85,7 @@ fn build_response<'a>(
     let mut signatures = Vec::new();
     let mut preferred = None;
     if let Some(call) = lookup.index.call_at(context.callee_offset) {
-        if let Some(resolved) = model.resolved_call(call.call.id) {
+        if let Some(resolved) = model.resolved_call(lookup.module_id, call.call.id) {
             match resolved {
                 ResolvedCall::Function {
                     symbol,

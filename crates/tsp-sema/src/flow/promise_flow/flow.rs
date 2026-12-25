@@ -67,7 +67,7 @@ impl FunctionFlow<'_, '_> {
                 }
             }
             StmtKind::Try(try_stmt) => self.try_statement(try_stmt, rejects),
-            StmtKind::Expr(expr) => self.expr(expr, rejects),
+            StmtKind::Expr { expr, .. } => self.expr(expr, rejects),
             StmtKind::Decl(declaration) => self.declaration(declaration),
         }
     }

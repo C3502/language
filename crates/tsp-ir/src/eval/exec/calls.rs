@@ -138,7 +138,10 @@ impl Evaluator<'_> {
                 }
                 return self.call_builtin_method(&module, &name, method, args);
             }
-            if let Some(class) = handle.borrow().class {
+            // Release the borrow before entering user code: a method body may
+            // mutate this receiver through `this`.
+            let class = handle.borrow().class;
+            if let Some(class) = class {
                 return self.call_instance_method(receiver.clone(), method, args, Some(class));
             }
             if method == "next" {
@@ -242,7 +245,8 @@ impl Evaluator<'_> {
                 return Ok(value);
             }
             let getter = format!("get_{member}");
-            if let Some(class) = handle.borrow().class {
+            let class = handle.borrow().class;
+            if let Some(class) = class {
                 if let Some(func) = self.find_method(class, &getter, false, 0) {
                     return self.invoke_closure(func, Vec::new(), Vec::new(), receiver.clone());
                 }

@@ -978,7 +978,10 @@ impl Parser<'_> {
                     NamespaceItem::Statement(Statement {
                         id,
                         annotations: declaration.annotations,
-                        kind: StmtKind::Expr(declaration.expr),
+                        kind: StmtKind::Expr {
+                            expr: declaration.expr,
+                            has_semicolon: false,
+                        },
                         span,
                     })
                 }
@@ -1141,7 +1144,10 @@ impl Parser<'_> {
         Statement {
             id,
             annotations,
-            kind: StmtKind::Expr(self.placeholder_expr(Span::new(self.source, start, end))),
+            kind: StmtKind::Expr {
+                expr: self.placeholder_expr(Span::new(self.source, start, end)),
+                has_semicolon: false,
+            },
             span: Span::new(self.source, start, end),
         }
     }

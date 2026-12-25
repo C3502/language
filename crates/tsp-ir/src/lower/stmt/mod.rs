@@ -20,7 +20,7 @@ impl Lowerer<'_> {
             }
             StmtKind::Variable(variable) => {
                 let mut out = Vec::new();
-                self.lower_variable_binding(
+                let bound = self.lower_variable_binding(
                     ctx,
                     variable.kind,
                     &variable.pattern,
@@ -28,6 +28,20 @@ impl Lowerer<'_> {
                     &variable.span,
                     &mut out,
                 );
+                if variable.kind == VariableKind::Using {
+                    if let Some(bound) = bound {
+                        out.push(CoreStmt::Try {
+                            body: Vec::new(),
+                            catch_local: None,
+                            catch_body: Vec::new(),
+                            finally_body: vec![self.dispose_stmt(
+                                bound,
+                                variable.is_await,
+                                variable.span,
+                            )],
+                        });
+                    }
+                }
                 out
             }
             StmtKind::TypeAlias(_) => Vec::new(),
@@ -106,10 +120,11 @@ impl Lowerer<'_> {
             StmtKind::For(for_stmt) => {
                 ctx.push_scope();
                 let mut out = Vec::new();
+                let mut init_using = None;
                 if let Some(init) = &for_stmt.init {
                     match init.as_ref() {
                         ForTarget::Variable(variable) => {
-                            self.lower_variable_binding(
+                            let bound = self.lower_variable_binding(
                                 ctx,
                                 variable.kind,
                                 &variable.pattern,
@@ -117,6 +132,11 @@ impl Lowerer<'_> {
                                 &variable.span,
                                 &mut out,
                             );
+                            if variable.kind == VariableKind::Using {
+                                if let Some(bound) = bound {
+                                    init_using = Some((bound, variable.is_await, variable.span));
+                                }
+                            }
                         }
                         ForTarget::Expr(expr) => {
                             out.push(CoreStmt::Expr(self.lower_expr(ctx, expr)));
@@ -148,6 +168,16 @@ impl Lowerer<'_> {
                     body,
                     step,
                 });
+                if let Some((bound, is_await, span)) = init_using {
+                    let dispose = self.dispose_stmt(bound, is_await, span);
+                    let loop_stmt = out.pop().expect("loop statement was just pushed");
+                    out.push(CoreStmt::Try {
+                        body: vec![loop_stmt],
+                        catch_local: None,
+                        catch_body: Vec::new(),
+                        finally_body: vec![dispose],
+                    });
+                }
                 out
             }
             StmtKind::ForOf(for_of) => self.lower_for_of(ctx, statement.id, for_of),
@@ -175,7 +205,7 @@ impl Lowerer<'_> {
                 ),
             )],
             StmtKind::Try(try_stmt) => self.lower_try(ctx, try_stmt),
-            StmtKind::Expr(expr) => {
+            StmtKind::Expr { expr, .. } => {
                 vec![CoreStmt::Expr(self.lower_expr(ctx, expr))]
             }
             StmtKind::Decl(_) => Vec::new(),

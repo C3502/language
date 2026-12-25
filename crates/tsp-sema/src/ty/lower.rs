@@ -292,9 +292,9 @@ impl<'a> TypeLowerer<'a> {
             .get(&name.span)
             .copied()
             .or_else(|| {
-                (node.span.source == self.world.entry_source)
-                    .then(|| self.analysis.type_refs.get(&node.id).copied())
-                    .flatten()
+                self.world
+                    .module_for_source(node.span.source)
+                    .and_then(|module| self.analysis.type_refs.get(&(module, node.id)).copied())
             });
         let Some(symbol) = symbol else {
             return self.fail(
@@ -331,8 +331,11 @@ impl<'a> TypeLowerer<'a> {
             }
         }
         let symbol = node
-            .filter(|n| n.span.source == self.world.entry_source)
-            .and_then(|n| self.analysis.type_refs.get(&n.id).copied())
+            .and_then(|n| {
+                self.world
+                    .module_for_source(n.span.source)
+                    .and_then(|module| self.analysis.type_refs.get(&(module, n.id)).copied())
+            })
             .or_else(|| self.lookup_type_reference(reference, env.scope));
         let Some(symbol) = symbol else {
             return self.fail(
@@ -617,16 +620,14 @@ impl<'a> TypeLowerer<'a> {
         )
     }
     fn lower_type_query(&mut self, query: &TypeQuery, node: &TypeNode, env: &TypeEnv) -> TypeId {
-        let TypeQuery::QualifiedName(name) = query else {
-            return self.fail(
-                "E2103",
-                "`typeof import(...)` is not supported in this milestone",
-                node.span,
-            );
+        let name = match query {
+            TypeQuery::Import(source) => return self.lower_import_type_query(source, node.span),
+            TypeQuery::QualifiedName(name) => name,
         };
-        let symbol = (node.span.source == self.world.entry_source)
-            .then(|| self.analysis.value_refs.get(&node.id).copied())
-            .flatten()
+        let symbol = self
+            .world
+            .module_for_source(node.span.source)
+            .and_then(|module| self.analysis.value_refs.get(&(module, node.id)).copied())
             .or_else(|| self.resolve_value_query(name, env.scope));
         let Some(symbol) = symbol else {
             return self.fail(
@@ -635,6 +636,7 @@ impl<'a> TypeLowerer<'a> {
                 node.span,
             );
         };
+        let symbol = self.analysis.canonical_namespace(symbol);
         match self.analysis.symbols.symbol(symbol).kind {
             SymbolKind::Class => self.world.arena.intern(Type::ConstructorOf(symbol)),
             SymbolKind::Namespace | SymbolKind::Enum => {
@@ -647,6 +649,36 @@ impl<'a> TypeLowerer<'a> {
             ),
         }
     }
+
+    /// Lowers `typeof import("./target")` to the target module's namespace
+    /// type. The module is already loaded by the module graph because
+    /// import-type queries participate in dependency discovery.
+    fn lower_import_type_query(&mut self, raw_source: &str, span: Span) -> TypeId {
+        let specifier = crate::module_graph::specifier_text(raw_source);
+        let Some(from) = self.world.module_for_source(span.source) else {
+            return self.fail(
+                "E2103",
+                format!("cannot resolve module `{specifier}`"),
+                span,
+            );
+        };
+        let Some(target) = self.analysis.modules.resolve_specifier(from, specifier) else {
+            return self.fail(
+                "E2103",
+                format!("cannot resolve module `{specifier}`"),
+                span,
+            );
+        };
+        let Some(namespace) = self.analysis.module_namespace(target) else {
+            return self.fail(
+                "E2103",
+                format!("module `{specifier}` has no namespace type"),
+                span,
+            );
+        };
+        self.world.arena.intern(Type::Namespace(namespace))
+    }
+
     fn resolve_value_query(&self, name: &QualifiedName, scope: ScopeId) -> Option<SymbolId> {
         let symbols = &self.analysis.symbols;
         let mut parts = name.parts.iter();
@@ -661,7 +693,7 @@ impl<'a> TypeLowerer<'a> {
                 return None;
             }
         }
-        Some(symbol)
+        Some(self.analysis.canonical_namespace(symbol))
     }
     fn lower_conditional(
         &mut self,
@@ -926,9 +958,10 @@ impl<'a> TypeLowerer<'a> {
             narrowed.locals.insert(name.clone(), member);
             return narrowed;
         }
-        let symbol = (current.span.source == self.world.entry_source)
-            .then(|| self.analysis.type_refs.get(&current.id).copied())
-            .flatten()
+        let symbol = self
+            .world
+            .module_for_source(current.span.source)
+            .and_then(|module| self.analysis.type_refs.get(&(module, current.id)).copied())
             .or_else(|| self.analysis.symbols.lookup_type(env.scope, name));
         if symbol.is_some_and(|s| env.subst.contains_key(&s)) {
             narrowed.locals.insert(name.clone(), member);
@@ -954,9 +987,9 @@ impl<'a> TypeLowerer<'a> {
                 .get(&name.span)
                 .copied()
                 .or_else(|| {
-                    (node.span.source == self.world.entry_source)
-                        .then(|| self.analysis.type_refs.get(&node.id).copied())
-                        .flatten()
+                    self.world
+                        .module_for_source(node.span.source)
+                        .and_then(|module| self.analysis.type_refs.get(&(module, node.id)).copied())
                 });
             let Some(symbol) = symbol else {
                 continue;

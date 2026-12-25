@@ -592,6 +592,6 @@ fn statement_summary(kind: &tsp_syntax::ast::StmtKind) -> &'static str {
         StmtKind::Break(_) => "break statement",
         StmtKind::Continue(_) => "continue statement",
         StmtKind::Try(_) => "try statement",
-        StmtKind::Expr(_) => "expression statement",
+        StmtKind::Expr { .. } => "expression statement",
     }
 }

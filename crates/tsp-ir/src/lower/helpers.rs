@@ -108,11 +108,9 @@ impl Lowerer<'_> {
     }
 
     pub(crate) fn expr_type(&self, module: ModuleId, expr: &tsp_syntax::ast::Expr) -> TypeId {
-        if module == self.entry {
-            if let Some(ty) = self.model.type_of_expr(expr.id) {
-                if ty != TypeId::ERROR {
-                    return ty;
-                }
+        if let Some(ty) = self.model.type_of_expr(module, expr.id) {
+            if ty != TypeId::ERROR {
+                return ty;
             }
         }
         self.infer_expr_type(module, expr)
@@ -196,10 +194,8 @@ impl Lowerer<'_> {
         node: NodeId,
         name: &str,
     ) -> Option<SymbolId> {
-        if module == self.entry {
-            if let Some(symbol) = self.model.analysis().value_refs.get(&node) {
-                return Some(*symbol);
-            }
+        if let Some(symbol) = self.model.analysis().value_refs.get(&(module, node)) {
+            return Some(*symbol);
         }
         let scope = self.model.analysis().module_scopes.get(&module).copied()?;
         self.model.symbols().lookup_value(scope, name)
@@ -208,10 +204,8 @@ impl Lowerer<'_> {
     pub(crate) fn type_ref_symbol(&self, module: ModuleId, ty: &TypeNode) -> Option<SymbolId> {
         match &ty.kind {
             TypeKind::Reference(reference) => {
-                if module == self.entry {
-                    if let Some(symbol) = self.model.analysis().type_refs.get(&ty.id) {
-                        return Some(*symbol);
-                    }
+                if let Some(symbol) = self.model.analysis().type_refs.get(&(module, ty.id)) {
+                    return Some(*symbol);
                 }
                 let first = reference.name.parts.first()?;
                 let scope = self.model.analysis().module_scopes.get(&module).copied()?;
@@ -328,41 +322,5 @@ impl Lowerer<'_> {
             .text()
             .get(span.start as usize..span.end as usize)
             .unwrap_or("")
-    }
-
-    /// Returns whether a block's last expression statement ended with an
-    /// explicit semicolon, which discards its value.
-    pub(crate) fn has_semicolon_after(&self, statement_span: &Span, block_span: &Span) -> bool {
-        let text = self.model.sources().get(block_span.source).text();
-        let start = statement_span.end as usize;
-        let end = block_span.end as usize;
-        let Some(slice) = text.get(start.min(end)..end) else {
-            return false;
-        };
-        let bytes = slice.as_bytes();
-        let mut index = 0usize;
-        while index < bytes.len() {
-            match bytes[index] {
-                b' ' | b'\t' | b'\r' | b'\n' => index += 1,
-                b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                    while index < bytes.len() && bytes[index] != b'\n' {
-                        index += 1;
-                    }
-                }
-                b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                    index += 2;
-                    while index + 1 < bytes.len()
-                        && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
-                    {
-                        index += 1;
-                    }
-                    index = (index + 2).min(bytes.len());
-                }
-                b';' => return true,
-                b'}' => return false,
-                _ => return false,
-            }
-        }
-        false
     }
 }

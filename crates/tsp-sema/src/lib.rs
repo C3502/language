@@ -38,6 +38,12 @@ use std::path::Path;
 use tsp_diagnostics::{DiagnosticBag, SourceMap, Span};
 use tsp_syntax::ast::NodeId;
 
+/// Identifies an AST node within a specific module.
+///
+/// Every source file numbers its syntax nodes independently, so a bare
+/// [`NodeId`] is only meaningful together with the module that parsed it.
+pub type ModuleNodeId = (ModuleId, NodeId);
+
 pub use module_graph::{DiskFs, LoadedModule, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
 pub use symbol::{
     ExportTarget, ModuleExports, Scope, ScopeId, ScopeKind, Symbol, SymbolId, SymbolKind,
@@ -55,12 +61,45 @@ pub struct NameAnalysis {
     pub modules: ModuleGraph,
     pub symbols: SymbolTable,
     pub module_scopes: HashMap<ModuleId, ScopeId>,
-    pub value_refs: HashMap<NodeId, SymbolId>,
-    pub type_refs: HashMap<NodeId, SymbolId>,
+    pub value_refs: HashMap<ModuleNodeId, SymbolId>,
+    pub type_refs: HashMap<ModuleNodeId, SymbolId>,
     /// Declaration and reference spans mapped to the symbol they denote.
     pub span_refs: HashMap<Span, SymbolId>,
-    pub loop_targets: HashMap<NodeId, NodeId>,
+    pub loop_targets: HashMap<ModuleNodeId, NodeId>,
+    /// Synthetic namespace symbol allocated for every loaded module.
+    pub module_namespaces: HashMap<ModuleId, SymbolId>,
+    /// Maps every namespace symbol (`import * as`, `export * as`, and module
+    /// namespaces) to the module whose exports it mirrors.
+    pub namespace_modules: HashMap<SymbolId, ModuleId>,
     pub diagnostics: DiagnosticBag,
+}
+
+impl NameAnalysis {
+    /// Returns the module whose source file has `source`.
+    pub fn module_for_source(&self, source: tsp_diagnostics::SourceId) -> Option<ModuleId> {
+        self.modules
+            .iter()
+            .find(|module| module.source_id == source)
+            .map(|module| module.id)
+    }
+
+    /// Returns the synthetic namespace symbol for `module`, if allocated.
+    pub fn module_namespace(&self, module: ModuleId) -> Option<SymbolId> {
+        self.module_namespaces.get(&module).copied()
+    }
+
+    /// Returns the canonical namespace symbol for `symbol`.
+    ///
+    /// `import * as ns` and `export * as ns` aliases mirror the target
+    /// module's exports, so they share its synthetic module namespace identity
+    /// (the spec defines namespace nominal identity by module identity).
+    pub fn canonical_namespace(&self, symbol: SymbolId) -> SymbolId {
+        self.namespace_modules
+            .get(&symbol)
+            .and_then(|module| self.module_namespaces.get(module))
+            .copied()
+            .unwrap_or(symbol)
+    }
 }
 
 /// Loads `entry` and every statically referenced module through `fs` for the
@@ -123,7 +162,11 @@ fn analyze_graph(graph: ModuleGraph) -> NameAnalysis {
             &mut span_refs,
         );
     }
-    let span_refs = link::link_modules(
+    let link::LinkOutput {
+        span_refs,
+        module_namespaces,
+        namespace_modules,
+    } = link::link_modules(
         &mut symbols,
         &mut diagnostics,
         &graph,
@@ -153,6 +196,8 @@ fn analyze_graph(graph: ModuleGraph) -> NameAnalysis {
         type_refs,
         span_refs,
         loop_targets,
+        module_namespaces,
+        namespace_modules,
         diagnostics,
     }
 }

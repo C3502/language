@@ -75,7 +75,7 @@ impl Lowerer<'_> {
                 span: *span,
             };
         }
-        let combined = match self.operator_protocol_method(expr) {
+        let combined = match self.operator_protocol_method(ctx.module, expr) {
             Some(method) => CoreExpr {
                 kind: CoreExprKind::CallMethod {
                     object: Box::new(old_value),

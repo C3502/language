@@ -109,12 +109,12 @@ impl<'a, 'c> DisposalChecker<'a, 'c> {
                 self.statement(&for_stmt.body);
             }
             StmtKind::ForIn(for_in) => {
-                self.for_target(&for_in.target);
+                self.loop_binding(&for_in.target);
                 self.expr(&for_in.iterable);
                 self.statement(&for_in.body);
             }
             StmtKind::ForOf(for_of) => {
-                self.for_target(&for_of.target);
+                self.loop_binding(&for_of.target);
                 self.expr(&for_of.iterable);
                 self.statement(&for_of.body);
             }
@@ -135,7 +135,7 @@ impl<'a, 'c> DisposalChecker<'a, 'c> {
                     self.block(finally);
                 }
             }
-            StmtKind::Expr(expr) => self.expr(expr),
+            StmtKind::Expr { expr, .. } => self.expr(expr),
             StmtKind::Decl(declaration) => self.declaration(declaration),
         }
     }
@@ -160,9 +160,42 @@ impl<'a, 'c> DisposalChecker<'a, 'c> {
         }
     }
 
+    /// Checks a `for..in` / `for..of` binding target. A `using` binding has no
+    /// initializer; its resource type is the type of the loop binding itself.
+    fn loop_binding(&mut self, target: &ForTarget) {
+        match target {
+            ForTarget::Variable(declaration) => {
+                if declaration.kind == VariableKind::Using {
+                    self.check_await_context(declaration.is_await, declaration.span);
+                    if let tsp_syntax::ast::BindingPattern::Ident { name, .. } =
+                        &declaration.pattern
+                    {
+                        if let Some(symbol) = self.context.symbol_at_span(name.span) {
+                            if let Some(ty) = self.context.binding_type(symbol) {
+                                self.check_resource_type(
+                                    ty,
+                                    declaration.is_await,
+                                    declaration.span,
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(default) = &declaration.default {
+                    self.expr(default);
+                }
+            }
+            ForTarget::Expr(expr) => self.expr(expr),
+        }
+    }
+
     fn variable_declaration(&mut self, declaration: &VariableDeclaration) {
         if declaration.kind == VariableKind::Using {
-            self.check_using(false, declaration.default.as_deref(), declaration.span);
+            self.check_using(
+                declaration.is_await,
+                declaration.default.as_deref(),
+                declaration.span,
+            );
         }
         if let Some(default) = &declaration.default {
             self.expr(default);

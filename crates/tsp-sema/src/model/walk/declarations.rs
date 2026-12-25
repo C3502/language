@@ -12,10 +12,11 @@ use tsp_syntax::ast::{
 use super::expr::walk_expr;
 use super::types::{walk_type, walk_type_block, walk_type_reference};
 use super::{
-    walk_annotations, walk_block, walk_params, walk_statement, walk_type_param, AstVisitor,
+    walk_annotations, walk_block, walk_export_declaration, walk_params, walk_statement,
+    walk_type_param, AstVisitor,
 };
 
-pub(super) fn walk_declaration<V: AstVisitor>(visitor: &mut V, declaration: &Declaration) {
+pub(crate) fn walk_declaration<V: AstVisitor>(visitor: &mut V, declaration: &Declaration) {
     match declaration {
         Declaration::Class(class) => walk_class(visitor, class),
         Declaration::Interface(interface) => walk_interface(visitor, interface),
@@ -46,8 +47,11 @@ pub(super) fn walk_declaration<V: AstVisitor>(visitor: &mut V, declaration: &Dec
             for item in &namespace.items {
                 match item {
                     NamespaceItem::Statement(statement) => walk_statement(visitor, statement),
-                    NamespaceItem::Import(import) => walk_annotations(visitor, &import.annotations),
-                    NamespaceItem::Export(export) => walk_annotations(visitor, &export.annotations),
+                    NamespaceItem::Import(import) => {
+                        visitor.module_request(&import.source, import.span);
+                        walk_annotations(visitor, &import.annotations);
+                    }
+                    NamespaceItem::Export(export) => walk_export_declaration(visitor, export),
                 }
             }
         }

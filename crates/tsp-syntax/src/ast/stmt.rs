@@ -36,7 +36,13 @@ pub enum StmtKind {
     Break(BreakStmt),
     Continue(ContinueStmt),
     Try(TryStmt),
-    Expr(Expr),
+    /// Expression statement. `has_semicolon` records whether the source
+    /// explicitly terminated the expression with `;`; a missing semicolon
+    /// (auto-inserted) keeps the expression as a block's tail value.
+    Expr {
+        expr: Expr,
+        has_semicolon: bool,
+    },
     Decl(Box<Declaration>),
 }
 
@@ -122,9 +128,13 @@ pub enum ForTarget {
     Expr(Expr),
 }
 
-/// A variable declaration without `export`/`await` or a trailing EOS.
+/// A variable declaration without `export` or a trailing EOS.
+///
+/// `is_await` records the `await` of an `await using` declaration; it is
+/// always `false` for `let` and `const`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariableDeclaration {
+    pub is_await: bool,
     pub kind: VariableKind,
     pub pattern: BindingPattern,
     pub ty: Option<Box<TypeNode>>,

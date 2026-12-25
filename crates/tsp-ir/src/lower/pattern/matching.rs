@@ -21,7 +21,7 @@ impl Lowerer<'_> {
         let scrutinee_value = self.lower_expr(ctx, &match_expr.scrutinee);
         let scrutinee_ty = self
             .model
-            .type_of_expr(match_expr.scrutinee.id)
+            .type_of_expr(ctx.module, match_expr.scrutinee.id)
             .unwrap_or(scrutinee_value.ty);
         let scrutinee = ctx.new_local();
         let result = ctx.new_local();

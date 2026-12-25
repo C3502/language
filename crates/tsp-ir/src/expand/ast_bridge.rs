@@ -261,7 +261,7 @@ fn statement_kind_name(kind: &StmtKind) -> &'static str {
         StmtKind::Break(_) => "BreakStatement",
         StmtKind::Continue(_) => "ContinueStatement",
         StmtKind::Try(_) => "TryStatement",
-        StmtKind::Expr(_) => "ExpressionStatement",
+        StmtKind::Expr { .. } => "ExpressionStatement",
         StmtKind::Decl(_) => "Declaration",
     }
 }

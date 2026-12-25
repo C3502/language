@@ -154,23 +154,29 @@ impl Parser<'_> {
             self.error(token.span, "`delete` operator was removed from TSP");
             let expr = self.parse_assignment_expression();
             let end = expr.span.end;
-            self.expect_eos();
+            let has_semicolon = self.expect_eos();
             let id = self.alloc_id();
             return Statement {
                 id,
                 annotations,
-                kind: StmtKind::Expr(expr),
+                kind: StmtKind::Expr {
+                    expr,
+                    has_semicolon,
+                },
                 span: Span::new(self.source, start, end),
             };
         }
         let expr = self.parse_expression();
         let end = expr.span.end;
-        self.expect_eos();
+        let has_semicolon = self.expect_eos();
         let id = self.alloc_id();
         Statement {
             id,
             annotations,
-            kind: StmtKind::Expr(expr),
+            kind: StmtKind::Expr {
+                expr,
+                has_semicolon,
+            },
             span: Span::new(self.source, start, end),
         }
     }
@@ -309,8 +315,11 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_variable_declaration(&mut self) -> VariableDeclaration {
+    fn parse_variable_declaration(&mut self, is_await: bool) -> VariableDeclaration {
         let start = self.current().span.start;
+        if is_await {
+            self.expect_keyword(Keyword::Await, "`await`");
+        }
         let kind = if self.eat_keyword(Keyword::Let) {
             VariableKind::Let
         } else if self.eat_keyword(Keyword::Const) {
@@ -342,6 +351,7 @@ impl Parser<'_> {
         };
         let end = self.prev_end().max(start);
         VariableDeclaration {
+            is_await,
             kind,
             pattern,
             ty,
@@ -461,7 +471,11 @@ impl Parser<'_> {
             || self.at_keyword(Keyword::Const)
             || self.at_keyword(Keyword::Using)
         {
-            Some(ForTarget::Variable(self.parse_variable_declaration()))
+            Some(ForTarget::Variable(self.parse_variable_declaration(false)))
+        } else if self.at_keyword(Keyword::Await)
+            && self.peek_kind(1) == TokenKind::Keyword(Keyword::Using)
+        {
+            Some(ForTarget::Variable(self.parse_variable_declaration(true)))
         } else {
             Some(ForTarget::Expr(self.parse_expression()))
         };
@@ -473,6 +487,16 @@ impl Parser<'_> {
                     self.error(
                         Span::new(self.source, start, self.prev_end()),
                         "`for await` is only valid with `of`",
+                    );
+                }
+                if matches!(
+                    &target,
+                    ForTarget::Variable(declaration)
+                        if declaration.kind == VariableKind::Using
+                ) {
+                    self.error(
+                        Span::new(self.source, start, self.prev_end()),
+                        "`using` declarations are only allowed in `for...of`",
                     );
                 }
                 let iterable = Box::new(self.parse_expression());
