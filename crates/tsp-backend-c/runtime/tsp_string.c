@@ -72,8 +72,13 @@ static TspString *expect_string(TspValue value) {
 }
 
 TspValue tsp_str_concat(TspValue a, TspValue b) {
-  TspString *left = expect_string(a);
-  TspString *right = expect_string(b);
+  TspRootFrame frame;
+  TspValue roots[2] = {a, b};
+  tsp_gc_push_roots(&frame, roots, 2);
+  roots[0] = tsp_to_string(roots[0]);
+  roots[1] = tsp_to_string(roots[1]);
+  TspString *left = (TspString *)roots[0].as.obj;
+  TspString *right = (TspString *)roots[1].as.obj;
   size_t total = left->byte_len + right->byte_len;
   TspString *result =
       (TspString *)tsp_alloc(sizeof(TspString) + total + 1);
@@ -88,7 +93,9 @@ TspValue tsp_str_concat(TspValue a, TspValue b) {
     memcpy(result->bytes + left->byte_len, right->bytes, right->byte_len);
   }
   result->bytes[total] = '\0';
-  return tsp_obj(&result->header);
+  TspValue value = tsp_obj(&result->header);
+  tsp_gc_pop_roots(&frame);
+  return value;
 }
 
 bool tsp_str_eq(TspValue a, TspValue b) {

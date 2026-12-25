@@ -466,6 +466,9 @@ TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
   if (tsp_is_nullish(object_value)) {
     tsp_trap("cannot call a method on null or undefined");
   }
+  if (strcmp(name, "__tsp_for_in_keys") == 0) {
+    return tsp_for_in_keys(object_value);
+  }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_OBJECT)) {
     TspObject *object = (TspObject *)object_value.as.obj;
     const TspMethodEntry *entry =

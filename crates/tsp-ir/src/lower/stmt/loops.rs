@@ -141,7 +141,8 @@ impl Lowerer<'_> {
         out
     }
 
-    /// Lowers `for (const key in object)` into an index loop over `keys()`.
+    /// Lowers `for (const key in object)` into an index loop over the key
+    /// names returned by the runtime's internal keys helper.
     pub(crate) fn lower_for_in(
         &mut self,
         ctx: &mut FnCtx,
@@ -162,7 +163,7 @@ impl Lowerer<'_> {
                 init: Some(CoreExpr {
                     kind: CoreExprKind::CallMethod {
                         object: Box::new(iterable),
-                        method: "keys".to_string(),
+                        method: "__tsp_for_in_keys".to_string(),
                         optional: false,
                         args: Vec::new(),
                     },

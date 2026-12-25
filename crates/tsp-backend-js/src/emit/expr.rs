@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use tsp_ir::ir::{
-    CoreBinaryOp, CoreExpr, CoreExprKind, CoreParam, CoreProgram, CoreStmt, CoreTarget,
+    ClassId, CoreBinaryOp, CoreExpr, CoreExprKind, CoreParam, CoreProgram, CoreStmt, CoreTarget,
     CoreUnaryOp, FuncId, LocalId, RuntimeTypeDesc,
 };
 
@@ -252,7 +252,7 @@ impl JsEmitter<'_> {
         format!("{helper}({object_text}, {})", js_string_literal(member))
     }
 
-    fn emit_args(&mut self, args: &[CoreExpr]) -> String {
+    pub(crate) fn emit_args(&mut self, args: &[CoreExpr]) -> String {
         let mut parts = Vec::with_capacity(args.len());
         for arg in args {
             parts.push(self.emit_expr(arg));
@@ -280,7 +280,10 @@ impl JsEmitter<'_> {
         let params = self.emit_params(&function.params);
         let indent_before = self.indent;
         self.indent += 1;
+        let was_constructor = self.current_is_constructor;
+        self.current_is_constructor = false;
         let body = self.capture_lines(|emitter| emitter.emit_stmts(&function.body));
+        self.current_is_constructor = was_constructor;
         self.indent = indent_before;
         self.pop_scope();
 
@@ -436,18 +439,38 @@ pub(crate) fn collect_closures(program: &CoreProgram) -> HashSet<FuncId> {
     closures
 }
 
-/// Returns whether a statement list contains an explicit `super(...)` call.
-pub(crate) fn stmts_contains_super_call(stmts: &[CoreStmt]) -> bool {
+/// Returns whether a constructor body invokes an ancestor constructor through
+/// `super(...)`, which the IR lowers to a `New` of an ancestor class.
+pub(crate) fn constructor_calls_super(
+    program: &CoreProgram,
+    class_id: ClassId,
+    stmts: &[CoreStmt],
+) -> bool {
     let mut found = false;
     let mut visit = |expr: &CoreExpr| {
-        if let CoreExprKind::Call { callee, .. } = &expr.kind {
-            if matches!(callee.kind, CoreExprKind::Super) {
+        if let CoreExprKind::New { class, .. } = &expr.kind {
+            if is_ancestor_class(program, class_id, *class) {
                 found = true;
             }
         }
     };
     for_each_reachable_stmt(stmts, &mut visit);
     found
+}
+
+pub(crate) fn is_ancestor_class(
+    program: &CoreProgram,
+    class_id: ClassId,
+    candidate: ClassId,
+) -> bool {
+    let mut base = program.class(class_id).and_then(|class| class.base);
+    while let Some(current) = base {
+        if current == candidate {
+            return true;
+        }
+        base = program.class(current).and_then(|class| class.base);
+    }
+    false
 }
 
 /// Returns whether an expression subtree contains an `Await` outside closures.

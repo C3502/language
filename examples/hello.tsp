@@ -13,13 +13,7 @@ function describe(value: String): String {
 
 // 2. Fixed operator protocol + class
 class Vec2 implements Addition<Vec2, Vec2> {
-  public x: Int
-  public y: Int
-
-  constructor(x: Int, y: Int) {
-    this.x = x
-    this.y = y
-  }
+  constructor(public x: Int, public y: Int) {}
 
   add(other: Vec2): Vec2 {
     return Vec2(this.x + other.x, this.y + other.y)
@@ -41,11 +35,7 @@ function unwrapOr(input: Maybe<Int>, fallback: Int): Int {
 
 // 4. Deterministic resource disposal (`using`)
 class ScopeGuard implements Disposable<void> {
-  public label: String
-
-  constructor(label: String) {
-    this.label = label
-  }
+  constructor(public label: String) {}
 
   dispose(): void {
     Console.info(`disposed ${this.label}`)

@@ -141,7 +141,7 @@ main()
     assert_success(&output);
     assert_eq!(
         output.stdout,
-        "3\n-3\n9\n16\n-4\n0.25\n3.75\nNaN\nInfinity\n-Infinity\n-0\n"
+        "3\n-3\n9\n16\n-4\n0.25\n3.75\nNaN\nInfinity\n-Infinity\n0\n"
     );
 }
 

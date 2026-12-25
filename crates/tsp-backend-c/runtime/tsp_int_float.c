@@ -228,7 +228,7 @@ static void format_double(double value, char *buf, size_t capacity) {
     return;
   }
   if (value == 0.0) {
-    snprintf(buf, capacity, signbit(value) ? "-0" : "0");
+    snprintf(buf, capacity, "0");
     return;
   }
   snprintf(buf, capacity, "%.15g", value);

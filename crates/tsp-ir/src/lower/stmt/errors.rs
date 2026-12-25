@@ -68,7 +68,7 @@ impl Lowerer<'_> {
             let mut bindings = Vec::new();
             let test = match &clause.pattern {
                 Some(pattern) => {
-                    self.lower_pattern_test(ctx, pattern, &error_value, &mut bindings, false)
+                    self.lower_pattern_test(ctx, pattern, &error_value, &mut bindings, true)
                 }
                 None => CoreExpr::boolean(true, self.bool_type(), *span),
             };

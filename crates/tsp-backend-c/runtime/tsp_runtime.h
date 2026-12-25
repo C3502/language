@@ -423,6 +423,7 @@ TspValue tsp_closure_new(TspFn fn, uint32_t capture_count, TspValue *captures);
 TspValue tsp_call_value(TspValue callee, uint32_t argc, TspValue *args);
 TspValue tsp_call_method(TspValue object, const char *name, uint32_t argc,
                          TspValue *args);
+TspValue tsp_for_in_keys(TspValue value);
 TspValue tsp_call_super_method(TspValue self, const TspClassMeta *base,
                                const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_get_bound_method(TspValue receiver, const char *name);

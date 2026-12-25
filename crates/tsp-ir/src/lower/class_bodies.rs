@@ -197,42 +197,20 @@ impl Lowerer<'_> {
                     let mut ctx = FnCtx::new(module, Some(class_id));
                     ctx.func = Some(func_id);
                     let (core_params, mut prologue) = self.lower_params(&mut ctx, params);
-                    for param in params {
-                        if param.access.is_some() {
-                            if let BindingPattern::Ident {
-                                name: param_name, ..
-                            } = &param.pattern
-                            {
-                                if let Some(symbol) = self.symbol_at_span(module, param_name.span) {
-                                    if let Some(local) = ctx.locals.get(&symbol).copied() {
-                                        prologue.push(CoreStmt::Assign {
-                                            target: CoreTarget::Member {
-                                                object: CoreExpr {
-                                                    kind: CoreExprKind::This,
-                                                    ty: TypeId::UNKNOWN,
-                                                    span: param.span,
-                                                },
-                                                member: param_name.name.clone(),
-                                            },
-                                            value: CoreExpr {
-                                                kind: CoreExprKind::Local(local),
-                                                ty: core_params
-                                                    .iter()
-                                                    .find(|core| core.local == local)
-                                                    .map(|core| core.ty)
-                                                    .unwrap_or(TypeId::UNKNOWN),
-                                                span: param_name.span,
-                                            },
-                                        });
-                                    }
-                                }
-                            }
-                        }
+                    let assignments =
+                        self.constructor_parameter_assignments(&ctx, params, &core_params);
+                    let mut body_stmts = match body {
+                        Some(body) => self.lower_block(&mut ctx, body, TailMode::Discard),
+                        None => Vec::new(),
+                    };
+                    if !assignments.is_empty() {
+                        let insert_at =
+                            super_call_insert_index(&self.program, class_id, &body_stmts);
+                        let tail = body_stmts.split_off(insert_at);
+                        body_stmts.extend(assignments);
+                        body_stmts.extend(tail);
                     }
-                    if let Some(body) = body {
-                        let mut body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
-                        prologue.append(&mut body_stmts);
-                    }
+                    prologue.extend(body_stmts);
                     let core = &mut self.program.functions[func_id.0 as usize];
                     core.params = core_params;
                     core.body = prologue;
@@ -255,4 +233,81 @@ impl Lowerer<'_> {
         }
         let _ = default_field_map;
     }
+
+    /// Builds the `this.x = x` statements for constructor parameter
+    /// properties (`constructor(public x: Int)` and `readonly` variants).
+    fn constructor_parameter_assignments(
+        &self,
+        ctx: &FnCtx,
+        params: &[Parameter],
+        core_params: &[CoreParam],
+    ) -> Vec<CoreStmt> {
+        let mut assignments = Vec::new();
+        for param in params {
+            if param.access.is_none() && !param.is_readonly {
+                continue;
+            }
+            let BindingPattern::Ident {
+                name: param_name, ..
+            } = &param.pattern
+            else {
+                continue;
+            };
+            let Some(symbol) = self.symbol_at_span(ctx.module, param_name.span) else {
+                continue;
+            };
+            let Some(local) = ctx.locals.get(&symbol).copied() else {
+                continue;
+            };
+            let ty = core_params
+                .iter()
+                .find(|core| core.local == local)
+                .map(|core| core.ty)
+                .unwrap_or(TypeId::UNKNOWN);
+            assignments.push(CoreStmt::Assign {
+                target: CoreTarget::Member {
+                    object: CoreExpr {
+                        kind: CoreExprKind::This,
+                        ty: TypeId::UNKNOWN,
+                        span: param.span,
+                    },
+                    member: param_name.name.clone(),
+                },
+                value: CoreExpr {
+                    kind: CoreExprKind::Local(local),
+                    ty,
+                    span: param_name.span,
+                },
+            });
+        }
+        assignments
+    }
+}
+
+/// Returns the index at which constructor field assignments should be
+/// inserted: right after the `super(...)` statement when present (the IR
+/// lowers `super` to a `New` of an ancestor class), otherwise at the start of
+/// the constructor body.
+fn super_call_insert_index(program: &CoreProgram, class_id: ClassId, stmts: &[CoreStmt]) -> usize {
+    for (index, stmt) in stmts.iter().enumerate() {
+        if let CoreStmt::Expr(expr) = stmt {
+            if let CoreExprKind::New { class, .. } = &expr.kind {
+                if is_ancestor_class(program, class_id, *class) {
+                    return index + 1;
+                }
+            }
+        }
+    }
+    0
+}
+
+fn is_ancestor_class(program: &CoreProgram, class_id: ClassId, candidate: ClassId) -> bool {
+    let mut base = program.class(class_id).and_then(|class| class.base);
+    while let Some(current) = base {
+        if current == candidate {
+            return true;
+        }
+        base = program.class(current).and_then(|class| class.base);
+    }
+    false
 }

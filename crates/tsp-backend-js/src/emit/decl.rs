@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use tsp_ir::ir::{ClassId, CoreClass, CoreEnum, CoreExpr, CoreFunction, FuncId};
 use tsp_sema::SymbolId;
 
-use super::expr::stmts_contains_super_call;
+use super::expr::constructor_calls_super;
 use super::names::{computed_member_key, const_to_js, is_identifier, js_string_literal};
 use super::stmt::LocalScope;
 use super::JsEmitter;
@@ -74,9 +74,11 @@ pub(crate) fn emit_constructors(emitter: &mut JsEmitter<'_>) {
             let Some(function) = program.function(constructor) else {
                 continue;
             };
-            emit_free_function(emitter, function);
+            emitter.current_is_constructor = true;
+            emit_free_function(emitter, function, Some(class.id));
+            emitter.current_is_constructor = false;
             let name = emitter.function_reference(constructor);
-            if stmts_contains_super_call(&function.body) {
+            if constructor_calls_super(program, class.id, &function.body) {
                 emitter.line(&format!("{name}.__tsp_calls_super = true;"));
             }
             let required = function
@@ -104,7 +106,7 @@ pub(crate) fn emit_free_functions(emitter: &mut JsEmitter<'_>) {
         if !emitter.is_top_level_function(function.id) {
             continue;
         }
-        emit_free_function(emitter, function);
+        emit_free_function(emitter, function, None);
         emitter.blank_line();
     }
 }
@@ -118,9 +120,13 @@ fn function_keyword(is_async: bool, is_generator: bool) -> &'static str {
     }
 }
 
-fn emit_free_function(emitter: &mut JsEmitter<'_>, function: &CoreFunction) {
+fn emit_free_function(
+    emitter: &mut JsEmitter<'_>,
+    function: &CoreFunction,
+    current_class: Option<ClassId>,
+) {
     let name = emitter.function_reference(function.id);
-    let scope = LocalScope::top_level(&emitter.names, None);
+    let scope = LocalScope::top_level(&emitter.names, current_class);
     emitter.push_scope(scope);
     emitter.begin_body(&function.body);
     let params = emitter.emit_params(&function.params);

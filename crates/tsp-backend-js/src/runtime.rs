@@ -38,7 +38,6 @@ function __tsp_str(value) {
     if (Number.isNaN(value)) return "NaN";
     if (value === Infinity) return "Infinity";
     if (value === -Infinity) return "-Infinity";
-    if (Object.is(value, -0)) return "-0";
     return String(value);
   }
   if (value && value.__tsp_enum === true) {
@@ -185,6 +184,13 @@ function __tsp_eq(left, right) {
   if (left === null || left === undefined) return left === right;
   if ((typeof left === "object" || typeof left === "function") && typeof left.equals === "function") {
     return Boolean(left.equals(right));
+  }
+  return left === right;
+}
+
+function __tsp_same_value_zero(left, right) {
+  if (typeof left === "number" && typeof right === "number") {
+    if (Number.isNaN(left) && Number.isNaN(right)) return true;
   }
   return left === right;
 }
@@ -732,6 +738,17 @@ function __tsp_array_member(array, key) {
       BigInt(Array.prototype[key].call(array, value, __tsp_optional_int(fromIndex, "fromIndex")))
     );
   }
+  if (key === "firstIndexOf") {
+    return __tsp_cache_computed(array, "firstIndexOf", () => (value, fromIndex) => {
+      let start = __tsp_optional_int(fromIndex, "fromIndex") ?? 0;
+      if (start < 0) start += array.length;
+      if (start < 0) start = 0;
+      for (let index = start; index < array.length; index++) {
+        if (__tsp_same_value_zero(array[index], value)) return BigInt(index);
+      }
+      return -1n;
+    });
+  }
   if (key === "includes") {
     return __tsp_cache_computed(array, "includes", () => (value, fromIndex) =>
       Array.prototype.includes.call(array, value, __tsp_optional_int(fromIndex, "fromIndex"))
@@ -870,9 +887,16 @@ function __tsp_call_method(object, key, args) {
   if (object === null || object === undefined) {
     __tsp_trap(`cannot call method "${String(key)}" of ${object}`);
   }
+  if (key === "__tsp_for_in_keys") return __tsp_for_in_keys(object);
   const member = __tsp_member_get(object, key);
   if (typeof member !== "function") __tsp_trap(`member "${String(key)}" is not a method`);
   return member.apply(object, args);
+}
+
+function __tsp_for_in_keys(value) {
+  if (value === null || value === undefined) return [];
+  if (typeof value === "object" || typeof value === "string") return Object.keys(value);
+  return [];
 }
 
 function __tsp_call_method_optional(object, key, args) {

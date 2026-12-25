@@ -779,6 +779,49 @@ TspValue tsp_collections_builtin(const char *name, uint32_t argc,
   tsp_trap("unknown collection constructor");
 }
 
+static TspValue tsp_col_integer_keys(uint32_t count) {
+  TspValue keys = tsp_col_array_capacity(count);
+  TspRootFrame frame;
+  TspValue roots[1] = {keys};
+  tsp_gc_push_roots(&frame, roots, 1);
+  TspArray *array = (TspArray *)roots[0].as.obj;
+  for (uint32_t i = 0; i < count; i++) {
+    char buffer[32];
+    snprintf(buffer, sizeof buffer, "%" PRIu32, i);
+    array->items[i] = tsp_str_from_cstr(buffer);
+  }
+  tsp_gc_pop_roots(&frame);
+  return roots[0];
+}
+
+TspValue tsp_for_in_keys(TspValue value) {
+  if (tsp_is_obj_kind(value, TSP_OBJ_ARRAY) ||
+      tsp_is_obj_kind(value, TSP_OBJ_TUPLE)) {
+    uint32_t *length = NULL;
+    (void)tsp_col_array_items(value, &length);
+    return tsp_col_integer_keys(*length);
+  }
+  if (tsp_is_obj_kind(value, TSP_OBJ_STRING)) {
+    TspString *string = (TspString *)value.as.obj;
+    return tsp_col_integer_keys((uint32_t)string->length);
+  }
+  if (tsp_is_obj_kind(value, TSP_OBJ_OBJECT)) {
+    TspObject *object = (TspObject *)value.as.obj;
+    uint32_t count = object->field_count;
+    TspValue keys = tsp_col_array_capacity(count);
+    TspRootFrame frame;
+    TspValue roots[1] = {keys};
+    tsp_gc_push_roots(&frame, roots, 1);
+    TspArray *array = (TspArray *)roots[0].as.obj;
+    for (uint32_t i = 0; i < count; i++) {
+      array->items[i] = tsp_str_from_cstr(object->fields[i].name);
+    }
+    tsp_gc_pop_roots(&frame);
+    return roots[0];
+  }
+  return tsp_col_array_capacity(0);
+}
+
 TspValue tsp_call_collection_method(TspValue receiver, const char *method,
                                     uint32_t argc, TspValue *args) {
   if (tsp_is_obj_kind(receiver, TSP_OBJ_ARRAY) ||

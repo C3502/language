@@ -90,6 +90,14 @@ impl Evaluator<'_> {
         if optional && receiver.is_nullish() {
             return Ok(RuntimeValue::Undefined);
         }
+        if method == "__tsp_for_in_keys" {
+            if receiver.is_nullish() {
+                return Err(Signal::Error(EvalError::Trap(
+                    "cannot call method \"__tsp_for_in_keys\" of null or undefined".to_string(),
+                )));
+            }
+            return Ok(for_in_keys(&receiver));
+        }
         if let Some(super_receiver) = receiver.get_field("__super_receiver") {
             let base = match receiver.get_field("__super_class") {
                 Some(RuntimeValue::Int(id)) => Some(ClassId(id as u32)),
@@ -290,4 +298,30 @@ impl Evaluator<'_> {
             _ => Ok(RuntimeValue::Undefined),
         }
     }
+}
+
+fn for_in_keys(receiver: &RuntimeValue) -> RuntimeValue {
+    let keys: Vec<RuntimeValue> = match receiver {
+        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+            (0..items.len()).map(index_key).collect()
+        }
+        RuntimeValue::String(text) => (0..text.chars().count()).map(index_key).collect(),
+        RuntimeValue::Object(handle) => {
+            let object = handle.borrow();
+            let mut names: Vec<String> = object
+                .fields
+                .keys()
+                .filter(|name| !name.starts_with("__"))
+                .cloned()
+                .collect();
+            names.sort();
+            names.into_iter().map(RuntimeValue::String).collect()
+        }
+        _ => Vec::new(),
+    };
+    RuntimeValue::Array(keys)
+}
+
+fn index_key(index: usize) -> RuntimeValue {
+    RuntimeValue::String(index.to_string())
 }

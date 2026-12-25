@@ -1087,6 +1087,118 @@ const roTuple: readonly [Int, String] = tuple;
     ));
 }
 
+#[test]
+fn constructor_parameter_properties_are_checked_as_fields() {
+    check_clean(
+        r#"
+interface Point {
+  x: Int;
+  y: Int;
+}
+class Vec2 implements Point {
+  constructor(public x: Int, public readonly y: Int) {}
+  sum(): Int {
+    return this.x + this.y;
+  }
+  bumpX(): void {
+    this.x = this.x + 1;
+  }
+}
+let point: Point = Vec2(1, 2);
+let total = point.x + point.y;
+"#,
+    );
+
+    check_with_error(
+        r#"
+class Vec2 {
+  constructor(public x: Int, public readonly y: Int) {}
+  bumpY(): void {
+    this.y = 1;
+  }
+}
+"#,
+        "E3046",
+    );
+
+    check_with_error(
+        r#"
+class Vec2 {
+  constructor(public x: Int, public readonly y: Int) {}
+}
+let point = Vec2(1, 2);
+point.y = 3;
+"#,
+        "E3046",
+    );
+
+    check_with_error(
+        r#"
+class Vault {
+  constructor(private secret: Int, protected guarded: Int) {}
+}
+let vault = Vault(1, 2);
+let leaked = vault.secret;
+"#,
+        "E3044",
+    );
+
+    check_with_error(
+        r#"
+class Vault {
+  constructor(private secret: Int, protected guarded: Int) {}
+}
+let vault = Vault(1, 2);
+let leaked = vault.guarded;
+"#,
+        "E3044",
+    );
+
+    check_with_error(
+        r#"
+class Vault {
+  constructor(private secret: Int, protected guarded: Int) {}
+}
+class Child extends Vault {
+  read(): Int {
+    return this.secret;
+  }
+}
+"#,
+        "E3044",
+    );
+
+    check_clean(
+        r#"
+class Vault {
+  constructor(private secret: Int, protected guarded: Int) {}
+  read(): Int {
+    return this.secret + this.guarded;
+  }
+}
+class Child extends Vault {
+  childRead(): Int {
+    return this.guarded;
+  }
+}
+let vault = Vault(1, 2);
+let value = vault.read();
+"#,
+    );
+
+    check_with_error(
+        r#"
+interface Named {
+  label: String;
+}
+class Hidden implements Named {
+  constructor(private label: String) {}
+}
+"#,
+        "E3010",
+    );
+}
+
 // ----------------------------------------------------------------------
 // Standard library declaration files
 // ----------------------------------------------------------------------

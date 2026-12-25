@@ -160,13 +160,8 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn check_for_in_statement(&mut self, for_in: &ForInStmt) {
-        let iterable_ty = self.synth_expr(&for_in.iterable);
-        let key_ty =
-            if self.array_element_of(iterable_ty).is_some() || self.is_string_like(iterable_ty) {
-                self.int_type()
-            } else {
-                self.string_type()
-            };
+        self.synth_expr(&for_in.iterable);
+        let key_ty = self.string_type();
         self.push_locals();
         self.bind_loop_target(&for_in.target, key_ty, for_in.span);
         self.check_scoped_statement(&for_in.body);

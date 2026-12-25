@@ -168,6 +168,20 @@ fn assert_js_native_parity(source: &str) {
     );
 }
 
+/// Asserts JS/native parity and a successful run, returning the shared stdout.
+fn parity_stdout(source: &str, label: &str) -> String {
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    let output = run_js_native_parity(&model, label);
+    assert_eq!(
+        output.code,
+        Some(0),
+        "program failed for {label}\nstdout:\n{}\nstderr:\n{}",
+        output.stdout,
+        output.stderr
+    );
+    output.stdout
+}
+
 /// Like [`assert_js_native_parity`], but also requires both runtimes to fail.
 fn assert_js_native_parity_failure(source: &str, label: &str) -> ProgramOutput {
     let model = SemanticModel::analyze_file("main.tsp", source);
@@ -827,5 +841,122 @@ main()
             ("main.tsp", main),
         ],
         "main.tsp",
+    );
+}
+
+#[test]
+fn constructor_parameter_properties_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+
+class Base {
+  constructor(public base: Int) {}
+}
+
+class Vec2 extends Base {
+  constructor(public x: Int, public readonly y: Int) {
+    super(x + 1)
+  }
+
+  sum(): Int {
+    return this.x + this.y + this.base
+  }
+}
+
+function main(): void {
+  const v = Vec2(3, 4)
+  Console.info(v.x.toString())
+  Console.info(v.y.toString())
+  Console.info(v.base.toString())
+  Console.info(v.sum().toString())
+}
+
+main()
+"#,
+        "constructor-parameter-properties",
+    );
+    assert_eq!(stdout, "3\n4\n4\n11\n");
+}
+
+#[test]
+fn async_catch_binding_error_message_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void> {
+  try {
+    await Promise.reject(Error("boom"))
+  } catch (e) {
+    Console.info(e.message)
+  }
+}
+
+main()
+"#,
+        "async-catch-binding",
+    );
+    assert_eq!(stdout, "boom\n");
+}
+
+#[test]
+fn array_first_index_of_and_negative_zero_string_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+
+function main(): void {
+  const items = [10, 20, 30, 20]
+  Console.info(items.firstIndexOf(20).toString())
+  Console.info(items.firstIndexOf(20, 2).toString())
+  Console.info(items.firstIndexOf(99).toString())
+
+  const zero: Float = -0.0
+  Console.info(zero.toString())
+  Console.info(`value=${zero}`)
+}
+
+main()
+"#,
+        "first-index-of-negative-zero",
+    );
+    assert_eq!(stdout, "1\n3\n-1\n0\nvalue=0\n");
+}
+
+#[test]
+fn for_in_key_names_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+
+class Point {
+  constructor(public x: Int, public y: Int) {}
+}
+
+function main(): void {
+  const point = Point(1, 2)
+  for (const key in point) {
+    Console.info("point:" + key)
+  }
+  const items = [10, 20, 30]
+  for (const key in items) {
+    Console.info("array:" + key)
+  }
+  const text = "abc"
+  for (const key in text) {
+    Console.info("string:" + key)
+  }
+}
+
+main()
+"#,
+        "for-in-keys",
+    );
+    assert_eq!(
+        stdout,
+        "point:x\npoint:y\narray:0\narray:1\narray:2\nstring:0\nstring:1\nstring:2\n"
     );
 }

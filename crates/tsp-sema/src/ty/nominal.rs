@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use tsp_syntax::ast::{
-    AccessModifier, ClassDeclaration, ClassMember, EnumBody, EnumDeclaration, InterfaceDeclaration,
-    InterfaceMember, Parameter, TypeNode, TypeParameter,
+    AccessModifier, BindingPattern, ClassDeclaration, ClassMember, EnumBody, EnumDeclaration,
+    InterfaceDeclaration, InterfaceMember, Parameter, TypeNode, TypeParameter,
 };
 
 use crate::ty::arena::{CallableParam, CallableType, Type, TypeId};
@@ -478,6 +478,26 @@ impl<'a> TypeLowerer<'a> {
                     let sig = self.constructor_sig(params, &env, instance);
                     constructors.push(sig);
                     constructor_access.push(access.unwrap_or(AccessModifier::Public));
+                    for param in params {
+                        if param.access.is_none() && !param.is_readonly {
+                            continue;
+                        }
+                        let BindingPattern::Ident { name, .. } = &param.pattern else {
+                            continue;
+                        };
+                        let ty = self.lower_param(param, &env);
+                        self.add_member(
+                            &mut members,
+                            &name.name,
+                            ty,
+                            param.is_readonly,
+                            param.is_optional,
+                            false,
+                            param.access.unwrap_or(AccessModifier::Public),
+                            false,
+                            false,
+                        );
+                    }
                 }
                 ClassMember::StaticBlock { .. } => {}
             }
@@ -824,7 +844,7 @@ impl<'a> TypeLowerer<'a> {
 
 fn param_name(param: &Parameter) -> String {
     match &param.pattern {
-        tsp_syntax::ast::BindingPattern::Ident { name, .. } => name.name.clone(),
-        tsp_syntax::ast::BindingPattern::Array { .. } => String::new(),
+        BindingPattern::Ident { name, .. } => name.name.clone(),
+        BindingPattern::Array { .. } => String::new(),
     }
 }

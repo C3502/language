@@ -103,26 +103,27 @@ impl Lowerer<'_> {
                 ClassMember::Setter { .. } => {}
                 ClassMember::Constructor { params, .. } => {
                     for param in params {
-                        if let Some(access) = param.access {
-                            let _ = access;
-                            if let BindingPattern::Ident {
-                                name: param_name, ..
-                            } = &param.pattern
-                            {
-                                if !fields.iter().any(|field| field.name == param_name.name) {
-                                    let ty = self
-                                        .symbol_at_span(module, param_name.span)
-                                        .and_then(|symbol| self.model.type_of_symbol(symbol))
-                                        .unwrap_or(TypeId::UNKNOWN);
-                                    fields.push(CoreField {
-                                        name: param_name.name.clone(),
-                                        ty,
-                                        is_static: false,
-                                        is_readonly: param.is_readonly,
-                                        default: None,
-                                    });
-                                }
-                            }
+                        if param.access.is_none() && !param.is_readonly {
+                            continue;
+                        }
+                        let BindingPattern::Ident {
+                            name: param_name, ..
+                        } = &param.pattern
+                        else {
+                            continue;
+                        };
+                        if !fields.iter().any(|field| field.name == param_name.name) {
+                            let ty = self
+                                .symbol_at_span(module, param_name.span)
+                                .and_then(|symbol| self.model.type_of_symbol(symbol))
+                                .unwrap_or(TypeId::UNKNOWN);
+                            fields.push(CoreField {
+                                name: param_name.name.clone(),
+                                ty,
+                                is_static: false,
+                                is_readonly: param.is_readonly,
+                                default: None,
+                            });
                         }
                     }
                 }
