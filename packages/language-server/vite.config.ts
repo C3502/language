@@ -21,10 +21,6 @@ export default defineConfig({
       },
       'build': 'vp pack',
       'check': 'tsc --noEmit',
-      'build:browser': {
-        command:
-          'vp pack src/browser.ts src/browser-worker.ts --no-config --format esm --platform browser --out-dir dist --no-clean --sourcemap --dts',
-      },
       'test': {
         command: 'vp test run',
         dependsOn: ['rust:lsp:build', 'build'],

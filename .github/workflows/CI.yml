@@ -24,11 +24,10 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: '0'
-  DEBUG: napi:*
   MACOSX_DEPLOYMENT_TARGET: '10.13'
   # VS Code 1.101+ ships Node 22.15.1 in the extension host; runtime packages
   # require Node >=22.13. setup-node resolves 24 to the latest 24.x, satisfying
-  # Vite+ (^24.11.0) and the WASI runtime floor.
+  # Vite+ (^24.11.0).
   NODE_VERSION: '24'
 
 jobs:
@@ -46,11 +45,11 @@ jobs:
             -w /repo \
             rhysd/actionlint:1.7.12 -color
 
-      - name: Validate release manifest and matrices
+      - name: Validate release contract
         run: ruby packages/vscode/scripts/verify-release-contract.rb
 
-      - name: Validate artifact manifest tables
-        run: python3 packages/vscode/scripts/verify-release-artifacts.py manifest
+      - name: Validate artifact manifest
+        run: python3 packages/vscode/scripts/verify-release-artifacts.py --validate-manifest
 
   check:
     name: Check
@@ -69,8 +68,6 @@ jobs:
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-wasip1,wasm32-wasip1-threads
 
       - uses: actions/cache@v6
         with:
@@ -86,21 +83,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build Rust language server
+        run: cargo build --locked --release -p tsp-lsp --bin tsp-lsp
+
       - name: Lint JavaScript and TypeScript
         run: pnpm exec eslint .
 
       - name: Typecheck JavaScript and TypeScript
         run: pnpm exec vp run typecheck
 
-      - name: Test TypeScript and WASI
+      - name: Test TypeScript and Rust language server
         run: pnpm exec vp run test
-
-      - name: Upload native loader
-        uses: actions/upload-artifact@v7
-        with:
-          name: tsp-native-loader
-          path: packages/native/binding.cjs
-          if-no-files-found: error
 
   rust-lint:
     name: Rust fmt & clippy
@@ -124,7 +117,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   rust-test:
-    name: Rust core/lsp/napi tests
+    name: Rust core & LSP tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -136,8 +129,24 @@ jobs:
         with:
           prefix-key: rust-test
 
-      - name: Test Rust core, LSP, and NAPI
-        run: cargo test -p tsp-core -p tsp-lsp -p tsp-napi --all-targets --no-fail-fast
+      - name: Test Rust core and LSP
+        run: cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-lsp --all-targets --no-fail-fast
+
+  rust-perf:
+    name: Rust performance regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: rust-perf
+
+      - name: Run performance regression tests
+        run: cargo test --release --test perf_regression -- --nocapture
 
   msrv:
     name: Rust 1.95 MSRV
@@ -165,8 +174,8 @@ jobs:
         include:
           - name: linux-x64
             os: ubuntu-latest
-          - name: macos-x64
-            os: macos-15-intel
+          - name: macos-arm64
+            os: macos-15
           - name: windows-x64
             os: windows-latest
     steps:
@@ -189,6 +198,15 @@ jobs:
           if ! command -v clang >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y clang
+          fi
+
+      - name: Ensure clang on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            brew install llvm
+            echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           fi
 
       - name: Configure clang on Windows
@@ -214,21 +232,14 @@ jobs:
 
       - name: Test JS backend
         shell: bash
-        env:
-          TSP_REQUIRE_NODE: '1'
         run: cargo test -p tsp-backend-js --all-targets --no-fail-fast
 
-      - name: Test Native backend
+      - name: Test C backend
         shell: bash
-        env:
-          TSP_REQUIRE_NATIVE_CLANG: '1'
-        run: cargo test -p tsp-backend-native --all-targets --no-fail-fast
+        run: cargo test -p tsp-backend-c --all-targets --no-fail-fast
 
-      - name: Test cross-backend parity and CLI
+      - name: Test CLI
         shell: bash
-        env:
-          TSP_REQUIRE_NODE: '1'
-          TSP_REQUIRE_NATIVE_CLANG: '1'
         run: cargo test -p tsp-cli --all-targets --no-fail-fast
 
   build-cli:
@@ -480,7 +491,7 @@ jobs:
           pnpm exec vp run rust:cli:build:zig
           --target ${{ matrix.zig_target || matrix.target }}
 
-      - name: Verify CLI artifact path
+      - name: Verify CLI artifact paths
         if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         shell: bash
         env:
@@ -488,6 +499,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f "target/$CLI_TARGET/release/tsp$CLI_BINARY_SUFFIX"
+          test -f "target/$CLI_TARGET/release/tsp-lsp$CLI_BINARY_SUFFIX"
 
       - name: Test CLI
         if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.test) }}
@@ -503,9 +515,9 @@ jobs:
           version="$("$binary" --version)"
           test -n "$version"
           printf '%s\n' "$version"
-          "$binary" parse crates/tsp-core/examples/cli-smoke.tsp >/dev/null
-          "$binary" resolve crates/tsp-core/examples/cli-smoke.tsp >/dev/null
-          "$binary" check crates/tsp-core/examples/cli-smoke.tsp >/dev/null
+          "$binary" parse examples/hello.tsp >/dev/null
+          "$binary" check examples/hello.tsp >/dev/null
+          "$binary" ir examples/hello.tsp >/dev/null
 
       - name: Smoke CLI on Unix absolute paths
         if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.test && runner.os != 'Windows') }}
@@ -531,9 +543,9 @@ jobs:
           test -n "$version"
           printf '%s\n' "$version"
           "$binary" parse "$smoke_dir/main.tsp" >/dev/null
-          "$binary" resolve "$smoke_dir/main.tsp" >/dev/null
-          "$binary" check "$smoke_dir" >/dev/null
-          (cd "$smoke_dir" && "$binary" check . >/dev/null)
+          "$binary" check "$smoke_dir/main.tsp" >/dev/null
+          "$binary" ir "$smoke_dir/main.tsp" >/dev/null
+          (cd "$smoke_dir" && "$binary" parse main.tsp >/dev/null && "$binary" check main.tsp >/dev/null && "$binary" ir main.tsp >/dev/null)
 
       - name: Smoke CLI on Windows drive paths
         if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.test && runner.os == 'Windows') }}
@@ -543,7 +555,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $binary = [System.IO.Path]::Combine($env:GITHUB_WORKSPACE, 'target', $env:CLI_TARGET, 'release', 'tsp.exe')
-          $smokeRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($env:RUNNER_TEMP, "tsp-cli-smoke-$env:CLI_TARGET"))
+          $smokeRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($env:RUNNER_TEMP, "tsp-cli-paths-$env:CLI_TARGET"))
           $smokeDir = [System.IO.Path]::Combine($smokeRoot, 'absolute path smoke')
           New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
           Set-Content -Path (Join-Path $smokeDir 'dep.tsp') -Value 'export const value: Int = 1' -Encoding utf8NoBOM
@@ -563,17 +575,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "CLI parse failed with exit code $LASTEXITCODE"
           }
-          & $binary resolve (Join-Path $smokeDir 'main.tsp') > $null
-          if ($LASTEXITCODE -ne 0) {
-            throw "CLI resolve failed with exit code $LASTEXITCODE"
-          }
-          & $binary check $smokeDir > $null
+          & $binary check (Join-Path $smokeDir 'main.tsp') > $null
           if ($LASTEXITCODE -ne 0) {
             throw "CLI check failed with exit code $LASTEXITCODE"
           }
+          & $binary ir (Join-Path $smokeDir 'main.tsp') > $null
+          if ($LASTEXITCODE -ne 0) {
+            throw "CLI ir failed with exit code $LASTEXITCODE"
+          }
           Push-Location $smokeDir
           try {
-            & $binary check . > $null
+            & $binary check 'main.tsp' > $null
             if ($LASTEXITCODE -ne 0) {
               throw "CLI relative check failed with exit code $LASTEXITCODE"
             }
@@ -591,7 +603,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: tsp-cli-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/tsp${{ env.CLI_BINARY_SUFFIX }}
+          path: |
+            target/${{ matrix.target }}/release/tsp${{ env.CLI_BINARY_SUFFIX }}
+            target/${{ matrix.target }}/release/tsp-lsp${{ env.CLI_BINARY_SUFFIX }}
           if-no-files-found: error
 
   build-cli-universal:
@@ -629,17 +643,23 @@ jobs:
             target/aarch64-apple-darwin/release/tsp \
             target/x86_64-apple-darwin/release/tsp \
             -output dist/tsp-universal-apple-darwin
-          chmod +x dist/tsp-universal-apple-darwin
-          lipo -info dist/tsp-universal-apple-darwin
-          lipo dist/tsp-universal-apple-darwin -verify_arch arm64
-          lipo dist/tsp-universal-apple-darwin -verify_arch x86_64
-          test "$(lipo -archs dist/tsp-universal-apple-darwin | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
+          lipo -create \
+            target/aarch64-apple-darwin/release/tsp-lsp \
+            target/x86_64-apple-darwin/release/tsp-lsp \
+            -output dist/tsp-lsp-universal-apple-darwin
+          chmod +x dist/tsp-universal-apple-darwin dist/tsp-lsp-universal-apple-darwin
+          for binary in dist/tsp-universal-apple-darwin dist/tsp-lsp-universal-apple-darwin; do
+            lipo -info "$binary"
+            lipo "$binary" -verify_arch arm64
+            lipo "$binary" -verify_arch x86_64
+            test "$(lipo -archs "$binary" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
+          done
           version="$(dist/tsp-universal-apple-darwin --version)"
           test -n "$version"
           printf '%s\n' "$version"
-          dist/tsp-universal-apple-darwin parse crates/tsp-core/examples/cli-smoke.tsp >/dev/null
-          dist/tsp-universal-apple-darwin resolve crates/tsp-core/examples/cli-smoke.tsp >/dev/null
-          dist/tsp-universal-apple-darwin check crates/tsp-core/examples/cli-smoke.tsp >/dev/null
+          dist/tsp-universal-apple-darwin parse examples/hello.tsp >/dev/null
+          dist/tsp-universal-apple-darwin check examples/hello.tsp >/dev/null
+          dist/tsp-universal-apple-darwin ir examples/hello.tsp >/dev/null
 
       - name: Smoke universal CLI absolute paths
         run: |
@@ -661,375 +681,16 @@ jobs:
           test -n "$version"
           printf '%s\n' "$version"
           "$binary" parse "$smoke_dir/main.tsp" >/dev/null
-          "$binary" resolve "$smoke_dir/main.tsp" >/dev/null
-          "$binary" check "$smoke_dir" >/dev/null
+          "$binary" check "$smoke_dir/main.tsp" >/dev/null
+          "$binary" ir "$smoke_dir/main.tsp" >/dev/null
 
       - name: Upload universal CLI artifact
         uses: actions/upload-artifact@v7
         with:
           name: tsp-cli-universal-apple-darwin
-          path: dist/tsp-universal-apple-darwin
-          if-no-files-found: error
-
-  build-native:
-    name: Native ${{ matrix.target }} (node 24)
-    needs:
-      - workflow-contract
-      - check
-      - rust-lint
-      - rust-test
-      - msrv
-      - backends
-    runs-on: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && matrix.host || 'ubuntu-latest' }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - host: macos-15
-            target: aarch64-apple-darwin
-            core: true
-            npm_dir: darwin-arm64
-            test: true
-          - host: macos-15-intel
-            target: x86_64-apple-darwin
-            core: true
-            npm_dir: darwin-x64
-            test: true
-          - host: windows-latest
-            target: x86_64-pc-windows-msvc
-            core: true
-            npm_dir: win32-x64-msvc
-            test: true
-          - host: windows-latest
-            target: x86_64-pc-windows-gnu
-            npm_dir: win32-x64-gnu
-            msys2: true
-          - host: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            core: true
-            npm_dir: win32-arm64-msvc
-            test: true
-          - host: windows-latest
-            target: i686-pc-windows-msvc
-            npm_dir: win32-ia32-msvc
-          - host: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            core: true
-            npm_dir: linux-x64-gnu
-            build_args: --use-napi-cross
-            test: true
-          - host: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
-            core: true
-            npm_dir: linux-arm64-gnu
-            build_args: --use-napi-cross
-          - host: ubuntu-latest
-            target: armv7-unknown-linux-gnueabihf
-            core: true
-            npm_dir: linux-arm-gnueabihf
-            build_args: --use-napi-cross
-          - host: ubuntu-latest
-            target: armv7-unknown-linux-musleabihf
-            npm_dir: linux-arm-musleabihf
-            build_args: --cross-compile
-            zig: true
-          - host: ubuntu-latest
-            target: powerpc64le-unknown-linux-gnu
-            npm_dir: linux-ppc64-gnu
-            build_args: --use-napi-cross
-          - host: ubuntu-latest
-            target: s390x-unknown-linux-gnu
-            npm_dir: linux-s390x-gnu
-            build_args: --use-napi-cross
-          - host: ubuntu-latest
-            target: riscv64gc-unknown-linux-gnu
-            npm_dir: linux-riscv64-gnu
-            setup: |
-              sudo apt-get update
-              sudo apt-get install -y gcc-riscv64-linux-gnu
-          - host: ubuntu-latest
-            target: loongarch64-unknown-linux-gnu
-            npm_dir: linux-loong64-gnu
-            setup: |
-              sudo apt-get update
-              sudo apt-get install -y gcc-13-loongarch64-linux-gnu
-          - host: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            core: true
-            npm_dir: linux-x64-musl
-            build_args: --cross-compile
-            zig: true
-          - host: ubuntu-latest
-            target: aarch64-unknown-linux-musl
-            core: true
-            npm_dir: linux-arm64-musl
-            build_args: --cross-compile
-            zig: true
-          - host: ubuntu-latest
-            target: aarch64-linux-android
-            npm_dir: android-arm64
-          - host: ubuntu-latest
-            target: armv7-linux-androideabi
-            npm_dir: android-arm-eabi
-          - host: ubuntu-24.04
-            target: aarch64-unknown-linux-ohos
-            npm_dir: openharmony-arm64
-            ohos: true
-          - host: ubuntu-24.04
-            target: x86_64-unknown-linux-ohos
-            npm_dir: openharmony-x64
-            ohos: true
-          - host: ubuntu-latest
-            target: x86_64-unknown-freebsd
-            npm_dir: freebsd-x64
-            build_args: --cross-compile
-            zig: true
-          - host: ubuntu-latest
-            target: aarch64-unknown-freebsd
-            npm_dir: freebsd-arm64
-            build_args: --cross-compile
-            zig: true
-          - host: ubuntu-latest
-            target: wasm32-wasip1-threads
-            core: true
-            npm_dir: wasm32-wasi
-            wasm: true
-            wasm_task: build:wasm
-            test: true
-          - host: ubuntu-latest
-            target: wasm32-wasip1
-            core: true
-            npm_dir: wasm32-wasip1
-            wasm: true
-            wasm_task: build:wasm:threadless
-            wasi_flavor: wasm32-wasip1
-    steps:
-      - uses: actions/checkout@v7
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
-
-      - uses: pnpm/action-setup@v6
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
-        with:
-          version: 11.25.0
-
-      - uses: actions/setup-node@v7
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-
-      - uses: dtolnay/rust-toolchain@stable
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
-        with:
-          prefix-key: native-${{ matrix.target }}
-
-      - uses: mlugg/setup-zig@v2
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.zig) }}
-        with:
-          version: 0.15.2
-
-      - uses: taiki-e/install-action@v2
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.zig) }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          tool: cargo-zigbuild
-
-      - uses: msys2/setup-msys2@v2
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.msys2) }}
-        id: msys2
-        with:
-          msystem: MINGW64
-          update: false
-          install: >-
-            mingw-w64-x86_64-toolchain
-            mingw-w64-ucrt-x86_64-nodejs
-
-      - name: Add MinGW to PATH
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.msys2) }}
-        shell: pwsh
-        run: |
-          "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-
-      - name: Configure Windows GNU Node
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.target == 'x86_64-pc-windows-gnu') }}
-        shell: pwsh
-        run: |
-          $msys2 = '${{ steps.msys2.outputs.msys2-location }}'
-          $libnodeDir = [System.IO.Path]::GetFullPath(
-            (Join-Path $env:GITHUB_WORKSPACE 'packages\native\.libnode')
-          )
-          New-Item -ItemType Directory -Force -Path $libnodeDir | Out-Null
-          Copy-Item "$msys2\ucrt64\bin\libnode.dll" $libnodeDir -Force -ErrorAction Stop
-          Copy-Item "$msys2\ucrt64\lib\libnode.dll.a" $libnodeDir -Force -ErrorAction Stop
-          if (-not (Test-Path (Join-Path $libnodeDir 'libnode.dll'))) {
-            throw 'libnode.dll was not staged'
-          }
-          if (-not (Test-Path (Join-Path $libnodeDir 'libnode.dll.a'))) {
-            throw 'libnode.dll.a was not staged'
-          }
-          Write-Host "LIBNODE_PATH=$libnodeDir"
-          Get-ChildItem $libnodeDir
-          "LIBNODE_PATH=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "LIBPATH=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
-          $libnodeDir | Out-File -FilePath $env:GITHUB_PATH -Append
-
-      - name: Setup OpenHarmony SDK
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.ohos) }}
-        uses: openharmony-rs/setup-ohos-sdk@v1.0
-
-      - name: Setup cross compiler
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.setup) }}
-        run: ${{ matrix.setup }}
-
-      - name: Setup Android NDK
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (contains(matrix.target, 'android')) }}
-        shell: bash
-        run: |
-          ndk_root="${ANDROID_NDK_LATEST_HOME:-}"
-          if [ -z "$ndk_root" ]; then
-            ndk_root="$(
-              find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk" \
-                -mindepth 1 -maxdepth 1 -type d -print \
-                | sort -V | tail -1
-            )"
-          fi
-          test -d "$ndk_root"
-          echo "ANDROID_NDK_LATEST_HOME=$ndk_root" >> "$GITHUB_ENV"
-
-      - name: Install dependencies
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
-        run: pnpm install --frozen-lockfile
-
-      - name: Build Windows GNU native binding
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.target == 'x86_64-pc-windows-gnu') }}
-        env:
-          LIBNODE_PATH: ${{ github.workspace }}\packages\native\.libnode
-          LIBPATH: ${{ github.workspace }}\packages\native\.libnode
-          RUSTFLAGS: >-
-            -Lnative=${{ github.workspace }}\packages\native\.libnode
-            -C target-feature=+crt-static
-        run: >-
-          pnpm exec vp run tsp-native#build:native
-          --target ${{ matrix.target }}
-          ${{ matrix.build_args }}
-
-      - name: Build native binding
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (!matrix.wasm && matrix.target != 'x86_64-pc-windows-gnu') }}
-        run: >-
-          pnpm exec vp run tsp-native#build:native
-          --target ${{ matrix.target }}
-          ${{ matrix.build_args }}
-
-      - name: Build WASI binding
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.wasm) }}
-        run: pnpm exec vp run tsp-native#${{ matrix.wasm_task }}
-
-      - name: Test native binding
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.test && !matrix.wasm) }}
-        run: node packages/native/test.cjs
-
-      - name: Test WASI binding
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.wasm) }}
-        run: node packages/native/test.cjs
-        env:
-          NAPI_RS_FORCE_WASI: error
-          NAPI_RS_WASI_FLAVOR: ${{ matrix.wasi_flavor }}
-
-      - name: Upload native artifact
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (!matrix.wasm) }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: bindings-${{ matrix.target }}
-          path: packages/native/npm/${{ matrix.npm_dir }}/*.node
-          if-no-files-found: error
-
-      - name: Upload WASI artifact
-        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.wasm) }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: bindings-${{ matrix.target }}
           path: |
-            packages/native/npm/${{ matrix.npm_dir }}/*
-            !packages/native/npm/${{ matrix.npm_dir }}/*.debug.wasm
-            !packages/native/npm/${{ matrix.npm_dir }}/node_modules/**
-          if-no-files-found: error
-
-  build-native-universal:
-    name: Native universal-apple-darwin (node 24)
-    needs:
-      - workflow-contract
-      - check
-      - rust-lint
-      - rust-test
-      - msrv
-      - backends
-      - build-native
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.25.0
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Download arm64 native binding
-        uses: actions/download-artifact@v8
-        with:
-          name: bindings-aarch64-apple-darwin
-          path: packages/native/npm/darwin-arm64
-
-      - name: Download x64 native binding
-        uses: actions/download-artifact@v8
-        with:
-          name: bindings-x86_64-apple-darwin
-          path: packages/native/npm/darwin-x64
-
-      - name: Download native loader
-        uses: actions/download-artifact@v8
-        with:
-          name: tsp-native-loader
-          path: packages/native
-
-      - name: Create universal binding
-        run: |
-          set -euo pipefail
-          mkdir -p packages/native/npm/darwin-universal
-          lipo -create \
-            packages/native/npm/darwin-arm64/tsp-native.darwin-arm64.node \
-            packages/native/npm/darwin-x64/tsp-native.darwin-x64.node \
-            -output packages/native/npm/darwin-universal/tsp-native.darwin-universal.node
-
-      - name: Verify universal binding architectures
-        run: |
-          binding="packages/native/npm/darwin-universal/tsp-native.darwin-universal.node"
-          lipo "$binding" -verify_arch arm64
-          lipo "$binding" -verify_arch x86_64
-          test "$(lipo -archs "$binding" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
-
-      - name: Test universal binding
-        run: node packages/native/test.cjs
-
-      - name: Upload universal artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: bindings-universal-apple-darwin
-          path: packages/native/npm/darwin-universal/*.node
+            dist/tsp-universal-apple-darwin
+            dist/tsp-lsp-universal-apple-darwin
           if-no-files-found: error
 
   vscode-e2e:
@@ -1056,8 +717,6 @@ jobs:
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-wasip1,wasm32-wasip1-threads
 
       - uses: actions/cache@v6
         with:
@@ -1088,7 +747,6 @@ jobs:
     needs:
       - check
       - build-cli
-      - build-native
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -1096,52 +754,23 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            native_package: tsp-native-darwin-arm64
             rust_target: aarch64-apple-darwin
-            npm_dir: darwin-arm64
-            native_binary: tsp-native.darwin-arm64.node
           - target: darwin-x64
-            native_package: tsp-native-darwin-x64
             rust_target: x86_64-apple-darwin
-            npm_dir: darwin-x64
-            native_binary: tsp-native.darwin-x64.node
           - target: linux-x64
-            native_package: tsp-native-linux-x64-gnu
             rust_target: x86_64-unknown-linux-gnu
-            npm_dir: linux-x64-gnu
-            native_binary: tsp-native.linux-x64-gnu.node
           - target: linux-arm64
-            native_package: tsp-native-linux-arm64-gnu
             rust_target: aarch64-unknown-linux-gnu
-            npm_dir: linux-arm64-gnu
-            native_binary: tsp-native.linux-arm64-gnu.node
           - target: linux-armhf
-            native_package: tsp-native-linux-arm-gnueabihf
             rust_target: armv7-unknown-linux-gnueabihf
-            npm_dir: linux-arm-gnueabihf
-            native_binary: tsp-native.linux-arm-gnueabihf.node
           - target: alpine-x64
-            native_package: tsp-native-linux-x64-musl
             rust_target: x86_64-unknown-linux-musl
-            npm_dir: linux-x64-musl
-            native_binary: tsp-native.linux-x64-musl.node
           - target: alpine-arm64
-            native_package: tsp-native-linux-arm64-musl
             rust_target: aarch64-unknown-linux-musl
-            npm_dir: linux-arm64-musl
-            native_binary: tsp-native.linux-arm64-musl.node
           - target: win32-x64
-            native_package: tsp-native-win32-x64-msvc
             rust_target: x86_64-pc-windows-msvc
-            npm_dir: win32-x64-msvc
-            native_binary: tsp-native.win32-x64-msvc.node
           - target: win32-arm64
-            native_package: tsp-native-win32-arm64-msvc
             rust_target: aarch64-pc-windows-msvc
-            npm_dir: win32-arm64-msvc
-            native_binary: tsp-native.win32-arm64-msvc.node
-          - target: web
-            web: true
     steps:
       - uses: actions/checkout@v7
 
@@ -1154,44 +783,15 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
-        if: matrix.web == true
-        with:
-          targets: wasm32-wasip1
+      - name: Install artifact inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils file llvm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Download native binding
-        if: matrix.web != true
-        uses: actions/download-artifact@v8
-        with:
-          name: bindings-${{ matrix.rust_target }}
-          path: packages/native/npm/${{ matrix.npm_dir }}
-
-      - name: Download threaded WASI binding
-        if: matrix.web != true
-        uses: actions/download-artifact@v8
-        with:
-          name: bindings-wasm32-wasip1-threads
-          path: packages/native/npm/wasm32-wasi
-
-      - name: Download threadless WASI binding
-        if: matrix.web != true
-        uses: actions/download-artifact@v8
-        with:
-          name: bindings-wasm32-wasip1
-          path: packages/native/npm/wasm32-wasip1
-
-      - name: Download native loader
-        if: matrix.web != true
-        uses: actions/download-artifact@v8
-        with:
-          name: tsp-native-loader
-          path: packages/native
-
-      - name: Download Rust language server binary
-        if: matrix.web != true
+      - name: Download CLI and LSP binaries
         uses: actions/download-artifact@v8
         with:
           name: tsp-cli-${{ matrix.rust_target }}
@@ -1199,63 +799,15 @@ jobs:
 
       - name: Package VSIX
         shell: bash
-        run: |
-          if [[ "${{ matrix.web }}" == "true" ]]; then
-            pnpm exec vp run tsp-vscode#package:web
-          else
-            pnpm exec vp run tsp-vscode#package:platform \
-              --platform "${{ matrix.native_package }}" \
-              --target "${{ matrix.target }}"
-          fi
+        run: >-
+          pnpm exec vp run tsp-vscode#package:platform
+          --target ${{ matrix.target }}
 
       - name: Verify VSIX layout
-        if: matrix.web != true
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          vsix="packages/vscode/tsp-vscode-${{ matrix.target }}.vsix"
-          unzip -l "$vsix" | grep -Fq "server/native/node_modules/${{ matrix.native_package }}/${{ matrix.native_binary }}"
-          unzip -p "$vsix" extension.vsixmanifest | grep -Fq 'TargetPlatform="${{ matrix.target }}"'
-          unzip -l "$vsix" | grep -Fq "server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasm32-wasi.wasm"
-          unzip -l "$vsix" | grep -Fq "server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasm32-wasip1.wasm"
-          rust_server="server/language-server/tsp"
-          rust_server_lsp="server/language-server/tsp-lsp"
-          case "$TARGET" in
-            win32-*)
-              rust_server="${rust_server}.exe"
-              rust_server_lsp="${rust_server_lsp}.exe"
-              ;;
-          esac
-          if ! unzip -l "$vsix" | grep -Fq "$rust_server" \
-            && ! unzip -l "$vsix" | grep -Fq "$rust_server_lsp"; then
-            echo "VSIX is missing the Rust language server binary" >&2
-            exit 1
-          fi
-          native_count="$(unzip -l "$vsix" | grep -Ec 'server/native/node_modules/tsp-native-[^/]+/[^/]+\.node$')"
-          test "$native_count" -eq 1
-          server_chunks="$(unzip -Z1 "$vsix" | grep -E '^extension/server/language-server/server-[^/]+\.cjs$' || true)"
-          test "$(printf '%s\n' "$server_chunks" | sed '/^$/d' | wc -l)" -eq 1
-          if unzip -p "$vsix" "$server_chunks" | grep -Fq '@tsp/stdlib'; then
-            echo "VSIX language-server chunk still requires @tsp/stdlib" >&2
-            exit 1
-          fi
-          if unzip -Z1 "$vsix" | grep -Fq '.napi-rs-filesystem-transaction'; then
-            echo "VSIX contains incomplete napi filesystem transaction files" >&2
-            exit 1
-          fi
-
-      - name: Verify Web VSIX layout
-        if: matrix.web == true
-        run: |
-          vsix="packages/vscode/tsp-vscode-web.vsix"
-          unzip -p "$vsix" extension.vsixmanifest | grep -Fq 'TargetPlatform="web"'
-          unzip -l "$vsix" | grep -Fq "extension/dist/extension.browser.mjs"
-          unzip -l "$vsix" | grep -Fq "extension/dist/browser-worker.mjs"
-          unzip -l "$vsix" | grep -Fq "extension/dist/tsp-native.wasm32-wasip1.wasm"
-          if unzip -Z1 "$vsix" | grep -Eq '^extension/server/|\.node$'; then
-            echo "Web VSIX contains Node-only server files" >&2
-            exit 1
-          fi
+        run: >-
+          python3 packages/vscode/scripts/verify-release-artifacts.py
+          vsix --target ${{ matrix.target }}
+          --path packages/vscode/tsp-vscode-${{ matrix.target }}.vsix
 
       - name: Run packaged Extension Host E2E
         if: matrix.target == 'linux-x64'
@@ -1280,8 +832,6 @@ jobs:
     needs:
       - build-cli
       - build-cli-universal
-      - build-native
-      - build-native-universal
       - package-vscode
     runs-on: ubuntu-latest
     timeout-minutes: 15

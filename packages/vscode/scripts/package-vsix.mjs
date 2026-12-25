@@ -4,8 +4,9 @@ import path from 'node:path'
 import process from 'node:process'
 import url from 'node:url'
 import {
-  inferHostPlatformPackage,
-  vscodeTargetFromPlatform,
+  inferHostVscodeTarget,
+  rustTargetFromVscodeTarget,
+  VSCODE_TARGET_RUST_TARGETS,
 } from './platform.mjs'
 
 const { spawnSync } = childProcess
@@ -14,21 +15,19 @@ const packageRoot = path.resolve(
   path.dirname(url.fileURLToPath(import.meta.url)),
   '..',
 )
-const platform = readOption('--platform') ?? inferHostPlatformPackage()
-const target = readOption('--target') ?? (platform
-  ? vscodeTargetFromPlatform(platform)
-  : undefined)
-const web = target === 'web'
-
-if (!platform && !web) {
-  throw new Error(
-    'Unable to infer the host platform; pass it with --platform.',
-  )
-}
+const target = readOption('--target') ?? inferHostVscodeTarget()
 
 if (!target) {
   throw new Error(
-    `No VS Code target is available for ${platform ?? 'web'}. Pass a supported --target explicitly.`,
+    'Unable to infer the host VS Code target; pass a supported --target explicitly.',
+  )
+}
+const rustTarget = rustTargetFromVscodeTarget(target)
+if (!rustTarget) {
+  throw new Error(
+    `Unsupported VS Code target ${target}. Pass one of: ${
+      Object.keys(VSCODE_TARGET_RUST_TARGETS).join(', ')
+    }`,
   )
 }
 const requestedOutput = readOption('--out')
@@ -36,16 +35,11 @@ const output = requestedOutput
   ? path.resolve(packageRoot, requestedOutput)
   : path.join(packageRoot, `tsp-vscode-${target}.vsix`)
 
-if (web) {
-  fs.rmSync(path.join(packageRoot, 'server'), { recursive: true, force: true })
-}
-else {
-  run(process.execPath, [
-    path.join(packageRoot, 'scripts', 'bundle-server.mjs'),
-    '--platform',
-    platform,
-  ])
-}
+run(process.execPath, [
+  path.join(packageRoot, 'scripts', 'bundle-server.mjs'),
+  '--rust-target',
+  rustTarget,
+])
 
 const vsce = resolveBin('vsce')
 run(vsce, [

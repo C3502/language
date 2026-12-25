@@ -8,6 +8,7 @@ ROOT = File.expand_path('../../..', __dir__)
 CI_PATH = File.join(ROOT, '.github', 'workflows', 'CI.yml')
 RELEASE_PATH = File.join(ROOT, '.github', 'workflows', 'release.yml')
 MANIFEST_PATH = File.join(ROOT, '.github', 'release-artifacts.json')
+PLATFORM_PATH = File.join(ROOT, 'packages', 'vscode', 'scripts', 'platform.mjs')
 
 $errors = []
 
@@ -69,6 +70,10 @@ def step_named(job, name)
   Array(job['steps']).find { |step| step['name'] == name }
 end
 
+def job_commands(job)
+  Array(job['steps']).map { |step| step['run'] }.compact.join("\n")
+end
+
 def require_step_commands(step, label, commands)
   return unless step
 
@@ -79,61 +84,96 @@ def require_step_commands(step, label, commands)
 end
 
 jobs = ci.fetch('jobs', {})
-contract_job = require_job(jobs['workflow-contract'], 'workflow-contract')
-cli_job = require_job(jobs['build-cli'], 'build-cli')
-universal_cli_job = require_job(jobs['build-cli-universal'], 'build-cli-universal')
-native_job = require_job(jobs['build-native'], 'build-native')
-vsix_job = require_job(jobs['package-vscode'], 'package-vscode')
-e2e_job = require_job(jobs['vscode-e2e'], 'vscode-e2e')
-msrv_job = require_job(jobs['msrv'], 'msrv')
 
-contract_commands = Array(contract_job['steps']).map { |step| step['run'] }.compact.join("\n")
-error('workflow-contract must run verify-release-contract.rb') unless
-  contract_commands.include?('verify-release-contract.rb')
-error('workflow-contract must run verify-release-artifacts.py manifest') unless
-  contract_commands.include?('verify-release-artifacts.py manifest')
-
-cli_targets = matrix_targets(cli_job)
-native_targets = matrix_targets(native_job)
-vsix_targets = matrix_targets(vsix_job)
-
-error('build-cli must contain exactly 24 matrix targets') unless cli_targets.length == 24
-error('build-native must contain exactly 24 matrix targets') unless native_targets.length == 24
-error('package-vscode must contain exactly 10 targets') unless vsix_targets.length == 10
-error('build-cli targets must be unique') unless cli_targets.uniq.length == cli_targets.length
-error('build-native targets must be unique') unless native_targets.uniq.length == native_targets.length
-error('package-vscode targets must be unique') unless vsix_targets.uniq.length == vsix_targets.length
-error('build-cli targets must match build-native targets') unless cli_targets.sort == native_targets.sort
-error('build-native must include both WASI targets') unless
-  %w[wasm32-wasip1-threads wasm32-wasip1].all? { |target| native_targets.include?(target) }
-
-expected_cli_targets = cli_targets + ['universal-apple-darwin']
-expected_native_targets = native_targets + ['universal-apple-darwin']
-expected_cli = expected_cli_targets.map { |target| "tsp-cli-#{target}" }
-expected_napi = expected_native_targets.map { |target| "bindings-#{target}" }
-expected_vsix = vsix_targets.map { |target| "vsix-#{target}" }
-
-{
-  'cli' => expected_cli,
-  'napi' => expected_napi,
-  'vsix' => expected_vsix
-}.each do |kind, expected|
-  actual = manifest[kind]
-  unless actual.is_a?(Array)
-    error("#{kind} must be a JSON array")
-    next
-  end
-  missing = expected - actual
-  unexpected = actual - expected
-  error("#{kind} manifest is missing: #{missing.join(', ')}") unless missing.empty?
-  error("#{kind} manifest has unexpected entries: #{unexpected.join(', ')}") unless unexpected.empty?
-  error("#{kind} manifest contains duplicates") unless actual.uniq.length == actual.length
+required_ci_jobs = %w[
+  workflow-contract
+  check
+  rust-lint
+  rust-test
+  rust-perf
+  msrv
+  backends
+  build-cli
+  build-cli-universal
+  vscode-e2e
+  package-vscode
+  validate-artifacts
+]
+required_ci_jobs.each do |job_name|
+  error("CI job #{job_name} is missing") unless jobs[job_name].is_a?(Hash)
 end
 
-error('cli manifest must contain 25 entries') unless manifest['cli']&.length == 25
-error('napi manifest must contain 25 entries') unless manifest['napi']&.length == 25
-error('vsix manifest must contain 10 entries') unless manifest['vsix']&.length == 10
-error('support must be exactly ["tsp-native-loader"]') unless manifest['support'] == ['tsp-native-loader']
+contract_job = require_job(jobs['workflow-contract'], 'workflow-contract')
+check_job = require_job(jobs['check'], 'check')
+rust_lint_job = require_job(jobs['rust-lint'], 'rust-lint')
+rust_test_job = require_job(jobs['rust-test'], 'rust-test')
+rust_perf_job = require_job(jobs['rust-perf'], 'rust-perf')
+msrv_job = require_job(jobs['msrv'], 'msrv')
+backends_job = require_job(jobs['backends'], 'backends')
+cli_job = require_job(jobs['build-cli'], 'build-cli')
+universal_cli_job = require_job(jobs['build-cli-universal'], 'build-cli-universal')
+vsix_job = require_job(jobs['package-vscode'], 'package-vscode')
+e2e_job = require_job(jobs['vscode-e2e'], 'vscode-e2e')
+
+contract_commands = job_commands(contract_job)
+error('workflow-contract must run actionlint') unless
+  contract_commands.include?('rhysd/actionlint')
+error('workflow-contract must run verify-release-contract.rb') unless
+  contract_commands.include?('verify-release-contract.rb')
+error('workflow-contract must run verify-release-artifacts.py --validate-manifest') unless
+  contract_commands.include?('verify-release-artifacts.py --validate-manifest')
+
+check_commands = job_commands(check_job)
+[
+  'pnpm install --frozen-lockfile',
+  'cargo build --locked --release -p tsp-lsp --bin tsp-lsp',
+  'pnpm exec eslint .',
+  'pnpm exec vp run typecheck',
+  'pnpm exec vp run test'
+].each do |command|
+  error("check job must run #{command}") unless check_commands.include?(command)
+end
+
+rust_lint_commands = job_commands(rust_lint_job)
+[
+  'cargo fmt --all -- --check',
+  'cargo clippy --workspace --all-targets -- -D warnings'
+].each do |command|
+  error("rust-lint must run #{command}") unless rust_lint_commands.include?(command)
+end
+
+rust_test_commands = job_commands(rust_test_job)
+expected_rust_test =
+  'cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-lsp ' \
+  '--all-targets --no-fail-fast'
+unless rust_test_commands.include?(expected_rust_test)
+  error("rust-test must run #{expected_rust_test}")
+end
+
+rust_perf_commands = job_commands(rust_perf_job)
+unless rust_perf_commands.include?('cargo test --release --test perf_regression -- --nocapture')
+  error('rust-perf must run cargo test --release --test perf_regression -- --nocapture')
+end
+
+backends_entries = backends_job.dig('strategy', 'matrix', 'include') || []
+backends_names = backends_entries.map { |entry| entry['name'] }
+unless backends_names.sort == %w[linux-x64 macos-arm64 windows-x64].sort
+  error("backends matrix must contain linux-x64, macos-arm64, windows-x64, got: #{backends_names.join(', ')}")
+end
+backends_commands = job_commands(backends_job)
+[
+  'cargo test -p tsp-backend-js --all-targets --no-fail-fast',
+  'cargo test -p tsp-backend-c --all-targets --no-fail-fast',
+  'cargo test -p tsp-cli --all-targets --no-fail-fast',
+  'apt-get install -y clang'
+].each do |command|
+  error("backends job must run #{command}") unless backends_commands.include?(command)
+end
+unless Array(backends_job['steps']).any? do |step|
+  step['run'].to_s.include?('clang') && step['if'].to_s.include?('runner.os')
+end
+  error('backends must install clang for non-Windows runners')
+end
 
 cargo_manifest = File.read(File.join(ROOT, 'Cargo.toml'))
 unless cargo_manifest.match?(/^rust-version = "1\.95"$/)
@@ -141,9 +181,13 @@ unless cargo_manifest.match?(/^rust-version = "1\.95"$/)
 end
 %w[
   crates/tsp-cli/Cargo.toml
-  crates/tsp-core/Cargo.toml
+  crates/tsp-diagnostics/Cargo.toml
+  crates/tsp-syntax/Cargo.toml
+  crates/tsp-sema/Cargo.toml
+  crates/tsp-ir/Cargo.toml
+  crates/tsp-backend-js/Cargo.toml
+  crates/tsp-backend-c/Cargo.toml
   crates/tsp-lsp/Cargo.toml
-  crates/tsp-napi/Cargo.toml
 ].each do |relative_path|
   manifest_path = File.join(ROOT, relative_path)
   next if File.read(manifest_path).include?('rust-version.workspace = true')
@@ -172,6 +216,17 @@ linux_gnu_baselines = {
   'riscv64gc-unknown-linux-gnu' => '2.34',
   'loongarch64-unknown-linux-gnu' => '2.36'
 }
+
+cli_targets = matrix_targets(cli_job)
+vsix_targets = matrix_targets(vsix_job)
+
+error('build-cli must contain exactly 24 matrix targets') unless cli_targets.length == 24
+error('package-vscode must contain exactly 9 targets') unless vsix_targets.length == 9
+error('build-cli targets must be unique') unless cli_targets.uniq.length == cli_targets.length
+error('package-vscode targets must be unique') unless vsix_targets.uniq.length == vsix_targets.length
+error('package-vscode must not include a web target') if vsix_targets.include?('web')
+error('build-cli must include both WASI targets') unless
+  %w[wasm32-wasip1-threads wasm32-wasip1].all? { |target| cli_targets.include?(target) }
 
 cli_entries = cli_job.dig('strategy', 'matrix', 'include') || []
 cli_entries.each do |entry|
@@ -222,7 +277,7 @@ actual_build_only_targets = cli_entries.select { |entry| entry['test'] == false 
 end
 unless actual_execution_targets.sort == expected_cli_execution_targets.sort
   error(
-    'build-cli executable target set differs from the native smoke contract: ' \
+    'build-cli executable target set differs from the smoke contract: ' \
     "#{actual_execution_targets.sort.join(', ')}"
   )
 end
@@ -238,7 +293,11 @@ test_step = cli_steps.find { |step| step['name'] == 'Test CLI' }
 unless test_step
   error('build-cli must contain a Test CLI step')
 else
-  require_step_commands(test_step, 'Test CLI', %w[--version parse resolve check])
+  require_step_commands(
+    test_step,
+    'Test CLI',
+    ['--version', 'parse', 'check', 'ir', 'examples/hello.tsp']
+  )
   unless test_step['if'].to_s.include?('matrix.test')
     error('Test CLI must only run for matrix.test targets')
   end
@@ -256,7 +315,7 @@ else
   require_step_commands(
     unix_smoke,
     'Unix CLI smoke',
-    ['--version', 'parse', 'resolve', 'check', 'mktemp', 'absolute path smoke']
+    ['--version', 'parse', 'check', 'ir', 'mktemp', 'absolute path smoke']
   )
 end
 
@@ -275,8 +334,8 @@ else
     [
       '--version',
       'parse',
-      'resolve',
       'check',
+      'ir',
       '$env:GITHUB_WORKSPACE',
       '$env:RUNNER_TEMP',
       'GetFullPath',
@@ -296,8 +355,14 @@ if cli_upload
   upload_with = cli_upload['with'] || {}
   error('build-cli artifact name must be tsp-cli-${matrix.target}') unless
     upload_with['name'] == 'tsp-cli-${{ matrix.target }}'
-  error('build-cli artifact path must use the target release binary and CLI_BINARY_SUFFIX') unless
-    upload_with['path'] == 'target/${{ matrix.target }}/release/tsp${{ env.CLI_BINARY_SUFFIX }}'
+  cli_upload_path = upload_with['path'].to_s
+  [
+    'target/${{ matrix.target }}/release/tsp${{ env.CLI_BINARY_SUFFIX }}',
+    'target/${{ matrix.target }}/release/tsp-lsp${{ env.CLI_BINARY_SUFFIX }}'
+  ].each do |expected_path|
+    error("build-cli artifact path must upload #{expected_path}") unless
+      cli_upload_path.include?(expected_path)
+  end
   expected_suffix = "${{ contains(matrix.target, '-windows-') && '.exe' || " \
                     "startsWith(matrix.target, 'wasm32-wasi') && '.wasm' || '' }}"
   error('CLI_BINARY_SUFFIX must select .exe on Windows and .wasm on WASI') unless
@@ -314,8 +379,17 @@ unless universal_create
   error('build-cli-universal must contain a Create universal CLI step')
 else
   universal_commands = universal_create['run'].to_s
-  %w[--version parse resolve check].each do |command|
-    error("Create universal CLI must run #{command}") unless universal_commands.include?(command)
+  [
+    'lipo -create',
+    'dist/tsp-universal-apple-darwin',
+    'dist/tsp-lsp-universal-apple-darwin',
+    '--version',
+    'parse',
+    'check',
+    'ir',
+    'examples/hello.tsp'
+  ].each do |fragment|
+    error("Create universal CLI must include #{fragment}") unless universal_commands.include?(fragment)
   end
 end
 
@@ -328,7 +402,7 @@ else
   require_step_commands(
     universal_smoke,
     'Universal CLI smoke',
-    ['--version', 'parse', 'resolve', 'check', 'mktemp', 'absolute path smoke']
+    ['--version', 'parse', 'check', 'ir', 'mktemp', 'absolute path smoke']
   )
 end
 
@@ -339,8 +413,14 @@ if universal_upload
   upload_with = universal_upload['with'] || {}
   error('universal CLI artifact name is incorrect') unless
     upload_with['name'] == 'tsp-cli-universal-apple-darwin'
-  error('universal CLI artifact path is incorrect') unless
-    upload_with['path'] == 'dist/tsp-universal-apple-darwin'
+  universal_path = upload_with['path'].to_s
+  [
+    'dist/tsp-universal-apple-darwin',
+    'dist/tsp-lsp-universal-apple-darwin'
+  ].each do |expected_path|
+    error("universal CLI artifact path must upload #{expected_path}") unless
+      universal_path.include?(expected_path)
+  end
   error('universal CLI upload must fail when the artifact is missing') unless
     upload_with['if-no-files-found'] == 'error'
 else
@@ -362,9 +442,84 @@ linux_gnu_baselines.each do |target, baseline|
   error("#{target} must not use a host linker") if entry['linker']
 end
 
-needs = Array(vsix_job['needs'])
-error('package-vscode must need build-native') unless needs.include?('build-native')
-error('package-vscode must need check') unless needs.include?('check')
+vsix_needs = Array(vsix_job['needs'])
+error('package-vscode must need build-cli') unless vsix_needs.include?('build-cli')
+error('package-vscode must need check') unless vsix_needs.include?('check')
+
+platform_source = File.read(PLATFORM_PATH)
+platform_mapping = {}
+platform_source.scan(/^\s*'([^']+)':\s*'([^']+)',$/).each do |target, rust_target|
+  platform_mapping[target] = rust_target
+end
+error('platform.mjs must define 9 VS Code targets') unless platform_mapping.length == 9
+
+vsix_entries = vsix_job.dig('strategy', 'matrix', 'include') || []
+vsix_entries.each do |entry|
+  target = entry['target']
+  rust_target = entry['rust_target']
+  expected_rust_target = platform_mapping[target]
+  unless expected_rust_target
+    error("VSIX #{target} is not defined in platform.mjs")
+    next
+  end
+  unless rust_target == expected_rust_target
+    error("VSIX #{target} must map to #{expected_rust_target}, got #{rust_target.inspect}")
+  end
+  unless cli_targets.include?(rust_target)
+    error("VSIX #{target} uses #{rust_target}, which is not in build-cli")
+  end
+end
+unless vsix_targets.sort == platform_mapping.keys.sort
+  error(
+    'package-vscode targets must match platform.mjs: ' \
+    "#{vsix_targets.sort.join(', ')}"
+  )
+end
+
+vsix_download = step_named(vsix_job, 'Download CLI and LSP binaries')
+unless vsix_download &&
+       vsix_download.dig('with', 'name') == 'tsp-cli-${{ matrix.rust_target }}' &&
+       vsix_download.dig('with', 'path') == 'target/${{ matrix.rust_target }}/release'
+  error(
+    'package-vscode must download tsp-cli-${matrix.rust_target} ' \
+    'into target/${matrix.rust_target}/release'
+  )
+end
+
+vsix_package = step_named(vsix_job, 'Package VSIX')
+unless vsix_package &&
+       vsix_package['run'].to_s.include?('tsp-vscode#package:platform')
+  error('package-vscode must run tsp-vscode#package:platform')
+end
+
+vsix_verify = step_named(vsix_job, 'Verify VSIX layout')
+unless vsix_verify
+  error('package-vscode must verify the VSIX layout')
+else
+  require_step_commands(
+    vsix_verify,
+    'Verify VSIX layout',
+    [
+      'verify-release-artifacts.py',
+      ' vsix ',
+      '${{ matrix.target }}',
+      'packages/vscode/tsp-vscode-${{ matrix.target }}.vsix'
+    ]
+  )
+end
+
+vsix_upload = step_named(vsix_job, 'Upload VSIX')
+if vsix_upload
+  upload_with = vsix_upload['with'] || {}
+  error('VSIX artifact name must be vsix-${matrix.target}') unless
+    upload_with['name'] == 'vsix-${{ matrix.target }}'
+  error('VSIX artifact path is incorrect') unless
+    upload_with['path'] == 'packages/vscode/tsp-vscode-${{ matrix.target }}.vsix'
+  error('VSIX upload must fail when the artifact is missing') unless
+    upload_with['if-no-files-found'] == 'error'
+else
+  error('package-vscode must contain an Upload VSIX step')
+end
 
 e2e_steps = Array(e2e_job['steps'])
 unless e2e_steps.any? { |step| step['run'].to_s.include?('apt-get install -y xvfb') }
@@ -375,74 +530,6 @@ unless e2e_run && e2e_run['run'].to_s.include?('vp run tsp-vscode#test:e2e')
   error('vscode-e2e must run the tsp-vscode#test:e2e Vite+ task')
 end
 
-gnu_configure = step_named(native_job, 'Configure Windows GNU Node')
-unless gnu_configure
-  error('build-native must configure Windows GNU Node')
-else
-  gnu_setup = gnu_configure['run'].to_s
-  %w[libnode.dll libnode.dll.a LIBNODE_PATH LIBPATH GITHUB_PATH].each do |fragment|
-    error("Windows GNU setup must include #{fragment}") unless gnu_setup.include?(fragment)
-  end
-  unless gnu_configure['if'].to_s.include?('x86_64-pc-windows-gnu')
-    error('Windows GNU setup must only run for x86_64-pc-windows-gnu')
-  end
-end
-
-gnu_build = step_named(native_job, 'Build Windows GNU native binding')
-unless gnu_build
-  error('build-native must build the Windows GNU binding explicitly')
-else
-  gnu_env = gnu_build['env'] || {}
-  unless gnu_build['if'].to_s.include?('x86_64-pc-windows-gnu')
-    error('Windows GNU build must only run for x86_64-pc-windows-gnu')
-  end
-  %w[LIBNODE_PATH LIBPATH RUSTFLAGS].each do |name|
-    error("Windows GNU build must set #{name}") if gnu_env[name].to_s.empty?
-  end
-  unless gnu_env['LIBNODE_PATH'].to_s.include?('packages\\native\\.libnode')
-    error('Windows GNU build LIBNODE_PATH must point at packages/native/.libnode')
-  end
-  unless gnu_env['LIBPATH'].to_s.include?('packages\\native\\.libnode')
-    error('Windows GNU build LIBPATH must point at packages/native/.libnode')
-  end
-  error('Windows GNU build RUSTFLAGS must include -Lnative') unless
-    gnu_env['RUSTFLAGS'].to_s.include?('-Lnative=')
-  error('Windows GNU build RUSTFLAGS must enable static CRT') unless
-    gnu_env['RUSTFLAGS'].to_s.include?('+crt-static')
-end
-
-host_build = step_named(native_job, 'Build native binding')
-unless host_build && host_build['if'].to_s.include?("matrix.target != 'x86_64-pc-windows-gnu'")
-  error('Build native binding must exclude the dedicated Windows GNU build')
-end
-
-vsix_entries = vsix_job.dig('strategy', 'matrix', 'include') || []
-vsix_entries.each do |entry|
-  target = entry['target']
-  rust_target = entry['rust_target']
-  npm_dir = entry['npm_dir']
-  native_package = entry['native_package']
-  native_binary = entry['native_binary']
-
-  if target == 'web'
-    error('Web VSIX matrix entry must set web: true') unless entry['web'] == true
-    next
-  end
-
-  unless native_targets.include?(rust_target)
-    error("VSIX #{target} uses #{rust_target}, which is not in build-native")
-  end
-  package_path = File.join(ROOT, 'packages', 'native', 'npm', npm_dir, 'package.json')
-  begin
-    package = JSON.parse(File.read(package_path))
-  rescue StandardError => e
-    error("VSIX #{target}: cannot read #{package_path}: #{e.message}")
-    next
-  end
-  error("VSIX #{target}: native_package does not match #{package['name']}") unless package['name'] == native_package
-  error("VSIX #{target}: native_binary does not match package main") unless package['main'] == native_binary
-end
-
 validate_job = jobs['validate-artifacts']
 unless validate_job
   error('CI job validate-artifacts is missing')
@@ -451,8 +538,6 @@ else
   %w[
     build-cli
     build-cli-universal
-    build-native
-    build-native-universal
     package-vscode
   ].each do |needed|
     error("validate-artifacts must need #{needed}") unless validate_needs.include?(needed)
@@ -462,14 +547,95 @@ else
   unless download && download.dig('with', 'path') == 'ci-artifacts'
     error('validate-artifacts must download all CI artifacts into ci-artifacts')
   end
+
+  validate_commands = job_commands(validate_job)
+  unless validate_commands.include?('verify-release-artifacts.py downloaded --root ci-artifacts')
+    error('validate-artifacts must run verify-release-artifacts.py downloaded --root ci-artifacts')
+  end
+  unless validate_job['if'].to_s.include?('workflow_dispatch') &&
+         validate_job['if'].to_s.include?('full_matrix')
+    error('validate-artifacts must run for workflow_dispatch full_matrix builds')
+  end
 end
+
+jobs.each do |job_name, job|
+  next unless job.is_a?(Hash)
+
+  Array(job['steps']).each do |step|
+    next unless step['uses'].to_s.start_with?('actions/upload-artifact')
+
+    artifact_name = step.dig('with', 'name').to_s
+    next if artifact_name.start_with?('tsp-cli-', 'vsix-')
+
+    error("CI job #{job_name} uploads unexpected artifact #{artifact_name.inspect}")
+  end
+end
+
+expected_cli = (cli_targets + ['universal-apple-darwin']).map { |target| "tsp-cli-#{target}" }
+expected_vsix = vsix_targets.map { |target| "vsix-#{target}" }
+
+unless manifest.keys.sort == %w[cli vsix]
+  error("release manifest must contain only cli and vsix, got: #{manifest.keys.sort.join(', ')}")
+end
+
+{
+  'cli' => expected_cli,
+  'vsix' => expected_vsix
+}.each do |kind, expected|
+  actual = manifest[kind]
+  unless actual.is_a?(Array)
+    error("#{kind} must be a JSON array")
+    next
+  end
+  missing = expected - actual
+  unexpected = actual - expected
+  error("#{kind} manifest is missing: #{missing.join(', ')}") unless missing.empty?
+  error("#{kind} manifest has unexpected entries: #{unexpected.join(', ')}") unless unexpected.empty?
+  error("#{kind} manifest contains duplicates") unless actual.uniq.length == actual.length
+end
+
+error('cli manifest must contain 25 entries') unless manifest['cli']&.length == 25
+error('vsix manifest must contain 9 entries') unless manifest['vsix']&.length == 9
 
 release_jobs = release.fetch('jobs', {})
-%w[validate stage publish-npm release].each do |name|
+%w[validate stage release].each do |name|
   error("release job #{name} is missing") unless release_jobs[name]
 end
+error('release must not publish npm packages') if release_jobs.key?('publish-npm')
 
 release_validate_job = release_jobs['validate'] || {}
+unless Array(release_validate_job['steps']).any? do |step|
+  step['run'].to_s.include?('verify-release-artifacts.py --validate-manifest')
+end
+  error('release validate must run verify-release-artifacts.py --validate-manifest')
+end
+unless Array(release_validate_job['steps']).any? do |step|
+  step['run'].to_s.include?('verify-release-contract.rb')
+end
+  error('release validate must run verify-release-contract.rb')
+end
+
+release_metadata = step_named(
+  release_validate_job,
+  'Validate tag and package versions'
+)
+unless release_metadata
+  error('release validate must validate tag and package versions')
+else
+  metadata_commands = release_metadata['run'].to_s
+  [
+    'package.json',
+    'packages/language-server/package.json',
+    'packages/vscode/package.json'
+  ].each do |manifest_path|
+    error("release metadata must validate #{manifest_path}") unless
+      metadata_commands.include?(manifest_path)
+  end
+  unless metadata_commands.include?("version.split('+', 1)[0]")
+    error('prerelease detection must ignore SemVer build metadata')
+  end
+end
+
 main_ancestry = step_named(release_validate_job, 'Verify release commit is on main')
 unless main_ancestry
   error('release validate must verify the release commit is reachable from main')
@@ -495,22 +661,41 @@ else
     ci_wait_commands.include?('branch=main')
 end
 
-release_metadata = step_named(
-  release_validate_job,
-  'Validate tag and package versions'
-)
-unless release_metadata &&
-       release_metadata['run'].to_s.include?("version.split('+', 1)[0]")
-  error('prerelease detection must ignore SemVer build metadata')
+unless release_validate_job.fetch('outputs', {}).keys.sort ==
+       %w[ci_run_id dry_run prerelease tag version]
+  error('release validate outputs must be ci_run_id, dry_run, prerelease, tag, version')
 end
 
-stage_steps = Array(release_jobs.dig('stage', 'steps'))
+stage_job = release_jobs['stage'] || {}
+stage_steps = Array(stage_job['steps'])
 stage_commands = stage_steps.map { |step| step['run'] }.compact.join("\n")
 error('release stage must run verify-release-artifacts.py downloaded') unless stage_commands.include?('verify-release-artifacts.py downloaded')
 error('release stage must run verify-release-artifacts.py staged') unless stage_commands.include?('verify-release-artifacts.py staged')
 error('release stage must validate SHA256SUMS completeness') unless
   stage_commands.include?('verify-release-artifacts.py checksums')
-checksum_step = step_named(release_jobs['stage'], 'Create release checksums')
+
+package_cli_step = step_named(stage_job, 'Package CLI release assets')
+unless package_cli_step
+  error('release stage must package CLI release assets')
+else
+  package_cli_commands = package_cli_step['run'].to_s
+  [
+    'tsp-lsp-universal-apple-darwin',
+    'tsp-lsp.exe',
+    'tsp-lsp.wasm',
+    "'tsp-lsp'"
+  ].each do |fragment|
+    error("release stage CLI packaging must include #{fragment}") unless
+      package_cli_commands.include?(fragment)
+  end
+end
+
+stage_vsix = step_named(stage_job, 'Stage VSIX packages')
+unless stage_vsix && stage_vsix['run'].to_s.include?('ci-artifacts/vsix-*')
+  error('release stage must stage VSIX packages from ci-artifacts/vsix-*')
+end
+
+checksum_step = step_named(stage_job, 'Create release checksums')
 unless checksum_step &&
        checksum_step['run'].to_s.include?("-printf '%f\\0'")
   error('release checksum generation must emit basenames without ./ prefixes')
@@ -525,13 +710,28 @@ elsif stage_downloads.first.dig('with', 'run-id').to_s.empty?
   error('release stage must download artifacts from the validated CI run')
 end
 
-release_steps = Array(release_jobs.dig('release', 'steps'))
-release_download = step_named(release_jobs['release'], 'Download release assets')
+stage_uploads = stage_steps.select do |step|
+  step['uses'].to_s.start_with?('actions/upload-artifact')
+end
+stage_upload_names = stage_uploads.map { |step| step.dig('with', 'name') }
+unless stage_upload_names == ['release-assets']
+  error("release stage must upload only release-assets, got: #{stage_upload_names.inspect}")
+end
+
+release_job = release_jobs['release'] || {}
+release_needs = Array(release_job['needs'])
+%w[validate stage].each do |needed|
+  error("release must need #{needed}") unless release_needs.include?(needed)
+end
+error('release must not need publish-npm') if release_needs.include?('publish-npm')
+
+release_steps = Array(release_job['steps'])
+release_download = step_named(release_job, 'Download release assets')
 unless release_download && release_download.dig('with', 'name') == 'release-assets'
   error('release must download the release-assets artifact')
 end
 format_index = release_steps.index do |step|
-  step['run'].to_s.include?('verify-release-artifacts.py staged')
+  step['run'].to_s.include?('verify-release-artifacts.py staged --root release --require-checksum')
 end
 checksum_index = release_steps.index do |step|
   step['run'].to_s.include?('sha256sum -c SHA256SUMS')
@@ -549,4 +749,4 @@ unless $errors.empty?
   exit 1
 end
 
-puts 'Release workflow contract passed: 25 CLI (9 native smoke, 16 build-only), 25 NAPI, 10 VSIX.'
+puts 'Release workflow contract passed: 25 CLI (9 native smoke, 16 build-only), 9 VSIX.'

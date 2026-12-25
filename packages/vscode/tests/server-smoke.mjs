@@ -45,10 +45,6 @@ async function main() {
     ))
     const environment = { ...process.env }
     delete environment.NODE_PATH
-    delete environment.NAPI_RS_FORCE_WASI
-    delete environment.NAPI_RS_NATIVE_LIBRARY_PATH
-    delete environment.NAPI_RS_WASI_FLAVOR
-    delete environment.TSP_NATIVE_MODULE
     delete environment.TSP_STDLIB_DIR
 
     child = childProcess.spawn(

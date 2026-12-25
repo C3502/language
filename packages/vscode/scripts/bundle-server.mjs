@@ -1,9 +1,7 @@
 import fs from 'node:fs'
-import moduleModule from 'node:module'
 import path from 'node:path'
 import process from 'node:process'
 import url from 'node:url'
-import { inferHostPlatformPackage } from './platform.mjs'
 
 const packageRoot = path.resolve(
   path.dirname(url.fileURLToPath(import.meta.url)),
@@ -17,41 +15,17 @@ const languageServerRoot = path.join(
   'language-server',
   'dist',
 )
-const browserWasm = path.join(
-  repositoryRoot,
-  'packages',
-  'native',
-  'npm',
-  'wasm32-wasip1',
-  'tsp-native.wasm32-wasip1.wasm',
-)
-const nativeRoot = path.join(repositoryRoot, 'packages', 'native')
-const requestedPlatformPackage
-  = readOption('--platform') ?? inferHostPlatformPackage()
-const skipWasi = process.argv.includes('--no-wasi')
 
-if (!fs.existsSync(path.join(languageServerRoot, 'bin.cjs'))) {
+const languageServerEntry = path.join(languageServerRoot, 'bin.cjs')
+if (!fs.existsSync(languageServerEntry)) {
   throw new Error(
-    `Missing ${path.join(languageServerRoot, 'bin.cjs')}. Run \`vp run tsp-language-server#build\`.`,
-  )
-}
-if (!fs.existsSync(path.join(nativeRoot, 'index.cjs'))) {
-  throw new Error(
-    `Missing ${path.join(nativeRoot, 'index.cjs')}. Run \`vp run tsp-native#build\`.`,
+    `Missing ${languageServerEntry}. Run \`vp run tsp-language-server#build\`.`,
   )
 }
 assertNoStdlibRuntimeImports(languageServerRoot)
 
 fs.rmSync(serverRoot, { recursive: true, force: true })
 fs.mkdirSync(serverRoot, { recursive: true })
-
-const extensionDist = path.join(packageRoot, 'dist')
-if (isFile(browserWasm) && fs.existsSync(extensionDist)) {
-  fs.copyFileSync(
-    browserWasm,
-    path.join(extensionDist, path.basename(browserWasm)),
-  )
-}
 
 const targetLanguageServer = path.join(serverRoot, 'language-server')
 fs.cpSync(languageServerRoot, targetLanguageServer, { recursive: true })
@@ -70,225 +44,70 @@ const bundledStdlib = path.join(targetLanguageServer, 'stdlib')
 fs.mkdirSync(bundledStdlib, { recursive: true })
 const repositoryStdlib = path.join(repositoryRoot, 'stdlib')
 if (isFile(path.join(repositoryStdlib, 'std', 'index.d.tsp'))) {
-  fs.cpSync(repositoryStdlib, bundledStdlib, { recursive: true })
+  fs.cpSync(repositoryStdlib, bundledStdlib, {
+    recursive: true,
+    dereference: true,
+  })
 }
 else {
   const packageStdlib = path.join(packageRoot, 'node_modules', '@tsp', 'stdlib')
   if (!isFile(path.join(packageStdlib, 'std', 'index.d.tsp'))) {
     throw new Error('Missing @tsp/stdlib std files. Run `pnpm install` first.')
   }
-  fs.cpSync(packageStdlib, bundledStdlib, { recursive: true })
-}
-
-const targetNative = path.join(serverRoot, 'native')
-fs.mkdirSync(targetNative, { recursive: true })
-const nativeRuntimeFiles = [
-  'binding.cjs',
-  'browser.js',
-  'index.cjs',
-  'index.d.ts',
-  'package.json',
-]
-for (const file of nativeRuntimeFiles) {
-  const source = path.join(nativeRoot, file)
-  if (!fs.existsSync(source)) {
-    throw new Error(
-      `Missing ${source}. Run \`vp run tsp-native#build\` first.`,
-    )
-  }
-  fs.copyFileSync(
-    source,
-    path.join(targetNative, file),
-  )
-}
-
-const nativeNodeModules = path.join(targetNative, 'node_modules')
-fs.mkdirSync(nativeNodeModules, { recursive: true })
-
-const packageJson = JSON.parse(
-  fs.readFileSync(path.join(nativeRoot, 'package.json'), 'utf8'),
-)
-const copied = new Set()
-const queue = [
-  ...Object.keys(packageJson.dependencies ?? {}).map(name => ({
-    name,
-    from: nativeRoot,
-    optional: false,
-  })),
-  ...Object.keys(packageJson.optionalDependencies ?? {}).map(name => ({
-    name,
-    from: nativeRoot,
-    optional: true,
-  })),
-]
-
-while (queue.length > 0) {
-  const item = queue.shift()
-  if (!item || copied.has(item.name)) {
-    continue
-  }
-  const { name } = item
-  const wasmPackage = isWasiPackage(name)
-  const nativePlatformPackage = name.startsWith('tsp-native-') && !wasmPackage
-  if (skipWasi && wasmPackage) {
-    copied.add(name)
-    continue
-  }
-  if (
-    nativePlatformPackage
-    && requestedPlatformPackage
-    && name !== requestedPlatformPackage
-  ) {
-    copied.add(name)
-    continue
-  }
-
-  let source
-  try {
-    source = resolvePackageSource(item.from, name)
-  }
-  catch (error) {
-    if (item.optional) {
-      console.warn(`Skipping optional native package ${name}: ${formatError(error)}`)
-      continue
-    }
-    throw error
-  }
-
-  const dependencyPackage = JSON.parse(
-    fs.readFileSync(path.join(source, 'package.json'), 'utf8'),
-  )
-  const mainFile = typeof dependencyPackage.main === 'string'
-    ? path.join(source, dependencyPackage.main)
-    : undefined
-  if (
-    (nativePlatformPackage || wasmPackage)
-    && mainFile
-    && !fs.existsSync(mainFile)
-  ) {
-    if (name === requestedPlatformPackage) {
-      throw new Error(
-        `Missing ${mainFile}. Build the platform package before creating the VSIX.`,
-      )
-    }
-    copied.add(name)
-    console.warn(`Skipping unbuilt optional native package ${name}`)
-    continue
-  }
-
-  copied.add(name)
-  const destination = path.join(nativeNodeModules, ...name.split('/'))
-  fs.cpSync(source, destination, {
+  fs.cpSync(packageStdlib, bundledStdlib, {
     recursive: true,
-    filter(candidate) {
-      const relative = path.relative(source, candidate)
-      const segments = relative.split(path.sep)
-      return (
-        relative === ''
-        || (
-          !segments.includes('node_modules')
-          && !segments.some(segment =>
-            segment.startsWith('.napi-rs-filesystem-transaction'))
-          && !candidate.endsWith('.debug.wasm')
-        )
-      )
-    },
+    dereference: true,
   })
-
-  const dependencies = [
-    ...Object.keys(dependencyPackage.dependencies ?? {}),
-    ...Object.keys(dependencyPackage.optionalDependencies ?? {}),
-  ]
-  for (const dependency of dependencies) {
-    if (!copied.has(dependency)) {
-      queue.push({
-        name: dependency,
-        from: source,
-        optional: Object.hasOwn(dependencyPackage.optionalDependencies ?? {}, dependency),
-      })
-    }
-  }
-}
-
-if (requestedPlatformPackage && !copied.has(requestedPlatformPackage)) {
-  throw new Error(`Unable to bundle ${requestedPlatformPackage}`)
 }
 
 console.log(
-  `Bundled ${path.basename(rustServer)} and language-server -> ${targetLanguageServer}\nBundled tsp-native root loader and ${copied.size} platform/runtime packages -> ${targetNative}`,
+  `Bundled ${path.basename(rustServer)}, language-server, and stdlib -> ${targetLanguageServer}`,
 )
-
-function resolvePackageSource(from, name) {
-  if (name.startsWith('tsp-native-')) {
-    const directory = path.join(
-      nativeRoot,
-      'npm',
-      name.slice('tsp-native-'.length),
-    )
-    if (fs.existsSync(path.join(directory, 'package.json'))) {
-      return directory
-    }
-  }
-  return resolvePackageDirectory(from, name)
-}
 
 function findRustServerBinary() {
   const configured = readOption('--rust-binary') ?? process.env.TSP_LSP_PATH
+  const requestedRustTarget = readOption('--rust-target')
   const candidates = [
     configured,
-    path.resolve(repositoryRoot, 'target', 'debug', 'tsp-lsp'),
-    path.resolve(repositoryRoot, 'target', 'debug', 'tsp-lsp.exe'),
-    path.resolve(repositoryRoot, 'target', 'debug', 'tsp'),
-    path.resolve(repositoryRoot, 'target', 'debug', 'tsp.exe'),
+    ...(requestedRustTarget
+      ? targetBinaryCandidates('release', requestedRustTarget)
+      : []),
     path.resolve(repositoryRoot, 'target', 'release', 'tsp-lsp'),
     path.resolve(repositoryRoot, 'target', 'release', 'tsp-lsp.exe'),
-    path.resolve(repositoryRoot, 'target', 'release', 'tsp'),
-    path.resolve(repositoryRoot, 'target', 'release', 'tsp.exe'),
-    ...targetBinaryCandidates(),
+    ...targetBinaryCandidates('release'),
+    path.resolve(repositoryRoot, 'target', 'debug', 'tsp-lsp'),
+    path.resolve(repositoryRoot, 'target', 'debug', 'tsp-lsp.exe'),
+    ...targetBinaryCandidates('debug'),
   ].filter(Boolean)
   const found = candidates.find(isFile)
   if (!found) {
     throw new Error(
-      'Missing Rust LSP binary. Build `tsp-lsp` or `tsp-cli`, or pass `--rust-binary <path>`.',
+      'Missing Rust LSP binary. Build `tsp-lsp`, or pass `--rust-binary <path>`.',
     )
   }
   return found
 }
 
-function targetBinaryCandidates() {
+function targetBinaryCandidates(profile, rustTarget) {
   const targetRoot = path.join(repositoryRoot, 'target')
   if (!fs.existsSync(targetRoot)) {
     return []
   }
+  if (rustTarget) {
+    return binaryNames().map(name =>
+      path.join(targetRoot, rustTarget, profile, name),
+    )
+  }
+  const names = binaryNames()
   return fs.readdirSync(targetRoot, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
-    .flatMap(entry => [
-      path.join(targetRoot, entry.name, 'release', 'tsp-lsp'),
-      path.join(targetRoot, entry.name, 'release', 'tsp-lsp.exe'),
-      path.join(targetRoot, entry.name, 'release', 'tsp'),
-      path.join(targetRoot, entry.name, 'release', 'tsp.exe'),
-    ])
+    .flatMap(entry =>
+      names.map(name => path.join(targetRoot, entry.name, profile, name)),
+    )
 }
 
-function resolvePackageDirectory(from, name) {
-  const require = moduleModule.createRequire(path.join(from, 'package.json'))
-  const entry = require.resolve(name)
-  let directory = path.dirname(entry)
-  while (directory !== path.dirname(directory)) {
-    const manifest = path.join(directory, 'package.json')
-    if (fs.existsSync(manifest)) {
-      const candidate = JSON.parse(fs.readFileSync(manifest, 'utf8'))
-      if (candidate.name === name) {
-        return directory
-      }
-    }
-    directory = path.dirname(directory)
-  }
-  throw new Error(`Unable to locate the package directory for ${name}`)
-}
-
-function formatError(error) {
-  return error instanceof Error ? error.message : String(error)
+function binaryNames() {
+  return ['tsp-lsp', 'tsp-lsp.exe']
 }
 
 function isFile(candidate) {
@@ -298,13 +117,6 @@ function isFile(candidate) {
   catch {
     return false
   }
-}
-
-function isWasiPackage(name) {
-  return (
-    name === 'tsp-native-wasm32-wasi'
-    || name === 'tsp-native-wasm32-wasip1'
-  )
 }
 
 function assertNoStdlibRuntimeImports(directory) {

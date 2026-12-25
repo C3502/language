@@ -9,14 +9,12 @@
 - `packages/vscode` 负责 VS Code 集成和扩展生命周期。
 - `packages/language-server` 只负责启动并代理 `crates/tsp-lsp`。
 - `crates/tsp-lsp` 是唯一的 LSP 协议和编辑器分析实现，底层复用
-  `crates/tsp-core`。
-- `extension.browser.mjs` 和 `browser-worker.mjs` 为 VS Code Web 提供浏览器入口，
-  在模块 Worker 中运行 WASI 编译的 Rust LSP，并使用 `tsp://` 虚拟 URI 映射工作区文件。
-- `tsp-native` 仍作为编译器运行时依赖随 VSIX 打包。
+  `crates/tsp-syntax`、`crates/tsp-sema`、`crates/tsp-ir` 与
+  `crates/tsp-diagnostics`。
 
 ## 开发
 
-扩展运行时最低要求 VS Code 1.101（扩展宿主 Node.js 22.15.1），WASI 回退要求
+扩展运行时最低要求 VS Code 1.101（扩展宿主 Node.js 22.15.1），要求
 Node.js 22.13+。仓库构建工具 Vite+ 支持 Node `^22.18.0`、`^24.11.0` 或
 `>=26.0.0`；CI 使用 Node 24。
 
@@ -33,7 +31,6 @@ pnpm exec vp run vscode:prepare
 语言服务器可执行文件可用 `TSP_LANGUAGE_SERVER_PATH`、`TSP_LSP_PATH` 或
 `tsp.server.path` 覆盖；不设置时使用扩展内的
 `server/language-server/bin.cjs`，再由该启动器运行同目录的 Rust 二进制。
-VS Code Web 不启动 Node 子进程，扩展会加载同一份 Rust LSP 的 WASI 版本。
 
 工作区根目录的 `tspconfig.json` / `tspconfig.jsonc` 可以为
 `platform`、`architecture` 和 `evaluation` 提供项目级默认值；VS Code 的
@@ -93,34 +90,20 @@ pnpm exec vp run tsp-vscode#package
 ```
 
 产物为当前宿主平台的 `packages/vscode/tsp-vscode-<target>.vsix`，包含
-`dist/extension.cjs`、Rust LSP 启动薄层和 Rust LSP 二进制、`tsp-native` 根加载器、
-`tsp-native-<platform>` 原生包、`tsp-native-wasm32-wasi`、
-`tsp-native-wasm32-wasip1` 以及 WASI 运行时依赖。
+`dist/extension.cjs`、Rust LSP 启动薄层、Rust LSP 二进制（`tsp-lsp`）以及随包
+复制的标准库 `.d.tsp` 文件。
 
-VS Code Web 版本使用下面的任务打包：
-
-```bash
-pnpm exec vp run tsp-vscode#package:web
-```
-
-产物为 `packages/vscode/tsp-vscode-web.vsix`。它包含
-`dist/extension.browser.mjs`、`dist/browser-worker.mjs` 和
-`dist/tsp-native.wasm32-wasip1.wasm`，不包含 Node 语言服务器目录或原生 `.node`
-绑定。
-
-CI 会为每个平台生成带 `TargetPlatform` 的独立 VSIX。先准备目标平台的原生包和
-WASI 包，再执行：
+CI 会为每个平台生成带 `TargetPlatform` 的独立 VSIX。将对应平台的 `tsp-lsp`
+放入 `target/<rust-target>/release` 后执行：
 
 ```bash
 pnpm exec vp run tsp-vscode#package:platform \
-  --platform tsp-native-darwin-arm64 \
   --target darwin-arm64
 ```
 
 目前覆盖 `darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64`、
 `linux-armhf`、`alpine-x64`、`alpine-arm64`、`win32-x64` 和 `win32-arm64`。
-输出文件名为
-`tsp-vscode-<target>.vsix`，每个包只携带对应原生绑定和两种 WASI 回退。
+输出文件名为 `tsp-vscode-<target>.vsix`。
 
-GitHub Actions 的 `.github/workflows/CI.yml` 会并行构建 napi 支持的原生/WASI
-目标，测试绑定，再为上述九个平台和 Web 平台分别打包并上传 VSIX artifact。
+GitHub Actions 的 `.github/workflows/CI.yml` 会并行构建各目标平台的 `tsp` 与
+`tsp-lsp`，再为上述九个平台分别打包并上传 VSIX artifact。

@@ -6,22 +6,9 @@ import process from 'node:process'
 import url from 'node:url'
 
 const testRoot = path.dirname(url.fileURLToPath(import.meta.url))
-const bundlePath = path.resolve(testRoot, '..', 'dist', 'extension.cjs')
-const browserBundlePath = path.resolve(
-  testRoot,
-  '..',
-  'dist',
-  'extension.browser.mjs',
-)
-const workerBundlePath = path.resolve(
-  testRoot,
-  '..',
-  'dist',
-  'browser-worker.mjs',
-)
+const packageRoot = path.resolve(testRoot, '..')
+const bundlePath = path.join(packageRoot, 'dist', 'extension.cjs')
 const source = fs.readFileSync(bundlePath, 'utf8')
-const browserSource = fs.readFileSync(browserBundlePath, 'utf8')
-const workerSource = fs.readFileSync(workerBundlePath, 'utf8')
 const builtins = new Set(moduleModule.builtinModules)
 const runtimeDependencies = new Set()
 
@@ -48,22 +35,51 @@ process.stdout.write(
   '[extension-bundle] no packaged runtime dependencies outside vscode\n',
 )
 
-assert.doesNotMatch(browserSource, /node:(?:fs|path|process|child_process)/u)
-assert.doesNotMatch(browserSource, /vscode-languageclient\/node/u)
-assert.doesNotMatch(browserSource, /from ['"]jsonc-parser/u)
-assert.match(browserSource, /new Worker\(new URL\(["']\.\/browser-worker\.mjs/u)
+for (const removed of [
+  'extension.browser.mjs',
+  'browser-worker.mjs',
+  'tsp-native.wasm32-wasip1.wasm',
+]) {
+  assert.equal(
+    fs.existsSync(path.join(packageRoot, 'dist', removed)),
+    false,
+    `${removed} must not be produced by the Node-only extension build`,
+  )
+}
 
-assert.doesNotMatch(workerSource, /^\s*import\s.+from ['"][^./]/mu)
-assert.doesNotMatch(workerSource, /require\(["'][^./]/u)
-assert.match(
-  workerSource,
-  /new URL\(["']\.\/tsp-native\.wasm32-wasip1\.wasm["'], import\.meta\.url\)/u,
+const serverRoot = path.join(packageRoot, 'server')
+assert.equal(
+  fs.existsSync(path.join(serverRoot, 'native')),
+  false,
+  'the bundled server must not contain legacy native bindings',
 )
+
+const languageServerRoot = path.join(serverRoot, 'language-server')
 assert.ok(
-  fs.existsSync(path.resolve(testRoot, '..', 'dist', 'tsp-native.wasm32-wasip1.wasm')),
-  'the browser WASM asset must be next to the worker bundle',
+  fs.statSync(path.join(languageServerRoot, 'bin.cjs')).isFile(),
+  'the bundled language-server launcher must exist',
 )
+
+const lspBinaryName = process.platform === 'win32' ? 'tsp-lsp.exe' : 'tsp-lsp'
+const lspBinary = path.join(languageServerRoot, lspBinaryName)
+const lspStat = fs.statSync(lspBinary)
+assert.ok(lspStat.isFile() && lspStat.size > 0, 'the bundled tsp-lsp must exist')
+
+for (const relative of [
+  'stdlib/std/index.d.tsp',
+  'stdlib/std/collections.d.tsp',
+  'stdlib/std/operator.d.tsp',
+]) {
+  const file = path.join(languageServerRoot, relative)
+  const stat = fs.lstatSync(file)
+  assert.equal(
+    stat.isSymbolicLink(),
+    false,
+    `${relative} must be copied as a real file, not a symlink`,
+  )
+  assert.ok(stat.isFile() && stat.size > 0, `${relative} must be non-empty`)
+}
 
 process.stdout.write(
-  '[extension-bundle] browser entry and worker are self-contained\n',
+  '[extension-bundle] Node extension and bundled language server are self-contained\n',
 )

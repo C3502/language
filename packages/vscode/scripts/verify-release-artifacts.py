@@ -20,7 +20,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_MANIFEST = REPO_ROOT / ".github" / "release-artifacts.json"
-NATIVE_PACKAGE_ROOT = REPO_ROOT / "packages" / "native" / "npm"
 
 
 @dataclass(frozen=True)
@@ -28,7 +27,6 @@ class TargetSpec:
     family: str
     format: str
     archs: tuple[str, ...]
-    npm_dir: str
     glibc: str | None = None
     static_required: bool = False
     crt_static: bool = False
@@ -37,62 +35,56 @@ class TargetSpec:
 
 TARGETS: dict[str, TargetSpec] = {
     "aarch64-apple-darwin": TargetSpec(
-        "darwin", "macho", ("arm64",), "darwin-arm64"
+        "darwin", "macho", ("arm64",)
     ),
     "x86_64-apple-darwin": TargetSpec(
-        "darwin", "macho", ("x86_64",), "darwin-x64"
+        "darwin", "macho", ("x86_64",)
     ),
     "universal-apple-darwin": TargetSpec(
         "darwin",
         "macho-universal",
         ("x86_64", "arm64"),
-        "darwin-universal",
     ),
     "x86_64-pc-windows-msvc": TargetSpec(
-        "windows", "pe", ("x86_64",), "win32-x64-msvc", crt_static=True
+        "windows", "pe", ("x86_64",), crt_static=True
     ),
     "x86_64-pc-windows-gnu": TargetSpec(
-        "windows", "pe", ("x86_64",), "win32-x64-gnu", crt_static=True
+        "windows", "pe", ("x86_64",), crt_static=True
     ),
     "aarch64-pc-windows-msvc": TargetSpec(
-        "windows", "pe", ("arm64",), "win32-arm64-msvc", crt_static=True
+        "windows", "pe", ("arm64",), crt_static=True
     ),
     "i686-pc-windows-msvc": TargetSpec(
-        "windows", "pe", ("x86",), "win32-ia32-msvc", crt_static=True
+        "windows", "pe", ("x86",), crt_static=True
     ),
     "x86_64-unknown-linux-gnu": TargetSpec(
         "linux",
         "elf",
         ("x86_64",),
-        "linux-x64-gnu",
         glibc="2.17",
     ),
     "aarch64-unknown-linux-gnu": TargetSpec(
         "linux",
         "elf",
         ("arm64",),
-        "linux-arm64-gnu",
         glibc="2.17",
     ),
     "armv7-unknown-linux-gnueabihf": TargetSpec(
         "linux",
         "elf",
         ("arm",),
-        "linux-arm-gnueabihf",
         glibc="2.17",
     ),
     "powerpc64le-unknown-linux-gnu": TargetSpec(
         "linux",
         "elf",
         ("ppc64le",),
-        "linux-ppc64-gnu",
         glibc="2.19",
     ),
     "s390x-unknown-linux-gnu": TargetSpec(
         "linux",
         "elf",
         ("s390x",),
-        "linux-s390x-gnu",
         glibc="2.17",
         big_endian=True,
     ),
@@ -100,59 +92,53 @@ TARGETS: dict[str, TargetSpec] = {
         "linux",
         "elf",
         ("riscv64",),
-        "linux-riscv64-gnu",
         glibc="2.34",
     ),
     "loongarch64-unknown-linux-gnu": TargetSpec(
         "linux",
         "elf",
         ("loongarch64",),
-        "linux-loong64-gnu",
         glibc="2.36",
     ),
     "x86_64-unknown-linux-musl": TargetSpec(
         "linux",
         "elf",
         ("x86_64",),
-        "linux-x64-musl",
         static_required=True,
     ),
     "aarch64-unknown-linux-musl": TargetSpec(
         "linux",
         "elf",
         ("arm64",),
-        "linux-arm64-musl",
         static_required=True,
     ),
     "armv7-unknown-linux-musleabihf": TargetSpec(
         "linux",
         "elf",
         ("arm",),
-        "linux-arm-musleabihf",
         static_required=True,
     ),
     "x86_64-unknown-freebsd": TargetSpec(
-        "freebsd", "elf", ("x86_64",), "freebsd-x64"
+        "freebsd", "elf", ("x86_64",)
     ),
     "aarch64-unknown-freebsd": TargetSpec(
-        "freebsd", "elf", ("arm64",), "freebsd-arm64"
+        "freebsd", "elf", ("arm64",)
     ),
     "aarch64-linux-android": TargetSpec(
-        "android", "elf", ("arm64",), "android-arm64"
+        "android", "elf", ("arm64",)
     ),
     "armv7-linux-androideabi": TargetSpec(
-        "android", "elf", ("arm",), "android-arm-eabi"
+        "android", "elf", ("arm",)
     ),
     "aarch64-unknown-linux-ohos": TargetSpec(
-        "ohos", "elf", ("arm64",), "openharmony-arm64"
+        "ohos", "elf", ("arm64",)
     ),
     "x86_64-unknown-linux-ohos": TargetSpec(
-        "ohos", "elf", ("x86_64",), "openharmony-x64"
+        "ohos", "elf", ("x86_64",)
     ),
-    "wasm32-wasip1-threads": TargetSpec("wasi", "wasm", ("wasm32",), "wasm32-wasi"),
-    "wasm32-wasip1": TargetSpec("wasi", "wasm", ("wasm32",), "wasm32-wasip1"),
+    "wasm32-wasip1-threads": TargetSpec("wasi", "wasm", ("wasm32",)),
+    "wasm32-wasip1": TargetSpec("wasi", "wasm", ("wasm32",)),
 }
-
 
 RELEASE_TARGETS = (
     "aarch64-apple-darwin",
@@ -214,45 +200,17 @@ CLI_CROSS_ONLY_TARGETS = (
 )
 
 
-VSIX_PLATFORMS: dict[str, tuple[str, str]] = {
-    "darwin-arm64": (
-        "aarch64-apple-darwin",
-        "tsp-native-darwin-arm64",
-    ),
-    "darwin-x64": (
-        "x86_64-apple-darwin",
-        "tsp-native-darwin-x64",
-    ),
-    "linux-x64": (
-        "x86_64-unknown-linux-gnu",
-        "tsp-native-linux-x64-gnu",
-    ),
-    "linux-arm64": (
-        "aarch64-unknown-linux-gnu",
-        "tsp-native-linux-arm64-gnu",
-    ),
-    "linux-armhf": (
-        "armv7-unknown-linux-gnueabihf",
-        "tsp-native-linux-arm-gnueabihf",
-    ),
-    "alpine-x64": (
-        "x86_64-unknown-linux-musl",
-        "tsp-native-linux-x64-musl",
-    ),
-    "alpine-arm64": (
-        "aarch64-unknown-linux-musl",
-        "tsp-native-linux-arm64-musl",
-    ),
-    "win32-x64": (
-        "x86_64-pc-windows-msvc",
-        "tsp-native-win32-x64-msvc",
-    ),
-    "win32-arm64": (
-        "aarch64-pc-windows-msvc",
-        "tsp-native-win32-arm64-msvc",
-    ),
+VSIX_PLATFORMS: dict[str, str] = {
+    "darwin-arm64": "aarch64-apple-darwin",
+    "darwin-x64": "x86_64-apple-darwin",
+    "linux-x64": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu",
+    "linux-armhf": "armv7-unknown-linux-gnueabihf",
+    "alpine-x64": "x86_64-unknown-linux-musl",
+    "alpine-arm64": "aarch64-unknown-linux-musl",
+    "win32-x64": "x86_64-pc-windows-msvc",
+    "win32-arm64": "aarch64-pc-windows-msvc",
 }
-
 
 WINDOWS_CRT_IMPORTS = re.compile(
     r"^(?:vcruntime|msvcp|ucrtbase|api-ms-win-crt|concrt|vccorlib|"
@@ -318,7 +276,7 @@ class Verifier:
             self.error(f"{self.manifest_path}: root must be an object")
             return {}
 
-        expected_keys = {"cli", "napi", "support", "vsix"}
+        expected_keys = {"cli", "vsix"}
         if set(manifest) != expected_keys:
             self.error(
                 f"{self.manifest_path}: expected keys {sorted(expected_keys)}, "
@@ -327,8 +285,7 @@ class Verifier:
 
         for kind, expected, prefix in (
             ("cli", len(RELEASE_TARGETS), "tsp-cli-"),
-            ("napi", len(RELEASE_TARGETS), "bindings-"),
-            ("vsix", 10, "vsix-"),
+            ("vsix", len(VSIX_PLATFORMS), "vsix-"),
         ):
             value = manifest.get(kind)
             if not isinstance(value, list):
@@ -348,10 +305,6 @@ class Verifier:
                 ):
                     self.error(f"{kind}: invalid artifact name {name!r}")
 
-        support = manifest.get("support")
-        if not isinstance(support, list) or support != ["tsp-native-loader"]:
-            self.error("support must contain only tsp-native-loader")
-
         return manifest
 
     def verify_manifest(self) -> None:
@@ -360,11 +313,7 @@ class Verifier:
             return
 
         expected_cli = {f"tsp-cli-{target}" for target in RELEASE_TARGETS}
-        expected_napi = {f"bindings-{target}" for target in RELEASE_TARGETS}
-        expected_vsix = {
-            *{f"vsix-{target}" for target in VSIX_PLATFORMS},
-            "vsix-web",
-        }
+        expected_vsix = {f"vsix-{target}" for target in VSIX_PLATFORMS}
         self.require(len(RELEASE_TARGETS) == 25, "release target table must contain 25 targets")
         self.require(
             len(set(RELEASE_TARGETS)) == len(RELEASE_TARGETS),
@@ -396,11 +345,13 @@ class Verifier:
             {"wasm32-wasip1-threads", "wasm32-wasip1"} <= set(RELEASE_TARGETS),
             "release target table must include both WASI targets",
         )
-        self.require(len(VSIX_PLATFORMS) == 9, "native VSIX target table must contain 9 platforms")
+        self.require(
+            len(VSIX_PLATFORMS) == 9,
+            "VSIX target table must contain 9 platforms",
+        )
 
         for kind, expected in (
             ("cli", expected_cli),
-            ("napi", expected_napi),
             ("vsix", expected_vsix),
         ):
             actual = set(manifest.get(kind, []))
@@ -422,13 +373,9 @@ class Verifier:
             return
         self.verify_manifest()
 
-        support = manifest.get("support")
-        support_names = support if isinstance(support, list) else []
         expected = {
             *manifest.get("cli", []),
-            *manifest.get("napi", []),
             *manifest.get("vsix", []),
-            *support_names,
         }
         actual = {entry.name for entry in root.iterdir() if entry.is_dir()}
         missing = sorted(expected - actual)
@@ -444,11 +391,14 @@ class Verifier:
             target = artifact.removeprefix("tsp-cli-")
             directory = root / artifact
             filename = cli_filename(target)
+            lsp_name = lsp_filename(target)
+            expected_entries = sorted([filename, lsp_name])
             if directory.is_dir():
                 entries = sorted(entry.name for entry in directory.iterdir())
-                if entries != [filename]:
+                if entries != expected_entries:
                     self.error(
-                        f"{artifact}: expected only {filename}, got {entries}"
+                        f"{artifact}: expected only {expected_entries}, "
+                        f"got {entries}"
                     )
             path = directory / filename
             self.verify_binary(
@@ -458,10 +408,14 @@ class Verifier:
                 check_glibc=True,
                 cli=True,
             )
-
-        for artifact in manifest.get("napi", []):
-            target = artifact.removeprefix("bindings-")
-            self.verify_napi_directory(root / artifact, target, artifact)
+            lsp_path = directory / lsp_name
+            self.verify_binary(
+                lsp_path,
+                target,
+                f"{artifact}/{lsp_path.name}",
+                check_glibc=True,
+                expected_name=lsp_name,
+            )
 
         for artifact in manifest.get("vsix", []):
             directory = root / artifact
@@ -477,9 +431,6 @@ class Verifier:
                 self.error(f"{artifact}: expected exactly one .vsix, got {len(files)}")
                 continue
             self.verify_vsix(files[0], artifact.removeprefix("vsix-"))
-
-        loader = root / "tsp-native-loader" / "binding.cjs"
-        self.verify_nonempty(loader, "tsp-native-loader/binding.cjs")
 
     def verify_staged(self, root: Path, require_checksum: bool) -> None:
         manifest = self.load_manifest()
@@ -510,12 +461,6 @@ class Verifier:
                 self.verify_cli_zip(archive_path, target, artifact)
             else:
                 self.verify_cli_tar(archive_path, target, artifact)
-
-        for artifact in manifest.get("napi", []):
-            archive_path = root / f"{artifact}.tar.gz"
-            target = artifact.removeprefix("bindings-")
-            if archive_path.is_file():
-                self.verify_napi_archive(archive_path, target, artifact)
 
         for artifact in manifest.get("vsix", []):
             target = artifact.removeprefix("vsix-")
@@ -610,169 +555,79 @@ class Verifier:
                 self.error(f"{label}: checksum mismatch for {filename}")
 
     def verify_cli_zip(self, path: Path, target: str, label: str) -> None:
+        filenames = ["tsp.exe", "tsp-lsp.exe"]
         try:
             with zipfile.ZipFile(path) as archive:
                 names = archive.namelist()
-                if names != ["tsp.exe"]:
+                if sorted(names) != sorted(filenames):
                     self.error(f"{label}: unexpected ZIP contents: {names}")
                     return
                 if archive.testzip() is not None:
                     self.error(f"{label}: corrupt ZIP payload")
                     return
                 with tempfile.TemporaryDirectory() as temporary:
-                    binary = Path(temporary) / "tsp.exe"
-                    binary.write_bytes(archive.read("tsp.exe"))
-                    self.verify_binary(
-                        binary,
-                        target,
-                        f"{label}/tsp.exe",
-                        check_glibc=True,
-                        cli=True,
-                        expected_name="tsp.exe",
-                    )
+                    for filename in filenames:
+                        binary = Path(temporary) / filename
+                        binary.write_bytes(archive.read(filename))
+                        self.verify_binary(
+                            binary,
+                            target,
+                            f"{label}/{filename}",
+                            check_glibc=True,
+                            cli=filename == "tsp.exe",
+                            expected_name=filename,
+                        )
         except (OSError, zipfile.BadZipFile) as error:
             self.error(f"{label}: cannot read ZIP: {error}")
 
     def verify_cli_tar(self, path: Path, target: str, label: str) -> None:
-        filename = "tsp" if target == "universal-apple-darwin" else cli_filename(target)
+        if target.startswith("wasm32-wasi"):
+            filenames = ["tsp.wasm", "tsp-lsp.wasm"]
+        else:
+            filenames = ["tsp", "tsp-lsp"]
         try:
             with tarfile.open(path, "r:gz") as archive:
                 members = archive.getmembers()
-                if [member.name for member in members] != [filename]:
+                if sorted(member.name for member in members) != sorted(filenames):
                     self.error(
                         f"{label}: unexpected tar contents: "
                         f"{[member.name for member in members]}"
                     )
                     return
-                member = members[0]
-                if not member.isfile():
-                    self.error(f"{label}: {filename} is not a regular file")
-                    return
-                if filename != "tsp.wasm" and (member.mode & 0o111) == 0:
-                    self.error(f"{label}: {filename} is not executable")
-                    return
-                extracted = archive.extractfile(member)
-                if extracted is None:
-                    self.error(f"{label}: cannot extract {filename}")
-                    return
+                by_name = {member.name: member for member in members}
                 with tempfile.TemporaryDirectory() as temporary:
-                    binary = Path(temporary) / filename
-                    binary.write_bytes(extracted.read())
-                    self.verify_binary(
-                        binary,
-                        target,
-                        f"{label}/{filename}",
-                        check_glibc=True,
-                        cli=True,
-                        expected_name=filename,
-                    )
-        except (OSError, tarfile.TarError) as error:
-            self.error(f"{label}: cannot read tar.gz: {error}")
-
-    def verify_napi_archive(self, path: Path, target: str, label: str) -> None:
-        try:
-            with tempfile.TemporaryDirectory() as temporary:
-                extracted = Path(temporary)
-                with tarfile.open(path, "r:gz") as archive:
-                    for member in archive.getmembers():
-                        if member.name == ".":
-                            continue
-                        normalized = member.name.removeprefix("./")
-                        if not normalized or normalized.startswith("/"):
-                            self.error(f"{label}: unsafe archive member {member.name!r}")
-                            return
-                        if ".." in Path(normalized).parts:
-                            self.error(f"{label}: unsafe archive member {member.name!r}")
-                            return
-                        if member.isdir():
-                            (extracted / normalized).mkdir(parents=True, exist_ok=True)
-                            continue
+                    for filename in filenames:
+                        member = by_name[filename]
                         if not member.isfile():
+                            self.error(f"{label}: {filename} is not a regular file")
                             continue
-                        source = archive.extractfile(member)
-                        if source is None:
-                            self.error(f"{label}: cannot extract {member.name}")
-                            return
-                        destination = extracted / normalized
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        destination.write_bytes(source.read())
-                self.verify_napi_directory(extracted, target, label)
+                        if not filename.endswith(".wasm") and (member.mode & 0o111) == 0:
+                            self.error(f"{label}: {filename} is not executable")
+                            continue
+                        extracted = archive.extractfile(member)
+                        if extracted is None:
+                            self.error(f"{label}: cannot extract {filename}")
+                            continue
+                        binary = Path(temporary) / filename
+                        binary.write_bytes(extracted.read())
+                        self.verify_binary(
+                            binary,
+                            target,
+                            f"{label}/{filename}",
+                            check_glibc=True,
+                            cli=filename in {"tsp", "tsp.exe", "tsp.wasm"},
+                            expected_name=filename,
+                        )
         except (OSError, tarfile.TarError) as error:
             self.error(f"{label}: cannot read tar.gz: {error}")
-
-    def verify_napi_directory(self, directory: Path, target: str, label: str) -> None:
-        if not directory.is_dir():
-            self.error(f"{label}: missing artifact directory {directory}")
-            return
-        if target == "wasm32-wasip1-threads":
-            npm_dir = "wasm32-wasi"
-            wasm_name = "tsp-native.wasm32-wasi.wasm"
-        elif target == "wasm32-wasip1":
-            npm_dir = "wasm32-wasip1"
-            wasm_name = "tsp-native.wasm32-wasip1.wasm"
-        else:
-            spec = TARGETS.get(target)
-            if spec is None:
-                self.error(f"{label}: unknown napi target {target}")
-                return
-            npm_dir = spec.npm_dir
-            package = load_package_manifest(NATIVE_PACKAGE_ROOT / npm_dir)
-            if package is None:
-                return
-            main = package.get("main")
-            if not isinstance(main, str) or not main.endswith(".node"):
-                self.error(f"{label}: package main is not a .node file: {main!r}")
-                return
-            node_files = sorted(
-                entry
-                for entry in directory.iterdir()
-                if entry.is_file() and entry.suffix == ".node"
-            )
-            if [entry.name for entry in node_files] != [main]:
-                self.error(
-                    f"{label}: expected exactly {main}, got "
-                    f"{[entry.name for entry in node_files]}"
-                )
-                return
-            self.verify_binary(
-                directory / main,
-                target,
-                f"{label}/{main}",
-                check_glibc=spec.glibc is not None,
-            )
-            return
-
-        package = load_package_manifest(NATIVE_PACKAGE_ROOT / npm_dir)
-        if package is None:
-            return
-        main = package.get("main")
-        if not isinstance(main, str) or not main.endswith(".cjs"):
-            self.error(f"{label}: WASI package main is not a .cjs file: {main!r}")
-        else:
-            self.verify_nonempty(directory / main, f"{label}/{main}")
-        self.verify_wasm(directory / wasm_name, f"{label}/{wasm_name}")
-        if not any(directory.glob("*.node")):
-            return
-        self.error(f"{label}: WASI artifact must not contain native .node files")
 
     def verify_vsix(self, path: Path, target: str) -> None:
-        if target == "web":
-            self.verify_web_vsix(path)
-            return
-        mapping = VSIX_PLATFORMS.get(target)
-        if mapping is None:
+        rust_target = VSIX_PLATFORMS.get(target)
+        if rust_target is None:
             self.error(f"{path}: unknown VSIX target {target!r}")
             return
-        rust_target, package_name = mapping
         spec = TARGETS[rust_target]
-        package = load_package_manifest(NATIVE_PACKAGE_ROOT / spec.npm_dir)
-        if package is None:
-            return
-        native_binary = package.get("main")
-        if not isinstance(native_binary, str) or not native_binary.endswith(".node"):
-            self.error(f"{path}: invalid native package main {native_binary!r}")
-            return
-
+        lsp_name = lsp_filename(rust_target)
         try:
             with zipfile.ZipFile(path) as archive:
                 if archive.testzip() is not None:
@@ -790,24 +645,20 @@ class Verifier:
                         f"{', '.join(transaction_files)}"
                     )
 
-                server_chunks = sorted(
+                server_scripts = sorted(
                     name
                     for name in names
                     if re.fullmatch(
-                        r"extension/server/language-server/server-[^/]+\.cjs",
+                        r"extension/server/language-server/[^/]+\.(?:cjs|mjs|js)",
                         name,
                     )
                 )
-                if len(server_chunks) != 1:
-                    self.error(
-                        f"{path}: expected exactly one language-server chunk, "
-                        f"got {server_chunks}"
-                    )
-                elif b"@tsp/stdlib" in archive.read(server_chunks[0]):
-                    self.error(
-                        f"{path}: {server_chunks[0]} still requires "
-                        "@tsp/stdlib at runtime"
-                    )
+                for script in server_scripts:
+                    if b"@tsp/stdlib" in archive.read(script):
+                        self.error(
+                            f"{path}: {script} still requires "
+                            "@tsp/stdlib at runtime"
+                        )
 
                 required = {
                     "extension.vsixmanifest",
@@ -817,6 +668,7 @@ class Verifier:
                     "extension/language-configuration.json",
                     "extension/syntaxes/tsp.tmLanguage.json",
                     "extension/server/language-server/bin.cjs",
+                    f"extension/server/language-server/{lsp_name}",
                     "extension/server/language-server/stdlib/std/index.d.tsp",
                     "extension/server/language-server/stdlib/std/operator.d.tsp",
                     "extension/server/language-server/stdlib/std/collections.d.tsp",
@@ -826,21 +678,31 @@ class Verifier:
                     "extension/server/language-server/stdlib/std/encoding.d.tsp",
                     "extension/server/language-server/stdlib/std/ast.d.tsp",
                     "extension/server/language-server/stdlib/std/process.d.tsp",
-                    "extension/server/native/binding.cjs",
-                    "extension/server/native/index.cjs",
-                    "extension/server/native/package.json",
-                    f"extension/server/native/node_modules/{package_name}/{native_binary}",
-                    "extension/server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasm32-wasi.wasm",
-                    "extension/server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasi.cjs",
-                    "extension/server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasm32-wasip1.wasm",
-                    "extension/server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasip1.cjs",
-                    "extension/server/native/node_modules/@napi-rs/wasm-runtime/package.json",
-                    "extension/server/native/node_modules/@emnapi/core/package.json",
-                    "extension/server/native/node_modules/@emnapi/runtime/package.json",
                 }
                 missing = sorted(required - names)
                 if missing:
                     self.error(f"{path}: missing files: {', '.join(missing)}")
+
+                unexpected_server = sorted(
+                    name
+                    for name in names
+                    if name.startswith("extension/server/")
+                    and not name.startswith("extension/server/language-server/")
+                )
+                if unexpected_server:
+                    self.error(
+                        f"{path}: unexpected server files: "
+                        f"{', '.join(unexpected_server)}"
+                    )
+
+                native_files = sorted(
+                    name for name in names if name.endswith(".node")
+                )
+                if native_files:
+                    self.error(
+                        f"{path}: must not contain native .node files: "
+                        f"{', '.join(native_files)}"
+                    )
 
                 manifest = archive.read("extension.vsixmanifest").decode(
                     "utf-8", errors="replace"
@@ -850,133 +712,21 @@ class Verifier:
                         f"{path}: extension.vsixmanifest does not target {target}"
                     )
 
-                platform_packages = {
-                    name.split("/")[4]
-                    for name in names
-                    if name.startswith("extension/server/native/node_modules/")
-                    and name.count("/") >= 5
-                    and name.split("/")[4].startswith("tsp-native-")
-                }
-                expected_packages = {
-                    package_name,
-                    "tsp-native-wasm32-wasi",
-                    "tsp-native-wasm32-wasip1",
-                }
-                unexpected_packages = sorted(
-                    platform_packages - expected_packages
-                )
-                if unexpected_packages:
-                    self.error(
-                        f"{path}: unexpected bundled packages: "
-                        f"{', '.join(unexpected_packages)}"
-                    )
-
-                native_files = [
-                    name for name in names if name.endswith(".node")
-                ]
-                if native_files != [
-                    f"extension/server/native/node_modules/{package_name}/{native_binary}"
-                ]:
-                    self.error(
-                        f"{path}: expected exactly one native binding, "
-                        f"got {native_files}"
-                    )
-
                 if any(name.endswith(".debug.wasm") for name in names):
                     self.error(f"{path}: contains a debug WASM artifact")
 
-                wasm_payloads = {
-                    "extension/server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasm32-wasi.wasm",
-                    "extension/server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasm32-wasip1.wasm",
-                }
-                for name in wasm_payloads & names:
-                    data = archive.read(name)
-                    if not is_wasm(data):
-                        self.error(f"{path}: {name} is not a WASM module")
-
-                if (
-                    f"extension/server/native/node_modules/{package_name}/{native_binary}"
-                    in names
-                ):
+                lsp_entry = f"extension/server/language-server/{lsp_name}"
+                if lsp_entry in names:
                     with tempfile.TemporaryDirectory() as temporary:
-                        binary = Path(temporary) / native_binary
-                        binary.write_bytes(
-                            archive.read(
-                                f"extension/server/native/node_modules/"
-                                f"{package_name}/{native_binary}"
-                            )
-                        )
+                        binary = Path(temporary) / lsp_name
+                        binary.write_bytes(archive.read(lsp_entry))
                         self.verify_binary(
                             binary,
                             rust_target,
-                            f"{path.name}/{package_name}/{native_binary}",
+                            f"{path.name}/{lsp_name}",
                             check_glibc=spec.glibc is not None,
+                            expected_name=lsp_name,
                         )
-        except (OSError, zipfile.BadZipFile) as error:
-            self.error(f"{path}: cannot read VSIX: {error}")
-
-    def verify_web_vsix(self, path: Path) -> None:
-        try:
-            with zipfile.ZipFile(path) as archive:
-                if archive.testzip() is not None:
-                    self.error(f"{path}: corrupt ZIP payload")
-                    return
-                names = set(archive.namelist())
-                required = {
-                    "extension.vsixmanifest",
-                    "[Content_Types].xml",
-                    "extension/package.json",
-                    "extension/dist/extension.browser.mjs",
-                    "extension/dist/browser-worker.mjs",
-                    "extension/dist/tsp-native.wasm32-wasip1.wasm",
-                    "extension/language-configuration.json",
-                    "extension/syntaxes/tsp.tmLanguage.json",
-                }
-                missing = sorted(required - names)
-                if missing:
-                    self.error(f"{path}: missing web files: {', '.join(missing)}")
-
-                if any(name.startswith("extension/server/") for name in names):
-                    self.error(f"{path}: web VSIX must not contain the Node language server")
-                if any(name.endswith(".node") for name in names):
-                    self.error(f"{path}: web VSIX must not contain native .node files")
-
-                if "extension.vsixmanifest" in names:
-                    manifest = archive.read("extension.vsixmanifest").decode(
-                        "utf-8", errors="replace"
-                    )
-                    if 'TargetPlatform="web"' not in manifest:
-                        self.error(f"{path}: extension.vsixmanifest does not target web")
-
-                browser_name = "extension/dist/extension.browser.mjs"
-                if browser_name in names:
-                    browser = archive.read(browser_name).decode(
-                        "utf-8", errors="replace"
-                    )
-                    if re.search(
-                        r"node:(?:fs|path|process|child_process)",
-                        browser,
-                    ):
-                        self.error(f"{path}: browser entry imports a Node builtin")
-                    if re.search(r"from ['\"]jsonc-parser", browser):
-                        self.error(f"{path}: browser entry has an external jsonc-parser import")
-
-                worker_name = "extension/dist/browser-worker.mjs"
-                if worker_name in names:
-                    worker = archive.read(worker_name).decode(
-                        "utf-8", errors="replace"
-                    )
-                    if re.search(r"^\s*import\s.+from ['\"][^./]", worker, re.MULTILINE):
-                        self.error(f"{path}: browser worker has an external import")
-                    if not re.search(
-                        r"new URL\([\"']\./tsp-native\.wasm32-wasip1\.wasm",
-                        worker,
-                    ):
-                        self.error(f"{path}: browser worker does not load the bundled WASM")
-
-                wasm_name = "extension/dist/tsp-native.wasm32-wasip1.wasm"
-                if wasm_name in names and not is_wasm(archive.read(wasm_name)):
-                    self.error(f"{path}: {wasm_name} is not a WASM module")
         except (OSError, zipfile.BadZipFile) as error:
             self.error(f"{path}: cannot read VSIX: {error}")
 
@@ -998,7 +748,7 @@ class Verifier:
             expected_name = cli_filename(target)
         if expected_name is not None and path.name != expected_name:
             self.error(
-                f"{label}: expected CLI filename {expected_name}, got {path.name}"
+                f"{label}: expected filename {expected_name}, got {path.name}"
             )
         if spec.format == "wasm":
             self.verify_wasm(path, label)
@@ -1020,7 +770,7 @@ class Verifier:
             if not magic.startswith(b"MZ"):
                 self.error(f"{label}: expected PE, got {magic[:2]!r}")
             else:
-                self.verify_pe(path, spec, label)
+                self.verify_pe(path, spec, label, target)
         elif spec.format == "macho":
             self.verify_macho(path, spec, label)
         elif spec.format == "macho-universal":
@@ -1134,7 +884,9 @@ class Verifier:
                 f"{label}: imports a GLIBC ABI marker newer than the {baseline} baseline"
             )
 
-    def verify_pe(self, path: Path, spec: TargetSpec, label: str) -> None:
+    def verify_pe(
+        self, path: Path, spec: TargetSpec, label: str, target: str
+    ) -> None:
         file_output = self.file_output(path, label)
         if file_output is None:
             return
@@ -1157,7 +909,7 @@ class Verifier:
         imports = re.findall(r"DLL Name:\s*(\S+)", output, re.IGNORECASE)
         forbidden = (
             WINDOWS_GNU_RUNTIME_IMPORTS
-            if spec.crt_static and spec.npm_dir == "win32-x64-gnu"
+            if spec.crt_static and target == "x86_64-pc-windows-gnu"
             else WINDOWS_CRT_IMPORTS
         )
         for library in imports:
@@ -1311,19 +1063,6 @@ def find_tool(*names: str) -> str | None:
     return None
 
 
-def load_package_manifest(directory: Path) -> dict[str, object] | None:
-    path = directory / "package.json"
-    try:
-        value = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as error:
-        print(f"error: cannot read {path}: {error}", file=sys.stderr)
-        return None
-    if not isinstance(value, dict):
-        print(f"error: {path} must contain a JSON object", file=sys.stderr)
-        return None
-    return value
-
-
 def match_value(text: str, pattern: str) -> str:
     match = re.search(pattern, text)
     return match.group(1).strip() if match else ""
@@ -1367,6 +1106,16 @@ def cli_filename(target: str) -> str:
     return "tsp"
 
 
+def lsp_filename(target: str) -> str:
+    if target == "universal-apple-darwin":
+        return "tsp-lsp-universal-apple-darwin"
+    if "windows" in target:
+        return "tsp-lsp.exe"
+    if target.startswith("wasm32-wasi"):
+        return "tsp-lsp.wasm"
+    return "tsp-lsp"
+
+
 def cli_archive_suffix(target: str) -> str:
     return ".zip" if "windows" in target else ".tar.gz"
 
@@ -1376,7 +1125,6 @@ def staged_release_assets(manifest: dict[str, list[str]]) -> set[str]:
     for artifact in manifest.get("cli", []):
         target = artifact.removeprefix("tsp-cli-")
         expected.add(f"{artifact}{cli_archive_suffix(target)}")
-    expected.update(f"{artifact}.tar.gz" for artifact in manifest.get("napi", []))
     expected.update(
         f"tsp-vscode-{artifact.removeprefix('vsix-')}.vsix"
         for artifact in manifest.get("vsix", [])
@@ -1392,7 +1140,12 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_MANIFEST,
         help=f"artifact manifest (default: {DEFAULT_MANIFEST})",
     )
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument(
+        "--validate-manifest",
+        action="store_true",
+        help="validate only the release artifact manifest",
+    )
+    subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("manifest", help="validate only the manifest")
 
@@ -1423,19 +1176,17 @@ def parse_args() -> argparse.Namespace:
     vsix = subparsers.add_parser("vsix", help="validate one VSIX package")
     vsix.add_argument("--target", required=True)
     vsix.add_argument("--path", type=Path, required=True)
-
-    napi = subparsers.add_parser(
-        "napi-dir", help="validate one extracted NAPI artifact directory"
-    )
-    napi.add_argument("--target", required=True)
-    napi.add_argument("--path", type=Path, required=True)
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
     verifier = Verifier(args.manifest.resolve())
-    if args.command == "manifest":
+    if args.validate_manifest:
+        verifier.verify_manifest()
+    elif args.command is None:
+        verifier.error("a subcommand or --validate-manifest is required")
+    elif args.command == "manifest":
         verifier.verify_manifest()
     elif args.command == "downloaded":
         root = args.root.resolve()
@@ -1471,10 +1222,6 @@ def main() -> int:
         )
     elif args.command == "vsix":
         verifier.verify_vsix(args.path.resolve(), args.target)
-    elif args.command == "napi-dir":
-        verifier.verify_napi_directory(
-            args.path.resolve(), args.target, str(args.path)
-        )
     else:
         raise AssertionError(args.command)
 

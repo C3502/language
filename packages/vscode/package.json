@@ -15,7 +15,6 @@
     "Linters"
   ],
   "main": "./dist/extension.cjs",
-  "browser": "./dist/extension.browser.mjs",
   "engines": {
     "vscode": "^1.101.0",
     "node": ">=22.13.0"
@@ -31,7 +30,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true,
-      "description": "The TSP extension runs the Rust language server in the extension host or a browser worker."
+      "description": "The TSP extension runs the Rust language server in the extension host."
     },
     "virtualWorkspaces": true
   },
@@ -55,6 +54,21 @@
         "language": "tsp",
         "scopeName": "source.tsp",
         "path": "./syntaxes/tsp.tmLanguage.json"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "tsp",
+        "scopes": {
+          "enum.defaultLibrary": [
+            "support.type.enum.tsp",
+            "support.type"
+          ],
+          "namespace.defaultLibrary": [
+            "support.class.namespace.tsp",
+            "support.class"
+          ]
+        }
       }
     ],
     "commands": [

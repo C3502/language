@@ -33,11 +33,13 @@ export default defineConfig({
         cache: false,
       },
       'rust:cli:build': {
-        command: 'cargo build --locked --release -p tsp-cli --bin tsp',
+        command:
+          'cargo build --locked --release -p tsp-cli -p tsp-lsp --bin tsp --bin tsp-lsp',
         cache: false,
       },
       'rust:cli:build:zig': {
-        command: 'cargo zigbuild --locked --release -p tsp-cli --bin tsp',
+        command:
+          'cargo zigbuild --locked --release -p tsp-cli -p tsp-lsp --bin tsp --bin tsp-lsp',
         cache: false,
       },
       'rust:clippy': 'cargo clippy --workspace --all-targets -- -D warnings',

@@ -6,23 +6,11 @@
   "description": "Thin stdio launcher for the Rust TSP language server.",
   "exports": {
     ".": {
-      "browser": {
-        "types": "./dist/browser.d.mts",
-        "default": "./dist/browser.mjs"
-      },
       "types": "./dist/index.d.cts",
       "node": "./dist/index.cjs",
       "default": "./dist/index.cjs"
     },
-    "./bin": "./dist/bin.cjs",
-    "./browser": {
-      "types": "./dist/browser.d.mts",
-      "default": "./dist/browser.mjs"
-    },
-    "./browser-worker": {
-      "types": "./dist/browser-worker.d.mts",
-      "default": "./dist/browser-worker.mjs"
-    }
+    "./bin": "./dist/bin.cjs"
   },
   "main": "./dist/index.cjs",
   "types": "./dist/index.d.cts",

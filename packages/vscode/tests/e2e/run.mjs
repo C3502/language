@@ -92,7 +92,6 @@ async function main() {
         TSP_E2E: '1',
         TSP_E2E_INSTALLED_DIR: installVsix ? path.resolve(profileRoot, 'extensions') : '',
         TSP_LANGUAGE_SERVER_PATH: '',
-        TSP_NATIVE_MODULE: '',
         TSP_STDLIB_DIR: '',
       },
       launchArgs,
@@ -136,11 +135,13 @@ async function resolveVSCodeExecutable() {
 }
 
 function verifyBuildArtifacts() {
+  const lspBinaryName = process.platform === 'win32' ? 'tsp-lsp.exe' : 'tsp-lsp'
   const required = [
     'package.json',
     'dist/extension.cjs',
     'server/language-server/bin.cjs',
-    'server/native/index.cjs',
+    `server/language-server/${lspBinaryName}`,
+    'server/language-server/stdlib/std/index.d.tsp',
   ]
   const missing = required.filter(
     relative => !fs.existsSync(path.join(extensionPath, relative)),

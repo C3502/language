@@ -1,8 +1,5 @@
 import { defineConfig } from 'vite-plus'
 
-const BROWSER_BUILD_COMMAND
-  = 'vp pack src/extension.browser.ts --format esm --platform browser --out-dir dist --no-clean --sourcemap && vp pack src/browser-worker.ts --format esm --platform browser --target esnext --out-dir dist --no-clean --sourcemap --no-dts && node scripts/copy-browser-assets.mjs'
-
 export default defineConfig({
   pack: {
     entry: {
@@ -26,14 +23,6 @@ export default defineConfig({
         command: 'vp pack',
         dependsOn: ['tsp-language-server#build'],
       },
-      'build:browser': {
-        command: BROWSER_BUILD_COMMAND,
-        dependsOn: ['build', 'tsp-language-server#build:browser'],
-      },
-      'build:browser:bundle': {
-        command: BROWSER_BUILD_COMMAND,
-        dependsOn: ['build'],
-      },
       'watch': 'vp pack --watch',
       'check': 'tsc --noEmit',
       'test': {
@@ -45,7 +34,7 @@ export default defineConfig({
           'vp test run tests/config.test.ts',
           'node tests/server-smoke.mjs',
         ],
-        dependsOn: ['build', 'build:browser', 'bundle'],
+        dependsOn: ['build', 'bundle'],
       },
       'test:server': {
         command: 'node tests/server-smoke.mjs',
@@ -86,11 +75,7 @@ export default defineConfig({
       },
       'package:platform': {
         command: 'node scripts/package-vsix.mjs',
-        dependsOn: ['build:browser:bundle', 'tsp-language-server#build'],
-      },
-      'package:web': {
-        command: 'node scripts/package-vsix.mjs --target web',
-        dependsOn: ['build:browser'],
+        dependsOn: ['build', 'tsp-language-server#build'],
       },
     },
   },

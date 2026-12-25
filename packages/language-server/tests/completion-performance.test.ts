@@ -3,7 +3,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 import { afterText, LspSession } from './lsp-harness'
 
-const EXAMPLE = path.resolve(__dirname, '../../../crates/tsp-core/examples/test.tsp')
+const EXAMPLE = path.resolve(__dirname, '../../../examples/hello.tsp')
 const AST = path.resolve(__dirname, '../../../stdlib/std/ast.d.tsp')
 
 function median(values: number[]): number {

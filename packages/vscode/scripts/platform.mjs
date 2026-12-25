@@ -1,45 +1,48 @@
 import process from 'node:process'
 
-export const NATIVE_PACKAGE_VSCODE_TARGETS = Object.freeze({
-  'tsp-native-darwin-arm64': 'darwin-arm64',
-  'tsp-native-darwin-x64': 'darwin-x64',
-  'tsp-native-linux-arm-gnueabihf': 'linux-armhf',
-  'tsp-native-linux-arm64-gnu': 'linux-arm64',
-  'tsp-native-linux-arm64-musl': 'alpine-arm64',
-  'tsp-native-linux-x64-gnu': 'linux-x64',
-  'tsp-native-linux-x64-musl': 'alpine-x64',
-  'tsp-native-win32-arm64-msvc': 'win32-arm64',
-  'tsp-native-win32-x64-msvc': 'win32-x64',
+export const VSCODE_TARGET_RUST_TARGETS = Object.freeze({
+  'darwin-arm64': 'aarch64-apple-darwin',
+  'darwin-x64': 'x86_64-apple-darwin',
+  'linux-x64': 'x86_64-unknown-linux-gnu',
+  'linux-arm64': 'aarch64-unknown-linux-gnu',
+  'linux-armhf': 'armv7-unknown-linux-gnueabihf',
+  'alpine-x64': 'x86_64-unknown-linux-musl',
+  'alpine-arm64': 'aarch64-unknown-linux-musl',
+  'win32-x64': 'x86_64-pc-windows-msvc',
+  'win32-arm64': 'aarch64-pc-windows-msvc',
 })
 
-export function inferHostPlatformPackage(runtime = process) {
+export function inferHostVscodeTarget(runtime = process) {
   if (runtime.platform === 'darwin') {
     if (runtime.arch === 'arm64' || runtime.arch === 'x64') {
-      return `tsp-native-darwin-${runtime.arch}`
+      return `darwin-${runtime.arch}`
     }
     return undefined
   }
   if (runtime.platform === 'linux') {
     const libc = isMusl(runtime) ? 'musl' : 'gnu'
-    if (runtime.arch === 'arm64' || runtime.arch === 'x64') {
-      return `tsp-native-linux-${runtime.arch}-${libc}`
+    if (runtime.arch === 'x64' || runtime.arch === 'arm64') {
+      if (libc === 'musl') {
+        return runtime.arch === 'x64' ? 'alpine-x64' : 'alpine-arm64'
+      }
+      return runtime.arch === 'x64' ? 'linux-x64' : 'linux-arm64'
     }
     if (runtime.arch === 'arm' && libc === 'gnu') {
-      return 'tsp-native-linux-arm-gnueabihf'
+      return 'linux-armhf'
     }
     return undefined
   }
   if (runtime.platform === 'win32') {
     if (runtime.arch === 'arm64' || runtime.arch === 'x64') {
-      return `tsp-native-win32-${runtime.arch}-msvc`
+      return `win32-${runtime.arch}`
     }
     return undefined
   }
   return undefined
 }
 
-export function vscodeTargetFromPlatform(name) {
-  return NATIVE_PACKAGE_VSCODE_TARGETS[name]
+export function rustTargetFromVscodeTarget(target) {
+  return VSCODE_TARGET_RUST_TARGETS[target]
 }
 
 function isMusl(runtime) {

@@ -34,11 +34,12 @@ class ReleaseVerifierTest(unittest.TestCase):
         payload = b"\xca\xfe\xba\xbe" + b"\0" * 16
         with tempfile.TemporaryDirectory() as temporary:
             archive_path = Path(temporary) / "tsp-cli-universal-apple-darwin.tar.gz"
-            info = tarfile.TarInfo("tsp")
-            info.size = len(payload)
-            info.mode = 0o755
             with tarfile.open(archive_path, "w:gz") as archive:
-                archive.addfile(info, io.BytesIO(payload))
+                for name in ("tsp", "tsp-lsp"):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(payload)
+                    info.mode = 0o755
+                    archive.addfile(info, io.BytesIO(payload))
 
             with mock.patch.object(
                 verifier, "verify_macho_universal"
@@ -50,11 +51,17 @@ class ReleaseVerifierTest(unittest.TestCase):
                 )
 
         self.assertEqual(verifier.errors, [])
-        verify_universal.assert_called_once()
-        self.assertEqual(
-            verify_universal.call_args.args[1],
-            release_artifacts.TARGETS["universal-apple-darwin"],
+        self.assertEqual(verify_universal.call_count, 2)
+        for call in verify_universal.call_args_list:
+            self.assertEqual(
+                call.args[1],
+                release_artifacts.TARGETS["universal-apple-darwin"],
+            )
+        labels = sorted(
+            call.args[2].rsplit("/", 1)[-1]
+            for call in verify_universal.call_args_list
         )
+        self.assertEqual(labels, ["tsp", "tsp-lsp"])
 
     def test_checksum_manifest_requires_each_asset_exactly_once(self) -> None:
         expected = {"a.tar.gz", "b.vsix"}
