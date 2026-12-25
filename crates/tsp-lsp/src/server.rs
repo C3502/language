@@ -4,8 +4,11 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use serde_json::{json, Value};
+use tsp_sema::{ArchitectureTarget, EvaluationPhase, PlatformTarget};
 
-use crate::handlers::{completion, diagnostics, navigation, symbols};
+use crate::handlers::{
+    code_action, completion, diagnostics, navigation, references, rename, signature_help, symbols,
+};
 use crate::position::uri_to_path;
 use crate::protocol::{read_message, write_message};
 use crate::stdlib;
@@ -77,6 +80,7 @@ impl LspServer {
         match method.as_str() {
             "initialize" => {
                 self.apply_initialize_roots(&params);
+                apply_target_settings(&mut self.workspace, &params);
                 respond(id, initialize_result())
             }
             "initialized" => Vec::new(),
@@ -92,6 +96,10 @@ impl LspServer {
             "textDocument/didChange" => self.did_change(&params),
             "textDocument/didClose" => self.did_close(&params),
             "textDocument/didSave" => self.did_save(&params),
+            "workspace/didChangeConfiguration" => {
+                apply_target_settings(&mut self.workspace, &params);
+                self.republish_open_diagnostics()
+            }
             "tsp/setVirtualFile" => {
                 let result = match (
                     params.get("uri").and_then(Value::as_str),
@@ -123,6 +131,23 @@ impl LspServer {
                 id,
                 symbols::semantic_tokens_full(&mut self.workspace, &params),
             ),
+            "textDocument/signatureHelp" => respond(
+                id,
+                signature_help::signature_help(&mut self.workspace, &params),
+            ),
+            "textDocument/references" => {
+                respond(id, references::references(&mut self.workspace, &params))
+            }
+            "textDocument/prepareRename" => {
+                respond(id, rename::prepare_rename(&mut self.workspace, &params))
+            }
+            "textDocument/rename" => match rename::rename(&mut self.workspace, &params) {
+                Ok(result) => respond(id, result),
+                Err(message) => error_response(id, -32602, &message),
+            },
+            "textDocument/codeAction" => {
+                respond(id, code_action::code_action(&mut self.workspace, &params))
+            }
             _ => {
                 if id.is_some() {
                     error_response(id, -32601, "method not found")
@@ -131,6 +156,14 @@ impl LspServer {
                 }
             }
         }
+    }
+
+    fn republish_open_diagnostics(&mut self) -> Vec<Value> {
+        self.workspace
+            .open_uris()
+            .iter()
+            .map(|uri| diagnostics::publish_diagnostics(&mut self.workspace, uri))
+            .collect()
     }
 
     /// Probes `rootUri` / `workspaceFolders` for a local `stdlib` directory
@@ -217,8 +250,18 @@ fn initialize_result() -> Value {
             "textDocumentSync": 1,
             "hoverProvider": true,
             "definitionProvider": true,
+            "referencesProvider": true,
             "completionProvider": {
                 "triggerCharacters": ["."],
+            },
+            "signatureHelpProvider": {
+                "triggerCharacters": ["(", ","],
+            },
+            "renameProvider": {
+                "prepareProvider": true,
+            },
+            "codeActionProvider": {
+                "codeActionKinds": ["quickfix"],
             },
             "documentSymbolProvider": true,
             "semanticTokensProvider": {
@@ -234,6 +277,45 @@ fn initialize_result() -> Value {
             "version": env!("CARGO_PKG_VERSION"),
         },
     })
+}
+
+/// Applies `platform` / `architecture` / `evaluation` from an options value.
+///
+/// Accepts both `{ "tsp": { ... } }` and a flat options object so the same
+/// parser serves `initializationOptions` and `didChangeConfiguration`.
+fn apply_target_settings(workspace: &mut Workspace, value: &Value) {
+    let settings = match value.get("initializationOptions") {
+        Some(options) if options.is_object() => options,
+        _ => value,
+    };
+    let config = settings
+        .get("settings")
+        .filter(|settings| settings.is_object())
+        .unwrap_or(settings);
+    let config = config
+        .get("tsp")
+        .filter(|tsp| tsp.is_object())
+        .unwrap_or(config);
+    if !config.is_object() {
+        return;
+    }
+    let mut target = workspace.target();
+    if let Some(platform) = config.get("platform").and_then(Value::as_str) {
+        if let Some(parsed) = PlatformTarget::parse(platform) {
+            target.platform = parsed;
+        }
+    }
+    if let Some(architecture) = config.get("architecture").and_then(Value::as_str) {
+        if let Some(parsed) = ArchitectureTarget::parse(architecture) {
+            target.architecture = parsed;
+        }
+    }
+    if let Some(evaluation) = config.get("evaluation").and_then(Value::as_str) {
+        if let Some(parsed) = EvaluationPhase::parse(evaluation) {
+            target.evaluation = parsed;
+        }
+    }
+    workspace.set_target(target);
 }
 
 fn respond(id: Option<Value>, result: Value) -> Vec<Value> {

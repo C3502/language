@@ -1,6 +1,7 @@
 //! LSP request handlers, split by feature area.
 
 pub mod ast_index;
+pub mod code_action;
 pub mod completion;
 pub mod diagnostics;
 pub mod format;
@@ -8,6 +9,9 @@ pub mod hover;
 pub mod jsdoc;
 pub mod members;
 pub mod navigation;
+pub mod references;
+pub mod rename;
+pub mod signature_help;
 pub mod symbols;
 
 use serde_json::Value;

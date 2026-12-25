@@ -1,0 +1,167 @@
+//! `textDocument/signatureHelp` for functions, methods, and constructors.
+//!
+//! The handler locates the call under the cursor, resolves the callee through
+//! the semantic model, and returns every overload with JSDoc parameter
+//! documentation in TypeScript LSP shape.
+
+mod scan;
+mod signatures;
+
+use serde_json::{json, Value};
+use tsp_sema::{ModuleId, ResolvedCall, SemanticModel};
+
+use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::{members, position_param, uri_param};
+use crate::position::LineIndex;
+use crate::workspace::Workspace;
+
+use scan::locate_call;
+use signatures::{
+    signatures_for_constructor, signatures_for_method, signatures_for_resolved,
+    signatures_for_symbol, ParamInfo, SignatureInfo,
+};
+
+/// Handles `textDocument/signatureHelp`.
+pub fn signature_help(workspace: &mut Workspace, params: &Value) -> Value {
+    let Some(uri) = uri_param(params) else {
+        return Value::Null;
+    };
+    let Some(position) = position_param(params) else {
+        return Value::Null;
+    };
+    let Some(path) = workspace.path(uri).map(str::to_string) else {
+        return Value::Null;
+    };
+    let text = workspace.text(uri).unwrap_or_default().to_string();
+    let offset = LineIndex::new(&text).offset(&text, position);
+    let Some(context) = locate_call(&text, offset) else {
+        return Value::Null;
+    };
+    let Some(model) = workspace.analysis(uri) else {
+        return Value::Null;
+    };
+    let Some(module) = model.modules().iter().find(|module| module.path == path) else {
+        return Value::Null;
+    };
+    let index = ModuleIndex::build(&module.ast);
+    if index.decl_at(context.callee_offset).is_some() {
+        return Value::Null;
+    }
+    build_response(model, &index, module.id, &context).unwrap_or(Value::Null)
+}
+
+fn build_response(
+    model: &SemanticModel,
+    index: &ModuleIndex<'_>,
+    module_id: ModuleId,
+    context: &scan::CallContext,
+) -> Option<Value> {
+    let mut signatures = Vec::new();
+    let mut preferred = None;
+    if let Some(call) = index.call_at(context.callee_offset) {
+        if let Some(resolved) = model.resolved_call(call.call.id) {
+            match resolved {
+                ResolvedCall::Function {
+                    symbol,
+                    overload_index,
+                } => {
+                    signatures = signatures_for_symbol(model, *symbol);
+                    preferred = Some(*overload_index);
+                }
+                ResolvedCall::Method {
+                    owner,
+                    name,
+                    overload_index,
+                } => {
+                    signatures = signatures_for_method(model, *owner, name, 0);
+                    preferred = Some(*overload_index);
+                }
+                ResolvedCall::Constructor {
+                    class_symbol,
+                    overload_index,
+                } => {
+                    signatures = signatures_for_constructor(model, *class_symbol);
+                    preferred = Some(*overload_index);
+                }
+                ResolvedCall::OperatorProtocol { protocol, method } => {
+                    signatures = signatures_for_method(model, *protocol, method, 0);
+                }
+                ResolvedCall::CallableValue => {}
+            }
+        }
+    }
+    if signatures.is_empty() {
+        if let Some(target) =
+            members::resolve_member(model, index, module_id, context.callee_offset)
+        {
+            signatures = signatures_for_resolved(model, &target);
+        }
+    }
+    if signatures.is_empty() {
+        return None;
+    }
+    let active_signature = select_signature(&signatures, context.active_parameter, preferred);
+    let selected = &signatures[active_signature];
+    let last_param = selected.parameters.len().saturating_sub(1) as u32;
+    let active_parameter = (context.active_parameter as u32).min(last_param);
+    let rendered: Vec<Value> = signatures
+        .iter()
+        .map(|signature| {
+            let mut value = json!({
+                "label": signature.label,
+                "parameters": signature
+                    .parameters
+                    .iter()
+                    .map(parameter_json)
+                    .collect::<Vec<_>>(),
+            });
+            if let Some(documentation) = &signature.documentation {
+                value["documentation"] = markdown(documentation);
+            }
+            value
+        })
+        .collect();
+    Some(json!({
+        "signatures": rendered,
+        "activeSignature": active_signature,
+        "activeParameter": active_parameter,
+    }))
+}
+
+fn parameter_json(param: &ParamInfo) -> Value {
+    let mut value = json!({ "label": param.label });
+    if let Some(documentation) = &param.documentation {
+        value["documentation"] = markdown(documentation);
+    }
+    value
+}
+
+fn markdown(text: &str) -> Value {
+    json!({ "kind": "markdown", "value": text })
+}
+
+fn select_signature(
+    signatures: &[SignatureInfo],
+    active: usize,
+    preferred: Option<usize>,
+) -> usize {
+    if let Some(index) = preferred.filter(|index| {
+        signatures
+            .get(*index)
+            .is_some_and(|signature| signature.fits(active))
+    }) {
+        return index;
+    }
+    if let Some(index) = signatures
+        .iter()
+        .position(|signature| signature.fits(active))
+    {
+        return index;
+    }
+    signatures
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, signature)| signature.distance(active))
+        .map(|(index, _)| index)
+        .unwrap_or(0)
+}

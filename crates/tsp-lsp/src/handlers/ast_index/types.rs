@@ -34,6 +34,7 @@ impl<'a> Walker<'a> {
                 self.ty(index);
             }
             TypeKind::Reference(reference) => {
+                self.record_qualified_ref(ty.id, &reference.name);
                 for arg in &reference.type_args {
                     self.ty(arg);
                 }
@@ -44,9 +45,12 @@ impl<'a> Walker<'a> {
                 }
             }
             TypeKind::Literal(_) | TypeKind::Keyword(_) => {}
-            TypeKind::TypeQuery(TypeQuery::QualifiedName(_))
-            | TypeKind::TypeQuery(TypeQuery::Import(_)) => {}
-            TypeKind::Infer { constraint, .. } => {
+            TypeKind::TypeQuery(TypeQuery::QualifiedName(name)) => {
+                self.record_qualified_ref(ty.id, name);
+            }
+            TypeKind::TypeQuery(TypeQuery::Import(_)) => {}
+            TypeKind::Infer { name, constraint } => {
+                self.record_ref(ty.id, name.span);
                 if let Some(constraint) = constraint {
                     self.ty(constraint);
                 }

@@ -9,7 +9,7 @@ use tsp_syntax::ast::{
 
 use super::{
     module_specifier_span, pattern_name, CallSite, DeclEntry, DeclKind, ImportSite, MemberSite,
-    ModuleIndex, OwnerInfo,
+    ModuleIndex, OwnerInfo, RefSite,
 };
 
 /// One variable binding site, grouped to keep the walker signature compact.
@@ -29,6 +29,7 @@ pub(super) struct Walker<'a> {
     pub(super) calls: Vec<CallSite<'a>>,
     pub(super) imports: Vec<ImportSite<'a>>,
     pub(super) module_specifiers: Vec<(&'a str, Span)>,
+    pub(super) ref_sites: Vec<RefSite>,
     pub(super) namespace_path: Vec<String>,
 }
 
@@ -220,11 +221,8 @@ impl<'a> Walker<'a> {
 
     pub(super) fn expr(&mut self, expr: &'a Expr) {
         match &expr.kind {
-            ExprKind::Literal(_)
-            | ExprKind::Ident(_)
-            | ExprKind::This
-            | ExprKind::Super
-            | ExprKind::Import(_) => {}
+            ExprKind::Literal(_) | ExprKind::This | ExprKind::Super | ExprKind::Import(_) => {}
+            ExprKind::Ident(ident) => self.record_ref(expr.id, ident.span),
             ExprKind::Paren(inner) | ExprKind::Await(inner) => self.expr(inner),
             ExprKind::Array(elements) => {
                 for element in elements.iter().flatten() {
@@ -272,6 +270,7 @@ impl<'a> Walker<'a> {
             ExprKind::Member {
                 object, property, ..
             } => {
+                self.record_ref(expr.id, property.span);
                 self.members.push(MemberSite { object, property });
                 self.expr(object);
             }
@@ -363,7 +362,10 @@ impl<'a> Walker<'a> {
                     self.pattern(pattern);
                 }
             }
-            PatternKind::Type { ty, .. } => self.ty(ty),
+            PatternKind::Type { name, ty, .. } => {
+                self.record_ref(pattern.id, name.span);
+                self.ty(ty);
+            }
             PatternKind::Array { elements, rest } => {
                 for element in elements.iter().flatten() {
                     self.pattern(element);
@@ -372,14 +374,18 @@ impl<'a> Walker<'a> {
                     self.pattern(rest);
                 }
             }
-            PatternKind::Enum { args, .. } => {
+            PatternKind::Enum { path, args, .. } => {
+                self.record_qualified_ref(pattern.id, path);
                 if let Some(args) = args {
                     for arg in args {
                         self.pattern(arg);
                     }
                 }
             }
-            PatternKind::Ident { .. } | PatternKind::Wildcard | PatternKind::Literal(_) => {}
+            PatternKind::Ident { name, .. } => {
+                self.record_ref(pattern.id, name.span);
+            }
+            PatternKind::Wildcard | PatternKind::Literal(_) => {}
             PatternKind::FloatConstant(_) => {}
         }
     }
@@ -397,5 +403,6 @@ pub(super) fn walk_module<'a>(ast: &'a SourceFile) -> ModuleIndex<'a> {
         calls: walker.calls,
         imports: walker.imports,
         module_specifiers: walker.module_specifiers,
+        ref_sites: walker.ref_sites,
     }
 }

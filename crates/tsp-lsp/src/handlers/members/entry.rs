@@ -73,7 +73,7 @@ fn same_category(left: &DeclEntry<'_>, right: &DeclEntry<'_>) -> bool {
     )
 }
 
-pub(super) fn entry_signature(
+pub(crate) fn entry_signature(
     model: &SemanticModel,
     entry: &DeclEntry<'_>,
     symbol: Option<SymbolId>,

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use tsp_sema::{DiskFs, ModuleSource, SemanticModel};
+use tsp_sema::{CompilationTarget, DiskFs, ModuleSource, SemanticModel};
 
 use crate::position::{path_to_uri, uri_to_path};
 
@@ -34,13 +34,26 @@ impl ModuleSource for OverlayFs<'_> {
 }
 
 /// Owns open documents, URI mappings, and cached semantic snapshots.
-#[derive(Default)]
 pub struct Workspace {
     docs: HashMap<String, String>,
     path_by_uri: HashMap<String, String>,
     uri_by_path: HashMap<String, String>,
     models: HashMap<String, SemanticModel>,
     stdlib_dir: Option<PathBuf>,
+    target: CompilationTarget,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            docs: HashMap::new(),
+            path_by_uri: HashMap::new(),
+            uri_by_path: HashMap::new(),
+            models: HashMap::new(),
+            stdlib_dir: None,
+            target: CompilationTarget::host(),
+        }
+    }
 }
 
 impl Workspace {
@@ -64,6 +77,31 @@ impl Workspace {
     /// Returns the local standard-library directory, when known.
     pub fn stdlib_dir(&self) -> Option<&Path> {
         self.stdlib_dir.as_deref()
+    }
+
+    /// Returns the compilation target used for conditional compilation.
+    pub fn target(&self) -> CompilationTarget {
+        self.target
+    }
+
+    /// Updates the compilation target, invalidating cached semantic models.
+    pub fn set_target(&mut self, target: CompilationTarget) {
+        if self.target != target {
+            self.target = target;
+            self.invalidate();
+        }
+    }
+
+    /// Returns the URIs of all currently open documents.
+    pub fn open_uris(&self) -> Vec<String> {
+        let mut uris: Vec<String> = self
+            .docs
+            .keys()
+            .filter_map(|path| self.uri_by_path.get(path).cloned())
+            .collect();
+        uris.sort();
+        uris.dedup();
+        uris
     }
 
     /// Records an opened document and invalidates cached models.
@@ -142,11 +180,21 @@ impl Workspace {
         if !self.models.contains_key(&path) {
             let model = {
                 let fs = OverlayFs { docs: &self.docs };
-                SemanticModel::analyze_project(&path, &fs)
+                SemanticModel::analyze_project_with_target(&path, &fs, self.target)
             };
             self.models.insert(path.clone(), model);
         }
         self.models.get(&path)
+    }
+
+    /// Analyzes `path` as the entry module without populating the model cache.
+    ///
+    /// Reference collection re-analyzes each non-stdlib module with itself as
+    /// the entry so the semantic model's `NodeId`-keyed reference maps reflect
+    /// that module rather than whatever entry the caller opened.
+    pub(crate) fn analyze_module(&self, path: &str) -> SemanticModel {
+        let fs = OverlayFs { docs: &self.docs };
+        SemanticModel::analyze_project_with_target(path, &fs, self.target)
     }
 
     fn remember_uri(&mut self, uri: &str) {

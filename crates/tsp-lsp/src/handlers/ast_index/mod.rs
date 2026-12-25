@@ -8,6 +8,7 @@
 
 mod decl;
 mod items;
+mod ref_sites;
 mod types;
 mod walker;
 
@@ -171,6 +172,16 @@ pub struct ImportSite<'a> {
     pub specifier: &'a ImportSpecifier,
 }
 
+/// One identifier-like reference site in a module.
+///
+/// `node` is the syntax node whose entry appears in the semantic model's
+/// `value_refs` or `type_refs` maps, and `span` is the identifier span that a
+/// rename or reference search should report.
+pub struct RefSite {
+    pub node: NodeId,
+    pub span: Span,
+}
+
 /// Indexed syntax facts for one module.
 pub struct ModuleIndex<'a> {
     pub decls: Vec<DeclEntry<'a>>,
@@ -178,6 +189,7 @@ pub struct ModuleIndex<'a> {
     pub calls: Vec<CallSite<'a>>,
     pub imports: Vec<ImportSite<'a>>,
     pub module_specifiers: Vec<(&'a str, Span)>,
+    pub ref_sites: Vec<RefSite>,
 }
 
 impl<'a> ModuleIndex<'a> {

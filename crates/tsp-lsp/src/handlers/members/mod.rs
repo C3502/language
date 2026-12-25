@@ -16,8 +16,10 @@ use tsp_syntax::ast::{Expr, ExprKind};
 
 use crate::handlers::ast_index::ModuleIndex;
 use crate::handlers::format;
-use entry::{entry_signature, overload_total, select_overload_entry};
+use entry::{overload_total, select_overload_entry};
 use find::find_member_decl;
+
+pub(crate) use entry::entry_signature;
 
 /// A declaration target found for hover or go-to-definition.
 #[derive(Clone, Debug)]
