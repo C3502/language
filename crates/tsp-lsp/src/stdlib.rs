@@ -37,9 +37,10 @@ pub fn is_stdlib_file(stdlib_dir: Option<&Path>, file_path: &str) -> bool {
     let Some(dir) = stdlib_dir else {
         return false;
     };
-    let dir = normalize_dir(dir.to_path_buf());
+    let canon_dir = normalize_dir(dir.to_path_buf());
+    let canon_std_dir = normalize_dir(dir.join("std"));
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    path.starts_with(&dir)
+    path.starts_with(&canon_dir) || path.starts_with(&canon_std_dir)
 }
 
 /// Parses `--stdlib-dir <path>` and `--stdlib-dir=<path>` from CLI arguments.
@@ -180,5 +181,34 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_stdlib_files_when_std_subdir_is_symlink() {
+        #[cfg(unix)]
+        {
+            let root = std::env::temp_dir()
+                .join(format!("tsp-lsp-stdlib-symlink-std-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let real_root = root.join("real_root");
+            let real_stdlib = real_root.join("stdlib");
+            let real_index = real_stdlib.join(STDLIB_INDEX);
+            fs::create_dir_all(real_index.parent().expect("index parent"))
+                .expect("create real std");
+            fs::write(&real_index, "// index\n").expect("write index");
+
+            let bundled_stdlib = root.join("bundled/stdlib");
+            fs::create_dir_all(&bundled_stdlib).expect("create bundled stdlib");
+
+            std::os::unix::fs::symlink(real_stdlib.join("std"), bundled_stdlib.join("std"))
+                .expect("symlink std");
+
+            assert!(is_stdlib_file(
+                Some(&bundled_stdlib),
+                real_index.to_string_lossy().as_ref()
+            ));
+
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 }
