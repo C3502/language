@@ -11,7 +11,7 @@ pub mod parser;
 pub mod token;
 
 pub use lexer::rescan_regex;
-pub use parser::{parse, ParseResult};
+pub use parser::{parse, parse_declaration, ParseResult};
 pub use token::{Keyword, Token, TokenKind};
 
 use tsp_diagnostics::{DiagnosticBag, SourceId};

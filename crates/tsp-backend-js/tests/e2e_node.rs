@@ -294,7 +294,7 @@ fn class_inheritance_default_methods_and_stable_method_binding() {
 import { Console } from "std/process";
 
 interface Greeter {
-  default greeting(): String { return "hello"; }
+  greeting(): String { return "hello"; }
   label(): String;
 }
 

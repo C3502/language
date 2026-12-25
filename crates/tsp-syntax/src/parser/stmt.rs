@@ -25,6 +25,17 @@ impl Parser<'_> {
         &mut self,
         annotations: Vec<Annotation>,
     ) -> Statement {
+        let Some(_guard) = self.enter_nesting() else {
+            let span = self.current().span;
+            return self.finish_statement(
+                annotations,
+                StmtKind::Block(BlockStmt {
+                    statements: Vec::new(),
+                    span,
+                }),
+                span.start,
+            );
+        };
         let start = annotations
             .first()
             .map_or(self.current().span.start, |annotation| {

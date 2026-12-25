@@ -98,7 +98,7 @@ impl<'a> Lexer<'a> {
     fn finish_eof(mut self, start: usize, newline: bool) -> LexResult {
         while let Some(frame) = self.templates.pop() {
             let span = Span::new(self.source, frame.0, self.position as u32);
-            self.error_span(span, "unterminated template literal");
+            self.error_span("E1014", span, "unterminated template literal");
         }
         self.push(TokenKind::Eof, start, newline);
         LexResult::new(self.tokens, self.diagnostics)
@@ -129,7 +129,7 @@ impl<'a> Lexer<'a> {
                         .any(is_line_terminator);
                     self.position += end.map_or(rest.len(), |i| i + 2);
                     if end.is_none() {
-                        self.error(start, "unterminated block comment");
+                        self.error("E1015", start, "unterminated block comment");
                     }
                 }
                 _ => return newline,
@@ -167,7 +167,7 @@ impl<'a> Lexer<'a> {
             let zero = self.position;
             self.advance();
             if matches!(self.peek_at(0), Some(c) if c.is_ascii_digit() || c == '_') {
-                self.error(zero, "decimal literals cannot have leading zeros");
+                self.error("E1011", zero, "decimal literals cannot have leading zeros");
                 self.scan_digits(10, "decimal", true);
             }
         } else {
@@ -197,12 +197,16 @@ impl<'a> Lexer<'a> {
         self.advance();
         self.advance();
         if !self.scan_digits(radix, label, false) {
-            self.error(start, format!("{label} literal needs at least one digit"));
+            self.error(
+                "E1011",
+                start,
+                format!("{label} literal needs at least one digit"),
+            );
         }
         if self.peek_at(0) == Some('.') && self.next_is_digit(1) {
             let dot = self.position;
             self.advance();
-            self.error(dot, format!("{label} cannot have a decimal point"));
+            self.error("E1011", dot, format!("{label} cannot have a decimal point"));
             self.scan_digits(10, "fraction", false);
         }
         self.finish_number();
@@ -226,7 +230,7 @@ impl<'a> Lexer<'a> {
                     self.position += run;
                     let next_digit = self.peek_at(0).is_some_and(|c| c.is_digit(radix));
                     if run > 1 || !last_was_digit || !next_digit {
-                        self.error(separator, format!("invalid separator in {label}"));
+                        self.error("E1011", separator, format!("invalid separator in {label}"));
                     }
                     last_was_digit = false;
                 }
@@ -234,7 +238,7 @@ impl<'a> Lexer<'a> {
                 Some(ch) if radix != 10 && ch.is_ascii_alphanumeric() => {
                     let at = self.position;
                     self.advance();
-                    self.error(at, format!("invalid digit `{ch}` in {label}"));
+                    self.error("E1011", at, format!("invalid digit `{ch}` in {label}"));
                     last_was_digit = false;
                 }
                 _ => break,
@@ -259,7 +263,7 @@ impl<'a> Lexer<'a> {
         if valid {
             self.scan_digits(10, "exponent", false);
         } else {
-            self.error(start, "numeric exponent needs at least one digit");
+            self.error("E1011", start, "numeric exponent needs at least one digit");
         }
         true
     }
@@ -278,11 +282,11 @@ impl<'a> Lexer<'a> {
         if self.peek_at(0) == Some('n') && !self.peek_at(1).is_some_and(is_ident_part) {
             let start = self.position;
             self.advance();
-            self.error(start, "BigInt literals were removed from TSP");
+            self.error("E1011", start, "BigInt literals were removed from TSP");
         } else if let Some(ch) = self.peek_at(0).filter(|&c| is_ident_start(c)) {
             let end = (self.position + ch.len_utf8()) as u32;
             let span = Span::new(self.source, self.position as u32, end);
-            self.error_span(span, "unexpected identifier after numeric literal");
+            self.error_span("E1011", span, "unexpected identifier after numeric literal");
         }
     }
 
@@ -295,20 +299,134 @@ impl<'a> Lexer<'a> {
                 return TokenKind::StringLiteral;
             }
             if is_line_terminator(ch) {
-                self.error(start, "string literal cannot contain a line break");
+                self.error("E1013", start, "string literal cannot contain a line break");
                 return TokenKind::StringLiteral;
             }
             if ch == '\\' {
-                self.scan_escape();
+                self.scan_string_escape();
             } else {
                 self.advance();
             }
         }
-        self.error(start, "unterminated string literal");
+        self.error("E1013", start, "unterminated string literal");
         TokenKind::StringLiteral
     }
 
-    /// Skips a backslash escape, including line continuations.
+    /// Validates and consumes a backslash escape inside a quoted string literal
+    /// against the `EscapeSequence` grammar rule.
+    fn scan_string_escape(&mut self) {
+        let start = self.position;
+        self.advance();
+        let Some(escaped) = self.peek_at(0) else {
+            return;
+        };
+        match escaped {
+            'b' | 'f' | 'n' | 'r' | 't' | 'v' | '0' | '\'' | '"' | '\\' => {
+                self.advance();
+            }
+            'x' => {
+                self.advance();
+                if !self.scan_exact_hex_digits(2) {
+                    self.error(
+                        "E1012",
+                        start,
+                        "invalid hexadecimal escape sequence: expected two hex digits",
+                    );
+                }
+            }
+            'u' => {
+                self.advance();
+                if self.peek_at(0) == Some('{') {
+                    self.advance();
+                    if !self.scan_braced_unicode_escape() {
+                        self.error(
+                            "E1012",
+                            start,
+                            "invalid Unicode code point escape: expected a scalar value in `\\u{...}`",
+                        );
+                    }
+                } else if !self.scan_exact_hex_digits(4) {
+                    self.error(
+                        "E1012",
+                        start,
+                        "invalid Unicode escape sequence: expected four hex digits",
+                    );
+                }
+            }
+            c if is_line_terminator(c) => {
+                self.consume_line_terminator();
+                self.error(
+                    "E1012",
+                    start,
+                    "line continuations are not allowed in string literals",
+                );
+            }
+            other => {
+                self.advance();
+                self.error(
+                    "E1012",
+                    start,
+                    format!("unknown escape sequence `\\{other}`"),
+                );
+            }
+        }
+    }
+
+    /// Consumes exactly `count` hex digits, failing without consuming the first
+    /// offending character when fewer are present.
+    fn scan_exact_hex_digits(&mut self, count: usize) -> bool {
+        for _ in 0..count {
+            if self.peek_at(0).is_some_and(|c| c.is_ascii_hexdigit()) {
+                self.advance();
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Consumes the body and closing `}` of `\u{...}`, returning whether the
+    /// digits denote a valid Unicode scalar value.
+    fn scan_braced_unicode_escape(&mut self) -> bool {
+        let mut value: u32 = 0;
+        let mut digits = 0usize;
+        let mut overflow = false;
+        while let Some(ch) = self.peek_at(0) {
+            if ch == '}' {
+                self.advance();
+                return digits > 0
+                    && !overflow
+                    && value <= 0x10FFFF
+                    && !(0xD800..=0xDFFF).contains(&value);
+            }
+            if !ch.is_ascii_hexdigit() {
+                return false;
+            }
+            self.advance();
+            digits += 1;
+            value = value
+                .saturating_mul(16)
+                .saturating_add(ch.to_digit(16).unwrap_or(0));
+            if value > 0x10FFFF {
+                overflow = true;
+            }
+        }
+        false
+    }
+
+    fn consume_line_terminator(&mut self) {
+        if self.peek_at(0) == Some('\r') {
+            self.advance();
+            if self.peek_at(0) == Some('\n') {
+                self.advance();
+            }
+        } else {
+            self.advance();
+        }
+    }
+
+    /// Skips a backslash escape inside a template literal. Templates keep
+    /// permissive escapes (`\\``, `\$`) and allow raw line terminators.
     fn scan_escape(&mut self) {
         self.advance();
         if self.peek_at(0) == Some('\r') && self.peek_at(1) == Some('\n') {
@@ -336,11 +454,11 @@ impl<'a> Lexer<'a> {
             TemplateScan::Eof if continuation => {
                 let start = self.templates.pop().map_or(start as u32, |f| f.0);
                 let span = Span::new(self.source, start, self.position as u32);
-                self.error_span(span, "unterminated template literal");
+                self.error_span("E1014", span, "unterminated template literal");
                 TokenKind::TemplateTail
             }
             TemplateScan::Eof => {
-                self.error(start, "unterminated template literal");
+                self.error("E1014", start, "unterminated template literal");
                 TokenKind::TemplateNoSub
             }
         }
@@ -377,7 +495,7 @@ impl<'a> Lexer<'a> {
             }
         }
         let ch = self.advance()?;
-        self.error(start, format!("unexpected character `{ch}`"));
+        self.error("E1010", start, format!("unexpected character `{ch}`"));
         None
     }
 
@@ -400,15 +518,18 @@ impl<'a> Lexer<'a> {
         self.peek_at(n).is_some_and(|c| c.is_ascii_digit())
     }
 
-    fn error(&mut self, start: usize, message: impl Into<String>) {
+    fn error(&mut self, code: &'static str, start: usize, message: impl Into<String>) {
         let span = Span::new(self.source, start as u32, self.position as u32);
-        self.error_span(span, message);
+        self.error_span(code, span, message);
     }
 
-    fn error_span(&mut self, span: Span, message: impl Into<String>) {
+    fn error_span(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
         let message = message.into();
-        self.diagnostics
-            .push(Diagnostic::error(message.clone()).with_primary(span, message));
+        self.diagnostics.push(
+            Diagnostic::error(message.clone())
+                .with_code(code)
+                .with_primary(span, message),
+        );
     }
 }
 
@@ -480,7 +601,9 @@ pub fn rescan_regex(source: SourceId, text: &str, slash_offset: u32) -> Result<T
 fn regex_error(source: SourceId, start: u32, end: u32, message: impl Into<String>) -> Diagnostic {
     let message = message.into();
     let span = Span::new(source, start, end);
-    Diagnostic::error(message.clone()).with_primary(span, message)
+    Diagnostic::error(message.clone())
+        .with_code("E1016")
+        .with_primary(span, message)
 }
 
 fn is_whitespace(ch: char) -> bool {

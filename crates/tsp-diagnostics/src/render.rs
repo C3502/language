@@ -1,5 +1,6 @@
 //! Plain-text rendering of diagnostics in a compact rustc-like style.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::{Diagnostic, Label, SourceFile, SourceId, SourceMap};
@@ -53,7 +54,9 @@ pub fn render_diagnostic(diag: &Diagnostic, sources: &SourceMap) -> String {
                     line,
                     labels,
                 } => {
-                    let source = sources.get(source);
+                    let Some(source) = sources.try_get(source) else {
+                        continue;
+                    };
                     let line_text = source.line_text(line);
                     let line_len = line_text.chars().count();
                     let _ = writeln!(out, "{:>width$} | {line_text}", line + 1);
@@ -159,19 +162,16 @@ enum Snippet {
 
 fn build_snippets(resolved: &[ResolvedLabel<'_>]) -> Vec<Snippet> {
     let mut snippets = Vec::new();
+    let mut single_line_indices: HashMap<(SourceId, usize), usize> = HashMap::new();
     for (index, label) in resolved.iter().enumerate() {
         if label.start_line == label.end_line {
-            let existing = snippets.iter_mut().find_map(|snippet| match snippet {
-                Snippet::SingleLine {
-                    source,
-                    line,
-                    labels,
-                } if *source == label.source.id() && *line == label.start_line => Some(labels),
-                _ => None,
-            });
-            if let Some(labels) = existing {
-                labels.push(index);
+            let key = (label.source.id(), label.start_line);
+            if let Some(&snippet_index) = single_line_indices.get(&key) {
+                if let Snippet::SingleLine { labels, .. } = &mut snippets[snippet_index] {
+                    labels.push(index);
+                }
             } else {
+                single_line_indices.insert(key, snippets.len());
                 snippets.push(Snippet::SingleLine {
                     source: label.source.id(),
                     line: label.start_line,
@@ -443,5 +443,56 @@ error: last
             "error: first\n  = note: n1\n\nwarning: second\n"
         );
         assert_eq!(render_all(&[], &sources), "");
+    }
+
+    #[test]
+    fn renders_many_labels_on_many_lines() {
+        let line_count = 500;
+        let text: String = (0..line_count).map(|i| format!("line {i}\n")).collect();
+        let (sources, id) = setup("many.tsp", &text);
+
+        let mut diag = Diagnostic::error("many labels").with_note("done");
+        let mut offset = 0u32;
+        for line in 0..line_count {
+            diag.labels.push(Label {
+                span: Span::new(id, offset, offset + 1),
+                message: None,
+                is_primary: line == 0,
+            });
+            offset += format!("line {line}\n").len() as u32;
+        }
+
+        let rendered = render_diagnostic(&diag, &sources);
+        for line in 0..line_count {
+            assert!(
+                rendered.contains(&format!("{:>3} | line {line}", line + 1)),
+                "missing line {line}"
+            );
+        }
+        assert!(rendered.contains("= note: done"));
+    }
+
+    #[test]
+    fn shared_lines_with_many_labels_render_once() {
+        let (sources, id) = setup("shared.tsp", "abcdef\n");
+        let mut diag = Diagnostic::error("crowded");
+        for index in 0..500 {
+            let start = (index % 6) as u32;
+            diag.labels.push(Label {
+                span: Span::new(id, start, start + 1),
+                message: None,
+                is_primary: index == 0,
+            });
+        }
+
+        let rendered = render_diagnostic(&diag, &sources);
+        assert_eq!(rendered.matches("1 | abcdef").count(), 1);
+        assert_eq!(rendered.matches('^').count(), 1);
+        let dashes = rendered
+            .lines()
+            .filter(|line| !line.contains("-->"))
+            .map(|line| line.matches('-').count())
+            .sum::<usize>();
+        assert_eq!(dashes, 499);
     }
 }

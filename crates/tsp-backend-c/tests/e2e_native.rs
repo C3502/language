@@ -254,7 +254,7 @@ import { Console } from "std/process"
 
 interface Named {
   name(): String
-  default describe(): String {
+  describe(): String {
     return "named:" + this.name()
   }
 }

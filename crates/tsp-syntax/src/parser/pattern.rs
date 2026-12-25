@@ -13,6 +13,9 @@ use crate::token::{Keyword, TokenKind};
 
 impl Parser<'_> {
     pub(super) fn parse_pattern(&mut self) -> Pattern {
+        let Some(_guard) = self.enter_nesting() else {
+            return self.placeholder_pattern(self.current().span);
+        };
         if self.at(TokenKind::LeftParen) {
             if let Some(pattern) = self.try_parse_type_pattern() {
                 return pattern;
@@ -228,6 +231,17 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_binding_pattern(&mut self) -> BindingPattern {
+        let Some(_guard) = self.enter_nesting() else {
+            let span = self.current().span;
+            return BindingPattern::Ident {
+                is_mutable: false,
+                name: crate::ast::Ident {
+                    name: String::new(),
+                    span,
+                },
+                span,
+            };
+        };
         if self.at(TokenKind::LeftBracket) {
             return self.parse_array_binding_pattern();
         }

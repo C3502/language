@@ -14,12 +14,15 @@ use std::sync::Arc;
 
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, SourceId, SourceMap, Span};
 use tsp_syntax::ast::SourceFile;
-use tsp_syntax::parse;
+use tsp_syntax::{parse, parse_declaration};
 
 use crate::model::walk::{walk_source_file, AstVisitor};
 use crate::stdlib::is_std_specifier;
 use crate::stdlib_cache::{cached_stdlib, CachedStdlib};
-use crate::target::{filter_source_file_with_inactive, CompilationTarget, InactiveRegion};
+use crate::target::{
+    filter_declaration_file_with_inactive, filter_source_file_with_inactive, CompilationTarget,
+    InactiveRegion,
+};
 
 /// Stable identity of a loaded module.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -300,10 +303,19 @@ impl<'a> Loader<'a> {
             return id;
         }
         let source_id = self.sources.add_file(path.to_string(), text);
-        let result = parse(source_id, self.sources.get(source_id).text());
+        let source_text = self.sources.get(source_id).text();
+        let is_declaration_file = path.ends_with(".d.tsp");
+        let result = if is_declaration_file {
+            parse_declaration(source_id, source_text)
+        } else {
+            parse(source_id, source_text)
+        };
         self.diagnostics.extend(result.diagnostics);
-        let (ast, conditional_diagnostics, inactive_regions) =
-            filter_source_file_with_inactive(&result.file, self.target);
+        let (ast, conditional_diagnostics, inactive_regions) = if is_declaration_file {
+            filter_declaration_file_with_inactive(&result.file, self.target)
+        } else {
+            filter_source_file_with_inactive(&result.file, self.target)
+        };
         self.diagnostics.extend(conditional_diagnostics);
         let requests = collect_requests(&ast);
         let id = ModuleId(self.modules.len() as u32);
@@ -312,7 +324,7 @@ impl<'a> Loader<'a> {
             specifier: specifier.to_string(),
             path: path.to_string(),
             is_stdlib: false,
-            is_declaration_file: path.ends_with(".d.tsp"),
+            is_declaration_file,
             source_id,
             ast: Arc::new(ast),
             inactive_regions,

@@ -34,12 +34,12 @@ impl Span {
 
     /// Returns the smallest span covering both `self` and `other`.
     ///
-    /// Both spans must belong to the same source file.
+    /// Spans from different source files cannot be merged, so in that case
+    /// `self` is returned unchanged.
     pub fn merge(self, other: Self) -> Self {
-        debug_assert_eq!(
-            self.source, other.source,
-            "cannot merge spans from different sources"
-        );
+        if self.source != other.source {
+            return self;
+        }
         Self::new(
             self.source,
             self.start.min(other.start),
@@ -101,5 +101,13 @@ mod tests {
 
         let inner = Span::new(source, 3, 4);
         assert_eq!(left.merge(inner), left);
+    }
+
+    #[test]
+    fn span_merge_across_sources_keeps_left() {
+        let left = Span::new(SourceId(0), 2, 8);
+        let right = Span::new(SourceId(1), 5, 12);
+        assert_eq!(left.merge(right), left);
+        assert_eq!(right.merge(left), right);
     }
 }

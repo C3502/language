@@ -424,7 +424,7 @@ fn interface_default_method_is_materialized_and_called() {
     let program = lower_ok(
         r#"
 interface Greeter {
-  default greeting(): String { return "hello"; }
+  greeting(): String { return "hello"; }
   name(): String;
 }
 
@@ -515,7 +515,7 @@ fn format_program_renders_readable_structure() {
     let program = lower_ok(
         r#"
 interface Adder {
-  default addOne(value: Int): Int { return value + 1; }
+  addOne(value: Int): Int { return value + 1; }
 }
 
 class Counter implements Adder {

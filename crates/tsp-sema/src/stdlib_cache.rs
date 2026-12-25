@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tsp_diagnostics::{Diagnostic, SourceId, SourceMap};
 use tsp_syntax::ast::SourceFile;
-use tsp_syntax::parse;
+use tsp_syntax::{parse, parse_declaration};
 
 use crate::module_graph::{collect_requests, Request};
 use crate::stdlib::{std_source, ALL_STD_SPECIFIERS};
-use crate::target::{filter_source_file_with_inactive, CompilationTarget, InactiveRegion};
+use crate::target::{filter_declaration_file_with_inactive, CompilationTarget, InactiveRegion};
 
 /// One parsed standard-library module shared across analyses.
 pub(crate) struct CachedStdlibModule {
@@ -75,9 +75,14 @@ fn build_cached_stdlib(target: CompilationTarget) -> CachedStdlib {
             continue;
         };
         let source_id = sources.add_file(path.to_string(), text.to_string());
-        let result = parse(source_id, sources.get(source_id).text());
+        let source_text = sources.get(source_id).text();
+        let result = if path.ends_with(".d.tsp") {
+            parse_declaration(source_id, source_text)
+        } else {
+            parse(source_id, source_text)
+        };
         let (ast, conditional_diagnostics, inactive_regions) =
-            filter_source_file_with_inactive(&result.file, target);
+            filter_declaration_file_with_inactive(&result.file, target);
         let mut diagnostics: Vec<Diagnostic> = result.diagnostics.into_vec();
         diagnostics.extend(conditional_diagnostics);
         let requests = collect_requests(&ast);

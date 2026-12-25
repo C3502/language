@@ -546,25 +546,116 @@ fn numeric_member_access_keeps_the_dot_for_the_identifier() {
 }
 
 #[test]
-fn string_literals_support_quotes_escapes_and_line_continuations() {
+fn string_literals_support_quotes_and_escapes() {
     for source in [
         "\"\"",
         "''",
         r#""a\n\"b\\""#,
         r"'c\'d'",
         "'\\x41\\u0041\\u{1F600}'",
+        "\"\\b\\f\\n\\r\\t\\v\\0\\'\\\"\"",
     ] {
         assert_eq!(kinds(source), [TokenKind::StringLiteral]);
         assert_slices(source, &[source]);
     }
+}
 
-    let lf_continuation = "\"a\\\nb\"";
-    assert_eq!(kinds(lf_continuation), [TokenKind::StringLiteral]);
-    assert_slices(lf_continuation, &[lf_continuation]);
+#[test]
+fn string_literal_line_continuations_are_rejected() {
+    for source in [
+        "\"a\\\nb\"",
+        "\"a\\\r\nb\"",
+        "\"a\\\rb\"",
+        "\"a\\\u{2028}b\"",
+        "\"a\\\u{2029}b\"",
+    ] {
+        let result = lex(SOURCE, source);
+        let diagnostics: Vec<_> = result.diagnostics.iter().collect();
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "expected one diagnostic for {source:?}, got {diagnostics:?}"
+        );
+        assert_eq!(diagnostics[0].code, Some("E1012"));
+        assert_eq!(recovered_kinds(source), [TokenKind::StringLiteral]);
+    }
+}
 
-    let crlf_continuation = "\"a\\\r\nb\"";
-    assert_eq!(kinds(crlf_continuation), [TokenKind::StringLiteral]);
-    assert_slices(crlf_continuation, &[crlf_continuation]);
+#[test]
+fn invalid_string_escapes_report_e1012() {
+    for (source, needle) in [
+        ("\"\\q\"", "unknown escape sequence"),
+        ("'\\p'", "unknown escape sequence"),
+        ("\"\\xZZ\"", "hexadecimal escape sequence"),
+        ("\"\\x4\"", "hexadecimal escape sequence"),
+        ("\"\\u12\"", "Unicode escape sequence"),
+        ("\"\\u{110000}\"", "Unicode code point escape"),
+        ("\"\\u{D800}\"", "Unicode code point escape"),
+        ("\"\\u{}\"", "Unicode code point escape"),
+        ("\"\\u{12\"", "Unicode code point escape"),
+    ] {
+        let result = lex(SOURCE, source);
+        let diagnostics: Vec<_> = result.diagnostics.iter().collect();
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "expected one diagnostic for {source:?}, got {diagnostics:?}"
+        );
+        assert_eq!(diagnostics[0].code, Some("E1012"));
+        assert!(
+            diagnostics[0].message.contains(needle),
+            "diagnostic for {source:?} should mention {needle:?}, got {:?}",
+            diagnostics[0].message
+        );
+        assert_eq!(recovered_kinds(source), [TokenKind::StringLiteral]);
+    }
+}
+
+#[test]
+fn every_lexer_diagnostic_carries_an_e1xxx_code() {
+    let mut inputs = vec![
+        "#".to_string(),
+        "0x".to_string(),
+        "01".to_string(),
+        "1__2".to_string(),
+        "1e".to_string(),
+        "1n".to_string(),
+        "1abc".to_string(),
+        "\"a\n".to_string(),
+        "\"abc".to_string(),
+        "`abc".to_string(),
+        "/* x".to_string(),
+        "\"\\q\"".to_string(),
+    ];
+    for input in inputs.drain(..) {
+        let result = lex(SOURCE, &input);
+        let diagnostics: Vec<_> = result.diagnostics.iter().collect();
+        assert!(
+            !diagnostics.is_empty(),
+            "expected diagnostics for {input:?}"
+        );
+        for diagnostic in diagnostics {
+            let code = diagnostic
+                .code
+                .unwrap_or_else(|| panic!("missing code for {input:?}: {diagnostic:?}"));
+            assert!(
+                code.starts_with("E10"),
+                "expected lexer E10xx code for {input:?}, got {code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn regex_errors_carry_e1016() {
+    for (text, offset) in [("/", 0), ("//", 0), ("/[a/", 0), ("/a/z", 0), ("/a/gg", 0)] {
+        let diagnostic = regex_error(text, offset);
+        assert_eq!(
+            diagnostic.code,
+            Some("E1016"),
+            "regex error for {text:?}: {diagnostic:?}"
+        );
+    }
 }
 
 #[test]

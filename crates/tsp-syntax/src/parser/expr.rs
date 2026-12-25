@@ -65,6 +65,9 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_assignment_expression(&mut self) -> Expr {
+        let Some(_guard) = self.enter_nesting() else {
+            return self.placeholder_expr(self.current().span);
+        };
         if self.at_keyword(Keyword::Yield) {
             return self.parse_yield_expression();
         }
@@ -255,6 +258,9 @@ impl Parser<'_> {
     }
 
     fn parse_unary_expression(&mut self) -> Expr {
+        let Some(_guard) = self.enter_nesting() else {
+            return self.placeholder_expr(self.current().span);
+        };
         match self.current_kind() {
             TokenKind::Plus | TokenKind::Minus | TokenKind::Bang | TokenKind::Tilde => {
                 let token = self.bump();
@@ -1001,6 +1007,9 @@ impl Parser<'_> {
     }
 
     fn parse_new_expression(&mut self) -> Expr {
+        let Some(_guard) = self.enter_nesting() else {
+            return self.placeholder_expr(self.current().span);
+        };
         let keyword = self.bump();
         let start = keyword.span.start;
         let callee = if self.at_keyword(Keyword::New) {

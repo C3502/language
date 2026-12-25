@@ -16,6 +16,9 @@ use crate::token::{Keyword, TokenKind};
 
 impl Parser<'_> {
     pub(super) fn parse_type(&mut self) -> TypeNode {
+        let Some(_guard) = self.enter_nesting() else {
+            return self.placeholder_type(self.current().span);
+        };
         self.parse_conditional_type()
     }
 

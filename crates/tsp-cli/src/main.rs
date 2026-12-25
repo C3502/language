@@ -303,7 +303,12 @@ fn parse_file(path: &Path, debug_ast: bool) -> ExitCode {
 
     let mut sources = SourceMap::new();
     let source = sources.add_file(path.display().to_string(), text);
-    let result = tsp_syntax::parse(source, sources.get(source).text());
+    let source_text = sources.get(source).text();
+    let result = if path.to_string_lossy().ends_with(".d.tsp") {
+        tsp_syntax::parse_declaration(source, source_text)
+    } else {
+        tsp_syntax::parse(source, source_text)
+    };
 
     if !result.diagnostics.is_empty() {
         eprintln!("{}", render_all(&result.diagnostics.into_vec(), &sources));

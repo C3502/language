@@ -197,6 +197,9 @@ pub(crate) fn unescape_text(text: &str) -> String {
             'r' => out.push('\r'),
             't' => out.push('\t'),
             '0' => out.push('\0'),
+            'b' => out.push('\u{0008}'),
+            'f' => out.push('\u{000C}'),
+            'v' => out.push('\u{000B}'),
             '\\' => out.push('\\'),
             '\'' => out.push('\''),
             '"' => out.push('"'),
@@ -204,36 +207,62 @@ pub(crate) fn unescape_text(text: &str) -> String {
             'x' => {
                 let mut hex = String::new();
                 for _ in 0..2 {
-                    if let Some(c) = chars.next() {
+                    if let Some(&c) = chars.peek().filter(|c| c.is_ascii_hexdigit()) {
+                        chars.next();
                         hex.push(c);
                     }
                 }
-                if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                    if let Some(ch) = char::from_u32(code) {
+                if hex.len() == 2 {
+                    if let Some(ch) = unescape_code_point(&hex) {
                         out.push(ch);
+                    } else {
+                        push_raw_escape(&mut out, 'x', &hex);
                     }
+                } else {
+                    push_raw_escape(&mut out, 'x', &hex);
                 }
             }
             'u' => {
                 let mut hex = String::new();
+                let mut closed = false;
                 if chars.peek() == Some(&'{') {
                     chars.next();
-                    for c in chars.by_ref() {
+                    while let Some(&c) = chars.peek() {
                         if c == '}' {
+                            chars.next();
+                            closed = true;
                             break;
                         }
+                        if !c.is_ascii_hexdigit() {
+                            break;
+                        }
+                        chars.next();
                         hex.push(c);
+                    }
+                    if closed {
+                        if let Some(ch) = unescape_code_point(&hex) {
+                            out.push(ch);
+                        } else {
+                            push_raw_escape(&mut out, '{', &hex);
+                            out.push('}');
+                        }
+                    } else {
+                        push_raw_escape(&mut out, '{', &hex);
                     }
                 } else {
                     for _ in 0..4 {
-                        if let Some(c) = chars.next() {
+                        if let Some(&c) = chars.peek().filter(|c| c.is_ascii_hexdigit()) {
+                            chars.next();
                             hex.push(c);
                         }
                     }
-                }
-                if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                    if let Some(ch) = char::from_u32(code) {
-                        out.push(ch);
+                    if hex.len() == 4 {
+                        match unescape_code_point(&hex) {
+                            Some(ch) => out.push(ch),
+                            None => push_raw_escape(&mut out, 'u', &hex),
+                        }
+                    } else {
+                        push_raw_escape(&mut out, 'u', &hex);
                     }
                 }
             }
@@ -244,6 +273,16 @@ pub(crate) fn unescape_text(text: &str) -> String {
         }
     }
     out
+}
+
+fn unescape_code_point(hex: &str) -> Option<char> {
+    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+}
+
+fn push_raw_escape(out: &mut String, kind: char, hex: &str) {
+    out.push('\\');
+    out.push(kind);
+    out.push_str(hex);
 }
 
 /// Extension helper for runtime type descriptions.

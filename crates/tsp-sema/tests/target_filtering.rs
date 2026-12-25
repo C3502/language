@@ -548,3 +548,413 @@ function pick(): Int {{ return 3 }}
         .expect("fallback overload is active on another platform");
     assert_ne!(fallback.platform, PlatformTarget::Linux);
 }
+
+fn filter_only(
+    source: &str,
+    target: CompilationTarget,
+) -> (tsp_syntax::ast::SourceFile, tsp_diagnostics::DiagnosticBag) {
+    let parsed = tsp_syntax::parse(tsp_diagnostics::SourceId(0), source);
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "unexpected parse diagnostics: {:?}",
+        parsed.diagnostics
+    );
+    let (filtered, diagnostics, _inactive) = filter_source_file_with_inactive(&parsed.file, target);
+    (filtered, diagnostics)
+}
+
+fn filtered_function_names(filtered: &tsp_syntax::ast::SourceFile) -> Vec<String> {
+    filtered
+        .items
+        .iter()
+        .filter_map(|item| {
+            let ModuleItem::Statement(statement) = item else {
+                return None;
+            };
+            let StmtKind::Decl(declaration) = &statement.kind else {
+                return None;
+            };
+            let Declaration::Function(function) = declaration.as_ref() else {
+                return None;
+            };
+            function.name.as_ref().map(|name| name.name.clone())
+        })
+        .collect()
+}
+
+fn runtime_target(platform: PlatformTarget) -> CompilationTarget {
+    target(platform, ArchitectureTarget::X64, EvaluationPhase::Runtime)
+}
+
+#[test]
+fn distinct_signatures_with_same_name_and_arity_do_not_compete() {
+    let source = format!(
+        "{HEADER}
+@Platform(PlatformTarget.Linux)
+function overloaded(value: Int): Int {{ return value }}
+
+@Platform(PlatformTarget.Linux)
+function overloaded(value: String): String {{ return value }}
+
+@Platform(PlatformTarget.Linux)
+function return_differs(value: Int): Int {{ return value }}
+
+@Platform(PlatformTarget.Linux)
+function return_differs(value: Int): String {{ return \"s\" }}
+
+@Platform(PlatformTarget.Linux)
+function async_differs(): Int {{ return 1 }}
+
+@Platform(PlatformTarget.Linux)
+async function async_differs(): Int {{ return 1 }}
+
+@Platform(PlatformTarget.Linux)
+function generic<T extends Int>(): Int {{ return 1 }}
+
+@Platform(PlatformTarget.Linux)
+function generic<T extends String>(): Int {{ return 1 }}
+
+class Holder {{
+  @Platform(PlatformTarget.Linux)
+  public visibility(): Int {{ return 1 }}
+
+  @Platform(PlatformTarget.Linux)
+  private visibility(): Int {{ return 2 }}
+}}
+
+interface Contract {{
+  @Platform(PlatformTarget.Linux)
+  pick(value: Int): Int;
+
+  @Platform(PlatformTarget.Linux)
+  pick(value: String): String;
+}}
+"
+    );
+    let (filtered, diagnostics) = filter_only(&source, runtime_target(PlatformTarget::Linux));
+    assert!(
+        diagnostics.is_empty(),
+        "distinct signatures must not be reported as ambiguous: {:?}",
+        diagnostics.iter().collect::<Vec<_>>()
+    );
+    let mut names = filtered_function_names(&filtered);
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "async_differs",
+            "async_differs",
+            "generic",
+            "generic",
+            "overloaded",
+            "overloaded",
+            "return_differs",
+            "return_differs",
+        ]
+    );
+
+    let mut class_methods = Vec::new();
+    let mut interface_methods = Vec::new();
+    for item in &filtered.items {
+        let ModuleItem::Statement(statement) = item else {
+            continue;
+        };
+        let StmtKind::Decl(declaration) = &statement.kind else {
+            continue;
+        };
+        match declaration.as_ref() {
+            Declaration::Class(class) => {
+                for member in &class.members {
+                    if let tsp_syntax::ast::ClassMember::Method { name, .. } = member {
+                        class_methods.push(name.name.clone());
+                    }
+                }
+            }
+            Declaration::Interface(interface) => {
+                for member in &interface.members {
+                    if let tsp_syntax::ast::InterfaceMember::Method { name, .. } = member {
+                        interface_methods.push(name.name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(class_methods.len(), 2, "both class overloads must survive");
+    assert_eq!(
+        interface_methods.len(),
+        2,
+        "both interface overloads must survive"
+    );
+}
+
+#[test]
+fn identical_signatures_with_equal_conditions_still_conflict() {
+    let source = format!(
+        "{HEADER}
+@Platform(PlatformTarget.Linux)
+function same(value: Int): Int {{ return value }}
+
+@Platform(PlatformTarget.Linux)
+function same(value: Int): Int {{ return value }}
+"
+    );
+    let (filtered, diagnostics) = filter_only(&source, runtime_target(PlatformTarget::Linux));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == Some("E1001")
+                && diagnostic
+                    .message
+                    .contains("ambiguous conditional implementation")),
+        "expected E1001 for identical signatures, got {:?}",
+        diagnostics.iter().collect::<Vec<_>>()
+    );
+    assert!(filtered_function_names(&filtered).is_empty());
+}
+
+#[test]
+fn invalid_or_empty_conditional_arguments_are_diagnosed() {
+    let source = format!(
+        "{HEADER}
+@Platform(\"bogus\")
+function bogus_string(): Int {{ return 1 }}
+
+@Platform()
+function missing_argument(): Int {{ return 2 }}
+
+@Platform
+function bare_annotation(): Int {{ return 3 }}
+
+@Architecture(7)
+function non_target_argument(): Int {{ return 4 }}
+
+@Evaluation(unknownEvaluation)
+function unknown_identifier(): Int {{ return 5 }}
+"
+    );
+    let (filtered, diagnostics) = filter_only(&source, runtime_target(PlatformTarget::Linux));
+    let codes: Vec<Option<&str>> = diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, vec![Some("E1002"); 5]);
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert!(messages[0].contains("unrecognized argument to `@Platform`"));
+    assert!(messages[1].contains("requires at least one argument"));
+    assert!(messages[2].contains("requires at least one argument"));
+    assert!(messages[3].contains("unrecognized argument to `@Architecture`"));
+    assert!(messages[4].contains("unrecognized argument to `@Evaluation`"));
+    // Invalid arguments never constrain the condition, so the declarations are
+    // not silently pruned.
+    assert_eq!(filtered_function_names(&filtered).len(), 5);
+}
+
+#[test]
+fn invalid_argument_beside_valid_argument_keeps_the_valid_mask() {
+    let source = format!(
+        "{HEADER}
+@Platform(PlatformTarget.Linux, \"bogus\")
+function mixed(): Int {{ return 1 }}
+"
+    );
+    let (filtered, diagnostics) = filter_only(&source, runtime_target(PlatformTarget::Linux));
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(
+        diagnostics.iter().next().map(|d| d.code),
+        Some(Some("E1002"))
+    );
+    assert_eq!(filtered_function_names(&filtered), vec!["mixed"]);
+
+    let (filtered, diagnostics) = filter_only(&source, runtime_target(PlatformTarget::Windows));
+    assert_eq!(diagnostics.len(), 1);
+    assert!(filtered_function_names(&filtered).is_empty());
+}
+
+#[test]
+fn local_declarations_shadow_builtin_conditional_names() {
+    // A local `enum PlatformTarget` must not be mistaken for the built-in enum.
+    let source = "import { Platform, PlatformTarget } from \"std\"
+
+enum PlatformTarget { MacOS }
+
+@Platform(PlatformTarget.MacOS)
+function local_enum(): Int { return 1 }
+";
+    let (filtered, diagnostics) = filter_only(source, runtime_target(PlatformTarget::Linux));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == Some("E1002")
+                && diagnostic
+                    .message
+                    .contains("unrecognized argument to `@Platform`")),
+        "shadowed PlatformTarget must not be recognized: {:?}",
+        diagnostics.iter().collect::<Vec<_>>()
+    );
+    // Because the bogus annotation is not applied, the function stays active.
+    assert_eq!(filtered_function_names(&filtered), vec!["local_enum"]);
+
+    // A local `function Platform` must not be mistaken for the built-in macro.
+    let source = "import { Platform as P, PlatformTarget } from \"std\"
+
+function P(value: Int): Int { return value }
+
+@P(PlatformTarget.MacOS)
+function local_macro(): Int { return 1 }
+";
+    let (filtered, diagnostics) = filter_only(source, runtime_target(PlatformTarget::Linux));
+    assert!(
+        diagnostics.is_empty(),
+        "a shadowed macro alias is ignored, not treated as builtin: {:?}",
+        diagnostics.iter().collect::<Vec<_>>()
+    );
+    assert_eq!(filtered_function_names(&filtered), vec!["P", "local_macro"]);
+
+    // A user module import with the canonical enum name also shadows it.
+    let source = "import { Platform } from \"std\"
+import { PlatformTarget } from \"./fake\"
+
+@Platform(PlatformTarget.MacOS)
+function foreign_enum(): Int { return 1 }
+";
+    let (filtered, diagnostics) = filter_only(source, runtime_target(PlatformTarget::Linux));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == Some("E1002")),
+        "foreign PlatformTarget import must shadow the builtin: {:?}",
+        diagnostics.iter().collect::<Vec<_>>()
+    );
+    assert_eq!(filtered_function_names(&filtered), vec!["foreign_enum"]);
+}
+
+#[test]
+fn ambiguous_groups_are_reported_in_deterministic_order() {
+    let source = format!(
+        "{HEADER}
+@Platform(PlatformTarget.MacOS)
+function zeta(): Int {{ return 1 }}
+
+@Architecture(ArchitectureTarget.ARM64)
+function zeta(): Int {{ return 2 }}
+
+@Platform(PlatformTarget.MacOS)
+function alpha(): Int {{ return 1 }}
+
+@Architecture(ArchitectureTarget.ARM64)
+function alpha(): Int {{ return 2 }}
+"
+    );
+    let arm64 = target(
+        PlatformTarget::MacOS,
+        ArchitectureTarget::ARM64,
+        EvaluationPhase::Runtime,
+    );
+    for _ in 0..4 {
+        let (filtered, diagnostics) = filter_only(&source, arm64);
+        let ambiguous: Vec<&str> = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == Some("E1001"))
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(ambiguous.len(), 2, "expected two ambiguous groups");
+        assert!(
+            ambiguous[0].contains("`alpha`"),
+            "first diagnostic should be alpha: {ambiguous:?}"
+        );
+        assert!(
+            ambiguous[1].contains("`zeta`"),
+            "second diagnostic should be zeta: {ambiguous:?}"
+        );
+        assert!(filtered_function_names(&filtered).is_empty());
+    }
+}
+
+#[test]
+fn unannotated_declarations_default_to_runtime_only() {
+    let source = format!(
+        "{HEADER}
+class RuntimeClass {{
+  method(): Int {{ return 1 }}
+  field: Int = 1
+}}
+
+interface RuntimeInterface {{
+  method(): Int;
+  field: Int;
+}}
+
+enum RuntimeEnum {{ A }}
+
+type RuntimeAlias = Int
+
+@Evaluation(EvaluationTarget.CompileTime)
+function compile_only(): Int {{ return 1 }}
+
+function runtime_default(): Int {{ return 2 }}
+"
+    );
+    let runtime = filter_only(&source, runtime_target(PlatformTarget::Linux));
+    assert!(
+        runtime.1.is_empty(),
+        "unexpected diagnostics at runtime: {:?}",
+        runtime.1.iter().collect::<Vec<_>>()
+    );
+    assert_eq!(filtered_function_names(&runtime.0), vec!["runtime_default"]);
+    let runtime_statements = runtime
+        .0
+        .items
+        .iter()
+        .filter(|item| matches!(item, ModuleItem::Statement(_)))
+        .count();
+    assert_eq!(
+        runtime_statements, 5,
+        "class, interface, enum, type alias, and runtime function survive at runtime"
+    );
+
+    let compile_time = target(
+        PlatformTarget::Linux,
+        ArchitectureTarget::X64,
+        EvaluationPhase::CompileTime,
+    );
+    let (filtered, diagnostics) = filter_only(&source, compile_time);
+    assert!(
+        diagnostics.is_empty(),
+        "unexpected diagnostics at compile time: {:?}",
+        diagnostics.iter().collect::<Vec<_>>()
+    );
+    // Only the explicitly compile-time function (and structural imports)
+    // remain; unannotated declarations are runtime-only.
+    assert_eq!(filtered_function_names(&filtered), vec!["compile_only"]);
+    let declaration_names: Vec<&str> = filtered
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ModuleItem::Statement(statement) => Some(statement),
+            _ => None,
+        })
+        .map(|statement| match &statement.kind {
+            StmtKind::Decl(declaration) => match declaration.as_ref() {
+                Declaration::Class(_) => "class",
+                Declaration::Interface(_) => "interface",
+                Declaration::Enum(_) => "enum",
+                Declaration::TypeBlock(_) => "type-block",
+                Declaration::Function(function) => {
+                    if function.annotations.iter().any(|annotation| {
+                        annotation
+                            .name
+                            .parts
+                            .last()
+                            .is_some_and(|part| part.name == "Evaluation")
+                    }) {
+                        "compile-function"
+                    } else {
+                        "function"
+                    }
+                }
+                _ => "other",
+            },
+            StmtKind::TypeAlias(_) => "type-alias",
+            _ => "statement",
+        })
+        .collect();
+    assert_eq!(declaration_names, vec!["compile-function"]);
+}

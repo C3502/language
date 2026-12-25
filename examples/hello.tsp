@@ -78,7 +78,7 @@ function demoOverloads(): void {
 interface Labeled {
   label(): String
 
-  default describe(): String {
+  describe(): String {
     return "labeled(" + this.label() + ")"
   }
 }

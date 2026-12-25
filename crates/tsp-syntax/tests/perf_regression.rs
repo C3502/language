@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use tsp_diagnostics::SourceId;
-use tsp_syntax::parse;
+use tsp_syntax::{parse, parse_declaration};
 
 fn stdlib_files() -> Vec<PathBuf> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/std");
@@ -59,7 +59,7 @@ fn parse_all_stdlib_within_budget() {
         let text = fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
         total_lines += text.lines().count();
-        let result = parse(SourceId(0), &text);
+        let result = parse_declaration(SourceId(0), &text);
         assert!(
             result.diagnostics.is_empty(),
             "{} must parse without diagnostics",

@@ -11,7 +11,9 @@ use tsp_diagnostics::Span;
 
 mod filter;
 
-pub use filter::{filter_source_file, filter_source_file_with_inactive};
+pub use filter::{
+    filter_declaration_file_with_inactive, filter_source_file, filter_source_file_with_inactive,
+};
 
 /// Operating-system family recognized by `@Platform`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]

@@ -13,6 +13,9 @@ mod pattern;
 mod stmt;
 mod ty;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, SourceId, Span};
 
 use crate::ast::{
@@ -30,10 +33,32 @@ pub struct ParseResult {
     pub diagnostics: DiagnosticBag,
 }
 
-/// Parses `text` belonging to `source`.
+/// Maximum number of nested syntactic forms before the parser reports a
+/// nesting-depth error instead of recursing further.
+pub(super) const MAX_NESTING_DEPTH: usize = 256;
+
+/// Parses `text` belonging to `source` as an implementation (`.tsp`) file.
 pub fn parse(source: SourceId, text: &str) -> ParseResult {
+    parse_with_mode(source, text, false)
+}
+
+/// Parses `text` belonging to `source` as a declaration (`.d.tsp`) file.
+///
+/// Declaration files may use `default` to mark interface methods and accessors
+/// as having default implementations; implementation files may not.
+pub fn parse_declaration(source: SourceId, text: &str) -> ParseResult {
+    parse_with_mode(source, text, true)
+}
+
+fn parse_with_mode(source: SourceId, text: &str, in_declaration_file: bool) -> ParseResult {
     let lexed = crate::lex(source, text);
-    let mut parser = Parser::new(source, text, lexed.tokens, lexed.diagnostics);
+    let mut parser = Parser::new(
+        source,
+        text,
+        lexed.tokens,
+        lexed.diagnostics,
+        in_declaration_file,
+    );
     let file = parser.parse_source_file();
     ParseResult {
         file,
@@ -48,6 +73,20 @@ pub(crate) struct Checkpoint {
     pending_gt: u8,
     next_node_id: u32,
     diagnostics_len: usize,
+    nesting_aborted: bool,
+}
+
+/// RAII guard that tracks one level of syntactic nesting and releases it on
+/// drop, including on early returns.
+pub(super) struct NestingGuard {
+    depth: Rc<Cell<usize>>,
+}
+
+impl Drop for NestingGuard {
+    fn drop(&mut self) {
+        let depth = self.depth.get();
+        self.depth.set(depth.saturating_sub(1));
+    }
 }
 
 /// Mutable parser state for one source file.
@@ -58,6 +97,13 @@ pub(crate) struct Parser<'a> {
     pos: usize,
     next_node_id: u32,
     diagnostics: DiagnosticBag,
+    /// Whether the source being parsed is a `.d.tsp` declaration file.
+    in_declaration_file: bool,
+    /// Current recursion depth, shared with active [`NestingGuard`]s.
+    nesting_depth: Rc<Cell<usize>>,
+    /// Set once a nesting-depth error has been reported; suppresses cascading
+    /// diagnostics while the parser unwinds.
+    nesting_aborted: bool,
     /// Remaining `>` characters of a split `>>` or `>>>` token while closing
     /// nested type-argument lists. When non-zero, the logical current token is
     /// a single `>` carved from the tail of the token at `pos`.
@@ -70,6 +116,7 @@ impl<'a> Parser<'a> {
         text: &'a str,
         tokens: Vec<Token>,
         diagnostics: DiagnosticBag,
+        in_declaration_file: bool,
     ) -> Self {
         Self {
             source,
@@ -78,6 +125,9 @@ impl<'a> Parser<'a> {
             pos: 0,
             next_node_id: 0,
             diagnostics,
+            in_declaration_file,
+            nesting_depth: Rc::new(Cell::new(0)),
+            nesting_aborted: false,
             pending_gt: 0,
         }
     }
@@ -275,6 +325,7 @@ impl<'a> Parser<'a> {
             pending_gt: self.pending_gt,
             next_node_id: self.next_node_id,
             diagnostics_len: self.diagnostics.len(),
+            nesting_aborted: self.nesting_aborted,
         }
     }
 
@@ -283,6 +334,7 @@ impl<'a> Parser<'a> {
         self.pending_gt = checkpoint.pending_gt;
         self.next_node_id = checkpoint.next_node_id;
         self.diagnostics.truncate(checkpoint.diagnostics_len);
+        self.nesting_aborted = checkpoint.nesting_aborted;
     }
 
     // ------------------------------------------------------------------
@@ -367,10 +419,52 @@ impl<'a> Parser<'a> {
     // Diagnostics and recovery
     // ------------------------------------------------------------------
 
+    /// Enters one syntactic nesting level. Returns `None` after reporting a
+    /// maximum-depth diagnostic and skipping the rest of the token stream.
+    fn enter_nesting(&mut self) -> Option<NestingGuard> {
+        let depth = self.nesting_depth.get();
+        if depth >= MAX_NESTING_DEPTH {
+            if !self.nesting_aborted {
+                self.nesting_aborted = true;
+                let span = self.current().span;
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "maximum syntactic nesting depth ({MAX_NESTING_DEPTH}) exceeded"
+                    ))
+                    .with_code("E1103")
+                    .with_primary(span, "nesting too deep"),
+                );
+            }
+            self.skip_to_eof();
+            return None;
+        }
+        self.nesting_depth.set(depth + 1);
+        Some(NestingGuard {
+            depth: Rc::clone(&self.nesting_depth),
+        })
+    }
+
+    fn skip_to_eof(&mut self) {
+        self.pending_gt = 0;
+        while !self.at_eof() {
+            self.bump();
+        }
+    }
+
     fn error(&mut self, span: Span, message: impl Into<String>) {
+        self.error_with_code("E1100", span, message);
+    }
+
+    fn error_with_code(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
+        if self.nesting_aborted {
+            return;
+        }
         let message = message.into();
-        self.diagnostics
-            .push(Diagnostic::error(message.clone()).with_primary(span, message));
+        self.diagnostics.push(
+            Diagnostic::error(message.clone())
+                .with_code(code)
+                .with_primary(span, message),
+        );
     }
 
     fn report_trailing_comma(&mut self, comma: Span) {

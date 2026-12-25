@@ -1414,7 +1414,10 @@ pub(crate) fn unescape_string(raw: &str) -> String {
             out.push(current);
             continue;
         }
-        let Some(escaped) = chars.next() else { break };
+        let Some(escaped) = chars.next() else {
+            out.push('\\');
+            break;
+        };
         match escaped {
             'n' => out.push('\n'),
             'r' => out.push('\r'),
@@ -1423,41 +1426,112 @@ pub(crate) fn unescape_string(raw: &str) -> String {
             'b' => out.push('\u{0008}'),
             'f' => out.push('\u{000C}'),
             'v' => out.push('\u{000B}'),
+            '\'' => out.push('\''),
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
             'x' => {
-                let d: String = chars.by_ref().take(2).collect();
-                push_code_point(&mut out, &d, 16);
+                let digits = take_hex_digits(&mut chars, 2);
+                match (digits.len() == 2).then(|| decode_hex(&digits)).flatten() {
+                    Some(character) => out.push(character),
+                    None => push_invalid_escape(&mut out, "x", &digits),
+                }
             }
             'u' => {
-                let mut d = String::new();
                 if chars.peek() == Some(&'{') {
                     chars.next();
-                    for c in chars.by_ref() {
+                    let mut digits = String::new();
+                    let mut closed = false;
+                    while let Some(&c) = chars.peek() {
                         if c == '}' {
+                            chars.next();
+                            closed = true;
                             break;
                         }
-                        d.push(c);
+                        if !c.is_ascii_hexdigit() {
+                            break;
+                        }
+                        chars.next();
+                        digits.push(c);
+                    }
+                    match closed.then(|| decode_hex(&digits)).flatten() {
+                        Some(character) => out.push(character),
+                        None => {
+                            out.push_str("\\u{");
+                            out.push_str(&digits);
+                            if closed {
+                                out.push('}');
+                            }
+                        }
                     }
                 } else {
-                    d.extend(chars.by_ref().take(4));
-                }
-                push_code_point(&mut out, &d, 16);
-            }
-            '\n' => {}
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
+                    let digits = take_hex_digits(&mut chars, 4);
+                    match (digits.len() == 4).then(|| decode_hex(&digits)).flatten() {
+                        Some(character) => out.push(character),
+                        None => push_invalid_escape(&mut out, "u", &digits),
+                    }
                 }
             }
-            other => out.push(other),
+            other => {
+                out.push('\\');
+                out.push(other);
+            }
         }
     }
     out
 }
-fn push_code_point(out: &mut String, digits: &str, radix: u32) {
-    if let Some(character) = u32::from_str_radix(digits, radix)
+
+/// Reads at most `limit` hex digits from `chars`, stopping before the first
+/// non-hex character.
+fn take_hex_digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, limit: usize) -> String {
+    let mut digits = String::new();
+    while digits.len() < limit {
+        match chars.peek() {
+            Some(&c) if c.is_ascii_hexdigit() => {
+                digits.push(c);
+                chars.next();
+            }
+            _ => break,
+        }
+    }
+    digits
+}
+
+/// Decodes hexadecimal escape digits into a Unicode scalar value.
+fn decode_hex(digits: &str) -> Option<char> {
+    u32::from_str_radix(digits, 16)
         .ok()
         .and_then(char::from_u32)
-    {
-        out.push(character);
+}
+
+/// Preserves an invalid escape verbatim so the backslash is never dropped.
+fn push_invalid_escape(out: &mut String, kind: &str, digits: &str) {
+    out.push('\\');
+    out.push_str(kind);
+    out.push_str(digits);
+}
+
+#[cfg(test)]
+mod unescape_tests {
+    use super::unescape_string;
+
+    #[test]
+    fn decodes_valid_escapes() {
+        assert_eq!(
+            unescape_string(r#""a\n\t\0\b\f\v\'\"\\""#),
+            "a\n\t\0\u{8}\u{c}\u{b}'\"\\"
+        );
+        assert_eq!(unescape_string(r#""\x41\u0042\u{1F600}""#), "AB\u{1F600}");
+    }
+
+    #[test]
+    fn preserves_invalid_escapes_verbatim() {
+        assert_eq!(unescape_string(r#""\q""#), r#"\q"#);
+        assert_eq!(unescape_string(r#""\xZZ""#), r#"\xZZ"#);
+        assert_eq!(unescape_string(r#""\x4""#), r#"\x4"#);
+        assert_eq!(unescape_string(r#""\u12""#), r#"\u12"#);
+        assert_eq!(unescape_string(r#""\u{110000}""#), r#"\u{110000}"#);
+        assert_eq!(unescape_string(r#""\u{D800}""#), r#"\u{D800}"#);
+        assert_eq!(unescape_string("\"a\\\nb\""), "a\\\nb");
+        assert_eq!(unescape_string("trailing\\"), "trailing\\");
     }
 }

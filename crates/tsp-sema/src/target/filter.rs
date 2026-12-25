@@ -7,15 +7,18 @@
 //! resolves competing implementations of the same signature by strict
 //! condition-set containment.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use tsp_syntax::ast::{
-    Annotation, BlockStmt, ClassDeclaration, ClassMember, Declaration, DeclareGlobalDeclaration,
-    EnumDeclaration, ExportDefaultDeclaration, Expr, ExprKind, FunctionDeclaration, IfStmt,
-    ImportDeclaration, InterfaceDeclaration, InterfaceMember, LiteralKind, MacroDeclaration,
-    MatchArmBody, ModuleItem, NamespaceDeclaration, NamespaceItem, ReturnValue, SourceFile,
-    Statement, StmtKind, TemplatePart, TryStmt, TypeDeclaration, YieldValue,
+    AccessModifier, Annotation, BindingPattern, BlockStmt, ClassDeclaration, ClassMember,
+    Declaration, DeclareGlobalDeclaration, EnumDeclaration, ExportDefaultDeclaration, Expr,
+    ExprKind, FunctionDeclaration, IfStmt, ImportDeclaration, InterfaceDeclaration,
+    InterfaceMember, KeywordType, LiteralKind, LiteralType, MacroDeclaration, MatchArmBody,
+    ModuleItem, NamespaceDeclaration, NamespaceItem, Parameter, ReturnValue, SourceFile, Statement,
+    StmtKind, TemplatePart, TryStmt, TupleElement, TypeDeclaration, TypeKind, TypeMatch,
+    TypeMatchArmBody, TypeMatchBlock, TypeMatchBlockItem, TypeMatchPattern, TypeNode,
+    TypeParameter, TypeQuery, TypeReference, YieldValue,
 };
 
 use super::{
@@ -35,6 +38,11 @@ struct AliasMap {
     macros: HashMap<String, Dimension>,
     enums: HashMap<String, Dimension>,
     namespace: Option<String>,
+    /// Local declaration names that shadow built-in conditional macro or
+    /// target-enum names. Built-ins are matched by declaration identity, so a
+    /// user `function Platform` or `enum PlatformTarget` must never be
+    /// mistaken for the standard library conditional macros.
+    shadowed: HashSet<String>,
 }
 
 /// Removes conditionally inactive items and resolves conditional
@@ -53,10 +61,30 @@ pub fn filter_source_file_with_inactive(
     ast: &SourceFile,
     target: CompilationTarget,
 ) -> (SourceFile, DiagnosticBag, Vec<InactiveRegion>) {
+    filter_source_file_inner(ast, target, false)
+}
+
+/// Filters an ambient declaration file (`.d.tsp`).
+///
+/// Declaration files describe APIs rather than executable code, so their
+/// unannotated declarations are available in every evaluation phase.
+pub fn filter_declaration_file_with_inactive(
+    ast: &SourceFile,
+    target: CompilationTarget,
+) -> (SourceFile, DiagnosticBag, Vec<InactiveRegion>) {
+    filter_source_file_inner(ast, target, true)
+}
+
+fn filter_source_file_inner(
+    ast: &SourceFile,
+    target: CompilationTarget,
+    declaration_file: bool,
+) -> (SourceFile, DiagnosticBag, Vec<InactiveRegion>) {
     let aliases = collect_aliases(ast);
     let mut context = FilterContext {
         target,
         aliases,
+        declaration_file,
         diagnostics: DiagnosticBag::new(),
         inactive: Vec::new(),
     };
@@ -72,6 +100,7 @@ pub fn filter_source_file_with_inactive(
 struct FilterContext {
     target: CompilationTarget,
     aliases: AliasMap,
+    declaration_file: bool,
     diagnostics: DiagnosticBag,
     inactive: Vec<InactiveRegion>,
 }
@@ -79,7 +108,11 @@ struct FilterContext {
 /// Information used to group conditional implementations in one scope.
 struct GroupInfo {
     name: String,
-    arity: usize,
+    /// Normalized full signature: generic parameters and bounds, parameter
+    /// types, return type, async/generator nature, and access/static/optional
+    /// modifiers. Implementations only compete when their full signatures
+    /// agree.
+    signature: String,
     condition: ConditionSet,
     conditional: bool,
     span: Span,
@@ -96,8 +129,17 @@ enum KeepDecision {
 }
 
 impl FilterContext {
-    fn annotations_condition(&self, annotations: &[Annotation], all_phases: bool) -> ConditionSet {
-        evaluate_annotations(annotations, &self.aliases, all_phases).0
+    fn evaluate_annotations(
+        &mut self,
+        annotations: &[Annotation],
+        all_phases: bool,
+    ) -> (ConditionSet, bool) {
+        evaluate_annotations(
+            annotations,
+            &self.aliases,
+            all_phases,
+            &mut self.diagnostics,
+        )
     }
 
     fn record_inactive(
@@ -128,8 +170,10 @@ impl FilterContext {
         let mut survivors: Vec<&ModuleItem> = Vec::new();
         let mut infos: Vec<Option<GroupInfo>> = Vec::new();
         for item in items {
-            let condition = self
-                .annotations_condition(module_item_annotations(item), module_item_all_phases(item));
+            let (condition, conditional) = self.evaluate_annotations(
+                module_item_annotations(item),
+                module_item_all_phases(item, self.declaration_file),
+            );
             if !condition.matches(self.target) {
                 self.record_inactive(
                     module_item_span(item),
@@ -138,7 +182,7 @@ impl FilterContext {
                 );
                 continue;
             }
-            infos.push(function_info_from_module_item(item, &self.aliases));
+            infos.push(function_info_from_module_item(item, condition, conditional));
             survivors.push(item);
         }
         let decisions = specificity_decisions(&infos, &mut self.diagnostics);
@@ -177,9 +221,9 @@ impl FilterContext {
         let mut survivors: Vec<&NamespaceItem> = Vec::new();
         let mut infos: Vec<Option<GroupInfo>> = Vec::new();
         for item in items {
-            let condition = self.annotations_condition(
+            let (condition, conditional) = self.evaluate_annotations(
                 namespace_item_annotations(item),
-                namespace_item_all_phases(item),
+                namespace_item_all_phases(item, self.declaration_file),
             );
             if !condition.matches(self.target) {
                 self.record_inactive(
@@ -191,7 +235,7 @@ impl FilterContext {
             }
             let info = match item {
                 NamespaceItem::Statement(statement) => {
-                    function_info_from_statement(statement, &self.aliases)
+                    function_info_from_statement(statement, condition, conditional)
                 }
                 _ => None,
             };
@@ -228,8 +272,10 @@ impl FilterContext {
         let mut infos: Vec<Option<GroupInfo>> = Vec::new();
         for statement in statements {
             let annotations = statement_annotations(statement);
-            let condition =
-                self.annotations_condition(annotations, statement_all_phases(statement));
+            let (condition, conditional) = self.evaluate_annotations(
+                annotations,
+                statement_all_phases(statement, self.declaration_file),
+            );
             if !condition.matches(self.target) {
                 self.record_inactive(
                     statement.span,
@@ -238,7 +284,11 @@ impl FilterContext {
                 );
                 continue;
             }
-            infos.push(function_info_from_statement(statement, &self.aliases));
+            infos.push(function_info_from_statement(
+                statement,
+                condition,
+                conditional,
+            ));
             survivors.push(statement);
         }
         let decisions = specificity_decisions(&infos, &mut self.diagnostics);
@@ -259,7 +309,10 @@ impl FilterContext {
 
     fn filter_statement(&mut self, statement: &Statement) -> Option<Statement> {
         let annotations = statement_annotations(statement);
-        let condition = self.annotations_condition(annotations, statement_all_phases(statement));
+        let (condition, _) = self.evaluate_annotations(
+            annotations,
+            statement_all_phases(statement, self.declaration_file),
+        );
         if !condition.matches(self.target) {
             self.record_inactive(
                 statement.span,
@@ -457,35 +510,20 @@ impl FilterContext {
         let mut survivors: Vec<&ClassMember> = Vec::new();
         let mut infos: Vec<Option<GroupInfo>> = Vec::new();
         for member in members {
-            if let Some(annotations) = class_member_annotations(member) {
-                let all_phases = matches!(member, ClassMember::Field { .. });
-                let condition = self.annotations_condition(annotations, all_phases);
-                if !condition.matches(self.target) {
-                    self.record_inactive(
-                        class_member_span(member),
-                        annotations,
-                        condition.sample_target(self.target),
-                    );
-                    continue;
-                }
+            let annotations = class_member_annotations(member).unwrap_or(&[]);
+            let (condition, conditional) =
+                self.evaluate_annotations(annotations, self.declaration_file);
+            if !condition.matches(self.target) {
+                self.record_inactive(
+                    class_member_span(member),
+                    annotations,
+                    condition.sample_target(self.target),
+                );
+                continue;
             }
             let info = match member {
-                ClassMember::Method {
-                    annotations,
-                    name,
-                    params,
-                    span,
-                    ..
-                } => {
-                    let (condition, conditional) =
-                        evaluate_annotations(annotations, &self.aliases, false);
-                    Some(GroupInfo {
-                        name: name.name.clone(),
-                        arity: params.len(),
-                        condition,
-                        conditional,
-                        span: *span,
-                    })
+                ClassMember::Method { .. } => {
+                    class_method_group_info(member, condition, conditional)
                 }
                 _ => None,
             };
@@ -547,9 +585,9 @@ impl FilterContext {
         let mut survivors: Vec<&InterfaceMember> = Vec::new();
         let mut infos: Vec<Option<GroupInfo>> = Vec::new();
         for member in members {
-            let all_phases = !matches!(member, InterfaceMember::Method { .. });
             let annotations = interface_member_annotations(member);
-            let condition = self.annotations_condition(annotations, all_phases);
+            let (condition, conditional) =
+                self.evaluate_annotations(annotations, self.declaration_file);
             if !condition.matches(self.target) {
                 self.record_inactive(
                     interface_member_span(member),
@@ -559,22 +597,8 @@ impl FilterContext {
                 continue;
             }
             let info = match member {
-                InterfaceMember::Method {
-                    annotations,
-                    name,
-                    params,
-                    span,
-                    ..
-                } => {
-                    let (condition, conditional) =
-                        evaluate_annotations(annotations, &self.aliases, false);
-                    Some(GroupInfo {
-                        name: name.name.clone(),
-                        arity: params.len(),
-                        condition,
-                        conditional,
-                        span: *span,
-                    })
+                InterfaceMember::Method { .. } => {
+                    interface_method_group_info(member, condition, conditional)
                 }
                 _ => None,
             };
@@ -805,29 +829,132 @@ fn is_function_declaration(statement: &Statement) -> bool {
     )
 }
 
-fn function_info_from_statement(statement: &Statement, aliases: &AliasMap) -> Option<GroupInfo> {
+fn function_info_from_statement(
+    statement: &Statement,
+    condition: ConditionSet,
+    conditional: bool,
+) -> Option<GroupInfo> {
     let StmtKind::Decl(declaration) = &statement.kind else {
         return None;
     };
     let Declaration::Function(function) = declaration.as_ref() else {
         return None;
     };
+    function_group_info(function, condition, conditional)
+}
+
+fn function_group_info(
+    function: &FunctionDeclaration,
+    condition: ConditionSet,
+    conditional: bool,
+) -> Option<GroupInfo> {
     let name = function.name.as_ref()?.name.clone();
-    let (condition, conditional) = evaluate_annotations(&function.annotations, aliases, false);
     Some(GroupInfo {
         name,
-        arity: function.params.len(),
+        signature: CallableSignature {
+            type_params: &function.type_params,
+            params: &function.params,
+            return_type: function.return_type.as_ref(),
+            is_async: function.is_async,
+            is_generator: function.is_generator,
+            access: None,
+            is_static: false,
+            is_optional: false,
+        }
+        .normalize(),
         condition,
         conditional,
         span: function.span,
     })
 }
 
-fn function_info_from_module_item(item: &ModuleItem, aliases: &AliasMap) -> Option<GroupInfo> {
+fn function_info_from_module_item(
+    item: &ModuleItem,
+    condition: ConditionSet,
+    conditional: bool,
+) -> Option<GroupInfo> {
     match item {
-        ModuleItem::Statement(statement) => function_info_from_statement(statement, aliases),
+        ModuleItem::Statement(statement) => {
+            function_info_from_statement(statement, condition, conditional)
+        }
         _ => None,
     }
+}
+
+fn class_method_group_info(
+    member: &ClassMember,
+    condition: ConditionSet,
+    conditional: bool,
+) -> Option<GroupInfo> {
+    let ClassMember::Method {
+        access,
+        is_static,
+        is_async,
+        is_generator,
+        name,
+        is_optional,
+        type_params,
+        params,
+        return_type,
+        span,
+        ..
+    } = member
+    else {
+        return None;
+    };
+    Some(GroupInfo {
+        name: name.name.clone(),
+        signature: CallableSignature {
+            type_params,
+            params,
+            return_type: return_type.as_ref(),
+            is_async: *is_async,
+            is_generator: *is_generator,
+            access: *access,
+            is_static: *is_static,
+            is_optional: *is_optional,
+        }
+        .normalize(),
+        condition,
+        conditional,
+        span: *span,
+    })
+}
+
+fn interface_method_group_info(
+    member: &InterfaceMember,
+    condition: ConditionSet,
+    conditional: bool,
+) -> Option<GroupInfo> {
+    let InterfaceMember::Method {
+        name,
+        is_optional,
+        type_params,
+        params,
+        return_type,
+        span,
+        ..
+    } = member
+    else {
+        return None;
+    };
+    Some(GroupInfo {
+        name: name.name.clone(),
+        signature: CallableSignature {
+            type_params,
+            params,
+            return_type: return_type.as_ref(),
+            is_async: false,
+            is_generator: false,
+            access: None,
+            is_static: false,
+            is_optional: *is_optional,
+        }
+        .normalize(),
+        condition,
+        conditional,
+        span: *span,
+    })
 }
 
 /// Selects the unique strict-subset winner of every group that contains at
@@ -836,18 +963,20 @@ fn specificity_decisions(
     infos: &[Option<GroupInfo>],
     diagnostics: &mut DiagnosticBag,
 ) -> Vec<KeepDecision> {
-    let mut groups: HashMap<(String, usize), Vec<usize>> = HashMap::new();
+    // `BTreeMap` keeps diagnostic order deterministic across runs while
+    // grouping by the full normalized signature (not just name and arity).
+    let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
     for (index, info) in infos.iter().enumerate() {
         if let Some(info) = info {
             groups
-                .entry((info.name.clone(), info.arity))
+                .entry((info.name.clone(), info.signature.clone()))
                 .or_default()
                 .push(index);
         }
     }
 
     let mut decisions = vec![KeepDecision::Keep; infos.len()];
-    for ((name, _), indices) in &groups {
+    for ((name, _signature), indices) in &groups {
         if indices.len() < 2 {
             continue;
         }
@@ -966,10 +1095,12 @@ fn module_item_span(item: &ModuleItem) -> Span {
     }
 }
 
-fn module_item_all_phases(item: &ModuleItem) -> bool {
+fn module_item_all_phases(item: &ModuleItem, declaration_file: bool) -> bool {
     match item {
-        ModuleItem::Statement(statement) => !is_function_declaration(statement),
-        _ => true,
+        // Imports and exports are structural: they participate in every phase.
+        ModuleItem::Import(_) | ModuleItem::Export(_) | ModuleItem::ExportDefault(_) => true,
+        // Unannotated declarations default to runtime-only execution.
+        ModuleItem::Statement(_) => declaration_file,
     }
 }
 
@@ -981,15 +1112,15 @@ fn namespace_item_span(item: &NamespaceItem) -> Span {
     }
 }
 
-fn namespace_item_all_phases(item: &NamespaceItem) -> bool {
+fn namespace_item_all_phases(item: &NamespaceItem, declaration_file: bool) -> bool {
     match item {
-        NamespaceItem::Statement(statement) => !is_function_declaration(statement),
-        _ => true,
+        NamespaceItem::Import(_) | NamespaceItem::Export(_) => true,
+        NamespaceItem::Statement(_) => declaration_file,
     }
 }
 
-fn statement_all_phases(statement: &Statement) -> bool {
-    !is_function_declaration(statement)
+fn statement_all_phases(statement: &Statement, declaration_file: bool) -> bool {
+    declaration_file || !is_function_declaration(statement)
 }
 
 fn class_member_span(member: &ClassMember) -> Span {
@@ -1016,6 +1147,15 @@ fn interface_member_span(member: &InterfaceMember) -> Span {
 
 fn collect_aliases(ast: &SourceFile) -> AliasMap {
     let mut aliases = AliasMap::default();
+    // Local declarations take precedence over imported built-in names:
+    // built-ins are matched by declaration identity, so a same-named user
+    // `function Platform` or `enum PlatformTarget` must never be mistaken for
+    // the standard library conditional macros.
+    for item in &ast.items {
+        if let ModuleItem::Statement(statement) = item {
+            collect_shadowed_names(statement, &mut aliases.shadowed);
+        }
+    }
     for item in &ast.items {
         match item {
             ModuleItem::Import(declaration) => record_import_aliases(declaration, &mut aliases),
@@ -1024,6 +1164,69 @@ fn collect_aliases(ast: &SourceFile) -> AliasMap {
         }
     }
     aliases
+}
+
+fn collect_shadowed_names(statement: &Statement, shadowed: &mut HashSet<String>) {
+    match &statement.kind {
+        StmtKind::Decl(declaration) => match declaration.as_ref() {
+            Declaration::Class(class) => {
+                if let Some(name) = &class.name {
+                    shadowed.insert(name.name.clone());
+                }
+            }
+            Declaration::Interface(interface) => {
+                shadowed.insert(interface.name.name.clone());
+            }
+            Declaration::Enum(enum_decl) => {
+                shadowed.insert(enum_decl.name.name.clone());
+            }
+            Declaration::TypeBlock(type_decl) => {
+                shadowed.insert(type_decl.name.name.clone());
+            }
+            Declaration::Function(function) => {
+                if let Some(name) = &function.name {
+                    shadowed.insert(name.name.clone());
+                }
+            }
+            Declaration::Namespace(namespace) => {
+                if let Some(first) = namespace.name.parts.first() {
+                    shadowed.insert(first.name.clone());
+                }
+            }
+            Declaration::Annotation(annotation) => {
+                shadowed.insert(annotation.name.name.clone());
+            }
+            Declaration::Macro(macro_decl) => {
+                shadowed.insert(macro_decl.name.name.clone());
+            }
+            Declaration::DeclareGlobal(global) => {
+                for statement in &global.statements {
+                    collect_shadowed_names(statement, shadowed);
+                }
+            }
+        },
+        StmtKind::TypeAlias(alias) => {
+            shadowed.insert(alias.name.name.clone());
+        }
+        StmtKind::Variable(variable) => collect_shadowed_binding(&variable.pattern, shadowed),
+        _ => {}
+    }
+}
+
+fn collect_shadowed_binding(pattern: &BindingPattern, shadowed: &mut HashSet<String>) {
+    match pattern {
+        BindingPattern::Ident { name, .. } => {
+            shadowed.insert(name.name.clone());
+        }
+        BindingPattern::Array { elements, rest, .. } => {
+            for element in elements.iter().flatten() {
+                collect_shadowed_binding(element, shadowed);
+            }
+            if let Some(rest) = rest {
+                collect_shadowed_binding(rest, shadowed);
+            }
+        }
+    }
 }
 
 fn collect_statement_aliases(statement: &Statement, aliases: &mut AliasMap) {
@@ -1055,15 +1258,20 @@ fn collect_statement_aliases(statement: &Statement, aliases: &mut AliasMap) {
 
 fn record_import_aliases(declaration: &ImportDeclaration, aliases: &mut AliasMap) {
     if crate::module_graph::specifier_text(&declaration.source) != "std" {
+        // Imports from user modules are ordinary local bindings; they must not
+        // be mistaken for the standard library conditional macros.
+        record_non_std_import_shadowed(declaration, &mut aliases.shadowed);
         return;
     }
     let Some(clause) = &declaration.clause else {
         return;
     };
     if let Some(namespace) = &clause.namespace {
-        aliases
-            .namespace
-            .get_or_insert_with(|| namespace.name.clone());
+        if !aliases.shadowed.contains(&namespace.name) {
+            aliases
+                .namespace
+                .get_or_insert_with(|| namespace.name.clone());
+        }
     }
     let Some(named) = &clause.named else {
         return;
@@ -1073,6 +1281,9 @@ fn record_import_aliases(declaration: &ImportDeclaration, aliases: &mut AliasMap
             .alias
             .as_ref()
             .map_or_else(|| specifier.name.name.clone(), |alias| alias.name.clone());
+        if aliases.shadowed.contains(&local) {
+            continue;
+        }
         match specifier.name.name.as_str() {
             "Platform" => {
                 aliases.macros.insert(local, Dimension::Platform);
@@ -1097,10 +1308,36 @@ fn record_import_aliases(declaration: &ImportDeclaration, aliases: &mut AliasMap
     }
 }
 
+fn record_non_std_import_shadowed(declaration: &ImportDeclaration, shadowed: &mut HashSet<String>) {
+    let Some(clause) = &declaration.clause else {
+        return;
+    };
+    if let Some(default) = &clause.default {
+        shadowed.insert(default.name.clone());
+    }
+    if let Some(namespace) = &clause.namespace {
+        shadowed.insert(namespace.name.clone());
+    }
+    if let Some(named) = &clause.named {
+        for specifier in named {
+            let local = specifier
+                .alias
+                .as_ref()
+                .map_or_else(|| specifier.name.name.clone(), |alias| alias.name.clone());
+            shadowed.insert(local);
+        }
+    }
+}
+
 fn annotation_dimension(annotation: &Annotation, aliases: &AliasMap) -> Option<Dimension> {
     match annotation.name.parts.as_slice() {
-        [single] => aliases.macros.get(&single.name).copied(),
-        [first, second] if aliases.namespace.as_deref() == Some(first.name.as_str()) => {
+        [single] if !aliases.shadowed.contains(&single.name) => {
+            aliases.macros.get(&single.name).copied()
+        }
+        [first, second]
+            if !aliases.shadowed.contains(&first.name)
+                && aliases.namespace.as_deref() == Some(first.name.as_str()) =>
+        {
             dimension_from_macro_name(&second.name)
         }
         _ => None,
@@ -1116,10 +1353,27 @@ fn dimension_from_macro_name(name: &str) -> Option<Dimension> {
     }
 }
 
+fn dimension_name(dimension: Dimension) -> &'static str {
+    match dimension {
+        Dimension::Platform => "Platform",
+        Dimension::Architecture => "Architecture",
+        Dimension::Evaluation => "Evaluation",
+    }
+}
+
+fn enum_name(dimension: Dimension) -> &'static str {
+    match dimension {
+        Dimension::Platform => "PlatformTarget",
+        Dimension::Architecture => "ArchitectureTarget",
+        Dimension::Evaluation => "EvaluationTarget",
+    }
+}
+
 fn evaluate_annotations(
     annotations: &[Annotation],
     aliases: &AliasMap,
     all_phases: bool,
+    diagnostics: &mut DiagnosticBag,
 ) -> (ConditionSet, bool) {
     let mut platforms: Option<u32> = None;
     let mut architectures: Option<u32> = None;
@@ -1131,17 +1385,44 @@ fn evaluate_annotations(
             continue;
         };
         conditional = true;
-        let Some(arguments) = annotation.arguments.as_ref() else {
+        let macro_name = dimension_name(dimension);
+        let Some(arguments) = annotation
+            .arguments
+            .as_ref()
+            .filter(|arguments| !arguments.is_empty())
+        else {
+            diagnostics.push(
+                Diagnostic::error(format!("`@{macro_name}` requires at least one argument"))
+                    .with_code("E1002")
+                    .with_primary(annotation.span, "missing conditional target"),
+            );
             continue;
         };
-        if arguments.is_empty() {
-            continue;
-        }
         let mut mask = 0u32;
         for argument in arguments {
-            if let Some(bit) = argument_value_bit(&argument.expr, dimension, aliases) {
-                mask |= bit;
+            let bit = if argument.is_spread {
+                None
+            } else {
+                argument_value_bit(&argument.expr, dimension, aliases)
+            };
+            match bit {
+                Some(bit) => mask |= bit,
+                None => diagnostics.push(
+                    Diagnostic::error(format!(
+                        "unrecognized argument to `@{macro_name}`: expected a member of `{}`",
+                        enum_name(dimension)
+                    ))
+                    .with_code("E1002")
+                    .with_primary(argument.span, "not a valid conditional target"),
+                ),
             }
+        }
+        if mask == 0 {
+            // Invalid arguments never constrain the condition: silently
+            // treating them as an empty mask would prune the declaration with
+            // no further explanation. The E1002 diagnostics above already make
+            // the error explicit.
+            continue;
         }
         match dimension {
             Dimension::Platform => {
@@ -1191,14 +1472,18 @@ fn argument_value_bit(expr: &Expr, dimension: Dimension, aliases: &AliasMap) -> 
         return None;
     }
     if path.len() == 1 {
+        if aliases.shadowed.contains(path[0]) {
+            return None;
+        }
         return member_bit(dimension, path[0]);
     }
     let qualifier = path[path.len() - 2];
-    let qualifier_matches = aliases
-        .enums
-        .get(qualifier)
-        .is_some_and(|enum_dimension| *enum_dimension == dimension)
-        || canonical_enum_matches(dimension, qualifier);
+    let qualifier_matches = !aliases.shadowed.contains(qualifier)
+        && (aliases
+            .enums
+            .get(qualifier)
+            .is_some_and(|enum_dimension| *enum_dimension == dimension)
+            || canonical_enum_matches(dimension, qualifier));
     if !qualifier_matches {
         return None;
     }
@@ -1243,4 +1528,245 @@ fn member_bit(dimension: Dimension, name: &str) -> Option<u32> {
             EvaluationPhase::Runtime => 2,
         }),
     }
+}
+
+/// The normalized parts of a callable signature that decide whether two
+/// conditional implementations belong to the same implementation group.
+struct CallableSignature<'a> {
+    type_params: &'a [TypeParameter],
+    params: &'a [Parameter],
+    return_type: Option<&'a TypeNode>,
+    is_async: bool,
+    is_generator: bool,
+    access: Option<AccessModifier>,
+    is_static: bool,
+    is_optional: bool,
+}
+
+impl CallableSignature<'_> {
+    fn normalize(&self) -> String {
+        let mut signature = String::new();
+        if self.is_async {
+            signature.push_str("async ");
+        }
+        if self.is_static {
+            signature.push_str("static ");
+        }
+        if let Some(access) = self.access {
+            signature.push_str(match access {
+                AccessModifier::Public => "public ",
+                AccessModifier::Protected => "protected ",
+                AccessModifier::Private => "private ",
+            });
+        }
+        signature.push_str(if self.is_generator {
+            "generator"
+        } else {
+            "function"
+        });
+        if self.is_optional {
+            signature.push('?');
+        }
+        signature.push_str(&type_parameters_signature(self.type_params));
+        signature.push('(');
+        for (index, parameter) in self.params.iter().enumerate() {
+            if index > 0 {
+                signature.push_str(", ");
+            }
+            if parameter.is_rest {
+                signature.push_str("...");
+            }
+            match parameter.ty.as_ref() {
+                Some(ty) => signature.push_str(&type_signature(ty)),
+                None => signature.push_str("<untyped>"),
+            }
+            if parameter.is_optional {
+                signature.push('?');
+            }
+        }
+        signature.push_str(") -> ");
+        match self.return_type {
+            Some(return_type) => signature.push_str(&type_signature(return_type)),
+            None => signature.push_str("<inferred>"),
+        }
+        signature
+    }
+}
+
+fn type_parameters_signature(type_params: &[TypeParameter]) -> String {
+    if type_params.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = type_params
+        .iter()
+        .map(|parameter| {
+            let mut text = parameter.name.name.clone();
+            if let Some(constraint) = &parameter.constraint {
+                text.push_str(" extends ");
+                text.push_str(&type_signature(constraint));
+            }
+            if let Some(default) = &parameter.default {
+                text.push_str(" = ");
+                text.push_str(&type_signature(default));
+            }
+            text
+        })
+        .collect();
+    format!("<{}>", parts.join(", "))
+}
+
+fn type_signature(ty: &TypeNode) -> String {
+    match &ty.kind {
+        TypeKind::Conditional {
+            check,
+            extends,
+            true_type,
+            false_type,
+        } => format!(
+            "({} extends {} ? {} : {})",
+            type_signature(check),
+            type_signature(extends),
+            type_signature(true_type),
+            type_signature(false_type)
+        ),
+        TypeKind::Union(types) => normalized_type_list(types, " | "),
+        TypeKind::Intersection(types) => normalized_type_list(types, " & "),
+        TypeKind::Readonly(inner) => format!("readonly {}", type_signature(inner)),
+        TypeKind::Array(inner) => format!("{}[]", type_signature(inner)),
+        TypeKind::IndexedAccess { object, index } => {
+            format!("{}[{}]", type_signature(object), type_signature(index))
+        }
+        TypeKind::Reference(reference) => reference_signature(reference),
+        TypeKind::Tuple(elements) => tuple_signature(elements),
+        TypeKind::Literal(literal) => literal_type_signature(literal),
+        TypeKind::Keyword(keyword) => match keyword {
+            KeywordType::Unknown => "unknown",
+            KeywordType::Never => "never",
+            KeywordType::Void => "void",
+            KeywordType::This => "this",
+        }
+        .to_string(),
+        TypeKind::TypeQuery(query) => match query {
+            TypeQuery::QualifiedName(name) => format!("typeof {}", qualified_name_signature(name)),
+            TypeQuery::Import(source) => format!("typeof import({source})"),
+        },
+        TypeKind::Infer { constraint, .. } => match constraint {
+            Some(constraint) => format!("infer extends {}", type_signature(constraint)),
+            None => "infer".to_string(),
+        },
+        TypeKind::Match(type_match) => type_match_signature(type_match),
+        TypeKind::Paren(inner) => type_signature(inner),
+    }
+}
+
+fn normalized_type_list(types: &[TypeNode], separator: &str) -> String {
+    let mut parts: Vec<String> = types.iter().map(type_signature).collect();
+    parts.sort();
+    parts.dedup();
+    parts.join(separator)
+}
+
+fn reference_signature(reference: &TypeReference) -> String {
+    let mut text = qualified_name_signature(&reference.name);
+    if !reference.type_args.is_empty() {
+        let arguments: Vec<String> = reference.type_args.iter().map(type_signature).collect();
+        text.push('<');
+        text.push_str(&arguments.join(", "));
+        text.push('>');
+    }
+    text
+}
+
+fn qualified_name_signature(name: &tsp_syntax::ast::QualifiedName) -> String {
+    name.parts
+        .iter()
+        .map(|part| part.name.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn tuple_signature(elements: &[TupleElement]) -> String {
+    let parts: Vec<String> = elements
+        .iter()
+        .map(|element| {
+            let mut text = String::new();
+            if element.is_rest {
+                text.push_str("...");
+            }
+            // Tuple labels are documentation only; normalize them away so two
+            // structurally identical tuples share a signature.
+            text.push_str(&type_signature(&element.ty));
+            text
+        })
+        .collect();
+    format!("[{}]", parts.join(", "))
+}
+
+fn literal_type_signature(literal: &LiteralType) -> String {
+    match literal {
+        LiteralType::Int { negative, raw, .. } => {
+            format!(
+                "{}{}",
+                if *negative { "-" } else { "" },
+                raw.replace('_', "")
+            )
+        }
+        LiteralType::Float { negative, raw, .. } => {
+            format!(
+                "{}{}",
+                if *negative { "-" } else { "" },
+                raw.replace('_', "")
+            )
+        }
+        LiteralType::String { raw, .. } => raw.clone(),
+        LiteralType::Boolean { value, .. } => value.to_string(),
+        LiteralType::Null(_) => "null".to_string(),
+        LiteralType::Undefined(_) => "undefined".to_string(),
+    }
+}
+
+fn type_match_signature(type_match: &TypeMatch) -> String {
+    let arms: Vec<String> = type_match
+        .arms
+        .iter()
+        .map(|arm| {
+            let pattern = match &arm.pattern {
+                TypeMatchPattern::Wildcard(_) => "_".to_string(),
+                TypeMatchPattern::Type(ty) => type_signature(ty),
+            };
+            let body = match &arm.body {
+                TypeMatchArmBody::Type(ty) => type_signature(ty),
+                TypeMatchArmBody::Block(block) => type_match_block_signature(block),
+            };
+            format!("{pattern} => {body}")
+        })
+        .collect();
+    format!(
+        "match ({}) {{ {} }}",
+        type_signature(&type_match.scrutinee),
+        arms.join(", ")
+    )
+}
+
+fn type_match_block_signature(block: &TypeMatchBlock) -> String {
+    let mut items: Vec<String> = block
+        .items
+        .iter()
+        .map(|item| match item {
+            TypeMatchBlockItem::TypeAlias(alias) => {
+                format!("type {} = {}", alias.name.name, type_signature(&alias.ty))
+            }
+            TypeMatchBlockItem::Return(return_stmt) => match &return_stmt.value {
+                Some(ReturnValue::Type(ty)) => format!("return {}", type_signature(ty)),
+                Some(ReturnValue::Expr(_)) => "return <expr>".to_string(),
+                None => "return".to_string(),
+            },
+            TypeMatchBlockItem::Match(inner) => type_match_signature(inner),
+            TypeMatchBlockItem::Yield { ty, .. } => format!("yield {}", type_signature(ty)),
+        })
+        .collect();
+    if let Some(tail) = &block.tail {
+        items.push(type_signature(tail));
+    }
+    format!("{{ {} }}", items.join("; "))
 }

@@ -1222,6 +1222,13 @@ impl Parser<'_> {
             && self.peek_kind(2) == TokenKind::LeftParen
         {
             self.bump();
+            if is_readonly {
+                self.error_with_code(
+                    "E1101",
+                    Span::new(self.source, start, self.prev_end()),
+                    "class accessors cannot be readonly",
+                );
+            }
             let name = self.expect_member_name("after `get`");
             self.expect(TokenKind::LeftParen, "`(`");
             self.expect(TokenKind::RightParen, "`)`");
@@ -1244,6 +1251,13 @@ impl Parser<'_> {
             && self.peek_kind(2) == TokenKind::LeftParen
         {
             self.bump();
+            if is_readonly {
+                self.error_with_code(
+                    "E1101",
+                    Span::new(self.source, start, self.prev_end()),
+                    "class accessors cannot be readonly",
+                );
+            }
             let name = self.expect_member_name("after `set`");
             self.expect(TokenKind::LeftParen, "`(`");
             let param = self.parse_parameter();
@@ -1401,11 +1415,25 @@ impl Parser<'_> {
             && self.peek_kind(2) == TokenKind::LeftParen
         {
             self.bump();
+            if is_default && !self.in_declaration_file {
+                self.error_with_code(
+                    "E1102",
+                    Span::new(self.source, start, self.prev_end()),
+                    "`default` on interface members is only allowed in declaration (`.d.tsp`) files",
+                );
+            }
             let name = self.expect_member_name("after `get`");
             self.expect(TokenKind::LeftParen, "`(`");
             self.expect(TokenKind::RightParen, "`)`");
             let return_type = self.parse_optional_return_type();
             let body = self.parse_optional_block_or_eos();
+            // Outside declaration files, an interface member is a default
+            // implementation exactly when it carries a body.
+            let is_default = if self.in_declaration_file {
+                is_default
+            } else {
+                body.is_some()
+            };
             let end = self.prev_end();
             return InterfaceMember::Getter {
                 annotations,
@@ -1421,11 +1449,23 @@ impl Parser<'_> {
             && self.peek_kind(2) == TokenKind::LeftParen
         {
             self.bump();
+            if is_default && !self.in_declaration_file {
+                self.error_with_code(
+                    "E1102",
+                    Span::new(self.source, start, self.prev_end()),
+                    "`default` on interface members is only allowed in declaration (`.d.tsp`) files",
+                );
+            }
             let name = self.expect_member_name("after `set`");
             self.expect(TokenKind::LeftParen, "`(`");
             let param = self.parse_parameter();
             self.expect(TokenKind::RightParen, "`)`");
             let body = self.parse_optional_block_or_eos();
+            let is_default = if self.in_declaration_file {
+                is_default
+            } else {
+                body.is_some()
+            };
             let end = self.prev_end();
             return InterfaceMember::Setter {
                 annotations,
@@ -1462,10 +1502,22 @@ impl Parser<'_> {
         let name = self.expect_member_name("for interface member");
         let is_optional = self.eat(TokenKind::Question);
         if self.at(TokenKind::Less) || self.at(TokenKind::LeftParen) {
+            if is_default && !self.in_declaration_file {
+                self.error_with_code(
+                    "E1102",
+                    Span::new(self.source, start, self.prev_end()),
+                    "`default` on interface members is only allowed in declaration (`.d.tsp`) files",
+                );
+            }
             let type_params = self.parse_type_parameters();
             let params = self.parse_parameter_list();
             let return_type = self.parse_optional_return_type();
             let body = self.parse_optional_block_or_eos();
+            let is_default = if self.in_declaration_file {
+                is_default
+            } else {
+                body.is_some()
+            };
             let end = self.prev_end();
             return InterfaceMember::Method {
                 annotations,

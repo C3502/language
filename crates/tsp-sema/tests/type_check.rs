@@ -417,7 +417,7 @@ fn interface_default_method_satisfies_implementation() {
     check_clean(
         r#"
 interface Greeter {
-  default greeting(): String { return "hello"; }
+  greeting(): String { return "hello"; }
   name(): String;
 }
 class Person implements Greeter {
@@ -432,10 +432,10 @@ fn conflicting_interface_default_methods_are_reported() {
     check_with_error(
         r#"
 interface Left {
-  default value(): Int { return 1; }
+  value(): Int { return 1; }
 }
 interface Right {
-  default value(): Int { return 2; }
+  value(): Int { return 2; }
 }
 class Both implements Left, Right {}
 "#,
@@ -445,10 +445,10 @@ class Both implements Left, Right {}
     check_clean(
         r#"
 interface Left {
-  default value(): Int { return 1; }
+  value(): Int { return 1; }
 }
 interface Right {
-  default value(): Int { return 2; }
+  value(): Int { return 2; }
 }
 class Resolved implements Left, Right {
   value(): Int { return 3; }

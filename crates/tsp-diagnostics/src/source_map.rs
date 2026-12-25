@@ -1,5 +1,7 @@
 //! Source files and byte-offset to line/column mapping.
 
+use std::sync::Arc;
+
 use crate::{LineCol, SourceId, Span};
 
 /// A single source file with precomputed line starts.
@@ -7,20 +9,14 @@ use crate::{LineCol, SourceId, Span};
 pub struct SourceFile {
     id: SourceId,
     path: String,
-    text: String,
+    text: Arc<str>,
     /// Byte offset of the first character of each line. Always starts with `0`.
     line_starts: Vec<u32>,
 }
 
 impl SourceFile {
-    fn new(id: SourceId, path: String, text: String) -> Self {
-        let mut line_starts = vec![0];
-        line_starts.extend(
-            text.bytes()
-                .enumerate()
-                .filter(|&(_, byte)| byte == b'\n')
-                .map(|(index, _)| (index + 1) as u32),
-        );
+    fn new(id: SourceId, path: String, text: Arc<str>) -> Self {
+        let line_starts = compute_line_starts(&text);
         Self {
             id,
             path,
@@ -75,7 +71,7 @@ impl SourceFile {
             .line_starts
             .get(line_index + 1)
             .map_or(self.text.len(), |&next| next as usize);
-        self.text[start as usize..end].trim_end_matches(['\r', '\n'])
+        self.text[start as usize..end].trim_end_matches(['\r', '\n', '\u{2028}', '\u{2029}'])
     }
 
     /// Returns the text covered by `span`, clamped to this file.
@@ -100,6 +96,41 @@ impl SourceFile {
     }
 }
 
+/// Computes the byte offset of the first character of each line.
+///
+/// The line terminators mirror `tsp-syntax`: LF, lone CR, CRLF (as a single
+/// break whose line starts after the LF), U+2028, and U+2029.
+fn compute_line_starts(text: &str) -> Vec<u32> {
+    let mut line_starts = vec![0];
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\n' => {
+                line_starts.push((index + 1) as u32);
+                index += 1;
+            }
+            b'\r' => {
+                if bytes.get(index + 1) == Some(&b'\n') {
+                    line_starts.push((index + 2) as u32);
+                    index += 2;
+                } else {
+                    line_starts.push((index + 1) as u32);
+                    index += 1;
+                }
+            }
+            0xE2 if bytes.get(index + 1) == Some(&0x80)
+                && matches!(bytes.get(index + 2), Some(0xA8 | 0xA9)) =>
+            {
+                line_starts.push((index + 3) as u32);
+                index += 3;
+            }
+            _ => index += 1,
+        }
+    }
+    line_starts
+}
+
 /// Owns all source files loaded by the compiler.
 #[derive(Clone, Debug, Default)]
 pub struct SourceMap {
@@ -115,7 +146,7 @@ impl SourceMap {
     pub fn add_file(&mut self, path: impl Into<String>, text: impl Into<String>) -> SourceId {
         let id = SourceId(self.files.len() as u32);
         self.files
-            .push(SourceFile::new(id, path.into(), text.into()));
+            .push(SourceFile::new(id, path.into(), Arc::from(text.into())));
         id
     }
 
@@ -133,7 +164,13 @@ impl SourceMap {
     }
 
     pub fn line_col(&self, id: SourceId, offset: u32) -> LineCol {
-        self.get(id).line_col(offset)
+        self.try_line_col(id, offset)
+            .unwrap_or(LineCol { line: 1, column: 1 })
+    }
+
+    /// Returns the line/column for `id`, or `None` if `id` is unknown.
+    pub fn try_line_col(&self, id: SourceId, offset: u32) -> Option<LineCol> {
+        self.try_get(id).map(|file| file.line_col(offset))
     }
 
     pub fn files(&self) -> &[SourceFile] {
@@ -222,5 +259,62 @@ mod tests {
         assert_eq!(file.line_col(0), LineCol { line: 1, column: 1 });
         assert_eq!(file.line_col(10), LineCol { line: 1, column: 1 });
         assert_eq!(map.files().len(), 1);
+    }
+
+    #[test]
+    fn unicode_line_separators_are_lines() {
+        let mut map = SourceMap::new();
+        let id = map.add_file("sep.tsp", "a\u{2028}b\u{2029}c");
+        let file = map.get(id);
+
+        assert_eq!(file.line_count(), 3);
+        assert_eq!(file.line_text(0), "a");
+        assert_eq!(file.line_text(1), "b");
+        assert_eq!(file.line_text(2), "c");
+
+        // 'a' at 0; U+2028 starts at 1 and ends at 4; 'b' at 4; U+2029 at 5..8; 'c' at 8.
+        assert_eq!(file.line_col(0), LineCol { line: 1, column: 1 });
+        assert_eq!(file.line_col(4), LineCol { line: 2, column: 1 });
+        assert_eq!(file.line_col(8), LineCol { line: 3, column: 1 });
+        assert_eq!(file.line_col(9), LineCol { line: 3, column: 2 });
+    }
+
+    #[test]
+    fn lone_carriage_return_is_a_line_break() {
+        let mut map = SourceMap::new();
+        let id = map.add_file("cr.tsp", "a\rb\r\nc\nd");
+        let file = map.get(id);
+
+        assert_eq!(file.line_count(), 4);
+        assert_eq!(file.line_text(0), "a");
+        assert_eq!(file.line_text(1), "b");
+        assert_eq!(file.line_text(2), "c");
+        assert_eq!(file.line_text(3), "d");
+        assert_eq!(file.line_col(2), LineCol { line: 2, column: 1 });
+        assert_eq!(file.line_col(5), LineCol { line: 3, column: 1 });
+        assert_eq!(file.line_col(7), LineCol { line: 4, column: 1 });
+    }
+
+    #[test]
+    fn cloning_source_map_shares_file_text() {
+        let mut map = SourceMap::new();
+        let id = map.add_file("big.tsp", "let x = 1;\n");
+        let clone = map.clone();
+
+        assert!(std::ptr::eq(
+            map.get(id).text().as_ptr(),
+            clone.get(id).text().as_ptr()
+        ));
+        assert_eq!(clone.get(id).text(), map.get(id).text());
+    }
+
+    #[test]
+    fn unknown_source_ids_do_not_panic() {
+        let map = SourceMap::new();
+        let missing = SourceId(7);
+
+        assert!(map.try_get(missing).is_none());
+        assert!(map.try_line_col(missing, 10).is_none());
+        assert_eq!(map.line_col(missing, 10), LineCol { line: 1, column: 1 });
     }
 }
