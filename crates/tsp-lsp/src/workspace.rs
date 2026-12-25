@@ -6,6 +6,7 @@
 //! analysis without duplicating any semantic logic.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use tsp_sema::{DiskFs, ModuleSource, SemanticModel};
 
@@ -39,12 +40,30 @@ pub struct Workspace {
     path_by_uri: HashMap<String, String>,
     uri_by_path: HashMap<String, String>,
     models: HashMap<String, SemanticModel>,
+    stdlib_dir: Option<PathBuf>,
 }
 
 impl Workspace {
     /// Creates an empty workspace.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a workspace with a local standard-library directory.
+    pub fn with_stdlib_dir(stdlib_dir: Option<PathBuf>) -> Self {
+        let mut workspace = Self::default();
+        workspace.set_stdlib_dir(stdlib_dir);
+        workspace
+    }
+
+    /// Sets (or clears) the local standard-library directory.
+    pub fn set_stdlib_dir(&mut self, stdlib_dir: Option<PathBuf>) {
+        self.stdlib_dir = stdlib_dir.map(crate::stdlib::normalize_dir);
+    }
+
+    /// Returns the local standard-library directory, when known.
+    pub fn stdlib_dir(&self) -> Option<&Path> {
+        self.stdlib_dir.as_deref()
     }
 
     /// Records an opened document and invalidates cached models.
@@ -104,6 +123,15 @@ impl Workspace {
     pub fn uri_for_path(&self, path: &str, is_stdlib: bool) -> String {
         if let Some(uri) = self.uri_by_path.get(path) {
             return uri.clone();
+        }
+        if is_stdlib {
+            if let Some(dir) = &self.stdlib_dir {
+                let candidate = dir.join(path);
+                if candidate.is_file() {
+                    let normalized = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                    return path_to_uri(&normalized.to_string_lossy(), false);
+                }
+            }
         }
         path_to_uri(path, is_stdlib)
     }

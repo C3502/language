@@ -1,0 +1,182 @@
+//! Formatting for methods, properties, and class/interface members.
+
+use tsp_syntax::ast::{ClassMember, InterfaceMember, Parameter, TypeNode, TypeParameter};
+
+use super::{params_text, return_text, type_params_text, type_text};
+
+pub fn method_signature(
+    owner: &str,
+    name: &str,
+    type_params: &[TypeParameter],
+    params: &[Parameter],
+    return_type: Option<&TypeNode>,
+    is_async: bool,
+    source: &str,
+) -> String {
+    let type_params = type_params_text(type_params, source);
+    let params = params_text(params, source);
+    let ret = return_text(return_type, is_async, source);
+    format!("(method) {owner}.{name}{type_params}{params}{ret}")
+}
+
+/// Formats a property (field, getter, or setter) signature.
+pub fn property_signature(
+    owner: &str,
+    name: &str,
+    is_optional: bool,
+    is_readonly: bool,
+    ty: &str,
+) -> String {
+    let mut text = String::from("(property) ");
+    if is_readonly {
+        text.push_str("readonly ");
+    }
+    text.push_str(owner);
+    text.push('.');
+    text.push_str(name);
+    if is_optional {
+        text.push('?');
+    }
+    text.push_str(": ");
+    text.push_str(ty);
+    text
+}
+
+/// Formats a class member declaration.
+pub fn class_member_signature(
+    owner: &str,
+    member: &ClassMember,
+    source: &str,
+    is_readonly: bool,
+    fallback_type: Option<&str>,
+) -> Option<String> {
+    match member {
+        ClassMember::Field {
+            name,
+            is_optional,
+            ty,
+            ..
+        } => {
+            let ty_text = ty
+                .as_ref()
+                .map(|ty| type_text(ty, source))
+                .or_else(|| fallback_type.map(str::to_string))
+                .unwrap_or_else(|| "unknown".to_string());
+            Some(property_signature(
+                owner,
+                &name.name,
+                *is_optional,
+                is_readonly,
+                &ty_text,
+            ))
+        }
+        ClassMember::Method {
+            name,
+            is_optional: _,
+            type_params,
+            params,
+            return_type,
+            is_async,
+            ..
+        } => Some(method_signature(
+            owner,
+            &name.name,
+            type_params,
+            params,
+            return_type.as_ref(),
+            *is_async,
+            source,
+        )),
+        ClassMember::Getter {
+            name, return_type, ..
+        } => {
+            let ty_text = return_type
+                .as_ref()
+                .map(|ty| type_text(ty, source))
+                .or_else(|| fallback_type.map(str::to_string))
+                .unwrap_or_else(|| "unknown".to_string());
+            Some(property_signature(
+                owner,
+                &name.name,
+                false,
+                is_readonly,
+                &ty_text,
+            ))
+        }
+        ClassMember::Setter { name, param, .. } => {
+            let ty_text = param
+                .ty
+                .as_ref()
+                .map(|ty| type_text(ty, source))
+                .or_else(|| fallback_type.map(str::to_string))
+                .unwrap_or_else(|| "unknown".to_string());
+            Some(property_signature(
+                owner, &name.name, false, false, &ty_text,
+            ))
+        }
+        ClassMember::Constructor { .. } | ClassMember::StaticBlock { .. } => None,
+    }
+}
+
+/// Formats an interface member declaration.
+pub fn interface_member_signature(
+    owner: &str,
+    member: &InterfaceMember,
+    source: &str,
+    is_readonly: bool,
+) -> Option<String> {
+    match member {
+        InterfaceMember::Field {
+            name,
+            is_optional,
+            ty,
+            ..
+        } => Some(property_signature(
+            owner,
+            &name.name,
+            *is_optional,
+            is_readonly,
+            &type_text(ty, source),
+        )),
+        InterfaceMember::Method {
+            name,
+            is_optional: _,
+            type_params,
+            params,
+            return_type,
+            ..
+        } => Some(method_signature(
+            owner,
+            &name.name,
+            type_params,
+            params,
+            return_type.as_ref(),
+            false,
+            source,
+        )),
+        InterfaceMember::Getter {
+            name, return_type, ..
+        } => Some(property_signature(
+            owner,
+            &name.name,
+            false,
+            is_readonly,
+            &return_type
+                .as_ref()
+                .map(|ty| type_text(ty, source))
+                .unwrap_or_else(|| "unknown".to_string()),
+        )),
+        InterfaceMember::Setter { name, param, .. } => Some(property_signature(
+            owner,
+            &name.name,
+            false,
+            false,
+            &param
+                .ty
+                .as_ref()
+                .map(|ty| type_text(ty, source))
+                .unwrap_or_else(|| "unknown".to_string()),
+        )),
+        InterfaceMember::CallSignature { .. } | InterfaceMember::ConstructSignature { .. } => None,
+    }
+}

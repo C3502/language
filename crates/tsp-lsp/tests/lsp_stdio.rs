@@ -5,9 +5,11 @@
 //! `tsp-lsp` binary over stdio.
 
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
+use tsp_lsp::position::{path_to_uri, uri_to_path};
 use tsp_lsp::protocol::{read_message, write_message};
 use tsp_lsp::LspServer;
 
@@ -132,6 +134,139 @@ fn completion_labels(completion: &Value) -> Vec<String> {
         .iter()
         .filter_map(|item| item["label"].as_str().map(str::to_string))
         .collect()
+}
+
+fn repo_root() -> PathBuf {
+    std::fs::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .expect("canonical repository root")
+}
+
+fn repo_stdlib_dir() -> PathBuf {
+    std::fs::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../stdlib"))
+        .expect("canonical stdlib directory")
+}
+
+fn stdlib_path(relative: &str) -> PathBuf {
+    repo_stdlib_dir().join(relative)
+}
+
+fn stdlib_source(relative: &str) -> String {
+    std::fs::read_to_string(stdlib_path(relative))
+        .unwrap_or_else(|error| panic!("failed to read {relative}: {error}"))
+}
+
+fn stdlib_uri(relative: &str) -> String {
+    let path = std::fs::canonicalize(stdlib_path(relative)).expect("canonical stdlib file");
+    path_to_uri(&path.to_string_lossy(), false)
+}
+
+fn server_with_stdlib() -> LspServer {
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib_dir()));
+    initialize(&mut server);
+    server
+}
+
+fn initialize_with_roots(server: &mut LspServer, params: Value) {
+    let response = request(server, 1, "initialize", params);
+    assert!(
+        response.get("error").is_none(),
+        "initialize failed: {response}"
+    );
+}
+
+fn offset_after(text: &str, context: &str, needle: &str) -> usize {
+    let base = text
+        .find(context)
+        .unwrap_or_else(|| panic!("context `{context}` not found"));
+    base + text[base..]
+        .find(needle)
+        .unwrap_or_else(|| panic!("`{needle}` not found after `{context}`"))
+}
+
+fn position_at_offset(text: &str, index: usize) -> Value {
+    let prefix = &text[..index];
+    let line = prefix.matches('\n').count() as u32;
+    let line_start = prefix.rfind('\n').map_or(0, |position| position + 1);
+    let character = prefix[line_start..].encode_utf16().count() as u32;
+    json!({ "line": line, "character": character })
+}
+
+fn position_after(text: &str, context: &str, needle: &str) -> Value {
+    position_at_offset(text, offset_after(text, context, needle))
+}
+
+fn find_after(text: &str, context: &str, needle: &str) -> Value {
+    position_after(text, context, needle)
+}
+
+fn hover_value(server: &mut LspServer, uri: &str, position: Value) -> String {
+    let hover = hover_at(server, uri, position.clone());
+    hover["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected hover contents at {position}, got {hover}"))
+        .to_string()
+}
+
+fn assert_hover_signature(
+    server: &mut LspServer,
+    uri: &str,
+    position: Value,
+    signature: &str,
+) -> String {
+    let text = hover_value(server, uri, position);
+    let block = format!("```tsp\n{signature}\n```");
+    assert!(
+        text == block || text.starts_with(&format!("{block}\n\n---\n\n")),
+        "hover `{text}` does not start with signature `{block}`"
+    );
+    text
+}
+
+fn assert_definition_same_file(
+    server: &mut LspServer,
+    uri: &str,
+    position: Value,
+    source: &str,
+    context: &str,
+    needle: &str,
+) {
+    let location = definition_at(server, uri, position);
+    assert_eq!(location["uri"], uri, "expected a same-file definition");
+    assert_eq!(
+        location["range"]["start"],
+        position_after(source, context, needle),
+        "definition start mismatch for `{needle}`"
+    );
+}
+
+fn assert_definition_in(
+    server: &mut LspServer,
+    uri: &str,
+    position: Value,
+    expected_uri: &str,
+    source: &str,
+    context: &str,
+    needle: &str,
+) {
+    let location = definition_at(server, uri, position);
+    let target_uri = location["uri"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected definition uri, got {location}"));
+    assert!(
+        target_uri.starts_with("file://"),
+        "expected a real file URI, got `{target_uri}`"
+    );
+    let target_path = uri_to_path(target_uri);
+    assert!(
+        Path::new(&target_path).is_file(),
+        "definition target does not exist: {target_path}"
+    );
+    assert_eq!(target_uri, expected_uri);
+    assert_eq!(
+        location["range"]["start"],
+        position_after(source, context, needle),
+        "definition start mismatch for `{needle}`"
+    );
 }
 
 #[test]
@@ -272,24 +407,36 @@ let message: String = \"hi\";
 
     let add_hover = hover_at(&mut server, uri, position_of(source, "add", 1));
     let add_text = add_hover["contents"]["value"].as_str().expect("hover text");
-    assert_eq!(
-        add_text,
-        "```tsp\n(function) add: (a: Int, b: Int) => Int\n```"
-    );
+    assert_eq!(add_text, "```tsp\nfunction add(a: Int, b: Int): Int\n```");
 
     let total_hover = hover_at(&mut server, uri, position_of(source, "total", 0));
     assert_eq!(
         total_hover["contents"]["value"],
-        "```tsp\n(variable) total: Int\n```"
+        "```tsp\nlet total: Int\n```"
     );
 
     let int_hover = hover_at(&mut server, uri, position_of(source, "Int", 0));
-    assert_eq!(int_hover["contents"]["value"], "```tsp\n(class) Int\n```");
+    let int_text = int_hover["contents"]["value"].as_str().expect("Int hover");
+    assert!(
+        int_text.starts_with("```tsp\nclass Int implements "),
+        "unexpected Int hover: {int_text}"
+    );
+    assert!(
+        int_text.contains("\n\n---\n\n"),
+        "missing JSDoc: {int_text}"
+    );
+    assert!(
+        int_text.contains("Primitive 64-bit signed integer"),
+        "{int_text}"
+    );
 
     let string_hover = hover_at(&mut server, uri, position_of(source, "String", 0));
-    assert_eq!(
-        string_hover["contents"]["value"],
-        "```tsp\n(class) String\n```"
+    let string_text = string_hover["contents"]["value"]
+        .as_str()
+        .expect("String hover");
+    assert!(
+        string_text.starts_with("```tsp\nclass String implements "),
+        "unexpected String hover: {string_text}"
     );
 
     let console_uri = "tsp://workspace/console.tsp";
@@ -300,9 +447,16 @@ let message: String = \"hi\";
         console_uri,
         position_of(console_source, "Console", 1),
     );
-    assert_eq!(
-        console_hover["contents"]["value"],
-        "```tsp\n(namespace) Console\n```"
+    let console_text = console_hover["contents"]["value"]
+        .as_str()
+        .expect("Console hover");
+    assert!(
+        console_text.starts_with("```tsp\nnamespace Console\n```\n\n---\n\n"),
+        "unexpected Console hover: {console_text}"
+    );
+    assert!(
+        console_text.contains("Levelled diagnostic output for a standalone program."),
+        "{console_text}"
     );
 }
 
@@ -548,15 +702,9 @@ fn utf16_positions_after_chinese_and_emoji_stay_aligned() {
     open(&mut server, uri, source);
 
     let hover = hover_at(&mut server, uri, position_of(source, "value", 0));
-    assert_eq!(
-        hover["contents"]["value"],
-        "```tsp\n(variable) value: Int\n```"
-    );
+    assert_eq!(hover["contents"]["value"], "```tsp\nlet value: Int\n```");
     let hover = hover_at(&mut server, uri, position_of(source, "label", 0));
-    assert_eq!(
-        hover["contents"]["value"],
-        "```tsp\n(variable) label: String\n```"
-    );
+    assert_eq!(hover["contents"]["value"], "```tsp\nlet label: String\n```");
 }
 
 #[test]
@@ -632,4 +780,1317 @@ fn binary_serves_stdio_with_stdlib_dir_flag() {
         .find(|message| message.get("id") == Some(&json!(2)))
         .expect("shutdown response");
     assert_eq!(shutdown["result"], Value::Null);
+}
+
+#[test]
+fn definition_resolves_real_stdlib_files() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/real_stdlib.tsp";
+    let source = "\
+import { Console } from \"std/process\";
+import { Addition } from \"std/operator\";
+import type { Disposable, Optional } from \"std/types\";
+
+class Vec2 implements Addition<Vec2, Vec2>, Disposable {
+  x: Int = 0;
+  add(other: Vec2): Vec2 { return other; }
+  dispose(): void {}
+}
+
+let c = Console.info(\"hi\");
+let a: Addition<Vec2, Vec2> = Vec2();
+let d: Disposable = Vec2();
+let o: Optional<Int> = undefined;
+let i: Int = 1;
+";
+    open(&mut server, uri, source);
+
+    let index_source = stdlib_source("std/index.d.tsp");
+    let process_source = stdlib_source("std/process.d.tsp");
+    let operator_source = stdlib_source("std/operator.d.tsp");
+    let types_source = stdlib_source("std/types.d.tsp");
+    let index_uri = stdlib_uri("std/index.d.tsp");
+    let process_uri = stdlib_uri("std/process.d.tsp");
+    let operator_uri = stdlib_uri("std/operator.d.tsp");
+    let types_uri = stdlib_uri("std/types.d.tsp");
+
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "let i:", "Int"),
+        &index_uri,
+        &index_source,
+        "export class Int implements",
+        "Int",
+    );
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "import {", "Console"),
+        &process_uri,
+        &process_source,
+        "export namespace Console",
+        "Console",
+    );
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "let c =", "Console"),
+        &process_uri,
+        &process_source,
+        "export namespace Console",
+        "Console",
+    );
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "Console.info", "info"),
+        &process_uri,
+        &process_source,
+        "export function info",
+        "info",
+    );
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "import { Addition }", "Addition"),
+        &operator_uri,
+        &operator_source,
+        "export interface Addition",
+        "Addition",
+    );
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "implements", "Addition"),
+        &operator_uri,
+        &operator_source,
+        "export interface Addition",
+        "Addition",
+    );
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "let d:", "Disposable"),
+        &types_uri,
+        &types_source,
+        "export interface Disposable",
+        "Disposable",
+    );
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "let o:", "Optional"),
+        &types_uri,
+        &types_source,
+        "export type Optional",
+        "Optional",
+    );
+
+    for (context, needle, expected_uri) in [
+        ("from \"std/process\"", "std/process", &process_uri),
+        ("from \"std/operator\"", "std/operator", &operator_uri),
+        ("from \"std/types\"", "std/types", &types_uri),
+    ] {
+        let location = definition_at(&mut server, uri, find_after(source, context, needle));
+        assert_eq!(location["uri"], expected_uri.as_str());
+        assert_eq!(
+            location["range"]["start"],
+            json!({ "line": 0, "character": 0 })
+        );
+    }
+}
+
+#[test]
+fn definition_and_hover_resolve_member_accesses() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/members.tsp";
+    let source = "\
+import { Console } from \"std/process\";
+import { Addition, Ordering } from \"std/operator\";
+
+class Vec2 implements Addition<Vec2, Vec2> {
+  x: Int = 0;
+  add(other: Vec2): Vec2 { return other; }
+}
+
+enum Maybe<T> {
+  None(),
+  Some(value: T)
+}
+
+let sum: Vec2 = Vec2();
+let vec: Vec2 = Vec2();
+let a = sum.x;
+let b = vec.add(vec);
+let c = Console.info(\"hi\");
+let d = Maybe.Some(1);
+let value: Int = 2;
+let e = value.toString();
+let f = Int.parse(\"10\");
+let s: String = \"hi\";
+let g = s.length;
+let h = s.charAt(0);
+let ord = Ordering.Less;
+";
+    open(&mut server, uri, source);
+
+    let process_source = stdlib_source("std/process.d.tsp");
+    let operator_source = stdlib_source("std/operator.d.tsp");
+    let index_source = stdlib_source("std/index.d.tsp");
+    let process_uri = stdlib_uri("std/process.d.tsp");
+    let operator_uri = stdlib_uri("std/operator.d.tsp");
+    let index_uri = stdlib_uri("std/index.d.tsp");
+
+    let x_position = find_after(source, "sum.x", "x");
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        x_position.clone(),
+        source,
+        "  x: Int",
+        "x",
+    );
+    assert_hover_signature(&mut server, uri, x_position, "(property) Vec2.x: Int");
+
+    let add_position = find_after(source, "vec.add", "add");
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        add_position.clone(),
+        source,
+        "add(other: Vec2)",
+        "add",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        add_position,
+        "(method) Vec2.add(other: Vec2): Vec2",
+    );
+
+    let info_position = find_after(source, "Console.info", "info");
+    assert_definition_in(
+        &mut server,
+        uri,
+        info_position.clone(),
+        &process_uri,
+        &process_source,
+        "export function info",
+        "info",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        info_position,
+        "(method) Console.info(message: String): void",
+    );
+
+    let some_position = find_after(source, "Maybe.Some", "Some");
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        some_position.clone(),
+        source,
+        "Some(value: T)",
+        "Some",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        some_position,
+        "(enum member) Maybe.Some(value: T)",
+    );
+
+    let to_string_position = find_after(source, "value.toString", "toString");
+    assert_definition_in(
+        &mut server,
+        uri,
+        to_string_position.clone(),
+        &index_uri,
+        &index_source,
+        "toString(radix?: Int)",
+        "toString",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        to_string_position,
+        "(method) Int.toString(radix?: Int): String",
+    );
+
+    let parse_position = find_after(source, "Int.parse", "parse");
+    assert_definition_in(
+        &mut server,
+        uri,
+        parse_position.clone(),
+        &index_uri,
+        &index_source,
+        "static parse(",
+        "parse",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        parse_position,
+        "(method) Int.parse(text: String, radix?: Int): Promise<Int, Error>",
+    );
+
+    let length_position = find_after(source, "s.length", "length");
+    assert_definition_in(
+        &mut server,
+        uri,
+        length_position.clone(),
+        &index_uri,
+        &index_source,
+        "readonly length: Int",
+        "length",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        length_position,
+        "(property) readonly String.length: Int",
+    );
+
+    let char_at_position = find_after(source, "s.charAt", "charAt");
+    assert_definition_in(
+        &mut server,
+        uri,
+        char_at_position.clone(),
+        &index_uri,
+        &index_source,
+        "charAt(index?: Int)",
+        "charAt",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        char_at_position,
+        "(method) String.charAt(index?: Int): String",
+    );
+
+    let less_position = find_after(source, "Ordering.Less", "Less");
+    assert_definition_in(
+        &mut server,
+        uri,
+        less_position.clone(),
+        &operator_uri,
+        &operator_source,
+        "Less = 0",
+        "Less",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        less_position,
+        "(enum member) Ordering.Less = 0",
+    );
+}
+
+#[test]
+fn definition_and_hover_follow_inherited_interface_members() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/inherited.tsp";
+    let source = "\
+import { Addition } from \"std/operator\";
+
+class Vec3 implements Addition<Vec3, Vec3> {
+  x: Int = 0;
+}
+
+let w: Vec3 = Vec3();
+let v = w.add(w);
+";
+    open(&mut server, uri, source);
+
+    let operator_source = stdlib_source("std/operator.d.tsp");
+    let operator_uri = stdlib_uri("std/operator.d.tsp");
+    let add_position = find_after(source, "w.add", "add");
+    assert_definition_in(
+        &mut server,
+        uri,
+        add_position.clone(),
+        &operator_uri,
+        &operator_source,
+        "add(operand: Operand)",
+        "add",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        add_position,
+        "(method) Addition.add(operand: Operand): Output",
+    );
+}
+
+#[test]
+fn hover_and_definition_select_the_matching_overload() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/overloads.tsp";
+    let source = "\
+/**
+ * Int overload.
+ * @param value The integer value.
+ * @returns A description of the integer.
+ */
+function describe(value: Int): String { return \"int\"; }
+
+/**
+ * String overload.
+ * @param value The string value.
+ * @returns A description of the string.
+ */
+function describe(value: String): String { return value; }
+
+let a = describe(\"hello\");
+let b = describe(42);
+let ref = describe;
+";
+    open(&mut server, uri, source);
+
+    let string_call = find_after(source, "describe(\"hello\")", "describe");
+    let string_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        string_call.clone(),
+        "function describe(value: String): String (+1 overload)",
+    );
+    assert!(
+        string_hover.contains("\n\n---\n\n"),
+        "missing JSDoc separator: {string_hover}"
+    );
+    assert!(string_hover.contains("String overload."), "{string_hover}");
+    assert!(
+        string_hover.contains("*@param* `value` — The string value."),
+        "{string_hover}"
+    );
+    assert!(
+        string_hover.contains("*@returns* — A description of the string."),
+        "{string_hover}"
+    );
+    assert!(!string_hover.contains("Int overload."), "{string_hover}");
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        string_call,
+        source,
+        "function describe(value: String)",
+        "describe",
+    );
+
+    let int_call = find_after(source, "describe(42)", "describe");
+    let int_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        int_call.clone(),
+        "function describe(value: Int): String (+1 overload)",
+    );
+    assert!(int_hover.contains("Int overload."), "{int_hover}");
+    assert!(
+        int_hover.contains("*@returns* — A description of the integer."),
+        "{int_hover}"
+    );
+    assert!(!int_hover.contains("String overload."), "{int_hover}");
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        int_call,
+        source,
+        "function describe(value: Int)",
+        "describe",
+    );
+
+    let first_declaration = find_after(source, "function describe(value: Int)", "describe");
+    let first_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        first_declaration.clone(),
+        "function describe(value: Int): String (+1 overload)",
+    );
+    assert!(first_hover.contains("Int overload."), "{first_hover}");
+    assert!(!first_hover.contains("String overload."), "{first_hover}");
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        first_declaration,
+        source,
+        "function describe(value: Int)",
+        "describe",
+    );
+
+    let second_declaration = find_after(source, "function describe(value: String)", "describe");
+    let second_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        second_declaration.clone(),
+        "function describe(value: String): String (+1 overload)",
+    );
+    assert!(second_hover.contains("String overload."), "{second_hover}");
+    assert!(!second_hover.contains("Int overload."), "{second_hover}");
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        second_declaration,
+        source,
+        "function describe(value: String)",
+        "describe",
+    );
+
+    let reference = find_after(source, "let ref = describe", "describe");
+    let reference_hover = hover_value(&mut server, uri, reference.clone());
+    assert!(
+        reference_hover.contains("function describe("),
+        "{reference_hover}"
+    );
+    assert!(
+        reference_hover.contains("(+1 overload)"),
+        "{reference_hover}"
+    );
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        reference,
+        source,
+        "function describe(value: Int)",
+        "describe",
+    );
+}
+
+#[test]
+fn hover_renders_stdlib_jsdoc_and_annotation_adjacent_docs() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/docs.tsp";
+    let source = "\
+import { Console } from \"std/process\";
+import { Addition } from \"std/operator\";
+import type { Disposable, Optional } from \"std/types\";
+import { AnnotationTarget, Target } from \"std\";
+
+/**
+ * A widget.
+ * @typeParam T The payload type.
+ * @deprecated Use `NewWidget` instead.
+ */
+@Target(AnnotationTarget.ClassDeclaration)
+export class Widget<T> {
+  value: T;
+}
+
+/**
+ * Combines two values.
+ * @param left The left value.
+ * @param right The right value.
+ * @returns The combined text.
+ * @example ```tsp
+ * combine(1, 2)
+ * ```
+ */
+function combine(left: Int, right: Int): String {
+  return \"x\";
+}
+
+class Vec2 implements Addition<Vec2, Vec2>, Disposable {
+  x: Int = 0;
+  add(other: Vec2): Vec2 { return other; }
+  dispose(): void {}
+}
+
+let c = Console.info(\"hi\");
+let a: Addition<Vec2, Vec2> = Vec2();
+let d: Disposable = Vec2();
+let o: Optional<Int> = undefined;
+let i: Int = 1;
+let parsed = Int.parse(\"10\");
+let combined = combine(1, 2);
+";
+    open(&mut server, uri, source);
+
+    let widget_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "export class Widget", "Widget"),
+        "class Widget<T>",
+    );
+    assert!(widget_hover.contains("A widget."), "{widget_hover}");
+    assert!(
+        widget_hover.contains("*@typeParam* `T` — The payload type."),
+        "{widget_hover}"
+    );
+    assert!(
+        widget_hover.contains("*@deprecated* — Use `NewWidget` instead."),
+        "{widget_hover}"
+    );
+
+    let combine_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "function combine", "combine"),
+        "function combine(left: Int, right: Int): String",
+    );
+    assert!(
+        combine_hover.contains("*@param* `left` — The left value."),
+        "{combine_hover}"
+    );
+    assert!(
+        combine_hover.contains("*@param* `right` — The right value."),
+        "{combine_hover}"
+    );
+    assert!(
+        combine_hover.contains("*@returns* — The combined text."),
+        "{combine_hover}"
+    );
+    assert!(
+        combine_hover.contains("*@example*\n\n```tsp\ncombine(1, 2)\n```"),
+        "{combine_hover}"
+    );
+
+    let info_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "Console.info", "info"),
+        "(method) Console.info(message: String): void",
+    );
+    assert!(
+        info_hover.contains("Writes one informational line to standard output."),
+        "{info_hover}"
+    );
+    assert!(
+        info_hover.contains("*@param* `message` — The text to write."),
+        "{info_hover}"
+    );
+    assert!(
+        info_hover.contains("*@example*\n\n`Console.info(\"Hello, world!\")`"),
+        "{info_hover}"
+    );
+
+    let addition_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "implements", "Addition"),
+        "interface Addition<Operand = this, Output = this>",
+    );
+    assert!(
+        addition_hover.contains(
+            "*@typeParam* `Operand` — The right operand type, normally the receiver type."
+        ),
+        "{addition_hover}"
+    );
+    assert!(
+        addition_hover
+            .contains("*@typeParam* `Output` — The result type, normally the receiver type."),
+        "{addition_hover}"
+    );
+
+    let disposable_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "let d:", "Disposable"),
+        "interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, Error>>",
+    );
+    assert!(
+        disposable_hover.contains("Resource with deterministic cleanup through `dispose`."),
+        "{disposable_hover}"
+    );
+    assert!(
+        disposable_hover.contains(
+            "*@typeParam* `R` — The release result, `void`, `Promise<void, E>`, or a union of both. Defaults to `Awaitable<void, Error>`."
+        ),
+        "{disposable_hover}"
+    );
+    assert!(
+        disposable_hover.contains("*@example*"),
+        "{disposable_hover}"
+    );
+
+    let optional_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "let o:", "Optional"),
+        "type Optional<T> = T | undefined",
+    );
+    assert!(
+        optional_hover.contains("*@typeParam* `T` — The value type before adding `undefined`."),
+        "{optional_hover}"
+    );
+
+    let int_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "let i:", "Int"),
+        "class Int implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable",
+    );
+    assert!(
+        int_hover.contains("Primitive 64-bit signed integer (`i64`)."),
+        "{int_hover}"
+    );
+    assert!(
+        int_hover.contains(
+            "*@see* — https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-numbers-and-dates"
+        ),
+        "{int_hover}"
+    );
+
+    let parse_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "Int.parse", "parse"),
+        "(method) Int.parse(text: String, radix?: Int): Promise<Int, Error>",
+    );
+    assert!(
+        parse_hover.contains("*@param* `text` — Integer text to parse."),
+        "{parse_hover}"
+    );
+    assert!(
+        parse_hover.contains("*@param* `radix` — Base from `2` through `36`. Defaults to `10`."),
+        "{parse_hover}"
+    );
+    assert!(
+        parse_hover.contains(
+            "*@returns* — A promise fulfilled with the parsed value, or rejected with an `Error` when the text is invalid or the value is outside the `Int` range."
+        ),
+        "{parse_hover}"
+    );
+    assert!(
+        parse_hover.contains("*@trap* — If a supplied radix is outside `2` through `36`."),
+        "{parse_hover}"
+    );
+    assert!(
+        parse_hover.contains("*@example*\n\n`await Int.parse(\"101\", 2)` fulfills with `5`."),
+        "{parse_hover}"
+    );
+}
+
+#[test]
+fn hover_formats_declarations_locals_parameters_and_type_parameters() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/declarations.tsp";
+    let source = "\
+abstract class Base {
+  readonly id: Int = 0;
+  get label(): String { return \"x\"; }
+  set label(value: String) {}
+  protected abstract run(): void;
+}
+
+class Child extends Base implements Addition<Child, Child>, Disposable {
+  x: Int = 0;
+  add(other: Child): Child { return other; }
+  dispose(): void {}
+  run(): void {}
+}
+
+interface Named<T extends String = String> extends Addition {
+  name: T;
+}
+
+enum Maybe<T> {
+  None(),
+  Some(value: T)
+}
+
+enum Level {
+  Low = 0,
+  High = 1
+}
+
+type Optional2<T> = T | undefined;
+
+function identity<T extends String>(value: T, extra?: Int, ...rest: String[]): T {
+  return value;
+}
+
+function localDemo(): Int {
+  const sum: Int = 1;
+  let count: Int = 2;
+  using guard: Disposable = new Disposable();
+  return identity(\"hi\");
+}
+
+let topCount: Int = 1;
+const topLimit: Int = 2;
+let child = new Child();
+let base: Base = child;
+let label = base.label;
+let ident = base.id;
+";
+    open(&mut server, uri, source);
+
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "abstract class Base", "Base"),
+        "abstract class Base",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "class Child", "Child"),
+        "class Child extends Base implements Addition<Child, Child>, Disposable",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "interface Named", "Named"),
+        "interface Named<T extends String = String> extends Addition",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "enum Maybe", "Maybe"),
+        "enum Maybe<T>",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "enum Level", "Level"),
+        "enum Level",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "Some(value: T)", "Some"),
+        "(enum member) Maybe.Some(value: T)",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "Low = 0", "Low"),
+        "(enum member) Level.Low = 0",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "type Optional2<T>", "Optional2"),
+        "type Optional2<T> = T | undefined",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "function identity<T", "T"),
+        "(type parameter) T in identity<T> extends String",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "enum Maybe<T>", "T"),
+        "(type parameter) T in Maybe<T>",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "function identity", "identity"),
+        "function identity<T extends String>(value: T, extra?: Int, ...rest: String[]): T",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "(value: T", "value"),
+        "(parameter) value: T",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "extra?: Int", "extra"),
+        "(parameter) extra?: Int",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "...rest: String[]", "rest"),
+        "(parameter) ...rest: String[]",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "const sum: Int", "sum"),
+        "(local var) const sum: Int",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "let count: Int", "count"),
+        "(local var) let count: Int",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "using guard: Disposable", "guard"),
+        "(local var) using guard: Disposable",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "let topCount: Int", "topCount"),
+        "let topCount: Int",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "const topLimit: Int", "topLimit"),
+        "const topLimit: Int",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "base.label", "label"),
+        "(property) Base.label: String",
+    );
+    assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "base.id", "id"),
+        "(property) readonly Base.id: Int",
+    );
+}
+
+#[test]
+fn hover_formats_namespaces_annotations_macros_and_module_paths() {
+    let mut server = server_with_stdlib();
+    let helper_uri = "tsp://workspace/helper.tsp";
+    let set = request(
+        &mut server,
+        10,
+        "tsp/setVirtualFile",
+        json!({ "uri": helper_uri, "source": "export function helper(): Int { return 1; }\n" }),
+    );
+    assert_eq!(result(set), true);
+
+    let uri = "tsp://workspace/modules.tsp";
+    let source = "\
+import { Console } from \"std/process\";
+import { AnnotationTarget, Platform, Target } from \"std\";
+import { helper } from \"./helper\";
+
+let annotation = Target;
+let macro = Platform;
+let target = AnnotationTarget;
+let console = Console;
+let value = helper();
+";
+    open(&mut server, uri, source);
+
+    let console_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "import { Console", "Console"),
+        "namespace Console",
+    );
+    assert!(
+        console_hover.contains("Levelled diagnostic output for a standalone program."),
+        "{console_hover}"
+    );
+
+    let target_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "Platform, Target }", "Target"),
+        "annotation Target(target: AnnotationTarget, ...additionalTargets: AnnotationTarget[])",
+    );
+    assert!(
+        target_hover.contains("Restricts the declarations that a user annotation can decorate."),
+        "{target_hover}"
+    );
+
+    let platform_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "Platform, Target", "Platform"),
+        "macro Platform<T extends Node>(declaration: T, ...platforms: PlatformTarget[]): T",
+    );
+    assert!(platform_hover.contains("*@typeParam*"), "{platform_hover}");
+    assert!(platform_hover.contains("*@returns*"), "{platform_hover}");
+
+    let module_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "from \"std/process\"", "std/process"),
+        "module \"std/process\"",
+    );
+    assert!(
+        module_hover.contains("Process and console standard library module (`std/process`)."),
+        "{module_hover}"
+    );
+
+    let relative_hover = assert_hover_signature(
+        &mut server,
+        uri,
+        find_after(source, "from \"./helper\"", "./helper"),
+        "module \"./helper\"",
+    );
+    assert_eq!(relative_hover, "```tsp\nmodule \"./helper\"\n```");
+}
+
+#[test]
+fn definition_resolves_symbol_references_imports_and_relative_modules() {
+    let mut server = server_with_stdlib();
+    let helper_uri = "tsp://workspace/helper.tsp";
+    let helper_source = "export function helper(): Int { return 1; }\n";
+    let set = request(
+        &mut server,
+        10,
+        "tsp/setVirtualFile",
+        json!({ "uri": helper_uri, "source": helper_source }),
+    );
+    assert_eq!(result(set), true);
+
+    let uri = "tsp://workspace/references.tsp";
+    let source = "\
+import { Console } from \"std/process\";
+import { helper } from \"./helper\";
+
+type Maybe<T> = T | undefined;
+
+enum Color {
+  Red = 0,
+  Green = 1
+}
+
+function greet(name: String): String {
+  return name;
+}
+
+let count: Int = 1;
+let text: String = greet(\"hi\");
+let maybe: Maybe<Int> = count;
+let color: Color = Color.Red;
+let console = Console;
+let result = helper();
+";
+    open(&mut server, uri, source);
+
+    let index_source = stdlib_source("std/index.d.tsp");
+    let process_source = stdlib_source("std/process.d.tsp");
+    let index_uri = stdlib_uri("std/index.d.tsp");
+    let process_uri = stdlib_uri("std/process.d.tsp");
+
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "let count:", "Int"),
+        &index_uri,
+        &index_source,
+        "export class Int implements",
+        "Int",
+    );
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "let text:", "String"),
+        &index_uri,
+        &index_source,
+        "export class String implements",
+        "String",
+    );
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "let console =", "Console"),
+        &process_uri,
+        &process_source,
+        "export namespace Console",
+        "Console",
+    );
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        find_after(source, "let maybe:", "Maybe"),
+        source,
+        "type Maybe<T>",
+        "Maybe",
+    );
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        find_after(source, "let color:", "Color"),
+        source,
+        "enum Color",
+        "Color",
+    );
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        find_after(source, "= greet(", "greet"),
+        source,
+        "function greet",
+        "greet",
+    );
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        find_after(source, "return name", "name"),
+        source,
+        "function greet(name:",
+        "name",
+    );
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        find_after(source, "= count", "count"),
+        source,
+        "let count",
+        "count",
+    );
+    assert_definition_same_file(
+        &mut server,
+        uri,
+        find_after(source, "= Color.Red", "Color"),
+        source,
+        "enum Color",
+        "Color",
+    );
+
+    for (context, needle) in [("import { helper }", "helper"), ("= helper()", "helper")] {
+        let location = definition_at(&mut server, uri, find_after(source, context, needle));
+        assert_eq!(location["uri"], helper_uri);
+        assert_eq!(
+            location["range"]["start"],
+            position_after(helper_source, "export function", "helper")
+        );
+    }
+
+    let location = definition_at(
+        &mut server,
+        uri,
+        find_after(source, "from \"std/process\"", "std/process"),
+    );
+    assert_eq!(location["uri"], process_uri);
+    assert_eq!(
+        location["range"]["start"],
+        json!({ "line": 0, "character": 0 })
+    );
+
+    let location = definition_at(
+        &mut server,
+        uri,
+        find_after(source, "from \"./helper\"", "./helper"),
+    );
+    assert_eq!(location["uri"], helper_uri);
+    assert_eq!(
+        location["range"]["start"],
+        json!({ "line": 0, "character": 0 })
+    );
+}
+
+#[test]
+fn initialize_probes_workspace_roots_for_stdlib() {
+    let root_uri = path_to_uri(&repo_root().to_string_lossy(), false);
+    let mut server = LspServer::new();
+    initialize_with_roots(
+        &mut server,
+        json!({
+            "processId": null,
+            "rootUri": root_uri,
+            "capabilities": {},
+        }),
+    );
+    assert_eq!(
+        server.workspace().stdlib_dir().map(Path::to_path_buf),
+        Some(repo_stdlib_dir())
+    );
+
+    let index_source = stdlib_source("std/index.d.tsp");
+    let index_uri = stdlib_uri("std/index.d.tsp");
+    let uri = "tsp://workspace/root_probe.tsp";
+    let source = "let value: Int = 1;\n";
+    open(&mut server, uri, source);
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "let value:", "Int"),
+        &index_uri,
+        &index_source,
+        "export class Int implements",
+        "Int",
+    );
+
+    // `workspaceFolders` is also probed, including `<root>/../stdlib`.
+    let crates_uri = path_to_uri(&repo_root().join("crates").to_string_lossy(), false);
+    let mut server = LspServer::new();
+    initialize_with_roots(
+        &mut server,
+        json!({
+            "processId": null,
+            "rootUri": null,
+            "capabilities": {},
+            "workspaceFolders": [
+                { "uri": crates_uri, "name": "crates" },
+            ],
+        }),
+    );
+    assert_eq!(
+        server.workspace().stdlib_dir().map(Path::to_path_buf),
+        Some(repo_stdlib_dir())
+    );
+    let uri = "tsp://workspace/folder_probe.tsp";
+    open(&mut server, uri, source);
+    assert_definition_in(
+        &mut server,
+        uri,
+        find_after(source, "let value:", "Int"),
+        &index_uri,
+        &index_source,
+        "export class Int implements",
+        "Int",
+    );
+}
+
+#[test]
+fn opening_real_stdlib_file_maps_uri_and_resolves_members() {
+    let mut server = server_with_stdlib();
+    let path =
+        std::fs::canonicalize(stdlib_path("std/process.d.tsp")).expect("canonical process file");
+    let uri = path_to_uri(&path.to_string_lossy(), false);
+    let text = std::fs::read_to_string(&path).expect("read process file");
+    let notification = open(&mut server, &uri, &text);
+    assert_eq!(notification["params"]["diagnostics"], json!([]));
+    assert_eq!(
+        server.workspace().path(&uri).map(str::to_string),
+        Some(path.to_string_lossy().into_owned())
+    );
+
+    let info_declaration = find_after(&text, "export function info", "info");
+    assert_hover_signature(
+        &mut server,
+        &uri,
+        info_declaration.clone(),
+        "(method) Console.info(message: String): void",
+    );
+    let location = definition_at(&mut server, &uri, info_declaration);
+    assert_eq!(location["uri"], uri);
+    assert_eq!(
+        location["range"]["start"],
+        position_after(&text, "export function info", "info")
+    );
+
+    assert_hover_signature(
+        &mut server,
+        &uri,
+        find_after(&text, "export namespace Console", "Console"),
+        "namespace Console",
+    );
+}
+
+fn run_binary(
+    args: &[&str],
+    env: &[(&str, &str)],
+    remove_env: &[&str],
+    current_dir: Option<&Path>,
+) -> Vec<Value> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tsp-lsp"));
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    for key in remove_env {
+        command.env_remove(key);
+    }
+    if let Some(dir) = current_dir {
+        command.current_dir(dir);
+    }
+    let mut child = command.spawn().expect("spawn tsp-lsp");
+
+    {
+        let stdin = child.stdin.as_mut().expect("child stdin");
+        for message in [
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "processId": null, "capabilities": {} },
+            }),
+            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "uri": "tsp://workspace/main.tsp",
+                        "languageId": "tsp",
+                        "version": 1,
+                        "text": "let value: Int = 1;\n",
+                    },
+                },
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/definition",
+                "params": {
+                    "textDocument": { "uri": "tsp://workspace/main.tsp" },
+                    "position": { "line": 0, "character": 11 },
+                },
+            }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null }),
+            json!({ "jsonrpc": "2.0", "method": "exit" }),
+        ] {
+            write_message(stdin, &message).expect("write message to child");
+        }
+    }
+
+    let output = child.wait_with_output().expect("wait for tsp-lsp");
+    assert!(
+        output.status.success(),
+        "tsp-lsp failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut reader = Cursor::new(output.stdout);
+    let mut messages = Vec::new();
+    while let Some(message) = read_message(&mut reader).expect("read child response") {
+        messages.push(message);
+    }
+    messages
+}
+
+fn binary_definition_uri(messages: &[Value]) -> String {
+    let response = messages
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(2)))
+        .expect("definition response");
+    response["result"]["uri"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected definition uri, got {response}"))
+        .to_string()
+}
+
+#[test]
+fn binary_resolves_stdlib_dir_from_equals_flag_and_environment() {
+    let repo_stdlib = repo_stdlib_dir();
+    let expected = stdlib_uri("std/index.d.tsp");
+
+    // `--stdlib-dir=<path>` wins over `TSP_STDLIB_DIR`.
+    let flag = format!("--stdlib-dir={}", repo_stdlib.display());
+    let messages = run_binary(
+        &[&flag],
+        &[("TSP_STDLIB_DIR", "/nonexistent/stdlib")],
+        &[],
+        None,
+    );
+    assert_eq!(binary_definition_uri(&messages), expected);
+
+    // `TSP_STDLIB_DIR` wins over directory auto-detection.
+    let temp = std::env::temp_dir().join(format!("tsp-lsp-env-stdlib-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(temp.join("std")).expect("create temp stdlib");
+    std::fs::write(temp.join("std/index.d.tsp"), "// temp index\n").expect("write temp index");
+    let temp = std::fs::canonicalize(&temp).expect("canonical temp stdlib");
+    let temp_uri = path_to_uri(&temp.join("std/index.d.tsp").to_string_lossy(), false);
+    let temp_str = temp.to_string_lossy().into_owned();
+    let messages = run_binary(
+        &[],
+        &[("TSP_STDLIB_DIR", temp_str.as_str())],
+        &[],
+        Some(&repo_root()),
+    );
+    assert_eq!(binary_definition_uri(&messages), temp_uri);
+    let _ = std::fs::remove_dir_all(&temp);
+
+    // With no explicit setting, `<cwd>/stdlib` is auto-detected.
+    let messages = run_binary(&[], &[], &["TSP_STDLIB_DIR"], Some(&repo_root()));
+    assert_eq!(binary_definition_uri(&messages), expected);
 }

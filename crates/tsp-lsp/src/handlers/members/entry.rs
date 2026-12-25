@@ -1,0 +1,214 @@
+//! Overload selection and per-declaration signature rendering.
+
+use tsp_syntax::ast::{ClassMember, InterfaceMember};
+
+use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, OwnerKind};
+use crate::handlers::format;
+use tsp_sema::{SemanticModel, SymbolId};
+
+pub(super) fn select_overload_entry<'a>(
+    index: &'a ModuleIndex<'a>,
+    base: &'a DeclEntry<'a>,
+    overload_index: Option<usize>,
+) -> &'a DeclEntry<'a> {
+    let Some(index_in_group) = overload_index else {
+        return base;
+    };
+    if !is_overloadable(base) {
+        return base;
+    }
+    let matching: Vec<&DeclEntry> = index
+        .decls
+        .iter()
+        .filter(|entry| {
+            entry.name == base.name
+                && entry.owner.kind == base.owner.kind
+                && entry.owner.name == base.owner.name
+                && is_overloadable(entry)
+                && same_category(entry, base)
+        })
+        .collect();
+    matching.get(index_in_group).copied().unwrap_or(base)
+}
+
+fn is_overloadable(entry: &DeclEntry<'_>) -> bool {
+    matches!(
+        entry.kind,
+        DeclKind::Function(_)
+            | DeclKind::ClassMember {
+                member: ClassMember::Method { .. },
+                ..
+            }
+            | DeclKind::InterfaceMember {
+                member: InterfaceMember::Method { .. },
+                ..
+            }
+    )
+}
+
+fn same_category(left: &DeclEntry<'_>, right: &DeclEntry<'_>) -> bool {
+    matches!(
+        (&left.kind, &right.kind),
+        (DeclKind::Function(_), DeclKind::Function(_))
+            | (
+                DeclKind::ClassMember {
+                    member: ClassMember::Method { .. },
+                    ..
+                },
+                DeclKind::ClassMember {
+                    member: ClassMember::Method { .. },
+                    ..
+                }
+            )
+            | (
+                DeclKind::InterfaceMember {
+                    member: InterfaceMember::Method { .. },
+                    ..
+                },
+                DeclKind::InterfaceMember {
+                    member: InterfaceMember::Method { .. },
+                    ..
+                }
+            )
+    )
+}
+
+pub(super) fn entry_signature(
+    model: &SemanticModel,
+    entry: &DeclEntry<'_>,
+    symbol: Option<SymbolId>,
+    source: &str,
+) -> Option<String> {
+    match &entry.kind {
+        DeclKind::Function(decl) => {
+            let namespace = if entry.owner.kind == OwnerKind::Namespace {
+                Some(entry.owner.name.as_str())
+            } else {
+                None
+            };
+            Some(format::function_signature(
+                decl,
+                &entry.name,
+                namespace,
+                source,
+            ))
+        }
+        DeclKind::Class(decl) => Some(format::class_signature(decl, source)),
+        DeclKind::Interface(decl) => Some(format::interface_signature(decl, source)),
+        DeclKind::Enum(decl) => Some(format::enum_signature(decl, source)),
+        DeclKind::EnumMember { owner, member } => Some(format::enum_member_signature(
+            &owner.name.name,
+            *member,
+            source,
+        )),
+        DeclKind::TypeAlias(alias) => Some(format::type_alias_signature(alias, source)),
+        DeclKind::TypeBlock(decl) => Some(format::type_block_signature(decl, source)),
+        DeclKind::Variable {
+            kind,
+            is_top_level,
+            ty,
+            ..
+        } => {
+            let ty_text = ty
+                .map(|ty| format::type_text(ty, source))
+                .or_else(|| symbol_type_text(model, symbol));
+            Some(format::variable_signature(
+                *kind,
+                *is_top_level,
+                &entry.name,
+                ty_text.as_deref(),
+            ))
+        }
+        DeclKind::Parameter { param } => {
+            let ty_text = param
+                .ty
+                .as_ref()
+                .map(|ty| format::type_text(ty, source))
+                .or_else(|| symbol_type_text(model, symbol));
+            Some(format::parameter_signature(
+                param,
+                ty_text.as_deref(),
+                source,
+            ))
+        }
+        DeclKind::TypeParameter {
+            param,
+            owner_display,
+        } => Some(format::type_parameter_signature(
+            param,
+            owner_display,
+            source,
+        )),
+        DeclKind::Namespace(decl) => Some(format::namespace_signature(decl)),
+        DeclKind::Annotation(decl) => Some(format::annotation_signature(decl, source)),
+        DeclKind::Macro(decl) => Some(format::macro_signature(decl, source)),
+        DeclKind::ClassMember { owner, member } => {
+            let owner_name = owner.name.as_ref()?.name.as_str();
+            let has_setter = owner.members.iter().any(|other| {
+                matches!(other, ClassMember::Setter { name, .. } if name.name == entry.name)
+            });
+            let is_readonly = match member {
+                ClassMember::Field { is_readonly, .. } => *is_readonly,
+                ClassMember::Getter { .. } => !has_setter,
+                _ => false,
+            };
+            let fallback = symbol_type_text(model, symbol);
+            format::class_member_signature(
+                owner_name,
+                member,
+                source,
+                is_readonly,
+                fallback.as_deref(),
+            )
+        }
+        DeclKind::InterfaceMember { owner, member } => {
+            let owner_name = owner.name.name.as_str();
+            let has_setter = owner.members.iter().any(|other| {
+                matches!(other, InterfaceMember::Setter { name, .. } if name.name == entry.name)
+            });
+            let is_readonly = match member {
+                InterfaceMember::Field { is_readonly, .. } => *is_readonly,
+                InterfaceMember::Getter { .. } => !has_setter,
+                _ => false,
+            };
+            format::interface_member_signature(owner_name, member, source, is_readonly)
+        }
+    }
+}
+
+pub(super) fn overload_total(index: &ModuleIndex<'_>, entry: &DeclEntry<'_>) -> usize {
+    match &entry.kind {
+        DeclKind::Function(_) => index.function_overload_count(entry),
+        DeclKind::ClassMember {
+            owner,
+            member: ClassMember::Method { .. },
+        } => count_member_methods(
+            owner.members.iter().filter_map(|member| match member {
+                ClassMember::Method { name, .. } => Some(name.name.as_str()),
+                _ => None,
+            }),
+            &entry.name,
+        ),
+        DeclKind::InterfaceMember {
+            owner,
+            member: InterfaceMember::Method { .. },
+        } => count_member_methods(
+            owner.members.iter().filter_map(|member| match member {
+                InterfaceMember::Method { name, .. } => Some(name.name.as_str()),
+                _ => None,
+            }),
+            &entry.name,
+        ),
+        _ => 1,
+    }
+}
+
+fn count_member_methods<'a>(names: impl Iterator<Item = &'a str>, target: &str) -> usize {
+    names.filter(|name| *name == target).count().max(1)
+}
+
+fn symbol_type_text(model: &SemanticModel, symbol: Option<SymbolId>) -> Option<String> {
+    let symbol = symbol?;
+    let ty = model.type_of_symbol(symbol)?;
+    Some(model.display_type(ty))
+}

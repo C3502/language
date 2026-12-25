@@ -1,11 +1,14 @@
 //! JSON-RPC request routing for the TSP language server.
 
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 
 use serde_json::{json, Value};
 
 use crate::handlers::{completion, diagnostics, navigation, symbols};
+use crate::position::uri_to_path;
 use crate::protocol::{read_message, write_message};
+use crate::stdlib;
 use crate::workspace::Workspace;
 
 /// Stateful LSP server that routes JSON-RPC messages to semantic handlers.
@@ -24,8 +27,13 @@ impl Default for LspServer {
 impl LspServer {
     /// Creates a server with an empty workspace.
     pub fn new() -> Self {
+        Self::with_stdlib_dir(None)
+    }
+
+    /// Creates a server whose workspace knows a local standard-library dir.
+    pub fn with_stdlib_dir(stdlib_dir: Option<std::path::PathBuf>) -> Self {
         Self {
-            workspace: Workspace::new(),
+            workspace: Workspace::with_stdlib_dir(stdlib_dir),
             shutdown_requested: false,
             exit_requested: false,
         }
@@ -67,7 +75,10 @@ impl LspServer {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
 
         match method.as_str() {
-            "initialize" => respond(id, initialize_result()),
+            "initialize" => {
+                self.apply_initialize_roots(&params);
+                respond(id, initialize_result())
+            }
             "initialized" => Vec::new(),
             "shutdown" => {
                 self.shutdown_requested = true;
@@ -118,6 +129,34 @@ impl LspServer {
                 } else {
                     Vec::new()
                 }
+            }
+        }
+    }
+
+    /// Probes `rootUri` / `workspaceFolders` for a local `stdlib` directory
+    /// when no explicit directory was configured at startup.
+    fn apply_initialize_roots(&mut self, params: &Value) {
+        if self.workspace.stdlib_dir().is_some() {
+            return;
+        }
+        let mut roots = Vec::new();
+        if let Some(root_uri) = params.get("rootUri").and_then(Value::as_str) {
+            roots.push(uri_to_path(root_uri));
+        }
+        if let Some(root_path) = params.get("rootPath").and_then(Value::as_str) {
+            roots.push(root_path.to_string());
+        }
+        if let Some(folders) = params.get("workspaceFolders").and_then(Value::as_array) {
+            for folder in folders {
+                if let Some(uri) = folder.get("uri").and_then(Value::as_str) {
+                    roots.push(uri_to_path(uri));
+                }
+            }
+        }
+        for root in roots {
+            if let Some(dir) = stdlib::probe_root_dir(Path::new(&root)) {
+                self.workspace.set_stdlib_dir(Some(dir));
+                return;
             }
         }
     }

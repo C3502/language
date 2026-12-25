@@ -1,0 +1,159 @@
+//! `textDocument/hover` backed by the semantic model and syntax indexes.
+//!
+//! Hover output follows the TypeScript language server style: a `tsp` code
+//! block containing the declaration signature, optionally followed by a
+//! `---` separator and the declaration's rendered JSDoc comment.
+
+use serde_json::{json, Value};
+use tsp_diagnostics::Span;
+use tsp_sema::{ModuleId, SemanticModel};
+
+use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::jsdoc;
+use crate::handlers::members::{self, ResolvedDecl};
+use crate::handlers::{position_param, uri_param};
+use crate::position::{LineIndex, Range};
+use crate::workspace::Workspace;
+
+/// Handles `textDocument/hover`.
+pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
+    let Some(uri) = uri_param(params) else {
+        return Value::Null;
+    };
+    let Some(position) = position_param(params) else {
+        return Value::Null;
+    };
+    let Some(path) = workspace.path(uri).map(str::to_string) else {
+        return Value::Null;
+    };
+    let text = workspace.text(uri).unwrap_or_default().to_string();
+    let line_index = LineIndex::new(&text);
+    let offset = line_index.offset(&text, position);
+
+    let (markdown, range) = {
+        let Some(model) = workspace.analysis(uri) else {
+            return Value::Null;
+        };
+        let Some(module) = model.modules().iter().find(|module| module.path == path) else {
+            return Value::Null;
+        };
+        let index = ModuleIndex::build(&module.ast);
+        let Some(hover) = hover_at(model, &index, module.id, module.source_id, &text, offset)
+        else {
+            return Value::Null;
+        };
+        hover
+    };
+
+    json!({
+        "contents": {
+            "kind": "markdown",
+            "value": markdown,
+        },
+        "range": range.to_json(),
+    })
+}
+
+fn hover_at(
+    model: &SemanticModel,
+    index: &ModuleIndex<'_>,
+    module_id: ModuleId,
+    source_id: tsp_diagnostics::SourceId,
+    text: &str,
+    offset: u32,
+) -> Option<(String, Range)> {
+    if let Some((specifier, span)) = index.module_specifier_at(offset) {
+        let markdown = module_hover(model, module_id, specifier);
+        let range = LineIndex::new(text).span_range(text, span);
+        return Some((markdown, range));
+    }
+
+    if let Some(target) = members::resolve_member(model, index, module_id, offset) {
+        let markdown = render_target(model, &target);
+        return Some((markdown, word_range(text, offset)));
+    }
+
+    if let Some(target) = members::resolve_declaration_at(model, index, source_id, offset) {
+        let markdown = render_target(model, &target);
+        return Some((markdown, word_range(text, offset)));
+    }
+
+    if let Some(symbol) = members::symbol_at_checked(model, index, source_id, text, offset) {
+        if let Some(target) = members::resolve_symbol(model, symbol, None) {
+            let markdown = render_target(model, &target);
+            return Some((markdown, word_range(text, offset)));
+        }
+    }
+
+    if let Some(site) = index.import_specifier_at(offset) {
+        let specifier = unquote(site.source);
+        if let Some(target) =
+            members::resolve_import_binding(model, module_id, specifier, &site.specifier.name.name)
+        {
+            let markdown = render_target(model, &target);
+            return Some((markdown, word_range(text, offset)));
+        }
+    }
+
+    // Unresolved identifiers should not inherit a type from a colliding
+    // syntax node; only non-identifier positions fall back to expression types.
+    if !members::cursor_word(text, offset).is_empty() {
+        return None;
+    }
+    let ty = model.type_at(source_id, offset)?;
+    Some((
+        jsdoc::render_hover(&model.display_type(ty), None),
+        word_range(text, offset),
+    ))
+}
+
+fn module_hover(model: &SemanticModel, module_id: ModuleId, specifier: &str) -> String {
+    let signature = format!("module {specifier}");
+    let doc = model
+        .modules()
+        .resolve_specifier(module_id, unquote(specifier))
+        .and_then(|target| model.modules().module(target).source_id.into())
+        .and_then(|source_id| model.sources().try_get(source_id))
+        .and_then(|source| jsdoc::extract_module(source.text()));
+    jsdoc::render_hover(&signature, doc.as_ref())
+}
+
+fn render_target(model: &SemanticModel, target: &ResolvedDecl) -> String {
+    let doc = model
+        .sources()
+        .try_get(target.source_id)
+        .and_then(|source| jsdoc::extract(source.text(), target.full_span.start));
+    jsdoc::render_hover(&target.signature, doc.as_ref())
+}
+
+fn unquote(source: &str) -> &str {
+    source.trim_matches(|ch| ch == '"' || ch == '\'')
+}
+
+fn word_range(text: &str, offset: u32) -> Range {
+    let bytes = text.as_bytes();
+    let mut start = (offset as usize).min(bytes.len());
+    while start > 0 && is_word_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = (offset as usize).min(bytes.len());
+    while end < bytes.len() && is_word_byte(bytes[end]) {
+        end += 1;
+    }
+    while start < bytes.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    LineIndex::new(text).range(text, start as u32, end as u32)
+}
+
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
+}
+
+/// Returns a span covering `word_span` in the current document.
+pub fn span_range(text: &str, span: Span) -> Range {
+    LineIndex::new(text).span_range(text, span)
+}

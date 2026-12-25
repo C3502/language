@@ -1,0 +1,304 @@
+//! Resolves symbol references and member accesses to declaration targets.
+//!
+//! Member access (`receiver.member`) is not always name-resolved by the
+//! semantic model, especially for instance members and inherited interface
+//! methods. This module combines the semantic model's call resolution and
+//! receiver types with syntax indexes over the declaring modules to locate the
+//! exact member declaration and produce a TypeScript-style signature.
+
+mod entry;
+mod find;
+
+use tsp_diagnostics::{SourceId, Span};
+use tsp_sema::ty::{Type, TypeId};
+use tsp_sema::{ModuleId, ResolvedCall, SemanticModel, SymbolId, SymbolKind};
+use tsp_syntax::ast::{Expr, ExprKind};
+
+use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::format;
+use entry::{entry_signature, overload_total, select_overload_entry};
+use find::find_member_decl;
+
+/// A declaration target found for hover or go-to-definition.
+#[derive(Clone, Debug)]
+pub struct ResolvedDecl {
+    /// Source file that contains the declaration.
+    pub source_id: SourceId,
+    /// Span of the declared name (used as the definition range).
+    pub name_span: Span,
+    /// Span of the whole declaration (used to locate leading JSDoc).
+    pub full_span: Span,
+    /// TypeScript-LSP-style signature line.
+    pub signature: String,
+}
+
+/// Resolves a semantic symbol to its declaration and formatted signature.
+///
+/// When `overload_index` is present, the matching overload declaration is
+/// selected instead of the first one.
+pub fn resolve_symbol(
+    model: &SemanticModel,
+    symbol: SymbolId,
+    overload_index: Option<usize>,
+) -> Option<ResolvedDecl> {
+    let sym = model.symbols().symbol(symbol);
+    let module = model.modules().module(sym.module);
+    let source = model.sources().try_get(module.source_id)?.text();
+    let index = ModuleIndex::build(&module.ast);
+    let base = index.decl_by_span(sym.decl_span)?;
+    let entry = select_overload_entry(&index, base, overload_index);
+    let overload_total = overload_total(&index, entry);
+    let signature = entry_signature(model, entry, Some(symbol), source)?;
+    let mut signature = signature;
+    signature.push_str(&format::overload_suffix(overload_total));
+    Some(ResolvedDecl {
+        source_id: module.source_id,
+        name_span: entry.name_span,
+        full_span: entry.full_span,
+        signature,
+    })
+}
+
+/// Resolves the member access or call under the cursor.
+///
+/// The cursor may be on a called function/method name, on a member property
+/// such as `vec.add`, or on a static/namespace member such as `Console.info`
+/// or `Maybe.Some`.
+pub fn resolve_member(
+    model: &SemanticModel,
+    index: &ModuleIndex<'_>,
+    module_id: ModuleId,
+    offset: u32,
+) -> Option<ResolvedDecl> {
+    if let Some(call) = index.call_at(offset) {
+        if let Some(resolved) = model.resolved_call(call.call.id) {
+            if let Some(decl) = resolve_call(model, resolved) {
+                return Some(decl);
+            }
+        }
+    }
+    let site = index.member_at(offset)?;
+    let property = site.property.name.as_str();
+    let module = model.modules().module(module_id);
+    let source_id = module.source_id;
+    for (owner, is_static) in receiver_candidates(model, module_id, source_id, site.object) {
+        if is_static {
+            if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
+                if let Some(decl) = resolve_symbol(model, member, None) {
+                    return Some(decl);
+                }
+            }
+        }
+        if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
+            if let Some(decl) = resolve_symbol(model, member, None) {
+                return Some(decl);
+            }
+        }
+        let mut visited = Vec::new();
+        if let Some(decl) =
+            find_member_decl(model, owner, property, Some(is_static), None, &mut visited)
+        {
+            return Some(decl);
+        }
+    }
+    None
+}
+
+/// Resolves an explicit declaration name under the cursor, especially a
+/// particular overload or generic declaration whose name span is known.
+pub fn resolve_declaration_at(
+    model: &SemanticModel,
+    index: &ModuleIndex<'_>,
+    source_id: SourceId,
+    offset: u32,
+) -> Option<ResolvedDecl> {
+    let entry = index.decl_at(offset)?;
+    let symbol = model
+        .symbol_at(source_id, entry.name_span.start)
+        .filter(|symbol| model.symbols().symbol(*symbol).name == entry.name);
+    let source = model.sources().try_get(source_id)?.text();
+    let signature = entry_signature(model, entry, symbol, source)?;
+    let overload_total = overload_total(index, entry);
+    let mut signature = signature;
+    signature.push_str(&format::overload_suffix(overload_total));
+    Some(ResolvedDecl {
+        source_id,
+        name_span: entry.name_span,
+        full_span: entry.full_span,
+        signature,
+    })
+}
+
+/// Resolves a module import specifier binding to the exported declaration.
+pub fn resolve_import_binding(
+    model: &SemanticModel,
+    module_id: ModuleId,
+    specifier: &str,
+    name: &str,
+) -> Option<ResolvedDecl> {
+    let target = model.modules().resolve_specifier(module_id, specifier)?;
+    let exports = model.symbols().module_exports(target)?;
+    let export = exports.named.get(name)?;
+    let symbol = export.value.or(export.ty)?;
+    resolve_symbol(model, symbol, None)
+}
+
+fn resolve_call(model: &SemanticModel, resolved: &ResolvedCall) -> Option<ResolvedDecl> {
+    match resolved {
+        ResolvedCall::Function {
+            symbol,
+            overload_index,
+        } => resolve_symbol(model, *symbol, Some(*overload_index)),
+        ResolvedCall::Method {
+            owner,
+            name,
+            overload_index,
+        } => resolve_method(model, *owner, name, Some(*overload_index)),
+        ResolvedCall::OperatorProtocol { protocol, method } => {
+            let mut visited = Vec::new();
+            find_member_decl(model, *protocol, method, None, Some(0), &mut visited)
+        }
+        ResolvedCall::Constructor { .. } | ResolvedCall::CallableValue => None,
+    }
+}
+
+fn resolve_method(
+    model: &SemanticModel,
+    owner: SymbolId,
+    name: &str,
+    overload_index: Option<usize>,
+) -> Option<ResolvedDecl> {
+    if let Some(member) = model.symbols().lookup_member_in_namespace(owner, name) {
+        if let Some(decl) = resolve_symbol(model, member, overload_index) {
+            return Some(decl);
+        }
+    }
+    let mut visited = Vec::new();
+    find_member_decl(model, owner, name, None, overload_index, &mut visited)
+}
+
+/// Finds a class, interface, or enum member declaration on `owner` or any of
+pub(super) fn receiver_candidates(
+    model: &SemanticModel,
+    module_id: ModuleId,
+    source_id: SourceId,
+    object: &Expr,
+) -> Vec<(SymbolId, bool)> {
+    let mut out = Vec::new();
+    if let Some(ty) = model.type_of_expr(object.id) {
+        collect_type_owners(model, ty, &mut out, 0);
+    }
+    if let ExprKind::Ident(ident) = &object.kind {
+        let symbol = model
+            .symbol_at(source_id, ident.span.start)
+            .filter(|symbol| model.symbols().symbol(*symbol).name == ident.name)
+            .or_else(|| lookup_module_binding(model, module_id, &ident.name));
+        if let Some(symbol) = symbol {
+            let kind = model.symbols().symbol(symbol).kind;
+            match kind {
+                SymbolKind::Class | SymbolKind::Enum | SymbolKind::Namespace => {
+                    push_candidate(&mut out, symbol, true);
+                }
+                _ => {
+                    if let Some(ty) = model.type_of_symbol(symbol) {
+                        collect_type_owners(model, ty, &mut out, 0);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn lookup_module_binding(
+    model: &SemanticModel,
+    module_id: ModuleId,
+    name: &str,
+) -> Option<SymbolId> {
+    let scope = model.analysis().module_scopes.get(&module_id).copied()?;
+    model
+        .symbols()
+        .lookup_value(scope, name)
+        .or_else(|| model.symbols().lookup_type(scope, name))
+}
+
+fn collect_type_owners(
+    model: &SemanticModel,
+    ty: TypeId,
+    out: &mut Vec<(SymbolId, bool)>,
+    depth: u32,
+) {
+    if depth > 8 {
+        return;
+    }
+    match model.types().get(ty) {
+        Type::Nominal { symbol, .. } => push_candidate(out, *symbol, false),
+        Type::ConstructorOf(symbol) | Type::Namespace(symbol) => push_candidate(out, *symbol, true),
+        Type::Union(items) | Type::Intersection(items) => {
+            for item in items {
+                collect_type_owners(model, *item, out, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn push_candidate(out: &mut Vec<(SymbolId, bool)>, symbol: SymbolId, is_static: bool) {
+    if !out.iter().any(|(existing, _)| *existing == symbol) {
+        out.push((symbol, is_static));
+    }
+}
+
+/// Returns the identifier-like word around `offset` in `text`.
+pub fn cursor_word(text: &str, offset: u32) -> &str {
+    let bytes = text.as_bytes();
+    let mut start = (offset as usize).min(bytes.len());
+    while start > 0 && is_word_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = (offset as usize).min(bytes.len());
+    while end < bytes.len() && is_word_byte(bytes[end]) {
+        end += 1;
+    }
+    while start < bytes.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[start..end]
+}
+
+pub(super) fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
+}
+
+/// Resolves the symbol at `offset`, discarding results whose name does not
+/// match the identifier under the cursor.
+///
+/// Module-local `NodeId` maps can contain entries from other modules when a
+/// name is unresolved; comparing the cursor word prevents a stale symbol from
+/// another file from being reported as a local reference.
+pub fn symbol_at_checked(
+    model: &SemanticModel,
+    index: &ModuleIndex<'_>,
+    source_id: SourceId,
+    text: &str,
+    offset: u32,
+) -> Option<SymbolId> {
+    let symbol = model.symbol_at(source_id, offset)?;
+    let name = model.symbols().symbol(symbol).name.as_str();
+    let word = cursor_word(text, offset);
+    if word.is_empty() || word == name {
+        return Some(symbol);
+    }
+    let aliased = index.imports.iter().any(|site| {
+        site.specifier.name.name == name
+            && site
+                .specifier
+                .alias
+                .as_ref()
+                .is_some_and(|alias| alias.name == word)
+    });
+    aliased.then_some(symbol)
+}

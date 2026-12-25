@@ -1,0 +1,333 @@
+//! Lightweight syntax index over one parsed module.
+//!
+//! Hover and go-to-definition need AST context that the semantic model does
+//! not retain: parameter names, generic bounds, declaration spans for JSDoc
+//! extraction, module specifier strings, and the enclosing call/member site
+//! of a cursor. [`ModuleIndex`] walks a [`SourceFile`] once and records those
+//! facts as borrowed references, avoiding any duplicate parsing.
+
+mod decl;
+mod items;
+mod types;
+mod walker;
+
+use tsp_diagnostics::Span;
+use tsp_syntax::ast::{
+    BindingPattern, ClassDeclaration, ClassMember, EnumDeclaration, Expr, FunctionDeclaration,
+    Ident, ImportSpecifier, InterfaceDeclaration, InterfaceMember, MacroDeclaration,
+    NamespaceDeclaration, NodeId, Parameter, SourceFile, TypeDeclaration, TypeNode, TypeParameter,
+    VariableKind,
+};
+
+/// Which kind of declaration owns a syntax entry.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum OwnerKind {
+    #[default]
+    None,
+    Namespace,
+    Class,
+    Interface,
+    Enum,
+}
+
+/// Enclosing declaration context for a syntax entry.
+#[derive(Clone, Debug, Default)]
+pub struct OwnerInfo {
+    pub kind: OwnerKind,
+    pub name: String,
+}
+
+impl OwnerInfo {
+    /// No enclosing nominal or namespace context.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// A namespace context with the dotted namespace path as `name`.
+    pub fn namespace(name: String) -> Self {
+        Self {
+            kind: OwnerKind::Namespace,
+            name,
+        }
+    }
+
+    /// A class context.
+    pub fn class(name: String) -> Self {
+        Self {
+            kind: OwnerKind::Class,
+            name,
+        }
+    }
+
+    /// An interface context.
+    pub fn interface(name: String) -> Self {
+        Self {
+            kind: OwnerKind::Interface,
+            name,
+        }
+    }
+
+    /// An enum context.
+    pub fn enumeration(name: String) -> Self {
+        Self {
+            kind: OwnerKind::Enum,
+            name,
+        }
+    }
+
+    /// Whether no owner context is present.
+    pub fn is_none(&self) -> bool {
+        self.kind == OwnerKind::None
+    }
+}
+
+/// A constant or tagged enum member.
+#[derive(Clone, Copy)]
+pub enum EnumMemberRef<'a> {
+    Constant(&'a tsp_syntax::ast::ConstantEnumMember),
+    Tagged(&'a tsp_syntax::ast::TaggedEnumMember),
+}
+
+impl<'a> EnumMemberRef<'a> {
+    pub fn name(&self) -> &'a Ident {
+        match self {
+            Self::Constant(member) => &member.name,
+            Self::Tagged(member) => &member.name,
+        }
+    }
+
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Constant(member) => member.span,
+            Self::Tagged(member) => member.span,
+        }
+    }
+}
+
+/// The declaration form recorded at a name span.
+pub enum DeclKind<'a> {
+    Function(&'a FunctionDeclaration),
+    Class(&'a ClassDeclaration),
+    Interface(&'a InterfaceDeclaration),
+    Enum(&'a EnumDeclaration),
+    EnumMember {
+        owner: &'a EnumDeclaration,
+        member: EnumMemberRef<'a>,
+    },
+    TypeAlias(&'a tsp_syntax::ast::TypeAliasStmt),
+    TypeBlock(&'a TypeDeclaration),
+    Variable {
+        kind: VariableKind,
+        is_top_level: bool,
+        pattern: &'a BindingPattern,
+        ty: Option<&'a TypeNode>,
+    },
+    Parameter {
+        param: &'a Parameter,
+    },
+    TypeParameter {
+        param: &'a TypeParameter,
+        owner_display: String,
+    },
+    Namespace(&'a NamespaceDeclaration),
+    Annotation(&'a tsp_syntax::ast::AnnotationDeclaration),
+    Macro(&'a MacroDeclaration),
+    ClassMember {
+        owner: &'a ClassDeclaration,
+        member: &'a ClassMember,
+    },
+    InterfaceMember {
+        owner: &'a InterfaceDeclaration,
+        member: &'a InterfaceMember,
+    },
+}
+
+/// One named declaration site in a module.
+pub struct DeclEntry<'a> {
+    pub name: String,
+    pub name_span: Span,
+    pub full_span: Span,
+    pub node: Option<NodeId>,
+    pub owner: OwnerInfo,
+    pub kind: DeclKind<'a>,
+}
+
+/// A member access expression such as `receiver.property`.
+pub struct MemberSite<'a> {
+    pub object: &'a Expr,
+    pub property: &'a Ident,
+}
+
+/// A call expression and its callee.
+pub struct CallSite<'a> {
+    pub call: &'a Expr,
+    pub callee: &'a Expr,
+}
+
+/// A named import or re-export binding (`import { Name as Alias } from "..."`).
+pub struct ImportSite<'a> {
+    pub source: &'a str,
+    pub decl_span: Span,
+    pub specifier: &'a ImportSpecifier,
+}
+
+/// Indexed syntax facts for one module.
+pub struct ModuleIndex<'a> {
+    pub decls: Vec<DeclEntry<'a>>,
+    pub members: Vec<MemberSite<'a>>,
+    pub calls: Vec<CallSite<'a>>,
+    pub imports: Vec<ImportSite<'a>>,
+    pub module_specifiers: Vec<(&'a str, Span)>,
+}
+
+impl<'a> ModuleIndex<'a> {
+    /// Builds an index for `ast`.
+    pub fn build(ast: &'a SourceFile) -> Self {
+        walker::walk_module(ast)
+    }
+
+    /// Returns the innermost declaration whose name span contains `offset`.
+    pub fn decl_at(&self, offset: u32) -> Option<&DeclEntry<'a>> {
+        let mut best: Option<&DeclEntry<'a>> = None;
+        for entry in &self.decls {
+            if !span_contains(entry.name_span, offset) {
+                continue;
+            }
+            if best.is_none_or(|current| entry.name_span.len() < current.name_span.len()) {
+                best = Some(entry);
+            }
+        }
+        best
+    }
+
+    /// Finds the declaration entry matching a symbol's declaration span.
+    pub fn decl_by_span(&self, span: Span) -> Option<&DeclEntry<'a>> {
+        if let Some(entry) = self
+            .decls
+            .iter()
+            .find(|entry| entry.name_span.source == span.source && entry.name_span == span)
+        {
+            return Some(entry);
+        }
+        self.decls.iter().find(|entry| {
+            entry.full_span.source == span.source
+                && span_contains(entry.full_span, span.start)
+                && matches!(
+                    entry.kind,
+                    DeclKind::Variable { .. } | DeclKind::Parameter { .. }
+                )
+        })
+    }
+
+    /// Returns the innermost member access whose property name contains `offset`.
+    pub fn member_at(&self, offset: u32) -> Option<&MemberSite<'a>> {
+        let mut best: Option<&MemberSite<'a>> = None;
+        for site in &self.members {
+            if !span_contains(site.property.span, offset) {
+                continue;
+            }
+            if best.is_none_or(|current| site.property.span.len() < current.property.span.len()) {
+                best = Some(site);
+            }
+        }
+        best
+    }
+
+    /// Returns the innermost call whose callee name contains `offset`.
+    pub fn call_at(&self, offset: u32) -> Option<&CallSite<'a>> {
+        let mut best: Option<(&CallSite<'a>, u32)> = None;
+        for site in &self.calls {
+            let target = callee_target_span(site.callee);
+            if !span_contains(target, offset) {
+                continue;
+            }
+            if best.is_none_or(|(_, len)| target.len() < len) {
+                best = Some((site, target.len()));
+            }
+        }
+        best.map(|(site, _)| site)
+    }
+
+    /// Returns the import specifier binding whose name or alias contains `offset`.
+    pub fn import_specifier_at(&self, offset: u32) -> Option<&ImportSite<'a>> {
+        for site in &self.imports {
+            if span_contains(site.specifier.name.span, offset) {
+                return Some(site);
+            }
+            if let Some(alias) = &site.specifier.alias {
+                if span_contains(alias.span, offset) {
+                    return Some(site);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the module specifier string literal containing `offset`.
+    pub fn module_specifier_at(&self, offset: u32) -> Option<(&'a str, Span)> {
+        self.module_specifiers
+            .iter()
+            .copied()
+            .find(|(_, span)| span_contains(*span, offset))
+    }
+
+    /// Counts function overload declarations sharing `entry`'s name and owner.
+    pub fn function_overload_count(&self, entry: &DeclEntry<'a>) -> usize {
+        let count = self
+            .decls
+            .iter()
+            .filter(|other| {
+                matches!(other.kind, DeclKind::Function(_))
+                    && other.name == entry.name
+                    && other.owner.kind == entry.owner.kind
+                    && other.owner.name == entry.owner.name
+            })
+            .count();
+        count.max(1)
+    }
+}
+
+fn callee_target_span(callee: &Expr) -> Span {
+    match &callee.kind {
+        tsp_syntax::ast::ExprKind::Member { property, .. } => property.span,
+        tsp_syntax::ast::ExprKind::Ident(ident) => ident.span,
+        _ => callee.span,
+    }
+}
+
+/// Returns whether `offset` lies inside `span` (inclusive for empty spans).
+pub fn span_contains(span: Span, offset: u32) -> bool {
+    if span.is_empty() {
+        return offset == span.start;
+    }
+    span.start <= offset && offset < span.end
+}
+
+pub(super) fn module_specifier_span(decl_span: Span, source: &str) -> Option<Span> {
+    let len = source.len() as u32;
+    if len < 2 || decl_span.len() < len {
+        return None;
+    }
+    Some(Span::new(
+        decl_span.source,
+        decl_span.end - len,
+        decl_span.end,
+    ))
+}
+
+pub(super) fn type_parameter_display(name: &str, params: &[TypeParameter]) -> String {
+    if params.is_empty() {
+        return name.to_string();
+    }
+    let names: Vec<&str> = params
+        .iter()
+        .map(|param| param.name.name.as_str())
+        .collect();
+    format!("{name}<{}>", names.join(", "))
+}
+pub(super) fn pattern_name(pattern: &BindingPattern) -> Option<(String, Span)> {
+    match pattern {
+        BindingPattern::Ident { name, span, .. } => Some((name.name.clone(), *span)),
+        BindingPattern::Array { span, .. } => Some(("<pattern>".to_string(), *span)),
+    }
+}

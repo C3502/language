@@ -1,0 +1,401 @@
+//! Syntax walker that records declarations, member sites, and call sites.
+
+use tsp_diagnostics::Span;
+use tsp_syntax::ast::{
+    ArrowBody, ArrowFnParams, BindingPattern, ExportKind, Expr, ExprKind, ImportDeclaration,
+    MatchArmBody, ModuleItem, Pattern, PatternKind, QuotePart, SourceFile, Statement, StmtKind,
+    TemplatePart, TypeNode, VariableKind, YieldValue,
+};
+
+use super::{
+    module_specifier_span, pattern_name, CallSite, DeclEntry, DeclKind, ImportSite, MemberSite,
+    ModuleIndex, OwnerInfo,
+};
+
+/// One variable binding site, grouped to keep the walker signature compact.
+struct VariableSite<'a> {
+    kind: VariableKind,
+    pattern: &'a BindingPattern,
+    ty: Option<&'a TypeNode>,
+    default: Option<&'a Expr>,
+    span: Span,
+    top_level: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Walker<'a> {
+    pub(super) decls: Vec<DeclEntry<'a>>,
+    pub(super) members: Vec<MemberSite<'a>>,
+    pub(super) calls: Vec<CallSite<'a>>,
+    pub(super) imports: Vec<ImportSite<'a>>,
+    pub(super) module_specifiers: Vec<(&'a str, Span)>,
+    pub(super) namespace_path: Vec<String>,
+}
+
+impl<'a> Walker<'a> {
+    pub(super) fn module_item(&mut self, item: &'a ModuleItem, owner: &OwnerInfo, top_level: bool) {
+        match item {
+            ModuleItem::Import(declaration) => self.import_declaration(declaration),
+            ModuleItem::Export(declaration) => match &declaration.kind {
+                ExportKind::Named(specifiers, Some(source)) => {
+                    self.push_module_specifier(declaration.span, source);
+                    for specifier in specifiers {
+                        self.imports.push(ImportSite {
+                            source,
+                            decl_span: declaration.span,
+                            specifier,
+                        });
+                    }
+                }
+                ExportKind::Named(_, None) => {}
+                ExportKind::All(_, source) => {
+                    self.push_module_specifier(declaration.span, source);
+                }
+            },
+            ModuleItem::ExportDefault(declaration) => self.expr(&declaration.expr),
+            ModuleItem::Statement(statement) => self.statement(statement, owner, top_level),
+        }
+    }
+
+    pub(super) fn push_module_specifier(&mut self, decl_span: Span, source: &'a str) {
+        if let Some(span) = module_specifier_span(decl_span, source) {
+            self.module_specifiers.push((source, span));
+        }
+    }
+
+    pub(super) fn import_declaration(&mut self, declaration: &'a ImportDeclaration) {
+        self.push_module_specifier(declaration.span, &declaration.source);
+        let Some(clause) = &declaration.clause else {
+            return;
+        };
+        if let Some(named) = &clause.named {
+            for specifier in named {
+                self.imports.push(ImportSite {
+                    source: &declaration.source,
+                    decl_span: declaration.span,
+                    specifier,
+                });
+            }
+        }
+    }
+
+    pub(super) fn statement(
+        &mut self,
+        statement: &'a Statement,
+        owner: &OwnerInfo,
+        top_level: bool,
+    ) {
+        match &statement.kind {
+            StmtKind::Block(block) => self.block(block),
+            StmtKind::Variable(variable) => {
+                self.variable(
+                    VariableSite {
+                        kind: variable.kind,
+                        pattern: &variable.pattern,
+                        ty: variable.ty.as_deref(),
+                        default: variable.default.as_deref(),
+                        span: variable.span,
+                        top_level,
+                    },
+                    owner,
+                );
+            }
+            StmtKind::TypeAlias(alias) => self.type_alias(alias, owner),
+            StmtKind::If(if_stmt) => {
+                self.expr(&if_stmt.condition);
+                self.statement(&if_stmt.then_branch, owner, false);
+                if let Some(else_branch) = &if_stmt.else_branch {
+                    self.statement(else_branch, owner, false);
+                }
+            }
+            StmtKind::While(while_stmt) => {
+                self.expr(&while_stmt.condition);
+                self.statement(&while_stmt.body, owner, false);
+            }
+            StmtKind::DoWhile(do_while) => {
+                self.statement(&do_while.body, owner, false);
+                self.expr(&do_while.condition);
+            }
+            StmtKind::For(for_stmt) => {
+                if let Some(init) = &for_stmt.init {
+                    self.for_target(init);
+                }
+                if let Some(condition) = &for_stmt.condition {
+                    self.expr(condition);
+                }
+                if let Some(update) = &for_stmt.update {
+                    self.expr(update);
+                }
+                self.statement(&for_stmt.body, owner, false);
+            }
+            StmtKind::ForIn(for_in) => {
+                self.for_target(&for_in.target);
+                self.expr(&for_in.iterable);
+                self.statement(&for_in.body, owner, false);
+            }
+            StmtKind::ForOf(for_of) => {
+                self.for_target(&for_of.target);
+                self.expr(&for_of.iterable);
+                self.statement(&for_of.body, owner, false);
+            }
+            StmtKind::Return(return_stmt) => {
+                if let Some(value) = &return_stmt.value {
+                    match value {
+                        tsp_syntax::ast::ReturnValue::Expr(expr) => self.expr(expr),
+                        tsp_syntax::ast::ReturnValue::Type(ty) => self.ty(ty),
+                    }
+                }
+            }
+            StmtKind::Break(_) | StmtKind::Continue(_) => {}
+            StmtKind::Try(try_stmt) => {
+                self.block(&try_stmt.body);
+                for catch in &try_stmt.catches {
+                    if let Some(pattern) = &catch.pattern {
+                        self.pattern(pattern);
+                    }
+                    if let Some(guard) = &catch.guard {
+                        self.expr(guard);
+                    }
+                    self.block(&catch.body);
+                }
+                if let Some(finally) = &try_stmt.finally {
+                    self.block(finally);
+                }
+            }
+            StmtKind::Expr(expr) => self.expr(expr),
+            StmtKind::Decl(declaration) => {
+                self.declaration(declaration, Some(statement.id), owner);
+            }
+        }
+    }
+
+    pub(super) fn block(&mut self, block: &'a tsp_syntax::ast::BlockStmt) {
+        for statement in &block.statements {
+            self.statement(statement, &OwnerInfo::none(), false);
+        }
+    }
+
+    pub(super) fn for_target(&mut self, target: &'a tsp_syntax::ast::ForTarget) {
+        match target {
+            tsp_syntax::ast::ForTarget::Variable(variable) => {
+                self.variable(
+                    VariableSite {
+                        kind: variable.kind,
+                        pattern: &variable.pattern,
+                        ty: variable.ty.as_deref(),
+                        default: variable.default.as_deref(),
+                        span: variable.span,
+                        top_level: false,
+                    },
+                    &OwnerInfo::none(),
+                );
+            }
+            tsp_syntax::ast::ForTarget::Expr(expr) => self.expr(expr),
+        }
+    }
+
+    fn variable(&mut self, site: VariableSite<'a>, owner: &OwnerInfo) {
+        if let Some((name, name_span)) = pattern_name(site.pattern) {
+            self.decls.push(DeclEntry {
+                name,
+                name_span,
+                full_span: site.span,
+                node: None,
+                owner: owner.clone(),
+                kind: DeclKind::Variable {
+                    kind: site.kind,
+                    is_top_level: site.top_level,
+                    pattern: site.pattern,
+                    ty: site.ty,
+                },
+            });
+        }
+        if let Some(ty) = site.ty {
+            self.ty(ty);
+        }
+        if let Some(default) = site.default {
+            self.expr(default);
+        }
+    }
+
+    pub(super) fn expr(&mut self, expr: &'a Expr) {
+        match &expr.kind {
+            ExprKind::Literal(_)
+            | ExprKind::Ident(_)
+            | ExprKind::This
+            | ExprKind::Super
+            | ExprKind::Import(_) => {}
+            ExprKind::Paren(inner) | ExprKind::Await(inner) => self.expr(inner),
+            ExprKind::Array(elements) => {
+                for element in elements.iter().flatten() {
+                    self.expr(&element.expr);
+                }
+            }
+            ExprKind::Template(template) => {
+                if let Some(tag) = &template.tag {
+                    self.expr(tag);
+                }
+                for arg in &template.type_args {
+                    self.ty(arg);
+                }
+                for part in &template.parts {
+                    if let TemplatePart::Interpolation(interpolation) = part {
+                        self.expr(&interpolation.expr);
+                    }
+                }
+            }
+            ExprKind::Unary { operand, .. } | ExprKind::Update { operand, .. } => {
+                self.expr(operand);
+            }
+            ExprKind::Binary { left, right, .. } | ExprKind::Assign { left, right, .. } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            ExprKind::Conditional {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.expr(condition);
+                self.expr(then_branch);
+                self.expr(else_branch);
+            }
+            ExprKind::InstanceOf { expr: inner, ty } | ExprKind::As { expr: inner, ty } => {
+                self.expr(inner);
+                self.ty(ty);
+            }
+            ExprKind::Yield { value, .. } => match value {
+                Some(YieldValue::Expr(inner)) => self.expr(inner),
+                Some(YieldValue::Type(ty)) => self.ty(ty),
+                None => {}
+            },
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                self.members.push(MemberSite { object, property });
+                self.expr(object);
+            }
+            ExprKind::Index { object, index, .. } => {
+                self.expr(object);
+                self.expr(index);
+            }
+            ExprKind::Call {
+                callee,
+                type_args,
+                args,
+                trailing_closure,
+                ..
+            } => {
+                self.calls.push(CallSite { call: expr, callee });
+                self.expr(callee);
+                for arg in type_args {
+                    self.ty(arg);
+                }
+                for argument in args {
+                    self.expr(&argument.expr);
+                }
+                if let Some(closure) = trailing_closure {
+                    self.block(closure);
+                }
+            }
+            ExprKind::ArrowFunction(arrow) => {
+                match &arrow.params {
+                    ArrowFnParams::Ident(_) => {}
+                    ArrowFnParams::List {
+                        type_params,
+                        params,
+                    } => {
+                        for param in type_params {
+                            self.record_type_parameter(param, "<arrow>");
+                        }
+                        for param in params {
+                            self.parameter(param);
+                        }
+                    }
+                }
+                if let Some(return_type) = &arrow.return_type {
+                    self.ty(return_type);
+                }
+                match &arrow.body {
+                    ArrowBody::Block(block) => self.block(block),
+                    ArrowBody::Expr(inner) => self.expr(inner),
+                }
+            }
+            ExprKind::GeneratorFunction(generator) => {
+                for param in &generator.type_params {
+                    self.record_type_parameter(param, "<generator>");
+                }
+                for param in &generator.params {
+                    self.parameter(param);
+                }
+                if let Some(return_type) = &generator.return_type {
+                    self.ty(return_type);
+                }
+                self.block(&generator.body);
+            }
+            ExprKind::Match(match_expr) => {
+                self.expr(&match_expr.scrutinee);
+                for arm in &match_expr.arms {
+                    self.pattern(&arm.pattern);
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard);
+                    }
+                    match &arm.body {
+                        MatchArmBody::Block(block) => self.block(block),
+                        MatchArmBody::Expr(inner) => self.expr(inner),
+                    }
+                }
+            }
+            ExprKind::Quote(quote) => {
+                for part in &quote.parts {
+                    if let QuotePart::Interpolation(interpolation) = part {
+                        self.expr(&interpolation.expr);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn pattern(&mut self, pattern: &'a Pattern) {
+        match &pattern.kind {
+            PatternKind::Or(patterns) => {
+                for pattern in patterns {
+                    self.pattern(pattern);
+                }
+            }
+            PatternKind::Type { ty, .. } => self.ty(ty),
+            PatternKind::Array { elements, rest } => {
+                for element in elements.iter().flatten() {
+                    self.pattern(element);
+                }
+                if let Some(rest) = rest {
+                    self.pattern(rest);
+                }
+            }
+            PatternKind::Enum { args, .. } => {
+                if let Some(args) = args {
+                    for arg in args {
+                        self.pattern(arg);
+                    }
+                }
+            }
+            PatternKind::Ident { .. } | PatternKind::Wildcard | PatternKind::Literal(_) => {}
+            PatternKind::FloatConstant(_) => {}
+        }
+    }
+}
+
+/// Walks `ast` and returns the completed syntax index.
+pub(super) fn walk_module<'a>(ast: &'a SourceFile) -> ModuleIndex<'a> {
+    let mut walker = Walker::default();
+    for item in &ast.items {
+        walker.module_item(item, &OwnerInfo::none(), true);
+    }
+    ModuleIndex {
+        decls: walker.decls,
+        members: walker.members,
+        calls: walker.calls,
+        imports: walker.imports,
+        module_specifiers: walker.module_specifiers,
+    }
+}

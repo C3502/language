@@ -1,7 +1,12 @@
 //! LSP request handlers, split by feature area.
 
+pub mod ast_index;
 pub mod completion;
 pub mod diagnostics;
+pub mod format;
+pub mod hover;
+pub mod jsdoc;
+pub mod members;
 pub mod navigation;
 pub mod symbols;
 

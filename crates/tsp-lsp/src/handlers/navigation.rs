@@ -1,48 +1,21 @@
-//! Hover and go-to-definition handlers backed by [`SemanticModel`].
+//! Go-to-definition and hover entry points.
+//!
+//! Definition resolution covers module specifier strings, imported bindings,
+//! member accesses (including inherited and standard-library members), and
+//! plain symbol references. Hover rendering lives in [`super::hover`].
 
 use serde_json::{json, Value};
-use tsp_diagnostics::SourceId;
-use tsp_sema::{SemanticModel, SymbolKind};
+use tsp_sema::SemanticModel;
 
-use crate::handlers::{position_param, uri_param};
-use crate::position::{LineIndex, Range};
+use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::members::{self, ResolvedDecl};
+use crate::handlers::{hover, position_param, uri_param};
+use crate::position::{LineIndex, Position, Range};
 use crate::workspace::Workspace;
 
 /// Handles `textDocument/hover`.
 pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
-    let Some(uri) = uri_param(params) else {
-        return Value::Null;
-    };
-    let Some(position) = position_param(params) else {
-        return Value::Null;
-    };
-    let Some(path) = workspace.path(uri).map(str::to_string) else {
-        return Value::Null;
-    };
-    let text = workspace.text(uri).unwrap_or_default().to_string();
-    let index = LineIndex::new(&text);
-    let offset = index.offset(&text, position);
-
-    let markdown = {
-        let Some(model) = workspace.analysis(uri) else {
-            return Value::Null;
-        };
-        let Some(module) = model.modules().iter().find(|module| module.path == path) else {
-            return Value::Null;
-        };
-        hover_markdown(model, module.source_id, offset)
-    };
-    let Some(markdown) = markdown else {
-        return Value::Null;
-    };
-
-    json!({
-        "contents": {
-            "kind": "markdown",
-            "value": markdown,
-        },
-        "range": word_range(&text, offset).to_json(),
-    })
+    hover::hover(workspace, params)
 }
 
 /// Handles `textDocument/definition`.
@@ -57,32 +30,42 @@ pub fn definition(workspace: &mut Workspace, params: &Value) -> Value {
         return Value::Null;
     };
     let text = workspace.text(uri).unwrap_or_default().to_string();
-    let index = LineIndex::new(&text);
-    let offset = index.offset(&text, position);
+    let line_index = LineIndex::new(&text);
+    let offset = line_index.offset(&text, position);
 
-    let (target_path, is_stdlib, range) = {
+    let target = {
         let Some(model) = workspace.analysis(uri) else {
             return Value::Null;
         };
         let Some(module) = model.modules().iter().find(|module| module.path == path) else {
             return Value::Null;
         };
-        let Some(symbol) = model.symbol_at(module.source_id, offset) else {
-            return Value::Null;
-        };
-        let span = model.definition_span(symbol);
-        let Some(source) = model.sources().try_get(span.source) else {
-            return Value::Null;
-        };
-        let is_stdlib = model
-            .modules()
-            .iter()
-            .any(|module| module.source_id == span.source && module.is_stdlib);
-        let source_index = LineIndex::new(source.text());
-        let range = source_index.span_range(source.text(), span);
-        (source.path().to_string(), is_stdlib, range)
+        let index = ModuleIndex::build(&module.ast);
+        if let Some((specifier, _)) = index.module_specifier_at(offset) {
+            module_location(model, module.id, specifier)
+        } else if let Some(target) = members::resolve_member(model, &index, module.id, offset) {
+            decl_location(model, &target)
+        } else if let Some(target) =
+            members::resolve_declaration_at(model, &index, module.source_id, offset)
+        {
+            decl_location(model, &target)
+        } else if let Some(symbol) =
+            members::symbol_at_checked(model, &index, module.source_id, &text, offset)
+        {
+            members::resolve_symbol(model, symbol, None)
+                .and_then(|target| decl_location(model, &target))
+        } else if let Some(site) = index.import_specifier_at(offset) {
+            let specifier = unquote(site.source);
+            members::resolve_import_binding(model, module.id, specifier, &site.specifier.name.name)
+                .and_then(|target| decl_location(model, &target))
+        } else {
+            None
+        }
     };
 
+    let Some((target_path, is_stdlib, range)) = target else {
+        return Value::Null;
+    };
     let target_uri = workspace.uri_for_path(&target_path, is_stdlib);
     json!({
         "uri": target_uri,
@@ -90,73 +73,33 @@ pub fn definition(workspace: &mut Workspace, params: &Value) -> Value {
     })
 }
 
-fn hover_markdown(model: &SemanticModel, source_id: SourceId, offset: u32) -> Option<String> {
-    if let Some(symbol_id) = model.symbol_at(source_id, offset) {
-        let symbol = model.symbols().symbol(symbol_id);
-        let mut signature = format!("({}) {}", symbol_label(symbol.kind), symbol.name);
-        if needs_type_annotation(symbol.kind) {
-            if let Some(ty) = model.type_of_symbol(symbol_id) {
-                signature.push_str(": ");
-                signature.push_str(&model.display_type(ty));
-            }
-        }
-        return Some(format!("```tsp\n{signature}\n```"));
-    }
-    let ty = model.type_at(source_id, offset)?;
-    Some(format!("```tsp\n{}\n```", model.display_type(ty)))
+fn module_location(
+    model: &SemanticModel,
+    module_id: tsp_sema::ModuleId,
+    specifier: &str,
+) -> Option<(String, bool, Range)> {
+    let target = model
+        .modules()
+        .resolve_specifier(module_id, unquote(specifier))?;
+    let module = model.modules().module(target);
+    Some((
+        module.path.clone(),
+        module.is_stdlib,
+        Range::new(Position::new(0, 0), Position::new(0, 0)),
+    ))
 }
 
-fn needs_type_annotation(kind: SymbolKind) -> bool {
-    !matches!(
-        kind,
-        SymbolKind::Class
-            | SymbolKind::Interface
-            | SymbolKind::Enum
-            | SymbolKind::Namespace
-            | SymbolKind::TypeAlias
-            | SymbolKind::TypeBlock
-            | SymbolKind::Annotation
-            | SymbolKind::Macro
-    )
+fn decl_location(model: &SemanticModel, target: &ResolvedDecl) -> Option<(String, bool, Range)> {
+    let source = model.sources().try_get(target.source_id)?;
+    let is_stdlib = model
+        .modules()
+        .iter()
+        .any(|module| module.source_id == target.source_id && module.is_stdlib);
+    let line_index = LineIndex::new(source.text());
+    let range = line_index.span_range(source.text(), target.name_span);
+    Some((source.path().to_string(), is_stdlib, range))
 }
 
-fn symbol_label(kind: SymbolKind) -> &'static str {
-    match kind {
-        SymbolKind::Class => "class",
-        SymbolKind::Interface => "interface",
-        SymbolKind::Enum => "enum",
-        SymbolKind::EnumMember => "enum member",
-        SymbolKind::TypeAlias => "type alias",
-        SymbolKind::TypeBlock => "type",
-        SymbolKind::Function => "function",
-        SymbolKind::Variable(_) => "variable",
-        SymbolKind::Parameter => "parameter",
-        SymbolKind::TypeParameter => "type parameter",
-        SymbolKind::Namespace => "namespace",
-        SymbolKind::Annotation => "annotation",
-        SymbolKind::Macro => "macro",
-    }
-}
-
-fn word_range(text: &str, offset: u32) -> Range {
-    let bytes = text.as_bytes();
-    let mut start = (offset as usize).min(bytes.len());
-    while start > 0 && is_word_byte(bytes[start - 1]) {
-        start -= 1;
-    }
-    let mut end = (offset as usize).min(bytes.len());
-    while end < bytes.len() && is_word_byte(bytes[end]) {
-        end += 1;
-    }
-    while start < bytes.len() && !text.is_char_boundary(start) {
-        start += 1;
-    }
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    LineIndex::new(text).range(text, start as u32, end as u32)
-}
-
-fn is_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
+fn unquote(source: &str) -> &str {
+    source.trim_matches(|ch| ch == '"' || ch == '\'')
 }
