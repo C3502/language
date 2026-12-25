@@ -8,18 +8,21 @@ TSP Rust LSP 的 Node.js 启动薄层。LSP 协议、语法、名称解析、宏
 LSP 能力以 `crates/tsp-lsp/src/server.rs` 的 `initialize` 响应与消息路由为唯一事实源。
 当前实现：
 
-- 文本同步：全量同步（`textDocumentSync: 1`），支持 `textDocument/didOpen`、
-  `didChange`（使用最新全文）、`didSave` 和 `didClose`。
+- 文本同步：增量同步（`textDocumentSync: { openClose: true, change: 2, save: { includeText: true } }`），
+  支持 `textDocument/didOpen`、`didChange`（按顺序应用所有 UTF-16 range 编辑，缺省
+  range 时回退为全文替换）、`didSave` 和 `didClose`。
 - 诊断：打开、修改、保存后发布解析与语义诊断（含宏展开诊断），关闭后清空；
-  `workspace/didChangeConfiguration` 更新目标设置后重新发布已打开文档。
+  `workspace/didChangeConfiguration` 更新目标设置、`workspace/didChangeWatchedFiles`
+  通知依赖文件变化后重新发布已打开文档。
 - 导航与查询：`hover`、`definition`、`references`。
 - 编辑：`completion`（触发字符 `.`、`@`）、`signatureHelp`（触发字符 `(`、`,`）、
   `prepareRename` / `rename`、`codeAction`（`quickfix`，用于缺失导入修复）。
 - 结构：`documentSymbol`、`semanticTokens/full`。
 - 自定义协议：`workspace/didChangeConfiguration`、`tsp/setVirtualFile`、
   `tsp/removeVirtualFile`。
+- 取消：`$/cancelRequest` 记录已取消请求 ID，对应请求返回 `-32800` `RequestCancelled`。
 
-未在 `initialize` 中声明的能力（包括增量 range 同步、`semanticTokens` 的 range/delta、
+未在 `initialize` 中声明的能力（包括 `semanticTokens` 的 range/delta、
 折叠范围、文档链接、内联提示、文档高亮、选择范围、`workspace/symbol`、类型定义、
 调用层次/类型层次和格式化）当前均未实现；未知请求返回 `-32601` `method not found`。
 

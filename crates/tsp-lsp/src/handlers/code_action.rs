@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 use tsp_diagnostics::{Diagnostic, SourceId, Span};
@@ -43,16 +43,15 @@ pub fn code_action(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(range) = range_param(params) else {
         return json!([]);
     };
-    let Some(text) = workspace.text(uri).map(str::to_string) else {
+    let Some(text) = workspace.text_arc(uri) else {
         return json!([]);
     };
     let Some(current_path) = workspace.path(uri).map(str::to_string) else {
         return json!([]);
     };
     let line_index = workspace
-        .line_index(uri)
-        .cloned()
-        .unwrap_or_else(|| LineIndex::new(&text));
+        .line_index_arc(uri)
+        .unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let requested_start = line_index.offset(&text, range.start);
     let requested_end = line_index.offset(&text, range.end);
 

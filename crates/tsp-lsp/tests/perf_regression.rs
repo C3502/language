@@ -428,3 +428,88 @@ fn large_file_lsp_scaling() {
         500.0,
     );
 }
+
+fn run_multi_module_edit_case(module_count: usize, iterations: usize) -> f64 {
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
+    initialize(&mut server);
+    let dir = format!("perf-multi-{module_count}");
+    for index in 0..module_count {
+        let uri = format!("tsp://workspace/{dir}/mod{index}.tsp");
+        let source = format!("export function value{index}(): Int {{ return {index} }}\n");
+        let responses = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 5000 + index,
+            "method": "tsp/setVirtualFile",
+            "params": { "uri": uri, "source": source },
+        }));
+        assert!(
+            responses.iter().any(|response| response["result"] == true),
+            "failed to register virtual module {index}"
+        );
+    }
+
+    let mut source = String::new();
+    for index in 0..module_count {
+        source.push_str(&format!(
+            "import {{ value{index} }} from \"./mod{index}.tsp\"\n"
+        ));
+    }
+    let sum = (0..module_count)
+        .map(|index| format!("value{index}()"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    source.push_str(&format!(
+        "function main(): Int {{\n  return {sum}\n}}\n\nconst marker: Int = 1\n"
+    ));
+    let main_uri = format!("tsp://workspace/{dir}/main.tsp");
+    let diagnostics = open(&mut server, &main_uri, &source);
+    assert!(
+        diagnostics.is_empty(),
+        "multi-module fixture diagnostics (count={module_count}): {diagnostics:?}"
+    );
+
+    let marker_offset =
+        source.find("const marker: Int = 1").expect("marker") + "const marker: Int = ".len();
+    let start = position_at(&source, marker_offset);
+    let end = position_at(&source, marker_offset + 1);
+    let mut total_ms = 0.0;
+    for iteration in 0..iterations {
+        let replacement = if iteration % 2 == 0 { "2" } else { "1" };
+        let (messages, elapsed) = timed(&format!("[multi-{module_count}] didChange"), || {
+            server.handle_message(json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": main_uri, "version": 2 + iteration as i64 },
+                    "contentChanges": [{
+                        "range": { "start": start, "end": end },
+                        "text": replacement,
+                    }],
+                },
+            }))
+        });
+        assert!(
+            messages.iter().any(|message| {
+                message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+            }),
+            "didChange must publish diagnostics"
+        );
+        total_ms += elapsed;
+    }
+    total_ms / iterations as f64
+}
+
+#[test]
+fn multi_module_single_file_edit_scaling() {
+    let _guard = PERF_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    warmup_stdlib();
+
+    let small_ms = run_multi_module_edit_case(4, 4);
+    let large_ms = run_multi_module_edit_case(24, 4);
+    println!(
+        "[perf] multi-module single-file didChange avg: 4 modules={small_ms:.2} ms, \
+         24 modules={large_ms:.2} ms"
+    );
+    assert_budget("[multi-module 4] didChange avg", small_ms, 2_000.0);
+    assert_budget("[multi-module 24] didChange avg", large_ms, 2_000.0);
+}

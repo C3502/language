@@ -9,6 +9,7 @@ mod target;
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tsp_diagnostics::Span;
@@ -122,14 +123,13 @@ pub(crate) fn target_at_cursor(
     uri: &str,
     position: Position,
 ) -> Option<CursorTarget> {
-    let text = workspace.text(uri)?.to_string();
+    let text = workspace.text_arc(uri)?;
     let line_index = workspace
-        .line_index(uri)
-        .cloned()
-        .unwrap_or_else(|| LineIndex::new(&text));
+        .line_index_arc(uri)
+        .unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let offset = line_index.offset(&text, position);
+    let cache = workspace.index_cache(uri);
     let model = workspace.analysis(uri)?;
-    let cache = ModuleIndexCache::new();
     let entry_id = model.modules().entry;
     let module = model.modules().module(entry_id);
     let source_id = module.source_id;
@@ -160,10 +160,10 @@ pub(crate) fn collect_references(
     let current_path = workspace.path(uri)?.to_string();
     let mut entries = Vec::new();
     let mut paths: BTreeSet<String> = BTreeSet::new();
+    let cache = workspace.index_cache(uri);
 
     {
         let model = workspace.analysis(uri)?;
-        let cache = ModuleIndexCache::new();
         let module = model.modules().module(model.modules().entry);
         let index = cache.get(module.source_id, &module.ast);
         collect_module(
@@ -272,7 +272,7 @@ fn resolved_decl_matches(model: &SemanticModel, decl: &ResolvedDecl, target: &Ta
 
 fn collect_module<'a>(
     model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+    cache: &ModuleIndexCache,
     module: &LoadedModule,
     index: &ModuleIndex<'a>,
     target: &TargetGroup,

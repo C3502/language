@@ -4,6 +4,8 @@
 //! block containing the declaration signature, optionally followed by a
 //! `---` separator and the declaration's rendered JSDoc comment.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use tsp_diagnostics::{SourceId, Span};
 use tsp_ir::ExpandedModel;
@@ -27,12 +29,12 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(path) = workspace.path(uri).map(str::to_string) else {
         return Value::Null;
     };
-    let text = workspace.text(uri).unwrap_or_default().to_string();
+    let text = workspace.text_arc(uri).unwrap_or_else(|| Arc::from(""));
     let line_index = workspace
-        .line_index(uri)
-        .cloned()
-        .unwrap_or_else(|| LineIndex::new(&text));
+        .line_index_arc(uri)
+        .unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let offset = line_index.offset(&text, position);
+    let cache = workspace.index_cache(uri);
 
     let (resolved, fallback_target) = {
         let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
@@ -45,13 +47,13 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
             .and_then(|module| {
                 crate::handlers::navigation::inactive_target_at(&module.inactive_regions, offset)
             });
-        let resolved = hover_in_model(model, expanded, &path, &text, &line_index, offset);
+        let resolved = hover_in_model(model, expanded, &path, &text, &line_index, offset, &cache);
         (resolved, fallback_target)
     };
     let resolved = resolved.or_else(|| {
         let target = fallback_target?;
         let model = workspace.analysis_for_target(uri, target)?;
-        hover_in_model(model, None, &path, &text, &line_index, offset)
+        hover_in_model(model, None, &path, &text, &line_index, offset, &cache)
     });
     let Some((markdown, range)) = resolved else {
         return Value::Null;
@@ -74,14 +76,14 @@ fn hover_in_model(
     text: &str,
     line_index: &LineIndex,
     offset: u32,
+    cache: &ModuleIndexCache,
 ) -> Option<(String, Range)> {
     let module = model.modules().iter().find(|module| module.path == path)?;
-    let cache = ModuleIndexCache::new();
     let index = cache.get(module.source_id, &module.ast);
     let context = HoverContext {
         model,
         expanded,
-        cache: &cache,
+        cache,
         index: &index,
         line_index,
         module_id: module.id,
@@ -96,7 +98,7 @@ fn hover_in_model(
 struct HoverContext<'a, 'c> {
     model: &'a SemanticModel,
     expanded: Option<&'a ExpandedModel>,
-    cache: &'c ModuleIndexCache<'a>,
+    cache: &'c ModuleIndexCache,
     index: &'c ModuleIndex<'a>,
     line_index: &'c LineIndex,
     module_id: ModuleId,

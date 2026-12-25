@@ -8,9 +8,9 @@ use tsp_syntax::ast::{ClassMember, InterfaceMember};
 use super::{format, ResolvedDecl};
 use crate::handlers::ast_index::{DeclKind, ModuleIndexCache};
 
-pub(super) fn find_member_decl_cached<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+pub(super) fn find_member_decl_cached(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     owner: SymbolId,
     name: &str,
     static_filter: Option<bool>,

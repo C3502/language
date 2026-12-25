@@ -16,7 +16,10 @@ pub use eval::capabilities::EvalCapabilities;
 pub use eval::exec::{eval_function, eval_named, Evaluator};
 pub use eval::host::MacroHost;
 pub use eval::value::{EvalError, RuntimeValue};
-pub use expand::{expand_file_with_target, expand_model, has_user_macros, ExpandedModel};
+pub use expand::{
+    expand_file_with_target, expand_model, has_user_macros, map_expanded_offset, ExpandedModel,
+    ExpansionSpanMapping,
+};
 pub use ir::*;
 pub use lower::lower_program;
 pub use printer::format_program;

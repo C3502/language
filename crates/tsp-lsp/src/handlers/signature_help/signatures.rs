@@ -49,9 +49,9 @@ impl SignatureInfo {
 }
 
 /// Renders every overload of a free function or declared symbol.
-pub(super) fn signatures_for_symbol<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+pub(super) fn signatures_for_symbol(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     symbol: SymbolId,
 ) -> Vec<SignatureInfo> {
     let info = model.symbols().symbol(symbol);
@@ -70,9 +70,9 @@ pub(super) fn signatures_for_symbol<'a>(
 }
 
 /// Finds method overloads on `owner`, walking supertypes as a fallback.
-pub(super) fn signatures_for_method<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+pub(super) fn signatures_for_method(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     owner: SymbolId,
     name: &str,
     depth: u32,
@@ -138,9 +138,9 @@ pub(super) fn signatures_for_method<'a>(
 }
 
 /// Renders all constructor overloads of a class.
-pub(super) fn signatures_for_constructor<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+pub(super) fn signatures_for_constructor(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     class_symbol: SymbolId,
 ) -> Vec<SignatureInfo> {
     let info = model.symbols().symbol(class_symbol);
@@ -191,9 +191,9 @@ pub(super) fn signatures_for_constructor<'a>(
 }
 
 /// Renders signatures for a declaration resolved from a member access.
-pub(super) fn signatures_for_resolved<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+pub(super) fn signatures_for_resolved(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     target: &ResolvedDecl,
 ) -> Vec<SignatureInfo> {
     let Some(module) = model

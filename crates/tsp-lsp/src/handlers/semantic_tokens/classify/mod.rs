@@ -78,7 +78,7 @@ impl TokenClass {
 pub(super) struct Classifier<'a, 'c> {
     pub(super) model: &'a SemanticModel,
     pub(super) expanded: Option<&'a ExpandedModel>,
-    pub(super) cache: &'c ModuleIndexCache<'a>,
+    pub(super) cache: &'c ModuleIndexCache,
     pub(super) index: &'c ModuleIndex<'a>,
     pub(super) module_id: ModuleId,
     pub(super) source_id: SourceId,
@@ -96,7 +96,7 @@ impl<'a, 'c> Classifier<'a, 'c> {
     pub(super) fn new(
         model: &'a SemanticModel,
         expanded: Option<&'a ExpandedModel>,
-        cache: &'c ModuleIndexCache<'a>,
+        cache: &'c ModuleIndexCache,
         index: &'c ModuleIndex<'a>,
         module_id: ModuleId,
         source_id: SourceId,

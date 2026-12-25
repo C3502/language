@@ -330,7 +330,12 @@ fn initialize_shutdown_exit_over_memory_stream() {
     assert_eq!(responses.len(), 2, "only initialize and shutdown respond");
 
     let capabilities = &responses[0]["result"]["capabilities"];
-    assert_eq!(capabilities["textDocumentSync"], 1);
+    assert_eq!(capabilities["textDocumentSync"]["openClose"], true);
+    assert_eq!(capabilities["textDocumentSync"]["change"], 2);
+    assert_eq!(
+        capabilities["textDocumentSync"]["save"]["includeText"],
+        true
+    );
     assert_eq!(capabilities["hoverProvider"], true);
     assert_eq!(capabilities["definitionProvider"], true);
     assert_eq!(

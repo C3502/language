@@ -12,9 +12,9 @@ mod ref_sites;
 mod types;
 mod walker;
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex};
 
 use tsp_diagnostics::{SourceId, Span};
 use tsp_syntax::ast::{
@@ -248,38 +248,94 @@ pub struct ModuleIndex<'a> {
     pub super_spans: Vec<Span>,
 }
 
-/// Request-scoped cache of syntax indexes keyed by [`SourceId`].
-///
-/// Handlers that resolve many member accesses share one cache so each module
-/// AST is walked at most once per request.
-pub struct ModuleIndexCache<'a> {
-    entries: RefCell<HashMap<SourceId, Rc<ModuleIndex<'a>>>>,
+/// Owned wrapper around a [`ModuleIndex`] that keeps the parsed
+/// [`SourceFile`] it borrows from alive for as long as the index exists.
+pub struct OwnedModuleIndex {
+    // Drop order matters: `index` borrows from `_ast` and drops first.
+    index: ModuleIndex<'static>,
+    _ast: Arc<SourceFile>,
 }
 
-impl Default for ModuleIndexCache<'_> {
+impl OwnedModuleIndex {
+    fn build(ast: Arc<SourceFile>) -> Self {
+        // SAFETY: `_ast` owns the `Arc<SourceFile>` allocation for the whole
+        // lifetime of the returned value. The allocation is immutable and
+        // address-stable, and the `index` field is dropped before `_ast`, so
+        // every reference stored in `index` stays valid while it is alive.
+        let source: &'static SourceFile = unsafe { &*Arc::as_ptr(&ast) };
+        Self {
+            index: ModuleIndex::build(source),
+            _ast: ast,
+        }
+    }
+}
+
+impl Deref for OwnedModuleIndex {
+    type Target = ModuleIndex<'static>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.index
+    }
+}
+
+/// Cache of syntax indexes keyed by the identity of the parsed AST.
+///
+/// A cache can be shared across requests (the workspace keeps one per open
+/// document) because entries are keyed by the `Arc<SourceFile>` allocation
+/// pointer and own a cloned `Arc` keep-alive. Rebuilding a semantic model
+/// produces fresh allocations, so stale entries are never reused by mistake.
+pub struct ModuleIndexCache {
+    entries: Mutex<HashMap<usize, Arc<OwnedModuleIndex>>>,
+}
+
+impl Default for ModuleIndexCache {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<'a> ModuleIndexCache<'a> {
+impl ModuleIndexCache {
     /// Creates an empty index cache.
     pub fn new() -> Self {
         Self {
-            entries: RefCell::new(HashMap::new()),
+            entries: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Returns the cached index for `source_id`, building it once from `ast`.
-    pub fn get(&self, source_id: SourceId, ast: &'a SourceFile) -> Rc<ModuleIndex<'a>> {
-        if let Some(index) = self.entries.borrow().get(&source_id) {
-            return Rc::clone(index);
+    /// Returns the cached index for `ast`, building it once per AST.
+    pub fn get(&self, _source_id: SourceId, ast: &Arc<SourceFile>) -> Arc<OwnedModuleIndex> {
+        let key = Arc::as_ptr(ast) as usize;
+        {
+            let entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(index) = entries.get(&key) {
+                return Arc::clone(index);
+            }
         }
-        let index = Rc::new(ModuleIndex::build(ast));
+        let index = Arc::new(OwnedModuleIndex::build(Arc::clone(ast)));
         self.entries
-            .borrow_mut()
-            .insert(source_id, Rc::clone(&index));
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key, Arc::clone(&index));
         index
+    }
+
+    /// Returns the number of cached indexes.
+    pub fn len(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len()
+    }
+
+    /// Returns whether the cache contains no indexes.
+    pub fn is_empty(&self) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_empty()
     }
 }
 

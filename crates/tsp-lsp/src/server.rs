@@ -1,5 +1,6 @@
 //! JSON-RPC request routing for the TSP language server.
 
+use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
@@ -10,7 +11,7 @@ use crate::handlers::{
     code_action, completion, diagnostics, navigation, references, rename, semantic_tokens,
     signature_help, symbols,
 };
-use crate::position::uri_to_path;
+use crate::position::{uri_to_path, LineIndex, Position, Range};
 use crate::protocol::{read_message, write_message};
 use crate::stdlib;
 use crate::workspace::Workspace;
@@ -20,6 +21,7 @@ pub struct LspServer {
     workspace: Workspace,
     shutdown_requested: bool,
     exit_requested: bool,
+    cancelled_requests: HashSet<String>,
 }
 
 impl Default for LspServer {
@@ -40,6 +42,7 @@ impl LspServer {
             workspace: Workspace::with_stdlib_dir(stdlib_dir),
             shutdown_requested: false,
             exit_requested: false,
+            cancelled_requests: HashSet::new(),
         }
     }
 
@@ -78,6 +81,18 @@ impl LspServer {
         let method = method.to_string();
         let params = message.get("params").cloned().unwrap_or(Value::Null);
 
+        if method == "$/cancelRequest" {
+            if let Some(cancelled) = params.get("id") {
+                self.cancelled_requests.insert(cancel_key(cancelled));
+            }
+            return Vec::new();
+        }
+        if let Some(request_id) = &id {
+            if self.cancelled_requests.remove(&cancel_key(request_id)) {
+                return error_response(id, -32800, "request cancelled");
+            }
+        }
+
         match method.as_str() {
             "initialize" => {
                 self.apply_initialize_roots(&params);
@@ -97,6 +112,7 @@ impl LspServer {
             "textDocument/didChange" => self.did_change(&params),
             "textDocument/didClose" => self.did_close(&params),
             "textDocument/didSave" => self.did_save(&params),
+            "workspace/didChangeWatchedFiles" => self.did_change_watched_files(&params),
             "workspace/didChangeConfiguration" => {
                 apply_target_settings(&mut self.workspace, &params);
                 self.republish_open_diagnostics()
@@ -202,7 +218,10 @@ impl LspServer {
         let Some(text) = params.pointer("/textDocument/text").and_then(Value::as_str) else {
             return Vec::new();
         };
-        self.workspace.open(uri, text);
+        let version = params
+            .pointer("/textDocument/version")
+            .and_then(Value::as_i64);
+        self.workspace.open_with_version(uri, text, version);
         vec![diagnostics::publish_diagnostics(&mut self.workspace, uri)]
     }
 
@@ -210,16 +229,43 @@ impl LspServer {
         let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
             return Vec::new();
         };
-        let text = params
-            .get("contentChanges")
-            .and_then(Value::as_array)
-            .and_then(|changes| changes.last())
-            .and_then(|change| change.get("text"))
-            .and_then(Value::as_str);
-        if let Some(text) = text {
-            if !self.workspace.change(uri, text) {
-                self.workspace.open(uri, text);
+        let Some(changes) = params.get("contentChanges").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let version = params
+            .pointer("/textDocument/version")
+            .and_then(Value::as_i64);
+        let mut text = self.workspace.text(uri).unwrap_or_default().to_string();
+        let mut line_index = self
+            .workspace
+            .line_index(uri)
+            .cloned()
+            .unwrap_or_else(|| LineIndex::new(&text));
+        let mut changed = false;
+        for change in changes {
+            let Some(replacement) = change.get("text").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(range) = change.get("range") {
+                let (Some(start), Some(end)) = (
+                    range.get("start").and_then(Position::from_json),
+                    range.get("end").and_then(Position::from_json),
+                ) else {
+                    continue;
+                };
+                line_index.apply_edit(&mut text, Range::new(start, end), replacement);
+            } else {
+                text = replacement.to_string();
+                line_index = LineIndex::new(&text);
             }
+            changed = true;
+        }
+        if changed
+            && !self
+                .workspace
+                .change_with_line_index(uri, &text, line_index, version)
+        {
+            self.workspace.open_with_version(uri, &text, version);
         }
         vec![diagnostics::publish_diagnostics(&mut self.workspace, uri)]
     }
@@ -243,12 +289,34 @@ impl LspServer {
         }
         vec![diagnostics::publish_diagnostics(&mut self.workspace, uri)]
     }
+
+    fn did_change_watched_files(&mut self, params: &Value) -> Vec<Value> {
+        if let Some(changes) = params.get("changes").and_then(Value::as_array) {
+            for change in changes {
+                if let Some(uri) = change.get("uri").and_then(Value::as_str) {
+                    self.workspace.invalidate_uri(uri);
+                }
+            }
+        }
+        self.republish_open_diagnostics()
+    }
+}
+
+fn cancel_key(id: &Value) -> String {
+    match id {
+        Value::String(text) => format!("s:{text}"),
+        other => format!("n:{other}"),
+    }
 }
 
 fn initialize_result() -> Value {
     json!({
         "capabilities": {
-            "textDocumentSync": 1,
+            "textDocumentSync": {
+                "openClose": true,
+                "change": 2,
+                "save": { "includeText": true },
+            },
             "hoverProvider": true,
             "definitionProvider": true,
             "referencesProvider": true,

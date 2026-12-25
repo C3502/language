@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tsp_diagnostics::Severity;
 use tsp_ir::{
     eval_named, expand_file_with_target, expand_model, has_user_macros, lower_program,
-    EvalCapabilities, ExpandedModel, RuntimeValue,
+    map_expanded_offset, EvalCapabilities, ExpandedModel, RuntimeValue,
 };
 use tsp_sema::{
     ArchitectureTarget, CompilationTarget, EvaluationPhase, PlatformTarget, SemanticModel,
@@ -399,4 +399,78 @@ fn temporary_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("{label}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).expect("create temporary test directory");
     dir
+}
+
+#[test]
+fn span_mappings_cover_shifted_and_macro_replaced_regions() {
+    let source = "\
+import { Node } from \"std/ast\"
+
+macro duplicate(fn: Node): Node {
+  const prefix = \"function \"
+  return quote { ${prefix}${fn.name}(): Int { return 7 } }
+}
+
+const before: Int = 1
+
+@duplicate
+function base(): Int { return 0 }
+
+const after: Int = 2
+
+function main(): Int { return before + after + base() }
+";
+    let expanded = expand(source);
+    let expanded_source = entry_source(&expanded);
+    let mappings = expanded.span_mappings_for("main.tsp");
+    assert!(!mappings.is_empty(), "expected span mappings for entry");
+
+    // Mappings are sorted, non-empty, gapless, and cover the whole output.
+    let mut cursor = 0u32;
+    for mapping in mappings {
+        assert_eq!(mapping.expanded_start, cursor);
+        assert!(mapping.expanded_end > mapping.expanded_start);
+        cursor = mapping.expanded_end;
+    }
+    assert_eq!(cursor as usize, expanded_source.len());
+
+    // An unchanged region after the expansion is shifted in the expanded text
+    // but maps byte-for-byte back to its raw source location.
+    let needle = "const after: Int = 2";
+    let expanded_offset = expanded_source.find(needle).expect("shifted needle") as u32;
+    let raw_offset = source.find(needle).expect("raw needle") as u32;
+    assert_ne!(expanded_offset, raw_offset);
+    assert_eq!(
+        map_expanded_offset(mappings, expanded_offset, false),
+        raw_offset
+    );
+    assert_eq!(
+        map_expanded_offset(mappings, expanded_offset + needle.len() as u32, true),
+        raw_offset + needle.len() as u32
+    );
+
+    // Any offset inside the macro-replaced region maps range starts to the
+    // invocation start and range ends to the end of the rewritten target.
+    let invocation_start = source.find("@duplicate").expect("annotation") as u32;
+    let target = "function base(): Int { return 0 }";
+    let invocation_end = (source.find(target).expect("target") + target.len()) as u32;
+    let before_end = expanded_source
+        .find("const before: Int = 1")
+        .expect("before")
+        + "const before: Int = 1".len();
+    // `before_end` is followed by the unchanged `\n\n` separator; skip it to
+    // land inside the generated replacement text.
+    let inside_replaced = before_end as u32 + 3;
+    assert!(
+        inside_replaced < expanded_source.find(needle).expect("shifted needle") as u32,
+        "expected generated macro text before the unchanged trailing region"
+    );
+    assert_eq!(
+        map_expanded_offset(mappings, inside_replaced, false),
+        invocation_start
+    );
+    assert_eq!(
+        map_expanded_offset(mappings, inside_replaced, true),
+        invocation_end
+    );
 }

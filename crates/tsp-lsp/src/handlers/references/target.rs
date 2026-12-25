@@ -15,7 +15,7 @@ use super::TargetGroup;
 /// Resolves the group of declarations referenced at `offset`.
 pub(super) fn resolve_target_group<'a>(
     model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+    cache: &ModuleIndexCache,
     module: &LoadedModule,
     index: &ModuleIndex<'a>,
     source_id: SourceId,
@@ -88,9 +88,9 @@ pub(super) fn identifier_span_at(
     best
 }
 
-fn group_for_symbol<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+fn group_for_symbol(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     symbol: SymbolId,
 ) -> Option<TargetGroup> {
     let info = model.symbols().symbol(symbol);
@@ -110,9 +110,9 @@ fn group_for_symbol<'a>(
     })
 }
 
-fn group_for_resolved<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+fn group_for_resolved(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     target: &ResolvedDecl,
 ) -> Option<TargetGroup> {
     let module = model
@@ -126,9 +126,9 @@ fn group_for_resolved<'a>(
     Some(group_for_entry(model, module, &index, entry, None))
 }
 
-fn group_for_target<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+fn group_for_target(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     target: &ResolvedMemberTarget,
 ) -> Option<TargetGroup> {
     let module = model

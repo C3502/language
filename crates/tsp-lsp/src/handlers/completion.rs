@@ -2,6 +2,7 @@
 //! `.`/`?.` (with an optional typed prefix), and lexical scope completion.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tsp_diagnostics::SourceId;
@@ -89,12 +90,12 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(path) = workspace.path(uri).map(str::to_string) else {
         return completion_list(Vec::new());
     };
-    let text = workspace.text(uri).unwrap_or_default().to_string();
+    let text = workspace.text_arc(uri).unwrap_or_else(|| Arc::from(""));
     let line_index = workspace
-        .line_index(uri)
-        .cloned()
-        .unwrap_or_else(|| LineIndex::new(&text));
+        .line_index_arc(uri)
+        .unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let offset = line_index.offset(&text, position);
+    let cache = workspace.index_cache(uri);
 
     let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
         return completion_list(Vec::new());
@@ -105,7 +106,6 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     let source_id = module.source_id;
 
     if macro_symbols::annotation_completion_prefix(&text, offset).is_some() {
-        let cache = ModuleIndexCache::new();
         return completion_list(annotation_completions(model, &cache, module.id));
     }
 
@@ -186,9 +186,9 @@ fn completion_list(items: Vec<Value>) -> Value {
     })
 }
 
-fn annotation_completions<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+fn annotation_completions(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     module: ModuleId,
 ) -> Vec<Value> {
     macro_symbols::visible_annotations(model, module)

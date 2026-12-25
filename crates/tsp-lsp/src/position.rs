@@ -111,6 +111,32 @@ impl LineIndex {
     pub fn span_range(&self, text: &str, span: Span) -> Range {
         self.range(text, span.start, span.end)
     }
+
+    /// Applies an LSP range replacement to `text` and refreshes this index.
+    ///
+    /// Both range endpoints are interpreted as UTF-16 positions in the text
+    /// before the edit; the line index is rebuilt so sequential edits in one
+    /// `didChange` notification observe the freshly spliced buffer.
+    pub fn apply_edit(&mut self, text: &mut String, range: Range, replacement: &str) {
+        let mut start = self.offset(text, range.start) as usize;
+        let mut end = self.offset(text, range.end) as usize;
+        if start > end {
+            std::mem::swap(&mut start, &mut end);
+        }
+        start = start.min(text.len());
+        end = end.min(text.len());
+        while start > 0 && !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        while end < text.len() && !text.is_char_boundary(end) {
+            end += 1;
+        }
+        if end < start {
+            end = start;
+        }
+        text.replace_range(start..end, replacement);
+        *self = Self::new(text);
+    }
 }
 
 fn clamp_boundary(text: &str, offset: u32) -> u32 {

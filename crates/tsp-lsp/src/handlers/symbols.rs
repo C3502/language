@@ -19,7 +19,7 @@ pub fn document_symbol(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(path) = workspace.path(uri).map(str::to_string) else {
         return json!([]);
     };
-    let cached_line_index = workspace.line_index(uri).cloned();
+    let cached_line_index = workspace.line_index_arc(uri);
     let Some(model) = workspace.analysis(uri) else {
         return json!([]);
     };
@@ -30,7 +30,7 @@ pub fn document_symbol(workspace: &mut Workspace, params: &Value) -> Value {
         return json!([]);
     };
     let text = source.text();
-    let index = cached_line_index.unwrap_or_else(|| LineIndex::new(text));
+    let index = cached_line_index.unwrap_or_else(|| std::sync::Arc::new(LineIndex::new(text)));
     let mut outline = Outline {
         symbols: Vec::new(),
         text,

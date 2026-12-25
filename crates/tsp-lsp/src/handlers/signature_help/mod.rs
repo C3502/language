@@ -7,6 +7,8 @@
 mod scan;
 mod signatures;
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use tsp_diagnostics::SourceId;
 use tsp_ir::ExpandedModel;
@@ -34,22 +36,21 @@ pub fn signature_help(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(path) = workspace.path(uri).map(str::to_string) else {
         return Value::Null;
     };
-    let text = workspace.text(uri).unwrap_or_default().to_string();
+    let text = workspace.text_arc(uri).unwrap_or_else(|| Arc::from(""));
     let line_index = workspace
-        .line_index(uri)
-        .cloned()
-        .unwrap_or_else(|| LineIndex::new(&text));
+        .line_index_arc(uri)
+        .unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let offset = line_index.offset(&text, position);
     let Some(context) = locate_call(&text, offset) else {
         return Value::Null;
     };
+    let cache = workspace.index_cache(uri);
     let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
         return Value::Null;
     };
     let Some(module) = model.modules().iter().find(|module| module.path == path) else {
         return Value::Null;
     };
-    let cache = ModuleIndexCache::new();
     let index = cache.get(module.source_id, &module.ast);
     if index.decl_at(context.callee_offset).is_some() {
         return Value::Null;
@@ -68,7 +69,7 @@ pub fn signature_help(workspace: &mut Workspace, params: &Value) -> Value {
 
 /// Auxiliary context needed to resolve calls beyond the raw semantic model.
 struct Lookup<'a, 'c> {
-    cache: &'c ModuleIndexCache<'a>,
+    cache: &'c ModuleIndexCache,
     index: &'c ModuleIndex<'a>,
     module_id: ModuleId,
     source_id: SourceId,
@@ -144,8 +145,7 @@ fn build_response<'a>(
             if let Some(symbol) =
                 macro_symbols::expanded_symbol_by_name(expanded, lookup.path, word)
             {
-                let cache = ModuleIndexCache::new();
-                signatures = signatures_for_symbol(&expanded.model, &cache, symbol);
+                signatures = signatures_for_symbol(&expanded.model, lookup.cache, symbol);
             }
         }
     }

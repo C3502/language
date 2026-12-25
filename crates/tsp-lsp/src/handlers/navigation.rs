@@ -4,6 +4,8 @@
 //! member accesses (including inherited and standard-library members), and
 //! plain symbol references. Hover rendering lives in [`super::hover`].
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use tsp_diagnostics::SourceId;
 use tsp_sema::{CompilationTarget, SemanticModel};
@@ -31,12 +33,12 @@ pub fn definition(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(path) = workspace.path(uri).map(str::to_string) else {
         return Value::Null;
     };
-    let text = workspace.text(uri).unwrap_or_default().to_string();
+    let text = workspace.text_arc(uri).unwrap_or_else(|| Arc::from(""));
     let line_index = workspace
-        .line_index(uri)
-        .cloned()
-        .unwrap_or_else(|| LineIndex::new(&text));
+        .line_index_arc(uri)
+        .unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let offset = line_index.offset(&text, position);
+    let cache = workspace.index_cache(uri);
 
     let (resolved, fallback_target) = {
         let Some(model) = workspace.analysis(uri) else {
@@ -47,13 +49,13 @@ pub fn definition(workspace: &mut Workspace, params: &Value) -> Value {
             .iter()
             .find(|module| module.path == path)
             .and_then(|module| inactive_target_at(&module.inactive_regions, offset));
-        let resolved = definition_in(model, &path, &text, &line_index, offset);
+        let resolved = definition_in(model, &path, &text, &line_index, offset, &cache);
         (resolved, fallback_target)
     };
     let resolved = resolved.or_else(|| {
         let target = fallback_target?;
         let model = workspace.analysis_for_target(uri, target)?;
-        definition_in(model, &path, &text, &line_index, offset)
+        definition_in(model, &path, &text, &line_index, offset, &cache)
     });
     let Some(target) = resolved else {
         return Value::Null;
@@ -89,9 +91,9 @@ fn definition_in(
     text: &str,
     line_index: &LineIndex,
     offset: u32,
+    cache: &ModuleIndexCache,
 ) -> Option<DefinitionTarget> {
     let module = model.modules().iter().find(|module| module.path == path)?;
-    let cache = ModuleIndexCache::new();
     let index = cache.get(module.source_id, &module.ast);
     if let Some((specifier, specifier_span)) = index.module_specifier_at(offset) {
         let (path, is_stdlib, range) = module_location(model, module.id, specifier)?;
@@ -119,10 +121,10 @@ fn definition_in(
             .enclosing_owner_at(offset)
             .and_then(|owner| owner.extends_span())
             .and_then(|extends| model.symbol_at(module.source_id, extends.start))
-            .and_then(|symbol| members::resolve_symbol_cached(model, &cache, symbol, None))
+            .and_then(|symbol| members::resolve_symbol_cached(model, cache, symbol, None))
             .and_then(|target| decl_location(model, &target, module.source_id, line_index))
     } else if let Some(target) =
-        members::resolve_member_cached(model, &cache, &index, module.id, offset)
+        members::resolve_member_cached(model, cache, &index, module.id, offset)
     {
         decl_location(model, &target, module.source_id, line_index)
     } else if let Some(target) =
@@ -131,18 +133,18 @@ fn definition_in(
         decl_location(model, &target, module.source_id, line_index)
     } else if let Some(annotation) = macro_symbols::annotation_at(text, module.source_id, offset) {
         macro_symbols::annotation_symbol(model, module.id, annotation.name)
-            .and_then(|symbol| members::resolve_symbol_cached(model, &cache, symbol, None))
+            .and_then(|symbol| members::resolve_symbol_cached(model, cache, symbol, None))
             .and_then(|target| decl_location(model, &target, module.source_id, line_index))
     } else if let Some(symbol) =
         members::symbol_at_checked(model, &index, module.source_id, text, offset)
     {
-        members::resolve_symbol_cached(model, &cache, symbol, None)
+        members::resolve_symbol_cached(model, cache, symbol, None)
             .and_then(|target| decl_location(model, &target, module.source_id, line_index))
     } else if let Some(site) = index.import_specifier_at(offset) {
         let specifier = unquote(site.source);
         members::resolve_import_binding_cached(
             model,
-            &cache,
+            cache,
             module.id,
             specifier,
             &site.specifier.name.name,

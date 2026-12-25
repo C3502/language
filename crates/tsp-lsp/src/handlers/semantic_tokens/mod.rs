@@ -10,10 +10,11 @@
 
 mod classify;
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use tsp_syntax::{lex, TokenKind};
 
-use crate::handlers::ast_index::ModuleIndexCache;
 use crate::handlers::uri_param;
 use crate::position::LineIndex;
 use crate::workspace::Workspace;
@@ -56,10 +57,11 @@ pub fn semantic_tokens_full(workspace: &mut Workspace, params: &Value) -> Value 
         return empty();
     };
     let is_stdlib_doc = crate::stdlib::is_stdlib_file(workspace.stdlib_dir(), &path);
-    let Some(text) = workspace.text(uri).map(str::to_string) else {
+    let Some(text) = workspace.text_arc(uri) else {
         return empty();
     };
-    let cached_line_index = workspace.line_index(uri).cloned();
+    let cached_line_index = workspace.line_index_arc(uri);
+    let cache = workspace.index_cache(uri);
     let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
         return empty();
     };
@@ -67,7 +69,6 @@ pub fn semantic_tokens_full(workspace: &mut Workspace, params: &Value) -> Value 
         return empty();
     };
     let source_id = module.source_id;
-    let cache = ModuleIndexCache::new();
     let index = cache.get(source_id, &module.ast);
     let lexed = lex(source_id, &text);
     let tokens: Vec<LexToken> = lexed
@@ -92,7 +93,7 @@ pub fn semantic_tokens_full(workspace: &mut Workspace, params: &Value) -> Value 
         &tokens,
     );
 
-    let line_index = cached_line_index.unwrap_or_else(|| LineIndex::new(&text));
+    let line_index = cached_line_index.unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let mut data = Vec::new();
     let mut prev_line = 0u32;
     let mut prev_start = 0u32;

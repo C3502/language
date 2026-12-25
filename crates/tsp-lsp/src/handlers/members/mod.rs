@@ -50,9 +50,9 @@ pub fn resolve_symbol(
 }
 
 /// Cached variant of [`resolve_symbol`] sharing one request-level index map.
-pub fn resolve_symbol_cached<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+pub fn resolve_symbol_cached(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     symbol: SymbolId,
     overload_index: Option<usize>,
 ) -> Option<ResolvedDecl> {
@@ -92,7 +92,7 @@ pub fn resolve_member(
 /// Cached variant of [`resolve_member`] sharing one request-level index map.
 pub fn resolve_member_cached<'a>(
     model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+    cache: &ModuleIndexCache,
     index: &ModuleIndex<'a>,
     module_id: ModuleId,
     offset: u32,
@@ -167,9 +167,9 @@ pub fn resolve_import_binding(
 }
 
 /// Cached variant of [`resolve_import_binding`].
-pub fn resolve_import_binding_cached<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+pub fn resolve_import_binding_cached(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     module_id: ModuleId,
     specifier: &str,
     name: &str,
@@ -181,9 +181,9 @@ pub fn resolve_import_binding_cached<'a>(
     resolve_symbol_cached(model, cache, symbol, None)
 }
 
-fn resolve_call_cached<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+fn resolve_call_cached(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     resolved: &ResolvedCall,
 ) -> Option<ResolvedDecl> {
     match resolved {
@@ -204,9 +204,9 @@ fn resolve_call_cached<'a>(
     }
 }
 
-fn resolve_method_cached<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+fn resolve_method_cached(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     owner: SymbolId,
     name: &str,
     overload_index: Option<usize>,

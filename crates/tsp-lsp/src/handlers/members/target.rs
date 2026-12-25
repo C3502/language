@@ -26,7 +26,7 @@ pub struct ResolvedMemberTarget {
 /// Resolves the member or callee under `offset` without building a signature.
 pub fn resolve_member_target<'a>(
     model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+    cache: &ModuleIndexCache,
     index: &ModuleIndex<'a>,
     module_id: ModuleId,
     offset: u32,
@@ -64,9 +64,9 @@ pub fn resolve_member_target<'a>(
     None
 }
 
-fn resolve_call_target<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+fn resolve_call_target(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     resolved: &ResolvedCall,
 ) -> Option<ResolvedMemberTarget> {
     match resolved {
@@ -87,9 +87,9 @@ fn resolve_call_target<'a>(
     }
 }
 
-fn resolve_method_target<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+fn resolve_method_target(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     owner: SymbolId,
     name: &str,
     overload_index: Option<usize>,
@@ -111,9 +111,9 @@ fn resolve_method_target<'a>(
     )
 }
 
-pub(super) fn resolve_symbol_target<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+pub(super) fn resolve_symbol_target(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     symbol: SymbolId,
     overload_index: Option<usize>,
 ) -> Option<ResolvedMemberTarget> {
@@ -128,9 +128,9 @@ pub(super) fn resolve_symbol_target<'a>(
     })
 }
 
-fn find_member_target_cached<'a>(
-    model: &'a SemanticModel,
-    cache: &ModuleIndexCache<'a>,
+fn find_member_target_cached(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
     owner: SymbolId,
     name: &str,
     static_filter: Option<bool>,
