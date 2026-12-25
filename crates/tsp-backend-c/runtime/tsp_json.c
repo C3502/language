@@ -1012,8 +1012,5 @@ TspValue tsp_call_json_builtin(const char *name, uint32_t argc,
   if (strncmp(name, "JsonValue.", 10u) == 0) {
     return tsp_json_value_construct(name + 10u, argc, args);
   }
-  char message[256];
-  snprintf(message, sizeof message, "unknown standard library builtin: %s",
-           name);
-  tsp_trap(message);
+  tsp_trapf("unknown standard library builtin: %s", name);
 }

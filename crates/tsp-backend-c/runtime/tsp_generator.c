@@ -28,6 +28,7 @@ TspValue tsp_generator_new(TspGeneratorStep step_fn, uint32_t slot_count,
     if (generator->slots == NULL) {
       tsp_trap("out of memory");
     }
+    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)slot_count);
     for (uint32_t index = 0; index < slot_count; index++) {
       generator->slots[index] = tsp_undefined();
     }

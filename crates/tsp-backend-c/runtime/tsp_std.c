@@ -512,6 +512,7 @@ static TspValue tsp_std_process_arguments(void) {
     if (array->items == NULL) {
       tsp_trap("out of memory");
     }
+    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)array->length);
     for (uint32_t i = 0; i < array->length; i++) {
       roots[1] = tsp_str_from_cstr(tsp_std_process_argv[i]);
       array->items[i] = roots[1];
@@ -538,10 +539,7 @@ TspValue tsp_builtin_member(TspValue object, const char *name) {
   }
   TspBuiltin *builtin = (TspBuiltin *)object.as.obj;
   if (builtin->member != NULL) {
-    char message[256];
-    snprintf(message, sizeof message, "nested builtin member not supported: %s",
-             name);
-    tsp_trap(message);
+    tsp_trapf("nested builtin member not supported: %s", name);
   }
   TspBuiltin *member = (TspBuiltin *)tsp_alloc(sizeof(TspBuiltin));
   member->header.kind = TSP_OBJ_BUILTIN;
@@ -558,14 +556,32 @@ TspValue tsp_call_builtin_method(TspValue object, const char *name,
     tsp_trap("expected a builtin namespace");
   }
   TspBuiltin *builtin = (TspBuiltin *)object.as.obj;
-  char full[256];
-  if (builtin->member != NULL) {
-    snprintf(full, sizeof full, "%s.%s.%s", builtin->name, builtin->member,
-             name);
-  } else {
-    snprintf(full, sizeof full, "%s.%s", builtin->name, name);
+  size_t name_len = strlen(builtin->name);
+  size_t member_len = builtin->member == NULL ? 0 : strlen(builtin->member);
+  size_t method_len = strlen(name);
+  if (name_len > SIZE_MAX - member_len - method_len - 3u) {
+    tsp_trap("builtin name is too long");
   }
-  return tsp_call_builtin_name(full, argc, args);
+  char *full = (char *)malloc(name_len + member_len + method_len + 3u);
+  if (full == NULL) {
+    tsp_trap("out of memory");
+  }
+  if (builtin->member != NULL) {
+    memcpy(full, builtin->name, name_len);
+    full[name_len] = '.';
+    memcpy(full + name_len + 1u, builtin->member, member_len);
+    full[name_len + 1u + member_len] = '.';
+    memcpy(full + name_len + member_len + 2u, name, method_len);
+    full[name_len + member_len + method_len + 2u] = '\0';
+  } else {
+    memcpy(full, builtin->name, name_len);
+    full[name_len] = '.';
+    memcpy(full + name_len + 1u, name, method_len);
+    full[name_len + method_len + 1u] = '\0';
+  }
+  TspValue result = tsp_call_builtin_name(full, argc, args);
+  free(full);
+  return result;
 }
 
 static bool tsp_std_math_name(const char *name, const char **out) {
@@ -700,10 +716,7 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
   if (tsp_std_math_name(name, &math_name)) {
     return tsp_std_math_builtin(math_name, argc, args);
   }
-  char message[256];
-  snprintf(message, sizeof message, "unknown standard library builtin: %s",
-           name);
-  tsp_trap(message);
+  tsp_trapf("unknown standard library builtin: %s", name);
 }
 
 static TspValue tsp_std_int_to_string_radix(int64_t value, int radix) {
@@ -878,6 +891,7 @@ static TspValue tsp_std_string_case(TspValue string_value, bool upper) {
   TspString *string = (TspString *)string_value.as.obj;
   TspString *result =
       (TspString *)tsp_alloc(sizeof(TspString) + string->byte_len + 1);
+  tsp_gc_account_bytes(string->byte_len);
   result->header.kind = TSP_OBJ_STRING;
   result->header.type_id = 0;
   result->byte_len = string->byte_len;
@@ -900,6 +914,15 @@ static TspValue tsp_std_string_method(TspValue object, const char *name,
   TspString *string = (TspString *)object.as.obj;
   if (strcmp(name, "toString") == 0) {
     return object;
+  }
+  if (strcmp(name, "equals") == 0 && argc > 0) {
+    return tsp_bool(tsp_str_eq(object, args[0]));
+  }
+  if (strcmp(name, "hashCode") == 0) {
+    uint64_t hash = tsp_string_hash_bytes(string->bytes, string->byte_len);
+    int64_t code = 0;
+    memcpy(&code, &hash, sizeof code);
+    return tsp_int(code);
   }
   if (strcmp(name, "iterator") == 0) {
     return tsp_iterator_new(object);
@@ -1050,14 +1073,15 @@ static TspValue tsp_std_string_method(TspValue object, const char *name,
     free(buffer);
     return result;
   }
-  char message[256];
-  snprintf(message, sizeof message, "method not found: %s", name);
-  tsp_trap(message);
+  tsp_trapf("method not found: %s", name);
 }
 
 TspValue tsp_call_primitive_method(TspValue object, const char *name,
                                    uint32_t argc, TspValue *args) {
   if (object.tag == TSP_VAL_INT) {
+    if (strcmp(name, "hashCode") == 0) {
+      return object;
+    }
     if (strcmp(name, "toString") == 0) {
       if (argc > 0 && args[0].tag == TSP_VAL_INT && args[0].as.i != 10) {
         return tsp_std_int_to_string_radix(object.as.i, (int)args[0].as.i);
@@ -1109,6 +1133,9 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
   }
   if (object.tag == TSP_VAL_FLOAT) {
     double value = object.as.f;
+    if (strcmp(name, "hashCode") == 0) {
+      return tsp_int(tsp_float_hash_code(value));
+    }
     if (strcmp(name, "toString") == 0) {
       return tsp_to_string(object);
     }
@@ -1145,6 +1172,9 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
     }
   }
   if (object.tag == TSP_VAL_BOOL) {
+    if (strcmp(name, "hashCode") == 0) {
+      return tsp_int(object.as.b ? 1 : 0);
+    }
     if (strcmp(name, "toString") == 0) {
       return tsp_str_from_cstr(object.as.b ? "true" : "false");
     }
@@ -1213,7 +1243,5 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
       return tsp_to_string(object);
     }
   }
-  char message[256];
-  snprintf(message, sizeof message, "method not found: %s", name);
-  tsp_trap(message);
+  tsp_trapf("method not found: %s", name);
 }

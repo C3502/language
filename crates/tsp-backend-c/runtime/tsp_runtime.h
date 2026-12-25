@@ -230,10 +230,18 @@ typedef struct TspBuiltin {
   const char *member;
 } TspBuiltin;
 
+typedef enum {
+  TSP_ITERATOR_MODE_DEFAULT = 0,
+  TSP_ITERATOR_MODE_KEYS = 1,
+  TSP_ITERATOR_MODE_VALUES = 2,
+  TSP_ITERATOR_MODE_ENTRIES = 3
+} TspIteratorMode;
+
 typedef struct TspIterator {
   TspHeader header;
   TspValue source;
   uint32_t index;
+  uint8_t mode;
 } TspIterator;
 
 typedef enum {
@@ -283,7 +291,15 @@ typedef struct {
   TspHeader header;
   TspValue key;
   TspValue value;
+  uint64_t hash;
+  bool alive;
 } TspMapEntry;
+
+typedef struct {
+  TspValue value;
+  uint64_t hash;
+  bool alive;
+} TspSetEntry;
 
 struct TspPromiseReaction {
   TspHeader header;
@@ -314,20 +330,30 @@ struct TspPromise {
   uint32_t all_count;
   uint32_t all_remaining;
   TspPromise *pending_next;
+  TspPromise *unhandled_prev;
   TspPromise *unhandled_next;
+  bool in_unhandled;
 };
 
 typedef struct TspMap {
   TspHeader header;
   TspMapEntry *entries;
+  uint32_t *index;
+  uint32_t index_capacity;
+  uint32_t index_used;
   uint32_t size;
+  uint32_t count;
   uint32_t capacity;
 } TspMap;
 
 typedef struct TspSet {
   TspHeader header;
-  TspValue *items;
+  TspSetEntry *items;
+  uint32_t *index;
+  uint32_t index_capacity;
+  uint32_t index_used;
   uint32_t size;
+  uint32_t count;
   uint32_t capacity;
 } TspSet;
 
@@ -402,9 +428,12 @@ void tsp_gc_collect(void);
 void tsp_gc_push_roots(TspRootFrame *frame, TspValue *slots, size_t count);
 void tsp_gc_pop_roots(TspRootFrame *frame);
 void tsp_gc_add_root(TspValue *slots, size_t count);
+void tsp_gc_account_bytes(size_t bytes);
+void tsp_gc_release_bytes(size_t bytes);
 
 /* Checked Int, Float, traps, and conversion to string. */
 _Noreturn void tsp_trap(const char *msg);
+_Noreturn void tsp_trapf(const char *format, ...);
 TspValue tsp_iadd(TspValue a, TspValue b);
 TspValue tsp_isub(TspValue a, TspValue b);
 TspValue tsp_imul(TspValue a, TspValue b);
@@ -429,6 +458,9 @@ TspValue tsp_fneg(TspValue a);
 bool tsp_truthy(TspValue value);
 TspValue tsp_to_string(TspValue value);
 const char *tsp_value_to_cstr(TspValue value);
+uint64_t tsp_float_hash_bits(double value);
+int64_t tsp_float_hash_code(double value);
+uint64_t tsp_string_hash_bytes(const char *bytes, size_t byte_len);
 
 /* Strings. */
 TspValue tsp_str_from_literal(const char *data, size_t byte_len);
@@ -473,6 +505,7 @@ TspValue tsp_enum_new(const TspEnumMeta *meta, uint32_t variant,
 TspValue tsp_enum_tag(TspValue value);
 TspValue tsp_enum_field(TspValue value, uint32_t index);
 bool tsp_eq(TspValue a, TspValue b);
+bool tsp_has_instance_method(TspValue value, const char *name);
 int tsp_cmp(TspValue a, TspValue b, bool *unordered);
 TspValue tsp_lt(TspValue a, TspValue b);
 TspValue tsp_le(TspValue a, TspValue b);

@@ -59,11 +59,11 @@ function __tsp_str(value) {
   if (typeof value === "function") {
     return `[Function ${value.name || "anonymous"}]`;
   }
-  if (value instanceof Map) {
+  if (value instanceof __TspMap || value instanceof Map) {
     const entries = [...value.entries()].map(([key, item]) => `${__tsp_str(key)} => ${__tsp_str(item)}`);
     return `Map(${entries.join(", ")})`;
   }
-  if (value instanceof Set) {
+  if (value instanceof __TspSet || value instanceof Set) {
     return `Set(${[...value].map(__tsp_str).join(", ")})`;
   }
   if (typeof value.toString === "function" && value.toString !== Object.prototype.toString) {
@@ -194,6 +194,607 @@ function __tsp_same_value_zero(left, right) {
     if (Number.isNaN(left) && Number.isNaN(right)) return true;
   }
   return left === right;
+}
+
+// ----- Hashable keys and insertion-ordered Map/Set -----
+
+const __tsp_float_hash_buffer = new ArrayBuffer(8);
+const __tsp_float_hash_view = new DataView(__tsp_float_hash_buffer);
+const __tsp_identity_hashes = new WeakMap();
+let __tsp_next_identity_hash = 1n;
+
+function __tsp_mix64(value) {
+  let hash = BigInt.asUintN(64, value);
+  hash = BigInt.asUintN(64, hash + 0x9e3779b97f4a7c15n);
+  hash = BigInt.asUintN(64, (hash ^ (hash >> 30n)) * 0xbf58476d1ce4e5b9n);
+  hash = BigInt.asUintN(64, (hash ^ (hash >> 27n)) * 0x94d049bb133111ebn);
+  return BigInt.asUintN(64, hash ^ (hash >> 31n));
+}
+
+function __tsp_float_hash_bits(value) {
+  if (Number.isNaN(value)) return 0x7ff8000000000000n;
+  if (value === 0) return 0n;
+  __tsp_float_hash_view.setFloat64(0, value, false);
+  return __tsp_float_hash_view.getBigUint64(0, false);
+}
+
+function __tsp_float_hash_code(value) {
+  const bits = __tsp_float_hash_bits(value);
+  return BigInt.asIntN(64, bits ^ (bits >> 32n));
+}
+
+function __tsp_string_hash_bytes(value) {
+  let hash = 0xcbf29ce484222325n;
+  for (let index = 0; index < value.length; ) {
+    const codepoint = value.codePointAt(index);
+    index += codepoint > 0xffff ? 2 : 1;
+    let bytes;
+    if (codepoint < 0x80) {
+      bytes = [codepoint];
+    } else if (codepoint < 0x800) {
+      bytes = [0xc0 | (codepoint >> 6), 0x80 | (codepoint & 0x3f)];
+    } else if (codepoint < 0x10000) {
+      bytes = [
+        0xe0 | (codepoint >> 12),
+        0x80 | ((codepoint >> 6) & 0x3f),
+        0x80 | (codepoint & 0x3f),
+      ];
+    } else {
+      bytes = [
+        0xf0 | (codepoint >> 18),
+        0x80 | ((codepoint >> 12) & 0x3f),
+        0x80 | ((codepoint >> 6) & 0x3f),
+        0x80 | (codepoint & 0x3f),
+      ];
+    }
+    for (const byte of bytes) {
+      hash ^= BigInt(byte);
+      hash = BigInt.asUintN(64, hash * 0x100000001b3n);
+    }
+  }
+  return hash;
+}
+
+function __tsp_key_is_hashable(value) {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof value.hashCode === "function" &&
+    typeof value.equals === "function"
+  );
+}
+
+function __tsp_key_normalize(value) {
+  if (typeof value === "number" && value === 0) return 0;
+  return value;
+}
+
+function __tsp_identity_hash(value) {
+  let hash = __tsp_identity_hashes.get(value);
+  if (hash === undefined) {
+    hash = __tsp_next_identity_hash;
+    __tsp_next_identity_hash += 1n;
+    __tsp_identity_hashes.set(value, hash);
+  }
+  return hash;
+}
+
+function __tsp_key_hash(value) {
+  if (value === undefined) return __tsp_mix64(0x1111111111111111n);
+  if (value === null) return __tsp_mix64(0x2222222222222222n);
+  if (typeof value === "boolean") {
+    return __tsp_mix64(0x300n + (value ? 1n : 0n));
+  }
+  if (typeof value === "bigint") return __tsp_mix64(value);
+  if (typeof value === "number") return __tsp_mix64(__tsp_float_hash_code(value));
+  if (typeof value === "string") {
+    return __tsp_mix64(__tsp_string_hash_bytes(value));
+  }
+  if (typeof value === "object" || typeof value === "function") {
+    if (__tsp_key_is_hashable(value)) {
+      const code = __tsp_call_method(value, "hashCode", []);
+      if (typeof code !== "bigint") __tsp_trap("hashCode must return an Int");
+      return __tsp_mix64(__tsp_i64(code));
+    }
+    return __tsp_mix64(__tsp_identity_hash(value));
+  }
+  return __tsp_mix64(__tsp_i64(0n));
+}
+
+function __tsp_keys_equal(left, right) {
+  if (left === right) return true;
+  if (typeof left === "number" && typeof right === "number") {
+    return Number.isNaN(left) && Number.isNaN(right);
+  }
+  if (left === null || right === null || left === undefined || right === undefined) {
+    return false;
+  }
+  if (__tsp_key_is_hashable(left) && __tsp_key_is_hashable(right)) {
+    return Boolean(__tsp_call_method(left, "equals", [right]));
+  }
+  return false;
+}
+
+function __tsp_hash_slot(hash, mask) {
+  return Number(BigInt.asUintN(32, hash)) & mask;
+}
+
+function __tsp_next_pow2(minimum) {
+  let capacity = 8;
+  while (capacity < minimum) capacity *= 2;
+  return capacity;
+}
+
+class __TspMap {
+  constructor(iterable) {
+    this._entries = [];
+    this._index = [];
+    this._used = 0;
+    this._size = 0;
+    if (iterable !== undefined && iterable !== null) {
+      __tsp_iterate(iterable, (entry) => {
+        const pair = Array.isArray(entry) ? entry : __tsp_to_array(entry);
+        this.set(pair[0], pair[1]);
+      });
+    }
+  }
+
+  get size() {
+    return this._size;
+  }
+
+  _findIndex(key, hash) {
+    if (this._index.length === 0) return -1;
+    const mask = this._index.length - 1;
+    let slot = __tsp_hash_slot(hash, mask);
+    for (;;) {
+      const value = this._index[slot];
+      if (value === 0) return -1;
+      if (value > 0) {
+        const entry = this._entries[value - 1];
+        if (entry && entry.alive && entry.hash === hash && __tsp_keys_equal(entry.key, key)) {
+          return value - 1;
+        }
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  _rebuildIndex(capacity) {
+    capacity = Math.max(8, capacity);
+    this._index = new Array(capacity).fill(0);
+    this._used = 0;
+    for (let index = 0; index < this._entries.length; index += 1) {
+      const entry = this._entries[index];
+      if (entry.alive) this._indexInsert(index, entry.hash);
+    }
+  }
+
+  _prepareIndex() {
+    const desired = __tsp_next_pow2((this._size + 1) * 2);
+    if (this._index.length < desired || this._used + 1 > this._index.length / 2) {
+      this._rebuildIndex(Math.max(desired, this._index.length));
+    }
+  }
+
+  _indexInsert(entryIndex, hash) {
+    const mask = this._index.length - 1;
+    let slot = __tsp_hash_slot(hash, mask);
+    let firstTombstone = -1;
+    for (;;) {
+      const value = this._index[slot];
+      if (value === 0) {
+        const target = firstTombstone >= 0 ? firstTombstone : slot;
+        this._index[target] = entryIndex + 1;
+        if (firstTombstone < 0) this._used += 1;
+        return;
+      }
+      if (value === -1 && firstTombstone < 0) firstTombstone = slot;
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  _indexRemove(entryIndex, hash) {
+    if (this._index.length === 0) return;
+    const mask = this._index.length - 1;
+    let slot = __tsp_hash_slot(hash, mask);
+    for (;;) {
+      const value = this._index[slot];
+      if (value === 0) return;
+      if (value === entryIndex + 1) {
+        this._index[slot] = -1;
+        return;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  _appendRaw(key, value, hash) {
+    const entryIndex = this._entries.length;
+    this._entries.push({ key, value, hash, alive: true });
+    this._size += 1;
+    this._indexInsert(entryIndex, hash);
+  }
+
+  _setNormalized(key, hash, value) {
+    const index = this._findIndex(key, hash);
+    if (index >= 0) {
+      this._entries[index].value = value;
+      return;
+    }
+    this._prepareIndex();
+    this._appendRaw(key, value, hash);
+  }
+
+  set(key, value) {
+    const normalized = __tsp_key_normalize(key);
+    const hash = __tsp_key_hash(normalized);
+    this._setNormalized(normalized, hash, value);
+    return this;
+  }
+
+  get(key) {
+    const normalized = __tsp_key_normalize(key);
+    const index = this._findIndex(normalized, __tsp_key_hash(normalized));
+    return index >= 0 ? this._entries[index].value : undefined;
+  }
+
+  has(key) {
+    const normalized = __tsp_key_normalize(key);
+    return this._findIndex(normalized, __tsp_key_hash(normalized)) >= 0;
+  }
+
+  delete(key) {
+    const normalized = __tsp_key_normalize(key);
+    const hash = __tsp_key_hash(normalized);
+    const index = this._findIndex(normalized, hash);
+    if (index < 0) return false;
+    const entry = this._entries[index];
+    entry.alive = false;
+    entry.key = undefined;
+    entry.value = undefined;
+    entry.hash = 0n;
+    this._size -= 1;
+    this._indexRemove(index, hash);
+    return true;
+  }
+
+  clear() {
+    this._entries = [];
+    this._index = [];
+    this._used = 0;
+    this._size = 0;
+  }
+
+  forEach(callback) {
+    for (let index = 0; index < this._entries.length; index += 1) {
+      const entry = this._entries[index];
+      if (entry.alive) callback(entry.value, entry.key, this);
+    }
+  }
+
+  *keys() {
+    for (let index = 0; index < this._entries.length; index += 1) {
+      const entry = this._entries[index];
+      if (entry.alive) yield entry.key;
+    }
+  }
+
+  *values() {
+    for (let index = 0; index < this._entries.length; index += 1) {
+      const entry = this._entries[index];
+      if (entry.alive) yield entry.value;
+    }
+  }
+
+  *entries() {
+    for (let index = 0; index < this._entries.length; index += 1) {
+      const entry = this._entries[index];
+      if (entry.alive) yield [entry.key, entry.value];
+    }
+  }
+
+  iterator() {
+    return this.entries();
+  }
+
+  clone() {
+    const copy = new __TspMap();
+    for (let index = 0; index < this._entries.length; index += 1) {
+      const entry = this._entries[index];
+      if (!entry.alive) continue;
+      copy._prepareIndex();
+      copy._appendRaw(entry.key, entry.value, entry.hash);
+    }
+    return copy;
+  }
+
+  getOrInsert(key, value) {
+    const normalized = __tsp_key_normalize(key);
+    const hash = __tsp_key_hash(normalized);
+    const index = this._findIndex(normalized, hash);
+    if (index >= 0) return this._entries[index].value;
+    this._setNormalized(normalized, hash, value);
+    return value;
+  }
+
+  getOrInsertComputed(key, callback) {
+    const normalized = __tsp_key_normalize(key);
+    const hash = __tsp_key_hash(normalized);
+    const index = this._findIndex(normalized, hash);
+    if (index >= 0) return this._entries[index].value;
+    const value = callback(normalized);
+    this._setNormalized(normalized, hash, value);
+    return value;
+  }
+}
+
+function __tsp_setlike_size(other) {
+  const size = __tsp_member_get(other, "size");
+  if (typeof size !== "bigint" || size < 0n) {
+    __tsp_trap("set-like size must be a non-negative Int");
+  }
+  return size;
+}
+
+function __tsp_setlike_has(other, value) {
+  return Boolean(__tsp_call_method(other, "has", [value]));
+}
+
+function __tsp_setlike_keys_array(other) {
+  return __tsp_to_array(__tsp_call_method(other, "keys", []));
+}
+
+class __TspSet {
+  constructor(iterable) {
+    this._items = [];
+    this._index = [];
+    this._used = 0;
+    this._size = 0;
+    if (iterable !== undefined && iterable !== null) {
+      __tsp_iterate(iterable, (value) => this.add(value));
+    }
+  }
+
+  get size() {
+    return this._size;
+  }
+
+  _findIndex(value, hash) {
+    if (this._index.length === 0) return -1;
+    const mask = this._index.length - 1;
+    let slot = __tsp_hash_slot(hash, mask);
+    for (;;) {
+      const indexed = this._index[slot];
+      if (indexed === 0) return -1;
+      if (indexed > 0) {
+        const entry = this._items[indexed - 1];
+        if (entry && entry.alive && entry.hash === hash && __tsp_keys_equal(entry.value, value)) {
+          return indexed - 1;
+        }
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  _rebuildIndex(capacity) {
+    capacity = Math.max(8, capacity);
+    this._index = new Array(capacity).fill(0);
+    this._used = 0;
+    for (let index = 0; index < this._items.length; index += 1) {
+      const entry = this._items[index];
+      if (entry.alive) this._indexInsert(index, entry.hash);
+    }
+  }
+
+  _prepareIndex() {
+    const desired = __tsp_next_pow2((this._size + 1) * 2);
+    if (this._index.length < desired || this._used + 1 > this._index.length / 2) {
+      this._rebuildIndex(Math.max(desired, this._index.length));
+    }
+  }
+
+  _indexInsert(entryIndex, hash) {
+    const mask = this._index.length - 1;
+    let slot = __tsp_hash_slot(hash, mask);
+    let firstTombstone = -1;
+    for (;;) {
+      const indexed = this._index[slot];
+      if (indexed === 0) {
+        const target = firstTombstone >= 0 ? firstTombstone : slot;
+        this._index[target] = entryIndex + 1;
+        if (firstTombstone < 0) this._used += 1;
+        return;
+      }
+      if (indexed === -1 && firstTombstone < 0) firstTombstone = slot;
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  _indexRemove(entryIndex, hash) {
+    if (this._index.length === 0) return;
+    const mask = this._index.length - 1;
+    let slot = __tsp_hash_slot(hash, mask);
+    for (;;) {
+      const indexed = this._index[slot];
+      if (indexed === 0) return;
+      if (indexed === entryIndex + 1) {
+        this._index[slot] = -1;
+        return;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  _appendRaw(value, hash) {
+    const entryIndex = this._items.length;
+    this._items.push({ value, hash, alive: true });
+    this._size += 1;
+    this._indexInsert(entryIndex, hash);
+  }
+
+  add(value) {
+    const normalized = __tsp_key_normalize(value);
+    const hash = __tsp_key_hash(normalized);
+    if (this._findIndex(normalized, hash) >= 0) return this;
+    this._prepareIndex();
+    this._appendRaw(normalized, hash);
+    return this;
+  }
+
+  has(value) {
+    const normalized = __tsp_key_normalize(value);
+    return this._findIndex(normalized, __tsp_key_hash(normalized)) >= 0;
+  }
+
+  delete(value) {
+    const normalized = __tsp_key_normalize(value);
+    const hash = __tsp_key_hash(normalized);
+    const index = this._findIndex(normalized, hash);
+    if (index < 0) return false;
+    const entry = this._items[index];
+    entry.alive = false;
+    entry.value = undefined;
+    entry.hash = 0n;
+    this._size -= 1;
+    this._indexRemove(index, hash);
+    return true;
+  }
+
+  clear() {
+    this._items = [];
+    this._index = [];
+    this._used = 0;
+    this._size = 0;
+  }
+
+  forEach(callback) {
+    for (let index = 0; index < this._items.length; index += 1) {
+      const entry = this._items[index];
+      if (entry.alive) callback(entry.value, entry.value, this);
+    }
+  }
+
+  *keys() {
+    for (let index = 0; index < this._items.length; index += 1) {
+      const entry = this._items[index];
+      if (entry.alive) yield entry.value;
+    }
+  }
+
+  *values() {
+    for (let index = 0; index < this._items.length; index += 1) {
+      const entry = this._items[index];
+      if (entry.alive) yield entry.value;
+    }
+  }
+
+  *entries() {
+    for (let index = 0; index < this._items.length; index += 1) {
+      const entry = this._items[index];
+      if (entry.alive) yield [entry.value, entry.value];
+    }
+  }
+
+  iterator() {
+    return this.values();
+  }
+
+  clone() {
+    const copy = new __TspSet();
+    for (let index = 0; index < this._items.length; index += 1) {
+      const entry = this._items[index];
+      if (!entry.alive) continue;
+      copy._prepareIndex();
+      copy._appendRaw(entry.value, entry.hash);
+    }
+    return copy;
+  }
+
+  difference(other) {
+    const result = new __TspSet();
+    for (let index = 0; index < this._items.length; index += 1) {
+      const entry = this._items[index];
+      if (entry.alive && !__tsp_setlike_has(other, entry.value)) {
+        result.add(entry.value);
+      }
+    }
+    return result;
+  }
+
+  intersection(other) {
+    const result = new __TspSet();
+    const otherSize = __tsp_setlike_size(other);
+    if (BigInt(this._size) <= otherSize) {
+      for (let index = 0; index < this._items.length; index += 1) {
+        const entry = this._items[index];
+        if (entry.alive && __tsp_setlike_has(other, entry.value)) {
+          result.add(entry.value);
+        }
+      }
+    } else {
+      for (const key of __tsp_setlike_keys_array(other)) {
+        if (this.has(key)) result.add(key);
+      }
+    }
+    return result;
+  }
+
+  isDisjointFrom(other) {
+    const otherSize = __tsp_setlike_size(other);
+    if (BigInt(this._size) <= otherSize) {
+      for (let index = 0; index < this._items.length; index += 1) {
+        const entry = this._items[index];
+        if (entry.alive && __tsp_setlike_has(other, entry.value)) return false;
+      }
+    } else {
+      for (const key of __tsp_setlike_keys_array(other)) {
+        if (this.has(key)) return false;
+      }
+    }
+    return true;
+  }
+
+  isSubsetOf(other) {
+    const otherSize = __tsp_setlike_size(other);
+    if (BigInt(this._size) > otherSize) return false;
+    for (let index = 0; index < this._items.length; index += 1) {
+      const entry = this._items[index];
+      if (entry.alive && !__tsp_setlike_has(other, entry.value)) return false;
+    }
+    return true;
+  }
+
+  isSupersetOf(other) {
+    const otherSize = __tsp_setlike_size(other);
+    if (BigInt(this._size) < otherSize) return false;
+    for (const key of __tsp_setlike_keys_array(other)) {
+      if (!this.has(key)) return false;
+    }
+    return true;
+  }
+
+  symmetricDifference(other) {
+    const result = new __TspSet();
+    for (let index = 0; index < this._items.length; index += 1) {
+      const entry = this._items[index];
+      if (entry.alive && !__tsp_setlike_has(other, entry.value)) {
+        result.add(entry.value);
+      }
+    }
+    for (const key of __tsp_setlike_keys_array(other)) {
+      if (!this.has(key)) result.add(key);
+    }
+    return result;
+  }
+
+  union(other) {
+    const result = this.clone();
+    for (const key of __tsp_setlike_keys_array(other)) {
+      result.add(key);
+    }
+    return result;
+  }
 }
 
 function __tsp_ordering_value(order) {
@@ -708,7 +1309,7 @@ function __tsp_number_member(value, key) {
       return 2n;
     };
   }
-  if (key === "hashCode") return () => BigInt(Math.trunc(value));
+  if (key === "hashCode") return () => __tsp_float_hash_code(value);
   const member = value[key];
   return typeof member === "function" ? member.bind(value) : member;
 }
@@ -717,6 +1318,7 @@ function __tsp_string_member(value, key) {
   if (key === "length") return BigInt(value.length);
   if (key === "iterator") return () => __tsp_wrap_iterator(value[Symbol.iterator](), null);
   if (key === "equals") return (other) => value === other;
+  if (key === "hashCode") return () => BigInt.asIntN(64, __tsp_string_hash_bytes(value));
   if (key === "compareTo") {
     return (other) => {
       if (value < other) return 0n;
@@ -788,6 +1390,7 @@ function __tsp_string_member(value, key) {
 function __tsp_boolean_member(value, key) {
   if (key === "toString") return () => (value ? "true" : "false");
   if (key === "equals") return (other) => value === other;
+  if (key === "hashCode") return () => (value ? 1n : 0n);
   const member = value[key];
   return typeof member === "function" ? member.bind(value) : member;
 }
@@ -928,18 +1531,6 @@ function __tsp_map_member(map, key) {
   }
   if (key === "keys") return __tsp_cache_computed(map, "keys", () => () => __tsp_wrap_iterator(map.keys(), null));
   if (key === "values") return __tsp_cache_computed(map, "values", () => () => __tsp_wrap_iterator(map.values(), null));
-  if (key === "getOrInsert") {
-    return __tsp_cache_computed(map, "getOrInsert", () => (keyValue, value) => {
-      if (!map.has(keyValue)) map.set(keyValue, value);
-      return map.get(keyValue);
-    });
-  }
-  if (key === "getOrInsertComputed") {
-    return __tsp_cache_computed(map, "getOrInsertComputed", () => (keyValue, factory) => {
-      if (!map.has(keyValue)) map.set(keyValue, factory(keyValue));
-      return map.get(keyValue);
-    });
-  }
   return __tsp_bind(map, key);
 }
 
@@ -976,8 +1567,8 @@ function __tsp_member_get(object, key) {
   if (typeof object === "bigint") return __tsp_bigint_member(object, key);
   if (typeof object === "boolean") return __tsp_boolean_member(object, key);
   if (Array.isArray(object)) return __tsp_array_member(object, key);
-  if (object instanceof Map) return __tsp_map_member(object, key);
-  if (object instanceof Set) return __tsp_set_member(object, key);
+  if (object instanceof __TspMap || object instanceof Map) return __tsp_map_member(object, key);
+  if (object instanceof __TspSet || object instanceof Set) return __tsp_set_member(object, key);
   if (object instanceof RegExp) return __tsp_regexp_member(object, key);
   const member = object[key];
   if (typeof member === "function") return __tsp_bind(object, key);
@@ -1231,22 +1822,11 @@ const __tsp_array_namespace = {
 };
 
 function __tsp_map_constructor(iterable) {
-  const map = new Map();
-  if (iterable !== undefined && iterable !== null) {
-    __tsp_iterate(iterable, (entry) => {
-      const pair = Array.isArray(entry) ? entry : __tsp_to_array(entry);
-      map.set(pair[0], pair[1]);
-    });
-  }
-  return map;
+  return new __TspMap(iterable);
 }
 
 function __tsp_set_constructor(iterable) {
-  const set = new Set();
-  if (iterable !== undefined && iterable !== null) {
-    __tsp_iterate(iterable, (value) => set.add(value));
-  }
-  return set;
+  return new __TspSet(iterable);
 }
 
 const __tsp_promise_namespace = globalThis.Promise;
@@ -1513,7 +2093,7 @@ function __tsp_json_from_host(value) {
   if (Array.isArray(value)) {
     return __tsp_json_value(4, value.map(__tsp_json_from_host));
   }
-  const entries = new Map();
+  const entries = new __TspMap();
   for (const key of Object.keys(value)) {
     entries.set(key, __tsp_json_from_host(value[key]));
   }
@@ -1567,7 +2147,9 @@ function __tsp_json_to_host(value, active) {
     }
     case 5: {
       const payload = __tsp_json_expect_payload(value, 5, "JsonValue.Object");
-      if (!(payload instanceof Map)) throw new Error("JsonValue.Object expects a Map payload");
+      if (!(payload instanceof __TspMap || payload instanceof Map)) {
+        throw new Error("JsonValue.Object expects a Map payload");
+      }
       if (active.has(value)) throw new Error("Json.stringify: cyclic structure");
       active.add(value);
       try {
@@ -1638,7 +2220,7 @@ const __tsp_json_value_namespace = {
     return __tsp_json_value(4, __tsp_to_array(items));
   },
   Object(entries) {
-    const map = new Map();
+    const map = new __TspMap();
     if (entries !== undefined && entries !== null) {
       for (const [key, item] of entries.entries()) {
         map.set(String(key), item);
@@ -1685,7 +2267,7 @@ const __tsp_text_encoding = {
 
 const __tsp_process = {
   args: globalThis.process ? globalThis.process.argv.slice(2) : [],
-  env: new Map(Object.entries(globalThis.process ? globalThis.process.env : {})),
+  env: new __TspMap(Object.entries(globalThis.process ? globalThis.process.env : {})),
   cwd() {
     return globalThis.process.cwd();
   },

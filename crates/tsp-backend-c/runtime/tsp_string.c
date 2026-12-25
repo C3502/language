@@ -185,6 +185,7 @@ static TspValue tsp_str_alloc_units(const uint16_t *units, size_t count) {
   size_t byte_len = tsp_utf16_encoded_size(units, count);
   TspString *string =
       (TspString *)tsp_alloc(sizeof(TspString) + byte_len + 1u);
+  tsp_gc_account_bytes(byte_len);
   string->header.kind = TSP_OBJ_STRING;
   string->header.type_id = 0;
   string->byte_len = byte_len;
@@ -192,6 +193,15 @@ static TspValue tsp_str_alloc_units(const uint16_t *units, size_t count) {
   tsp_utf16_encode(units, count, string->bytes);
   string->bytes[byte_len] = '\0';
   return tsp_obj(&string->header);
+}
+
+uint64_t tsp_string_hash_bytes(const char *bytes, size_t byte_len) {
+  uint64_t hash = UINT64_C(0xcbf29ce484222325);
+  for (size_t i = 0; i < byte_len; i++) {
+    hash ^= (uint64_t)(unsigned char)bytes[i];
+    hash *= UINT64_C(0x100000001b3);
+  }
+  return hash;
 }
 
 TspValue tsp_str_from_literal(const char *data, size_t byte_len) {

@@ -72,8 +72,31 @@ static void tsp_prom_remove_pending(TspPromise *promise) {
 }
 
 static void tsp_prom_register_unhandled(TspPromise *promise) {
+  promise->unhandled_prev = NULL;
   promise->unhandled_next = tsp_prom_unhandled_head();
+  if (promise->unhandled_next != NULL) {
+    promise->unhandled_next->unhandled_prev = promise;
+  }
+  promise->in_unhandled = true;
   tsp_prom_unhandled_root = tsp_prom_obj(&promise->header);
+}
+
+static void tsp_prom_unlink_unhandled(TspPromise *promise) {
+  TspPromise *previous = promise->unhandled_prev;
+  TspPromise *next = promise->unhandled_next;
+  if (previous != NULL) {
+    previous->unhandled_next = next;
+  } else if (next != NULL) {
+    tsp_prom_unhandled_root = tsp_prom_obj(&next->header);
+  } else {
+    tsp_prom_unhandled_root = tsp_undefined();
+  }
+  if (next != NULL) {
+    next->unhandled_prev = previous;
+  }
+  promise->unhandled_prev = NULL;
+  promise->unhandled_next = NULL;
+  promise->in_unhandled = false;
 }
 
 static TspValue tsp_prom_new_pending(void) {
@@ -91,7 +114,9 @@ static TspValue tsp_prom_new_pending(void) {
   promise->all_count = 0;
   promise->all_remaining = 0;
   promise->pending_next = NULL;
+  promise->unhandled_prev = NULL;
   promise->unhandled_next = NULL;
+  promise->in_unhandled = false;
   tsp_prom_register_pending(promise);
   return tsp_prom_obj(&promise->header);
 }
@@ -153,6 +178,9 @@ static void tsp_prom_attach(TspValue source_value, TspValue reaction_value) {
   TspPromise *source = (TspPromise *)source_value.as.obj;
   TspPromiseReaction *reaction = (TspPromiseReaction *)reaction_value.as.obj;
   source->handled = true;
+  if (source->in_unhandled) {
+    tsp_prom_unlink_unhandled(source);
+  }
   if (source->state == TSP_PROMISE_PENDING) {
     tsp_prom_append_pending_reaction(source, reaction);
   } else {
@@ -168,7 +196,8 @@ static void tsp_prom_settle(TspPromise *promise, TspPromiseState state,
   promise->state = state;
   promise->value = value;
   tsp_prom_remove_pending(promise);
-  if (state == TSP_PROMISE_REJECTED && !promise->handled) {
+  if (state == TSP_PROMISE_REJECTED && !promise->handled &&
+      !promise->in_unhandled) {
     tsp_prom_register_unhandled(promise);
   }
   TspPromiseReaction *reaction = promise->reactions_head;
@@ -491,6 +520,7 @@ static TspValue tsp_prom_all(uint32_t argc, TspValue *args) {
     if (aggregate->all_values == NULL) {
       tsp_trap("out of memory");
     }
+    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)items->length);
     for (uint32_t i = 0; i < items->length; i++) {
       aggregate->all_values[i] = tsp_undefined();
     }
@@ -572,9 +602,7 @@ TspValue tsp_call_promise_method(TspValue receiver, const char *method,
     tsp_prom_settle(promise, TSP_PROMISE_REJECTED, reason);
     return tsp_undefined();
   }
-  char message[256];
-  snprintf(message, sizeof message, "Promise method not found: %s", method);
-  tsp_trap(message);
+  tsp_trapf("Promise method not found: %s", method);
 }
 
 TspValue tsp_promise_builtin(const char *name, uint32_t argc,
@@ -592,9 +620,7 @@ TspValue tsp_promise_builtin(const char *name, uint32_t argc,
   if (strcmp(name, "Promise.all") == 0) {
     return tsp_prom_all(argc, args);
   }
-  char message[256];
-  snprintf(message, sizeof message, "unknown Promise builtin: %s", name);
-  tsp_trap(message);
+  tsp_trapf("unknown Promise builtin: %s", name);
 }
 
 static void tsp_prom_report_unhandled(TspPromise *promise) {

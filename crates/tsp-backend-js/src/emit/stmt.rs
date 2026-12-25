@@ -101,10 +101,10 @@ impl JsEmitter<'_> {
 
     /// Declares `id` in the innermost scope and returns its unique JS name.
     pub(crate) fn declare_local(&mut self, id: LocalId, hint: &str) -> String {
-        if let Some(name) = self.resolve_local(id) {
-            return name;
-        }
         let scope = self.scopes.last_mut().expect("scope stack is never empty");
+        if let Some(name) = scope.locals.get(&id) {
+            return name.clone();
+        }
         let name = scope.allocator.allocate(hint);
         scope.locals.insert(id, name.clone());
         name

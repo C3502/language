@@ -729,6 +729,282 @@ main()
 }
 
 #[test]
+fn hashable_and_equatable_map_set_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Map, Set } from "std/collections"
+import { Equatable } from "std/operator"
+import { Hashable } from "std/types"
+
+class EqualsOnly implements Equatable<EqualsOnly> {
+  public id: Int
+
+  constructor(id: Int) {
+    this.id = id
+  }
+
+  equals(operand: EqualsOnly): Boolean {
+    return this.id == operand.id
+  }
+}
+
+class HashById implements Hashable {
+  public id: Int
+
+  constructor(id: Int) {
+    this.id = id
+  }
+
+  equals(operand: HashById): Boolean {
+    return this.id == operand.id
+  }
+
+  hashCode(): Int {
+    return this.id
+  }
+}
+
+function main(): void {
+  const e1 = new EqualsOnly(5)
+  const e2 = new EqualsOnly(5)
+  Console.info((e1 == e2).toString())
+  const em = new Map<EqualsOnly, Int>()
+  em.set(e1, 1).set(e2, 2)
+  Console.info(em.size.toString())
+  Console.info((em.get(e1) ?? 0).toString())
+  Console.info((em.get(e2) ?? 0).toString())
+  const es = new Set<EqualsOnly>()
+  es.add(e1).add(e2)
+  Console.info(es.size.toString())
+  es.add(e1)
+  Console.info(es.size.toString())
+
+  const h1 = new HashById(7)
+  const h2 = new HashById(7)
+  Console.info((h1 == h2).toString())
+  const hm = new Map<HashById, Int>()
+  hm.set(h1, 10).set(h2, 20)
+  Console.info(hm.size.toString())
+  Console.info((hm.get(h1) ?? 0).toString())
+  Console.info(hm.has(h2).toString())
+  const hs = new Set<HashById>()
+  hs.add(h1).add(h2)
+  Console.info(hs.size.toString())
+  Console.info(hs.has(h2).toString())
+}
+
+main()
+"#,
+        "hashable-equatable",
+    );
+    assert_eq!(stdout, "true\n2\n1\n2\n2\n2\ntrue\n1\n20\ntrue\n1\ntrue\n");
+}
+
+#[test]
+fn primitive_hash_codes_and_same_value_zero_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Map, Set } from "std/collections"
+
+function main(): void {
+  const i: Int = 42
+  const neg: Int = -9876543210
+  const f: Float = 1.5
+  const f2: Float = 1.5
+  const negZero: Float = -0.0
+  const zero: Float = 0.0
+  const nan1: Float = Float.getNaN()
+  const nan2: Float = Float.getNaN()
+  const text: String = "héllo😀"
+  const same: String = "héllo😀"
+  const yes: Boolean = true
+  const no: Boolean = false
+
+  Console.info((i.hashCode() == 42).toString())
+  Console.info((neg.hashCode() == neg).toString())
+  Console.info((yes.hashCode() == 1).toString())
+  Console.info((no.hashCode() == 0).toString())
+  Console.info((text.hashCode() == same.hashCode()).toString())
+  Console.info((f.hashCode() == f2.hashCode()).toString())
+  Console.info((negZero.hashCode() == zero.hashCode()).toString())
+  Console.info((nan1.hashCode() == nan2.hashCode()).toString())
+  Console.info(i.hashCode().toString())
+  Console.info(neg.hashCode().toString())
+  Console.info(f.hashCode().toString())
+  Console.info(negZero.hashCode().toString())
+  Console.info(nan1.hashCode().toString())
+  Console.info(text.hashCode().toString())
+  Console.info(yes.hashCode().toString())
+  Console.info(no.hashCode().toString())
+
+  const signed = new Map<Float, Int>()
+  signed.set(nan1, 11)
+  signed.set(nan2, 12)
+  signed.set(negZero, 21)
+  signed.set(zero, 22)
+  Console.info(signed.size.toString())
+  Console.info((signed.get(nan2) ?? 0).toString())
+  Console.info((signed.get(negZero) ?? 0).toString())
+  Console.info((signed.get(zero) ?? 0).toString())
+
+  const values = new Set<Float>()
+  values.add(nan1).add(nan2).add(negZero).add(zero)
+  Console.info(values.size.toString())
+  Console.info(values.has(nan2).toString())
+  Console.info(values.has(negZero).toString())
+  Console.info(values.has(zero).toString())
+}
+
+main()
+"#,
+        "primitive-hash",
+    );
+    assert_eq!(
+        stdout,
+        "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n42\n-9876543210\n4609434219686920192\n0\n9221120239188049920\n-3965788303526670579\n1\n0\n2\n12\n22\n22\n2\ntrue\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn map_set_standard_methods_and_stress_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Map, Set } from "std/collections"
+
+function main(): void {
+  const small = new Map<Int, String>()
+  small.set(1, "one").set(2, "two")
+  let trace: String = ""
+  const visitMap: Map.Callback<Int, String, Map<Int, String>> =
+    (value: String, key: Int, source: Map<Int, String>): void => {
+      trace = trace + key.toString() + "=" + value + ":" + source.size.toString() + ";"
+      return
+    }
+  small.forEach(visitMap)
+  Console.info(trace)
+
+  let keyTrace: String = ""
+  for (const key of small.keys()) {
+    keyTrace = keyTrace + key.toString() + ","
+  }
+  Console.info(keyTrace)
+  let valueTrace: String = ""
+  for (const value of small.values()) {
+    valueTrace = valueTrace + value + ","
+  }
+  Console.info(valueTrace)
+  let entryTrace: String = ""
+  for (const entry of small.entries()) {
+    entryTrace = entryTrace + entry[0].toString() + ":" + entry[1] + ","
+  }
+  Console.info(entryTrace)
+  const smallClone = small.clone()
+  smallClone.set(3, "three")
+  small.set(1, "ONE")
+  Console.info(small.size.toString())
+  Console.info(smallClone.size.toString())
+  Console.info((smallClone.get(1) ?? ""))
+  Console.info((smallClone.get(3) ?? ""))
+  Console.info((small.get(1) ?? ""))
+
+  const set = new Set<String>()
+  set.add("a").add("b")
+  let setTrace: String = ""
+  const visitSet: Set.Callback<String, Set<String>> =
+    (value: String, valueAgain: String, source: Set<String>): void => {
+      setTrace = setTrace + value + "/" + valueAgain + ":" + source.size.toString() + ";"
+      return
+    }
+  set.forEach(visitSet)
+  Console.info(setTrace)
+  let setKeyTrace: String = ""
+  for (const key of set.keys()) {
+    setKeyTrace = setKeyTrace + key
+  }
+  let setValueTrace: String = ""
+  for (const value of set.values()) {
+    setValueTrace = setValueTrace + value
+  }
+  let setEntryTrace: String = ""
+  for (const entry of set.entries()) {
+    setEntryTrace = setEntryTrace + entry[0] + entry[1]
+  }
+  Console.info(setKeyTrace)
+  Console.info(setValueTrace)
+  Console.info(setEntryTrace)
+  const setClone = set.clone()
+  setClone.add("c")
+  Console.info(set.size.toString())
+  Console.info(setClone.size.toString())
+  Console.info(setClone.has("c").toString())
+
+  const bigMap = new Map<Int, Int>()
+  for (let i = 0; i < 2000; i = i + 1) {
+    bigMap.set(i, i * 3)
+  }
+  for (let i = 0; i < 2000; i = i + 2) {
+    bigMap.delete(i)
+  }
+  let sum: Int = 0
+  let seen: Int = 0
+  for (const entry of bigMap.entries()) {
+    seen = seen + 1
+    sum = sum + entry[1]
+  }
+  Console.info(bigMap.size.toString())
+  Console.info(seen.toString())
+  Console.info(sum.toString())
+  for (let i = 0; i < 2000; i = i + 2) {
+    bigMap.set(i, i)
+  }
+  Console.info(bigMap.size.toString())
+  const bigClone = bigMap.clone()
+  Console.info(bigClone.size.toString())
+  Console.info((bigClone.get(1998) ?? -1).toString())
+  for (let i = 0; i < 2000; i = i + 1) {
+    bigMap.delete(i)
+  }
+  Console.info(bigMap.size.toString())
+
+  const bigSet = new Set<Int>()
+  for (let i = 0; i < 2000; i = i + 1) {
+    bigSet.add(i)
+  }
+  for (let i = 0; i < 2000; i = i + 3) {
+    bigSet.delete(i)
+  }
+  Console.info(bigSet.size.toString())
+  for (let i = 0; i < 2000; i = i + 3) {
+    bigSet.add(i)
+  }
+  Console.info(bigSet.size.toString())
+  let setSum: Int = 0
+  for (const value of bigSet.values()) {
+    setSum = setSum + value
+  }
+  Console.info(setSum.toString())
+  const setCopy = bigSet.clone()
+  Console.info(setCopy.size.toString())
+  for (let i = 0; i < 2000; i = i + 1) {
+    bigSet.delete(i)
+  }
+  Console.info(bigSet.size.toString())
+}
+
+main()
+"#,
+        "map-set-methods-stress",
+    );
+    assert_eq!(
+        stdout,
+        "1=one:2;2=two:2;\n1,2,\none,two,\n1:one,2:two,\n2\n3\none\nthree\nONE\na/a:2;b/b:2;\nab\nab\naabb\n2\n3\ntrue\n1000\n1000\n3000000\n2000\n2000\n1998\n0\n1333\n2000\n1999000\n2000\n0\n"
+    );
+}
+
+#[test]
 fn async_await_promise_try_catch_finally_parity() {
     assert_js_native_parity(
         r#"

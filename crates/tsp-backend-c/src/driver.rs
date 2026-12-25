@@ -119,7 +119,11 @@ fn compile_in_temp_dir(
 
     let mut boehm_flags = Vec::new();
     let use_boehm = match options.use_boehm_gc {
-        Some(enabled) => enabled,
+        Some(true) => {
+            boehm_flags = detect_boehm_gc().unwrap_or_default();
+            true
+        }
+        Some(false) => false,
         None => {
             boehm_flags = detect_boehm_gc().unwrap_or_default();
             !boehm_flags.is_empty()

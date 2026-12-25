@@ -9,29 +9,84 @@
 
 #include "tsp_runtime.h"
 
-#define TSP_CLASS_REGISTRY_LIMIT 1024
+/*
+ * Class metadata registry: a dynamically growing open-addressing table keyed
+ * by `type_id`.  Registration appends/replaces entries without any fixed
+ * class-count limit and lookups stay O(1) instead of scanning every class.
+ */
+typedef struct {
+  const TspClassMeta *meta;
+  uint32_t type_id;
+} TspClassSlot;
 
-static const TspClassMeta *tsp_class_registry[TSP_CLASS_REGISTRY_LIMIT];
-static size_t tsp_class_registry_count = 0;
+static TspClassSlot *tsp_class_slots = NULL;
+static size_t tsp_class_capacity = 0;
+static size_t tsp_class_count = 0;
+
+static size_t tsp_class_hash(uint32_t type_id, size_t mask) {
+  return ((size_t)type_id * (size_t)2654435761u) & mask;
+}
+
+static void tsp_class_registry_grow(void) {
+  size_t next_capacity = tsp_class_capacity == 0 ? 16u : tsp_class_capacity;
+  if (tsp_class_capacity != 0) {
+    if (next_capacity > SIZE_MAX / 2u / sizeof(TspClassSlot)) {
+      tsp_trap("too many classes registered");
+    }
+    next_capacity *= 2u;
+  }
+  TspClassSlot *next =
+      (TspClassSlot *)calloc(next_capacity, sizeof(TspClassSlot));
+  if (next == NULL) {
+    tsp_trap("out of memory");
+  }
+  if (tsp_class_slots != NULL) {
+    size_t next_mask = next_capacity - 1u;
+    for (size_t i = 0; i < tsp_class_capacity; i++) {
+      if (tsp_class_slots[i].meta == NULL) {
+        continue;
+      }
+      size_t slot = tsp_class_hash(tsp_class_slots[i].type_id, next_mask);
+      while (next[slot].meta != NULL) {
+        slot = (slot + 1u) & next_mask;
+      }
+      next[slot] = tsp_class_slots[i];
+    }
+    free(tsp_class_slots);
+  }
+  tsp_class_slots = next;
+  tsp_class_capacity = next_capacity;
+}
 
 void tsp_register_class_meta(const TspClassMeta *meta) {
-  for (size_t i = 0; i < tsp_class_registry_count; i++) {
-    if (tsp_class_registry[i]->type_id == meta->type_id) {
-      tsp_class_registry[i] = meta;
-      return;
-    }
+  if (tsp_class_capacity == 0 ||
+      tsp_class_count + 1u > tsp_class_capacity / 2u) {
+    tsp_class_registry_grow();
   }
-  if (tsp_class_registry_count >= TSP_CLASS_REGISTRY_LIMIT) {
-    tsp_trap("too many classes registered");
+  size_t mask = tsp_class_capacity - 1u;
+  size_t slot = tsp_class_hash(meta->type_id, mask);
+  while (tsp_class_slots[slot].meta != NULL &&
+         tsp_class_slots[slot].type_id != meta->type_id) {
+    slot = (slot + 1u) & mask;
   }
-  tsp_class_registry[tsp_class_registry_count++] = meta;
+  if (tsp_class_slots[slot].meta == NULL) {
+    tsp_class_slots[slot].type_id = meta->type_id;
+    tsp_class_count++;
+  }
+  tsp_class_slots[slot].meta = meta;
 }
 
 const TspClassMeta *tsp_class_meta_by_id(uint32_t type_id) {
-  for (size_t i = 0; i < tsp_class_registry_count; i++) {
-    if (tsp_class_registry[i]->type_id == type_id) {
-      return tsp_class_registry[i];
+  if (tsp_class_capacity == 0) {
+    return NULL;
+  }
+  size_t mask = tsp_class_capacity - 1u;
+  size_t slot = tsp_class_hash(type_id, mask);
+  while (tsp_class_slots[slot].meta != NULL) {
+    if (tsp_class_slots[slot].type_id == type_id) {
+      return tsp_class_slots[slot].meta;
     }
+    slot = (slot + 1u) & mask;
   }
   return NULL;
 }
@@ -105,6 +160,7 @@ TspValue tsp_closure_new(TspFn fn, uint32_t capture_count, TspValue *captures) {
     if (closure->captures == NULL) {
       tsp_trap("out of memory");
     }
+    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)capture_count);
     memcpy(closure->captures, captures, sizeof(TspValue) * capture_count);
   }
   return tsp_obj(&closure->header);
@@ -138,13 +194,25 @@ TspValue tsp_call_value(TspValue callee, uint32_t argc, TspValue *args) {
   }
   if (tsp_is_obj_kind(callee, TSP_OBJ_BUILTIN)) {
     TspBuiltin *builtin = (TspBuiltin *)callee.as.obj;
-    char full[256];
-    if (builtin->member != NULL) {
-      snprintf(full, sizeof full, "%s.%s", builtin->name, builtin->member);
-    } else {
-      snprintf(full, sizeof full, "%s", builtin->name);
+    if (builtin->member == NULL) {
+      return tsp_call_builtin_name(builtin->name, argc, args);
     }
-    return tsp_call_builtin_name(full, argc, args);
+    size_t name_len = strlen(builtin->name);
+    size_t member_len = strlen(builtin->member);
+    if (name_len > SIZE_MAX - member_len - 2u) {
+      tsp_trap("builtin name is too long");
+    }
+    char *full = (char *)malloc(name_len + member_len + 2u);
+    if (full == NULL) {
+      tsp_trap("out of memory");
+    }
+    memcpy(full, builtin->name, name_len);
+    full[name_len] = '.';
+    memcpy(full + name_len + 1u, builtin->member, member_len);
+    full[name_len + member_len + 1u] = '\0';
+    TspValue result = tsp_call_builtin_name(full, argc, args);
+    free(full);
+    return result;
   }
   tsp_trap("value is not callable");
 }
@@ -171,6 +239,8 @@ TspValue tsp_get_bound_method(TspValue receiver, const char *name) {
       if (next == NULL) {
         tsp_trap("out of memory");
       }
+      tsp_gc_account_bytes(sizeof(TspBoundMethod *) *
+                           (size_t)(next_capacity - object->bound_capacity));
       object->bound_cache = next;
       object->bound_capacity = next_capacity;
     }
@@ -234,6 +304,14 @@ static bool tsp_has_method_named(const TspClassMeta *meta, const char *name) {
                : tsp_class_meta_by_id(meta->parent_type_id);
   }
   return false;
+}
+
+bool tsp_has_instance_method(TspValue value, const char *name) {
+  if (!tsp_is_obj_kind(value, TSP_OBJ_OBJECT)) {
+    return false;
+  }
+  TspObject *object = (TspObject *)value.as.obj;
+  return tsp_has_method_named(object->meta, name);
 }
 
 static bool tsp_has_static_method_named(const TspClassMeta *meta,
@@ -391,6 +469,8 @@ void tsp_member_set(TspValue object_value, const char *name, TspValue value) {
       if (next == NULL) {
         tsp_trap("out of memory");
       }
+      tsp_gc_account_bytes(sizeof(TspField) *
+                           (size_t)(next_capacity - object->field_capacity));
       object->fields = next;
       object->field_capacity = next_capacity;
     }
@@ -495,9 +575,7 @@ TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
     if (tsp_find_field(object, name, &index)) {
       return tsp_call_value(object->fields[index].value, argc, args);
     }
-    char message[256];
-    snprintf(message, sizeof message, "method not found: %s", name);
-    tsp_trap(message);
+    tsp_trapf("method not found: %s", name);
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_CLASS)) {
     TspClass *class_value = (TspClass *)object_value.as.obj;
@@ -511,9 +589,7 @@ TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
     if (tsp_find_static_field(class_value->meta, name, &owner, &index)) {
       return tsp_call_value(owner->static_values[index], argc, args);
     }
-    char message[256];
-    snprintf(message, sizeof message, "static method not found: %s", name);
-    tsp_trap(message);
+    tsp_trapf("static method not found: %s", name);
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_BUILTIN)) {
     return tsp_call_builtin_method(object_value, name, argc, args);
@@ -525,9 +601,7 @@ TspValue tsp_call_super_method(TspValue self, const TspClassMeta *base,
                                const char *name, uint32_t argc, TspValue *args) {
   const TspMethodEntry *entry = tsp_find_method_in(base, name, argc);
   if (entry == NULL) {
-    char message[256];
-    snprintf(message, sizeof message, "super method not found: %s", name);
-    tsp_trap(message);
+    tsp_trapf("super method not found: %s", name);
   }
   return entry->fn(self, NULL, argc, args);
 }
@@ -549,6 +623,7 @@ TspValue tsp_enum_new(const TspEnumMeta *meta, uint32_t variant,
     if (enumeration->payload == NULL) {
       tsp_trap("out of memory");
     }
+    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)payload_count);
     memcpy(enumeration->payload, payload, sizeof(TspValue) * payload_count);
   }
   return tsp_obj(&enumeration->header);
@@ -808,8 +883,6 @@ TspValue tsp_checked_cast(TspValue value, const TspTypeDesc *desc) {
   if (tsp_instanceof(value, desc)) {
     return value;
   }
-  char message[256];
-  snprintf(message, sizeof message, "checked cast failed for %s",
-           desc->name != NULL ? desc->name : "target type");
-  tsp_trap(message);
+  tsp_trapf("checked cast failed for %s",
+            desc->name != NULL ? desc->name : "target type");
 }

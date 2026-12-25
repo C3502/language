@@ -827,7 +827,12 @@ impl<'a> TypeChecker<'a> {
             return None;
         }
         let nominal = self.arena_mut().nominal(symbol, args);
-        self.protocol_args_in_type(nominal, protocol, visited)
+        // `nominal` is interned and therefore usually the same `TypeId` that
+        // was just inserted into `visited` above. `protocol_args_in_type`
+        // tracks cycles of its own, so continue with a fresh set instead of
+        // immediately short-circuiting on the receiver itself.
+        let mut interface_visited = HashSet::new();
+        self.protocol_args_in_type(nominal, protocol, &mut interface_visited)
     }
 
     fn protocol_args_in_type(

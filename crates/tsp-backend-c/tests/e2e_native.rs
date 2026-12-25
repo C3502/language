@@ -1076,3 +1076,312 @@ await main()
         "start\nafter-await\ngot:10\ngot:20\nend\n10,20\n{\"a\":[1,true,null,\"xé😀\"]}\n{\n  \"a\": [\n    1,\n    true,\n    null,\n    \"xé😀\"\n  ]\n}\nparse-rejected\nnan-rejected\n"
     );
 }
+
+#[test]
+fn deep_linked_list_survives_gc_without_stack_overflow() {
+    let source = r#"
+import { Console } from "std/process"
+import type { Optional } from "std/types"
+
+class Node {
+  public value: Int
+  public next: Optional<Node>
+
+  constructor(value: Int) {
+    this.value = value
+    this.next = undefined
+  }
+}
+
+function requireNode(value: Optional<Node>): Node {
+  return value ?? new Node(-1)
+}
+
+function main(): void {
+  let head: Optional<Node> = undefined
+  for (let i = 0; i < 50000; i = i + 1) {
+    const node = new Node(i)
+    node.next = head
+    head = node
+  }
+
+  // Allocate enough garbage nodes to cross the adaptive GC threshold while
+  // the 50,000-node chain stays rooted.
+  for (let j = 0; j < 150000; j = j + 1) {
+    const garbage = new Node(-1 - j)
+  }
+
+  let count = 0
+  let sum = 0
+  let cursor: Optional<Node> = head
+  while (cursor !== undefined) {
+    const node = requireNode(cursor)
+    count = count + 1
+    sum = sum + node.value
+    cursor = node.next
+  }
+  Console.info(count.toString())
+  Console.info(sum.toString())
+}
+
+main()
+"#;
+    let output = run_source(source, "gc-deep-list");
+    assert_success(&output);
+    assert_eq!(output.stdout, "50000\n1249975000\n");
+}
+
+#[test]
+fn large_backing_array_counts_toward_gc_threshold() {
+    let source = r#"
+import { Console } from "std/process"
+import { Array } from "std/collections"
+
+class Tiny {
+  public id: Int
+
+  constructor(id: Int) {
+    this.id = id
+  }
+}
+
+function main(): void {
+  const big: Array<Int> = []
+  for (let i = 0; i < 40000; i = i + 1) {
+    big.push(i)
+  }
+
+  // The backing storage of `big` is well above the 256 KiB byte threshold.
+  // These small object allocations trigger a collection that must keep the
+  // still-reachable backing array intact.
+  let kept = 0
+  for (let j = 0; j < 64; j = j + 1) {
+    const tiny = new Tiny(j)
+    if (tiny.id >= 0) {
+      kept = kept + 1
+    }
+  }
+
+  let sum = 0
+  for (let k = 0; k < big.length; k = k + 1) {
+    sum = sum + big[k]
+  }
+  Console.info(big.length.toString())
+  Console.info(sum.toString())
+  Console.info(kept.toString())
+}
+
+main()
+"#;
+    let output = run_source(source, "gc-large-array");
+    assert_success(&output);
+    assert_eq!(output.stdout, "40000\n799980000\n64\n");
+}
+
+#[test]
+fn long_to_string_and_simultaneous_cstr_formatting() {
+    let source = r#"
+import { Console } from "std/process"
+import { Array } from "std/collections"
+
+function main(): void {
+  const items: Array<Int> = []
+  for (let i = 0; i < 250; i = i + 1) {
+    items.push(i)
+  }
+  Console.info(`items=${items}`)
+  Console.info(items.join(",").length.toString())
+}
+
+main()
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    if model.has_errors() {
+        panic!(
+            "semantic errors:\n{}",
+            render_all(&model.diagnostics(), model.sources())
+        );
+    }
+    let output = compile_model_to_c(&model);
+    if output.diagnostics.has_errors() {
+        let diagnostics = output.diagnostics.clone().into_vec();
+        panic!(
+            "backend diagnostics:\n{}",
+            render_all(&diagnostics, model.sources())
+        );
+    }
+
+    // Wrap the generated entry point so a C probe can hold six
+    // `tsp_value_to_cstr` results simultaneously. The old four-slot static
+    // ring overwrote earlier pointers once a fifth value was formatted.
+    let mut combined = format!(
+        "#define main tsp_generated_main\n{}\n#undef main\n",
+        output.code
+    );
+    combined.push_str(
+        r#"
+#include <stdio.h>
+#include <string.h>
+
+static void tsp_cstr_probe(void) {
+  TspValue values[6] = {tsp_undefined(), tsp_undefined(), tsp_undefined(),
+                        tsp_undefined(), tsp_undefined(), tsp_undefined()};
+  TspValue items[280];
+  for (uint32_t i = 0; i < 280u; i++) {
+    items[i] = tsp_int((int64_t)i);
+  }
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, values, 6);
+  values[0] = tsp_str_from_literal("first", 5u);
+  values[1] = tsp_str_from_literal("second", 6u);
+  values[2] = tsp_int(-7);
+  values[3] = tsp_bool(true);
+  values[4] = tsp_array_new(280u, items);
+  values[5] = tsp_str_from_literal("last", 4u);
+  const char *c0 = tsp_value_to_cstr(values[0]);
+  const char *c1 = tsp_value_to_cstr(values[1]);
+  const char *c2 = tsp_value_to_cstr(values[2]);
+  const char *c3 = tsp_value_to_cstr(values[3]);
+  const char *c4 = tsp_value_to_cstr(values[4]);
+  const char *c5 = tsp_value_to_cstr(values[5]);
+  fprintf(stdout, "cstr:%s|%s|%s|%s|%zu|%s\n", c0, c1, c2, c3, strlen(c4),
+          c5);
+  fflush(stdout);
+  tsp_gc_pop_roots(&frame);
+}
+
+int main(void) {
+  tsp_gc_init();
+  int code = tsp_generated_main(0, NULL);
+  tsp_cstr_probe();
+  return code;
+}
+"#,
+    );
+
+    let dir = TempDir::new("long-to-string");
+    let binary = dir
+        .path
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    compile_c_to_binary(&combined, &binary, &native_options())
+        .expect("compile long-to-string probe");
+    let run = capture(
+        Command::new(&binary)
+            .output()
+            .expect("execute long-to-string probe"),
+    );
+    assert_success(&run);
+
+    let rendered: String = (0..250)
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(
+        rendered.len() > 512,
+        "rendered array must exceed the old 512-byte buffer"
+    );
+    let expected = format!(
+        "items=[{rendered}]\n{}\ncstr:first|second|-7|true|1290|last\n",
+        889
+    );
+    assert_eq!(run.stdout, expected);
+}
+
+#[test]
+fn handled_rejected_promises_do_not_fail_unhandled_check() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+const recover: Promise.Handler<Error, Int> = (error: Error): Int => {
+  return error.message.length
+}
+
+async function main(): Promise<void> {
+  for (let i = 0; i < 1500; i = i + 1) {
+    const rejected: Promise<Int, Error> = Promise.reject(Error("handled"))
+    const recovered: Promise<Int> = rejected.catch(recover)
+    const value = await recovered
+    if (value <= 0) {
+      Console.info("bad")
+    }
+  }
+  Console.info("handled-rejections-ok")
+}
+
+await main()
+"#;
+    let output = run_source(source, "handled-promises");
+    assert_success(&output);
+    assert_eq!(output.stdout, "handled-rejections-ok\n");
+    assert!(
+        !output.stderr.contains("Uncaught"),
+        "handled rejections must not be reported:\n{}",
+        output.stderr
+    );
+}
+
+#[test]
+fn boehm_gc_compiles_and_runs_when_available() {
+    let available = Command::new("pkg-config")
+        .args(["--exists", "bdw-gc"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !available {
+        eprintln!("skipping Boehm GC e2e test: pkg-config --exists bdw-gc failed");
+        return;
+    }
+
+    let source = r#"
+import { Console } from "std/process"
+import { Map } from "std/collections"
+
+function main(): void {
+  const values = new Map<Int, String>()
+  let total = 0
+  for (let i = 0; i < 500; i = i + 1) {
+    values.set(i, "value-" + i.toString())
+    total = total + (values.get(i) ?? "").length
+  }
+  Console.info(values.size.toString())
+  Console.info(total.toString())
+}
+
+main()
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    if model.has_errors() {
+        panic!(
+            "semantic errors:\n{}",
+            render_all(&model.diagnostics(), model.sources())
+        );
+    }
+    let output = compile_model_to_c(&model);
+    if output.diagnostics.has_errors() {
+        let diagnostics = output.diagnostics.clone().into_vec();
+        panic!(
+            "backend diagnostics:\n{}",
+            render_all(&diagnostics, model.sources())
+        );
+    }
+
+    let dir = TempDir::new("boehm");
+    let binary = dir
+        .path
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let options = NativeOptions {
+        opt_level: 0,
+        sanitize: false,
+        use_boehm_gc: Some(true),
+    };
+    compile_c_to_binary(&output.code, &binary, &options).expect("compile with Boehm GC enabled");
+    let run = capture(
+        Command::new(&binary)
+            .output()
+            .expect("execute Boehm GC binary"),
+    );
+    assert_success(&run);
+    assert_eq!(run.stdout, "500\n4390\n");
+}

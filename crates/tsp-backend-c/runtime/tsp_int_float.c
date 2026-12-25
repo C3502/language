@@ -8,12 +8,96 @@
  */
 
 #include "tsp_runtime.h"
+#include <stdarg.h>
 
 _Noreturn void tsp_trap(const char *msg) {
   fprintf(stderr, "Trap: %s\n", msg);
   fflush(stderr);
   exit(1);
 }
+
+_Noreturn void tsp_trapf(const char *format, ...) {
+  char stack_buffer[256];
+  va_list args;
+  va_start(args, format);
+  va_list copy;
+  va_copy(copy, args);
+  int needed = vsnprintf(stack_buffer, sizeof stack_buffer, format, args);
+  va_end(args);
+  if (needed < 0) {
+    va_end(copy);
+    tsp_trap("failed to format trap message");
+  }
+  size_t size = (size_t)needed + 1u;
+  char *buffer = stack_buffer;
+  if (size > sizeof stack_buffer) {
+    buffer = (char *)malloc(size);
+    if (buffer == NULL) {
+      va_end(copy);
+      tsp_trap("out of memory");
+    }
+    vsnprintf(buffer, size, format, copy);
+  }
+  va_end(copy);
+  tsp_trap(buffer);
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#define tsp_add_i64_overflow(a, b, out) __builtin_add_overflow((a), (b), (out))
+#define tsp_sub_i64_overflow(a, b, out) __builtin_sub_overflow((a), (b), (out))
+#define tsp_mul_i64_overflow(a, b, out) __builtin_mul_overflow((a), (b), (out))
+#else
+static bool tsp_add_i64_overflow_fallback(int64_t a, int64_t b,
+                                          int64_t *out) {
+  if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) {
+    return true;
+  }
+  *out = a + b;
+  return false;
+}
+
+static bool tsp_sub_i64_overflow_fallback(int64_t a, int64_t b,
+                                          int64_t *out) {
+  if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) {
+    return true;
+  }
+  *out = a - b;
+  return false;
+}
+
+static bool tsp_mul_i64_overflow_fallback(int64_t a, int64_t b,
+                                          int64_t *out) {
+  if (a == 0 || b == 0) {
+    *out = 0;
+    return false;
+  }
+  if ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN)) {
+    return true;
+  }
+  uint64_t magnitude_a = a < 0 ? (uint64_t)(-(a + 1)) + 1u : (uint64_t)a;
+  uint64_t magnitude_b = b < 0 ? (uint64_t)(-(b + 1)) + 1u : (uint64_t)b;
+  bool negative = (a < 0) != (b < 0);
+  uint64_t limit = negative ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+  if (magnitude_a > limit / magnitude_b) {
+    return true;
+  }
+  uint64_t magnitude = magnitude_a * magnitude_b;
+  if (negative) {
+    *out = magnitude == (uint64_t)INT64_MAX + 1u ? INT64_MIN
+                                                 : -(int64_t)magnitude;
+  } else {
+    *out = (int64_t)magnitude;
+  }
+  return false;
+}
+
+#define tsp_add_i64_overflow(a, b, out) \
+  tsp_add_i64_overflow_fallback((a), (b), (out))
+#define tsp_sub_i64_overflow(a, b, out) \
+  tsp_sub_i64_overflow_fallback((a), (b), (out))
+#define tsp_mul_i64_overflow(a, b, out) \
+  tsp_mul_i64_overflow_fallback((a), (b), (out))
+#endif
 
 static int64_t expect_int(TspValue value) {
   if (value.tag != TSP_VAL_INT) {
@@ -34,7 +118,7 @@ static double expect_double(TspValue value) {
 
 TspValue tsp_iadd(TspValue a, TspValue b) {
   int64_t result = 0;
-  if (__builtin_add_overflow(expect_int(a), expect_int(b), &result)) {
+  if (tsp_add_i64_overflow(expect_int(a), expect_int(b), &result)) {
     tsp_trap("integer overflow in addition");
   }
   return tsp_int(result);
@@ -42,7 +126,7 @@ TspValue tsp_iadd(TspValue a, TspValue b) {
 
 TspValue tsp_isub(TspValue a, TspValue b) {
   int64_t result = 0;
-  if (__builtin_sub_overflow(expect_int(a), expect_int(b), &result)) {
+  if (tsp_sub_i64_overflow(expect_int(a), expect_int(b), &result)) {
     tsp_trap("integer overflow in subtraction");
   }
   return tsp_int(result);
@@ -50,7 +134,7 @@ TspValue tsp_isub(TspValue a, TspValue b) {
 
 TspValue tsp_imul(TspValue a, TspValue b) {
   int64_t result = 0;
-  if (__builtin_mul_overflow(expect_int(a), expect_int(b), &result)) {
+  if (tsp_mul_i64_overflow(expect_int(a), expect_int(b), &result)) {
     tsp_trap("integer overflow in multiplication");
   }
   return tsp_int(result);
@@ -90,7 +174,7 @@ TspValue tsp_ipow(TspValue a, TspValue b) {
   while (exponent > 0) {
     if ((exponent & 1) != 0) {
       int64_t next = 0;
-      if (__builtin_mul_overflow(result, base, &next)) {
+      if (tsp_mul_i64_overflow(result, base, &next)) {
         tsp_trap("integer overflow in exponentiation");
       }
       result = next;
@@ -98,7 +182,7 @@ TspValue tsp_ipow(TspValue a, TspValue b) {
     exponent >>= 1;
     if (exponent > 0) {
       int64_t next = 0;
-      if (__builtin_mul_overflow(base, base, &next)) {
+      if (tsp_mul_i64_overflow(base, base, &next)) {
         tsp_trap("integer overflow in exponentiation");
       }
       base = next;
@@ -198,6 +282,26 @@ TspValue tsp_fneg(TspValue a) {
   return tsp_float(-expect_double(a));
 }
 
+uint64_t tsp_float_hash_bits(double value) {
+  if (isnan(value)) {
+    return UINT64_C(0x7ff8000000000000);
+  }
+  if (value == 0.0) {
+    return 0u;
+  }
+  uint64_t bits = 0;
+  memcpy(&bits, &value, sizeof bits);
+  return bits;
+}
+
+int64_t tsp_float_hash_code(double value) {
+  uint64_t bits = tsp_float_hash_bits(value);
+  uint64_t folded = bits ^ (bits >> 32);
+  int64_t result = 0;
+  memcpy(&result, &folded, sizeof result);
+  return result;
+}
+
 bool tsp_truthy(TspValue value) {
   switch (value.tag) {
     case TSP_VAL_UNDEFINED:
@@ -240,160 +344,190 @@ static void format_double(double value, char *buf, size_t capacity) {
   }
 }
 
-static void append_text(char *buf, size_t capacity, size_t *used,
-                        const char *text) {
-  while (*text != '\0' && *used + 1 < capacity) {
-    buf[*used] = *text;
-    (*used)++;
-    text++;
+typedef struct {
+  char *data;
+  size_t length;
+  size_t capacity;
+} TspStrBuf;
+
+static void tsp_sbuf_reserve(TspStrBuf *buf, size_t extra) {
+  if (extra > SIZE_MAX - buf->length - 1u) {
+    tsp_trap("string is too large");
   }
-  buf[*used] = '\0';
+  size_t needed = buf->length + extra + 1u;
+  if (needed <= buf->capacity) {
+    return;
+  }
+  size_t next = buf->capacity == 0 ? 128u : buf->capacity;
+  while (next < needed) {
+    if (next > SIZE_MAX / 2u) {
+      next = needed;
+      break;
+    }
+    next *= 2u;
+  }
+  char *grown = (char *)realloc(buf->data, next);
+  if (grown == NULL) {
+    tsp_trap("out of memory");
+  }
+  tsp_gc_account_bytes(next - buf->capacity);
+  buf->data = grown;
+  buf->capacity = next;
 }
 
-static void append_char(char *buf, size_t capacity, size_t *used, char ch) {
-  if (*used + 1 < capacity) {
-    buf[*used] = ch;
-    (*used)++;
+static void tsp_sbuf_append(TspStrBuf *buf, const char *bytes, size_t len) {
+  if (len == 0) {
+    return;
   }
-  buf[*used] = '\0';
+  tsp_sbuf_reserve(buf, len);
+  memcpy(buf->data + buf->length, bytes, len);
+  buf->length += len;
+  buf->data[buf->length] = '\0';
 }
 
-static void format_value_into(TspValue value, char *buf, size_t capacity,
-                              size_t *used) {
+static void tsp_sbuf_append_cstr(TspStrBuf *buf, const char *text) {
+  tsp_sbuf_append(buf, text, strlen(text));
+}
+
+static void tsp_sbuf_append_char(TspStrBuf *buf, char ch) {
+  tsp_sbuf_reserve(buf, 1u);
+  buf->data[buf->length++] = ch;
+  buf->data[buf->length] = '\0';
+}
+
+static void format_value_into(TspValue value, TspStrBuf *buf) {
   char scratch[64];
   switch (value.tag) {
     case TSP_VAL_UNDEFINED:
-      append_text(buf, capacity, used, "undefined");
+      tsp_sbuf_append_cstr(buf, "undefined");
       return;
     case TSP_VAL_NULL:
-      append_text(buf, capacity, used, "null");
+      tsp_sbuf_append_cstr(buf, "null");
       return;
     case TSP_VAL_BOOL:
-      append_text(buf, capacity, used, value.as.b ? "true" : "false");
+      tsp_sbuf_append_cstr(buf, value.as.b ? "true" : "false");
       return;
     case TSP_VAL_INT:
       snprintf(scratch, sizeof scratch, "%" PRId64, value.as.i);
-      append_text(buf, capacity, used, scratch);
+      tsp_sbuf_append_cstr(buf, scratch);
       return;
     case TSP_VAL_FLOAT:
       format_double(value.as.f, scratch, sizeof scratch);
-      append_text(buf, capacity, used, scratch);
+      tsp_sbuf_append_cstr(buf, scratch);
       return;
     case TSP_VAL_OBJ:
       break;
   }
   if (value.as.obj == NULL) {
-    append_text(buf, capacity, used, "undefined");
+    tsp_sbuf_append_cstr(buf, "undefined");
     return;
   }
   TspHeader *header = value.as.obj;
   switch (header->kind) {
     case TSP_OBJ_STRING: {
       TspString *string = (TspString *)header;
-      for (size_t i = 0; i < string->byte_len; i++) {
-        append_char(buf, capacity, used, string->bytes[i]);
-      }
+      tsp_sbuf_append(buf, string->bytes, string->byte_len);
       return;
     }
     case TSP_OBJ_ENUM: {
       TspEnum *enumeration = (TspEnum *)header;
-      append_text(buf, capacity, used, enumeration->meta->name);
-      append_char(buf, capacity, used, '.');
+      tsp_sbuf_append_cstr(buf, enumeration->meta->name);
+      tsp_sbuf_append_char(buf, '.');
       if (enumeration->variant < enumeration->meta->variant_count) {
-        append_text(buf, capacity, used,
-                    enumeration->meta->variant_names[enumeration->variant]);
+        tsp_sbuf_append_cstr(
+            buf, enumeration->meta->variant_names[enumeration->variant]);
       }
       if (enumeration->payload_count > 0) {
-        append_char(buf, capacity, used, '(');
+        tsp_sbuf_append_char(buf, '(');
         for (uint32_t i = 0; i < enumeration->payload_count; i++) {
           if (i > 0) {
-            append_text(buf, capacity, used, ", ");
+            tsp_sbuf_append_cstr(buf, ", ");
           }
-          format_value_into(enumeration->payload[i], buf, capacity, used);
+          format_value_into(enumeration->payload[i], buf);
         }
-        append_char(buf, capacity, used, ')');
+        tsp_sbuf_append_char(buf, ')');
       }
       return;
     }
     case TSP_OBJ_ARRAY: {
       TspArray *array = (TspArray *)header;
-      append_char(buf, capacity, used, '[');
+      tsp_sbuf_append_char(buf, '[');
       for (uint32_t i = 0; i < array->length; i++) {
         if (i > 0) {
-          append_text(buf, capacity, used, ", ");
+          tsp_sbuf_append_cstr(buf, ", ");
         }
-        format_value_into(array->items[i], buf, capacity, used);
+        format_value_into(array->items[i], buf);
       }
-      append_char(buf, capacity, used, ']');
+      tsp_sbuf_append_char(buf, ']');
       return;
     }
     case TSP_OBJ_TUPLE: {
       TspTuple *tuple = (TspTuple *)header;
-      append_char(buf, capacity, used, '[');
+      tsp_sbuf_append_char(buf, '[');
       for (uint32_t i = 0; i < tuple->length; i++) {
         if (i > 0) {
-          append_text(buf, capacity, used, ", ");
+          tsp_sbuf_append_cstr(buf, ", ");
         }
-        format_value_into(tuple->items[i], buf, capacity, used);
+        format_value_into(tuple->items[i], buf);
       }
-      append_char(buf, capacity, used, ']');
+      tsp_sbuf_append_char(buf, ']');
       return;
     }
     case TSP_OBJ_OBJECT: {
       TspObject *object = (TspObject *)header;
-      append_text(buf, capacity, used, object->meta->name);
+      tsp_sbuf_append_cstr(buf, object->meta->name);
       return;
     }
     case TSP_OBJ_ERROR: {
       TspError *error = (TspError *)header;
-      format_value_into(error->name, buf, capacity, used);
-      append_text(buf, capacity, used, ": ");
-      format_value_into(error->message, buf, capacity, used);
+      format_value_into(error->name, buf);
+      tsp_sbuf_append_cstr(buf, ": ");
+      format_value_into(error->message, buf);
       return;
     }
     case TSP_OBJ_CLASS: {
       TspClass *class_value = (TspClass *)header;
-      append_text(buf, capacity, used, "[class ");
-      append_text(buf, capacity, used, class_value->meta->name);
-      append_char(buf, capacity, used, ']');
+      tsp_sbuf_append_cstr(buf, "[class ");
+      tsp_sbuf_append_cstr(buf, class_value->meta->name);
+      tsp_sbuf_append_char(buf, ']');
       return;
     }
     case TSP_OBJ_BUILTIN: {
       TspBuiltin *builtin = (TspBuiltin *)header;
-      append_text(buf, capacity, used, builtin->name);
+      tsp_sbuf_append_cstr(buf, builtin->name);
       if (builtin->member != NULL) {
-        append_char(buf, capacity, used, '.');
-        append_text(buf, capacity, used, builtin->member);
+        tsp_sbuf_append_char(buf, '.');
+        tsp_sbuf_append_cstr(buf, builtin->member);
       }
       return;
     }
     case TSP_OBJ_CLOSURE:
     case TSP_OBJ_BOUND_METHOD:
-      append_text(buf, capacity, used, "[Function]");
+      tsp_sbuf_append_cstr(buf, "[Function]");
       return;
     case TSP_OBJ_BOX:
-      append_text(buf, capacity, used, "[Box]");
+      tsp_sbuf_append_cstr(buf, "[Box]");
       return;
     case TSP_OBJ_ITERATOR:
-      append_text(buf, capacity, used, "[Iterator]");
+      tsp_sbuf_append_cstr(buf, "[Iterator]");
       return;
     case TSP_OBJ_GENERATOR:
-      append_text(buf, capacity, used, "[Generator]");
+      tsp_sbuf_append_cstr(buf, "[Generator]");
       return;
     case TSP_OBJ_PROMISE:
-      append_text(buf, capacity, used, "[Promise]");
+      tsp_sbuf_append_cstr(buf, "[Promise]");
       return;
     case TSP_OBJ_MAP:
-      append_text(buf, capacity, used, "[Map]");
+      tsp_sbuf_append_cstr(buf, "[Map]");
       return;
     case TSP_OBJ_SET:
-      append_text(buf, capacity, used, "[Set]");
+      tsp_sbuf_append_cstr(buf, "[Set]");
       return;
     case TSP_OBJ_REACTION:
-      append_text(buf, capacity, used, "[Reaction]");
+      tsp_sbuf_append_cstr(buf, "[Reaction]");
       return;
   }
-  append_text(buf, capacity, used, "[Object]");
+  tsp_sbuf_append_cstr(buf, "[Object]");
 }
 
 TspValue tsp_to_string(TspValue value) {
@@ -401,30 +535,40 @@ TspValue tsp_to_string(TspValue value) {
       value.as.obj->kind == TSP_OBJ_STRING) {
     return value;
   }
-  char buffer[512];
-  size_t used = 0;
-  buffer[0] = '\0';
-  format_value_into(value, buffer, sizeof buffer, &used);
-  return tsp_str_from_literal(buffer, used);
+  TspStrBuf buffer = {NULL, 0, 0};
+  format_value_into(value, &buffer);
+  TspValue result = tsp_str_from_literal(
+      buffer.data == NULL ? "" : buffer.data, buffer.length);
+  tsp_gc_release_bytes(buffer.capacity);
+  free(buffer.data);
+  return result;
+}
+
+static TspValue tsp_cstr_arena = {TSP_VAL_UNDEFINED, {0}};
+static bool tsp_cstr_arena_rooted = false;
+
+static const char *tsp_cstr_keep(TspValue string_value) {
+  if (!tsp_cstr_arena_rooted) {
+    tsp_gc_add_root(&tsp_cstr_arena, 1);
+    tsp_cstr_arena_rooted = true;
+  }
+  TspRootFrame frame;
+  TspValue roots[2] = {string_value, tsp_cstr_arena};
+  tsp_gc_push_roots(&frame, roots, 2);
+  if (roots[1].tag != TSP_VAL_OBJ) {
+    roots[1] = tsp_array_new(0u, NULL);
+    tsp_cstr_arena = roots[1];
+  }
+  tsp_array_push(roots[1], roots[0]);
+  const char *bytes = ((TspString *)roots[0].as.obj)->bytes;
+  tsp_gc_pop_roots(&frame);
+  return bytes;
 }
 
 const char *tsp_value_to_cstr(TspValue value) {
-  if (value.tag == TSP_VAL_OBJ && value.as.obj != NULL &&
-      value.as.obj->kind == TSP_OBJ_STRING) {
-    return ((TspString *)value.as.obj)->bytes;
-  }
-  static char ring[4][1024];
-  static int slot = 0;
-  char *buffer = ring[slot];
-  slot = (slot + 1) % 4;
-  size_t used = 0;
-  buffer[0] = '\0';
-  format_value_into(value, buffer, sizeof ring[0], &used);
-  return buffer;
+  return tsp_cstr_keep(tsp_to_string(value));
 }
 
 TspValue tsp_unsupported(const char *what) {
-  char buffer[256];
-  snprintf(buffer, sizeof buffer, "unsupported: %s", what);
-  tsp_trap(buffer);
+  tsp_trapf("unsupported: %s", what);
 }

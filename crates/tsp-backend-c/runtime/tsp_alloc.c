@@ -5,8 +5,11 @@
  * Otherwise it implements a small, auditable shadow-stack mark-and-sweep
  * collector: generated functions register their local/temporary value slots
  * as roots, every heap object is linked through TspHeader::gc_next, and
- * collection marks transitive object references before sweeping unreachable
- * objects (including cycles).  The collector is compatible with ASan/UBSan.
+ * collection marks transitive object references with an explicit iterative
+ * worklist before sweeping unreachable objects (including cycles).  Backing
+ * buffers (arrays, maps, sets, objects, closures, generators, ...) report
+ * their byte sizes so large allocations also drive the collection threshold.
+ * The collector is compatible with ASan/UBSan.
  */
 
 #include "tsp_runtime.h"
@@ -46,6 +49,14 @@ void tsp_gc_add_root(TspValue *slots, size_t count) {
   (void)count;
 }
 
+void tsp_gc_account_bytes(size_t bytes) {
+  (void)bytes;
+}
+
+void tsp_gc_release_bytes(size_t bytes) {
+  (void)bytes;
+}
+
 #else
 
 extern bool tsp_pending_error_flag;
@@ -56,152 +67,200 @@ typedef struct {
   size_t count;
 } TspRootRange;
 
+typedef struct {
+  TspHeader **items;
+  size_t count;
+  size_t capacity;
+} TspGcWorklist;
+
 static TspHeader *tsp_gc_objects = NULL;
 static size_t tsp_gc_object_count = 0;
 static size_t tsp_gc_threshold = 1024;
 static size_t tsp_gc_allocations = 0;
+static size_t tsp_gc_bytes_allocated = 0;
+static size_t tsp_gc_byte_threshold = 256u * 1024u;
 static bool tsp_gc_ready = false;
 static TspRootFrame *tsp_gc_roots = NULL;
 static TspRootRange *tsp_gc_global_roots = NULL;
 static size_t tsp_gc_global_root_count = 0;
 static size_t tsp_gc_global_root_capacity = 0;
 
-static void tsp_gc_mark_obj(TspHeader *header);
+void tsp_gc_account_bytes(size_t bytes) {
+  if (bytes > SIZE_MAX - tsp_gc_bytes_allocated) {
+    tsp_trap("garbage collector byte accounting overflow");
+  }
+  tsp_gc_bytes_allocated += bytes;
+}
 
-static void tsp_gc_mark_value(TspValue value) {
-  if (value.tag == TSP_VAL_OBJ && value.as.obj != NULL) {
-    tsp_gc_mark_obj(value.as.obj);
+void tsp_gc_release_bytes(size_t bytes) {
+  if (bytes >= tsp_gc_bytes_allocated) {
+    tsp_gc_bytes_allocated = 0;
+  } else {
+    tsp_gc_bytes_allocated -= bytes;
   }
 }
 
-static void tsp_gc_mark_obj(TspHeader *header) {
+static void tsp_gc_worklist_push(TspGcWorklist *work, TspHeader *header) {
   if (header == NULL || header->gc_mark != 0) {
     return;
   }
   header->gc_mark = 1;
+  if (work->count == work->capacity) {
+    size_t next_capacity = work->capacity == 0 ? 256u : work->capacity;
+    if (next_capacity > SIZE_MAX / 2u / sizeof(TspHeader *)) {
+      tsp_trap("garbage collector worklist overflow");
+    }
+    next_capacity *= 2u;
+    TspHeader **next = (TspHeader **)realloc(
+        work->items, next_capacity * sizeof(TspHeader *));
+    if (next == NULL) {
+      tsp_trap("out of memory");
+    }
+    work->items = next;
+    work->capacity = next_capacity;
+  }
+  work->items[work->count++] = header;
+}
+
+static void tsp_gc_worklist_value(TspGcWorklist *work, TspValue value) {
+  if (value.tag == TSP_VAL_OBJ && value.as.obj != NULL) {
+    tsp_gc_worklist_push(work, value.as.obj);
+  }
+}
+
+/* Enqueues every direct child of `header`; never recurses on the C stack. */
+static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
   switch (header->kind) {
     case TSP_OBJ_STRING:
       break;
     case TSP_OBJ_ARRAY: {
       TspArray *array = (TspArray *)header;
       for (uint32_t i = 0; i < array->length; i++) {
-        tsp_gc_mark_value(array->items[i]);
+        tsp_gc_worklist_value(work, array->items[i]);
       }
       break;
     }
     case TSP_OBJ_TUPLE: {
       TspTuple *tuple = (TspTuple *)header;
       for (uint32_t i = 0; i < tuple->length; i++) {
-        tsp_gc_mark_value(tuple->items[i]);
+        tsp_gc_worklist_value(work, tuple->items[i]);
       }
       break;
     }
     case TSP_OBJ_OBJECT: {
       TspObject *object = (TspObject *)header;
       for (uint32_t i = 0; i < object->field_count; i++) {
-        tsp_gc_mark_value(object->fields[i].value);
+        tsp_gc_worklist_value(work, object->fields[i].value);
       }
       for (uint32_t i = 0; i < object->bound_count; i++) {
-        tsp_gc_mark_obj((TspHeader *)object->bound_cache[i]);
+        tsp_gc_worklist_push(work, (TspHeader *)object->bound_cache[i]);
       }
       break;
     }
     case TSP_OBJ_ENUM: {
       TspEnum *enumeration = (TspEnum *)header;
       for (uint32_t i = 0; i < enumeration->payload_count; i++) {
-        tsp_gc_mark_value(enumeration->payload[i]);
+        tsp_gc_worklist_value(work, enumeration->payload[i]);
       }
       break;
     }
     case TSP_OBJ_CLOSURE: {
       TspClosure *closure = (TspClosure *)header;
       for (uint32_t i = 0; i < closure->capture_count; i++) {
-        tsp_gc_mark_value(closure->captures[i]);
+        tsp_gc_worklist_value(work, closure->captures[i]);
       }
       break;
     }
     case TSP_OBJ_BOX: {
       TspBox *box = (TspBox *)header;
-      tsp_gc_mark_value(box->value);
+      tsp_gc_worklist_value(work, box->value);
       break;
     }
     case TSP_OBJ_BOUND_METHOD: {
       TspBoundMethod *bound = (TspBoundMethod *)header;
-      tsp_gc_mark_value(bound->receiver);
+      tsp_gc_worklist_value(work, bound->receiver);
       break;
     }
     case TSP_OBJ_ERROR: {
       TspError *error = (TspError *)header;
-      tsp_gc_mark_value(error->name);
-      tsp_gc_mark_value(error->message);
-      tsp_gc_mark_value(error->cause);
-      tsp_gc_mark_value(error->stack);
+      tsp_gc_worklist_value(work, error->name);
+      tsp_gc_worklist_value(work, error->message);
+      tsp_gc_worklist_value(work, error->cause);
+      tsp_gc_worklist_value(work, error->stack);
       break;
     }
     case TSP_OBJ_ITERATOR: {
       TspIterator *iterator = (TspIterator *)header;
-      tsp_gc_mark_value(iterator->source);
+      tsp_gc_worklist_value(work, iterator->source);
       break;
     }
     case TSP_OBJ_GENERATOR: {
       TspGenerator *generator = (TspGenerator *)header;
-      tsp_gc_mark_value(generator->self);
-      tsp_gc_mark_value(generator->sub_iter);
-      tsp_gc_mark_value(generator->return_value);
+      tsp_gc_worklist_value(work, generator->self);
+      tsp_gc_worklist_value(work, generator->sub_iter);
+      tsp_gc_worklist_value(work, generator->return_value);
       for (uint32_t i = 0; i < generator->slot_count; i++) {
-        tsp_gc_mark_value(generator->slots[i]);
+        tsp_gc_worklist_value(work, generator->slots[i]);
       }
       break;
     }
     case TSP_OBJ_PROMISE: {
       TspPromise *promise = (TspPromise *)header;
-      tsp_gc_mark_value(promise->value);
+      tsp_gc_worklist_value(work, promise->value);
       for (uint32_t i = 0; i < promise->all_count; i++) {
-        tsp_gc_mark_value(promise->all_values[i]);
+        tsp_gc_worklist_value(work, promise->all_values[i]);
       }
       TspPromiseReaction *reaction = promise->reactions_head;
       while (reaction != NULL) {
-        tsp_gc_mark_obj(&reaction->header);
+        tsp_gc_worklist_push(work, &reaction->header);
         reaction = reaction->next;
       }
       if (promise->pending_next != NULL) {
-        tsp_gc_mark_obj(&promise->pending_next->header);
+        tsp_gc_worklist_push(work, &promise->pending_next->header);
       }
       if (promise->unhandled_next != NULL) {
-        tsp_gc_mark_obj(&promise->unhandled_next->header);
+        tsp_gc_worklist_push(work, &promise->unhandled_next->header);
+      }
+      if (promise->unhandled_prev != NULL) {
+        tsp_gc_worklist_push(work, &promise->unhandled_prev->header);
       }
       break;
     }
     case TSP_OBJ_MAP: {
       TspMap *map = (TspMap *)header;
-      for (uint32_t i = 0; i < map->size; i++) {
-        tsp_gc_mark_value(map->entries[i].key);
-        tsp_gc_mark_value(map->entries[i].value);
+      for (uint32_t i = 0; i < map->count; i++) {
+        if (!map->entries[i].alive) {
+          continue;
+        }
+        tsp_gc_worklist_value(work, map->entries[i].key);
+        tsp_gc_worklist_value(work, map->entries[i].value);
       }
       break;
     }
     case TSP_OBJ_SET: {
       TspSet *set = (TspSet *)header;
-      for (uint32_t i = 0; i < set->size; i++) {
-        tsp_gc_mark_value(set->items[i]);
+      for (uint32_t i = 0; i < set->count; i++) {
+        if (set->items[i].alive) {
+          tsp_gc_worklist_value(work, set->items[i].value);
+        }
       }
       break;
     }
     case TSP_OBJ_REACTION: {
       TspPromiseReaction *reaction = (TspPromiseReaction *)header;
       if (reaction->child != NULL) {
-        tsp_gc_mark_obj(&reaction->child->header);
+        tsp_gc_worklist_push(work, &reaction->child->header);
       }
       if (reaction->aggregate != NULL) {
-        tsp_gc_mark_obj(&reaction->aggregate->header);
+        tsp_gc_worklist_push(work, &reaction->aggregate->header);
       }
-      tsp_gc_mark_value(reaction->on_fulfilled);
-      tsp_gc_mark_value(reaction->on_rejected);
-      tsp_gc_mark_value(reaction->callback);
-      tsp_gc_mark_value(reaction->source_value);
-      tsp_gc_mark_value(reaction->original_value);
+      tsp_gc_worklist_value(work, reaction->on_fulfilled);
+      tsp_gc_worklist_value(work, reaction->on_rejected);
+      tsp_gc_worklist_value(work, reaction->callback);
+      tsp_gc_worklist_value(work, reaction->source_value);
+      tsp_gc_worklist_value(work, reaction->original_value);
       if (reaction->next != NULL) {
-        tsp_gc_mark_obj(&reaction->next->header);
+        tsp_gc_worklist_push(work, &reaction->next->header);
       }
       break;
     }
@@ -211,36 +270,82 @@ static void tsp_gc_mark_obj(TspHeader *header) {
   }
 }
 
+static void tsp_gc_drain_worklist(TspGcWorklist *work) {
+  while (work->count > 0) {
+    TspHeader *header = work->items[--work->count];
+    tsp_gc_mark_obj(work, header);
+  }
+}
+
 static void tsp_gc_free_object(TspHeader *header) {
   switch (header->kind) {
-    case TSP_OBJ_ARRAY:
-      free(((TspArray *)header)->items);
+    case TSP_OBJ_STRING: {
+      TspString *string = (TspString *)header;
+      tsp_gc_release_bytes(string->byte_len);
       break;
-    case TSP_OBJ_TUPLE:
-      free(((TspTuple *)header)->items);
+    }
+    case TSP_OBJ_ARRAY: {
+      TspArray *array = (TspArray *)header;
+      tsp_gc_release_bytes(sizeof(TspValue) * (size_t)array->capacity);
+      free(array->items);
       break;
-    case TSP_OBJ_OBJECT:
-      free(((TspObject *)header)->fields);
-      free(((TspObject *)header)->bound_cache);
+    }
+    case TSP_OBJ_TUPLE: {
+      TspTuple *tuple = (TspTuple *)header;
+      tsp_gc_release_bytes(sizeof(TspValue) * (size_t)tuple->length);
+      free(tuple->items);
       break;
-    case TSP_OBJ_ENUM:
-      free(((TspEnum *)header)->payload);
+    }
+    case TSP_OBJ_OBJECT: {
+      TspObject *object = (TspObject *)header;
+      tsp_gc_release_bytes(sizeof(TspField) * (size_t)object->field_capacity);
+      free(object->fields);
+      tsp_gc_release_bytes(sizeof(TspBoundMethod *) *
+                           (size_t)object->bound_capacity);
+      free(object->bound_cache);
       break;
-    case TSP_OBJ_CLOSURE:
-      free(((TspClosure *)header)->captures);
+    }
+    case TSP_OBJ_ENUM: {
+      TspEnum *enumeration = (TspEnum *)header;
+      tsp_gc_release_bytes(sizeof(TspValue) *
+                           (size_t)enumeration->payload_count);
+      free(enumeration->payload);
       break;
-    case TSP_OBJ_MAP:
-      free(((TspMap *)header)->entries);
+    }
+    case TSP_OBJ_CLOSURE: {
+      TspClosure *closure = (TspClosure *)header;
+      tsp_gc_release_bytes(sizeof(TspValue) * (size_t)closure->capture_count);
+      free(closure->captures);
       break;
-    case TSP_OBJ_SET:
-      free(((TspSet *)header)->items);
+    }
+    case TSP_OBJ_MAP: {
+      TspMap *map = (TspMap *)header;
+      tsp_gc_release_bytes(sizeof(TspMapEntry) * (size_t)map->capacity);
+      free(map->entries);
+      tsp_gc_release_bytes(sizeof(uint32_t) * (size_t)map->index_capacity);
+      free(map->index);
       break;
-    case TSP_OBJ_PROMISE:
-      free(((TspPromise *)header)->all_values);
+    }
+    case TSP_OBJ_SET: {
+      TspSet *set = (TspSet *)header;
+      tsp_gc_release_bytes(sizeof(TspSetEntry) * (size_t)set->capacity);
+      free(set->items);
+      tsp_gc_release_bytes(sizeof(uint32_t) * (size_t)set->index_capacity);
+      free(set->index);
       break;
-    case TSP_OBJ_GENERATOR:
-      free(((TspGenerator *)header)->slots);
+    }
+    case TSP_OBJ_PROMISE: {
+      TspPromise *promise = (TspPromise *)header;
+      tsp_gc_release_bytes(sizeof(TspValue) * (size_t)promise->all_count);
+      free(promise->all_values);
       break;
+    }
+    case TSP_OBJ_GENERATOR: {
+      TspGenerator *generator = (TspGenerator *)header;
+      tsp_gc_release_bytes(sizeof(TspValue) * (size_t)generator->slot_count);
+      free(generator->slots);
+      break;
+    }
     default:
       break;
   }
@@ -252,20 +357,23 @@ void tsp_gc_collect(void) {
     return;
   }
 
+  TspGcWorklist work = {NULL, 0, 0};
   for (TspRootFrame *frame = tsp_gc_roots; frame != NULL; frame = frame->prev) {
     for (size_t i = 0; i < frame->count; i++) {
-      tsp_gc_mark_value(frame->slots[i]);
+      tsp_gc_worklist_value(&work, frame->slots[i]);
     }
   }
   for (size_t r = 0; r < tsp_gc_global_root_count; r++) {
     TspRootRange *range = &tsp_gc_global_roots[r];
     for (size_t i = 0; i < range->count; i++) {
-      tsp_gc_mark_value(range->slots[i]);
+      tsp_gc_worklist_value(&work, range->slots[i]);
     }
   }
   if (tsp_pending_error_flag) {
-    tsp_gc_mark_value(tsp_pending_error_value);
+    tsp_gc_worklist_value(&work, tsp_pending_error_value);
   }
+  tsp_gc_drain_worklist(&work);
+  free(work.items);
 
   TspHeader **link = &tsp_gc_objects;
   size_t live = 0;
@@ -281,9 +389,22 @@ void tsp_gc_collect(void) {
     }
   }
   tsp_gc_object_count = live;
-  tsp_gc_threshold = live * 2;
-  if (tsp_gc_threshold < 1024) {
-    tsp_gc_threshold = 1024;
+  if (live > SIZE_MAX / 2u) {
+    tsp_gc_threshold = SIZE_MAX;
+  } else {
+    tsp_gc_threshold = live * 2u;
+    if (tsp_gc_threshold < 1024u) {
+      tsp_gc_threshold = 1024u;
+    }
+  }
+  {
+    size_t bytes = tsp_gc_bytes_allocated;
+    const size_t minimum = 256u * 1024u;
+    if (bytes > (SIZE_MAX - minimum) / 2u) {
+      tsp_gc_byte_threshold = SIZE_MAX;
+    } else {
+      tsp_gc_byte_threshold = bytes * 2u + minimum;
+    }
   }
   tsp_gc_allocations = 0;
 }
@@ -298,6 +419,8 @@ static void tsp_gc_shutdown(void) {
   tsp_gc_objects = NULL;
   tsp_gc_object_count = 0;
   tsp_gc_allocations = 0;
+  tsp_gc_bytes_allocated = 0;
+  tsp_gc_byte_threshold = 256u * 1024u;
   free(tsp_gc_global_roots);
   tsp_gc_global_roots = NULL;
   tsp_gc_global_root_count = 0;
@@ -313,6 +436,8 @@ void tsp_gc_init(void) {
   tsp_gc_object_count = 0;
   tsp_gc_threshold = 1024;
   tsp_gc_allocations = 0;
+  tsp_gc_bytes_allocated = 0;
+  tsp_gc_byte_threshold = 256u * 1024u;
   tsp_gc_roots = NULL;
   tsp_gc_ready = true;
   atexit(tsp_gc_shutdown);
@@ -322,7 +447,8 @@ void *tsp_alloc(size_t size) {
   if (!tsp_gc_ready) {
     tsp_gc_init();
   }
-  if (tsp_gc_allocations >= tsp_gc_threshold) {
+  if (tsp_gc_allocations >= tsp_gc_threshold ||
+      tsp_gc_bytes_allocated >= tsp_gc_byte_threshold) {
     tsp_gc_collect();
   }
   size_t actual = size == 0 ? 1 : size;
@@ -347,16 +473,33 @@ void tsp_gc_push_roots(TspRootFrame *frame, TspValue *slots, size_t count) {
 }
 
 void tsp_gc_pop_roots(TspRootFrame *frame) {
+  if (frame == NULL) {
+    return;
+  }
   if (tsp_gc_roots == frame) {
     tsp_gc_roots = frame->prev;
+    return;
+  }
+  for (TspRootFrame *current = tsp_gc_roots; current != NULL;
+       current = current->prev) {
+    if (current->prev == frame) {
+      current->prev = frame->prev;
+      return;
+    }
   }
 }
 
 void tsp_gc_add_root(TspValue *slots, size_t count) {
   if (tsp_gc_global_root_count == tsp_gc_global_root_capacity) {
-    size_t next_capacity = tsp_gc_global_root_capacity == 0
-                               ? 16
-                               : tsp_gc_global_root_capacity * 2;
+    size_t next_capacity =
+        tsp_gc_global_root_capacity == 0 ? 16u : tsp_gc_global_root_capacity;
+    if (tsp_gc_global_root_capacity != 0 &&
+        next_capacity > SIZE_MAX / 2u / sizeof(TspRootRange)) {
+      tsp_trap("too many registered GC roots");
+    }
+    if (tsp_gc_global_root_capacity != 0) {
+      next_capacity *= 2u;
+    }
     TspRootRange *next = (TspRootRange *)realloc(
         tsp_gc_global_roots, next_capacity * sizeof(TspRootRange));
     if (next == NULL) {
