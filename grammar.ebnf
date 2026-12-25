@@ -1,638 +1,825 @@
 (*
-  TSP 形式化语法（EBNF）
+  TSP 形式化语法（ISO/IEC 14977 EBNF）
 
   本文件是 TSP 语言规范第 4 章“形式化语法（EBNF）”的唯一事实来源，
   对应 language-design.md 的 4.0–4.8 节。
 
   记号约定（4.0）：
-  - "::=" 定义产生式；"?"、"*"、"+" 分别表示可选、零次或多次、一次或多次重复；
-    "|" 表示选择；"( ... )" 表示分组；双引号包围终结符；说明性注释采用 EBNF 注释。
+  - 本文件采用标准 ISO/IEC 14977 EBNF 记号。
+  - "=" 定义产生式，每条产生式以 ";" 结束。
+  - 连接使用 ","，选择使用 "|"。
+  - "[ ... ]" 表示可选；"{ ... }" 表示零次或多次重复；"( ... )" 表示分组。
+  - ISO/IEC 14977 没有后缀 "+" 运算符；一次或多次重复写成 X , { X }。
+  - 终结符用双引号或单引号包围；ISO 终结符字符串不使用反斜杠转义。
+  - 说明性注释采用 ISO/IEC 14977 的圆括号加星号注释定界符。
+  - 不可打印字符与字符类约束采用 ? ... ? 特殊序列。
   - EOS 表示语句或声明结束：既可以是显式分号 ";"，也可以由换行触发的自动分号插入产生；
     在块右花括号 "}" 前及 EOF 处，若当前产生式需要结束符，同样插入 EOS。
-  - [no LineTerminator here] 是约束标记，不是可选的 EBNF 运算符。它出现在以下位置：
+  - ? no LineTerminator here ? 是特殊序列约束标记，不是可选语法。它出现在以下位置：
     (1) return、break、continue、yield 与其可选操作数或标签之间；
     (2) 后缀 "++" / "--" 与其操作数之间；
     (3) 箭头函数的参数与 "=>" 之间；
     (4) 调用表达式末尾与尾随闭包 "{" 之间。
-  - 全局不允许尾随逗号。除空位语法外，列表使用 X ( "," X )*，可空列表使用
-    ( X ( "," X )* )?；ArrayLiteral 与 ArrayPattern 中的连续逗号仅用于表示空位，
+  - 全局不允许尾随逗号。除空位语法外，列表使用 X , { "," , X }，可空列表使用
+    [ X , { "," , X } ]；ArrayLiteral 与 ArrayPattern 中的连续逗号仅用于表示空位，
     末尾不得出现逗号。
   - 本文件只描述 language-design.md 第 1 章已经确定的语法；第 1 章已删除的语法
     不进入这些产生式。
 *)
 
 (* === 4.0 结束符 EOS === *)
-EOS ::= ";" | (* ASI / before "}" / EOF *)
+
+EOS = ";"
+    | ? ASI or before "}" or EOF ? ;
 
 (* === 4.1 词法规则（Lexical Grammar） === *)
 
-EOF ::= (* 输入结束 *)
+EOF = ? end of input ? ;
 
-WhiteSpace ::= "\u0009" | "\u000B" | "\u000C" | "\u0020" | "\u00A0" | "\uFEFF"
-LineTerminator ::= "\n" | "\r" | "\r\n" | "\u2028" | "\u2029"
+WhiteSpace = ? U+0009 ?
+           | ? U+000B ?
+           | ? U+000C ?
+           | " "
+           | ? U+00A0 ?
+           | ? U+FEFF ? ;
 
-Comment ::= LineComment | DocComment | BlockComment
-LineComment ::= "//" LineCommentCharacter* ( LineTerminator | EOF )
-DocComment ::= "/**" BlockCommentCharacter* "*/"
-BlockComment ::= "/*" BlockCommentCharacter* "*/"
-LineCommentCharacter ::= (* 除 LineTerminator 外的任意字符 *)
-BlockCommentCharacter ::= (* 不构成 "*/" 的任意字符 *)
+LineTerminator = ? U+000A ?
+               | ? U+000D ?
+               | ? U+000D U+000A ?
+               | ? U+2028 ?
+               | ? U+2029 ? ;
+
+Comment = LineComment
+        | DocComment
+        | BlockComment ;
+
+LineComment = "//" , { LineCommentCharacter } , ( LineTerminator | EOF ) ;
+
+DocComment = "/**" , { BlockCommentCharacter } , "*/" ;
+
+BlockComment = "/*" , { BlockCommentCharacter } , "*/" ;
+
+LineCommentCharacter = ? any character except LineTerminator ? ;
+
+BlockCommentCharacter = ? any character sequence not forming "*/" ? ;
+
 (* 块注释中的换行参与 ASI 与其他依赖换行的语法判断；注释不嵌套。 *)
 
-Identifier ::= IdentifierName
-IdentifierName ::= IdentifierStart IdentifierPart*
-IdentifierStart ::= UnicodeIDStart | "$" | "_"
-IdentifierPart ::= UnicodeIDContinue | "$" | "\u200C" | "\u200D"
-UnicodeIDStart ::= (* Unicode ID_Start *)
-UnicodeIDContinue ::= (* Unicode ID_Continue *)
+Identifier = IdentifierName ;
 
-Keyword ::= "abstract" | "annotation" | "as" | "async" | "await" | "break"
-          | "catch" | "class" | "const" | "constructor" | "continue"
-          | "declare" | "default" | "do" | "else" | "enum" | "export"
-          | "extends" | "false" | "finally" | "for" | "from" | "function"
-          | "get" | "global" | "if" | "implements" | "import" | "in"
-          | "infer" | "instanceof" | "interface" | "let" | "macro" | "match"
-          | "namespace" | "never" | "new" | "null" | "of" | "private"
-          | "protected" | "public" | "quote" | "readonly" | "return"
-          | "set" | "static" | "super" | "this" | "true" | "try" | "type"
-          | "typeof" | "undefined" | "unknown" | "using" | "void" | "while"
-          | "yield"
+IdentifierName = IdentifierStart , { IdentifierPart } ;
 
-ReservedKeyword ::= "await" | "break" | "catch" | "class" | "const"
-                  | "continue" | "default" | "do" | "else" | "enum"
-                  | "export" | "extends" | "false" | "finally" | "for"
-                  | "function" | "if" | "implements" | "import" | "in"
-                  | "instanceof" | "interface" | "let" | "never" | "new"
-                  | "null" | "private" | "protected" | "public" | "return"
-                  | "static" | "super" | "this" | "true" | "try" | "typeof"
-                  | "undefined" | "unknown" | "void" | "while" | "yield"
+IdentifierStart = UnicodeIDStart
+                | "$"
+                | "_" ;
+
+IdentifierPart = UnicodeIDContinue
+               | "$"
+               | ? U+200C ?
+               | ? U+200D ? ;
+
+UnicodeIDStart = ? Unicode ID_Start ? ;
+
+UnicodeIDContinue = ? Unicode ID_Continue ? ;
+
+Keyword = "abstract"
+        | "annotation"
+        | "as"
+        | "async"
+        | "await"
+        | "break"
+        | "catch"
+        | "class"
+        | "const"
+        | "constructor"
+        | "continue"
+        | "declare"
+        | "default"
+        | "do"
+        | "else"
+        | "enum"
+        | "export"
+        | "extends"
+        | "false"
+        | "finally"
+        | "for"
+        | "from"
+        | "function"
+        | "get"
+        | "global"
+        | "if"
+        | "implements"
+        | "import"
+        | "in"
+        | "infer"
+        | "instanceof"
+        | "interface"
+        | "let"
+        | "macro"
+        | "match"
+        | "namespace"
+        | "never"
+        | "new"
+        | "null"
+        | "of"
+        | "private"
+        | "protected"
+        | "public"
+        | "quote"
+        | "readonly"
+        | "return"
+        | "set"
+        | "static"
+        | "super"
+        | "this"
+        | "true"
+        | "try"
+        | "type"
+        | "typeof"
+        | "undefined"
+        | "unknown"
+        | "using"
+        | "void"
+        | "while"
+        | "yield" ;
+
+ReservedKeyword = "await"
+                | "break"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "default"
+                | "do"
+                | "else"
+                | "enum"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "function"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "interface"
+                | "let"
+                | "never"
+                | "new"
+                | "null"
+                | "private"
+                | "protected"
+                | "public"
+                | "return"
+                | "static"
+                | "super"
+                | "this"
+                | "true"
+                | "try"
+                | "typeof"
+                | "undefined"
+                | "unknown"
+                | "void"
+                | "while"
+                | "yield" ;
 
 (* Identifier 不得等于 ReservedKeyword；IdentifierName 表示任意标识符拼写，其中保留字
    仅在 MemberName 位置（类/接口成员名与点号属性访问）可用；Keyword 中其余上下文
    关键字（如 get、set、from、as、type、match 等）在非语法位置可作为 Identifier。 *)
 
-MemberName ::= IdentifierName
+MemberName = IdentifierName ;
+
 (* 类/接口成员名及点号属性访问允许任意标识符名，包括保留字如 catch、finally、
    implements、extends、default 等，与 TypeScript/JavaScript 一致；普通声明名与
    变量名仍使用 Identifier，不得为 ReservedKeyword。 *)
 
-IntLiteral ::= "0" ( ( "x" | "X" ) HexDigit ( "_"? HexDigit )*
-                    | ( "o" | "O" ) OctalDigit ( "_"? OctalDigit )*
-                    | ( "b" | "B" ) BinaryDigit ( "_"? BinaryDigit )* )?
-             | NonZeroDigit ( "_"? Digit )*
+IntLiteral = "0" , [ ( "x" | "X" ) , HexDigit , { [ "_" ] , HexDigit } | ( "o" | "O" ) , OctalDigit , { [ "_" ] , OctalDigit } | ( "b" | "B" ) , BinaryDigit , { [ "_" ] , BinaryDigit } ]
+           | NonZeroDigit , { [ "_" ] , Digit } ;
+
 (* 无大整数字面量后缀。 *)
 
-Digit ::= "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
-NonZeroDigit ::= "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
-HexDigit ::= Digit | "a" | "b" | "c" | "d" | "e" | "f"
-           | "A" | "B" | "C" | "D" | "E" | "F"
-OctalDigit ::= "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7"
-BinaryDigit ::= "0" | "1"
+Digit = "0"
+      | "1"
+      | "2"
+      | "3"
+      | "4"
+      | "5"
+      | "6"
+      | "7"
+      | "8"
+      | "9" ;
 
-DecimalDigits ::= Digit ( "_"? Digit )*
-FloatLiteral ::= DecimalDigits "." DecimalDigits? Exponent?
-               | "." DecimalDigits Exponent?
-               | DecimalDigits Exponent
-Exponent ::= ( "e" | "E" ) ( "+" | "-" )? DecimalDigits
+NonZeroDigit = "1"
+             | "2"
+             | "3"
+             | "4"
+             | "5"
+             | "6"
+             | "7"
+             | "8"
+             | "9" ;
 
-StringLiteral ::= '"' StringCharacter* '"' | "'" StringCharacter* "'"
-StringCharacter ::= EscapeSequence
-                  | (* 除引号、反斜杠与 LineTerminator 外的字符 *)
-EscapeSequence ::= "\\" ( "b" | "f" | "n" | "r" | "t" | "v" | "0"
-                        | "'" | '"' | "\\"
-                        | "x" HexDigit HexDigit
-                        | "u" HexDigit HexDigit HexDigit HexDigit
-                        | "u" "{" HexDigit+ "}" )
+HexDigit = Digit
+         | "a"
+         | "b"
+         | "c"
+         | "d"
+         | "e"
+         | "f"
+         | "A"
+         | "B"
+         | "C"
+         | "D"
+         | "E"
+         | "F" ;
 
-BooleanLiteral ::= "true" | "false"
-NullLiteral ::= "null"
-UndefinedLiteral ::= "undefined"
+OctalDigit = "0"
+           | "1"
+           | "2"
+           | "3"
+           | "4"
+           | "5"
+           | "6"
+           | "7" ;
 
-RegExpLiteral ::= "/" RegExpBody "/" RegExpFlags?
-RegExpBody ::= (* 非空序列，允许转义与字符类，不含未转义的 "/" 或 LineTerminator *)
-RegExpFlags ::= RegExpFlag*
-RegExpFlag ::= "d" | "g" | "i" | "m" | "s" | "u" | "v" | "y"
+BinaryDigit = "0"
+            | "1" ;
+
+DecimalDigits = Digit , { [ "_" ] , Digit } ;
+
+FloatLiteral = DecimalDigits , "." , [ DecimalDigits ] , [ Exponent ]
+             | "." , DecimalDigits , [ Exponent ]
+             | DecimalDigits , Exponent ;
+
+Exponent = ( "e" | "E" ) , [ "+" | "-" ] , DecimalDigits ;
+
+StringLiteral = '"' , { StringCharacter } , '"'
+              | "'" , { StringCharacter } , "'" ;
+
+StringCharacter = EscapeSequence
+                | ? any character except quotes backslash or LineTerminator ? ;
+
+EscapeSequence = '\' , ( "b" | "f" | "n" | "r" | "t" | "v" | "0" | "'" | '"' | '\' | "x" , HexDigit , HexDigit | "u" , HexDigit , HexDigit , HexDigit , HexDigit | "u" , "{" , HexDigit , { HexDigit } , "}" ) ;
+
+BooleanLiteral = "true"
+               | "false" ;
+
+NullLiteral = "null" ;
+
+UndefinedLiteral = "undefined" ;
+
+RegExpLiteral = "/" , RegExpBody , "/" , [ RegExpFlags ] ;
+
+RegExpBody = ? non-empty sequence allowing escapes and character classes excluding unescaped "/" or LineTerminator ? ;
+
+RegExpFlags = { RegExpFlag } ;
+
+RegExpFlag = "d"
+           | "g"
+           | "i"
+           | "m"
+           | "s"
+           | "u"
+           | "v"
+           | "y" ;
+
 (* 正则字面量与除法由词法上下文区分。 *)
 
-TemplateLiteral ::= "`" TemplatePart* "`"
-TemplatePart ::= TemplateCharacters | Interpolation
-TemplateCharacters ::= TemplateCharacter+
-TemplateCharacter ::= EscapeSequence
-                    | (* 除 "`"、"\\" 与 "${" 外的字符 *)
-Interpolation ::= "${" ( "..." )? Expression "}"
+TemplateLiteral = "`" , { TemplatePart } , "`" ;
+
+TemplatePart = TemplateCharacters
+             | Interpolation ;
+
+TemplateCharacters = TemplateCharacter , { TemplateCharacter } ;
+
+TemplateCharacter = EscapeSequence
+                  | ? any character except backtick backslash or "${" ? ;
+
+Interpolation = "${" , [ "..." ] , Expression , "}" ;
+
 (* Interpolation.isSpread 仅在 QuoteExpression 中允许；TemplateLiteral 中不得出现 "..."。 *)
 
 (* === 4.2 模块与程序（Modules） === *)
 
-SourceFile ::= ModuleItem* EOF
-ModuleItem ::= ImportDeclaration
-             | ExportDeclaration
-             | ExportDefaultDeclaration
-             | Statement
+SourceFile = { ModuleItem } , EOF ;
 
-ImportDeclaration ::= Annotation* "import"
-                      ( StringLiteral
-                      | "type"? ImportClause "from" StringLiteral ) EOS
-ImportClause ::= DefaultImport ( "," ( NamespaceImport | NamedImports ) )?
-               | NamespaceImport
-               | NamedImports
-DefaultImport ::= Identifier
-NamespaceImport ::= "*" "as" Identifier
-NamedImports ::= "{" ( ImportSpecifier ( "," ImportSpecifier )* )? "}"
-ImportSpecifier ::= "type"? Identifier ( "as" Identifier )?
+ModuleItem = ImportDeclaration
+           | ExportDeclaration
+           | ExportDefaultDeclaration
+           | Statement ;
 
-ExportDeclaration ::= Annotation* "export" "type"?
-                      ( NamedExports ( "from" StringLiteral )?
-                      | "*" ( "as" Identifier )? "from" StringLiteral ) EOS
-NamedExports ::= "{" ( ExportSpecifier ( "," ExportSpecifier )* )? "}"
-ExportSpecifier ::= "type"? Identifier ( "as" Identifier )?
+ImportDeclaration = { Annotation } , "import" , ( StringLiteral | [ "type" ] , ImportClause , "from" , StringLiteral ) , EOS ;
 
-ExportDefaultDeclaration ::= Annotation* "export" "default" Expression EOS
+ImportClause = DefaultImport , [ "," , ( NamespaceImport | NamedImports ) ]
+             | NamespaceImport
+             | NamedImports ;
+
+DefaultImport = Identifier ;
+
+NamespaceImport = "*" , "as" , Identifier ;
+
+NamedImports = "{" , [ ImportSpecifier , { "," , ImportSpecifier } ] , "}" ;
+
+ImportSpecifier = [ "type" ] , Identifier , [ "as" , Identifier ] ;
+
+ExportDeclaration = { Annotation } , "export" , [ "type" ] , ( NamedExports , [ "from" , StringLiteral ] | "*" , [ "as" , Identifier ] , "from" , StringLiteral ) , EOS ;
+
+NamedExports = "{" , [ ExportSpecifier , { "," , ExportSpecifier } ] , "}" ;
+
+ExportSpecifier = [ "type" ] , Identifier , [ "as" , Identifier ] ;
+
+ExportDefaultDeclaration = { Annotation } , "export" , "default" , Expression , EOS ;
+
 (* export default class/function 由 ClassDeclaration / FunctionDeclaration 的
    isDefaultExport 修饰表达；匿名默认函数仍是 FunctionDeclaration。 *)
 
 (* === 4.3 声明（Declarations） === *)
 
-Declaration ::= ClassDeclaration
-              | InterfaceDeclaration
-              | EnumDeclaration
-              | TypeDeclaration
-              | FunctionDeclaration
-              | NamespaceDeclaration
-              | AnnotationDeclaration
-              | MacroDeclaration
-              | DeclareGlobalDeclaration
+Declaration = ClassDeclaration
+            | InterfaceDeclaration
+            | EnumDeclaration
+            | TypeDeclaration
+            | FunctionDeclaration
+            | NamespaceDeclaration
+            | AnnotationDeclaration
+            | MacroDeclaration
+            | DeclareGlobalDeclaration ;
 
-Annotation ::= "@" Identifier ( "." Identifier )*
-               ( "(" ( Argument ( "," Argument )* )? ")" )?
+Annotation = "@" , Identifier , { "." , Identifier } , [ "(" , [ Argument , { "," , Argument } ] , ")" ] ;
 
-TypeParameters ::= "<" TypeParameter ( "," TypeParameter )* ">"
-TypeParameter ::= Identifier ( "extends" TypeNode )? ( "=" TypeNode )?
+TypeParameters = "<" , TypeParameter , { "," , TypeParameter } , ">" ;
 
-ParameterList ::= "(" ( Parameter ( "," Parameter )* )? ")"
-Parameter ::= Annotation* AccessModifier? "readonly"? "..."?
-              BindingPattern "?"? ( ":" TypeNode )? ( "=" Expression )?
+TypeParameter = Identifier , [ "extends" , TypeNode ] , [ "=" , TypeNode ] ;
+
+ParameterList = "(" , [ Parameter , { "," , Parameter } ] , ")" ;
+
+Parameter = { Annotation } , [ AccessModifier ] , [ "readonly" ] , [ "..." ] , BindingPattern , [ "?" ] , [ ":" , TypeNode ] , [ "=" , Expression ] ;
+
 (* 剩余参数不得同时带 "?" 或默认值；访问修饰符仅用于构造器参数属性。 *)
 
-ExportModifier ::= "export" "default"?
+ExportModifier = "export" , [ "default" ] ;
 
-ClassDeclaration ::= Annotation* ExportModifier? "abstract"? "class" Identifier?
-                     TypeParameters?
-                     ( "extends" TypeReference )?
-                     ( "implements" TypeNode ( "," TypeNode )* )?
-                     "{" ClassMember* "}"
+ClassDeclaration = { Annotation } , [ ExportModifier ] , [ "abstract" ] , "class" , [ Identifier ] , [ TypeParameters ] , [ "extends" , TypeReference ] , [ "implements" , TypeNode , { "," , TypeNode } ] , "{" , { ClassMember } , "}" ;
+
 (* Identifier 仅在 export default class 时可省略。 *)
 
-InterfaceDeclaration ::= Annotation* "export"? "interface" Identifier
-                         TypeParameters?
-                         ( "extends" TypeNode ( "," TypeNode )* )?
-                         "{" InterfaceMember* "}"
+InterfaceDeclaration = { Annotation } , [ "export" ] , "interface" , Identifier , [ TypeParameters ] , [ "extends" , TypeNode , { "," , TypeNode } ] , "{" , { InterfaceMember } , "}" ;
 
-EnumDeclaration ::= Annotation* "export"? "enum" Identifier TypeParameters?
-                    "{" ( ConstantEnumMemberList | TaggedEnumMemberList )? "}"
-ConstantEnumMemberList ::= ConstantEnumMember ( "," ConstantEnumMember )*
-ConstantEnumMember ::= Identifier
-                       ( "=" ( "-"? IntLiteral | StringLiteral ) )?
-TaggedEnumMemberList ::= TaggedEnumMember ( "," TaggedEnumMember )*
-TaggedEnumMember ::= Identifier ParameterList
+EnumDeclaration = { Annotation } , [ "export" ] , "enum" , Identifier , [ TypeParameters ] , "{" , [ ConstantEnumMemberList | TaggedEnumMemberList ] , "}" ;
+
+ConstantEnumMemberList = ConstantEnumMember , { "," , ConstantEnumMember } ;
+
+ConstantEnumMember = Identifier , [ "=" , ( [ "-" ] , IntLiteral | StringLiteral ) ] ;
+
+TaggedEnumMemberList = TaggedEnumMember , { "," , TaggedEnumMember } ;
+
+TaggedEnumMember = Identifier , ParameterList ;
+
 (* AST 中 ConstantEnumMember 与 TaggedEnumMember 均实现为 EnumMember；两种成员列表
    不得在同一 enum 中混用；带标签成员必须带括号，包括无数据成员。 *)
 
-TypeDeclaration ::= Annotation* "export"? "type" Identifier TypeParameters?
-                    ( ":" TypeNode )? TypeBlock
+TypeDeclaration = { Annotation } , [ "export" ] , "type" , Identifier , [ TypeParameters ] , [ ":" , TypeNode ] , TypeBlock ;
+
 (* 类型计算块；纯类型别名见 4.5 的 TypeStatement。 *)
 
-FunctionDeclaration ::= Annotation* ExportModifier? "async"? "function" "*"?
-                        Identifier? TypeParameters? ParameterList
-                        ( ":" TypeNode )? ( BlockStatement | EOS )
+FunctionDeclaration = { Annotation } , [ ExportModifier ] , [ "async" ] , "function" , [ "*" ] , [ Identifier ] , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
+
 (* Identifier 仅可因 export default function 省略；.d.tsp 中可省略函数体。 *)
 
-NamespaceItem ::= ImportDeclaration | ExportDeclaration | Statement
-NamespaceDeclaration ::= Annotation* "export"? "namespace"
-                         Identifier ( "." Identifier )*
-                         "{" NamespaceItem* "}"
+NamespaceItem = ImportDeclaration
+              | ExportDeclaration
+              | Statement ;
+
+NamespaceDeclaration = { Annotation } , [ "export" ] , "namespace" , Identifier , { "." , Identifier } , "{" , { NamespaceItem } , "}" ;
+
 (* A.B 形式按嵌套 NamespaceDeclaration 归一化。 *)
 
-AnnotationDeclaration ::= Annotation* "export"? "annotation" Identifier
-                          "{" ( "constructor" ParameterList ( "{" "}" | EOS ) )? "}"
+AnnotationDeclaration = { Annotation } , [ "export" ] , "annotation" , Identifier , "{" , [ "constructor" , ParameterList , ( "{" , "}" | EOS ) ] , "}" ;
+
 (* 注解声明至多包含一个构造器；.tsp 源码中注解构造器仅允许空体 "{}"，
    .d.tsp 声明文件中允许省略空体并以 EOS 结束。 *)
 
-MacroDeclaration ::= Annotation* "export"? "async"? "macro" Identifier
-                     TypeParameters? ParameterList
-                     ( ":" TypeNode )? ( BlockStatement | EOS )
+MacroDeclaration = { Annotation } , [ "export" ] , [ "async" ] , "macro" , Identifier , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
 
-DeclareGlobalDeclaration ::= "declare" "global" "{" Statement* "}"
+DeclareGlobalDeclaration = "declare" , "global" , "{" , { Statement } , "}" ;
 
 (* === 4.4 类与接口成员（Members） === *)
 
-AccessModifier ::= "public" | "protected" | "private"
+AccessModifier = "public"
+               | "protected"
+               | "private" ;
 
-ClassMember ::= ClassFieldDeclaration
-              | ClassMethodDeclaration
-              | ClassGetterDeclaration
-              | ClassSetterDeclaration
-              | ClassConstructorDeclaration
-              | StaticBlockDeclaration
+ClassMember = ClassFieldDeclaration
+            | ClassMethodDeclaration
+            | ClassGetterDeclaration
+            | ClassSetterDeclaration
+            | ClassConstructorDeclaration
+            | StaticBlockDeclaration ;
 
-ClassFieldDeclaration ::= Annotation* AccessModifier? "static"? "abstract"?
-                          "readonly"? MemberName "?"? ( ":" TypeNode )?
-                          ( "=" Expression )? EOS
+ClassFieldDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ "abstract" ] , [ "readonly" ] , MemberName , [ "?" ] , [ ":" , TypeNode ] , [ "=" , Expression ] , EOS ;
 
-ClassMethodDeclaration ::= Annotation* AccessModifier? "static"? "abstract"?
-                           "async"? "*"? MemberName "?"? TypeParameters?
-                           ParameterList ( ":" TypeNode )?
-                           ( BlockStatement | EOS )
+ClassMethodDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ "abstract" ] , [ "async" ] , [ "*" ] , MemberName , [ "?" ] , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
 
-ClassGetterDeclaration ::= Annotation* AccessModifier? "static"? "abstract"?
-                           "get" MemberName "(" ")" ( ":" TypeNode )?
-                           ( BlockStatement | EOS )
+ClassGetterDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ "abstract" ] , "get" , MemberName , "(" , ")" , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
 
-ClassSetterDeclaration ::= Annotation* AccessModifier? "static"? "abstract"?
-                           "set" MemberName "(" Parameter ")"
-                           ( BlockStatement | EOS )
+ClassSetterDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ "abstract" ] , "set" , MemberName , "(" , Parameter , ")" , ( BlockStatement | EOS ) ;
 
-ClassConstructorDeclaration ::= Annotation* AccessModifier? "constructor"
-                                ParameterList ( BlockStatement | EOS )
+ClassConstructorDeclaration = { Annotation } , [ AccessModifier ] , "constructor" , ParameterList , ( BlockStatement | EOS ) ;
 
-StaticBlockDeclaration ::= "static" "{" Statement* "}"
+StaticBlockDeclaration = "static" , "{" , { Statement } , "}" ;
 
-InterfaceMember ::= InterfaceFieldDeclaration
-                  | InterfaceMethodDeclaration
-                  | InterfaceGetterDeclaration
-                  | InterfaceSetterDeclaration
-                  | InterfaceCallSignature
-                  | InterfaceConstructSignature
+InterfaceMember = InterfaceFieldDeclaration
+                | InterfaceMethodDeclaration
+                | InterfaceGetterDeclaration
+                | InterfaceSetterDeclaration
+                | InterfaceCallSignature
+                | InterfaceConstructSignature ;
 
-InterfaceFieldDeclaration ::= Annotation* "readonly"? MemberName "?"?
-                              ":" TypeNode EOS
+InterfaceFieldDeclaration = { Annotation } , [ "readonly" ] , MemberName , [ "?" ] , ":" , TypeNode , EOS ;
 
-InterfaceMethodDeclaration ::= Annotation* "default"? MemberName "?"?
-                               TypeParameters? ParameterList
-                               ( ":" TypeNode )? ( BlockStatement | EOS )
+InterfaceMethodDeclaration = { Annotation } , [ "default" ] , MemberName , [ "?" ] , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
 
-InterfaceGetterDeclaration ::= Annotation* "default"? "get" MemberName
-                               "(" ")" ( ":" TypeNode )?
-                               ( BlockStatement | EOS )
+InterfaceGetterDeclaration = { Annotation } , [ "default" ] , "get" , MemberName , "(" , ")" , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
 
-InterfaceSetterDeclaration ::= Annotation* "default"? "set" MemberName
-                               "(" Parameter ")" ( BlockStatement | EOS )
+InterfaceSetterDeclaration = { Annotation } , [ "default" ] , "set" , MemberName , "(" , Parameter , ")" , ( BlockStatement | EOS ) ;
 
-InterfaceCallSignature ::= Annotation* TypeParameters? ParameterList
-                           ( ":" TypeNode )? EOS
+InterfaceCallSignature = { Annotation } , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , EOS ;
 
-InterfaceConstructSignature ::= Annotation* "new" TypeParameters?
-                                ParameterList ( ":" TypeNode )? EOS
+InterfaceConstructSignature = { Annotation } , "new" , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , EOS ;
+
 (* "default"? 仅用于 .d.tsp 中带默认实现的方法与访问器；普通源码以是否存在
    BlockStatement 区分抽象成员与默认成员。 *)
 
 (* === 4.5 语句（Statements） === *)
 
-Statement ::= Annotation*
-              ( BlockStatement
-              | VariableStatement
-              | TypeStatement
-              | IfStatement
-              | IterationStatement
-              | ReturnStatement
-              | BreakStatement
-              | ContinueStatement
-              | TryStatement
-              | ExpressionStatement )
-            | Declaration
+Statement = { Annotation } , ( BlockStatement | VariableStatement | TypeStatement | IfStatement | IterationStatement | ReturnStatement | BreakStatement | ContinueStatement | TryStatement | ExpressionStatement )
+          | Declaration ;
+
 (* 普通语句允许前置宏注解；Declaration 自身已携带前置 Annotation*。 *)
 
-BlockStatement ::= "{" Statement* "}"
+BlockStatement = "{" , { Statement } , "}" ;
 
-VariableStatement ::= "export"? "await"? ( "let" | "const" | "using" )
-                      BindingPattern ( ":" TypeNode )? ( "=" Expression )? EOS
+VariableStatement = [ "export" ] , [ "await" ] , ( "let" | "const" | "using" ) , BindingPattern , [ ":" , TypeNode ] , [ "=" , Expression ] , EOS ;
+
 (* "await" 仅与 using 组合；using 不接受解构。 *)
 
-TypeStatement ::= "export"? "type" Identifier TypeParameters?
-                  "=" TypeNode EOS
+TypeStatement = [ "export" ] , "type" , Identifier , [ TypeParameters ] , "=" , TypeNode , EOS ;
+
 (* 单行局部类型别名；TypeBlock 内禁止 export 与嵌套 TypeBlock。 *)
 
-IfStatement ::= "if" "(" Expression ")" Statement
-                ( "else" Statement )?
+IfStatement = "if" , "(" , Expression , ")" , Statement , [ "else" , Statement ] ;
 
-IterationStatement ::= ( Identifier ":" )?
-                       ( WhileStatement
-                       | DoWhileStatement
-                       | ForStatement
-                       | ForInStatement
-                       | ForOfStatement )
+IterationStatement = [ Identifier , ":" ] , ( WhileStatement | DoWhileStatement | ForStatement | ForInStatement | ForOfStatement ) ;
+
 (* 标签只能出现在上述五种循环之前，不能形成独立标签语句。 *)
 
-WhileStatement ::= "while" "(" Expression ")" Statement
+WhileStatement = "while" , "(" , Expression , ")" , Statement ;
 
-DoWhileStatement ::= "do" Statement "while" "(" Expression ")" EOS
+DoWhileStatement = "do" , Statement , "while" , "(" , Expression , ")" , EOS ;
 
-ForStatement ::= "for" "(" ForInitializer? ";"
-                 Expression? ";" Expression? ")" Statement
-ForInitializer ::= VariableDeclaration | Expression
-VariableDeclaration ::= ( "let" | "const" | "using" )
-                        BindingPattern ( ":" TypeNode )? ( "=" Expression )?
+ForStatement = "for" , "(" , [ ForInitializer ] , ";" , [ Expression ] , ";" , [ Expression ] , ")" , Statement ;
 
-ForInStatement ::= "for" "(" ( VariableDeclaration | LeftHandSideExpression )
-                   "in" Expression ")" Statement
+ForInitializer = VariableDeclaration
+               | Expression ;
 
-ForOfStatement ::= "for" "await"?
-                   "(" ( VariableDeclaration | LeftHandSideExpression )
-                   "of" Expression ")" Statement
+VariableDeclaration = ( "let" | "const" | "using" ) , BindingPattern , [ ":" , TypeNode ] , [ "=" , Expression ] ;
 
-ReturnStatement ::= "return" [no LineTerminator here]
-                    ( Expression | TypeNode )? EOS
+ForInStatement = "for" , "(" , ( VariableDeclaration | LeftHandSideExpression ) , "in" , Expression , ")" , Statement ;
+
+ForOfStatement = "for" , [ "await" ] , "(" , ( VariableDeclaration | LeftHandSideExpression ) , "of" , Expression , ")" , Statement ;
+
+ReturnStatement = "return" , ? no LineTerminator here ? , [ Expression | TypeNode ] , EOS ;
+
 (* 运行时函数返回 Expression；TypeBlock 中返回 TypeNode。 *)
 
-BreakStatement ::= "break" [no LineTerminator here] Identifier? EOS
+BreakStatement = "break" , ? no LineTerminator here ? , [ Identifier ] , EOS ;
 
-ContinueStatement ::= "continue" [no LineTerminator here] Identifier? EOS
+ContinueStatement = "continue" , ? no LineTerminator here ? , [ Identifier ] , EOS ;
 
-TryStatement ::= "try" BlockStatement
-                 ( CatchClause+ ( "finally" BlockStatement )?
-                 | "finally" BlockStatement )
+TryStatement = "try" , BlockStatement , ( CatchClause , { CatchClause } , [ "finally" , BlockStatement ] | "finally" , BlockStatement ) ;
 
-CatchClause ::= "catch" ( "(" Pattern ")" )?
-                ( "if" "(" Expression ")" )? BlockStatement
+CatchClause = "catch" , [ "(" , Pattern , ")" ] , [ "if" , "(" , Expression , ")" ] , BlockStatement ;
 
-ExpressionStatement ::= Expression EOS
+ExpressionStatement = Expression , EOS ;
 
 (* === 4.6 表达式与优先级（Expressions） === *)
 
-Expression ::= AssignmentExpression
+Expression = AssignmentExpression ;
 
-AssignmentExpression ::= YieldExpression
-                      | ArrowFunctionExpression
-                      | ConditionalExpression
-                      | LeftHandSideExpression AssignmentOperator AssignmentExpression
+AssignmentExpression = YieldExpression
+                     | ArrowFunctionExpression
+                     | ConditionalExpression
+                     | LeftHandSideExpression , AssignmentOperator , AssignmentExpression ;
 
-AssignmentOperator ::= "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
-                     | "<<=" | ">>=" | ">>>=" | "&=" | "|=" | "^="
-                     | "&&=" | "||=" | "??="
+AssignmentOperator = "="
+                   | "+="
+                   | "-="
+                   | "*="
+                   | "/="
+                   | "%="
+                   | "**="
+                   | "<<="
+                   | ">>="
+                   | ">>>="
+                   | "&="
+                   | "|="
+                   | "^="
+                   | "&&="
+                   | "||="
+                   | "??=" ;
 
 (* 除 instanceof / as 外，以下各二元运算层均生成 BinaryExpression；
    instanceof / as 分别生成 InstanceOfExpression / AsExpression。 *)
 
-ConditionalExpression ::= NullishCoalescingExpression
-                          ( "?" AssignmentExpression ":" AssignmentExpression )?
+ConditionalExpression = NullishCoalescingExpression , [ "?" , AssignmentExpression , ":" , AssignmentExpression ] ;
 
-NullishCoalescingExpression ::= LogicalOrExpression
-                                ( "??" LogicalOrExpression )*
+NullishCoalescingExpression = LogicalOrExpression , { "??" , LogicalOrExpression } ;
 
-LogicalOrExpression ::= LogicalAndExpression
-                        ( "||" LogicalAndExpression )*
+LogicalOrExpression = LogicalAndExpression , { "||" , LogicalAndExpression } ;
 
-LogicalAndExpression ::= BitwiseOrExpression
-                         ( "&&" BitwiseOrExpression )*
+LogicalAndExpression = BitwiseOrExpression , { "&&" , BitwiseOrExpression } ;
 
-BitwiseOrExpression ::= BitwiseXorExpression
-                        ( "|" BitwiseXorExpression )*
+BitwiseOrExpression = BitwiseXorExpression , { "|" , BitwiseXorExpression } ;
 
-BitwiseXorExpression ::= BitwiseAndExpression
-                         ( "^" BitwiseAndExpression )*
+BitwiseXorExpression = BitwiseAndExpression , { "^" , BitwiseAndExpression } ;
 
-BitwiseAndExpression ::= EqualityExpression
-                         ( "&" EqualityExpression )*
+BitwiseAndExpression = EqualityExpression , { "&" , EqualityExpression } ;
 
-EqualityExpression ::= RelationalExpression
-                       ( ( "==" | "!=" | "===" | "!==" )
-                         RelationalExpression )*
+EqualityExpression = RelationalExpression , { ( "==" | "!=" | "===" | "!==" ) , RelationalExpression } ;
+
 (* 相等层生成 BinaryExpression；BinaryOperator 为 Equal / NotEqual，
    isStrict 区分 "===" / "!==" 与 "==" / "!="。 *)
 
-RelationalExpression ::= ShiftExpression
-                         ( ( "<" | "<=" | ">" | ">=" ) ShiftExpression
-                         | "instanceof" TypeNode
-                         | "as" TypeNode )*
+RelationalExpression = ShiftExpression , { ( "<" | "<=" | ">" | ">=" ) , ShiftExpression | "instanceof" , TypeNode | "as" , TypeNode } ;
+
 (* "instanceof" 生成 InstanceOfExpression，"as" 生成 AsExpression；其余关系运算
    生成 BinaryExpression。 *)
 
-ShiftExpression ::= AdditiveExpression
-                    ( ( "<<" | ">>" | ">>>" ) AdditiveExpression )*
+ShiftExpression = AdditiveExpression , { ( "<<" | ">>" | ">>>" ) , AdditiveExpression } ;
 
-AdditiveExpression ::= MultiplicativeExpression
-                       ( ( "+" | "-" ) MultiplicativeExpression )*
+AdditiveExpression = MultiplicativeExpression , { ( "+" | "-" ) , MultiplicativeExpression } ;
 
-MultiplicativeExpression ::= ExponentiationExpression
-                             ( ( "*" | "/" | "%" )
-                               ExponentiationExpression )*
+MultiplicativeExpression = ExponentiationExpression , { ( "*" | "/" | "%" ) , ExponentiationExpression } ;
 
-ExponentiationExpression ::= UnaryExpression
-                             ( "**" ExponentiationExpression )?
+ExponentiationExpression = UnaryExpression , [ "**" , ExponentiationExpression ] ;
 
-UnaryExpression ::= ( "+" | "-" | "!" | "~" | "++" | "--" ) UnaryExpression
-                  | AwaitExpression
-                  | UpdateExpression
+UnaryExpression = ( "+" | "-" | "!" | "~" | "++" | "--" ) , UnaryExpression
+                | AwaitExpression
+                | UpdateExpression ;
+
 (* "new" 由 LeftHandSideExpression 中的 NewExpression 处理；前缀 "++" / "--"
    与后缀 UpdateExpression 均生成 UpdateExpression。 *)
 
-AwaitExpression ::= "await" UnaryExpression
+AwaitExpression = "await" , UnaryExpression ;
 
-UpdateExpression ::= LeftHandSideExpression
-                     ( [no LineTerminator here] ( "++" | "--" ) )?
+UpdateExpression = LeftHandSideExpression , [ ? no LineTerminator here ? , ( "++" | "--" ) ] ;
 
-LeftHandSideExpression ::= NewExpression PostfixSuffix*
+LeftHandSideExpression = NewExpression , { PostfixSuffix } ;
 
-PostfixSuffix ::= MemberSuffix
-                | CallSuffix
-                | TaggedTemplate
+PostfixSuffix = MemberSuffix
+              | CallSuffix
+              | TaggedTemplate ;
 
-NewExpression ::= MemberExpression
-                | "new" NewExpression TypeArguments?
-                  ( Arguments ( [no LineTerminator here] BlockStatement )?
-                  | [no LineTerminator here] BlockStatement )?
+NewExpression = MemberExpression
+              | "new" , NewExpression , [ TypeArguments ] , [ Arguments , [ ? no LineTerminator here ? , BlockStatement ] | ? no LineTerminator here ? , BlockStatement ] ;
+
 (* "new" 形式生成 isNew = true 的 CallExpression。 *)
 
-MemberExpression ::= PrimaryExpression MemberSuffix*
-IndexExpression ::= LeftHandSideExpression IndexAccess
-CallExpression ::= LeftHandSideExpression CallSuffix
+MemberExpression = PrimaryExpression , { MemberSuffix } ;
+
+IndexExpression = LeftHandSideExpression , IndexAccess ;
+
+CallExpression = LeftHandSideExpression , CallSuffix ;
+
 (* IndexExpression / CallExpression 给出 AST 节点视图；调用后的成员访问由
    PostfixSuffix 继续构造 MemberExpression；解析器按 PostfixSuffix 循环消去左递归。 *)
 
-MemberSuffix ::= MemberAccess | IndexAccess
-MemberAccess ::= "." MemberName
-               | "?." MemberName
-IndexAccess ::= "[" Expression "]"
-              | "?.[" Expression "]"
+MemberSuffix = MemberAccess
+             | IndexAccess ;
 
-CallSuffix ::= ( "?." )? TypeArguments? Arguments
-               ( [no LineTerminator here] BlockStatement )?
-             | TypeArguments? [no LineTerminator here] BlockStatement
+MemberAccess = "." , MemberName
+             | "?." , MemberName ;
+
+IndexAccess = "[" , Expression , "]"
+            | "?.[" , Expression , "]" ;
+
+CallSuffix = [ "?." ] , [ TypeArguments ] , Arguments , [ ? no LineTerminator here ? , BlockStatement ]
+           | [ TypeArguments ] , ? no LineTerminator here ? , BlockStatement ;
+
 (* 尾随闭包只允许一个，且作为该次调用的最后一个实参；无其他实参时可省略圆括号。 *)
 
-TaggedTemplate ::= TypeArguments? TemplateLiteral
+TaggedTemplate = [ TypeArguments ] , TemplateLiteral ;
+
 (* 后缀从左到右结合：MemberSuffix 生成 MemberExpression / IndexExpression，
    CallSuffix 生成 CallExpression，TaggedTemplate 生成带 getTag() 的
    TemplateLiteral；尾随闭包前的 "{" 不得与调用表达式末尾跨行。 *)
 
-Arguments ::= "(" ( Argument ( "," Argument )* )? ")"
-Argument ::= SpreadExpression | Expression
-SpreadExpression ::= "..." AssignmentExpression
+Arguments = "(" , [ Argument , { "," , Argument } ] , ")" ;
 
-PrimaryExpression ::= Literal
-                    | Identifier
-                    | ArrayLiteral
-                    | TemplateLiteral
-                    | ThisExpression
-                    | SuperExpression
-                    | ParenthesizedExpression
-                    | GeneratorFunctionExpression
-                    | MatchExpression
-                    | ImportExpression
-                    | QuoteExpression
+Argument = SpreadExpression
+         | Expression ;
 
-Literal ::= IntLiteral
-          | FloatLiteral
-          | StringLiteral
-          | BooleanLiteral
-          | RegExpLiteral
-          | NullLiteral
-          | UndefinedLiteral
+SpreadExpression = "..." , AssignmentExpression ;
 
-ArrayLiteral ::= "[" ( ","* ArrayElement ( ","+ ArrayElement )* )? "]"
-ArrayElement ::= SpreadExpression | Expression
+PrimaryExpression = Literal
+                  | Identifier
+                  | ArrayLiteral
+                  | TemplateLiteral
+                  | ThisExpression
+                  | SuperExpression
+                  | ParenthesizedExpression
+                  | GeneratorFunctionExpression
+                  | MatchExpression
+                  | ImportExpression
+                  | QuoteExpression ;
+
+Literal = IntLiteral
+        | FloatLiteral
+        | StringLiteral
+        | BooleanLiteral
+        | RegExpLiteral
+        | NullLiteral
+        | UndefinedLiteral ;
+
+ArrayLiteral = "[" , [ { "," } , ArrayElement , { "," , { "," } , ArrayElement } ] , "]" ;
+
+ArrayElement = SpreadExpression
+             | Expression ;
+
 (* 连续逗号表示空位；末尾不得出现尾随逗号。 *)
 
-ThisExpression ::= "this"
-SuperExpression ::= "super"
-ParenthesizedExpression ::= "(" Expression ")"
+ThisExpression = "this" ;
 
-GeneratorFunctionExpression ::= "async"? "function" "*" TypeParameters?
-                                ParameterList ( ":" TypeNode )? BlockStatement
+SuperExpression = "super" ;
 
-MatchExpression ::= "match" "(" Expression ")"
-                    "{" ( MatchArm ( "," MatchArm )* )? "}"
-MatchArm ::= Pattern Guard? "=>" MatchArmBody
-MatchArmBody ::= BlockStatement | Expression
-Guard ::= "if" "(" Expression ")"
+ParenthesizedExpression = "(" , Expression , ")" ;
 
-ImportExpression ::= "import" "(" StringLiteral ")"
+GeneratorFunctionExpression = [ "async" ] , "function" , "*" , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , BlockStatement ;
 
-QuoteExpression ::= "quote" "{" QuoteBody "}"
-QuoteBody ::= ( QuoteSyntax | Interpolation )*
-QuoteSyntax ::= (* 按当前类别解析的完整 TSP 语法片段；不得跨越未配对的 "{" 与 "}" *)
+MatchExpression = "match" , "(" , Expression , ")" , "{" , [ MatchArm , { "," , MatchArm } ] , "}" ;
 
-ArrowFunctionExpression ::= "async"?
-                            ( Identifier
-                            | TypeParameters? ParameterList ( ":" TypeNode )? )
-                            [no LineTerminator here] "=>" ArrowBody
-ArrowBody ::= BlockStatement | AssignmentExpression
+MatchArm = Pattern , [ Guard ] , "=>" , MatchArmBody ;
 
-YieldExpression ::= "yield" [no LineTerminator here]
-                    ( "*" AssignmentExpression
-                    | AssignmentExpression
-                    | TypeNode )?
+MatchArmBody = BlockStatement
+             | Expression ;
+
+Guard = "if" , "(" , Expression , ")" ;
+
+ImportExpression = "import" , "(" , StringLiteral , ")" ;
+
+QuoteExpression = "quote" , "{" , QuoteBody , "}" ;
+
+QuoteBody = { QuoteSyntax | Interpolation } ;
+
+QuoteSyntax = ? complete TSP syntax fragment parsed in the current category not crossing unmatched "{" or "}" ? ;
+
+ArrowFunctionExpression = [ "async" ] , ( Identifier | [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] ) , ? no LineTerminator here ? , "=>" , ArrowBody ;
+
+ArrowBody = BlockStatement
+          | AssignmentExpression ;
+
+YieldExpression = "yield" , ? no LineTerminator here ? , [ "*" , AssignmentExpression | AssignmentExpression | TypeNode ] ;
 
 (* === 4.7 类型语法与优先级（Types） === *)
 
-TypeNode ::= ConditionalType
+TypeNode = ConditionalType ;
 
-ConditionalType ::= UnionType
-                    ( "extends" UnionType "?" TypeNode ":" TypeNode )?
+ConditionalType = UnionType , [ "extends" , UnionType , "?" , TypeNode , ":" , TypeNode ] ;
 
-UnionType ::= "|"? IntersectionType ( "|" IntersectionType )*
+UnionType = [ "|" ] , IntersectionType , { "|" , IntersectionType } ;
 
-IntersectionType ::= "&"? TypeOperator ( "&" TypeOperator )*
+IntersectionType = [ "&" ] , TypeOperator , { "&" , TypeOperator } ;
 
-TypeOperator ::= ReadonlyType | ArrayType | IndexedAccessType | TypePrimary
-ReadonlyType ::= "readonly" ( ArrayType | TupleType )
-ArrayType ::= TypeOperator "[" "]"
-IndexedAccessType ::= TypeOperator "[" TypeNode "]"
+TypeOperator = ReadonlyType
+             | ArrayType
+             | IndexedAccessType
+             | TypePrimary ;
+
+ReadonlyType = "readonly" , ( ArrayType | TupleType ) ;
+
+ArrayType = TypeOperator , "[" , "]" ;
+
+IndexedAccessType = TypeOperator , "[" , TypeNode , "]" ;
+
 (* 实现时先解析 TypePrimary，再循环消费 "[]" / "[K]" 后缀；左递归在递归下降中
    消去。优先级为 "[]" / "[K]" > "&" > "|" > "extends ? :"。 *)
 
-TypePrimary ::= TypeReference
-              | TupleType
-              | LiteralType
-              | KeywordType
-              | TypeQuery
-              | InferType
-              | TypeMatch
-              | ParenthesizedType
+TypePrimary = TypeReference
+            | TupleType
+            | LiteralType
+            | KeywordType
+            | TypeQuery
+            | InferType
+            | TypeMatch
+            | ParenthesizedType ;
 
-TypeReference ::= QualifiedName TypeArguments?
-QualifiedName ::= Identifier ( "." Identifier )*
-TypeArguments ::= "<" TypeNode ( "," TypeNode )* ">"
+TypeReference = QualifiedName , [ TypeArguments ] ;
 
-TupleType ::= "[" ( TupleElement ( "," TupleElement )* )? "]"
-TupleElement ::= "..."? ( Identifier ":" TypeNode | TypeNode )
+QualifiedName = Identifier , { "." , Identifier } ;
 
-LiteralType ::= "-"? ( IntLiteral | FloatLiteral )
-              | StringLiteral
-              | BooleanLiteral
-              | NullLiteral
-              | UndefinedLiteral
+TypeArguments = "<" , TypeNode , { "," , TypeNode } , ">" ;
 
-KeywordType ::= "unknown" | "never" | "void" | "this"
+TupleType = "[" , [ TupleElement , { "," , TupleElement } ] , "]" ;
 
-TypeQuery ::= "typeof" ( QualifiedName | ImportType )
-ImportType ::= "import" "(" StringLiteral ")"
+TupleElement = [ "..." ] , ( Identifier , ":" , TypeNode | TypeNode ) ;
 
-InferType ::= "infer" Identifier ( "extends" TypeNode )?
+LiteralType = [ "-" ] , ( IntLiteral | FloatLiteral )
+            | StringLiteral
+            | BooleanLiteral
+            | NullLiteral
+            | UndefinedLiteral ;
 
-ParenthesizedType ::= "(" TypeNode ")"
+KeywordType = "unknown"
+            | "never"
+            | "void"
+            | "this" ;
 
-TypeMatch ::= "match" "(" TypeNode ")"
-              "{" ( TypeMatchArm ( "," TypeMatchArm )* )? "}"
-TypeMatchArm ::= TypeMatchPattern "=>" ( TypeNode | TypeMatchBlock )
-TypeMatchPattern ::= "_" | TypeNode
-TypeMatchBlock ::= "{" TypeMatchBlockItem* TypeMatchTail? "}"
-TypeMatchBlockItem ::= TypeStatement
-                     | TypeReturnStatement
-                     | TypeMatch
-                     | YieldTypeStatement
-TypeMatchTail ::= TypeNode
+TypeQuery = "typeof" , ( QualifiedName | ImportType ) ;
+
+ImportType = "import" , "(" , StringLiteral , ")" ;
+
+InferType = "infer" , Identifier , [ "extends" , TypeNode ] ;
+
+ParenthesizedType = "(" , TypeNode , ")" ;
+
+TypeMatch = "match" , "(" , TypeNode , ")" , "{" , [ TypeMatchArm , { "," , TypeMatchArm } ] , "}" ;
+
+TypeMatchArm = TypeMatchPattern , "=>" , ( TypeNode | TypeMatchBlock ) ;
+
+TypeMatchPattern = "_"
+                 | TypeNode ;
+
+TypeMatchBlock = "{" , { TypeMatchBlockItem } , [ TypeMatchTail ] , "}" ;
+
+TypeMatchBlockItem = TypeStatement
+                   | TypeReturnStatement
+                   | TypeMatch
+                   | YieldTypeStatement ;
+
+TypeMatchTail = TypeNode ;
+
 (* 块分支内以 yield TypeNode 或末尾无分号 TypeNode 交付结果。 *)
-YieldTypeStatement ::= "yield" [no LineTerminator here] TypeNode EOS
 
-TypeBlock ::= "{" TypeBlockItem* "}"
-TypeBlockItem ::= TypeStatement | TypeReturnStatement | TypeMatch
-TypeReturnStatement ::= "return" [no LineTerminator here] TypeNode EOS
+YieldTypeStatement = "yield" , ? no LineTerminator here ? , TypeNode , EOS ;
+
+TypeBlock = "{" , { TypeBlockItem } , "}" ;
+
+TypeBlockItem = TypeStatement
+              | TypeReturnStatement
+              | TypeMatch ;
+
+TypeReturnStatement = "return" , ? no LineTerminator here ? , TypeNode , EOS ;
+
 (* TypeReturnStatement 即 TypeBlock 上下文中的 ReturnStatement，仅返回 TypeNode。 *)
+
 (* TypeBlock 内只允许单行局部 TypeStatement、返回 TypeNode 的 return 与
    TypeMatch；不允许 if/else、循环、异常、异步或嵌套类型计算块。 *)
 
 (* === 4.8 模式语法（Patterns） === *)
 
-Pattern ::= OrPattern | PatternAtom
+Pattern = OrPattern
+        | PatternAtom ;
 
-OrPattern ::= "(" PatternAtom ( "||" PatternAtom )+ ")"
+OrPattern = "(" , PatternAtom , ( "||" , PatternAtom ) , { "||" , PatternAtom } , ")" ;
 
-PatternAtom ::= IdentifierPattern
-              | WildcardPattern
-              | LiteralPattern
-              | FloatConstantPattern
-              | TypePattern
-              | ArrayPattern
-              | EnumPattern
+PatternAtom = IdentifierPattern
+            | WildcardPattern
+            | LiteralPattern
+            | FloatConstantPattern
+            | TypePattern
+            | ArrayPattern
+            | EnumPattern ;
 
-BindingPattern ::= IdentifierPattern | ArrayPattern
+BindingPattern = IdentifierPattern
+               | ArrayPattern ;
 
-IdentifierPattern ::= "let"? Identifier
+IdentifierPattern = [ "let" ] , Identifier ;
+
 (* "let" 修饰仅用于 match 绑定；变量与参数绑定不得带 "let"。 *)
 
-WildcardPattern ::= "_"
+WildcardPattern = "_" ;
+
 (* 模式位置优先将 "_" 解析为通配符。 *)
 
-LiteralPattern ::= "-"? ( IntLiteral | FloatLiteral )
-                 | StringLiteral
-                 | BooleanLiteral
-                 | NullLiteral
-                 | UndefinedLiteral
+LiteralPattern = [ "-" ] , ( IntLiteral | FloatLiteral )
+               | StringLiteral
+               | BooleanLiteral
+               | NullLiteral
+               | UndefinedLiteral ;
 
-FloatConstantPattern ::= "NaN" | "Infinity" | "-" "Infinity"
+FloatConstantPattern = "NaN"
+                     | "Infinity"
+                     | "-" , "Infinity" ;
 
-TypePattern ::= "(" "let"? Identifier ":" TypeNode ")"
+TypePattern = "(" , [ "let" ] , Identifier , ":" , TypeNode , ")" ;
 
-ArrayPattern ::= "["
-                 ( ","* (
-                     Pattern ( ","+ Pattern )* ( ","+ "..." Pattern )?
-                   | "..." Pattern
-                 ) )?
-                 "]"
+ArrayPattern = "[" , [ { "," } , ( Pattern , { "," , { "," } , Pattern } , [ "," , { "," } , "..." , Pattern ] | "..." , Pattern ) ] , "]" ;
+
 (* 连续逗号表示空位；剩余模式至多一个且必须位于末尾；末尾不得出现尾随逗号。 *)
 
-EnumPattern ::= QualifiedName
-                ( "(" ( Pattern ( "," Pattern )* )? ")" )?
+EnumPattern = QualifiedName , [ "(" , [ Pattern , { "," , Pattern } ] , ")" ] ;
+
 (* 无括号为常量枚举路径；带括号为标签枚举解构；单段 Identifier 优先按
    IdentifierPattern 解析。 *)
