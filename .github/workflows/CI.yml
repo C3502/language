@@ -43,12 +43,17 @@ jobs:
         shell: bash
         env:
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          ALLOW_SELF_HOSTED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           GH_REPO: ${{ github.repository }}
           GH_ORG: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           macos_runner='"macos-15"'
-          if [ -n "${RUNNER_STATUS_TOKEN:-}" ]; then
+          if [ "${ALLOW_SELF_HOSTED:-false}" != "true" ]; then
+            echo "Self-hosted runners are not allowed for this event (fork PR or untrusted context); keeping fallback macos-15."
+          elif [ -z "${RUNNER_STATUS_TOKEN:-}" ]; then
+            echo "RUNNER_STATUS_TOKEN is not set; falling back to GitHub-hosted macos-15."
+          else
             if detected_runner="$(python3 - <<'PY'
           import json
           import os
@@ -102,8 +107,6 @@ jobs:
             else
               echo "No online self-hosted macos-arm64 runner found; falling back to GitHub-hosted macos-15."
             fi
-          else
-            echo "RUNNER_STATUS_TOKEN is not set; falling back to GitHub-hosted macos-15."
           fi
           echo "macos_runner=$macos_runner"
           echo "macos_runner=$macos_runner" >> "$GITHUB_OUTPUT"
