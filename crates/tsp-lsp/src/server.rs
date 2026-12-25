@@ -8,8 +8,9 @@ use serde_json::{json, Value};
 use tsp_sema::{ArchitectureTarget, EvaluationPhase, PlatformTarget};
 
 use crate::handlers::{
-    code_action, completion, diagnostics, navigation, references, rename, semantic_tokens,
-    signature_help, symbols,
+    code_action, completion, diagnostics, folding, highlight, inlay_hint, links, navigation,
+    references, rename, selection, semantic_tokens, signature_help, symbols, type_definition,
+    workspace_symbol,
 };
 use crate::position::{uri_to_path, LineIndex, Position, Range};
 use crate::protocol::{read_message, write_message};
@@ -19,6 +20,8 @@ use crate::workspace::Workspace;
 /// Stateful LSP server that routes JSON-RPC messages to semantic handlers.
 pub struct LspServer {
     workspace: Workspace,
+    semantic_tokens: semantic_tokens::SemanticTokensStore,
+    client_document_changes: bool,
     shutdown_requested: bool,
     exit_requested: bool,
     cancelled_requests: HashSet<String>,
@@ -40,6 +43,8 @@ impl LspServer {
     pub fn with_stdlib_dir(stdlib_dir: Option<std::path::PathBuf>) -> Self {
         Self {
             workspace: Workspace::with_stdlib_dir(stdlib_dir),
+            semantic_tokens: semantic_tokens::SemanticTokensStore::new(),
+            client_document_changes: false,
             shutdown_requested: false,
             exit_requested: false,
             cancelled_requests: HashSet::new(),
@@ -96,6 +101,10 @@ impl LspServer {
         match method.as_str() {
             "initialize" => {
                 self.apply_initialize_roots(&params);
+                self.client_document_changes = params
+                    .pointer("/capabilities/workspace/workspaceEdit/documentChanges")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 apply_target_settings(&mut self.workspace, &params);
                 respond(id, initialize_result())
             }
@@ -146,8 +155,48 @@ impl LspServer {
             }
             "textDocument/semanticTokens/full" => respond(
                 id,
-                semantic_tokens::semantic_tokens_full(&mut self.workspace, &params),
+                semantic_tokens::semantic_tokens_full(
+                    &mut self.workspace,
+                    &mut self.semantic_tokens,
+                    &params,
+                ),
             ),
+            "textDocument/semanticTokens/range" => respond(
+                id,
+                semantic_tokens::semantic_tokens_range(&mut self.workspace, &params),
+            ),
+            "textDocument/semanticTokens/full/delta" => respond(
+                id,
+                semantic_tokens::semantic_tokens_delta(
+                    &mut self.workspace,
+                    &mut self.semantic_tokens,
+                    &params,
+                ),
+            ),
+            "textDocument/documentHighlight" => respond(
+                id,
+                highlight::document_highlight(&mut self.workspace, &params),
+            ),
+            "textDocument/foldingRange" => {
+                respond(id, folding::folding_range(&mut self.workspace, &params))
+            }
+            "textDocument/selectionRange" => {
+                respond(id, selection::selection_range(&mut self.workspace, &params))
+            }
+            "textDocument/documentLink" => {
+                respond(id, links::document_link(&mut self.workspace, &params))
+            }
+            "textDocument/typeDefinition" => respond(
+                id,
+                type_definition::type_definition(&mut self.workspace, &params),
+            ),
+            "workspace/symbol" => respond(
+                id,
+                workspace_symbol::workspace_symbol(&mut self.workspace, &params),
+            ),
+            "textDocument/inlayHint" => {
+                respond(id, inlay_hint::inlay_hint(&mut self.workspace, &params))
+            }
             "textDocument/signatureHelp" => respond(
                 id,
                 signature_help::signature_help(&mut self.workspace, &params),
@@ -158,7 +207,11 @@ impl LspServer {
             "textDocument/prepareRename" => {
                 respond(id, rename::prepare_rename(&mut self.workspace, &params))
             }
-            "textDocument/rename" => match rename::rename(&mut self.workspace, &params) {
+            "textDocument/rename" => match rename::rename_with_document_changes(
+                &mut self.workspace,
+                &params,
+                self.client_document_changes,
+            ) {
                 Ok(result) => respond(id, result),
                 Err(message) => error_response(id, -32602, &message),
             },
@@ -183,12 +236,9 @@ impl LspServer {
             .collect()
     }
 
-    /// Probes `rootUri` / `workspaceFolders` for a local `stdlib` directory
-    /// when no explicit directory was configured at startup.
+    /// Records `rootUri` / `workspaceFolders` and probes them for a local
+    /// `stdlib` directory when no explicit directory was configured.
     fn apply_initialize_roots(&mut self, params: &Value) {
-        if self.workspace.stdlib_dir().is_some() {
-            return;
-        }
         let mut roots = Vec::new();
         if let Some(root_uri) = params.get("rootUri").and_then(Value::as_str) {
             roots.push(uri_to_path(root_uri));
@@ -202,6 +252,11 @@ impl LspServer {
                     roots.push(uri_to_path(uri));
                 }
             }
+        }
+        self.workspace
+            .set_roots(roots.iter().map(std::path::PathBuf::from).collect());
+        if self.workspace.stdlib_dir().is_some() {
+            return;
         }
         for root in roots {
             if let Some(dir) = stdlib::probe_root_dir(Path::new(&root)) {
@@ -275,6 +330,7 @@ impl LspServer {
             return Vec::new();
         };
         self.workspace.close(uri);
+        self.semantic_tokens.remove(uri);
         vec![diagnostics::publish_empty(uri)]
     }
 
@@ -319,9 +375,16 @@ fn initialize_result() -> Value {
             },
             "hoverProvider": true,
             "definitionProvider": true,
+            "typeDefinitionProvider": true,
             "referencesProvider": true,
+            "documentHighlightProvider": true,
+            "documentLinkProvider": {
+                "resolveProvider": false,
+            },
+            "foldingRangeProvider": true,
+            "selectionRangeProvider": true,
             "completionProvider": {
-                "triggerCharacters": [".", "@"],
+                "triggerCharacters": [".", "@", "/", "\""],
             },
             "signatureHelpProvider": {
                 "triggerCharacters": ["(", ","],
@@ -333,12 +396,15 @@ fn initialize_result() -> Value {
                 "codeActionKinds": ["quickfix"],
             },
             "documentSymbolProvider": true,
+            "workspaceSymbolProvider": true,
+            "inlayHintProvider": true,
             "semanticTokensProvider": {
                 "legend": {
                     "tokenTypes": semantic_tokens::TOKEN_TYPES,
                     "tokenModifiers": semantic_tokens::TOKEN_MODIFIERS,
                 },
-                "full": true,
+                "full": { "delta": true },
+                "range": true,
             },
         },
         "serverInfo": {

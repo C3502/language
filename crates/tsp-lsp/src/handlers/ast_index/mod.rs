@@ -246,6 +246,8 @@ pub struct ModuleIndex<'a> {
     pub ref_sites: Vec<RefSite>,
     pub this_spans: Vec<Span>,
     pub super_spans: Vec<Span>,
+    /// Identifier spans written by assignments or update expressions.
+    pub write_spans: Vec<Span>,
 }
 
 /// Owned wrapper around a [`ModuleIndex`] that keeps the parsed

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use tsp_diagnostics::SourceId;
 use tsp_ir::ExpandedModel;
 use tsp_sema::{ModuleId, ResolvedCall, SemanticModel};
+use tsp_syntax::ast::{Expr, ExprKind};
 
 use crate::handlers::ast_index::{ModuleIndex, ModuleIndexCache};
 use crate::handlers::{macro_symbols, members, position_param, uri_param};
@@ -228,4 +229,116 @@ fn select_signature(
         .min_by_key(|(_, signature)| signature.distance(active))
         .map(|(index, _)| index)
         .unwrap_or(0)
+}
+
+/// Parameter names resolved for one call site, used by inlay hints.
+pub(crate) struct CallParameters {
+    pub(crate) names: Vec<String>,
+    pub(crate) variadic: bool,
+}
+
+/// Resolves the parameter names of the overload selected for `call`.
+///
+/// The resolution order mirrors [`signature_help`]: semantic resolved call
+/// first, then member resolution, annotations, and macro-expanded symbols.
+/// The overload is chosen by how many arguments the call supplies.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn call_parameter_names(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    index: &ModuleIndex<'_>,
+    module_id: ModuleId,
+    call: &Expr,
+    arg_count: usize,
+    expanded: Option<&ExpandedModel>,
+    path: &str,
+    text: &str,
+) -> Option<CallParameters> {
+    let ExprKind::Call { callee, .. } = &call.kind else {
+        return None;
+    };
+    let callee_offset = callee.span.start;
+    let mut signatures = Vec::new();
+    let mut preferred = None;
+    if let Some(resolved) = model.resolved_call(module_id, call.id) {
+        match resolved {
+            ResolvedCall::Function {
+                symbol,
+                overload_index,
+            } => {
+                signatures = signatures_for_symbol(model, cache, *symbol);
+                preferred = Some(*overload_index);
+            }
+            ResolvedCall::Method {
+                owner,
+                name,
+                overload_index,
+            } => {
+                signatures = signatures_for_method(model, cache, *owner, name, 0);
+                preferred = Some(*overload_index);
+            }
+            ResolvedCall::Constructor {
+                class_symbol,
+                overload_index,
+            } => {
+                signatures = signatures_for_constructor(model, cache, *class_symbol);
+                preferred = Some(*overload_index);
+            }
+            ResolvedCall::OperatorProtocol { protocol, method } => {
+                signatures = signatures_for_method(model, cache, *protocol, method, 0);
+            }
+            ResolvedCall::CallableValue => {}
+        }
+    }
+    if signatures.is_empty() {
+        if let Some(target) =
+            members::resolve_member_cached(model, cache, index, module_id, callee_offset)
+        {
+            signatures = signatures_for_resolved(model, cache, &target);
+        }
+    }
+    if signatures.is_empty() {
+        if let Some(annotation) =
+            macro_symbols::annotation_at(text, call.span.source, callee_offset)
+        {
+            if let Some(symbol) =
+                macro_symbols::annotation_symbol(model, module_id, annotation.name)
+            {
+                signatures = signatures_for_symbol(model, cache, symbol);
+            }
+        }
+    }
+    if signatures.is_empty() {
+        if let Some(expanded) = expanded {
+            let word = members::cursor_word(text, callee_offset);
+            if let Some(symbol) = macro_symbols::expanded_symbol_by_name(expanded, path, word) {
+                signatures = signatures_for_symbol(&expanded.model, cache, symbol);
+            }
+        }
+    }
+    if signatures.is_empty() {
+        return None;
+    }
+    let active = arg_count.saturating_sub(1);
+    let chosen = preferred
+        .filter(|index| {
+            signatures
+                .get(*index)
+                .is_some_and(|signature| signature.fits(active))
+        })
+        .or_else(|| {
+            signatures
+                .iter()
+                .position(|signature| signature.fits(active))
+        })
+        .unwrap_or(0);
+    let signature = &signatures[chosen];
+    Some(CallParameters {
+        names: signature
+            .parameters
+            .iter()
+            .map(|param| param.name.clone())
+            .collect(),
+        variadic: signature.is_variadic(),
+    })
 }

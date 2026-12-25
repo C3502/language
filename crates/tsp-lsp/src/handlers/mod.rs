@@ -4,17 +4,24 @@ pub mod ast_index;
 pub mod code_action;
 pub mod completion;
 pub mod diagnostics;
+pub mod folding;
 pub mod format;
+pub mod highlight;
 pub mod hover;
+pub mod inlay_hint;
 pub mod jsdoc;
+pub mod links;
 pub mod macro_symbols;
 pub mod members;
 pub mod navigation;
 pub mod references;
 pub mod rename;
+pub mod selection;
 pub mod semantic_tokens;
 pub mod signature_help;
 pub mod symbols;
+pub mod type_definition;
+pub mod workspace_symbol;
 
 use serde_json::Value;
 

@@ -612,7 +612,7 @@ interface Holder {
         generator_action["edit"]["changes"][generator_uri],
         json!([{
             "range": range_from(&json!({ "line": 0, "character": 0 }), &json!({ "line": 0, "character": 0 })),
-            "newText": "import { Generator } from \"std/collections\"\n",
+            "newText": "import type { Generator } from \"std/collections\"\n",
         }])
     );
 

@@ -109,10 +109,14 @@ const value: Maybe<Int> = Maybe.Some(1);
 
     let at_offset = source.find("@withSeed").expect("@withSeed") + 1;
     let at_labels = completion_labels(&mut server, uri, position_at(source, at_offset));
-    for expected in ["withSeed", "Marker", "Platform"] {
+    for expected in ["withSeed", "Marker"] {
         assert!(
             at_labels.iter().any(|label| label == expected),
             "missing `{expected}` in fixture @ completion: {at_labels:?}"
         );
     }
+    assert!(
+        !at_labels.iter().any(|label| label == "Platform"),
+        "unimported built-in Platform must not appear in @ completion: {at_labels:?}"
+    );
 }

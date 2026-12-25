@@ -2,8 +2,11 @@
 //!
 //! Unresolved-value (`E2008`) and unresolved-type (`E2009`) diagnostics are
 //! matched against exports of the embedded standard library and every other
-//! non-stdlib module in the workspace. Missing imports merge into an existing
-//! named import from the same specifier when possible.
+//! non-stdlib module in the workspace. The identifier comes from the primary
+//! diagnostic label span (falling back to structural checks rather than
+//! English message prefixes), and the module AST is reused from the cached
+//! semantic model. Missing imports merge into an existing named import from
+//! the same specifier when possible; type slots create `import type`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
@@ -12,27 +15,31 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{json, Value};
 use tsp_diagnostics::{Diagnostic, SourceId, Span};
 use tsp_sema::{ExportTarget, SemanticModel};
-use tsp_syntax::ast::{ImportDeclaration, ModuleItem};
+use tsp_syntax::ast::{ImportDeclaration, ModuleItem, SourceFile};
 
+use crate::handlers::rename::is_valid_identifier;
 use crate::handlers::uri_param;
 use crate::position::{LineIndex, Position, Range};
 use crate::workspace::Workspace;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Slot {
+pub(crate) enum Slot {
     Value,
     Type,
 }
 
-struct StdCandidate {
-    specifier: &'static str,
-    value: bool,
-    ty: bool,
+pub(crate) struct StdCandidate {
+    pub(crate) specifier: &'static str,
+    pub(crate) value: bool,
+    pub(crate) ty: bool,
 }
 
-struct WorkspaceCandidate {
-    path: String,
-    exports: HashMap<String, (bool, bool)>,
+/// Per-name export flags: `(has_value, has_type)`.
+pub(crate) type ExportFlags = HashMap<String, (bool, bool)>;
+
+pub(crate) struct WorkspaceCandidate {
+    pub(crate) path: String,
+    pub(crate) exports: ExportFlags,
 }
 
 /// Handles `textDocument/codeAction`.
@@ -55,27 +62,24 @@ pub fn code_action(workspace: &mut Workspace, params: &Value) -> Value {
     let requested_start = line_index.offset(&text, range.start);
     let requested_end = line_index.offset(&text, range.end);
 
-    let (missing, workspace_candidates) = collect_missing(
-        workspace,
-        uri,
-        &current_path,
-        requested_start,
-        requested_end,
-    );
+    let missing = missing_diagnostics(workspace, uri, &text, requested_start, requested_end);
     if missing.is_empty() {
         return json!([]);
     }
+    let workspace_candidates = workspace_candidates(workspace, uri, &current_path);
+    let Some(ast) = cached_ast(workspace, uri, &current_path) else {
+        return json!([]);
+    };
+
     let mut actions = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
-    let parsed = tsp_syntax::parse(SourceId(0), &text).file;
-
     for (name, slot) in &missing {
         let mut candidates: Vec<(String, bool, bool)> = Vec::new();
         for entry in stdlib_exports().get(name).into_iter().flatten() {
             candidates.push((entry.specifier.to_string(), entry.value, entry.ty));
         }
         for module in &workspace_candidates {
-            if module.path == *current_path {
+            if module.path == current_path {
                 continue;
             }
             if let Some(&(value, ty)) = module.exports.get(name) {
@@ -95,7 +99,7 @@ pub fn code_action(workspace: &mut Workspace, params: &Value) -> Value {
                 continue;
             }
             let Some((edit_range, new_text)) =
-                build_import_edit(&parsed.items, &text, &line_index, name, &specifier, *slot)
+                build_import_edit(&ast.items, &text, &line_index, name, &specifier, *slot)
             else {
                 continue;
             };
@@ -116,6 +120,130 @@ pub fn code_action(workspace: &mut Workspace, params: &Value) -> Value {
     json!(actions)
 }
 
+/// Returns the cached AST for the module backing `uri`.
+fn cached_ast(workspace: &mut Workspace, uri: &str, current_path: &str) -> Option<Arc<SourceFile>> {
+    let model = workspace.analysis(uri)?;
+    model
+        .modules()
+        .iter()
+        .find(|module| module.path == current_path)
+        .map(|module| Arc::clone(&module.ast))
+}
+
+/// Collects unresolved-name diagnostics overlapping the requested range.
+fn missing_diagnostics(
+    workspace: &mut Workspace,
+    uri: &str,
+    source_text: &str,
+    requested_start: u32,
+    requested_end: u32,
+) -> Vec<(String, Slot)> {
+    let mut missing: Vec<(String, Slot)> = Vec::new();
+    let Some(model) = workspace.analysis(uri) else {
+        return missing;
+    };
+    let entry = model.modules().module(model.modules().entry);
+    let source_id = entry.source_id;
+    for diagnostic in model.diagnostics() {
+        let Some(span) = primary_span(&diagnostic, source_id) else {
+            continue;
+        };
+        if !overlaps(span.start, span.end, requested_start, requested_end) {
+            continue;
+        }
+        let Some((name, slot)) = missing_from_diagnostic(&diagnostic, source_text, source_id)
+        else {
+            continue;
+        };
+        if !missing.iter().any(|(existing, _)| existing == &name) {
+            missing.push((name, slot));
+        }
+    }
+    missing
+}
+
+/// Collects export flags for every non-stdlib module reachable from the
+/// current entry, from open documents, and from the bounded workspace walk.
+pub(crate) fn workspace_candidates(
+    workspace: &mut Workspace,
+    current_uri: &str,
+    current_path: &str,
+) -> Vec<WorkspaceCandidate> {
+    let mut candidates = Vec::new();
+    let mut seen_paths = HashSet::new();
+
+    let dependency_exports: Vec<(String, ExportFlags)> = workspace
+        .analysis(current_uri)
+        .map(|model| {
+            model
+                .modules()
+                .iter()
+                .filter(|module| !module.is_stdlib && module.path != current_path)
+                .filter_map(|module| {
+                    let exports = model.symbols().module_exports(module.id)?;
+                    Some((module.path.clone(), export_flags(&exports.named)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for (path, exports) in dependency_exports {
+        if seen_paths.insert(path.clone()) {
+            candidates.push(WorkspaceCandidate { path, exports });
+        }
+    }
+
+    let open_docs: Vec<(String, String)> = workspace
+        .open_uris()
+        .into_iter()
+        .filter(|uri| uri != current_uri)
+        .filter_map(|uri| {
+            let path = workspace.path(&uri).map(str::to_string)?;
+            (path != current_path && !paths_under_stdlib(workspace, &path)).then_some((uri, path))
+        })
+        .collect();
+    for (uri, path) in open_docs {
+        if seen_paths.contains(&path) {
+            continue;
+        }
+        if let Some(model) = workspace.analysis(&uri) {
+            if let Some(exports) = entry_export_flags(model, &path) {
+                seen_paths.insert(path.clone());
+                candidates.push(WorkspaceCandidate { path, exports });
+            }
+        }
+    }
+
+    for path in workspace.discover_workspace_files(current_path) {
+        if path == current_path
+            || seen_paths.contains(&path)
+            || paths_under_stdlib(workspace, &path)
+        {
+            continue;
+        }
+        let model = workspace.analyze_module(&path);
+        if let Some(exports) = entry_export_flags(&model, &path) {
+            seen_paths.insert(path.clone());
+            candidates.push(WorkspaceCandidate { path, exports });
+        }
+    }
+    candidates
+}
+
+fn entry_export_flags(model: &SemanticModel, path: &str) -> Option<ExportFlags> {
+    let module = model.modules().module(model.modules().entry);
+    if module.is_stdlib || module.path != path {
+        return None;
+    }
+    let exports = model.symbols().module_exports(module.id)?;
+    Some(export_flags(&exports.named))
+}
+
+fn paths_under_stdlib(workspace: &Workspace, path: &str) -> bool {
+    workspace
+        .stdlib_dir()
+        .is_some_and(|dir| Path::new(path).starts_with(dir))
+}
+
 fn range_param(params: &Value) -> Option<Range> {
     let range = params.get("range")?;
     let start = Position::from_json(range.get("start")?)?;
@@ -123,91 +251,34 @@ fn range_param(params: &Value) -> Option<Range> {
     Some(Range::new(start, end))
 }
 
-fn collect_missing(
-    workspace: &mut Workspace,
-    uri: &str,
-    current_path: &str,
-    requested_start: u32,
-    requested_end: u32,
-) -> (Vec<(String, Slot)>, Vec<WorkspaceCandidate>) {
-    let mut missing: Vec<(String, Slot)> = Vec::new();
-    let mut candidates = Vec::new();
-    let mut seen_paths = HashSet::new();
-    let open_paths: Vec<String> = workspace
-        .open_uris()
-        .into_iter()
-        .filter_map(|open_uri| workspace.path(&open_uri).map(str::to_string))
-        .filter(|path| path != current_path)
-        .collect();
-    let model = match workspace.analysis(uri) {
-        Some(model) => model,
-        None => return (missing, candidates),
-    };
-    let module = model.modules().module(model.modules().entry);
-    let source_id = module.source_id;
-    for diagnostic in model.diagnostics() {
-        let Some((name, slot)) = missing_from_diagnostic(&diagnostic) else {
-            continue;
-        };
-        let Some(span) = primary_span(&diagnostic, source_id) else {
-            continue;
-        };
-        if !overlaps(span.start, span.end, requested_start, requested_end) {
-            continue;
-        }
-        if !missing.iter().any(|(existing, _)| existing == &name) {
-            missing.push((name, slot));
-        }
-    }
-    if missing.is_empty() {
-        return (missing, candidates);
-    }
-    for module in model.modules().iter() {
-        if module.is_stdlib || module.path == current_path {
-            continue;
-        }
-        if let Some(exports) = model.symbols().module_exports(module.id) {
-            seen_paths.insert(module.path.clone());
-            candidates.push(WorkspaceCandidate {
-                path: module.path.clone(),
-                exports: export_flags(&exports.named),
-            });
-        }
-    }
-    for path in open_paths {
-        if seen_paths.contains(&path) {
-            continue;
-        }
-        let model = workspace.analyze_module(&path);
-        let module = model.modules().module(model.modules().entry);
-        if module.is_stdlib || module.path != path {
-            continue;
-        }
-        if let Some(exports) = model.symbols().module_exports(module.id) {
-            candidates.push(WorkspaceCandidate {
-                path,
-                exports: export_flags(&exports.named),
-            });
-        }
-    }
-    (missing, candidates)
-}
-
-fn export_flags(named: &HashMap<String, ExportTarget>) -> HashMap<String, (bool, bool)> {
+fn export_flags(named: &HashMap<String, ExportTarget>) -> ExportFlags {
     named
         .iter()
         .map(|(name, target)| (name.clone(), (target.value.is_some(), target.ty.is_some())))
         .collect()
 }
 
-fn missing_from_diagnostic(diagnostic: &Diagnostic) -> Option<(String, Slot)> {
-    let (prefix, slot) = match diagnostic.code? {
-        "E2008" => ("cannot find name `", Slot::Value),
-        "E2009" => ("cannot find type `", Slot::Type),
+fn missing_from_diagnostic(
+    diagnostic: &Diagnostic,
+    source_text: &str,
+    source_id: SourceId,
+) -> Option<(String, Slot)> {
+    let slot = match diagnostic.code? {
+        "E2008" => Slot::Value,
+        "E2009" => Slot::Type,
         _ => return None,
     };
-    let name = diagnostic.message.strip_prefix(prefix)?.strip_suffix('`')?;
-    if name.is_empty() {
+    let span = primary_span(diagnostic, source_id)?;
+    let name = source_text
+        .get(span.start as usize..span.end as usize)?
+        .trim();
+    if !is_valid_identifier(name) {
+        return None;
+    }
+    let before = source_text.get(..span.start as usize)?.trim_end();
+    // Member access (`obj.missing`) and annotation names (`@missing`) cannot
+    // be fixed by inserting a module import.
+    if before.ends_with('.') || before.ends_with('@') {
         return None;
     }
     Some((name.to_string(), slot))
@@ -235,7 +306,7 @@ fn overlaps(start: u32, end: u32, query_start: u32, query_end: u32) -> bool {
     start < query_end && query_start < end
 }
 
-fn stdlib_exports() -> &'static HashMap<String, Vec<StdCandidate>> {
+pub(crate) fn stdlib_exports() -> &'static HashMap<String, Vec<StdCandidate>> {
     static CACHE: OnceLock<HashMap<String, Vec<StdCandidate>>> = OnceLock::new();
     CACHE.get_or_init(|| {
         let mut map: HashMap<String, Vec<StdCandidate>> = HashMap::new();
@@ -265,7 +336,7 @@ fn stdlib_exports() -> &'static HashMap<String, Vec<StdCandidate>> {
     })
 }
 
-fn relative_specifier(from_file: &str, to_file: &str) -> Option<String> {
+pub(crate) fn relative_specifier(from_file: &str, to_file: &str) -> Option<String> {
     let from_dir = Path::new(from_file).parent()?;
     let to_stripped = strip_module_extension(to_file);
     let to_path = Path::new(&to_stripped);
@@ -309,7 +380,7 @@ fn strip_module_extension(path: &str) -> String {
     path.to_string()
 }
 
-fn build_import_edit(
+pub(crate) fn build_import_edit(
     items: &[ModuleItem],
     text: &str,
     line_index: &LineIndex,
@@ -375,7 +446,11 @@ fn build_import_edit(
         }
         None => (0, ""),
     };
-    let new_text = format!("{prefix}import {{ {name} }} from \"{specifier}\"\n");
+    let import_keyword = match slot {
+        Slot::Value => "import",
+        Slot::Type => "import type",
+    };
+    let new_text = format!("{prefix}{import_keyword} {{ {name} }} from \"{specifier}\"\n");
     let range = line_index.range(text, insert as u32, insert as u32);
     Some((range, new_text))
 }

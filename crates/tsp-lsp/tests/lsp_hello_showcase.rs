@@ -35,7 +35,7 @@ fn server_with_hello() -> (LspServer, String, String) {
     let capabilities = common::initialize_with_options(&mut server, json!({ "platform": "macos" }));
     assert_eq!(
         capabilities["capabilities"]["completionProvider"]["triggerCharacters"],
-        json!([".", "@"])
+        json!([".", "@", "/", "\""])
     );
     (server, uri, text)
 }
@@ -365,15 +365,16 @@ fn hello_completion_and_signature_help_cover_macros_and_generated_symbols() {
         .expect("@Platform")
         + 1;
     let at_labels = completion_labels(&mut server, &uri, position_at(&text, at_offset));
-    for expected in [
-        "Platform",
-        "Architecture",
-        "Evaluation",
-        "definePlatformValue",
-    ] {
+    for expected in ["Platform", "definePlatformValue"] {
         assert!(
             at_labels.iter().any(|label| label == expected),
             "missing `{expected}` in @ completion: {at_labels:?}"
+        );
+    }
+    for unimported in ["Architecture", "Evaluation"] {
+        assert!(
+            !at_labels.iter().any(|label| label == unimported),
+            "unimported built-in `{unimported}` must not appear in @ completion: {at_labels:?}"
         );
     }
 
@@ -396,16 +397,20 @@ fn hello_completion_and_signature_help_cover_macros_and_generated_symbols() {
     );
 
     let generated_offset = text.rfind("macroSeedValue()").expect("macroSeedValue call");
-    let generated_position = position_at(&text, generated_offset + "macroSeedValue".len());
+    let generated_position = position_at(&text, generated_offset + "macro".len());
     let lexical = completion_labels(&mut server, &uri, generated_position);
     assert!(
         lexical.iter().any(|label| label == "macroSeedValue"),
-        "missing macroSeedValue in lexical completion"
+        "missing macroSeedValue in prefix-filtered lexical completion"
     );
-    for keyword in ["annotation", "global", "infer", "macro", "never", "quote"] {
+    assert!(
+        lexical.iter().any(|label| label == "macro"),
+        "missing keyword `macro` in prefix-filtered lexical completion"
+    );
+    for keyword in ["annotation", "global", "infer", "never", "quote"] {
         assert!(
-            lexical.iter().any(|label| label == keyword),
-            "missing keyword `{keyword}` in lexical completion"
+            !lexical.iter().any(|label| label == keyword),
+            "keyword `{keyword}` must be filtered out by the `macro` prefix"
         );
     }
 

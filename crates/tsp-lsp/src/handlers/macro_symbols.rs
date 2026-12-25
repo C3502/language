@@ -125,9 +125,10 @@ pub(crate) fn annotation_symbol(
 
 /// Collects every macro/annotation that should appear in `@` completion.
 ///
-/// Local and imported symbols come first; built-ins such as `Platform`,
-/// `Architecture`, and `Evaluation` are included even when they were not
-/// explicitly imported.
+/// Only annotations/macros in the module's lexical scope are offered: local
+/// declarations plus standard-library annotations/macros that were imported
+/// explicitly. Unimported built-ins such as `Platform`, `Architecture`, and
+/// `Evaluation` are intentionally absent.
 pub(crate) fn visible_annotations(model: &SemanticModel, module: ModuleId) -> Vec<SymbolId> {
     let mut seen = HashSet::new();
     let mut items = Vec::new();
@@ -135,11 +136,6 @@ pub(crate) fn visible_annotations(model: &SemanticModel, module: ModuleId) -> Ve
         let symbol = model.symbols().symbol(symbol_id);
         if is_annotation_kind(symbol.kind) && seen.insert(symbol.name.clone()) {
             items.push(symbol_id);
-        }
-    }
-    for symbol in model.symbols().iter_symbols() {
-        if is_annotation_kind(symbol.kind) && seen.insert(symbol.name.clone()) {
-            items.push(symbol.id);
         }
     }
     items

@@ -7,16 +7,21 @@
 //! are not flattened by coarse semantic tokens. [`classify`] resolves each
 //! identifier through the semantic model, syntax index, member resolution,
 //! and the optional macro-expanded model.
+//!
+//! Besides `semanticTokens/full`, the handler supports range requests and
+//! per-document `resultId` delta diffing. Deltas are computed in whole
+//! five-field token chunks so an edit never splits a token.
 
 mod classify;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tsp_syntax::{lex, TokenKind};
 
 use crate::handlers::uri_param;
-use crate::position::LineIndex;
+use crate::position::{LineIndex, Position, Range};
 use crate::workspace::Workspace;
 
 use classify::{Classifier, LexToken};
@@ -48,26 +53,140 @@ pub const TOKEN_MODIFIERS: &[&str] = &[
     "defaultLibrary",
 ];
 
+/// Previous full-result data cached per document for delta requests.
+#[derive(Default)]
+pub struct SemanticTokensStore {
+    documents: HashMap<String, StoredTokens>,
+    next_id: u64,
+}
+
+struct StoredTokens {
+    result_id: String,
+    data: Vec<u32>,
+}
+
+impl SemanticTokensStore {
+    /// Creates an empty token store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drops cached results for a closed document.
+    pub fn remove(&mut self, uri: &str) {
+        self.documents.remove(uri);
+    }
+
+    fn store(&mut self, uri: &str, data: Vec<u32>) -> String {
+        self.next_id = self.next_id.wrapping_add(1);
+        let result_id = format!("tsp-tokens-{}", self.next_id);
+        self.documents.insert(
+            uri.to_string(),
+            StoredTokens {
+                result_id: result_id.clone(),
+                data,
+            },
+        );
+        result_id
+    }
+}
+
+/// One classified token before delta encoding.
+struct RawToken {
+    start: Position,
+    length: u32,
+    token_type: u32,
+    modifiers: u32,
+}
+
 /// Handles `textDocument/semanticTokens/full`.
-pub fn semantic_tokens_full(workspace: &mut Workspace, params: &Value) -> Value {
+pub fn semantic_tokens_full(
+    workspace: &mut Workspace,
+    store: &mut SemanticTokensStore,
+    params: &Value,
+) -> Value {
+    let Some(uri) = uri_param(params) else {
+        return empty_full();
+    };
+    let Some(data) = encode_tokens(compute_tokens(workspace, uri)) else {
+        return empty_full();
+    };
+    let result_id = store.store(uri, data.clone());
+    json!({
+        "resultId": result_id,
+        "data": data,
+    })
+}
+
+/// Handles `textDocument/semanticTokens/range`.
+pub fn semantic_tokens_range(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(uri) = uri_param(params) else {
         return empty();
     };
-    let Some(path) = workspace.path(uri).map(str::to_string) else {
+    let Some(range) = range_param(params) else {
         return empty();
     };
+    let Some(tokens) = compute_tokens(workspace, uri) else {
+        return empty();
+    };
+    let filtered: Vec<RawToken> = tokens
+        .into_iter()
+        .filter(|token| {
+            let end = Position::new(token.start.line, token.start.character + token.length);
+            position_key(token.start) >= position_key(range.start)
+                && position_key(end) <= position_key(range.end)
+        })
+        .collect();
+    let data = encode_tokens(Some(filtered)).unwrap_or_default();
+    json!({ "data": data })
+}
+
+/// Handles `textDocument/semanticTokens/full/delta`.
+pub fn semantic_tokens_delta(
+    workspace: &mut Workspace,
+    store: &mut SemanticTokensStore,
+    params: &Value,
+) -> Value {
+    let Some(uri) = uri_param(params) else {
+        return empty_full();
+    };
+    let previous_id = params
+        .get("previousResultId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let Some(data) = encode_tokens(compute_tokens(workspace, uri)) else {
+        return empty_full();
+    };
+    let previous = previous_id.and_then(|previous_id| {
+        store
+            .documents
+            .get(uri)
+            .filter(|stored| stored.result_id == previous_id)
+            .map(|stored| stored.data.clone())
+    });
+    let new_id = store.store(uri, data.clone());
+    match previous {
+        Some(previous) => {
+            let edits = diff_edits(&previous, &data);
+            json!({
+                "resultId": new_id,
+                "edits": edits,
+            })
+        }
+        None => json!({
+            "resultId": new_id,
+            "data": data,
+        }),
+    }
+}
+
+fn compute_tokens(workspace: &mut Workspace, uri: &str) -> Option<Vec<RawToken>> {
+    let path = workspace.path(uri).map(str::to_string)?;
     let is_stdlib_doc = crate::stdlib::is_stdlib_file(workspace.stdlib_dir(), &path);
-    let Some(text) = workspace.text_arc(uri) else {
-        return empty();
-    };
+    let text = workspace.text_arc(uri)?;
     let cached_line_index = workspace.line_index_arc(uri);
     let cache = workspace.index_cache(uri);
-    let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
-        return empty();
-    };
-    let Some(module) = model.modules().iter().find(|module| module.path == path) else {
-        return empty();
-    };
+    let (model, expanded) = workspace.analysis_with_expanded(uri)?;
+    let module = model.modules().iter().find(|module| module.path == path)?;
     let source_id = module.source_id;
     let index = cache.get(source_id, &module.ast);
     let lexed = lex(source_id, &text);
@@ -94,9 +213,7 @@ pub fn semantic_tokens_full(workspace: &mut Workspace, params: &Value) -> Value 
     );
 
     let line_index = cached_line_index.unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
-    let mut data = Vec::new();
-    let mut prev_line = 0u32;
-    let mut prev_start = 0u32;
+    let mut raw_tokens = Vec::new();
     for (position, token) in tokens.iter().enumerate() {
         let Some(class) = classifier.classify(position) else {
             continue;
@@ -106,28 +223,102 @@ pub fn semantic_tokens_full(workspace: &mut Workspace, params: &Value) -> Value 
         if start.line != end.line || end.character <= start.character {
             continue;
         }
-        if start.line < prev_line || (start.line == prev_line && start.character < prev_start) {
+        raw_tokens.push(RawToken {
+            start,
+            length: end.character - start.character,
+            token_type: class.token_type,
+            modifiers: class.modifiers,
+        });
+    }
+    raw_tokens.sort_by_key(|token| (token.start.line, token.start.character));
+    Some(raw_tokens)
+}
+
+fn encode_tokens(tokens: Option<Vec<RawToken>>) -> Option<Vec<u32>> {
+    let tokens = tokens?;
+    let mut data = Vec::with_capacity(tokens.len() * 5);
+    let mut prev_line = 0u32;
+    let mut prev_start = 0u32;
+    for token in tokens {
+        if token.start.line < prev_line
+            || (token.start.line == prev_line && token.start.character < prev_start)
+        {
             continue;
         }
-        let delta_line = start.line - prev_line;
+        let delta_line = token.start.line - prev_line;
         let delta_start = if delta_line == 0 {
-            start.character - prev_start
+            token.start.character - prev_start
         } else {
-            start.character
+            token.start.character
         };
         data.extend([
             delta_line,
             delta_start,
-            end.character - start.character,
-            class.token_type,
-            class.modifiers,
+            token.length,
+            token.token_type,
+            token.modifiers,
         ]);
-        prev_line = start.line;
-        prev_start = start.character;
+        prev_line = token.start.line;
+        prev_start = token.start.character;
     }
-    json!({ "data": data })
+    Some(data)
+}
+
+/// Computes token-aligned delta edits between two flat data arrays.
+fn diff_edits(previous: &[u32], current: &[u32]) -> Vec<Value> {
+    let old_tokens = previous.len() / 5;
+    let new_tokens = current.len() / 5;
+    let mut prefix = 0usize;
+    while prefix < old_tokens.min(new_tokens)
+        && previous[prefix * 5..prefix * 5 + 5] == current[prefix * 5..prefix * 5 + 5]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix
+        < old_tokens
+            .saturating_sub(prefix)
+            .min(new_tokens.saturating_sub(prefix))
+    {
+        let old_index = old_tokens - 1 - suffix;
+        let new_index = new_tokens - 1 - suffix;
+        if previous[old_index * 5..old_index * 5 + 5] != current[new_index * 5..new_index * 5 + 5] {
+            break;
+        }
+        suffix += 1;
+    }
+    let old_mid_start = prefix * 5;
+    let old_mid_end = (old_tokens - suffix) * 5;
+    let new_mid_start = prefix * 5;
+    let new_mid_end = (new_tokens - suffix) * 5;
+    if old_mid_start == old_mid_end && new_mid_start == new_mid_end {
+        return Vec::new();
+    }
+    let mut edit = json!({
+        "start": old_mid_start,
+        "deleteCount": old_mid_end - old_mid_start,
+    });
+    if new_mid_end > new_mid_start {
+        edit["data"] = json!(current[new_mid_start..new_mid_end]);
+    }
+    vec![edit]
+}
+
+fn range_param(params: &Value) -> Option<Range> {
+    let range = params.get("range")?;
+    let start = Position::from_json(range.get("start")?)?;
+    let end = Position::from_json(range.get("end")?)?;
+    Some(Range::new(start, end))
+}
+
+fn position_key(position: Position) -> (u32, u32) {
+    (position.line, position.character)
 }
 
 fn empty() -> Value {
     json!({ "data": [] })
+}
+
+fn empty_full() -> Value {
+    json!({ "resultId": Value::Null, "data": [] })
 }

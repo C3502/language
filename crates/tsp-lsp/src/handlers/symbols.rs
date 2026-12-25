@@ -258,8 +258,11 @@ impl Outline<'_> {
             | InterfaceMember::Setter { name, span, .. } => {
                 Some(self.symbol(&name.name, 6, *span, name.span))
             }
-            InterfaceMember::CallSignature { .. } | InterfaceMember::ConstructSignature { .. } => {
-                None
+            InterfaceMember::CallSignature { span, .. } => {
+                Some(self.symbol("call", 6, *span, *span))
+            }
+            InterfaceMember::ConstructSignature { span, .. } => {
+                Some(self.symbol("new", 9, *span, *span))
             }
         }
     }

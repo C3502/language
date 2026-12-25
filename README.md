@@ -177,35 +177,56 @@ cargo run -p tsp-cli -- build examples/hello.tsp --target native --emit-c -o /tm
 编辑器中的语言服务器位于 `crates/tsp-lsp`。`packages/language-server` 只负责
 启动该 Rust LSP 并转发 stdio，VS Code 扩展使用同一份 Rust 协议实现。当前支持：
 
-- 增量文本同步：`didOpen`、`didChange`（range 编辑）、`didSave`、`didClose`。
-- 发布解析期和名称解析期诊断，诊断包含稳定错误码和阶段元数据，错误范围转换为
-  LSP UTF-16 坐标。
-- 悬停、定义跳转、类型定义跳转、引用查找、文档高亮、补全、重载签名帮助、
-  选择范围、重命名和 `prepareRename`。
-  Node 语言服务器会解析相对模块路径，在导入、命名导出、默认导出、
-  `export *` 和重命名再导出之间跨文件追踪定义。
-- 折叠范围、相对模块文档链接。遇到局部语法错误时，语言服务器保留错误诊断，并
-  尽量继续为可解析的代码提供悬停、补全、签名帮助和内联提示。
+- 增量文本同步：`textDocumentSync` 声明 `openClose: true`、`change: 2`、
+  `save: { includeText: true }`，支持 `didOpen`、`didChange`（range 编辑）、
+  `didSave`、`didClose`。
+- 诊断：打开、修改、保存后发布解析期和名称解析期诊断，诊断包含稳定错误码和阶段
+  元数据，错误范围转换为 LSP UTF-16 坐标；`workspace/didChangeWatchedFiles`
+  刷新依赖，`workspace/didChangeConfiguration` 更新目标设置。
+- 导航：`hover`、`definition`、`typeDefinition`（跳转到推断或标注的名义类型声明）、
+  `references`（包含有界磁盘遍历发现的未打开工作区 `.tsp` 文件）、
+  `documentHighlight`（同一文件内按读/写分类高亮同符号）。解析相对模块路径，
+  在导入、命名导出、默认导出、`export *` 和重命名再导出之间跨文件追踪定义。
+- 补全与签名：`completion`（触发字符 `.`、`@`、`/`、`"`；按光标前缀大小写不敏感
+  过滤并返回精确 `textEdit`；`/` 与 `"` 触发 `import`/`export ... from "..."`
+  内的模块路径补全；未导入的标准库/工作区导出提供带 `additionalTextEdits` 的
+  自动导入）、`signatureHelp`（触发字符 `(`、`,`）。遇到局部语法错误时，语言
+  服务器保留错误诊断，并尽量继续为可解析的代码提供悬停、补全、签名帮助和内联提示。
+- 编辑：`prepareRename` / `rename`（引用与重命名包含未打开的工作区磁盘文件；
+  客户端声明 `workspace.workspaceEdit.documentChanges` 时返回带版本的
+  `documentChanges`，否则回退 `changes`）、`codeAction`（`quickfix`，覆盖标准库、
+  相对模块和工作区自动导入，类型位置生成 `import type`）。
+- 结构：`documentSymbol`（包含 interface 调用/构造签名）、`foldingRange`（块、
+  类、接口、枚举、命名空间、函数、多行导入与多行注释）、`selectionRange`
+  （从最内层 token 到模块根的嵌套 AST 父链）、`inlayHint`（未标注 `const`/`let`
+  变量的推断 `: Type` 与调用参数名）。
+- 链接与符号：`documentLink`（`resolveProvider: false`，为相对模块与标准库
+  模块说明符解析 `file://` 目标）、`workspace/symbol`（大小写不敏感子串搜索
+  已打开与未打开的工作区 `.tsp` 模块）。
 - `quote` 主体支持语义高亮、悬停、定义跳转、引用、补全及签名帮助。
   引用片段内的局部符号按片段作用域解析，插值表达式使用外层作用域。
-- 文档符号大纲和跨已打开文档的 `workspace/symbol` 搜索。
 - 单文件内的词法作用域、类/interface/enum 成员、`type` 别名和类型参数索引，
   以及跨文件 import/export 绑定元数据。
-- 全量语义标记采用 UTF-16 编码，覆盖声明、引用、注解和标准库成员。`Console`、
-  `Math`、`JSON` 使用命名空间标记。`function`、`const`、`let` 等关键字由
-  TextMate 语法着色，沿用主题对 TypeScript 关键字作用域的样式。
+- 语义标记：`semanticTokensProvider` 提供 UTF-16 编码的 `semanticTokens/full`、
+  `semanticTokens/range` 与基于每文档 `resultId` 的 `semanticTokens/full/delta`
+  差分，覆盖声明、引用、注解和标准库成员。`Console`、`Math`、`JSON` 使用命名
+  空间标记。`function`、`const`、`let` 等关键字由 TextMate 语法着色，沿用主题
+  对 TypeScript 关键字作用域的样式。
 - 标准库模块路径和导出支持补全。标准库导出、枚举成员和内置宏支持悬停。
 - VS Code 扩展在键入 `/**` 后补齐 ` */`，回车展开并续写行首 `*`。
   `/` 触发的补全仅用于模块路径。
 - `@` 补全只列出本地注解/宏，以及已从 `std` 显式导入的标准注解/宏；未导入的
   内建名称不会作为全局补全出现。
+- 自定义协议：`tsp/setVirtualFile`、`tsp/removeVirtualFile`；`$/cancelRequest`
+  记录取消并让对应请求返回 `-32800`。
 - 打包语言服务器后扫描运行时 chunk，禁止重新引入 `@tsp/stdlib` 运行时依赖；
   smoke test 从隔离目录启动 bundled server，Extension Host E2E 验证 LSP 实际进入
   `running` 状态。
 
-代码操作已覆盖标准库/相对模块导入修复，编辑器仍不提供格式化。模块定义跳转
-只处理相对 `.tsp` 路径，不解析 `std/*` 运行时实现、node_modules、路径映射或
-远程模块。成员解析结合轻量容器索引和静态检查结果，但不宣称等同完整类型服务。
+代码操作已覆盖标准库/相对模块导入修复，编辑器仍不提供格式化。模块解析覆盖
+相对 `.tsp` 路径与标准库声明文件（`stdlib/std/*.d.tsp`），不解析 `std/*`
+运行时实现、node_modules、路径映射或远程模块。成员解析结合轻量容器索引和
+静态检查结果，但不宣称等同完整类型服务。
 
 ## 代码生成后端
 

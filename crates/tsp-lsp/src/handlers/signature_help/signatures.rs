@@ -15,6 +15,7 @@ use crate::handlers::members::{self, ResolvedDecl};
 
 /// Documentation attached to one rendered parameter.
 pub(super) struct ParamInfo {
+    pub(super) name: String,
     pub(super) label: String,
     pub(super) documentation: Option<String>,
 }
@@ -45,6 +46,10 @@ impl SignatureInfo {
             return active - arity + 1;
         }
         0
+    }
+
+    pub(super) fn is_variadic(&self) -> bool {
+        self.variadic
     }
 }
 
@@ -335,6 +340,10 @@ fn build_signature(
     let parameters: Vec<ParamInfo> = params
         .iter()
         .map(|param| ParamInfo {
+            name: match &param.pattern {
+                BindingPattern::Ident { name, .. } => name.name.clone(),
+                BindingPattern::Array { .. } => String::new(),
+            },
             label: format::param_text(param, source),
             documentation: doc.and_then(|doc| param_documentation(doc, param)),
         })

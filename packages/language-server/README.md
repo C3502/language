@@ -6,25 +6,40 @@ TSP Rust LSP 的 Node.js 启动薄层。LSP 协议、语法、名称解析、宏
 ## 能力
 
 LSP 能力以 `crates/tsp-lsp/src/server.rs` 的 `initialize` 响应与消息路由为唯一事实源。
-当前实现：
+当前声明并实现：
 
-- 文本同步：增量同步（`textDocumentSync: { openClose: true, change: 2, save: { includeText: true } }`），
-  支持 `textDocument/didOpen`、`didChange`（按顺序应用所有 UTF-16 range 编辑，缺省
-  range 时回退为全文替换）、`didSave` 和 `didClose`。
-- 诊断：打开、修改、保存后发布解析与语义诊断（含宏展开诊断），关闭后清空；
-  `workspace/didChangeConfiguration` 更新目标设置、`workspace/didChangeWatchedFiles`
-  通知依赖文件变化后重新发布已打开文档。
-- 导航与查询：`hover`、`definition`、`references`。
-- 编辑：`completion`（触发字符 `.`、`@`）、`signatureHelp`（触发字符 `(`、`,`）、
-  `prepareRename` / `rename`、`codeAction`（`quickfix`，用于缺失导入修复）。
-- 结构：`documentSymbol`、`semanticTokens/full`。
-- 自定义协议：`workspace/didChangeConfiguration`、`tsp/setVirtualFile`、
-  `tsp/removeVirtualFile`。
-- 取消：`$/cancelRequest` 记录已取消请求 ID，对应请求返回 `-32800` `RequestCancelled`。
+| 能力 | 配置 / 请求方法 |
+| --- | --- |
+| 文本同步 | `textDocumentSync: { openClose: true, change: 2, save: { includeText: true } }`；`textDocument/didOpen`、`didChange`（按顺序应用所有 UTF-16 range 编辑，缺省 range 时回退为全文替换）、`didSave`、`didClose` |
+| 诊断 | 打开、修改、保存后发布解析与语义诊断（含宏展开诊断），关闭后清空；`workspace/didChangeWatchedFiles` 刷新依赖后重新发布已打开文档，`workspace/didChangeConfiguration` 更新目标设置并重新发布 |
+| 导航 | `hoverProvider`（`hover`）、`definitionProvider`（`definition`）、`typeDefinitionProvider`（`typeDefinition`）、`referencesProvider`（`references`）、`documentHighlightProvider`（`documentHighlight`） |
+| 补全与签名 | `completionProvider: { triggerCharacters: [".", "@", "/", "\""] }`、`signatureHelpProvider: { triggerCharacters: ["(", ","] }` |
+| 编辑 | `renameProvider: { prepareProvider: true }`（`prepareRename` / `rename`）、`codeActionProvider: { codeActionKinds: ["quickfix"] }` |
+| 结构 | `documentSymbolProvider`、`foldingRangeProvider`、`selectionRangeProvider`、`inlayHintProvider` |
+| 链接与符号 | `documentLinkProvider: { resolveProvider: false }`、`workspaceSymbolProvider`（`workspace/symbol`） |
+| 语义标记 | `semanticTokensProvider`：`legend`、`full: { delta: true }`、`range: true`；支持 `semanticTokens/full`、`semanticTokens/range`、`semanticTokens/full/delta` |
+| 自定义协议 | `tsp/setVirtualFile`、`tsp/removeVirtualFile` |
+| 取消 | `$/cancelRequest` 记录已取消请求 ID，对应请求返回 `-32800` `RequestCancelled` |
 
-未在 `initialize` 中声明的能力（包括 `semanticTokens` 的 range/delta、
-折叠范围、文档链接、内联提示、文档高亮、选择范围、`workspace/symbol`、类型定义、
-调用层次/类型层次和格式化）当前均未实现；未知请求返回 `-32601` `method not found`。
+补充说明：
+
+- 补全按光标处标识符前缀（大小写不敏感）过滤，每个候选项都附带精确的 `textEdit`。
+  `/` 与 `"` 触发 `import`/`export ... from "..."` 字符串内的模块路径补全
+  （标准库说明符与工作区相对 `.tsp` 文件）；未导入但可从 `std` 或工作区导出的
+  符号提供带 `additionalTextEdits` 的自动导入补全。
+- `@` 补全只列出本地注解/宏，以及已从 `std` 显式导入的标准注解/宏；未导入的
+  内建名称不会作为全局补全出现。
+- `references`、`rename` 与 `workspace/symbol` 会通过有界磁盘遍历（限制深度与
+  文件数，跳过 `.git`、`node_modules`、`target`、`dist`）发现未打开的工作区
+  `.tsp` 文件。`rename` 在客户端声明 `workspace.workspaceEdit.documentChanges`
+  时返回带版本的 `documentChanges`，否则回退到 `changes`。
+- `documentLink` 为相对模块与标准库模块说明符解析 `file://` 目标；
+  `semanticTokens/full/delta` 使用每文档 `resultId` 做 token 块级差分。
+- 代码操作（`quickfix`）覆盖标准库、相对模块与工作区自动导入修复，类型位置生成
+  `import type`。
+
+未在 `initialize` 中声明的能力（包括 `textDocument/formatting`、调用层次/类型层次、
+`workspace/symbol/resolve` 等）未实现；未知请求返回 `-32601` `method not found`。
 
 ## 启动器
 

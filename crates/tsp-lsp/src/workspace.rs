@@ -90,6 +90,7 @@ pub struct Workspace {
     target_models: HashMap<(String, CompilationTarget), CachedModel>,
     expanded: HashMap<String, CachedExpanded>,
     index_caches: HashMap<String, Arc<ModuleIndexCache>>,
+    roots: Vec<PathBuf>,
     next_revision: u64,
     stdlib_dir: Option<PathBuf>,
     target: CompilationTarget,
@@ -105,6 +106,7 @@ impl Default for Workspace {
             target_models: HashMap::new(),
             expanded: HashMap::new(),
             index_caches: HashMap::new(),
+            roots: Vec::new(),
             next_revision: 0,
             stdlib_dir: None,
             target: CompilationTarget::host(),
@@ -133,6 +135,99 @@ impl Workspace {
     /// Returns the local standard-library directory, when known.
     pub fn stdlib_dir(&self) -> Option<&Path> {
         self.stdlib_dir.as_deref()
+    }
+
+    /// Records the workspace root folders reported during `initialize`.
+    ///
+    /// Roots are normalized (symlinks resolved when possible) and deduplicated
+    /// so disk discovery visits each project tree once.
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
+        let mut normalized: Vec<PathBuf> = Vec::with_capacity(roots.len());
+        for root in roots {
+            let canonical = std::fs::canonicalize(&root).unwrap_or(root);
+            if !normalized.contains(&canonical) {
+                normalized.push(canonical);
+            }
+        }
+        self.roots = normalized;
+    }
+
+    /// Returns the normalized workspace root folders.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// Discovers unopened `.tsp` files under the workspace roots.
+    ///
+    /// When no root was reported the directory containing `current_path` is
+    /// used. The walk is bounded in depth and file count, skips common build
+    /// and dependency directories, never follows directory symlinks, and
+    /// excludes the configured standard-library tree and open documents.
+    pub(crate) fn discover_workspace_files(&self, current_path: &str) -> Vec<String> {
+        let roots: Vec<PathBuf> = if self.roots.is_empty() {
+            Path::new(current_path)
+                .parent()
+                .filter(|parent| parent.parent().is_some())
+                .map(|parent| vec![parent.to_path_buf()])
+                .unwrap_or_default()
+        } else {
+            self.roots.clone()
+        };
+        let mut excluded: Vec<PathBuf> = Vec::new();
+        if let Some(stdlib) = &self.stdlib_dir {
+            excluded.push(stdlib.clone());
+        }
+        excluded.extend(self.docs.keys().map(PathBuf::from));
+        discover_tsp_files(&roots, &excluded, current_path)
+    }
+
+    /// Lists `.tsp` files reachable from `from_file` for module completion.
+    ///
+    /// Returns paths relative to `from_file`'s directory using forward slashes,
+    /// stripped of the `.tsp` extension, including `./name` for siblings and
+    /// `../dir/name` for parents. Bounded so completion stays responsive.
+    pub(crate) fn relative_module_paths(&self, from_file: &str) -> Vec<String> {
+        let Some(base_dir) = Path::new(from_file).parent() else {
+            return Vec::new();
+        };
+        if self.roots.is_empty() && base_dir.parent().is_none() {
+            return Vec::new();
+        }
+        let root = self
+            .roots
+            .iter()
+            .find(|root| base_dir.starts_with(root))
+            .cloned()
+            .unwrap_or_else(|| base_dir.to_path_buf());
+        let mut excluded = Vec::new();
+        if let Some(stdlib) = &self.stdlib_dir {
+            excluded.push(stdlib.clone());
+        }
+        if let Ok(current) = std::fs::canonicalize(from_file) {
+            excluded.push(current);
+        }
+        let mut files = discover_tsp_files(std::slice::from_ref(&root), &excluded, from_file);
+        for open_uri in self.open_uris() {
+            let Some(path) = self.path(&open_uri) else {
+                continue;
+            };
+            if path != from_file
+                && Path::new(path).starts_with(&root)
+                && path.ends_with(".tsp")
+                && !excluded.iter().any(|skip| skip == Path::new(path))
+            {
+                files.push(path.to_string());
+            }
+        }
+        files.sort();
+        files.dedup();
+        let mut relative: Vec<String> = files
+            .iter()
+            .filter_map(|path| relative_module_path(base_dir, path))
+            .collect();
+        relative.sort_by_key(|right| (right.matches('/').count(), right.clone()));
+        relative.dedup();
+        relative
     }
 
     /// Returns the compilation target used for conditional compilation.
@@ -522,4 +617,117 @@ fn model_dependencies(model: &SemanticModel) -> HashSet<String> {
         .iter()
         .map(|module| module.path.clone())
         .collect()
+}
+
+/// Directory names skipped by the bounded workspace walk.
+const SCAN_SKIPPED_DIRS: &[&str] = &[".git", "node_modules", "target", "dist"];
+/// Maximum directory nesting explored by the bounded workspace walk.
+const SCAN_MAX_DEPTH: usize = 10;
+/// Maximum number of files inspected before the walk stops.
+const SCAN_MAX_FILES: usize = 2000;
+
+/// Walks `roots` for `.tsp` files with depth and count bounds.
+///
+/// `excluded` holds canonical file paths to skip (open documents or the
+/// standard-library tree); `current_path` is also skipped. Directory symlinks
+/// are never followed, and common dependency/build directories are ignored.
+pub(crate) fn discover_tsp_files(
+    roots: &[PathBuf],
+    excluded: &[PathBuf],
+    current_path: &str,
+) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut inspected = 0usize;
+    for root in roots {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![(root, 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            if inspected >= SCAN_MAX_FILES {
+                break;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if inspected >= SCAN_MAX_FILES {
+                    break;
+                }
+                let file_type = match entry.file_type() {
+                    Ok(file_type) => file_type,
+                    Err(_) => continue,
+                };
+                let path = entry.path();
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if file_type.is_symlink() {
+                    continue;
+                }
+                if file_type.is_dir() {
+                    if depth < SCAN_MAX_DEPTH
+                        && !SCAN_SKIPPED_DIRS.contains(&name.as_ref())
+                        && !excluded.iter().any(|skip| path.starts_with(skip))
+                    {
+                        stack.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                inspected += 1;
+                if !file_type.is_file() || !is_tsp_path(&path) {
+                    continue;
+                }
+                let canonical = std::fs::canonicalize(&path).unwrap_or(path);
+                let text = canonical.to_string_lossy().into_owned();
+                if text == current_path || excluded.iter().any(|skip| skip == &canonical) {
+                    continue;
+                }
+                files.push(text);
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    files
+}
+
+fn is_tsp_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".tsp"))
+}
+
+fn relative_module_path(base_dir: &Path, target: &str) -> Option<String> {
+    let target = Path::new(target);
+    let stripped = target.to_str().and_then(|path| {
+        path.strip_suffix(".d.tsp")
+            .or_else(|| path.strip_suffix(".tsp"))
+    })?;
+    let target = Path::new(stripped);
+    let base_parts: Vec<_> = base_dir.components().collect();
+    let target_parts: Vec<_> = target.components().collect();
+    if target_parts.is_empty() {
+        return None;
+    }
+    let mut common = 0;
+    while common < base_parts.len()
+        && common + 1 < target_parts.len()
+        && base_parts[common] == target_parts[common]
+    {
+        common += 1;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for _ in common..base_parts.len() {
+        parts.push("..".to_string());
+    }
+    for part in &target_parts[common..] {
+        parts.push(part.as_os_str().to_string_lossy().into_owned());
+    }
+    let joined = parts.join("/");
+    if joined.starts_with('.') {
+        Some(joined)
+    } else {
+        Some(format!("./{joined}"))
+    }
 }

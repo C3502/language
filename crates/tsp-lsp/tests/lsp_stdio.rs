@@ -343,7 +343,11 @@ fn initialize_shutdown_exit_over_memory_stream() {
         "."
     );
     assert_eq!(capabilities["documentSymbolProvider"], true);
-    assert_eq!(capabilities["semanticTokensProvider"]["full"], true);
+    assert_eq!(
+        capabilities["semanticTokensProvider"]["full"],
+        json!({ "delta": true })
+    );
+    assert_eq!(capabilities["semanticTokensProvider"]["range"], true);
     let token_types = capabilities["semanticTokensProvider"]["legend"]["tokenTypes"]
         .as_array()
         .expect("token types");

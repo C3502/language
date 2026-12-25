@@ -36,7 +36,7 @@ pub(crate) struct TargetGroup {
 }
 
 impl TargetGroup {
-    fn contains(&self, span: Span) -> bool {
+    pub(crate) fn contains(&self, span: Span) -> bool {
         self.spans
             .iter()
             .any(|&(start, end)| start == span.start && end == span.end)
@@ -195,6 +195,12 @@ pub(crate) fn collect_references(
         paths.insert(path);
     }
 
+    for path in workspace.discover_workspace_files(&current_path) {
+        if path != current_path && !paths_under_stdlib(workspace, &path) {
+            paths.insert(path);
+        }
+    }
+
     for path in paths {
         if paths_under_stdlib(workspace, &path) {
             continue;
@@ -217,6 +223,50 @@ pub(crate) fn collect_references(
         );
     }
 
+    entries.sort_by(|left, right| {
+        (left.path.as_str(), left.start, left.end).cmp(&(
+            right.path.as_str(),
+            right.start,
+            right.end,
+        ))
+    });
+    entries.dedup_by(|left, right| {
+        left.path == right.path && left.start == right.start && left.end == right.end
+    });
+    Some(ReferenceSearch { target, entries })
+}
+
+/// Collects references to the target under the cursor in its own module only.
+///
+/// `documentHighlight` does not need workspace-wide analysis, so this skips
+/// opening and re-analyzing every discovered module.
+pub(crate) fn collect_references_in_file(
+    workspace: &mut Workspace,
+    uri: &str,
+    position: Position,
+    include_declaration: bool,
+) -> Option<ReferenceSearch> {
+    let target = target_at_cursor(workspace, uri, position)?.group;
+    let current_path = workspace.path(uri)?.to_string();
+    let cache = workspace.index_cache(uri);
+    let mut entries = Vec::new();
+    {
+        let model = workspace.analysis(uri)?;
+        let module = model.modules().module(model.modules().entry);
+        if module.path != current_path {
+            return None;
+        }
+        let index = cache.get(module.source_id, &module.ast);
+        collect_module(
+            model,
+            &cache,
+            module,
+            &index,
+            &target,
+            include_declaration,
+            &mut entries,
+        );
+    }
     entries.sort_by(|left, right| {
         (left.path.as_str(), left.start, left.end).cmp(&(
             right.path.as_str(),

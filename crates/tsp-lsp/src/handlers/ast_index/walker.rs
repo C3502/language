@@ -32,6 +32,7 @@ pub(super) struct Walker<'a> {
     pub(super) ref_sites: Vec<RefSite>,
     pub(super) this_spans: Vec<Span>,
     pub(super) super_spans: Vec<Span>,
+    pub(super) write_spans: Vec<Span>,
     pub(super) namespace_path: Vec<String>,
 }
 
@@ -246,10 +247,19 @@ impl<'a> Walker<'a> {
                     }
                 }
             }
-            ExprKind::Unary { operand, .. } | ExprKind::Update { operand, .. } => {
+            ExprKind::Unary { operand, .. } => {
                 self.expr(operand);
             }
-            ExprKind::Binary { left, right, .. } | ExprKind::Assign { left, right, .. } => {
+            ExprKind::Update { operand, .. } => {
+                self.record_write_target(operand);
+                self.expr(operand);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            ExprKind::Assign { left, right, .. } => {
+                self.record_write_target(left);
                 self.expr(left);
                 self.expr(right);
             }
@@ -359,6 +369,20 @@ impl<'a> Walker<'a> {
         }
     }
 
+    fn record_write_target(&mut self, expr: &'a Expr) {
+        match &expr.kind {
+            ExprKind::Ident(ident) => self.write_spans.push(ident.span),
+            ExprKind::Paren(inner) => self.record_write_target(inner),
+            ExprKind::Array(elements) => {
+                for element in elements.iter().flatten() {
+                    self.record_write_target(&element.expr);
+                }
+            }
+            ExprKind::Member { property, .. } => self.write_spans.push(property.span),
+            _ => {}
+        }
+    }
+
     pub(super) fn pattern(&mut self, pattern: &'a Pattern) {
         match &pattern.kind {
             PatternKind::Or(patterns) => {
@@ -433,5 +457,6 @@ pub(super) fn walk_module<'a>(ast: &'a SourceFile) -> ModuleIndex<'a> {
         ref_sites: walker.ref_sites,
         this_spans: walker.this_spans,
         super_spans: walker.super_spans,
+        write_spans: walker.write_spans,
     }
 }

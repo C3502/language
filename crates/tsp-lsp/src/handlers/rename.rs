@@ -36,6 +36,16 @@ pub fn prepare_rename(workspace: &mut Workspace, params: &Value) -> Value {
 
 /// Handles `textDocument/rename`, returning `Err` for an invalid new name.
 pub fn rename(workspace: &mut Workspace, params: &Value) -> Result<Value, String> {
+    rename_with_document_changes(workspace, params, false)
+}
+
+/// Handles `textDocument/rename`, emitting `documentChanges` when the client
+/// advertises support for versioned workspace edits and `changes` otherwise.
+pub fn rename_with_document_changes(
+    workspace: &mut Workspace,
+    params: &Value,
+    document_changes: bool,
+) -> Result<Value, String> {
     let Some(new_name) = params.get("newName").and_then(Value::as_str) else {
         return Err("missing `newName`".to_string());
     };
@@ -62,6 +72,22 @@ pub fn rename(workspace: &mut Workspace, params: &Value) -> Result<Value, String
             "range": entry.range.to_json(),
             "newText": new_name,
         }));
+    }
+    if document_changes {
+        let changes: Vec<Value> = grouped
+            .into_iter()
+            .map(|(uri, edits)| {
+                let version = workspace.version(&uri);
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "version": version,
+                    },
+                    "edits": edits,
+                })
+            })
+            .collect();
+        return Ok(json!({ "documentChanges": changes }));
     }
     let mut changes = Map::new();
     for (uri, edits) in grouped {
