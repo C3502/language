@@ -66,7 +66,6 @@ export default defineConfig({
         command: 'node scripts/bundle-server.mjs',
         dependsOn: [
           'tsp-language-server#rust:lsp:build',
-          'tsp-native#build',
           'tsp-language-server#build',
         ],
       },
@@ -74,14 +73,12 @@ export default defineConfig({
         command: 'node scripts/bundle-server.mjs --no-wasi',
         dependsOn: [
           'tsp-language-server#rust:lsp:build',
-          'tsp-native#build:native:dev',
           'tsp-language-server#build',
         ],
       },
       'package': {
         command: 'node scripts/package-vsix.mjs',
         dependsOn: [
-          'tsp-native#build',
           'build',
           'tsp-language-server#rust:lsp:build',
           'tsp-language-server#build',

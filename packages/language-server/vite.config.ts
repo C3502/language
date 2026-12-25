@@ -24,7 +24,6 @@ export default defineConfig({
       'build:browser': {
         command:
           'vp pack src/browser.ts src/browser-worker.ts --no-config --format esm --platform browser --out-dir dist --no-clean --sourcemap --dts',
-        dependsOn: ['tsp-native#build:wasm:threadless'],
       },
       'test': {
         command: 'vp test run',
