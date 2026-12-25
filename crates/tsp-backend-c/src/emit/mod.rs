@@ -30,6 +30,11 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ),
     ("tsp_string.c", include_str!("../../runtime/tsp_string.c")),
     ("tsp_object.c", include_str!("../../runtime/tsp_object.c")),
+    (
+        "tsp_collections.c",
+        include_str!("../../runtime/tsp_collections.c"),
+    ),
+    ("tsp_promise.c", include_str!("../../runtime/tsp_promise.c")),
     ("tsp_std.c", include_str!("../../runtime/tsp_std.c")),
 ];
 
@@ -54,7 +59,10 @@ pub(crate) enum ControlFrame {
     },
     Try {
         finally_label: String,
+        check_label: String,
         ctrl_used: bool,
+        check_used: bool,
+        in_catch: bool,
     },
 }
 
@@ -83,6 +91,7 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) current_class: Option<ClassId>,
     pub(crate) current_is_static: bool,
     pub(crate) current_is_constructor: bool,
+    pub(crate) current_is_async: bool,
     pub(crate) self_override: Option<String>,
     pub(crate) class_type_ids: HashMap<ClassId, u32>,
     pub(crate) enum_type_ids: HashMap<EnumId, u32>,
@@ -116,6 +125,7 @@ impl<'a> CEmitter<'a> {
             current_class: None,
             current_is_static: false,
             current_is_constructor: false,
+            current_is_async: false,
             self_override: None,
             class_type_ids: HashMap::new(),
             enum_type_ids: HashMap::new(),
@@ -487,6 +497,7 @@ impl<'a> CEmitter<'a> {
         };
         self.current_is_static = matches!(role, FuncRole::StaticMethod(_));
         self.current_is_constructor = matches!(role, FuncRole::Constructor(_));
+        self.current_is_async = false;
     }
 
     pub(crate) fn finish_function(&mut self, name: &str) -> String {
@@ -516,9 +527,19 @@ impl<'a> CEmitter<'a> {
             code.push_str("  uint32_t tsp_ctrl_loop = 0;\n");
             code.push_str("  (void)tsp_ctrl_loop;\n");
         }
+        if self.current_is_async {
+            code.push_str("  TspValue tsp_return_value = tsp_undefined();\n");
+            code.push_str("  (void)tsp_return_value;\n");
+        }
         code.push_str(&body);
-        code.push_str("  tsp_gc_pop_roots(&root_frame);\n");
-        code.push_str("  return tsp_undefined();\n");
+        if self.current_is_async {
+            code.push_str("  tsp_return_value = tsp_async_return(tsp_undefined());\n");
+            code.push_str("  tsp_gc_pop_roots(&root_frame);\n");
+            code.push_str("  return tsp_return_value;\n");
+        } else {
+            code.push_str("  tsp_gc_pop_roots(&root_frame);\n");
+            code.push_str("  return tsp_undefined();\n");
+        }
         code.push_str("}\n");
         code
     }

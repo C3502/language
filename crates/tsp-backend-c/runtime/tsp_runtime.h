@@ -49,7 +49,8 @@ typedef enum {
   TSP_OBJ_ERROR,
   TSP_OBJ_CLASS,
   TSP_OBJ_BUILTIN,
-  TSP_OBJ_ITERATOR
+  TSP_OBJ_ITERATOR,
+  TSP_OBJ_REACTION
 } TspObjKind;
 
 typedef struct TspHeader TspHeader;
@@ -234,21 +235,72 @@ typedef struct TspIterator {
   uint32_t index;
 } TspIterator;
 
-typedef struct TspPromise {
+typedef enum {
+  TSP_PROMISE_PENDING = 0,
+  TSP_PROMISE_FULFILLED = 1,
+  TSP_PROMISE_REJECTED = 2
+} TspPromiseState;
+
+typedef enum {
+  TSP_REACTION_THEN = 0,
+  TSP_REACTION_ADOPT = 1,
+  TSP_REACTION_FINALLY = 2,
+  TSP_REACTION_FINALLY_FORWARD = 3,
+  TSP_REACTION_ALL = 4
+} TspReactionKind;
+
+typedef struct TspPromise TspPromise;
+typedef struct TspPromiseReaction TspPromiseReaction;
+
+typedef struct {
   TspHeader header;
-  bool settled;
-  bool rejected;
+  TspValue key;
   TspValue value;
-} TspPromise;
+} TspMapEntry;
+
+struct TspPromiseReaction {
+  TspHeader header;
+  TspReactionKind kind;
+  TspPromise *child;
+  TspPromise *aggregate;
+  uint32_t index;
+  TspValue on_fulfilled;
+  TspValue on_rejected;
+  TspValue callback;
+  TspValue source_value;
+  bool source_rejected;
+  TspValue original_value;
+  bool original_rejected;
+  TspPromiseReaction *next;
+};
+
+struct TspPromise {
+  TspHeader header;
+  TspPromiseState state;
+  bool handled;
+  bool reported;
+  TspValue value;
+  TspPromiseReaction *reactions_head;
+  TspPromiseReaction *reactions_tail;
+  TspValue *all_values;
+  uint32_t all_count;
+  uint32_t all_remaining;
+  TspPromise *pending_next;
+  TspPromise *unhandled_next;
+};
 
 typedef struct TspMap {
   TspHeader header;
+  TspMapEntry *entries;
   uint32_t size;
+  uint32_t capacity;
 } TspMap;
 
 typedef struct TspSet {
   TspHeader header;
+  TspValue *items;
   uint32_t size;
+  uint32_t capacity;
 } TspSet;
 
 typedef struct TspRootFrame {
@@ -411,6 +463,28 @@ bool tsp_error_pending(void);
 TspResult tsp_try_take(void);
 TspValue tsp_await(TspValue value);
 TspValue tsp_unsupported(const char *what);
+
+/* Collections. */
+TspValue tsp_collections_builtin(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_call_collection_method(TspValue receiver, const char *method,
+                                    uint32_t argc, TspValue *args);
+TspValue tsp_map_new(uint32_t argc, TspValue *args);
+TspValue tsp_set_new(uint32_t argc, TspValue *args);
+TspValue tsp_iterable_to_array(TspValue value);
+
+/* Promises and microtasks. */
+void tsp_promise_init(void);
+TspValue tsp_promise_builtin(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_call_promise_method(TspValue receiver, const char *method,
+                                 uint32_t argc, TspValue *args);
+TspValue tsp_promise_resolved(TspValue value);
+TspValue tsp_promise_rejected(TspValue reason);
+TspValue tsp_async_return(TspValue value);
+void tsp_drain_microtasks(void);
+int tsp_finish_program(void);
+
+/* Process bridge. */
+void tsp_process_set_arguments(int argc, char **argv);
 
 extern const TspEnumMeta tsp_iterator_result_meta;
 

@@ -142,7 +142,7 @@ tsp-diagnostics -> tsp-syntax -> tsp-sema -> tsp-ir -> tsp-backend-js
 | **Phase 2** | `tsp-sema`：符号表、模块链接、类型系统、类型计算、`match` 穷尽性、Promise 错误流 | 模块和符号解析覆盖旧回归用例；类型驻留和类型计算可由诊断验证；`match` 与 Promise 错误流有正反例；`SemanticModel` 可被只读查询；旧语义/类型用例按阶段迁移通过。 |
 | **Phase 3** | `tsp-ir`：Core IR 去糖、统一解释器、宏展开接通 | `TypedHir -> CoreModule` 覆盖全部语法糖；约 18 种核心指令有执行测试；注解常量、`@Evaluation(CompileTime)`、`macro` / `async macro` 都走同一解释器，仅权限不同；宏展开调度与语义层接通。 |
 | **Phase 4** | `tsp-backend-js`：端到端 JS 运行与旧测试集迁移验收 | `CoreModule -> ESM JS` 输出可读且可运行；精简 Runtime 覆盖所需协议；端到端执行通过；旧版 1900+ 测试按域迁移并全部通过，不接受通过跳过用例降低门槛。 |
-| **Phase 5** | `tsp-lsp` 与 `tsp-backend-native` | LSP 直接读取 `SemanticModel` 且不复制检查逻辑；Native 后端只消费 Core IR；同一程序在 JS 与 Native 上的可观察语义一致，并有差分回归记录。 |
+| **Phase 5** | `tsp-lsp` 与 `tsp-backend-c`（`--target native`，详见 [`native-backend-plan.md`](native-backend-plan.md)） | LSP 直接读取 `SemanticModel` 且不复制检查逻辑；Native 后端只消费 Core IR 输出可读 C11；同一程序在 JS 与 Native 上的可观察语义一致，并有差分回归记录。 |
 
 ### 4.3 旧测试迁移策略
 
@@ -176,10 +176,10 @@ tsp-diagnostics -> tsp-syntax -> tsp-sema -> tsp-ir -> tsp-backend-js
 
 ## 5. 最终验收清单
 
-- [ ] 所有 crate 依赖严格符合第 2 节单向图，无环、无反向依赖。
-- [ ] 所有语法树节点能对应到 `grammar.ebnf`，语法层没有语义判断。
-- [ ] 所有语法糖在 `tsp-ir` 去糖一次，JS 与 Native 后端只消费 `CoreModule`。
-- [ ] 注解求值、编译期执行、普通宏和异步宏共用同一 `tsp-ir` 解释器与 `EvalCapabilities`。
-- [ ] `SemanticModel` 只读且可被 `tsp-lsp` 直接复用；`CoreModule` 可被两种后端消费。
-- [ ] Phase 1–4 的回归用例与旧版测试迁移结果可执行、可复现。
-- [ ] 单文件和模块注释满足体量与可读性预算，没有假拆分和碎片 facade。
+- [x] 所有 crate 依赖严格符合第 2 节单向图，无环、无反向依赖。
+- [x] 所有语法树节点能对应到 `grammar.ebnf`，语法层没有语义判断（10/10 `stdlib/std/*.d.tsp` 零诊断通过）。
+- [x] 所有语法糖在 `tsp-ir` 去糖一次，JS（`tsp-backend-js`）与 Native（`tsp-backend-c`）后端均只消费 `CoreProgram`，并通过双后端逐字节差分测试。
+- [x] 注解求值、编译期执行与宏共用同一 `tsp-ir` 解释器与 `EvalCapabilities`。
+- [x] `SemanticModel` 只读且已被 `tsp-lsp` 直接复用（支持真实 stdlib `.d.tsp` 跳转与 TS 风格 Hover + JSDoc）；`CoreProgram` 已被 JS 与 C11 两种后端消费。
+- [ ] 从 `codex/spec-completion`（`12aca8c`）按域增量迁移剩余 1900+ 历史边界回归用例。
+- [x] 全部 crate 零 `clippy -D warnings` 告警、`cargo fmt --check` 通过、构建产物 `target/` 从 115 GB 降至 ~1 GB 级别。

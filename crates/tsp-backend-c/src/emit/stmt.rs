@@ -156,12 +156,64 @@ impl CEmitter<'_> {
         }
     }
 
+    pub(crate) fn emit_pending_jump(&mut self) {
+        let try_index =
+            self.frames
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, frame)| match frame {
+                    ControlFrame::Try { .. } => Some(index),
+                    _ => None,
+                });
+        if let Some(try_index) = try_index {
+            let (label, in_catch) = match &mut self.frames[try_index] {
+                ControlFrame::Try {
+                    finally_label,
+                    check_label,
+                    ctrl_used,
+                    check_used,
+                    in_catch,
+                } => {
+                    if *in_catch {
+                        *ctrl_used = true;
+                        (finally_label.clone(), true)
+                    } else {
+                        *check_used = true;
+                        (check_label.clone(), false)
+                    }
+                }
+                _ => unreachable!(),
+            };
+            let _ = in_catch;
+            self.line("if (tsp_error_pending()) {");
+            self.indent += 1;
+            self.line(&format!("goto {label};"));
+            self.indent -= 1;
+            self.line("}");
+            return;
+        }
+        self.line("if (tsp_error_pending()) {");
+        self.indent += 1;
+        if self.current_is_async {
+            self.line("tsp_return_value = tsp_async_return(tsp_undefined());");
+            self.line("tsp_gc_pop_roots(&root_frame);");
+            self.line("return tsp_return_value;");
+        } else {
+            self.line("tsp_gc_pop_roots(&root_frame);");
+            self.line("return tsp_undefined();");
+        }
+        self.indent -= 1;
+        self.line("}");
+    }
+
     fn emit_return(&mut self, value: Option<&CoreExpr>) {
         let value_temp = value.map(|expr| {
             let temp = self.alloc_temp();
             self.emit_expr(expr, temp);
             temp
         });
+        self.line("(void)tsp_try_take();");
         let control_slot = self.locals;
         let try_index =
             self.frames
@@ -177,6 +229,7 @@ impl CEmitter<'_> {
                 ControlFrame::Try {
                     finally_label,
                     ctrl_used,
+                    ..
                 } => {
                     *ctrl_used = true;
                     finally_label.clone()
@@ -195,7 +248,17 @@ impl CEmitter<'_> {
             self.line("tsp_ctrl = 1;");
             self.line(&format!("goto {finally_label};"));
         } else if let Some(temp) = value_temp {
-            self.line(&format!("TspValue tsp_return_value = slots[{temp}];"));
+            if self.current_is_async {
+                self.line(&format!(
+                    "tsp_return_value = tsp_async_return(slots[{temp}]);"
+                ));
+            } else {
+                self.line(&format!("TspValue tsp_return_value = slots[{temp}];"));
+            }
+            self.line("tsp_gc_pop_roots(&root_frame);");
+            self.line("return tsp_return_value;");
+        } else if self.current_is_async {
+            self.line("tsp_return_value = tsp_async_return(tsp_undefined());");
             self.line("tsp_gc_pop_roots(&root_frame);");
             self.line("return tsp_return_value;");
         } else {
@@ -242,6 +305,7 @@ impl CEmitter<'_> {
                 ControlFrame::Try {
                     finally_label,
                     ctrl_used,
+                    ..
                 } => {
                     *ctrl_used = true;
                     finally_label.clone()
@@ -352,18 +416,30 @@ impl CEmitter<'_> {
         let try_id = self.label_counter;
         self.label_counter += 1;
         let result_name = format!("tsp_try_result_{try_id}");
+        let check_label = format!("tsp_try_check_{try_id}");
         let finally_label = self.fresh_label("try_finally");
         self.frames.push(ControlFrame::Try {
             finally_label: finally_label.clone(),
+            check_label: check_label.clone(),
             ctrl_used: false,
+            check_used: false,
+            in_catch: false,
         });
         for stmt in body {
             self.emit_stmt(stmt);
         }
 
+        let check_used = match self.frames.last() {
+            Some(ControlFrame::Try { check_used, .. }) => *check_used,
+            _ => false,
+        };
+        if check_used {
+            self.line(&format!("{check_label}: ;"));
+        }
         self.line(&format!("TspResult {result_name} = tsp_try_take();"));
         self.line(&format!("if ({result_name}.rejected) {{"));
         self.indent += 1;
+        let has_catch = catch_local.is_some() || !catch_body.is_empty();
         if let Some(local) = catch_local {
             let slot = local.0;
             let is_boxed = self.boxed_locals.contains(&local);
@@ -375,12 +451,16 @@ impl CEmitter<'_> {
             } else {
                 self.line(&format!("slots[{slot}] = {result_name}.value;"));
             }
+        }
+        if has_catch {
+            if let Some(ControlFrame::Try { in_catch, .. }) = self.frames.last_mut() {
+                *in_catch = true;
+            }
             for stmt in catch_body {
                 self.emit_stmt(stmt);
             }
-        } else if !catch_body.is_empty() {
-            for stmt in catch_body {
-                self.emit_stmt(stmt);
+            if let Some(ControlFrame::Try { in_catch, .. }) = self.frames.last_mut() {
+                *in_catch = false;
             }
         } else {
             self.line(&format!("tsp_raise({result_name}.value);"));
@@ -404,6 +484,7 @@ impl CEmitter<'_> {
                 self.emit_stmt(stmt);
             }
         }
+        self.emit_pending_jump();
     }
 
     fn emit_try_dispatch(&mut self) {
@@ -431,9 +512,15 @@ impl CEmitter<'_> {
             self.line(&format!("goto {outer_label};"));
         } else {
             let control_slot = self.locals;
-            self.line(&format!(
-                "TspValue tsp_return_value = slots[{control_slot}];"
-            ));
+            if self.current_is_async {
+                self.line(&format!(
+                    "tsp_return_value = tsp_async_return(slots[{control_slot}]);"
+                ));
+            } else {
+                self.line(&format!(
+                    "TspValue tsp_return_value = slots[{control_slot}];"
+                ));
+            }
             self.line("tsp_gc_pop_roots(&root_frame);");
             self.line("return tsp_return_value;");
         }

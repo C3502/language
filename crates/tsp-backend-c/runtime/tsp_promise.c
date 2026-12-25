@@ -1,0 +1,599 @@
+/*
+ * Cooperative single-thread Promise implementation.
+ *
+ * Promises settle synchronously, while reactions and combinators are queued
+ * as microtasks.  The generated main function drains the queue and reports
+ * unhandled rejections with a non-zero exit code.
+ */
+
+#include "tsp_runtime.h"
+
+static bool tsp_prom_ready = false;
+static TspValue tsp_prom_pending_root;
+static TspValue tsp_prom_unhandled_root;
+static TspValue tsp_prom_microtask_root;
+static TspPromiseReaction *tsp_prom_microtask_head = NULL;
+static TspPromiseReaction *tsp_prom_microtask_tail = NULL;
+
+static TspValue tsp_prom_obj(TspHeader *header) { return tsp_obj(header); }
+
+void tsp_promise_init(void) {
+  if (tsp_prom_ready) {
+    return;
+  }
+  tsp_prom_ready = true;
+  tsp_prom_pending_root = tsp_undefined();
+  tsp_prom_unhandled_root = tsp_undefined();
+  tsp_prom_microtask_root = tsp_undefined();
+  tsp_gc_add_root(&tsp_prom_pending_root, 1);
+  tsp_gc_add_root(&tsp_prom_unhandled_root, 1);
+  tsp_gc_add_root(&tsp_prom_microtask_root, 1);
+}
+
+static TspPromise *tsp_prom_pending_head(void) {
+  if (tsp_prom_pending_root.tag != TSP_VAL_OBJ) {
+    return NULL;
+  }
+  return (TspPromise *)tsp_prom_pending_root.as.obj;
+}
+
+static TspPromise *tsp_prom_unhandled_head(void) {
+  if (tsp_prom_unhandled_root.tag != TSP_VAL_OBJ) {
+    return NULL;
+  }
+  return (TspPromise *)tsp_prom_unhandled_root.as.obj;
+}
+
+static void tsp_prom_register_pending(TspPromise *promise) {
+  promise->pending_next = tsp_prom_pending_head();
+  tsp_prom_pending_root = tsp_prom_obj(&promise->header);
+}
+
+static void tsp_prom_remove_pending(TspPromise *promise) {
+  TspPromise *previous = NULL;
+  TspPromise *current = tsp_prom_pending_head();
+  while (current != NULL) {
+    if (current == promise) {
+      if (previous == NULL) {
+        if (current->pending_next == NULL) {
+          tsp_prom_pending_root = tsp_undefined();
+        } else {
+          tsp_prom_pending_root = tsp_prom_obj(&current->pending_next->header);
+        }
+      } else {
+        previous->pending_next = current->pending_next;
+      }
+      promise->pending_next = NULL;
+      return;
+    }
+    previous = current;
+    current = current->pending_next;
+  }
+}
+
+static void tsp_prom_register_unhandled(TspPromise *promise) {
+  promise->unhandled_next = tsp_prom_unhandled_head();
+  tsp_prom_unhandled_root = tsp_prom_obj(&promise->header);
+}
+
+static TspValue tsp_prom_new_pending(void) {
+  tsp_promise_init();
+  TspPromise *promise = (TspPromise *)tsp_alloc(sizeof(TspPromise));
+  promise->header.kind = TSP_OBJ_PROMISE;
+  promise->header.type_id = 0;
+  promise->state = TSP_PROMISE_PENDING;
+  promise->handled = false;
+  promise->reported = false;
+  promise->value = tsp_undefined();
+  promise->reactions_head = NULL;
+  promise->reactions_tail = NULL;
+  promise->all_values = NULL;
+  promise->all_count = 0;
+  promise->all_remaining = 0;
+  promise->pending_next = NULL;
+  promise->unhandled_next = NULL;
+  tsp_prom_register_pending(promise);
+  return tsp_prom_obj(&promise->header);
+}
+
+static TspValue tsp_prom_reaction_new(TspReactionKind kind) {
+  TspPromiseReaction *reaction =
+      (TspPromiseReaction *)tsp_alloc(sizeof(TspPromiseReaction));
+  reaction->header.kind = TSP_OBJ_REACTION;
+  reaction->header.type_id = 0;
+  reaction->kind = kind;
+  reaction->child = NULL;
+  reaction->aggregate = NULL;
+  reaction->index = 0;
+  reaction->on_fulfilled = tsp_undefined();
+  reaction->on_rejected = tsp_undefined();
+  reaction->callback = tsp_undefined();
+  reaction->source_value = tsp_undefined();
+  reaction->source_rejected = false;
+  reaction->original_value = tsp_undefined();
+  reaction->original_rejected = false;
+  reaction->next = NULL;
+  return tsp_prom_obj(&reaction->header);
+}
+
+static void tsp_prom_enqueue(TspPromiseReaction *reaction) {
+  reaction->next = NULL;
+  if (tsp_prom_microtask_tail == NULL) {
+    tsp_prom_microtask_head = reaction;
+    tsp_prom_microtask_tail = reaction;
+    tsp_prom_microtask_root = tsp_prom_obj(&reaction->header);
+  } else {
+    tsp_prom_microtask_tail->next = reaction;
+    tsp_prom_microtask_tail = reaction;
+  }
+}
+
+static void tsp_prom_schedule_reaction(TspPromise *promise,
+                                       TspPromiseReaction *reaction) {
+  reaction->source_value = promise->value;
+  reaction->source_rejected = promise->state == TSP_PROMISE_REJECTED;
+  reaction->next = NULL;
+  tsp_prom_enqueue(reaction);
+}
+
+static void tsp_prom_append_pending_reaction(TspPromise *promise,
+                                             TspPromiseReaction *reaction) {
+  reaction->next = NULL;
+  if (promise->reactions_tail == NULL) {
+    promise->reactions_head = reaction;
+    promise->reactions_tail = reaction;
+  } else {
+    promise->reactions_tail->next = reaction;
+    promise->reactions_tail = reaction;
+  }
+}
+
+static void tsp_prom_attach(TspValue source_value, TspValue reaction_value) {
+  TspPromise *source = (TspPromise *)source_value.as.obj;
+  TspPromiseReaction *reaction = (TspPromiseReaction *)reaction_value.as.obj;
+  source->handled = true;
+  if (source->state == TSP_PROMISE_PENDING) {
+    tsp_prom_append_pending_reaction(source, reaction);
+  } else {
+    tsp_prom_schedule_reaction(source, reaction);
+  }
+}
+
+static void tsp_prom_settle(TspPromise *promise, TspPromiseState state,
+                            TspValue value) {
+  if (promise->state != TSP_PROMISE_PENDING) {
+    return;
+  }
+  promise->state = state;
+  promise->value = value;
+  tsp_prom_remove_pending(promise);
+  if (state == TSP_PROMISE_REJECTED && !promise->handled) {
+    tsp_prom_register_unhandled(promise);
+  }
+  TspPromiseReaction *reaction = promise->reactions_head;
+  promise->reactions_head = NULL;
+  promise->reactions_tail = NULL;
+  while (reaction != NULL) {
+    TspPromiseReaction *next = reaction->next;
+    tsp_prom_schedule_reaction(promise, reaction);
+    reaction = next;
+  }
+}
+
+static bool tsp_prom_is_callable(TspValue value) {
+  return tsp_is_obj_kind(value, TSP_OBJ_CLOSURE) ||
+         tsp_is_obj_kind(value, TSP_OBJ_BOUND_METHOD) ||
+         tsp_is_obj_kind(value, TSP_OBJ_BUILTIN);
+}
+
+static void tsp_prom_adopt(TspPromise *child, TspValue value) {
+  if (child->state != TSP_PROMISE_PENDING) {
+    return;
+  }
+  if (!tsp_is_obj_kind(value, TSP_OBJ_PROMISE)) {
+    tsp_prom_settle(child, TSP_PROMISE_FULFILLED, value);
+    return;
+  }
+  TspPromise *source = (TspPromise *)value.as.obj;
+  if (source == child) {
+    TspValue error = tsp_str_from_cstr("TypeError: Chaining cycle detected");
+    tsp_prom_settle(child, TSP_PROMISE_REJECTED, error);
+    return;
+  }
+  TspValue roots[2] = {value, tsp_prom_obj(&child->header)};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_ADOPT);
+  TspPromiseReaction *reaction = (TspPromiseReaction *)reaction_value.as.obj;
+  reaction->child = child;
+  tsp_prom_attach(roots[0], reaction_value);
+  tsp_gc_pop_roots(&frame);
+}
+
+TspValue tsp_promise_resolved(TspValue value) {
+  if (tsp_is_obj_kind(value, TSP_OBJ_PROMISE)) {
+    return value;
+  }
+  TspValue roots[2] = {value, tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  roots[1] = tsp_prom_new_pending();
+  tsp_prom_settle((TspPromise *)roots[1].as.obj, TSP_PROMISE_FULFILLED,
+                  roots[0]);
+  tsp_gc_pop_roots(&frame);
+  return roots[1];
+}
+
+TspValue tsp_promise_rejected(TspValue reason) {
+  TspValue roots[2] = {reason, tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  roots[1] = tsp_prom_new_pending();
+  tsp_prom_settle((TspPromise *)roots[1].as.obj, TSP_PROMISE_REJECTED,
+                  roots[0]);
+  tsp_gc_pop_roots(&frame);
+  return roots[1];
+}
+
+static TspValue tsp_prom_then(TspValue promise_value, uint32_t argc,
+                              TspValue *args) {
+  TspValue on_fulfilled = argc > 0 ? args[0] : tsp_undefined();
+  TspValue on_rejected = argc > 1 ? args[1] : tsp_undefined();
+  TspValue roots[4] = {promise_value, on_fulfilled, on_rejected,
+                       tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 4);
+  roots[3] = tsp_prom_new_pending();
+  TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_THEN);
+  TspPromiseReaction *reaction = (TspPromiseReaction *)reaction_value.as.obj;
+  reaction->child = (TspPromise *)roots[3].as.obj;
+  reaction->on_fulfilled = roots[1];
+  reaction->on_rejected = roots[2];
+  tsp_prom_attach(roots[0], reaction_value);
+  tsp_gc_pop_roots(&frame);
+  return roots[3];
+}
+
+static TspValue tsp_prom_finally(TspValue promise_value, uint32_t argc,
+                                 TspValue *args) {
+  TspValue callback = argc > 0 ? args[0] : tsp_undefined();
+  TspValue roots[4] = {promise_value, callback, tsp_undefined(),
+                       tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 4);
+  roots[2] = tsp_prom_new_pending();
+  TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_FINALLY);
+  TspPromiseReaction *reaction = (TspPromiseReaction *)reaction_value.as.obj;
+  reaction->child = (TspPromise *)roots[2].as.obj;
+  reaction->callback = roots[1];
+  tsp_prom_attach(roots[0], reaction_value);
+  tsp_gc_pop_roots(&frame);
+  return roots[2];
+}
+
+static void tsp_prom_run_finally(TspPromiseReaction *reaction) {
+  TspValue roots[4] = {tsp_prom_obj(&reaction->header), tsp_undefined(),
+                       tsp_undefined(), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 4);
+  TspPromise *child = reaction->child;
+  if (!tsp_prom_is_callable(reaction->callback)) {
+    tsp_prom_settle(child,
+                    reaction->source_rejected ? TSP_PROMISE_REJECTED
+                                              : TSP_PROMISE_FULFILLED,
+                    reaction->source_value);
+    tsp_gc_pop_roots(&frame);
+    return;
+  }
+  roots[1] = tsp_call_value(reaction->callback, 0u, NULL);
+  if (tsp_error_pending()) {
+    TspResult taken = tsp_try_take();
+    roots[2] = taken.value;
+    tsp_prom_settle(child, TSP_PROMISE_REJECTED, roots[2]);
+    tsp_gc_pop_roots(&frame);
+    return;
+  }
+  if (tsp_is_obj_kind(roots[1], TSP_OBJ_PROMISE)) {
+    TspValue forward_value =
+        tsp_prom_reaction_new(TSP_REACTION_FINALLY_FORWARD);
+    TspPromiseReaction *forward =
+        (TspPromiseReaction *)forward_value.as.obj;
+    forward->child = child;
+    forward->original_value = reaction->source_value;
+    forward->original_rejected = reaction->source_rejected;
+    tsp_prom_attach(roots[1], forward_value);
+  } else {
+    tsp_prom_settle(child,
+                    reaction->source_rejected ? TSP_PROMISE_REJECTED
+                                              : TSP_PROMISE_FULFILLED,
+                    reaction->source_value);
+  }
+  tsp_gc_pop_roots(&frame);
+}
+
+static void tsp_prom_run_all(TspPromiseReaction *reaction) {
+  TspPromise *aggregate = reaction->aggregate;
+  if (aggregate->state != TSP_PROMISE_PENDING) {
+    return;
+  }
+  if (reaction->source_rejected) {
+    tsp_prom_settle(aggregate, TSP_PROMISE_REJECTED,
+                    reaction->source_value);
+    return;
+  }
+  if (reaction->index >= aggregate->all_count) {
+    return;
+  }
+  aggregate->all_values[reaction->index] = reaction->source_value;
+  if (aggregate->all_remaining > 0) {
+    aggregate->all_remaining--;
+  }
+  if (aggregate->all_remaining != 0) {
+    return;
+  }
+  TspValue roots[2] = {tsp_prom_obj(&aggregate->header), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  roots[1] = tsp_array_new(aggregate->all_count, aggregate->all_values);
+  tsp_prom_settle(aggregate, TSP_PROMISE_FULFILLED, roots[1]);
+  tsp_gc_pop_roots(&frame);
+}
+
+static void tsp_prom_run_reaction(TspValue reaction_value) {
+  TspPromiseReaction *reaction = (TspPromiseReaction *)reaction_value.as.obj;
+  if (reaction->kind == TSP_REACTION_ALL) {
+    tsp_prom_run_all(reaction);
+    return;
+  }
+  if (reaction->kind == TSP_REACTION_FINALLY) {
+    tsp_prom_run_finally(reaction);
+    return;
+  }
+  TspValue roots[2] = {reaction_value, tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  TspPromise *child = reaction->child;
+  if (reaction->kind == TSP_REACTION_ADOPT ||
+      reaction->kind == TSP_REACTION_FINALLY_FORWARD) {
+    if (reaction->kind == TSP_REACTION_ADOPT) {
+      if (reaction->source_rejected) {
+        tsp_prom_settle(child, TSP_PROMISE_REJECTED,
+                        reaction->source_value);
+      } else {
+        tsp_prom_adopt(child, reaction->source_value);
+      }
+    } else if (reaction->source_rejected) {
+      tsp_prom_settle(child, TSP_PROMISE_REJECTED, reaction->source_value);
+    } else {
+      tsp_prom_settle(child,
+                      reaction->original_rejected ? TSP_PROMISE_REJECTED
+                                                  : TSP_PROMISE_FULFILLED,
+                      reaction->original_value);
+    }
+    tsp_gc_pop_roots(&frame);
+    return;
+  }
+  TspValue handler = reaction->source_rejected ? reaction->on_rejected
+                                               : reaction->on_fulfilled;
+  if (!tsp_prom_is_callable(handler)) {
+    tsp_prom_settle(child,
+                    reaction->source_rejected ? TSP_PROMISE_REJECTED
+                                              : TSP_PROMISE_FULFILLED,
+                    reaction->source_value);
+    tsp_gc_pop_roots(&frame);
+    return;
+  }
+  TspValue call_args[1] = {reaction->source_value};
+  roots[1] = tsp_call_value(handler, 1u, call_args);
+  if (tsp_error_pending()) {
+    TspResult taken = tsp_try_take();
+    roots[1] = taken.value;
+    tsp_prom_settle(child, TSP_PROMISE_REJECTED, roots[1]);
+  } else {
+    tsp_prom_adopt(child, roots[1]);
+  }
+  tsp_gc_pop_roots(&frame);
+}
+
+void tsp_drain_microtasks(void) {
+  tsp_promise_init();
+  while (tsp_prom_microtask_head != NULL) {
+    TspPromiseReaction *reaction = tsp_prom_microtask_head;
+    tsp_prom_microtask_head = reaction->next;
+    if (tsp_prom_microtask_head == NULL) {
+      tsp_prom_microtask_tail = NULL;
+      tsp_prom_microtask_root = tsp_undefined();
+    } else {
+      tsp_prom_microtask_root = tsp_prom_obj(&tsp_prom_microtask_head->header);
+    }
+    reaction->next = NULL;
+    TspValue reaction_value = tsp_prom_obj(&reaction->header);
+    TspRootFrame frame;
+    tsp_gc_push_roots(&frame, &reaction_value, 1);
+    tsp_prom_run_reaction(reaction_value);
+    tsp_gc_pop_roots(&frame);
+  }
+}
+
+TspValue tsp_await(TspValue value) {
+  tsp_drain_microtasks();
+  if (!tsp_is_obj_kind(value, TSP_OBJ_PROMISE)) {
+    return value;
+  }
+  TspPromise *promise = (TspPromise *)value.as.obj;
+  if (promise->state == TSP_PROMISE_PENDING) {
+    tsp_trap("await on an unresolved Promise");
+  }
+  promise->handled = true;
+  if (promise->state == TSP_PROMISE_REJECTED) {
+    tsp_raise(promise->value);
+    return tsp_undefined();
+  }
+  return promise->value;
+}
+
+TspValue tsp_async_return(TspValue value) {
+  if (tsp_error_pending()) {
+    TspResult taken = tsp_try_take();
+    return tsp_promise_rejected(taken.value);
+  }
+  TspValue roots[2] = {value, tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  roots[1] = tsp_prom_new_pending();
+  tsp_prom_adopt((TspPromise *)roots[1].as.obj, roots[0]);
+  tsp_gc_pop_roots(&frame);
+  return roots[1];
+}
+
+static TspValue tsp_prom_all(uint32_t argc, TspValue *args) {
+  TspValue iterable = argc > 0 ? args[0] : tsp_undefined();
+  TspValue roots[4] = {iterable, tsp_undefined(), tsp_undefined(),
+                       tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 4);
+  roots[1] = tsp_iterable_to_array(iterable);
+  TspArray *items = (TspArray *)roots[1].as.obj;
+  roots[2] = tsp_prom_new_pending();
+  TspPromise *aggregate = (TspPromise *)roots[2].as.obj;
+  aggregate->all_count = items->length;
+  aggregate->all_remaining = items->length;
+  if (items->length > 0) {
+    aggregate->all_values =
+        (TspValue *)malloc(sizeof(TspValue) * items->length);
+    if (aggregate->all_values == NULL) {
+      tsp_trap("out of memory");
+    }
+    for (uint32_t i = 0; i < items->length; i++) {
+      aggregate->all_values[i] = tsp_undefined();
+    }
+  }
+  for (uint32_t i = 0; i < items->length; i++) {
+    roots[3] = items->items[i];
+    if (tsp_is_obj_kind(roots[3], TSP_OBJ_PROMISE)) {
+      TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_ALL);
+      TspPromiseReaction *reaction =
+          (TspPromiseReaction *)reaction_value.as.obj;
+      reaction->aggregate = aggregate;
+      reaction->index = i;
+      tsp_prom_attach(roots[3], reaction_value);
+    } else {
+      aggregate->all_values[i] = roots[3];
+      if (aggregate->all_remaining > 0) {
+        aggregate->all_remaining--;
+      }
+    }
+  }
+  if (aggregate->state == TSP_PROMISE_PENDING &&
+      aggregate->all_remaining == 0) {
+    roots[3] = tsp_array_new(aggregate->all_count, aggregate->all_values);
+    tsp_prom_settle(aggregate, TSP_PROMISE_FULFILLED, roots[3]);
+  }
+  tsp_gc_pop_roots(&frame);
+  return roots[2];
+}
+
+static TspValue tsp_prom_constructor(uint32_t argc, TspValue *args) {
+  TspValue executor = argc > 0 ? args[0] : tsp_undefined();
+  if (!tsp_prom_is_callable(executor)) {
+    tsp_trap("Promise constructor expects an executor function");
+  }
+  TspValue roots[4] = {executor, tsp_undefined(), tsp_undefined(),
+                       tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 4);
+  roots[1] = tsp_prom_new_pending();
+  roots[2] = tsp_get_bound_method(roots[1], "resolve");
+  roots[3] = tsp_get_bound_method(roots[1], "reject");
+  TspValue executor_args[2] = {roots[2], roots[3]};
+  (void)tsp_call_value(roots[0], 2u, executor_args);
+  if (tsp_error_pending()) {
+    TspResult taken = tsp_try_take();
+    roots[2] = taken.value;
+    tsp_prom_settle((TspPromise *)roots[1].as.obj, TSP_PROMISE_REJECTED,
+                    roots[2]);
+  }
+  tsp_gc_pop_roots(&frame);
+  return roots[1];
+}
+
+TspValue tsp_call_promise_method(TspValue receiver, const char *method,
+                                 uint32_t argc, TspValue *args) {
+  TspPromise *promise = (TspPromise *)receiver.as.obj;
+  if (strcmp(method, "then") == 0) {
+    return tsp_prom_then(receiver, argc, args);
+  }
+  if (strcmp(method, "catch") == 0) {
+    TspValue handler = argc > 0 ? args[0] : tsp_undefined();
+    TspValue call_args[2] = {tsp_undefined(), handler};
+    return tsp_prom_then(receiver, 2u, call_args);
+  }
+  if (strcmp(method, "finally") == 0) {
+    return tsp_prom_finally(receiver, argc, args);
+  }
+  if (strcmp(method, "resolve") == 0) {
+    TspValue value = argc > 0 ? args[0] : tsp_undefined();
+    TspValue roots[2] = {receiver, value};
+    TspRootFrame frame;
+    tsp_gc_push_roots(&frame, roots, 2);
+    tsp_prom_adopt(promise, roots[1]);
+    tsp_gc_pop_roots(&frame);
+    return tsp_undefined();
+  }
+  if (strcmp(method, "reject") == 0) {
+    TspValue reason = argc > 0 ? args[0] : tsp_undefined();
+    tsp_prom_settle(promise, TSP_PROMISE_REJECTED, reason);
+    return tsp_undefined();
+  }
+  char message[256];
+  snprintf(message, sizeof message, "Promise method not found: %s", method);
+  tsp_trap(message);
+}
+
+TspValue tsp_promise_builtin(const char *name, uint32_t argc,
+                             TspValue *args) {
+  if (strcmp(name, "Promise") == 0 ||
+      strcmp(name, "Promise.constructor") == 0) {
+    return tsp_prom_constructor(argc, args);
+  }
+  if (strcmp(name, "Promise.resolve") == 0) {
+    return tsp_promise_resolved(argc > 0 ? args[0] : tsp_undefined());
+  }
+  if (strcmp(name, "Promise.reject") == 0) {
+    return tsp_promise_rejected(argc > 0 ? args[0] : tsp_undefined());
+  }
+  if (strcmp(name, "Promise.all") == 0) {
+    return tsp_prom_all(argc, args);
+  }
+  char message[256];
+  snprintf(message, sizeof message, "unknown Promise builtin: %s", name);
+  tsp_trap(message);
+}
+
+static void tsp_prom_report_unhandled(TspPromise *promise) {
+  const char *text = tsp_value_to_cstr(promise->value);
+  fprintf(stderr, "Uncaught (in promise) %s\n", text);
+  fflush(stderr);
+  promise->reported = true;
+}
+
+int tsp_finish_program(void) {
+  tsp_drain_microtasks();
+  if (tsp_error_pending()) {
+    TspResult taken = tsp_try_take();
+    fprintf(stderr, "Uncaught %s\n", tsp_value_to_cstr(taken.value));
+    fflush(stderr);
+    return 1;
+  }
+  bool unhandled = false;
+  TspPromise *promise = tsp_prom_unhandled_head();
+  while (promise != NULL) {
+    if (promise->state == TSP_PROMISE_REJECTED && !promise->handled &&
+        !promise->reported) {
+      tsp_prom_report_unhandled(promise);
+      unhandled = true;
+    }
+    promise = promise->unhandled_next;
+  }
+  return unhandled ? 1 : 0;
+}

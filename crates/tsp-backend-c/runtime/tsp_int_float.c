@@ -386,6 +386,9 @@ static void format_value_into(TspValue value, char *buf, size_t capacity,
     case TSP_OBJ_SET:
       append_text(buf, capacity, used, "[Set]");
       return;
+    case TSP_OBJ_REACTION:
+      append_text(buf, capacity, used, "[Reaction]");
+      return;
   }
   append_text(buf, capacity, used, "[Object]");
 }

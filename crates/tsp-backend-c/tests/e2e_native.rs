@@ -548,7 +548,7 @@ main()
     let build_emit = capture(build_emit);
     assert_success(&build_emit);
     let c_source = fs::read_to_string(&emitted_c).expect("read emitted C");
-    assert!(c_source.contains("int main(void)"));
+    assert!(c_source.contains("int main(int argc, char **argv)"));
 
     let emit_stdout = Command::new(&cli)
         .arg("build")
@@ -558,7 +558,9 @@ main()
         .expect("run tsp build --emit-c to stdout");
     let emit_stdout = capture(emit_stdout);
     assert_success(&emit_stdout);
-    assert!(emit_stdout.stdout.contains("int main(void)"));
+    assert!(emit_stdout
+        .stdout
+        .contains("int main(int argc, char **argv)"));
 
     let from_c_binary = dir.path.join("from-c");
     compile_c_to_binary(&c_source, &from_c_binary, &native_options())
@@ -599,4 +601,327 @@ main()
     let run_native = capture(run_native);
     assert_success(&run_native);
     assert_eq!(run_native.stdout, "3\n");
+}
+
+#[test]
+fn shadow_stack_gc_collects_mutual_reference_cycles() {
+    let source = r#"
+import { Console } from "std/process"
+import { Array } from "std/collections"
+import type { Optional } from "std/types"
+
+class Peer {
+  public id: Int
+  public peer: Optional<Peer>
+
+  constructor(id: Int) {
+    this.id = id
+    this.peer = undefined
+  }
+}
+
+function requirePeer(value: Optional<Peer>): Peer {
+  const fallback = new Peer(-1)
+  return value ?? fallback
+}
+
+function main(): void {
+  const kept: Array<Peer> = []
+  for (let i = 0; i < 2000; i = i + 1) {
+    const a = new Peer(i)
+    const b = new Peer(i + 100000)
+    a.peer = b
+    b.peer = a
+    if (i % 100 == 0) {
+      kept.push(a)
+    }
+  }
+
+  // Allocate a second wave of garbage cycles so collections run while the
+  // surviving pairs remain reachable.
+  for (let j = 0; j < 2000; j = j + 1) {
+    const x = new Peer(j)
+    const y = new Peer(j + 200000)
+    x.peer = y
+    y.peer = x
+  }
+
+  Console.info(kept.length.toString())
+  let ok = true
+  for (let k = 0; k < kept.length; k = k + 1) {
+    const node = kept[k]
+    const partner = requirePeer(node.peer)
+    const back = requirePeer(partner.peer)
+    if (node.id != partner.id - 100000 || back.id != node.id) {
+      ok = false
+    }
+  }
+  Console.info(ok.toString())
+
+  const first = kept[0]
+  const last = kept[19]
+  Console.info(first.id.toString())
+  Console.info(requirePeer(first.peer).id.toString())
+  Console.info(last.id.toString())
+  Console.info(requirePeer(last.peer).id.toString())
+}
+
+main()
+"#;
+    let output = run_source(source, "gc-cycles");
+    assert_success(&output);
+    assert_eq!(output.stdout, "20\ntrue\n0\n100000\n1900\n101900\n");
+}
+
+#[test]
+fn boehm_gc_branch_matches_runtime_header() {
+    let alloc_source = include_str!("../runtime/tsp_alloc.c");
+    let header = include_str!("../runtime/tsp_runtime.h");
+
+    assert!(header.contains("#ifdef TSP_USE_BOEHM_GC"));
+    assert!(header.contains("#include <gc.h>"));
+
+    let branch_start = alloc_source
+        .find("#ifdef TSP_USE_BOEHM_GC")
+        .expect("tsp_alloc.c must guard the Boehm backend");
+    let branch_end = alloc_source[branch_start..]
+        .find("#else")
+        .map(|offset| branch_start + offset)
+        .expect("Boehm branch must be delimited by #else");
+    let boehm_branch = &alloc_source[branch_start..branch_end];
+
+    assert!(alloc_source.contains("#endif"));
+
+    let signatures = [
+        "void tsp_gc_init(void)",
+        "void *tsp_alloc(size_t size)",
+        "void tsp_gc_collect(void)",
+        "void tsp_gc_push_roots(TspRootFrame *frame, TspValue *slots, size_t count)",
+        "void tsp_gc_pop_roots(TspRootFrame *frame)",
+        "void tsp_gc_add_root(TspValue *slots, size_t count)",
+    ];
+    for signature in signatures {
+        assert!(
+            boehm_branch.contains(signature),
+            "Boehm branch is missing the definition `{signature}`"
+        );
+        assert!(
+            header.contains(&format!("{signature};")),
+            "runtime header is missing the prototype `{signature};`"
+        );
+    }
+
+    assert!(boehm_branch.contains("GC_INIT();"));
+    assert!(boehm_branch.contains("GC_MALLOC("));
+    assert!(boehm_branch.contains("GC_gcollect();"));
+    assert!(!boehm_branch.contains("malloc("));
+    assert!(!boehm_branch.contains("free("));
+
+    for line in boehm_branch.lines() {
+        assert!(
+            line.len() <= 80,
+            "Boehm branch line exceeds 80 columns: {line:?}"
+        );
+        assert!(
+            !line.contains('\t'),
+            "Boehm branch line uses a tab: {line:?}"
+        );
+    }
+
+    let open_guards = alloc_source
+        .lines()
+        .filter(|line| line.trim_start().starts_with("#if"))
+        .count();
+    let close_guards = alloc_source
+        .lines()
+        .filter(|line| line.trim_start() == "#endif")
+        .count();
+    assert_eq!(
+        open_guards, close_guards,
+        "unbalanced preprocessor conditionals in tsp_alloc.c"
+    );
+}
+
+#[test]
+fn native_std_bridge_collections_errors_math_json_and_parsing() {
+    let source = r#"
+import { Console, Process } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+import { Array } from "std/collections"
+import { Json, JsonValue } from "std/encoding"
+import { getPi, absolute, floor, ceiling, round, squareRoot, minimum, maximum, clamp } from "std/math"
+
+async function main(): Promise<void, Error> {
+  const arr: Array<Int> = [5, 10, 15, 20, 10]
+  Console.info(arr.firstIndexOf(10).toString())
+  Console.info(arr.firstIndexOf(99).toString())
+  let total = 0
+  for (const value of arr) {
+    total = total + value
+  }
+  Console.info(total.toString())
+
+  const err = new Error("boom", new Error("root"))
+  Console.info(err.name + "|" + err.message)
+  const causeText: String = err.cause == undefined ? "none" : "has"
+  Console.info(causeText)
+  err.name = "Custom"
+  err.message = "changed"
+  Console.info(err.toString())
+  const stackUnset: String = err.stack == undefined ? "unset" : "set"
+  Console.info(stackUnset)
+  err.cause = new Error("replacement")
+  const causeSet: String = err.cause == undefined ? "unset" : "set"
+  Console.info(causeSet)
+
+  const plain = new Error("msg")
+  Console.info(plain.toString())
+  const empty = new Error()
+  empty.name = ""
+  Console.info("[" + empty.toString() + "]")
+  empty.name = "OnlyName"
+  empty.message = ""
+  Console.info("[" + empty.toString() + "]")
+
+  Console.info(getPi().toString())
+  Console.info(absolute(-7).toString())
+  Console.info(floor(2.9).toString())
+  Console.info(ceiling(2.1).toString())
+  Console.info(round(2.5).toString())
+  Console.info(squareRoot(9.0).toString())
+  const i1: Int = 4
+  const i2: Int = 2
+  const i3: Int = 9
+  Console.info(minimum(i1, i2, i3).toString())
+  Console.info(maximum(i1, i2, i3).toString())
+  Console.info(clamp(12, 0, 10).toString())
+
+  const json = JsonValue.Array([JsonValue.Number(1.5), JsonValue.String("x"), JsonValue.Boolean(true), JsonValue.Null()])
+  const text: String = await Json.stringify(json)
+  Console.info(text)
+
+  const parsed: Int = await Int.parse("42")
+  Console.info(parsed.toString())
+  try {
+    const bad: Int = await Int.parse("nope")
+    Console.info(bad.toString())
+  } catch (e) {
+    Console.info(e.message)
+  }
+  const f: Float = await Float.parse("2.5")
+  Console.info(f.toString())
+  try {
+    const badF: Float = await Float.parse("oops")
+    Console.info(badF.toString())
+  } catch (e) {
+    Console.info("float-failed:" + e.message)
+  }
+
+  const proc = Process.getCurrentProcess()
+  const args = proc.getArguments()
+  Console.info((args.length >= 1).toString())
+}
+
+await main()
+"#;
+    let output = run_source(source, "native-std");
+    assert_success(&output);
+    assert_eq!(
+        output.stdout,
+        "1\n-1\n60\nError|boom\nhas\nCustom: changed\nunset\nset\nError: msg\n[]\n[OnlyName]\n3.141592653589793\n7\n2\n3\n3\n3\n2\n9\n10\n[1.5,\"x\",true,null]\n42\ninvalid Int text\n2.5\nfloat-failed:invalid Float text\ntrue\n"
+    );
+}
+
+#[test]
+fn process_arguments_and_exit_code() {
+    let source = r#"
+import { Console, Process } from "std/process"
+
+function main(): void {
+  const proc = Process.getCurrentProcess()
+  const args = proc.getArguments()
+  Console.info((args.length >= 1).toString())
+  Console.info((args[0].length > 0).toString())
+  proc.exit(7)
+  Console.info("unreachable")
+}
+
+main()
+"#;
+    let output = run_source(source, "process-exit");
+    assert_eq!(output.code, Some(7));
+    assert_eq!(output.stdout, "true\ntrue\n");
+}
+
+#[test]
+fn console_levels_split_stdout_and_stderr() {
+    let source = r#"
+import { Console } from "std/process"
+
+function main(): void {
+  Console.info("out")
+  Console.warn("warn-line")
+  Console.error("err-line")
+}
+
+main()
+"#;
+    let output = run_source(source, "console-levels");
+    assert_success(&output);
+    assert_eq!(output.stdout, "out\n");
+    assert!(
+        output.stderr.contains("warn-line"),
+        "expected warning on stderr, got:\n{}",
+        output.stderr
+    );
+    assert!(
+        output.stderr.contains("err-line"),
+        "expected error on stderr, got:\n{}",
+        output.stderr
+    );
+}
+
+#[test]
+fn promise_all_rejection_and_async_return_propagation() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+async function failNow(): Promise<Int, Error> {
+  const value = await Promise.reject<Int, Error>(Error("inner"))
+  return value
+}
+
+async function main(): Promise<void, Error> {
+  const a: Promise<Int, Error> = Promise.reject(Error("nope"))
+  const b: Promise<Int, Error> = Promise.resolve(1)
+  try {
+    const values = await Promise.all<Promise<Int, Error>, void>([b, a])
+    Console.info(values.join(","))
+  } catch (e) {
+    Console.info("all-rejected:" + e.message)
+  }
+
+  try {
+    const direct = await failNow()
+    Console.info(direct.toString())
+  } catch (e) {
+    Console.info("direct-rejected:" + e.message)
+  }
+
+  const inc: Promise.Handler<Int, Int> = (v: Int): Int => v + 1
+  const chained = Promise.resolve(2).then(inc)
+  Console.info((await chained).toString())
+}
+
+await main()
+"#;
+    let output = run_source(source, "promise-all-reject");
+    assert_success(&output);
+    assert_eq!(
+        output.stdout,
+        "all-rejected:nope\ndirect-rejected:inner\n3\n"
+    );
 }

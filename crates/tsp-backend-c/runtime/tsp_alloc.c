@@ -66,15 +66,15 @@ static TspRootRange *tsp_gc_global_roots = NULL;
 static size_t tsp_gc_global_root_count = 0;
 static size_t tsp_gc_global_root_capacity = 0;
 
-static void tsp_gc_mark_header(TspHeader *header);
+static void tsp_gc_mark_obj(TspHeader *header);
 
 static void tsp_gc_mark_value(TspValue value) {
   if (value.tag == TSP_VAL_OBJ && value.as.obj != NULL) {
-    tsp_gc_mark_header(value.as.obj);
+    tsp_gc_mark_obj(value.as.obj);
   }
 }
 
-static void tsp_gc_mark_header(TspHeader *header) {
+static void tsp_gc_mark_obj(TspHeader *header) {
   if (header == NULL || header->gc_mark != 0) {
     return;
   }
@@ -102,7 +102,7 @@ static void tsp_gc_mark_header(TspHeader *header) {
         tsp_gc_mark_value(object->fields[i].value);
       }
       for (uint32_t i = 0; i < object->bound_count; i++) {
-        tsp_gc_mark_header((TspHeader *)object->bound_cache[i]);
+        tsp_gc_mark_obj((TspHeader *)object->bound_cache[i]);
       }
       break;
     }
@@ -146,12 +146,57 @@ static void tsp_gc_mark_header(TspHeader *header) {
     case TSP_OBJ_PROMISE: {
       TspPromise *promise = (TspPromise *)header;
       tsp_gc_mark_value(promise->value);
+      for (uint32_t i = 0; i < promise->all_count; i++) {
+        tsp_gc_mark_value(promise->all_values[i]);
+      }
+      TspPromiseReaction *reaction = promise->reactions_head;
+      while (reaction != NULL) {
+        tsp_gc_mark_obj(&reaction->header);
+        reaction = reaction->next;
+      }
+      if (promise->pending_next != NULL) {
+        tsp_gc_mark_obj(&promise->pending_next->header);
+      }
+      if (promise->unhandled_next != NULL) {
+        tsp_gc_mark_obj(&promise->unhandled_next->header);
+      }
+      break;
+    }
+    case TSP_OBJ_MAP: {
+      TspMap *map = (TspMap *)header;
+      for (uint32_t i = 0; i < map->size; i++) {
+        tsp_gc_mark_value(map->entries[i].key);
+        tsp_gc_mark_value(map->entries[i].value);
+      }
+      break;
+    }
+    case TSP_OBJ_SET: {
+      TspSet *set = (TspSet *)header;
+      for (uint32_t i = 0; i < set->size; i++) {
+        tsp_gc_mark_value(set->items[i]);
+      }
+      break;
+    }
+    case TSP_OBJ_REACTION: {
+      TspPromiseReaction *reaction = (TspPromiseReaction *)header;
+      if (reaction->child != NULL) {
+        tsp_gc_mark_obj(&reaction->child->header);
+      }
+      if (reaction->aggregate != NULL) {
+        tsp_gc_mark_obj(&reaction->aggregate->header);
+      }
+      tsp_gc_mark_value(reaction->on_fulfilled);
+      tsp_gc_mark_value(reaction->on_rejected);
+      tsp_gc_mark_value(reaction->callback);
+      tsp_gc_mark_value(reaction->source_value);
+      tsp_gc_mark_value(reaction->original_value);
+      if (reaction->next != NULL) {
+        tsp_gc_mark_obj(&reaction->next->header);
+      }
       break;
     }
     case TSP_OBJ_CLASS:
     case TSP_OBJ_BUILTIN:
-    case TSP_OBJ_MAP:
-    case TSP_OBJ_SET:
       break;
   }
 }
@@ -173,6 +218,15 @@ static void tsp_gc_free_object(TspHeader *header) {
       break;
     case TSP_OBJ_CLOSURE:
       free(((TspClosure *)header)->captures);
+      break;
+    case TSP_OBJ_MAP:
+      free(((TspMap *)header)->entries);
+      break;
+    case TSP_OBJ_SET:
+      free(((TspSet *)header)->items);
+      break;
+    case TSP_OBJ_PROMISE:
+      free(((TspPromise *)header)->all_values);
       break;
     default:
       break;

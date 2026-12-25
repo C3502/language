@@ -140,6 +140,7 @@ impl CEmitter<'_> {
             CoreExprKind::Await(value) => {
                 self.emit_expr(value, dest);
                 self.line(&format!("slots[{dest}] = tsp_await(slots[{dest}]);"));
+                self.emit_pending_jump();
             }
             CoreExprKind::Yield { value, .. } => {
                 if let Some(value) = value {
@@ -441,85 +442,175 @@ impl CEmitter<'_> {
             "slots[{dest}] = tsp_obj_new(&tsp_class_meta_{});",
             class.0
         ));
-
-        let chain = self.class_chain(class);
-        for class_id in chain.iter().rev() {
-            let program = self.program;
-            let Some(class_meta) = program.class(*class_id) else {
-                continue;
-            };
-            for field in class_meta.fields.iter().filter(|field| !field.is_static) {
-                let field_name = c_string_literal(&field.name);
-                match &field.default {
-                    Some(default) => {
-                        let saved = self.self_override.replace(format!("slots[{dest}]"));
-                        let temp = self.alloc_temp();
-                        self.emit_expr(default, temp);
-                        self.self_override = saved;
-                        self.line(&format!(
-                            "tsp_member_set(slots[{dest}], {field_name}, slots[{temp}]);"
-                        ));
-                    }
-                    None => {
-                        self.line(&format!(
-                            "tsp_member_set(slots[{dest}], {field_name}, tsp_undefined());"
-                        ));
-                    }
-                }
-            }
-        }
-
         let pointer = args_pointer(count, base);
+        let receiver = format!("slots[{dest}]");
         if let Some(ctor) = ctor {
             let function = self.func_c_name(ctor);
             self.line(&format!(
-                "{function}(slots[{dest}], NULL, {}u, {pointer});",
+                "{function}({receiver}, NULL, {}u, {pointer});",
                 count as u32
             ));
             return;
         }
+        self.emit_construct_static(class, &receiver, count, &pointer);
+    }
 
-        let mut selected = None;
-        let program = self.program;
-        'search: for class_id in &chain {
-            let Some(class_meta) = program.class(*class_id) else {
-                continue;
-            };
-            for &constructor in &class_meta.constructors {
-                let Some(function) = program.function(constructor) else {
-                    continue;
-                };
-                let (minimum, maximum) = arity_bounds(function);
-                if (count as u32) >= minimum && (count as u32) <= maximum {
-                    selected = Some(constructor);
-                    break 'search;
+    pub(crate) fn emit_field_initializers(&mut self, class: ClassId, receiver: &str) {
+        let fields = self
+            .program
+            .class(class)
+            .map(|meta| {
+                meta.fields
+                    .iter()
+                    .filter(|field| !field.is_static)
+                    .map(|field| (field.name.clone(), field.default.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let saved = self.self_override.replace(receiver.to_string());
+        for (name, default) in fields {
+            let field_name = c_string_literal(&name);
+            match default {
+                Some(default) => {
+                    let temp = self.alloc_temp();
+                    self.emit_expr(&default, temp);
+                    self.line(&format!(
+                        "tsp_member_set({receiver}, {field_name}, slots[{temp}]);"
+                    ));
+                }
+                None => {
+                    self.line(&format!(
+                        "tsp_member_set({receiver}, {field_name}, tsp_undefined());"
+                    ));
                 }
             }
         }
+        self.self_override = saved;
+    }
+
+    pub(crate) fn emit_constructor_implicit_init(&mut self, class: ClassId) {
+        let base = self.program.class(class).and_then(|meta| meta.base);
+        if let Some(base) = base {
+            self.emit_construct_dynamic(base, "self", "argc", "args");
+        }
+        self.emit_field_initializers(class, "self");
+    }
+
+    pub(crate) fn emit_construct_dynamic(
+        &mut self,
+        class: ClassId,
+        receiver: &str,
+        argc_expr: &str,
+        args_expr: &str,
+    ) {
+        let constructors = self
+            .program
+            .class(class)
+            .map(|meta| meta.constructors.clone())
+            .unwrap_or_default();
+        if constructors.is_empty() {
+            let base = self.program.class(class).and_then(|meta| meta.base);
+            if let Some(base) = base {
+                self.emit_construct_dynamic(base, receiver, argc_expr, args_expr);
+            }
+            self.emit_field_initializers(class, receiver);
+            return;
+        }
+        let mut entries = Vec::new();
+        for constructor in constructors {
+            if let Some(function) = self.program.function(constructor) {
+                let (minimum, maximum) = arity_bounds(function);
+                entries.push((self.func_c_name(constructor), minimum, maximum));
+            }
+        }
+        for (index, (function, minimum, maximum)) in entries.iter().enumerate() {
+            if index == 0 {
+                self.line(&format!(
+                    "if ({argc_expr} >= {minimum}u && {argc_expr} <= {maximum}u) {{"
+                ));
+            } else {
+                self.line(&format!(
+                    "}} else if ({argc_expr} >= {minimum}u && {argc_expr} <= {maximum}u) {{"
+                ));
+            }
+            self.indent += 1;
+            self.line(&format!(
+                "{function}({receiver}, NULL, {argc_expr}, {args_expr});"
+            ));
+            self.indent -= 1;
+        }
+        self.line("} else {");
+        self.indent += 1;
+        let name = self
+            .program
+            .class(class)
+            .map(|meta| meta.name.clone())
+            .unwrap_or_else(|| "class".to_string());
+        self.line(&format!(
+            "tsp_trap({});",
+            c_string_literal(&format!("no matching constructor for {name}"))
+        ));
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    fn emit_construct_static(
+        &mut self,
+        class: ClassId,
+        receiver: &str,
+        count: usize,
+        pointer: &str,
+    ) {
+        let constructors = self
+            .program
+            .class(class)
+            .map(|meta| meta.constructors.clone())
+            .unwrap_or_default();
+        let selected = constructors.iter().copied().find_map(|constructor| {
+            let function = self.program.function(constructor)?;
+            let (minimum, maximum) = arity_bounds(function);
+            if count as u32 >= minimum && count as u32 <= maximum {
+                Some(constructor)
+            } else {
+                None
+            }
+        });
         if let Some(ctor) = selected {
             let function = self.func_c_name(ctor);
             self.line(&format!(
-                "{function}(slots[{dest}], NULL, {}u, {pointer});",
+                "{function}({receiver}, NULL, {}u, {pointer});",
                 count as u32
             ));
-        } else {
-            let has_constructor = chain.iter().any(|class_id| {
-                program
-                    .class(*class_id)
-                    .map(|class_meta| !class_meta.constructors.is_empty())
-                    .unwrap_or(false)
-            });
-            if has_constructor || count > 0 {
-                let name = program
-                    .class(class)
-                    .map(|class_meta| class_meta.name.clone())
-                    .unwrap_or_else(|| "class".to_string());
-                self.line(&format!(
-                    "tsp_trap({});",
-                    c_string_literal(&format!("no matching constructor for {name}"))
-                ));
-            }
+            return;
         }
+        if !constructors.is_empty() {
+            let name = self
+                .program
+                .class(class)
+                .map(|meta| meta.name.clone())
+                .unwrap_or_else(|| "class".to_string());
+            self.line(&format!(
+                "tsp_trap({});",
+                c_string_literal(&format!("no matching constructor for {name}"))
+            ));
+            return;
+        }
+        let base = self.program.class(class).and_then(|meta| meta.base);
+        if let Some(base) = base {
+            self.emit_construct_static(base, receiver, count, pointer);
+        } else if count > 0 {
+            let name = self
+                .program
+                .class(class)
+                .map(|meta| meta.name.clone())
+                .unwrap_or_else(|| "class".to_string());
+            self.line(&format!(
+                "tsp_trap({});",
+                c_string_literal(&format!("no matching constructor for {name}"))
+            ));
+            return;
+        }
+        self.emit_field_initializers(class, receiver);
     }
 
     fn is_super_constructor_call(&self, class: ClassId) -> bool {
@@ -554,52 +645,19 @@ impl CEmitter<'_> {
             self.emit_expr(arg, base + index);
         }
         let pointer = args_pointer(count, base);
-        let selected = ctor.or_else(|| self.find_constructor(class, count));
-        if let Some(ctor) = selected {
+        let receiver = self.current_self_expr();
+        if let Some(ctor) = ctor {
             let function = self.func_c_name(ctor);
-            let receiver = self.current_self_expr();
             self.line(&format!(
                 "{function}({receiver}, NULL, {}u, {pointer});",
                 count as u32
             ));
-            return;
+        } else {
+            self.emit_construct_static(class, &receiver, count, &pointer);
         }
-        let has_constructor = self.class_chain(class).iter().any(|class_id| {
-            self.program
-                .class(*class_id)
-                .map(|meta| !meta.constructors.is_empty())
-                .unwrap_or(false)
-        });
-        if has_constructor || count > 0 {
-            let name = self
-                .program
-                .class(class)
-                .map(|meta| meta.name.clone())
-                .unwrap_or_else(|| "class".to_string());
-            self.line(&format!(
-                "tsp_trap({});",
-                c_string_literal(&format!("no matching constructor for {name}"))
-            ));
+        if let Some(current) = self.current_class {
+            self.emit_field_initializers(current, &receiver);
         }
-    }
-
-    fn find_constructor(&self, class: ClassId, count: usize) -> Option<FuncId> {
-        let chain = self.class_chain(class);
-        for class_id in &chain {
-            let Some(meta) = self.program.class(*class_id) else {
-                continue;
-            };
-            for &constructor in &meta.constructors {
-                let Some(function) = self.program.function(constructor) else {
-                    continue;
-                };
-                let (minimum, maximum) = arity_bounds(function);
-                if (count as u32) >= minimum && (count as u32) <= maximum {
-                    return Some(constructor);
-                }
-            }
-        }
-        None
     }
 
     fn emit_member_get(&mut self, object: &CoreExpr, member: &str, optional: bool, dest: usize) {
@@ -742,19 +800,6 @@ impl CEmitter<'_> {
             "slots[{dest}] = tsp_enum_new({meta}, {}u, {}u, {pointer});",
             variant as u32, count as u32
         ));
-    }
-
-    fn class_chain(&self, class: ClassId) -> Vec<ClassId> {
-        let mut chain = Vec::new();
-        let mut current = Some(class);
-        while let Some(id) = current {
-            let Some(class_meta) = self.program.class(id) else {
-                break;
-            };
-            chain.push(id);
-            current = class_meta.base;
-        }
-        chain
     }
 
     fn super_base(&self) -> Option<ClassId> {

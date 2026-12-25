@@ -332,7 +332,25 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
     if (strcmp(name, "length") == 0) {
       return tsp_int((int64_t)((TspTuple *)object_value.as.obj)->length);
     }
-    return tsp_undefined();
+    return tsp_get_bound_method(object_value, name);
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_MAP)) {
+    if (strcmp(name, "size") == 0) {
+      return tsp_int((int64_t)((TspMap *)object_value.as.obj)->size);
+    }
+    return tsp_get_bound_method(object_value, name);
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_SET)) {
+    if (strcmp(name, "size") == 0) {
+      return tsp_int((int64_t)((TspSet *)object_value.as.obj)->size);
+    }
+    return tsp_get_bound_method(object_value, name);
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_ITERATOR)) {
+    return tsp_get_bound_method(object_value, name);
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_PROMISE)) {
+    return tsp_get_bound_method(object_value, name);
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_ERROR)) {
     TspError *error = (TspError *)object_value.as.obj;
