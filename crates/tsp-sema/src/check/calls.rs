@@ -974,6 +974,14 @@ impl<'a> TypeChecker<'a> {
                 &env,
                 None,
             );
+            let return_type = if function.is_generator {
+                self.generator_return_types
+                    .get(&(info.module, function.span))
+                    .copied()
+                    .unwrap_or(return_type)
+            } else {
+                return_type
+            };
             let generics = self.lower_generics(&function.type_params, &env);
             candidates.push(Candidate {
                 kind: CallKind::Function {
@@ -2196,6 +2204,7 @@ impl<'a> TypeChecker<'a> {
             body_return: body_expected.unwrap_or(TypeId::UNKNOWN),
             is_constructor: false,
             inferred_returns: Vec::new(),
+            generator: None,
         });
         let tail = self.check_block_with_tail(block, body_expected);
         let context = self

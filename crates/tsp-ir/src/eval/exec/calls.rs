@@ -98,6 +98,18 @@ impl Evaluator<'_> {
             }
             return Ok(for_in_keys(&receiver));
         }
+        if method == "__tsp_dispose_if_present" {
+            let class = match &receiver {
+                RuntimeValue::Object(handle) => handle.borrow().class,
+                _ => None,
+            };
+            if let Some(class) = class {
+                if self.find_method(class, "dispose", false, 0).is_some() {
+                    return self.call_instance_method(receiver, "dispose", Vec::new(), Some(class));
+                }
+            }
+            return Ok(RuntimeValue::Undefined);
+        }
         if let Some(super_receiver) = receiver.get_field("__super_receiver") {
             let base = match receiver.get_field("__super_class") {
                 Some(RuntimeValue::Int(id)) => Some(ClassId(id as u32)),

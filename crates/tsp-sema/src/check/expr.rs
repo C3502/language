@@ -108,7 +108,7 @@ impl<'a> TypeChecker<'a> {
             }
             ExprKind::As { expr: inner, ty } => self.check_as(expr, inner, ty),
             ExprKind::Await(inner) => self.check_await(expr, inner),
-            ExprKind::Yield { value, .. } => self.check_yield(value),
+            ExprKind::Yield { delegate, value } => self.check_yield(*delegate, value, expr.span),
             ExprKind::Member {
                 object,
                 property,
@@ -350,7 +350,19 @@ impl<'a> TypeChecker<'a> {
             .as_ref()
             .map(|ty| self.lower_type_in(ty, &env))
             .unwrap_or(TypeId::UNKNOWN);
-        if function.is_async && !self.is_promise_type(return_type) {
+        if function.is_generator {
+            return_type = self
+                .generator_return_types
+                .get(&(info.module, function.span))
+                .copied()
+                .or_else(|| {
+                    function
+                        .return_type
+                        .as_ref()
+                        .and_then(|_| self.generator_parts(return_type).map(|_| return_type))
+                })
+                .unwrap_or(return_type);
+        } else if function.is_async && !self.is_promise_type(return_type) {
             return_type = self.wrap_promise(return_type);
         }
         self.arena_mut().intern(Type::Callable(CallableType {
@@ -654,15 +666,63 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    fn check_yield(&mut self, value: &Option<YieldValue>) -> TypeId {
-        if let Some(value) = value {
-            match value {
-                YieldValue::Expr(inner) => {
-                    self.synth_expr(inner);
+    fn check_yield(&mut self, delegate: bool, value: &Option<YieldValue>, span: Span) -> TypeId {
+        if self.match_arm_depth > 0 {
+            if let Some(YieldValue::Expr(inner)) = value {
+                self.synth_expr(inner);
+            }
+            return TypeId::UNKNOWN;
+        }
+        let Some((yield_type, infer_yield)) = self
+            .returns
+            .last()
+            .and_then(|ctx| ctx.generator.as_ref())
+            .map(|ctx| (ctx.yield_type, ctx.infer_yield))
+        else {
+            self.error(
+                "E3065",
+                "`yield` is only allowed inside a generator function",
+                span,
+            );
+            return TypeId::ERROR;
+        };
+        let found = match value {
+            Some(YieldValue::Expr(inner)) if delegate => {
+                let iterable = self.synth_expr(inner);
+                self.for_of_element_type(iterable, false, inner.span)
+            }
+            Some(YieldValue::Expr(inner)) => {
+                if yield_type == TypeId::UNKNOWN {
+                    let inferred = self.synth_expr(inner);
+                    self.widen_literal(inferred)
+                } else {
+                    self.check_expr(inner, Some(yield_type))
                 }
-                YieldValue::Type(ty) => {
-                    let _ = self.lower_type(ty);
-                }
+            }
+            Some(YieldValue::Type(ty)) => self.lower_type(ty),
+            None => TypeId::VOID,
+        };
+        if yield_type != TypeId::UNKNOWN
+            && found != TypeId::UNKNOWN
+            && found != TypeId::ERROR
+            && !self.is_assignable(found, yield_type)
+        {
+            self.error(
+                "E3055",
+                format!(
+                    "yield value of type `{}` is not assignable to `{}`",
+                    self.display(found),
+                    self.display(yield_type)
+                ),
+                span,
+            );
+        } else if infer_yield && found != TypeId::UNKNOWN && found != TypeId::ERROR {
+            if let Some(context) = self
+                .returns
+                .last_mut()
+                .and_then(|ctx| ctx.generator.as_mut())
+            {
+                context.inferred_yields.push(found);
             }
         }
         TypeId::UNKNOWN
@@ -1449,6 +1509,7 @@ impl<'a> TypeChecker<'a> {
                     body_return: body_expected.unwrap_or(TypeId::UNKNOWN),
                     is_constructor: false,
                     inferred_returns: Vec::new(),
+                    generator: None,
                 });
                 self.push_locals();
                 let tail = self.check_block_with_tail(block, body_expected);
@@ -1559,6 +1620,7 @@ impl<'a> TypeChecker<'a> {
             body_return: return_type,
             is_constructor: false,
             inferred_returns: Vec::new(),
+            generator: None,
         });
         self.check_block(&generator.body);
         self.returns.pop();
@@ -1594,6 +1656,7 @@ impl<'a> TypeChecker<'a> {
                 let boolean = self.boolean_type();
                 self.check_expr(guard, Some(boolean));
             }
+            self.match_arm_depth += 1;
             let arm_ty = match &arm.body {
                 MatchArmBody::Expr(expr) => self.check_expr(expr, expected),
                 MatchArmBody::Block(block) => {
@@ -1603,6 +1666,7 @@ impl<'a> TypeChecker<'a> {
                     tail.unwrap_or(TypeId::VOID)
                 }
             };
+            self.match_arm_depth -= 1;
             self.pop_locals();
             results.push(arm_ty);
         }

@@ -22,7 +22,7 @@ fn main() -> ExitCode {
                     .help("Path to the source file"),
             ),
         )
-        .subcommand(
+        .subcommand(with_target_args(
             Command::new("check")
                 .about("Run lexing, parsing, name, type, and control-flow checks for a TSP file")
                 .arg(
@@ -30,8 +30,8 @@ fn main() -> ExitCode {
                         .required(true)
                         .help("Path to the source file"),
                 ),
-        )
-        .subcommand(
+        ))
+        .subcommand(with_target_args(
             Command::new("ir")
                 .about("Lower a TSP file to desugared Core IR and print the readable dump")
                 .arg(
@@ -39,7 +39,7 @@ fn main() -> ExitCode {
                         .required(true)
                         .help("Path to the source file"),
                 ),
-        )
+        ))
         .subcommand(
             Command::new("parse")
                 .about("Parse a TSP source file")
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
                         .help("Print the full parsed AST using Debug formatting"),
                 ),
         )
-        .subcommand(
+        .subcommand(with_target_args(
             Command::new("build")
                 .about("Compile a TSP source file to an ES module")
                 .arg(
@@ -85,8 +85,8 @@ fn main() -> ExitCode {
                         .action(ArgAction::SetTrue)
                         .help("With --target native, emit readable C11 source instead of a binary"),
                 ),
-        )
-        .subcommand(
+        ))
+        .subcommand(with_target_args(
             Command::new("run")
                 .about("Compile a TSP source file and execute it with Node.js")
                 .arg(
@@ -101,7 +101,7 @@ fn main() -> ExitCode {
                         .default_value("js")
                         .help("Execution target: \"js\" or \"native\""),
                 ),
-        )
+        ))
         .get_matches();
 
     let (command, sub) = matches
@@ -113,25 +113,78 @@ fn main() -> ExitCode {
 
     match command {
         "lex" => lex_file(Path::new(file)),
-        "check" => check_file(Path::new(file)),
-        "ir" => ir_file(Path::new(file)),
+        "check" => {
+            let target = match resolve_target(sub) {
+                Ok(target) => target,
+                Err(code) => return code,
+            };
+            check_file(Path::new(file), target)
+        }
+        "ir" => {
+            let target = match resolve_target(sub) {
+                Ok(target) => target,
+                Err(code) => return code,
+            };
+            ir_file(Path::new(file), target)
+        }
         "parse" => parse_file(Path::new(file), sub.get_flag("debug-ast")),
-        "build" => build_file(
-            Path::new(file),
-            sub.get_one::<String>("target")
-                .map(String::as_str)
-                .unwrap_or("js"),
-            sub.get_one::<String>("output").map(String::as_str),
-            sub.get_flag("emit-c"),
-        ),
-        "run" => run_file(
-            Path::new(file),
-            sub.get_one::<String>("target")
-                .map(String::as_str)
-                .unwrap_or("js"),
-        ),
+        "build" => {
+            let target = match resolve_target(sub) {
+                Ok(target) => target,
+                Err(code) => return code,
+            };
+            build_file(
+                Path::new(file),
+                sub.get_one::<String>("target")
+                    .map(String::as_str)
+                    .unwrap_or("js"),
+                sub.get_one::<String>("output").map(String::as_str),
+                sub.get_flag("emit-c"),
+                target,
+            )
+        }
+        "run" => {
+            let target = match resolve_target(sub) {
+                Ok(target) => target,
+                Err(code) => return code,
+            };
+            run_file(
+                Path::new(file),
+                sub.get_one::<String>("target")
+                    .map(String::as_str)
+                    .unwrap_or("js"),
+                target,
+            )
+        }
         _ => unreachable!("clap only accepts known subcommands"),
     }
+}
+
+/// Adds `--platform` and `--arch` options shared by code-producing commands.
+fn with_target_args(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("platform")
+                .long("platform")
+                .value_name("NAME")
+                .help("Target platform for conditional compilation (default: host)"),
+        )
+        .arg(
+            Arg::new("arch")
+                .long("arch")
+                .value_name("NAME")
+                .help("Target architecture for conditional compilation (default: host)"),
+        )
+}
+
+/// Resolves `--platform` / `--arch` into a [`CompilationTarget`].
+fn resolve_target(sub: &clap::ArgMatches) -> Result<tsp_sema::CompilationTarget, ExitCode> {
+    let platform = sub.get_one::<String>("platform").map(String::as_str);
+    let architecture = sub.get_one::<String>("arch").map(String::as_str);
+    tsp_sema::target_from_cli(platform, architecture).map_err(|message| {
+        eprintln!("error: {message}");
+        ExitCode::FAILURE
+    })
 }
 
 /// Tokenizes `path` and prints one line per token, or rendered diagnostics.
@@ -204,8 +257,8 @@ fn parse_file(path: &Path, debug_ast: bool) -> ExitCode {
 }
 
 /// Runs every semantic pass over `path`, reporting diagnostics or a summary.
-fn check_file(path: &Path) -> ExitCode {
-    let model = match tsp_sema::SemanticModel::analyze_disk_file(path) {
+fn check_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
         Ok(model) => model,
         Err(error) => {
             eprintln!("error: failed to read {}: {error}", path.display());
@@ -230,8 +283,8 @@ fn check_file(path: &Path) -> ExitCode {
 }
 
 /// Lowers `path` to Core IR and prints its human-readable dump.
-fn ir_file(path: &Path) -> ExitCode {
-    let model = match tsp_sema::SemanticModel::analyze_disk_file(path) {
+fn ir_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
         Ok(model) => model,
         Err(error) => {
             eprintln!("error: failed to read {}: {error}", path.display());
@@ -252,8 +305,11 @@ fn ir_file(path: &Path) -> ExitCode {
 
 /// Runs analysis and JavaScript emission for `path`, printing diagnostics to
 /// stderr when any stage reports errors.
-fn compile_to_js(path: &Path) -> Result<tsp_backend_js::JsEmitOutput, ExitCode> {
-    let model = match tsp_sema::SemanticModel::analyze_disk_file(path) {
+fn compile_to_js(
+    path: &Path,
+    target: tsp_sema::CompilationTarget,
+) -> Result<tsp_backend_js::JsEmitOutput, ExitCode> {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
         Ok(model) => model,
         Err(error) => {
             eprintln!("error: failed to read {}: {error}", path.display());
@@ -277,8 +333,11 @@ fn compile_to_js(path: &Path) -> Result<tsp_backend_js::JsEmitOutput, ExitCode> 
 }
 
 /// Lowers and emits C11 for `path`, reporting diagnostics to stderr.
-fn compile_to_native_c(path: &Path) -> Result<tsp_backend_c::CEmitOutput, ExitCode> {
-    let model = match tsp_sema::SemanticModel::analyze_disk_file(path) {
+fn compile_to_native_c(
+    path: &Path,
+    target: tsp_sema::CompilationTarget,
+) -> Result<tsp_backend_c::CEmitOutput, ExitCode> {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
         Ok(model) => model,
         Err(error) => {
             eprintln!("error: failed to read {}: {error}", path.display());
@@ -302,14 +361,20 @@ fn compile_to_native_c(path: &Path) -> Result<tsp_backend_c::CEmitOutput, ExitCo
 }
 
 /// Compiles `path` to ESM JavaScript, C11 source, or a native executable.
-fn build_file(path: &Path, target: &str, output_path: Option<&str>, emit_c: bool) -> ExitCode {
+fn build_file(
+    path: &Path,
+    target: &str,
+    output_path: Option<&str>,
+    emit_c: bool,
+    compilation_target: tsp_sema::CompilationTarget,
+) -> ExitCode {
     match target {
         "js" => {
             if emit_c {
                 eprintln!("error: --emit-c is only supported with --target native");
                 return ExitCode::FAILURE;
             }
-            let output = match compile_to_js(path) {
+            let output = match compile_to_js(path, compilation_target) {
                 Ok(output) => output,
                 Err(code) => return code,
             };
@@ -325,7 +390,7 @@ fn build_file(path: &Path, target: &str, output_path: Option<&str>, emit_c: bool
             ExitCode::SUCCESS
         }
         "native" => {
-            let output = match compile_to_native_c(path) {
+            let output = match compile_to_native_c(path, compilation_target) {
                 Ok(output) => output,
                 Err(code) => return code,
             };
@@ -372,10 +437,14 @@ fn build_file(path: &Path, target: &str, output_path: Option<&str>, emit_c: bool
 
 /// Compiles `path` to a temporary `.mjs` file and runs it with Node.js,
 /// inheriting stdio and forwarding the child exit status.
-fn run_file(path: &Path, target: &str) -> ExitCode {
+fn run_file(
+    path: &Path,
+    target: &str,
+    compilation_target: tsp_sema::CompilationTarget,
+) -> ExitCode {
     match target {
-        "js" => run_js_file(path),
-        "native" => run_native_file(path),
+        "js" => run_js_file(path, compilation_target),
+        "native" => run_native_file(path, compilation_target),
         other => {
             eprintln!("error: unsupported run target \"{other}\" (supported: js, native)");
             ExitCode::FAILURE
@@ -383,8 +452,8 @@ fn run_file(path: &Path, target: &str) -> ExitCode {
     }
 }
 
-fn run_js_file(path: &Path) -> ExitCode {
-    let output = match compile_to_js(path) {
+fn run_js_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
+    let output = match compile_to_js(path, target) {
         Ok(output) => output,
         Err(code) => return code,
     };
@@ -423,8 +492,8 @@ fn run_js_file(path: &Path) -> ExitCode {
 
 /// Compiles `path` to a temporary native executable, runs it with inherited
 /// stdio, and forwards its exit status.
-fn run_native_file(path: &Path) -> ExitCode {
-    let output = match compile_to_native_c(path) {
+fn run_native_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
+    let output = match compile_to_native_c(path, target) {
         Ok(output) => output,
         Err(code) => return code,
     };

@@ -33,6 +33,7 @@ use tsp_syntax::ast::{
 
 use crate::module_graph::{DiskFs, MemoryFs, ModuleId, ModuleSource};
 use crate::symbol::{ScopeId, SymbolId, SymbolKind};
+use crate::target::CompilationTarget;
 use crate::ty::arena::TypeArena;
 use crate::ty::lower::{substitute, TypeEnv};
 use crate::ty::{
@@ -107,24 +108,52 @@ impl TypeCheckOutput {
     }
 }
 
-/// Loads `entry` and every referenced module through `fs`, then type-checks.
+/// Loads `entry` and every referenced module through `fs`, then type-checks
+/// for the host compilation target.
 pub fn check_project(entry: &str, fs: &dyn ModuleSource) -> TypeCheckOutput {
-    let analysis = crate::analyze_project(entry, fs);
+    check_project_with_target(entry, fs, CompilationTarget::host())
+}
+
+/// Loads `entry` and every referenced module through `fs`, then type-checks
+/// for an explicit compilation target.
+pub fn check_project_with_target(
+    entry: &str,
+    fs: &dyn ModuleSource,
+    target: CompilationTarget,
+) -> TypeCheckOutput {
+    let analysis = crate::analyze_project_with_target(entry, fs, target);
     check_analysis(analysis)
 }
 
 /// Type-checks one in-memory source file; the embedded standard library is
 /// always available.
 pub fn check_file(path: &str, text: &str) -> TypeCheckOutput {
+    check_file_with_target(path, text, CompilationTarget::host())
+}
+
+/// Type-checks one in-memory source file for an explicit compilation target.
+pub fn check_file_with_target(
+    path: &str,
+    text: &str,
+    target: CompilationTarget,
+) -> TypeCheckOutput {
     let fs = MemoryFs::new().with(path, text);
-    check_project(path, &fs)
+    check_project_with_target(path, &fs, target)
 }
 
 /// Reads `path` from disk and type-checks it together with its dependencies.
 pub fn check_disk_file(path: &Path) -> Result<TypeCheckOutput, std::io::Error> {
+    check_disk_file_with_target(path, CompilationTarget::host())
+}
+
+/// Reads `path` from disk and type-checks it for an explicit compilation target.
+pub fn check_disk_file_with_target(
+    path: &Path,
+    target: CompilationTarget,
+) -> Result<TypeCheckOutput, std::io::Error> {
     let _ = std::fs::read_to_string(path)?;
     let entry = path.to_string_lossy().into_owned();
-    let analysis = crate::analyze_project(&entry, &DiskFs::new());
+    let analysis = crate::analyze_project_with_target(&entry, &DiskFs::new(), target);
     Ok(check_analysis(analysis))
 }
 
@@ -157,6 +186,14 @@ pub(crate) struct ReturnContext {
     /// Types collected from `return` statements when no return annotation is
     /// present. Arrow functions and functions use these for return inference.
     pub(crate) inferred_returns: Vec<TypeId>,
+    pub(crate) generator: Option<GeneratorContext>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GeneratorContext {
+    pub(crate) yield_type: TypeId,
+    pub(crate) infer_yield: bool,
+    pub(crate) inferred_yields: Vec<TypeId>,
 }
 
 /// Class or interface context for `this`, `super`, and access control.
@@ -184,6 +221,8 @@ pub(crate) enum DeclRef<'a> {
 pub(crate) struct Protocols {
     pub(crate) interfaces: HashMap<&'static str, SymbolId>,
     pub(crate) iterable: Option<SymbolId>,
+    pub(crate) generator: Option<SymbolId>,
+    pub(crate) iterator_result: Option<SymbolId>,
     pub(crate) quote_expression: Option<SymbolId>,
 }
 
@@ -219,6 +258,8 @@ pub(crate) struct TypeChecker<'a> {
     pub(crate) returns: Vec<ReturnContext>,
     pub(crate) classes: Vec<ClassContext>,
     pub(crate) in_trailing_closure: bool,
+    pub(crate) match_arm_depth: usize,
+    pub(crate) generator_return_types: HashMap<(ModuleId, Span), TypeId>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -245,6 +286,8 @@ impl<'a> TypeChecker<'a> {
             returns: Vec::new(),
             classes: Vec::new(),
             in_trailing_closure: false,
+            match_arm_depth: 0,
+            generator_return_types: HashMap::new(),
         }
     }
 
@@ -275,6 +318,7 @@ impl<'a> TypeChecker<'a> {
         self.returns.clear();
         self.classes.clear();
         self.in_trailing_closure = false;
+        self.match_arm_depth = 0;
 
         self.check_module_contracts(module);
         if loaded.is_declaration_file {
@@ -406,6 +450,28 @@ impl<'a> TypeChecker<'a> {
             Type::Nominal { symbol, args } => Some((*symbol, args.clone())),
             _ => None,
         }
+    }
+
+    pub(crate) fn generator_parts(&self, ty: TypeId) -> Option<(TypeId, TypeId)> {
+        let (symbol, args) = self.nominal_parts(ty)?;
+        if self.protocols.generator == Some(symbol) && args.len() >= 2 {
+            Some((args[0], args[1]))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn generator_type(&mut self, yielded: TypeId, returned: TypeId) -> TypeId {
+        let Some(symbol) = self.protocols.generator else {
+            return TypeId::UNKNOWN;
+        };
+        let output = self
+            .protocols
+            .iterator_result
+            .map(|result| self.arena_mut().nominal(result, vec![yielded, returned]))
+            .unwrap_or(TypeId::UNKNOWN);
+        self.arena_mut()
+            .nominal(symbol, vec![yielded, returned, output])
     }
 
     /// Builds a substitution map from a nominal declaration's type parameters.
@@ -1094,6 +1160,8 @@ fn resolve_protocols(analysis: &NameAnalysis) -> Protocols {
     }
     if let Some(module) = module_by_specifier(analysis, "std/collections") {
         protocols.iterable = exported_symbol(analysis, module, "Iterable");
+        protocols.generator = exported_symbol(analysis, module, "Generator");
+        protocols.iterator_result = exported_symbol(analysis, module, "IteratorResult");
     }
     if let Some(module) = module_by_specifier(analysis, "std/ast") {
         protocols.quote_expression = exported_symbol(analysis, module, "QuoteExpression");

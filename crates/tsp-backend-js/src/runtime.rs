@@ -465,6 +465,80 @@ function __tsp_wrap_iterator(iterator, mapValue) {
   };
 }
 
+function __tsp_wrap_generator(genFn) {
+  let state = 0; // Created, Running, Suspended, Completed, Disposed
+  let generator = null;
+  return {
+    next() {
+      if (state === 1) __tsp_trap("generator is already running");
+      if (state === 4) return __tsp_iterator_result(false, undefined);
+      if (state === 3) return __tsp_iterator_result(false, undefined);
+      if (generator === null) generator = genFn();
+      state = 1;
+      let step;
+      let threw = true;
+      try {
+        step = generator.next();
+        threw = false;
+      } finally {
+        if (threw) state = 3;
+        else if (state === 1) state = 2;
+      }
+      if (step.done) {
+        state = 3;
+        return __tsp_iterator_result(false, step.value);
+      }
+      return __tsp_iterator_result(true, step.value);
+    },
+    iterator() {
+      return this;
+    },
+    dispose() {
+      if (state === 1) __tsp_trap("cannot dispose a running generator");
+      if (state === 0) {
+        state = 4;
+        return;
+      }
+      if (state === 2 && generator !== null) {
+        state = 1;
+        try {
+          generator.return();
+        } finally {
+          state = 4;
+        }
+        return;
+      }
+      state = state === 3 ? 3 : 4;
+    },
+  };
+}
+
+function* __tsp_delegate(value) {
+  if (value === null || value === undefined) __tsp_trap("cannot delegate null or undefined");
+  if (Array.isArray(value) || typeof value === "string") {
+    for (const item of value) yield item;
+    return;
+  }
+  const iterator = typeof value.iterator === "function"
+    ? __tsp_call_method(value, "iterator", [])
+    : value;
+  let completed = false;
+  try {
+    while (true) {
+      const step = __tsp_iterator_step(iterator);
+      if (step.done) {
+        completed = true;
+        return step.value;
+      }
+      yield step.value;
+    }
+  } finally {
+    if (!completed && iterator && typeof iterator.dispose === "function") {
+      iterator.dispose();
+    }
+  }
+}
+
 function __tsp_iterator_step(iterator) {
   const step = __tsp_call_method(iterator, "next", []);
   if (step && step.__tsp_enum === true) {
@@ -888,6 +962,12 @@ function __tsp_call_method(object, key, args) {
     __tsp_trap(`cannot call method "${String(key)}" of ${object}`);
   }
   if (key === "__tsp_for_in_keys") return __tsp_for_in_keys(object);
+  if (key === "__tsp_dispose_if_present") {
+    if (object && typeof object.dispose === "function") {
+      return object.dispose();
+    }
+    return undefined;
+  }
   const member = __tsp_member_get(object, key);
   if (typeof member !== "function") __tsp_trap(`member "${String(key)}" is not a method`);
   return member.apply(object, args);

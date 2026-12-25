@@ -169,6 +169,10 @@ static TspValue tsp_col_iterator_new(TspValue source) {
   return tsp_obj(&iterator->header);
 }
 
+TspValue tsp_iterator_new(TspValue source) {
+  return tsp_col_iterator_new(source);
+}
+
 static bool tsp_col_iterator_item(TspValue source, uint32_t index,
                                   TspValue *out) {
   if (tsp_is_obj_kind(source, TSP_OBJ_ARRAY)) {
@@ -287,6 +291,26 @@ TspValue tsp_iterable_to_array(TspValue value) {
     roots[1] = tsp_col_array_capacity(0u);
     for (;;) {
       TspValue next = tsp_iterator_next(value);
+      TspEnum *item = (TspEnum *)next.as.obj;
+      if (item->variant == 1u) {
+        break;
+      }
+      tsp_col_array_append(roots[1], item->payload[0]);
+    }
+    tsp_gc_pop_roots(&frame);
+    return roots[1];
+  }
+  if (tsp_is_obj_kind(value, TSP_OBJ_GENERATOR)) {
+    TspValue roots[2] = {value, tsp_undefined()};
+    TspRootFrame frame;
+    tsp_gc_push_roots(&frame, roots, 2);
+    roots[1] = tsp_col_array_capacity(0u);
+    for (;;) {
+      TspValue next = tsp_generator_next(value);
+      if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame);
+        return tsp_undefined();
+      }
       TspEnum *item = (TspEnum *)next.as.obj;
       if (item->variant == 1u) {
         break;
@@ -867,6 +891,9 @@ TspValue tsp_call_collection_method(TspValue receiver, const char *method,
   if (tsp_is_obj_kind(receiver, TSP_OBJ_ITERATOR)) {
     if (strcmp(method, "next") == 0) {
       return tsp_iterator_next(receiver);
+    }
+    if (strcmp(method, "iterator") == 0) {
+      return receiver;
     }
   }
   tsp_trap("collection method not found");

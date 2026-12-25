@@ -377,6 +377,9 @@ static void format_value_into(TspValue value, char *buf, size_t capacity,
     case TSP_OBJ_ITERATOR:
       append_text(buf, capacity, used, "[Iterator]");
       return;
+    case TSP_OBJ_GENERATOR:
+      append_text(buf, capacity, used, "[Generator]");
+      return;
     case TSP_OBJ_PROMISE:
       append_text(buf, capacity, used, "[Promise]");
       return;

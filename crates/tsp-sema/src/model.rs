@@ -19,6 +19,7 @@ use tsp_syntax::ast::NodeId;
 
 use crate::module_graph::{DiskFs, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
 use crate::symbol::{SymbolId, SymbolKind, SymbolTable};
+use crate::target::CompilationTarget;
 use crate::ty::{NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
 
 pub use crate::check::ResolvedCall;
@@ -50,23 +51,52 @@ pub struct SemanticModel {
 }
 
 impl SemanticModel {
-    /// Loads `entry` and its dependencies through `fs` and runs every pass.
+    /// Loads `entry` and its dependencies through `fs` and runs every pass for
+    /// the host compilation target.
     pub fn analyze_project(entry: &str, fs: &dyn ModuleSource) -> Self {
-        let analysis = crate::analyze_project(entry, fs);
+        Self::analyze_project_with_target(entry, fs, CompilationTarget::host())
+    }
+
+    /// Loads `entry` and its dependencies through `fs` and runs every pass for
+    /// an explicit compilation target.
+    pub fn analyze_project_with_target(
+        entry: &str,
+        fs: &dyn ModuleSource,
+        target: CompilationTarget,
+    ) -> Self {
+        let analysis = crate::analyze_project_with_target(entry, fs, target);
         Self::from_analysis(analysis)
     }
 
     /// Analyzes one in-memory source file; the embedded `std` is available.
     pub fn analyze_file(path: &str, text: &str) -> Self {
+        Self::analyze_file_with_target(path, text, CompilationTarget::host())
+    }
+
+    /// Analyzes one in-memory source file for an explicit compilation target.
+    pub fn analyze_file_with_target(path: &str, text: &str, target: CompilationTarget) -> Self {
         let fs = MemoryFs::new().with(path, text);
-        Self::analyze_project(path, &fs)
+        Self::analyze_project_with_target(path, &fs, target)
     }
 
     /// Reads `path` from disk, loads its dependencies, and runs every pass.
     pub fn analyze_disk_file(path: &Path) -> Result<Self, io::Error> {
+        Self::analyze_disk_file_with_target(path, CompilationTarget::host())
+    }
+
+    /// Reads `path` from disk, loads its dependencies, and runs every pass for
+    /// an explicit compilation target.
+    pub fn analyze_disk_file_with_target(
+        path: &Path,
+        target: CompilationTarget,
+    ) -> Result<Self, io::Error> {
         std::fs::read_to_string(path)?;
         let entry = path.to_string_lossy().into_owned();
-        Ok(Self::analyze_project(&entry, &DiskFs::new()))
+        Ok(Self::analyze_project_with_target(
+            &entry,
+            &DiskFs::new(),
+            target,
+        ))
     }
 
     fn from_analysis(analysis: NameAnalysis) -> Self {

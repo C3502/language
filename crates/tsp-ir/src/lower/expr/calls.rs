@@ -57,11 +57,7 @@ impl Lowerer<'_> {
     ) -> CoreExpr {
         if let Some(symbol) = self.enum_symbol_of_expr(ctx, object) {
             if let Some(enum_id) = self.enum_ids.get(&symbol).copied() {
-                if let Some(variant) = self
-                    .program
-                    .enumeration(enum_id)
-                    .and_then(|item| item.variants.iter().position(|v| v.name == property.name))
-                {
+                if let Some(variant) = self.enum_variant_position(enum_id, &property.name) {
                     return CoreExpr {
                         kind: CoreExprKind::MakeEnum {
                             enum_id,
@@ -324,12 +320,7 @@ impl Lowerer<'_> {
             } => {
                 let symbol = self.enum_symbol_of_expr(ctx, object)?;
                 let enum_id = self.enum_ids.get(&symbol).copied()?;
-                let variant = self
-                    .program
-                    .enumeration(enum_id)?
-                    .variants
-                    .iter()
-                    .position(|variant| variant.name == property.name)?;
+                let variant = self.enum_variant_position(enum_id, &property.name)?;
                 Some((enum_id, variant))
             }
             ExprKind::Ident(ident) => {
@@ -338,12 +329,7 @@ impl Lowerer<'_> {
                     return Some(*pair);
                 }
                 let enum_id = self.enum_ids.get(&symbol).copied()?;
-                let variant = self
-                    .program
-                    .enumeration(enum_id)?
-                    .variants
-                    .iter()
-                    .position(|variant| variant.name == ident.name)?;
+                let variant = self.enum_variant_position(enum_id, &ident.name)?;
                 Some((enum_id, variant))
             }
             _ => None,

@@ -11,6 +11,7 @@
 //! outputs are diagnostics, binding records, and expression types recorded
 //! through the shared checker helpers.
 
+use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
     BindingPattern, BlockStmt, ClassDeclaration, ClassMember, Declaration, Expr, ForInStmt,
     ForOfStmt, ForStmt, ForTarget, FunctionDeclaration, Ident, IfStmt, InterfaceDeclaration,
@@ -19,7 +20,7 @@ use tsp_syntax::ast::{
     VariableKind, VariableStmt,
 };
 
-use super::{ClassContext, LocalBinding, ReturnContext, TypeChecker};
+use super::{ClassContext, GeneratorContext, LocalBinding, ReturnContext, TypeChecker};
 use crate::symbol::ScopeId;
 use crate::ty::arena::{Type, TypeId};
 use crate::ty::lower::TypeEnv;
@@ -37,6 +38,8 @@ struct BodySpec<'a> {
     fixed_body_return: Option<TypeId>,
     base_scope: ScopeId,
     class_context: Option<ClassContext>,
+    is_generator: bool,
+    declared_span: Option<Span>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -178,7 +181,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// Computes the element type produced by a `for..of` iteration.
-    fn for_of_element_type(
+    pub(crate) fn for_of_element_type(
         &mut self,
         iterable_ty: TypeId,
         is_await: bool,
@@ -196,6 +199,8 @@ impl<'a> TypeChecker<'a> {
             element
         } else if self.is_string_like(base) {
             self.string_type()
+        } else if let Some((yielded, _)) = self.generator_parts(base) {
+            yielded
         } else if let Type::Tuple { elements, .. } = self.arena().get(base).clone() {
             let mut members = Vec::new();
             for element in &elements {
@@ -709,6 +714,8 @@ impl<'a> TypeChecker<'a> {
             fixed_body_return: None,
             base_scope,
             class_context: None,
+            is_generator: function.is_generator,
+            declared_span: Some(function.span),
         });
         if let Some(symbol) = symbol {
             let callable = self.function_value_type(symbol);
@@ -800,10 +807,12 @@ impl<'a> TypeChecker<'a> {
                 ClassMember::Method {
                     is_static,
                     is_async,
+                    is_generator,
                     type_params,
                     params,
                     return_type,
                     body,
+                    span,
                     ..
                 } => {
                     let Some(body) = body else {
@@ -833,6 +842,8 @@ impl<'a> TypeChecker<'a> {
                         fixed_body_return: None,
                         base_scope: type_scope,
                         class_context: Some(context),
+                        is_generator: *is_generator,
+                        declared_span: Some(*span),
                     });
                 }
                 ClassMember::Getter {
@@ -868,6 +879,8 @@ impl<'a> TypeChecker<'a> {
                         fixed_body_return: None,
                         base_scope: type_scope,
                         class_context: Some(context),
+                        is_generator: false,
+                        declared_span: None,
                     });
                 }
                 ClassMember::Setter {
@@ -903,6 +916,8 @@ impl<'a> TypeChecker<'a> {
                         fixed_body_return: Some(TypeId::VOID),
                         base_scope: type_scope,
                         class_context: Some(context),
+                        is_generator: false,
+                        declared_span: None,
                     });
                 }
                 ClassMember::Constructor { params, body, .. } => {
@@ -924,6 +939,8 @@ impl<'a> TypeChecker<'a> {
                         fixed_body_return: Some(TypeId::VOID),
                         base_scope: type_scope,
                         class_context: Some(context),
+                        is_generator: false,
+                        declared_span: None,
                     });
                 }
                 ClassMember::StaticBlock { body, .. } => {
@@ -975,6 +992,8 @@ impl<'a> TypeChecker<'a> {
                         fixed_body_return: None,
                         base_scope: type_scope,
                         class_context: Some(context.clone()),
+                        is_generator: false,
+                        declared_span: None,
                     });
                 }
                 InterfaceMember::Getter {
@@ -992,6 +1011,8 @@ impl<'a> TypeChecker<'a> {
                         fixed_body_return: None,
                         base_scope: type_scope,
                         class_context: Some(context.clone()),
+                        is_generator: false,
+                        declared_span: None,
                     });
                 }
                 InterfaceMember::Setter {
@@ -1009,6 +1030,8 @@ impl<'a> TypeChecker<'a> {
                         fixed_body_return: Some(TypeId::VOID),
                         base_scope: type_scope,
                         class_context: Some(context.clone()),
+                        is_generator: false,
+                        declared_span: None,
                     });
                 }
                 _ => {}
@@ -1066,32 +1089,71 @@ impl<'a> TypeChecker<'a> {
             }
         });
 
-        let (declared_return, body_return) = if let Some(fixed) = spec.fixed_body_return {
-            (fixed, fixed)
-        } else {
-            match (spec.is_async, annotation) {
-                (false, Some(annotation)) => (annotation, annotation),
-                (false, None) => (TypeId::UNKNOWN, TypeId::UNKNOWN),
-                (true, Some(annotation)) if self.is_promise_type(annotation) => {
-                    (annotation, self.unwrap_promise(annotation))
+        let (declared_return, body_return, generator_context) =
+            if let Some(fixed) = spec.fixed_body_return {
+                (fixed, fixed, None)
+            } else if spec.is_generator {
+                match annotation.and_then(|ty| self.generator_parts(ty)) {
+                    Some((yield_type, return_type)) => (
+                        annotation.unwrap_or(TypeId::UNKNOWN),
+                        return_type,
+                        Some(GeneratorContext {
+                            yield_type,
+                            infer_yield: false,
+                            inferred_yields: Vec::new(),
+                        }),
+                    ),
+                    None => (
+                        annotation.unwrap_or(TypeId::UNKNOWN),
+                        TypeId::UNKNOWN,
+                        Some(GeneratorContext {
+                            yield_type: TypeId::UNKNOWN,
+                            infer_yield: true,
+                            inferred_yields: Vec::new(),
+                        }),
+                    ),
                 }
-                (true, Some(annotation)) => {
-                    let declared = self.wrap_promise(annotation);
-                    (declared, annotation)
+            } else {
+                match (spec.is_async, annotation) {
+                    (false, Some(annotation)) => (annotation, annotation, None),
+                    (false, None) => (TypeId::UNKNOWN, TypeId::UNKNOWN, None),
+                    (true, Some(annotation)) if self.is_promise_type(annotation) => {
+                        (annotation, self.unwrap_promise(annotation), None)
+                    }
+                    (true, Some(annotation)) => {
+                        let declared = self.wrap_promise(annotation);
+                        (declared, annotation, None)
+                    }
+                    (true, None) => (TypeId::UNKNOWN, TypeId::UNKNOWN, None),
                 }
-                (true, None) => (TypeId::UNKNOWN, TypeId::UNKNOWN),
-            }
-        };
+            };
 
         self.returns.push(ReturnContext {
             body_return,
             is_constructor: spec.is_constructor,
             inferred_returns: Vec::new(),
+            generator: generator_context,
         });
 
         self.check_block(spec.body);
         let context = self.returns.pop().expect("return context");
-        let final_return = if body_return == TypeId::UNKNOWN {
+        let final_return = if let Some(generator) = context.generator.as_ref() {
+            let yielded = if generator.inferred_yields.is_empty() {
+                generator.yield_type
+            } else {
+                self.arena_mut().union(&generator.inferred_yields)
+            };
+            let returned = if context.inferred_returns.is_empty() {
+                if body_return == TypeId::UNKNOWN {
+                    TypeId::VOID
+                } else {
+                    body_return
+                }
+            } else {
+                self.arena_mut().union(&context.inferred_returns)
+            };
+            self.generator_type(yielded, returned)
+        } else if body_return == TypeId::UNKNOWN {
             let result = if context.inferred_returns.is_empty() {
                 TypeId::VOID
             } else {
@@ -1122,6 +1184,12 @@ impl<'a> TypeChecker<'a> {
         self.pop_env();
         self.classes = saved_classes;
         self.in_trailing_closure = saved_trailing;
+        if spec.is_generator {
+            if let Some(span) = spec.declared_span {
+                self.generator_return_types
+                    .insert((self.module, span), final_return);
+            }
+        }
         final_return
     }
 

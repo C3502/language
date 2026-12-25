@@ -130,12 +130,24 @@ fn emit_free_function(
     emitter.push_scope(scope);
     emitter.begin_body(&function.body);
     let params = emitter.emit_params(&function.params);
-    let keyword = function_keyword(function.is_async, function.is_generator);
-    emitter.line(&format!("{keyword}{name}({params}) {{"));
-    emitter.indent();
-    emitter.emit_stmts(&function.body);
-    emitter.dedent();
-    emitter.line("}");
+    if function.is_generator {
+        emitter.line(&format!("function {name}({params}) {{"));
+        emitter.indent();
+        emitter.line("return __tsp_wrap_generator((function* () {");
+        emitter.indent();
+        emitter.emit_stmts(&function.body);
+        emitter.dedent();
+        emitter.line("}).bind(this));");
+        emitter.dedent();
+        emitter.line("}");
+    } else {
+        let keyword = function_keyword(function.is_async, function.is_generator);
+        emitter.line(&format!("{keyword}{name}({params}) {{"));
+        emitter.indent();
+        emitter.emit_stmts(&function.body);
+        emitter.dedent();
+        emitter.line("}");
+    }
     emitter.pop_scope();
 }
 
@@ -292,16 +304,22 @@ fn emit_method(
     if is_static {
         prefix.push_str("static ");
     }
-    if function.is_generator && function.is_async {
-        prefix.push_str("async *");
-    } else if function.is_generator {
-        prefix.push('*');
+    if function.is_generator {
+        prefix.push_str("");
     } else if function.is_async {
         prefix.push_str("async ");
     }
     emitter.line(&format!("{prefix}{key}({params}) {{"));
     emitter.indent();
-    emitter.emit_stmts(&function.body);
+    if function.is_generator {
+        emitter.line("return __tsp_wrap_generator((function* () {");
+        emitter.indent();
+        emitter.emit_stmts(&function.body);
+        emitter.dedent();
+        emitter.line("}).bind(this));");
+    } else {
+        emitter.emit_stmts(&function.body);
+    }
     emitter.dedent();
     emitter.line("}");
     emitter.pop_scope();

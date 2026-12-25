@@ -12,6 +12,7 @@ pub mod model;
 pub mod module_graph;
 pub mod stdlib;
 pub mod symbol;
+pub mod target;
 pub mod ty;
 
 mod bodies;
@@ -23,7 +24,8 @@ mod resolve;
 mod types;
 
 pub use check::{
-    check_disk_file, check_file, check_project, ResolvedCall, TypeCheckOutput, TypeCheckResult,
+    check_disk_file, check_disk_file_with_target, check_file, check_file_with_target,
+    check_project, check_project_with_target, ResolvedCall, TypeCheckOutput, TypeCheckResult,
 };
 pub use flow::FlowCheckResult;
 pub use model::{MemberSummary, SemanticModel};
@@ -39,6 +41,10 @@ pub use symbol::{
     ExportTarget, ModuleExports, Scope, ScopeId, ScopeKind, Symbol, SymbolId, SymbolKind,
     SymbolTable,
 };
+pub use target::{
+    filter_source_file, target_from_cli, ArchitectureTarget, CompilationTarget, EvaluationPhase,
+    PlatformTarget,
+};
 
 /// Read-only result of loading modules and resolving every name.
 #[derive(Clone, Debug)]
@@ -53,22 +59,47 @@ pub struct NameAnalysis {
     pub diagnostics: DiagnosticBag,
 }
 
-/// Loads `entry` and every statically referenced module through `fs`.
+/// Loads `entry` and every statically referenced module through `fs` for the
+/// host compilation target.
 pub fn analyze_project(entry: &str, fs: &dyn ModuleSource) -> NameAnalysis {
-    analyze_graph(ModuleGraph::build(entry, fs))
+    analyze_project_with_target(entry, fs, CompilationTarget::host())
+}
+
+/// Loads `entry` and every statically referenced module through `fs` for an
+/// explicit compilation target.
+pub fn analyze_project_with_target(
+    entry: &str,
+    fs: &dyn ModuleSource,
+    target: CompilationTarget,
+) -> NameAnalysis {
+    analyze_graph(ModuleGraph::build_with_target(entry, fs, target))
 }
 
 /// Analyzes one in-memory source file; the embedded `std` is always available.
 pub fn analyze_file(path: &str, text: &str) -> NameAnalysis {
+    analyze_file_with_target(path, text, CompilationTarget::host())
+}
+
+/// Analyzes one in-memory source file for an explicit compilation target.
+pub fn analyze_file_with_target(path: &str, text: &str, target: CompilationTarget) -> NameAnalysis {
     let fs = MemoryFs::new().with(path, text);
-    analyze_project(path, &fs)
+    analyze_project_with_target(path, &fs, target)
 }
 
 /// Reads `path` from disk and analyzes it together with its dependencies.
 pub fn analyze_disk_file(path: &Path) -> Result<NameAnalysis, std::io::Error> {
+    analyze_disk_file_with_target(path, CompilationTarget::host())
+}
+
+/// Reads `path` from disk and analyzes it together with its dependencies for an
+/// explicit compilation target.
+pub fn analyze_disk_file_with_target(
+    path: &Path,
+    target: CompilationTarget,
+) -> Result<NameAnalysis, std::io::Error> {
     std::fs::read_to_string(path)?;
     let entry = path.to_string_lossy().into_owned();
-    Ok(analyze_project(&entry, &DiskFs::new()))
+    Ok(analyze_project_with_target(&entry, &DiskFs::new(), target))
 }
 
 fn analyze_graph(graph: ModuleGraph) -> NameAnalysis {

@@ -19,22 +19,32 @@ impl Lowerer<'_> {
         let iterable = self.lower_expr(ctx, &for_of.iterable);
 
         let iter_local = ctx.new_local();
-        let mut out = vec![CoreStmt::Let {
-            local: iter_local,
-            name: "$iter".to_string(),
-            mutable: false,
-            ty: unknown,
-            init: Some(CoreExpr {
-                kind: CoreExprKind::CallMethod {
-                    object: Box::new(iterable),
-                    method: "iterator".to_string(),
-                    optional: false,
-                    args: Vec::new(),
-                },
+        let done_local = ctx.new_local();
+        let mut out = vec![
+            CoreStmt::Let {
+                local: iter_local,
+                name: "$iter".to_string(),
+                mutable: false,
                 ty: unknown,
-                span,
-            }),
-        }];
+                init: Some(CoreExpr {
+                    kind: CoreExprKind::CallMethod {
+                        object: Box::new(iterable),
+                        method: "iterator".to_string(),
+                        optional: false,
+                        args: Vec::new(),
+                    },
+                    ty: unknown,
+                    span,
+                }),
+            },
+            CoreStmt::Let {
+                local: done_local,
+                name: "$done".to_string(),
+                mutable: true,
+                ty: self.bool_type(),
+                init: Some(CoreExpr::boolean(false, self.bool_type(), span)),
+            },
+        ];
 
         let id = self.new_loop_id();
         ctx.loops.push(LoopFrame {
@@ -97,7 +107,13 @@ impl Lowerer<'_> {
         };
         body.push(CoreStmt::If {
             cond: done_test,
-            then_branch: vec![CoreStmt::Break(Some(id))],
+            then_branch: vec![
+                CoreStmt::Assign {
+                    target: CoreTarget::Local(done_local),
+                    value: CoreExpr::boolean(true, self.bool_type(), span),
+                },
+                CoreStmt::Break(Some(id)),
+            ],
             else_branch: Vec::new(),
         });
 
@@ -132,11 +148,46 @@ impl Lowerer<'_> {
         ctx.pop_scope();
         ctx.loops.pop();
 
-        out.push(CoreStmt::Loop {
+        let loop_stmt = CoreStmt::Loop {
             id,
             cond: None,
             body,
             step: Vec::new(),
+        };
+        let dispose_if_incomplete = CoreStmt::If {
+            cond: CoreExpr {
+                kind: CoreExprKind::Unary {
+                    op: CoreUnaryOp::BoolNot,
+                    operand: Box::new(CoreExpr {
+                        kind: CoreExprKind::Local(done_local),
+                        ty: self.bool_type(),
+                        span,
+                    }),
+                },
+                ty: self.bool_type(),
+                span,
+            },
+            then_branch: vec![CoreStmt::Expr(CoreExpr {
+                kind: CoreExprKind::CallMethod {
+                    object: Box::new(CoreExpr {
+                        kind: CoreExprKind::Local(iter_local),
+                        ty: unknown,
+                        span,
+                    }),
+                    method: "__tsp_dispose_if_present".to_string(),
+                    optional: false,
+                    args: Vec::new(),
+                },
+                ty: unknown,
+                span,
+            })],
+            else_branch: Vec::new(),
+        };
+        out.push(CoreStmt::Try {
+            body: vec![loop_stmt],
+            catch_local: None,
+            catch_body: Vec::new(),
+            finally_body: vec![dispose_if_incomplete],
         });
         out
     }

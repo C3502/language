@@ -110,7 +110,7 @@ impl JsEmitter<'_> {
             CoreExprKind::Yield { delegate, value } => match (delegate, value) {
                 (true, Some(value)) => {
                     let value_text = self.emit_expr(value);
-                    format!("(yield* {value_text})")
+                    format!("(yield* __tsp_delegate({value_text}))")
                 }
                 (false, Some(value)) => {
                     let value_text = self.emit_expr(value);
@@ -294,11 +294,14 @@ impl JsEmitter<'_> {
             } else {
                 "function*"
             };
-            if body.is_empty() {
-                format!("({keyword} ({params}) {{}}).bind(this)")
+            let body = if body.is_empty() {
+                String::new()
             } else {
-                format!("({keyword} ({params}) {{\n{body}{closing}}}).bind(this)")
-            }
+                format!("\n{body}{closing}")
+            };
+            format!(
+                "((...args) => __tsp_wrap_generator(({keyword} ({params}) {{{body}}}).bind(this, ...args)))"
+            )
         } else if body.is_empty() {
             let prefix = if function.is_async { "async " } else { "" };
             format!("{prefix}({params}) => {{}}")

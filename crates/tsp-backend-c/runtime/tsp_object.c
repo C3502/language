@@ -346,7 +346,8 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
     }
     return tsp_get_bound_method(object_value, name);
   }
-  if (tsp_is_obj_kind(object_value, TSP_OBJ_ITERATOR)) {
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_ITERATOR) ||
+      tsp_is_obj_kind(object_value, TSP_OBJ_GENERATOR)) {
     return tsp_get_bound_method(object_value, name);
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_PROMISE)) {
@@ -468,6 +469,20 @@ TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
   }
   if (strcmp(name, "__tsp_for_in_keys") == 0) {
     return tsp_for_in_keys(object_value);
+  }
+  if (strcmp(name, "__tsp_dispose_if_present") == 0) {
+    if (tsp_is_obj_kind(object_value, TSP_OBJ_GENERATOR)) {
+      return tsp_generator_dispose(object_value);
+    }
+    if (tsp_is_obj_kind(object_value, TSP_OBJ_OBJECT)) {
+      TspObject *object = (TspObject *)object_value.as.obj;
+      const TspMethodEntry *entry =
+          tsp_find_method_in(object->meta, "dispose", 0u);
+      if (entry != NULL) {
+        return entry->fn(object_value, NULL, 0u, NULL);
+      }
+    }
+    return tsp_undefined();
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_OBJECT)) {
     TspObject *object = (TspObject *)object_value.as.obj;

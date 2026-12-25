@@ -14,7 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tsp_backend_c::{compile_c_to_binary, compile_model_to_c, NativeOptions};
 use tsp_diagnostics::render_all;
-use tsp_sema::SemanticModel;
+use tsp_sema::{
+    ArchitectureTarget, CompilationTarget, EvaluationPhase, PlatformTarget, SemanticModel,
+};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -959,4 +961,253 @@ main()
         stdout,
         "point:x\npoint:y\narray:0\narray:1\narray:2\nstring:0\nstring:1\nstring:2\n"
     );
+}
+
+#[test]
+fn conditional_compilation_platform_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Platform, PlatformTarget, Architecture, ArchitectureTarget } from "std"
+
+@Platform(PlatformTarget.MacOS)
+function platformLabel(): String {
+  return "darwin"
+}
+
+@Platform(PlatformTarget.Linux)
+function platformLabel(): String {
+  return "linux"
+}
+
+@Architecture(ArchitectureTarget.ARM64)
+function archLabel(): String {
+  return "arm64"
+}
+
+@Architecture(ArchitectureTarget.X64)
+function archLabel(): String {
+  return "x64"
+}
+
+function main(): void {
+  Console.info(platformLabel() + "-" + archLabel())
+}
+
+main()
+"#;
+    let mac_target = CompilationTarget {
+        platform: PlatformTarget::MacOS,
+        architecture: ArchitectureTarget::ARM64,
+        evaluation: EvaluationPhase::Runtime,
+    };
+    let mac_model = SemanticModel::analyze_file_with_target("main.tsp", source, mac_target);
+    let mac_out = run_js_native_parity(&mac_model, "cond-macos-arm64");
+    assert_eq!(mac_out.code, Some(0));
+    assert_eq!(mac_out.stdout, "darwin-arm64\n");
+
+    let linux_target = CompilationTarget {
+        platform: PlatformTarget::Linux,
+        architecture: ArchitectureTarget::X64,
+        evaluation: EvaluationPhase::Runtime,
+    };
+    let linux_model = SemanticModel::analyze_file_with_target("main.tsp", source, linux_target);
+    let linux_out = run_js_native_parity(&linux_model, "cond-linux-x64");
+    assert_eq!(linux_out.code, Some(0));
+    assert_eq!(linux_out.stdout, "linux-x64\n");
+}
+
+#[test]
+fn generator_range_for_of_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Generator } from "std/collections"
+
+function* range(start: Int, end: Int): Generator<Int> {
+  let current = start
+  while (current < end) {
+    yield current
+    current = current + 1
+  }
+}
+
+function main(): void {
+  let sum = 0
+  for (const n of range(1, 6)) {
+    Console.info("v:" + n.toString())
+    sum = sum + n
+  }
+  Console.info("sum:" + sum.toString())
+}
+
+main()
+"#,
+        "generator-range-for-of",
+    );
+    assert_eq!(stdout, "v:1\nv:2\nv:3\nv:4\nv:5\nsum:15\n");
+}
+
+#[test]
+fn generator_yield_star_delegation_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Generator } from "std/collections"
+
+function* inner(): Generator<Int, Int> {
+  yield 10
+  yield 20
+  return 99
+}
+
+function* outer(): Generator<Int> {
+  yield 1
+  const ret = yield* inner()
+  yield ret
+  yield* [100, 200]
+  yield 999
+}
+
+function main(): void {
+  for (const x of outer()) {
+    Console.info(x.toString())
+  }
+}
+
+main()
+"#,
+        "generator-yield-star",
+    );
+    assert_eq!(stdout, "1\n10\n20\n99\n100\n200\n999\n");
+}
+
+#[test]
+fn generator_manual_next_and_return_value_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Generator, IteratorResult } from "std/collections"
+
+function* steps(): Generator<String, Int> {
+  Console.info("start")
+  yield "first"
+  Console.info("mid")
+  yield "second"
+  Console.info("end")
+  return 42
+}
+
+function describe(step: IteratorResult<String, Int>): String {
+  return match (step) {
+    IteratorResult.Yield(v) => "yield:" + v,
+    IteratorResult.Done(r) => "done:" + (r === undefined ? "undef" : r.toString())
+  }
+}
+
+function main(): void {
+  const g = steps()
+  Console.info("created")
+  Console.info(describe(g.next()))
+  Console.info(describe(g.next()))
+  Console.info(describe(g.next()))
+  Console.info(describe(g.next()))
+}
+
+main()
+"#,
+        "generator-manual-next",
+    );
+    assert_eq!(
+        stdout,
+        "created\nstart\nyield:first\nmid\nyield:second\nend\ndone:42\ndone:undef\n"
+    );
+}
+
+#[test]
+fn generator_early_break_and_using_dispose_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Generator, IteratorResult } from "std/collections"
+
+function* tracked(tag: String): Generator<Int> {
+  try {
+    yield 1
+    yield 2
+    yield 3
+  } finally {
+    Console.info("finally:" + tag)
+  }
+}
+
+function runUsing(): void {
+  using g = tracked("using")
+  const first = g.next()
+  match (first) {
+    IteratorResult.Yield(v) => Console.info("u:" + v.toString()),
+    IteratorResult.Done(_) => Console.info("u:done")
+  }
+  g.dispose()
+  g.dispose()
+}
+
+function main(): void {
+  for (const v of tracked("break")) {
+    Console.info("b:" + v.toString())
+    if (v === 2) {
+      break
+    }
+  }
+  runUsing()
+}
+
+main()
+"#,
+        "generator-dispose-parity",
+    );
+    assert_eq!(stdout, "b:1\nb:2\nfinally:break\nu:1\nfinally:using\n");
+}
+
+#[test]
+fn generator_method_and_nested_yield_star_dispose_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Generator } from "std/collections"
+
+class Counter {
+  constructor(private prefix: String) {}
+
+  *inner(): Generator<String> {
+    try {
+      yield this.prefix + ":a"
+      yield this.prefix + ":b"
+    } finally {
+      Console.info(this.prefix + ":inner-clean")
+    }
+  }
+
+  *outer(): Generator<String> {
+    try {
+      yield* this.inner()
+      yield this.prefix + ":after"
+    } finally {
+      Console.info(this.prefix + ":outer-clean")
+    }
+  }
+}
+
+function main(): void {
+  const c = Counter("c1")
+  for (const item of c.outer()) {
+    Console.info("got:" + item)
+    break
+  }
+}
+
+main()
+"#,
+        "generator-method-nested-dispose",
+    );
+    assert_eq!(stdout, "got:c1:a\nc1:inner-clean\nc1:outer-clean\n");
 }

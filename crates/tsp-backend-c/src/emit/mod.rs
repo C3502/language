@@ -8,6 +8,7 @@
 
 mod decl;
 mod expr;
+mod generator;
 mod names;
 mod stmt;
 mod types;
@@ -33,6 +34,10 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     (
         "tsp_collections.c",
         include_str!("../../runtime/tsp_collections.c"),
+    ),
+    (
+        "tsp_generator.c",
+        include_str!("../../runtime/tsp_generator.c"),
     ),
     ("tsp_promise.c", include_str!("../../runtime/tsp_promise.c")),
     ("tsp_std.c", include_str!("../../runtime/tsp_std.c")),
@@ -92,6 +97,8 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) current_is_static: bool,
     pub(crate) current_is_constructor: bool,
     pub(crate) current_is_async: bool,
+    pub(crate) current_is_generator: bool,
+    pub(crate) generator_states: usize,
     pub(crate) self_override: Option<String>,
     pub(crate) class_type_ids: HashMap<ClassId, u32>,
     pub(crate) enum_type_ids: HashMap<EnumId, u32>,
@@ -126,6 +133,8 @@ impl<'a> CEmitter<'a> {
             current_is_static: false,
             current_is_constructor: false,
             current_is_async: false,
+            current_is_generator: false,
+            generator_states: 0,
             self_override: None,
             class_type_ids: HashMap::new(),
             enum_type_ids: HashMap::new(),
@@ -456,6 +465,22 @@ impl<'a> CEmitter<'a> {
             .unwrap_or_else(|| "self".to_string())
     }
 
+    pub(crate) fn ctrl_var(&self) -> &'static str {
+        if self.current_is_generator {
+            "generator->ctrl"
+        } else {
+            "tsp_ctrl"
+        }
+    }
+
+    pub(crate) fn ctrl_loop_var(&self) -> &'static str {
+        if self.current_is_generator {
+            "generator->ctrl_loop"
+        } else {
+            "tsp_ctrl_loop"
+        }
+    }
+
     pub(crate) fn fresh_label(&mut self, prefix: &str) -> String {
         let id = self.label_counter;
         self.label_counter += 1;
@@ -498,6 +523,8 @@ impl<'a> CEmitter<'a> {
         self.current_is_static = matches!(role, FuncRole::StaticMethod(_));
         self.current_is_constructor = matches!(role, FuncRole::Constructor(_));
         self.current_is_async = false;
+        self.current_is_generator = false;
+        self.generator_states = 0;
     }
 
     pub(crate) fn finish_function(&mut self, name: &str) -> String {

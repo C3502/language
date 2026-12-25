@@ -195,7 +195,11 @@ impl CEmitter<'_> {
         }
         self.line("if (tsp_error_pending()) {");
         self.indent += 1;
-        if self.current_is_async {
+        if self.current_is_generator {
+            self.line("generator->state = -1;");
+            self.line("*done = true;");
+            self.line("return tsp_undefined();");
+        } else if self.current_is_async {
             self.line("tsp_return_value = tsp_async_return(tsp_undefined());");
             self.line("tsp_gc_pop_roots(&root_frame);");
             self.line("return tsp_return_value;");
@@ -245,18 +249,29 @@ impl CEmitter<'_> {
                 }
             }
             self.needs_ctrl = true;
-            self.line("tsp_ctrl = 1;");
+            let ctrl_var = self.ctrl_var();
+            self.line(&format!("{ctrl_var} = 1;"));
             self.line(&format!("goto {finally_label};"));
         } else if let Some(temp) = value_temp {
-            if self.current_is_async {
-                self.line(&format!(
-                    "tsp_return_value = tsp_async_return(slots[{temp}]);"
-                ));
+            if self.current_is_generator {
+                self.line("generator->state = -1;");
+                self.line("*done = true;");
+                self.line(&format!("return slots[{temp}];"));
             } else {
-                self.line(&format!("TspValue tsp_return_value = slots[{temp}];"));
+                if self.current_is_async {
+                    self.line(&format!(
+                        "tsp_return_value = tsp_async_return(slots[{temp}]);"
+                    ));
+                } else {
+                    self.line(&format!("TspValue tsp_return_value = slots[{temp}];"));
+                }
+                self.line("tsp_gc_pop_roots(&root_frame);");
+                self.line("return tsp_return_value;");
             }
-            self.line("tsp_gc_pop_roots(&root_frame);");
-            self.line("return tsp_return_value;");
+        } else if self.current_is_generator {
+            self.line("generator->state = -1;");
+            self.line("*done = true;");
+            self.line("return tsp_undefined();");
         } else if self.current_is_async {
             self.line("tsp_return_value = tsp_async_return(tsp_undefined());");
             self.line("tsp_gc_pop_roots(&root_frame);");
@@ -315,8 +330,10 @@ impl CEmitter<'_> {
             let ctrl = if is_break { 2 } else { 3 };
             self.needs_ctrl = true;
             self.needs_ctrl_loop = true;
-            self.line(&format!("tsp_ctrl = {ctrl};"));
-            self.line(&format!("tsp_ctrl_loop = {loop_uid}u;"));
+            let ctrl_var = self.ctrl_var();
+            let ctrl_loop_var = self.ctrl_loop_var();
+            self.line(&format!("{ctrl_var} = {ctrl};"));
+            self.line(&format!("{ctrl_loop_var} = {loop_uid}u;"));
             self.line(&format!("goto {finally_label};"));
         } else {
             let label = match &mut self.frames[loop_index] {
@@ -436,20 +453,33 @@ impl CEmitter<'_> {
         if check_used {
             self.line(&format!("{check_label}: ;"));
         }
-        self.line(&format!("TspResult {result_name} = tsp_try_take();"));
-        self.line(&format!("if ({result_name}.rejected) {{"));
+        let err_slot = if self.current_is_generator {
+            Some(self.alloc_temp())
+        } else {
+            None
+        };
+        let err_value_expr = if let Some(slot) = err_slot {
+            self.line("tsp_try_res = tsp_try_take();");
+            self.line(&format!("slots[{slot}] = tsp_try_res.value;"));
+            self.line("if (tsp_try_res.rejected) {");
+            format!("slots[{slot}]")
+        } else {
+            self.line(&format!("TspResult {result_name} = tsp_try_take();"));
+            self.line(&format!("if ({result_name}.rejected) {{"));
+            format!("{result_name}.value")
+        };
         self.indent += 1;
         let has_catch = catch_local.is_some() || !catch_body.is_empty();
         if let Some(local) = catch_local {
             let slot = local.0;
             let is_boxed = self.boxed_locals.contains(&local);
             if is_boxed && self.capture_locals.contains(&local) {
-                self.line(&format!("tsp_box_set(slots[{slot}], {result_name}.value);"));
+                self.line(&format!("tsp_box_set(slots[{slot}], {err_value_expr});"));
             } else if is_boxed {
-                self.line(&format!("slots[{slot}] = {result_name}.value;"));
+                self.line(&format!("slots[{slot}] = {err_value_expr};"));
                 self.line(&format!("slots[{slot}] = tsp_box_new(slots[{slot}]);"));
             } else {
-                self.line(&format!("slots[{slot}] = {result_name}.value;"));
+                self.line(&format!("slots[{slot}] = {err_value_expr};"));
             }
         }
         if has_catch {
@@ -463,7 +493,7 @@ impl CEmitter<'_> {
                 *in_catch = false;
             }
         } else {
-            self.line(&format!("tsp_raise({result_name}.value);"));
+            self.line(&format!("tsp_raise({err_value_expr});"));
         }
         self.indent -= 1;
         self.line("}");
@@ -490,7 +520,9 @@ impl CEmitter<'_> {
     fn emit_try_dispatch(&mut self) {
         self.needs_ctrl = true;
         self.needs_ctrl_loop = true;
-        self.line("if (tsp_ctrl != 0) {");
+        let ctrl_var = self.ctrl_var();
+        let ctrl_loop_var = self.ctrl_loop_var();
+        self.line(&format!("if ({ctrl_var} != 0) {{"));
         self.indent += 1;
 
         let outer_try =
@@ -502,30 +534,57 @@ impl CEmitter<'_> {
                     ControlFrame::Try { finally_label, .. } => Some((index, finally_label.clone())),
                     _ => None,
                 });
-        self.line("if (tsp_ctrl == 1) {");
+        self.line(&format!("if ({ctrl_var} == 1) {{"));
         self.indent += 1;
-        if let Some((outer_index, outer_label)) = outer_try {
+        if let Some((outer_index, outer_label)) = outer_try.clone() {
             if let Some(ControlFrame::Try { ctrl_used, .. }) = self.frames.get_mut(outer_index) {
                 *ctrl_used = true;
             }
-            self.line("tsp_ctrl = 1;");
+            self.line(&format!("{ctrl_var} = 1;"));
             self.line(&format!("goto {outer_label};"));
         } else {
             let control_slot = self.locals;
-            if self.current_is_async {
-                self.line(&format!(
-                    "tsp_return_value = tsp_async_return(slots[{control_slot}]);"
-                ));
+            if self.current_is_generator {
+                self.line(&format!("{ctrl_var} = 0;"));
+                self.line("generator->state = -1;");
+                self.line("*done = true;");
+                self.line(&format!("return slots[{control_slot}];"));
             } else {
-                self.line(&format!(
-                    "TspValue tsp_return_value = slots[{control_slot}];"
-                ));
+                if self.current_is_async {
+                    self.line(&format!(
+                        "tsp_return_value = tsp_async_return(slots[{control_slot}]);"
+                    ));
+                } else {
+                    self.line(&format!(
+                        "TspValue tsp_return_value = slots[{control_slot}];"
+                    ));
+                }
+                self.line("tsp_gc_pop_roots(&root_frame);");
+                self.line("return tsp_return_value;");
             }
-            self.line("tsp_gc_pop_roots(&root_frame);");
-            self.line("return tsp_return_value;");
         }
         self.indent -= 1;
         self.line("}");
+
+        if self.current_is_generator {
+            self.line(&format!("if ({ctrl_var} == 4) {{"));
+            self.indent += 1;
+            if let Some((outer_index, outer_label)) = outer_try {
+                if let Some(ControlFrame::Try { ctrl_used, .. }) = self.frames.get_mut(outer_index)
+                {
+                    *ctrl_used = true;
+                }
+                self.line(&format!("{ctrl_var} = 4;"));
+                self.line(&format!("goto {outer_label};"));
+            } else {
+                self.line(&format!("{ctrl_var} = 0;"));
+                self.line("generator->state = -1;");
+                self.line("*done = true;");
+                self.line("return tsp_undefined();");
+            }
+            self.indent -= 1;
+            self.line("}");
+        }
 
         let loop_frames = self
             .frames
@@ -538,12 +597,12 @@ impl CEmitter<'_> {
             .collect::<Vec<_>>();
 
         for (ctrl_value, is_break) in [(2, true), (3, false)] {
-            self.line(&format!("if (tsp_ctrl == {ctrl_value}) {{"));
+            self.line(&format!("if ({ctrl_var} == {ctrl_value}) {{"));
             self.indent += 1;
             if !loop_frames.is_empty() {
-                self.line("uint32_t tsp_target = tsp_ctrl_loop;");
+                self.line(&format!("uint32_t tsp_target = {ctrl_loop_var};"));
             }
-            self.line("tsp_ctrl = 0;");
+            self.line(&format!("{ctrl_var} = 0;"));
             for (loop_index, uid) in &loop_frames {
                 let outer_try = self
                     .frames
@@ -569,8 +628,8 @@ impl CEmitter<'_> {
                     {
                         *ctrl_used = true;
                     }
-                    self.line(&format!("tsp_ctrl = {ctrl_value};"));
-                    self.line(&format!("tsp_ctrl_loop = {uid}u;"));
+                    self.line(&format!("{ctrl_var} = {ctrl_value};"));
+                    self.line(&format!("{ctrl_loop_var} = {uid}u;"));
                     self.line(&format!("goto {outer_label};"));
                 } else {
                     let label = match &mut self.frames[*loop_index] {

@@ -142,12 +142,8 @@ impl CEmitter<'_> {
                 self.line(&format!("slots[{dest}] = tsp_await(slots[{dest}]);"));
                 self.emit_pending_jump();
             }
-            CoreExprKind::Yield { value, .. } => {
-                if let Some(value) = value {
-                    let temp = self.alloc_temp();
-                    self.emit_expr(value, temp);
-                }
-                self.line(&format!("slots[{dest}] = tsp_unsupported(\"yield\");"));
+            CoreExprKind::Yield { delegate, value } => {
+                self.emit_yield(*delegate, value.as_deref(), dest);
             }
             CoreExprKind::Conditional {
                 cond,

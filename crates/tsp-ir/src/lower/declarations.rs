@@ -130,8 +130,29 @@ impl Lowerer<'_> {
                 }
             }
         }
+        self.register_iterator_result_enum();
         // Enum-member symbols are indexed after enum ids exist.
         self.index_enum_variants();
+    }
+
+    /// Registers the stdlib declaration-file `IteratorResult` enum under its
+    /// synthetic handle, since declaration modules emit no Core enums.
+    pub(crate) fn register_iterator_result_enum(&mut self) {
+        let symbols: Vec<SymbolId> = self
+            .model
+            .symbols()
+            .iter_symbols()
+            .filter(|symbol| {
+                symbol.kind == SymbolKind::Enum
+                    && symbol.name == "IteratorResult"
+                    && self.model.modules().module(symbol.module).is_stdlib
+            })
+            .map(|symbol| symbol.id)
+            .collect();
+        for symbol in symbols {
+            self.enum_ids
+                .insert(symbol, crate::ir::ITERATOR_RESULT_ENUM);
+        }
     }
 
     pub(crate) fn collect_enum_statement(&mut self, module: ModuleId, statement: &Statement) {

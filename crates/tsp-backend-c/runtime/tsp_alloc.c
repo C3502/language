@@ -143,6 +143,16 @@ static void tsp_gc_mark_obj(TspHeader *header) {
       tsp_gc_mark_value(iterator->source);
       break;
     }
+    case TSP_OBJ_GENERATOR: {
+      TspGenerator *generator = (TspGenerator *)header;
+      tsp_gc_mark_value(generator->self);
+      tsp_gc_mark_value(generator->sub_iter);
+      tsp_gc_mark_value(generator->return_value);
+      for (uint32_t i = 0; i < generator->slot_count; i++) {
+        tsp_gc_mark_value(generator->slots[i]);
+      }
+      break;
+    }
     case TSP_OBJ_PROMISE: {
       TspPromise *promise = (TspPromise *)header;
       tsp_gc_mark_value(promise->value);
@@ -227,6 +237,9 @@ static void tsp_gc_free_object(TspHeader *header) {
       break;
     case TSP_OBJ_PROMISE:
       free(((TspPromise *)header)->all_values);
+      break;
+    case TSP_OBJ_GENERATOR:
+      free(((TspGenerator *)header)->slots);
       break;
     default:
       break;

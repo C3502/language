@@ -6,7 +6,46 @@
 use crate::lower::prelude::*;
 use crate::lower::{FnCtx, Lowerer};
 
+/// Source-level metadata for a lowered enum, including the synthetic
+/// `IteratorResult` protocol enum whose stdlib declaration file is skipped.
+pub(crate) struct EnumMeta {
+    pub(crate) name: String,
+    pub(crate) is_tagged: bool,
+    pub(crate) variants: Vec<String>,
+}
+
 impl Lowerer<'_> {
+    /// Returns enum metadata for both declared enums and synthetic protocol
+    /// enums that have no entry in `CoreProgram::enums`.
+    pub(crate) fn enum_meta(&self, enum_id: EnumId) -> Option<EnumMeta> {
+        if enum_id == crate::ir::ITERATOR_RESULT_ENUM {
+            return Some(EnumMeta {
+                name: "IteratorResult".to_string(),
+                is_tagged: true,
+                variants: vec!["Yield".to_string(), "Done".to_string()],
+            });
+        }
+        self.program
+            .enumeration(enum_id)
+            .map(|enumeration| EnumMeta {
+                name: enumeration.name.clone(),
+                is_tagged: enumeration.is_tagged,
+                variants: enumeration
+                    .variants
+                    .iter()
+                    .map(|variant| variant.name.clone())
+                    .collect(),
+            })
+    }
+
+    /// Returns the variant index of `name` within `enum_id`.
+    pub(crate) fn enum_variant_position(&self, enum_id: EnumId, name: &str) -> Option<usize> {
+        self.enum_meta(enum_id)?
+            .variants
+            .iter()
+            .position(|variant| variant == name)
+    }
+
     /// Lowers an enum pattern. Tagged enums compare identity, tag, and each
     /// payload field; constant enums compare the constructed variant value.
     #[allow(clippy::too_many_arguments)]
@@ -25,10 +64,10 @@ impl Lowerer<'_> {
         let Some((enum_id, variant)) = self.resolve_enum_pattern(ctx, pattern_node, path) else {
             return CoreExpr::boolean(false, bool_ty, span);
         };
-        let Some(core_enum) = self.program.enumeration(enum_id) else {
+        let Some(core_enum) = self.enum_meta(enum_id) else {
             return CoreExpr::boolean(false, bool_ty, span);
         };
-        let enum_name = core_enum.name.clone();
+        let enum_name = core_enum.name;
         let is_tagged = core_enum.is_tagged;
         let mut test = if is_tagged {
             let identity = CoreExpr {
@@ -187,12 +226,7 @@ impl Lowerer<'_> {
             }
             if let Some(enum_id) = self.enum_ids.get(symbol) {
                 let variant_name = path.parts.last()?.name.clone();
-                let variant = self
-                    .program
-                    .enumeration(*enum_id)?
-                    .variants
-                    .iter()
-                    .position(|item| item.name == variant_name)?;
+                let variant = self.enum_variant_position(*enum_id, &variant_name)?;
                 return Some((*enum_id, variant));
             }
         }
@@ -216,12 +250,7 @@ impl Lowerer<'_> {
         }
         let variant_name = path.parts.last()?.name.clone();
         let enum_id = self.enum_ids.get(&current).copied()?;
-        let variant = self
-            .program
-            .enumeration(enum_id)?
-            .variants
-            .iter()
-            .position(|item| item.name == variant_name)?;
+        let variant = self.enum_variant_position(enum_id, &variant_name)?;
         Some((enum_id, variant))
     }
 }

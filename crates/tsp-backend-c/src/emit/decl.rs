@@ -257,7 +257,7 @@ impl FactVisitor for MutableCaptureCollector<'_> {
     }
 }
 
-fn collect_mutable_captures_in_stmts(
+pub(crate) fn collect_mutable_captures_in_stmts(
     program: &CoreProgram,
     stmts: &[CoreStmt],
     boxed: &mut HashSet<LocalId>,
@@ -265,7 +265,7 @@ fn collect_mutable_captures_in_stmts(
     visit_stmts(stmts, &mut MutableCaptureCollector { program, boxed });
 }
 
-fn collect_mutable_captures_in_expr(
+pub(crate) fn collect_mutable_captures_in_expr(
     program: &CoreProgram,
     expr: &CoreExpr,
     boxed: &mut HashSet<LocalId>,
@@ -301,7 +301,7 @@ pub(crate) fn arity_bounds(func: &CoreFunction) -> (u32, u32) {
     (min_args, max_args)
 }
 
-fn locals_of_function(func: &CoreFunction) -> usize {
+pub(crate) fn locals_of_function(func: &CoreFunction) -> usize {
     let mut max = 0usize;
     let mut collector = LocalCollector { max: &mut max };
     for param in &func.params {
@@ -318,6 +318,9 @@ fn locals_of_function(func: &CoreFunction) -> usize {
 }
 
 pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> String {
+    if func.is_generator {
+        return super::generator::emit_generator_function(emitter, func);
+    }
     let role = emitter.role_of(func);
     let locals = locals_of_function(func);
     let mut boxed = HashSet::new();

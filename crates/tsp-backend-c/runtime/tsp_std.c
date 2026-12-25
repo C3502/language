@@ -1037,6 +1037,9 @@ static TspValue tsp_std_string_method(TspValue object, const char *name,
   if (strcmp(name, "toString") == 0) {
     return object;
   }
+  if (strcmp(name, "iterator") == 0) {
+    return tsp_iterator_new(object);
+  }
   if (strcmp(name, "charAt") == 0) {
     int64_t index = 0;
     if (argc > 0 && args[0].tag == TSP_VAL_INT) {
@@ -1268,6 +1271,21 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_PROMISE)) {
     return tsp_call_promise_method(object, name, argc, args);
+  }
+  if (tsp_is_obj_kind(object, TSP_OBJ_GENERATOR)) {
+    if (strcmp(name, "next") == 0) {
+      return tsp_generator_next(object);
+    }
+    if (strcmp(name, "iterator") == 0) {
+      return tsp_generator_iterator(object);
+    }
+    if (strcmp(name, "dispose") == 0) {
+      return tsp_generator_dispose(object);
+    }
+    if (strcmp(name, "toString") == 0) {
+      return tsp_to_string(object);
+    }
+    tsp_trap("generator method not found");
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_ERROR)) {
     if (strcmp(name, "toString") == 0) {

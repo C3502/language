@@ -50,7 +50,8 @@ typedef enum {
   TSP_OBJ_CLASS,
   TSP_OBJ_BUILTIN,
   TSP_OBJ_ITERATOR,
-  TSP_OBJ_REACTION
+  TSP_OBJ_REACTION,
+  TSP_OBJ_GENERATOR
 } TspObjKind;
 
 typedef struct TspHeader TspHeader;
@@ -234,6 +235,31 @@ typedef struct TspIterator {
   TspValue source;
   uint32_t index;
 } TspIterator;
+
+typedef enum {
+  TSP_GENERATOR_CREATED = 0,
+  TSP_GENERATOR_RUNNING,
+  TSP_GENERATOR_SUSPENDED,
+  TSP_GENERATOR_COMPLETED,
+  TSP_GENERATOR_DISPOSED
+} TspGeneratorStatus;
+
+typedef struct TspGenerator TspGenerator;
+typedef TspValue (*TspGeneratorStep)(TspGenerator *generator, bool *done);
+struct TspGenerator {
+  TspHeader header;
+  TspGeneratorStep step_fn;
+  int32_t state;
+  TspGeneratorStatus status;
+  TspValue *slots;
+  uint32_t slot_count;
+  TspValue self;
+  TspValue sub_iter;
+  TspValue return_value;
+  int32_t ctrl;
+  uint32_t ctrl_loop;
+  bool dispose_requested;
+};
 
 typedef enum {
   TSP_PROMISE_PENDING = 0,
@@ -456,7 +482,13 @@ TspValue tsp_call_builtin_method(TspValue object, const char *name,
 TspValue tsp_call_primitive_method(TspValue object, const char *name,
                                    uint32_t argc, TspValue *args);
 TspValue tsp_call_builtin_name(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_iterator_new(TspValue source);
 TspValue tsp_iterator_next(TspValue iterator);
+TspValue tsp_generator_new(TspGeneratorStep step_fn, uint32_t slot_count,
+                           TspValue self);
+TspValue tsp_generator_next(TspValue generator);
+TspValue tsp_generator_iterator(TspValue generator);
+TspValue tsp_generator_dispose(TspValue generator);
 
 /* Explicit error propagation for try/catch/finally. */
 void tsp_raise(TspValue error);

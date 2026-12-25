@@ -18,6 +18,7 @@ use tsp_syntax::ast::{
 use tsp_syntax::parse;
 
 use crate::stdlib::{is_std_specifier, std_source};
+use crate::target::{filter_source_file, CompilationTarget};
 
 /// Stable identity of a loaded module.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -94,12 +95,23 @@ pub struct ModuleGraph {
     pub diagnostics: DiagnosticBag,
     /// Dependency edges aligned with `modules`; each list preserves source order.
     pub dependencies: Vec<Vec<ModuleId>>,
+    /// Target used to evaluate conditional compilation directives.
+    pub target: CompilationTarget,
 }
 
 impl ModuleGraph {
-    /// Builds a module graph starting from `entry`.
+    /// Builds a module graph starting from `entry` for the host target.
     pub fn build(entry: &str, fs: &dyn ModuleSource) -> Self {
-        let mut loader = Loader::new(fs);
+        Self::build_with_target(entry, fs, CompilationTarget::host())
+    }
+
+    /// Builds a module graph starting from `entry` for an explicit target.
+    pub fn build_with_target(
+        entry: &str,
+        fs: &dyn ModuleSource,
+        target: CompilationTarget,
+    ) -> Self {
+        let mut loader = Loader::new(fs, target);
         let std_id = loader
             .load_std("std")
             .expect("the embedded `std` module is always available");
@@ -125,6 +137,7 @@ impl ModuleGraph {
             sources,
             diagnostics,
             dependencies,
+            target,
         }
     }
 
@@ -192,10 +205,11 @@ struct Loader<'a> {
     sources: SourceMap,
     diagnostics: DiagnosticBag,
     by_key: HashMap<String, ModuleId>,
+    target: CompilationTarget,
 }
 
 impl<'a> Loader<'a> {
-    fn new(fs: &'a dyn ModuleSource) -> Self {
+    fn new(fs: &'a dyn ModuleSource, target: CompilationTarget) -> Self {
         Self {
             fs,
             modules: Vec::new(),
@@ -203,6 +217,7 @@ impl<'a> Loader<'a> {
             sources: SourceMap::new(),
             diagnostics: DiagnosticBag::new(),
             by_key: HashMap::new(),
+            target,
         }
     }
 
@@ -258,6 +273,12 @@ impl<'a> Loader<'a> {
         let source_id = self.sources.add_file(path.to_string(), text);
         let result = parse(source_id, self.sources.get(source_id).text());
         self.diagnostics.extend(result.diagnostics);
+        let (ast, conditional_diagnostics) = if is_stdlib {
+            (result.file, DiagnosticBag::new())
+        } else {
+            filter_source_file(&result.file, self.target)
+        };
+        self.diagnostics.extend(conditional_diagnostics);
         let id = ModuleId(self.modules.len() as u32);
         self.modules.push(LoadedModule {
             id,
@@ -266,7 +287,7 @@ impl<'a> Loader<'a> {
             is_stdlib,
             is_declaration_file: path.ends_with(".d.tsp"),
             source_id,
-            ast: result.file,
+            ast,
         });
         self.dependencies.push(Vec::new());
         self.by_key.insert(key, id);
