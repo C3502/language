@@ -40,7 +40,7 @@ describe('tspconfig parsing', () => {
     })
   })
 
-  it('reads the first matching config from workspace folders', () => {
+  it('reads the first matching config from workspace folders', async () => {
     const first = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-config-first-'))
     const second = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-config-second-'))
     try {
@@ -48,7 +48,7 @@ describe('tspconfig parsing', () => {
         path.join(second, 'tspconfig.jsonc'),
         '{"platform":"freebsd"}',
       )
-      expect(findCompilationTarget([first, second])).toEqual({
+      expect(await findCompilationTarget([first, second])).toEqual({
         platform: 'freebsd',
         architecture: undefined,
         evaluation: undefined,

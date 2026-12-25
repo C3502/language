@@ -5,15 +5,15 @@ import { parseCompilationTarget } from './config'
 
 const CONFIG_FILE_NAMES = ['tspconfig.json', 'tspconfig.jsonc'] as const
 
-export function findCompilationTarget(
+export async function findCompilationTarget(
   workspaceFolders: readonly string[],
-): CompilationTarget | undefined {
+): Promise<CompilationTarget | undefined> {
   for (const folder of workspaceFolders) {
     for (const name of CONFIG_FILE_NAMES) {
       const file = path.join(folder, name)
       let text: string
       try {
-        text = fs.readFileSync(file, 'utf8')
+        text = await fs.promises.readFile(file, 'utf8')
       }
       catch {
         continue

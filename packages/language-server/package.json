@@ -1,7 +1,7 @@
 {
   "name": "tsp-language-server",
   "type": "commonjs",
-  "version": "0.1.62",
+  "version": "0.2.0",
   "private": true,
   "description": "Thin stdio launcher for the Rust TSP language server.",
   "exports": {

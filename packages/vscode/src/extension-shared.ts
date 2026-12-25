@@ -37,6 +37,8 @@ let traceOutputChannel: vscode.LogOutputChannel | undefined
 let statusBarItem: vscode.StatusBarItem | undefined
 let platform: ExtensionPlatform | undefined
 let restarting = false
+let restartPending = false
+let consecutiveStartFailures = 0
 let languageServerState: LanguageServerState = 'stopped'
 let languageServerError: string | undefined
 
@@ -45,6 +47,7 @@ const WATCHED_FILE_PATTERNS = [
   '**/tspconfig.json',
   '**/tspconfig.jsonc',
 ] as const
+const MAX_RESTART_PASSES = 3
 
 export type LanguageServerState = 'stopped' | 'starting' | 'running' | 'failed'
 
@@ -149,24 +152,51 @@ async function notifyWatchedFile(
 }
 
 export async function deactivateExtension(): Promise<void> {
-  languageServerState = 'stopped'
-  languageServerError = undefined
-  const client = activeClient
-  activeClient = undefined
-  const disposeClient = activeClientDisposer
-  activeClientDisposer = undefined
-  if (client) {
-    await client.stop()
+  try {
+    await stopActiveClient('deactivate')
   }
-  disposeClient?.()
+  finally {
+    languageServerState = 'stopped'
+    languageServerError = undefined
+  }
 }
 
-async function startServer(context: vscode.ExtensionContext): Promise<void> {
+async function stopActiveClient(reason: string): Promise<void> {
+  const client = activeClient
+  const disposeClient = activeClientDisposer
+  activeClient = undefined
+  activeClientDisposer = undefined
+  if (!client && !disposeClient) {
+    return
+  }
+  if (client) {
+    log(`Stopping TSP language server (${reason})`)
+  }
+  try {
+    if (client) {
+      await client.stop()
+    }
+  }
+  catch (error) {
+    log(`Failed to stop TSP language server: ${formatError(error)}`)
+  }
+  finally {
+    try {
+      disposeClient?.()
+    }
+    catch (error) {
+      log(`Failed to dispose TSP language client: ${formatError(error)}`)
+    }
+  }
+}
+
+async function startServer(context: vscode.ExtensionContext): Promise<boolean> {
   const currentPlatform = platform
   if (!currentPlatform || !outputChannel || !traceOutputChannel) {
     languageServerState = 'failed'
     languageServerError = 'The TSP language server platform was not initialized.'
-    return
+    setStatus('$(error) TSP', languageServerError)
+    return false
   }
 
   languageServerState = 'starting'
@@ -186,16 +216,26 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
     log(`Starting TSP language server through ${created.description}`)
     await created.client.start()
     languageServerState = 'running'
+    languageServerError = undefined
+    consecutiveStartFailures = 0
     await updateTraceLevel(created.client)
     setStatus('$(check) TSP', 'TSP language server is running')
     log('TSP language server started')
+    return true
   }
   catch (error) {
+    await stopActiveClient('start failure')
     const message = formatError(error)
+    consecutiveStartFailures += 1
     languageServerState = 'failed'
     languageServerError = message
-    setStatus('$(error) TSP', 'TSP language server failed to start')
-    log(`Failed to start TSP language server: ${message}`)
+    setStatus(
+      '$(error) TSP',
+      `TSP language server failed to start (consecutive failures: ${consecutiveStartFailures})`,
+    )
+    log(
+      `Failed to start TSP language server (consecutive failure ${consecutiveStartFailures}): ${message}`,
+    )
     void vscode.window
       .showErrorMessage(
         `TSP language server failed to start: ${message}`,
@@ -213,28 +253,40 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
           )
         }
       })
+    return false
   }
 }
 
 async function restartServer(context: vscode.ExtensionContext): Promise<void> {
   if (restarting) {
+    restartPending = true
+    log('TSP language server restart already in progress; queued another restart')
     return
   }
   restarting = true
   try {
-    const client = activeClient
-    const disposeClient = activeClientDisposer
-    activeClient = undefined
-    activeClientDisposer = undefined
-    if (client) {
-      log('Stopping TSP language server')
-      await client.stop()
+    let passes = 0
+    do {
+      restartPending = false
+      passes += 1
+      await stopActiveClient('restart')
+      const started = await startServer(context)
+      if (!started) {
+        restartPending = false
+        break
+      }
+    } while (restartPending && passes < MAX_RESTART_PASSES)
+    if (restartPending) {
+      restartPending = false
+      log(`Coalesced additional TSP language server restart requests after ${passes} passes`)
     }
-    disposeClient?.()
-    await startServer(context)
   }
   catch (error) {
-    log(`Failed to restart TSP language server: ${formatError(error)}`)
+    const message = formatError(error)
+    languageServerState = 'failed'
+    languageServerError = message
+    setStatus('$(error) TSP', 'TSP language server failed to restart')
+    log(`Failed to restart TSP language server: ${message}`)
   }
   finally {
     restarting = false

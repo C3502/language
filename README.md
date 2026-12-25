@@ -1,10 +1,11 @@
-# TSP compiler frontend
+# TSP 编译器与语言工具链
 
-这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.65 的
-`Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析、静态检查和 LSP 实现。
-Node 启动薄层负责代理 `crates/tsp-lsp`，VS Code 扩展再消费该语言服务器。
-当前实现覆盖词法、语法、名称解析、类型检查、编译期宏执行、标准库身份表、
-LSP、跨平台 CLI，以及可输出 Node.js ES module 的最小 JavaScript 后端。
+这是 TSP 语言在 Rust 中的编译器工具链实现，对应语言规范 v0.1.65 的
+`Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析、静态检查、Core IR、
+宏展开、代码生成和 LSP 实现。`packages/language-server` 是启动 `tsp-lsp` 的
+Node 启动薄层，`packages/vscode` 是使用同一语言服务器的 VS Code 扩展。
+当前实现覆盖词法、语法、名称解析、类型检查、编译期宏展开、标准库身份表、
+Core IR、JavaScript（ESM）与 C11 原生后端、LSP、跨平台 CLI 以及 VS Code 扩展。
 
 ## 当前范围
 
@@ -35,23 +36,32 @@ LSP、跨平台 CLI，以及可输出 Node.js ES module 的最小 JavaScript 后
 
 ## 代码生成
 
-`tsp build <entry.tsp>` 生成可由 Node.js 直接执行的 `.mjs`。独立程序不要求入口
-函数，源文件顶层语句按顺序执行。当前后端只实现最小语法子集，并只接入
-`std/process` 的 `Console.log`：
+`tsp build <file.tsp>` 支持两个基于宏展开后语义模型与共享 Core IR 的后端，
+通过 `--target js|native` 选择（默认 `js`）：
 
-```tsp
-import { Console } from "std/process"
+- `--target js`：由 `crates/tsp-backend-js` 输出可由 Node.js 直接执行的自包含
+  ES module（`.mjs`），内附运行时。独立程序不要求入口函数，顶层语句按顺序执行。
+- `--target native`：由 `crates/tsp-backend-c` 输出 C11。默认调用系统
+  `clang`/`cc`（优先 `clang`，可用 `CC` 环境变量覆盖）编译为原生可执行文件；
+  加 `--emit-c` 则只输出可读 C11 源码（配合 `-o FILE` 写入文件）。
 
-Console.log("Hello, world!")
-```
+两个后端由 `crates/tsp-backend-c/tests/parity_js_native.rs` 做差分校验：同一批
+TSP 程序分别经 JS 与 C11 后端运行，比较标准输出和退出状态。
+
+`examples/hello.tsp` 是覆盖当前语言特性的完整示例，可同时运行于两个后端：
 
 ```bash
-cargo run -p tsp-cli -- build hello.tsp -o hello.mjs
-node hello.mjs
+cargo run -p tsp-cli -- build examples/hello.tsp --target js -o /tmp/hello.mjs
+node /tmp/hello.mjs
+cargo run -p tsp-cli -- build examples/hello.tsp --target native -o /tmp/hello
+/tmp/hello
+cargo run -p tsp-cli -- build examples/hello.tsp --target native --emit-c -o /tmp/hello.c
 ```
 
-超出子集的语句、表达式或导入会报告 `backend-unsupported`，不会静默生成不完整
-代码。类、循环、异常、异步、数组、对象和 `new` 等能力仍待后续后端实现。
+标准库声明位于 `stdlib/std/*.d.tsp`，当前模块为 `std`、`std/types`、
+`std/operator`、`std/collections`、`std/async`、`std/math`、`std/time`、
+`std/encoding`、`std/process` 和 `std/ast`。Prelude 自动绑定 `Int`、`Float`、
+`String`、`Boolean`、`Object`、`RegExp`；其余名称通过显式导入使用。
 
 ## 解析期校验
 
@@ -91,7 +101,7 @@ node hello.mjs
 
 ## 名称解析范围
 
-`resolve` 在解析成功后执行有限的名称与上下文检查：
+语义分析在解析成功后执行名称与上下文检查：
 
 - 块级词法作用域、遮蔽、导入绑定、重复绑定和函数声明提升。
 - 未定义名称、导出列表中的未定义名称，以及向 `const`、函数、类、枚举、导入、
@@ -108,18 +118,19 @@ node hello.mjs
 - 按标准库名义接口检查一元/二元运算符协议，推导协议返回类型，并检查逻辑
   运算符、异构数组内部联合、`for...of`/`for await...of` 元素类型及 Promise
   成功/拒绝双轨契约。
-- 目录级 `check` 会建立项目模块图，解析相对模块、默认/命名/星号导出及
+- 分析入口文件时会建立项目模块图，解析相对模块、默认/命名/星号导出及
   重导出，递归加载完整相对模块图，报告缺失模块、缺失导出、歧义导出和值/类型
   导入类别不匹配。纯内存项目与磁盘项目共用同一套 import macro 重写和模块身份。
   只导入宏绑定的语句仅产生编译期依赖。宏通过 `@` 调用。有实现体的宏可以省略
   返回类型，编译器从 `return` 推导 AST 节点、节点序列或 `void`。仅提供签名的宏须标注返回类型。
 - 动态 `import()` 会解析编译期可确定的字符串路径，包括常量绑定和模板字符串，
   并根据目标模块推导 Promise 的命名空间类型和初始化拒绝类型。
-- 校验 `std`、`std/operator`、`std/collections`、`std/async`、`std/binary`、`std/utils`、
-  `std/ast`、`std/process` 的导出、类型实参、标准 enum 成员与带标签成员载荷数量；
+- 校验 `std`、`std/types`、`std/operator`、`std/collections`、`std/async`、`std/math`、
+  `std/time`、`std/encoding`、`std/process`、`std/ast` 的导出、类型实参、标准 enum
+  成员与带标签成员载荷数量；
   命名导入、命名空间导入和重新导出共享同一套规范身份表。
-- `Number`、`String`、`Boolean`、`BigInt`、`Symbol` 和 `Object` 的 Prelude
-  绑定指向 `std` 中的类声明。显式导入及别名共享其声明身份。
+- `Int`、`Float`、`String`、`Boolean`、`Object` 和 `RegExp` 的 Prelude
+  绑定指向 `std` 中的声明。显式导入及别名共享其声明身份。
 - `readonly` 字段和构造参数属性只能在字段初始化器或构造器中赋值；继承链上的
   `readonly` 字段同样受检查。静态长度元组的数字索引会在编译期检测越界。
 - 检查显式返回类型的所有正常路径。`void`、`undefined` 与 `Promise<void>`

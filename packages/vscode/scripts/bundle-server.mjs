@@ -15,6 +15,7 @@ const languageServerRoot = path.join(
   'language-server',
   'dist',
 )
+const options = parseOptions(process.argv.slice(2))
 
 const languageServerEntry = path.join(languageServerRoot, 'bin.cjs')
 if (!fs.existsSync(languageServerEntry)) {
@@ -65,8 +66,8 @@ console.log(
 )
 
 function findRustServerBinary() {
-  const configured = readOption('--rust-binary') ?? process.env.TSP_LSP_PATH
-  const requestedRustTarget = readOption('--rust-target')
+  const configured = options.rustBinary ?? process.env.TSP_LSP_PATH
+  const requestedRustTarget = options.rustTarget
   const candidates = [
     configured,
     ...(requestedRustTarget
@@ -82,7 +83,8 @@ function findRustServerBinary() {
   const found = candidates.find(isFile)
   if (!found) {
     throw new Error(
-      'Missing Rust LSP binary. Build `tsp-lsp`, or pass `--rust-binary <path>`.',
+      'Missing Rust LSP binary. Build `tsp-lsp`, pass `--rust-binary <path>`, '
+      + 'or stage `target/<rust-target>/release/tsp-lsp` before cross-packaging.',
     )
   }
   return found
@@ -157,11 +159,33 @@ function listJavaScriptFiles(directory) {
   })
 }
 
-function readOption(name) {
-  const inline = process.argv.find(argument => argument.startsWith(`${name}=`))
-  if (inline) {
-    return inline.slice(name.length + 1)
+function parseOptions(argv) {
+  const parsed = {}
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index]
+    const equals = argument.indexOf('=')
+    const name = equals === -1 ? argument : argument.slice(0, equals)
+    let key
+    if (name === '--rust-binary') {
+      key = 'rustBinary'
+    }
+    else if (name === '--rust-target') {
+      key = 'rustTarget'
+    }
+    else {
+      throw new Error(
+        `Unknown option ${argument}. Supported options: `
+        + '--rust-binary <path>, --rust-target <triple>.',
+      )
+    }
+    const value = equals === -1 ? argv[++index] : argument.slice(equals + 1)
+    if (!value || value.startsWith('--')) {
+      throw new Error(`Missing value for ${name}.`)
+    }
+    if (parsed[key] !== undefined) {
+      throw new Error(`Duplicate option ${name}.`)
+    }
+    parsed[key] = value
   }
-  const index = process.argv.indexOf(name)
-  return index === -1 ? undefined : process.argv[index + 1]
+  return parsed
 }

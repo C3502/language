@@ -59,7 +59,7 @@ export default defineConfig({
         ],
       },
       'bundle:dev': {
-        command: 'node scripts/bundle-server.mjs --no-wasi',
+        command: 'node scripts/bundle-server.mjs',
         dependsOn: [
           'tsp-language-server#rust:lsp:build',
           'tsp-language-server#build',
@@ -74,6 +74,11 @@ export default defineConfig({
         ],
       },
       'package:platform': {
+        // Cross-target packaging consumes the pre-staged binary from
+        // `target/<rust-target>/release/tsp-lsp` (or `--rust-binary` /
+        // `TSP_LSP_PATH`). Do not add `tsp-language-server#rust:lsp:build`
+        // here: cross-compile CI has no Rust toolchain and the host build
+        // would fail or produce the wrong target binary.
         command: 'node scripts/package-vsix.mjs',
         dependsOn: ['build', 'tsp-language-server#build'],
       },

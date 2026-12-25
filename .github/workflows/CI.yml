@@ -131,6 +131,40 @@ jobs:
       - name: Validate artifact manifest
         run: python3 packages/vscode/scripts/verify-release-artifacts.py --validate-manifest
 
+      - name: Verify manifest versions
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import sys
+          import tomllib
+
+          root = pathlib.Path('.')
+          cargo = tomllib.loads((root / 'Cargo.toml').read_text())
+          version = cargo.get('workspace', {}).get('package', {}).get('version')
+          if not version:
+              sys.exit('Cargo.toml must declare [workspace.package].version')
+
+          manifests = [
+              'package.json',
+              'packages/language-server/package.json',
+              'packages/vscode/package.json',
+          ]
+          errors = []
+          for relative_path in manifests:
+              manifest = json.loads((root / relative_path).read_text())
+              if manifest.get('version') != version:
+                  errors.append(f'{relative_path}: {manifest.get("version")!r}')
+
+          if errors:
+              sys.exit(
+                  f'Every manifest must match Cargo workspace version {version!r}:\n  '
+                  + '\n  '.join(errors)
+              )
+
+          print(f'All manifests match Cargo workspace version {version}.')
+          PY
+
   check:
     name: Check
     runs-on: ubuntu-latest

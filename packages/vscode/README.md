@@ -1,8 +1,8 @@
 # TSP Language Support for VS Code
 
-为 `.tsp` 与 `.d.tsp` 文件提供语法高亮、诊断、补全、重载签名帮助、选择范围、悬停、定义、
-引用、文档高亮、折叠、模块链接、重命名和符号大纲。扩展启动内置的 Rust
-语言服务器。
+为 `.tsp` 与 `.d.tsp` 文件提供语法高亮、诊断、补全、重载签名帮助、悬停、定义、
+引用、重命名、快速修复（缺失导入）、符号大纲和全量语义高亮。扩展启动内置的
+Rust 语言服务器。
 
 ## 架构
 
@@ -28,9 +28,11 @@ pnpm exec vp run vscode:prepare
 在 VS Code 中按 `F5` 启动 `Launch TSP Extension` 调试配置。该配置会先执行
 `TSP: Prepare Extension`，再以 `packages/vscode` 作为开发扩展目录启动宿主。
 
-语言服务器可执行文件可用 `TSP_LANGUAGE_SERVER_PATH`、`TSP_LSP_PATH` 或
-`tsp.server.path` 覆盖；不设置时使用扩展内的
-`server/language-server/bin.cjs`，再由该启动器运行同目录的 Rust 二进制。
+语言服务器可执行文件可用 `tsp.server.path` 设置或环境变量
+`TSP_LANGUAGE_SERVER_PATH`、`TSP_LSP_PATH`、`TSP_RUST_LSP_PATH` 覆盖，优先级
+依次为 `tsp.server.path`、三个环境变量（按列出的顺序），最后回退到扩展内的
+`server/language-server/bin.cjs`，再由该启动器运行同目录的 `tsp-lsp` 二进制。
+路径指向 `.js` / `.cjs` / `.mjs` 时扩展会通过当前 Node 运行该脚本。
 
 工作区根目录的 `tspconfig.json` / `tspconfig.jsonc` 可以为
 `platform`、`architecture` 和 `evaluation` 提供项目级默认值；VS Code 的
@@ -100,6 +102,11 @@ CI 会为每个平台生成带 `TargetPlatform` 的独立 VSIX。将对应平台
 pnpm exec vp run tsp-vscode#package:platform \
   --target darwin-arm64
 ```
+
+`package:platform` 只使用预置的 `tsp-lsp`（`--rust-target` / `TSP_LSP_PATH` /
+`--rust-binary`），不会触发宿主 Rust 构建，以便交叉打包在没有 Rust 工具链的
+runner 上运行。`bundle:dev` 不会接受未知参数；`scripts/bundle-server.mjs`
+会拒绝任何未支持的 flag。
 
 目前覆盖 `darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64`、
 `linux-armhf`、`alpine-x64`、`alpine-arm64`、`win32-x64` 和 `win32-arm64`。

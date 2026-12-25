@@ -36,7 +36,7 @@
 `for...of`、尾随闭包、闭包捕获和生成器状态机。
 
 - `tsp-ir` 将 `TypedHir` 降为 `CoreModule`，不把复杂度泄漏给后端。
-- `tsp-backend-js` 与未来的 `tsp-backend-native` 只消费 Core IR。
+- `tsp-backend-js` 与 `tsp-backend-c` 只消费 Core IR。
 - 后端禁止重新解释语言语义；需要共享的语义必须先进入 Core IR。
 
 ### 1.5 唯一解释器
@@ -64,11 +64,12 @@
 ```text
 tsp-diagnostics -> tsp-syntax -> tsp-sema -> tsp-ir -> tsp-backend-js
                                  |           |
-                                 |           +--> tsp-backend-native
-                                 |               (Phase 5, Cranelift / C11 Target)
-                                 +--> tsp-lsp (Phase 5, 只读 SemanticModel)
+                                 |           +--> tsp-backend-c (Phase 5, C11 Target)
+                                 |
+                                 +--> tsp-lsp (只读 SemanticModel)
+tsp-ir --------------------------------> tsp-lsp (仅宏展开 ExpandedModel)
 
-{tsp-syntax, tsp-sema, tsp-ir, tsp-backend-js} --> tsp-cli (薄壳编排)
+{tsp-syntax, tsp-sema, tsp-ir, tsp-backend-js, tsp-backend-c} --> tsp-cli (薄壳编排)
 ```
 
 补充约束：
@@ -76,7 +77,8 @@ tsp-diagnostics -> tsp-syntax -> tsp-sema -> tsp-ir -> tsp-backend-js
 - `tsp-diagnostics` 是基础类型层，不依赖任何其他 TSP crate。
 - `tsp-syntax` 只依赖 `tsp-diagnostics` 和 `unicode-ident`。
 - `tsp-sema` 消费语法产物，产出只读 `SemanticModel` 与 `TypedHir`。
-- `tsp-ir` 消费类型化中间表示；LSP 和 Native 后端只作为后续预留，不进入 Phase 1–4 依赖闭包。
+- `tsp-ir` 消费类型化中间表示；`tsp-backend-c` 是 Phase 5 的 C11 后端，与 `tsp-backend-js` 一样只消费 Core IR。
+- `tsp-lsp` 直接依赖 `tsp-diagnostics`、`tsp-syntax`、`tsp-sema` 与 `tsp-ir`；其中对 `tsp-ir` 的依赖仅用于宏展开（`tsp_ir::expand_model` 返回包含最终 `SemanticModel` 的 `ExpandedModel`），不用于后端代码生成。
 - `tsp-cli` 只做薄壳编排，按命令调用各阶段，不自行实现词法、类型或 IR 逻辑。
 
 ### 2.1 阶段输入与输出
@@ -85,6 +87,8 @@ tsp-diagnostics -> tsp-syntax -> tsp-sema -> tsp-ir -> tsp-backend-js
 - `tsp-sema`：读取 `Ast`，输出 `TypedHir`、只读 `SemanticModel` 和语义诊断；不生成目标语言。
 - `tsp-ir`：读取 `TypedHir`，输出去糖后的 `CoreModule`；语言语义不依赖后端开关。
 - `tsp-backend-js`：只读取 `CoreModule`，输出 ESM JS 与 Runtime；不回查 AST。
+- `tsp-backend-c`：只读取 `CoreProgram`，输出可读 C11 与 C11 运行时，并调用宿主 `clang`/`cc` 编译为原生二进制；不回查 AST。
+- `tsp-lsp`：读取只读 `SemanticModel` 与宏展开后的 `ExpandedModel`，输出 LSP 响应与诊断；不修改语义模型，不运行后端代码生成。
 - `tsp-cli`：只组合以上阶段与 I/O，不解析源码、不构造 IR，也不修补下游诊断。
 
 ## 3. Crate 职责与目标体量
@@ -96,9 +100,9 @@ tsp-diagnostics -> tsp-syntax -> tsp-sema -> tsp-ir -> tsp-backend-js
 | `tsp-sema` | Phase 2 | 模块图、名称解析与 `SymbolTable`、条件宏裁剪与宏展开调度、双向类型检查、类型驻留（`TypeId`）与类型计算、`match` 穷尽性检查、Promise 错误流分析；产出供 LSP 直接复用的只读 `SemanticModel`。 | 按模块/符号/类型/检查分域组织；单文件遵守 500 行预算 |
 | `tsp-ir` | Phase 3 | 去糖器（`TypedHir -> CoreModule`）、约 18 种核心指令的 Core IR，以及统一权限控制的 Core IR 解释器。 | 去糖、指令和解释器边界清楚；单文件遵守 500 行预算 |
 | `tsp-backend-js` | Phase 4 | 消费 `CoreModule`，输出干净可读的 ESM JS 与精简 Runtime；不重复实现语言语义。 | 只包含代码生成和必要运行时映射；Runtime 保持精简 |
-| `tsp-cli` | Phase 1–4 | 薄壳命令：`tsp lex`、`tsp parse`、`tsp check`、`tsp build --target js`；负责参数、I/O、退出码和阶段编排。 | 不承载解析、类型或 IR 算法 |
-| `tsp-backend-native` | Phase 5 预留 | 直接消费 `tsp-ir`，目标可为 Cranelift 或 C11 Target。 | Core IR 稳定前不启动实现 |
-| `tsp-lsp` | Phase 5 预留 | 直接消费 `tsp-sema::SemanticModel`（只读），提供编辑器能力。 | 不修改语义模型，不依赖 IR 或后端 |
+| `tsp-cli` | Phase 1–5 | 薄壳命令：`tsp lex`、`tsp parse`、`tsp check`、`tsp ir`、`tsp build --target js\|native`、`tsp run`；负责参数、I/O、退出码和阶段编排。 | 不承载解析、类型或 IR 算法 |
+| `tsp-backend-c` | Phase 5 | 直接消费 `tsp-ir` 的 `CoreProgram`，输出可读 C11 与运行时，由宿主 `clang`/`cc` 编译为原生二进制。 | 只包含代码生成和必要运行时映射 |
+| `tsp-lsp` | Phase 5 | 直接消费 `tsp-sema::SemanticModel`（只读）与 `tsp-ir` 的宏展开结果 `ExpandedModel`（`tsp_ir::expand_model`），提供编辑器能力。 | 不修改语义模型，不做代码生成；`tsp-ir` 仅用于宏展开 |
 
 ### 3.1 关键数据结构与所有权
 
@@ -142,7 +146,7 @@ tsp-diagnostics -> tsp-syntax -> tsp-sema -> tsp-ir -> tsp-backend-js
 | **Phase 2** | `tsp-sema`：符号表、模块链接、类型系统、类型计算、`match` 穷尽性、Promise 错误流 | 模块和符号解析覆盖旧回归用例；类型驻留和类型计算可由诊断验证；`match` 与 Promise 错误流有正反例；`SemanticModel` 可被只读查询；旧语义/类型用例按阶段迁移通过。 |
 | **Phase 3** | `tsp-ir`：Core IR 去糖、统一解释器、宏展开接通 | `TypedHir -> CoreModule` 覆盖全部语法糖；约 18 种核心指令有执行测试；注解常量、`@Evaluation(CompileTime)`、`macro` / `async macro` 都走同一解释器，仅权限不同；宏展开调度与语义层接通。 |
 | **Phase 4** | `tsp-backend-js`：端到端 JS 运行与旧测试集迁移验收 | `CoreModule -> ESM JS` 输出可读且可运行；精简 Runtime 覆盖所需协议；端到端执行通过；旧版 1900+ 测试按域迁移并全部通过，不接受通过跳过用例降低门槛。 |
-| **Phase 5** | `tsp-lsp` 与 `tsp-backend-c`（`--target native`，详见 [`native-backend-plan.md`](native-backend-plan.md)） | LSP 直接读取 `SemanticModel` 且不复制检查逻辑；Native 后端只消费 Core IR 输出可读 C11；同一程序在 JS 与 Native 上的可观察语义一致，并有差分回归记录。 |
+| **Phase 5** | `tsp-lsp` 与 `tsp-backend-c`（`--target native`，详见 [`native-backend-plan.md`](native-backend-plan.md)） | LSP 直接读取 `SemanticModel` 且不复制检查逻辑，宏展开复用 `tsp-ir::expand_model` 产出的 `ExpandedModel`；Native 后端只消费 Core IR 输出可读 C11；同一程序在 JS 与 Native 上的可观察语义一致，并有差分回归记录。 |
 
 ### 4.3 旧测试迁移策略
 
@@ -180,6 +184,6 @@ tsp-diagnostics -> tsp-syntax -> tsp-sema -> tsp-ir -> tsp-backend-js
 - [x] 所有语法树节点能对应到 `grammar.ebnf`，语法层没有语义判断（10/10 `stdlib/std/*.d.tsp` 零诊断通过）。
 - [x] 所有语法糖在 `tsp-ir` 去糖一次，JS（`tsp-backend-js`）与 Native（`tsp-backend-c`）后端均只消费 `CoreProgram`，并通过双后端逐字节差分测试。
 - [x] 注解求值、编译期执行与宏共用同一 `tsp-ir` 解释器与 `EvalCapabilities`。
-- [x] `SemanticModel` 只读且已被 `tsp-lsp` 直接复用（支持真实 stdlib `.d.tsp` 跳转与 TS 风格 Hover + JSDoc）；`CoreProgram` 已被 JS 与 C11 两种后端消费。
+- [x] `SemanticModel` 只读且已被 `tsp-lsp` 直接复用（支持真实 stdlib `.d.tsp` 跳转与 TS 风格 Hover + JSDoc）；`tsp-lsp` 的宏展开直接复用 `tsp-ir::expand_model` 产出的 `ExpandedModel`，不复制检查逻辑；`CoreProgram` 已被 JS 与 C11 两种后端消费。
 - [ ] 从 `codex/spec-completion`（`12aca8c`）按域增量迁移剩余 1900+ 历史边界回归用例。
 - [x] 全部 crate 零 `clippy -D warnings` 告警、`cargo fmt --check` 通过、构建产物 `target/` 从 115 GB 降至 ~1 GB 级别。

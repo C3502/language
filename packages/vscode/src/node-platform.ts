@@ -17,6 +17,12 @@ import {
 } from './config'
 import { findCompilationTarget } from './config-node'
 
+const LANGUAGE_SERVER_ENVIRONMENT_VARIABLES = [
+  'TSP_LANGUAGE_SERVER_PATH',
+  'TSP_LSP_PATH',
+  'TSP_RUST_LSP_PATH',
+] as const
+
 export function createNodePlatform(): ExtensionPlatform {
   return {
     createClient: createNodeClient,
@@ -92,7 +98,7 @@ async function readCompilationTarget(): Promise<ResolvedCompilationTarget> {
     .map(folder => folder.uri.fsPath)
   return mergeCompilationTargets(
     configured,
-    findCompilationTarget(workspaceFolders),
+    await findCompilationTarget(workspaceFolders),
   )
 }
 
@@ -148,8 +154,11 @@ function resolveServer(
     }
   }
 
-  const environmentPath = process.env.TSP_LANGUAGE_SERVER_PATH?.trim()
-  if (environmentPath) {
+  for (const variable of LANGUAGE_SERVER_ENVIRONMENT_VARIABLES) {
+    const environmentPath = process.env[variable]?.trim()
+    if (!environmentPath) {
+      continue
+    }
     const configured = resolveConfiguredServer(
       environmentPath,
       cwd,

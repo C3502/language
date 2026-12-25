@@ -4,26 +4,22 @@ import path from 'node:path'
 import process from 'node:process'
 
 const RUST_SERVER_ENVIRONMENT_VARIABLES = [
+  'TSP_LANGUAGE_SERVER_PATH',
   'TSP_LSP_PATH',
   'TSP_RUST_LSP_PATH',
 ] as const
 
 export function startServer(): void {
   const server = resolveRustServer()
-  if (!server) {
-    process.stderr.write(
-      'Unable to find the Rust TSP language server. Set TSP_LSP_PATH or bundle tsp-lsp next to this launcher.\n',
-    )
+  if ('error' in server) {
+    process.stderr.write(`${server.error}\n`)
     process.exitCode = 1
     return
   }
 
-  const { args, environment } = server.cli
-    ? cliArguments(process.argv.slice(2))
-    : { args: process.argv.slice(2), environment: process.env }
-  const child = child_process.spawn(server.path, args, {
+  const child = child_process.spawn(server.path, process.argv.slice(2), {
     stdio: 'inherit',
-    env: environment,
+    env: process.env,
   })
   let forwardingSignal = false
 
@@ -47,37 +43,64 @@ export function startServer(): void {
   })
 }
 
-interface RustServer {
-  path: string
-  cli: boolean
-}
+type RustServerResolution
+  = | { path: string }
+    | { error: string }
 
-function resolveRustServer(): RustServer | undefined {
+function resolveRustServer(): RustServerResolution {
   for (const variable of RUST_SERVER_ENVIRONMENT_VARIABLES) {
     const configured = process.env[variable]?.trim()
-    if (configured && isFilePath(configured)) {
+    if (!configured || !isFilePath(configured)) {
+      continue
+    }
+    // `TSP_LANGUAGE_SERVER_PATH` may point at the Node launcher (this script)
+    // or another JavaScript wrapper. Spawning it here would recurse or fail;
+    // let the next variable or bundled `tsp-lsp` candidate win instead.
+    if (isJavaScriptEntry(configured) || isCurrentScript(configured)) {
+      continue
+    }
+    if (isTspCliBinary(configured)) {
       return {
-        path: configured,
-        cli: path.basename(configured).replace(/\.exe$/u, '') === 'tsp',
+        error:
+          `${variable} points to the tsp CLI binary, which has no "lsp" subcommand. `
+          + 'Point it at the tsp-lsp language server binary (or set TSP_LSP_PATH / TSP_RUST_LSP_PATH).',
       }
     }
+    return { path: configured }
   }
 
   const lspBinaryName = process.platform === 'win32' ? 'tsp-lsp.exe' : 'tsp-lsp'
-  const cliBinaryName = process.platform === 'win32' ? 'tsp.exe' : 'tsp'
   const candidates = [
-    { path: path.join(__dirname, lspBinaryName), cli: false },
-    { path: path.join(__dirname, cliBinaryName), cli: true },
-    { path: path.resolve(__dirname, '../../../target/debug', lspBinaryName), cli: false },
-    { path: path.resolve(__dirname, '../../../target/debug', cliBinaryName), cli: true },
-    { path: path.resolve(__dirname, '../../../target/release', lspBinaryName), cli: false },
-    { path: path.resolve(__dirname, '../../../target/release', cliBinaryName), cli: true },
+    path.join(__dirname, lspBinaryName),
+    path.resolve(__dirname, '../../../target/debug', lspBinaryName),
+    path.resolve(__dirname, '../../../target/release', lspBinaryName),
   ]
-  return candidates.find(isFile)
+  const found = candidates.find(isFilePath)
+  if (found) {
+    return { path: found }
+  }
+  return {
+    error:
+      'Unable to find the Rust TSP language server (tsp-lsp). Set TSP_LANGUAGE_SERVER_PATH, '
+      + 'TSP_LSP_PATH, or TSP_RUST_LSP_PATH to a tsp-lsp binary, or bundle tsp-lsp next to this launcher.',
+  }
 }
 
-function isFile(candidate: { path: string }): boolean {
-  return isFilePath(candidate.path)
+function isJavaScriptEntry(candidate: string): boolean {
+  return /\.[cm]?js$/iu.test(candidate)
+}
+
+function isCurrentScript(candidate: string): boolean {
+  try {
+    return fs.realpathSync(candidate) === fs.realpathSync(__filename)
+  }
+  catch {
+    return path.resolve(candidate) === path.resolve(__filename)
+  }
+}
+
+function isTspCliBinary(candidate: string): boolean {
+  return path.basename(candidate).replace(/\.exe$/iu, '') === 'tsp'
 }
 
 function isFilePath(candidate: string): boolean {
@@ -87,32 +110,4 @@ function isFilePath(candidate: string): boolean {
   catch {
     return false
   }
-}
-
-function cliArguments(input: string[]): {
-  args: string[]
-  environment: NodeJS.ProcessEnv
-} {
-  const environment = { ...process.env }
-  const args = ['lsp']
-  for (let index = 0; index < input.length; index += 1) {
-    const argument = input[index]
-    if (argument === undefined) {
-      continue
-    }
-    if (argument === '--stdlib-dir') {
-      const directory = input[index + 1]
-      if (directory !== undefined) {
-        environment.TSP_STDLIB_DIR = directory
-        index += 1
-      }
-      continue
-    }
-    if (argument.startsWith('--stdlib-dir=')) {
-      environment.TSP_STDLIB_DIR = argument.slice('--stdlib-dir='.length)
-      continue
-    }
-    args.push(argument)
-  }
-  return { args, environment }
 }
