@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- Rewrote the language server as a native Rust LSP (`crates/tsp-lsp`) shared by the extension and the Node.js launcher.
+- Added document highlights, folding ranges, selection ranges, document links, type definitions, workspace symbols, inlay hints, and range/delta semantic tokens.
+- Added incremental UTF-16 text synchronization with dependency-aware diagnostics and request cancellation.
+- Added the native C11 code generation backend alongside the JavaScript ES module backend.
+- Added cross-platform VSIX packaging and release validation for 25 CLI targets (each bundling `tsp` and `tsp-lsp`) and 9 platform VSIX packages.
+
 ## 0.1.62
 
 - Add the `std/process` module with `Console.log` for writing UTF-8 text to standard output.

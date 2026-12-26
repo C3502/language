@@ -103,10 +103,14 @@ pnpm exec vp run tsp-vscode#package:platform \
   --target darwin-arm64
 ```
 
-`package:platform` 只使用预置的 `tsp-lsp`（`--rust-target` / `TSP_LSP_PATH` /
-`--rust-binary`），不会触发宿主 Rust 构建，以便交叉打包在没有 Rust 工具链的
-runner 上运行。`bundle:dev` 不会接受未知参数；`scripts/bundle-server.mjs`
-会拒绝任何未支持的 flag。
+`package:platform` 只使用预置的 `tsp-lsp`，不会触发宿主 Rust 构建，以便交叉打包
+在没有 Rust 工具链的 runner 上运行。`scripts/package-vsix.mjs` 接受
+`--target <target>`、`--out <path>` 和 `--rust-binary <path>`（也支持
+`--name=value` 形式），并从 `--target` 推导 Rust target；`--rust-binary` 会转发给
+`scripts/bundle-server.mjs`。未指定二进制时，后者依次使用 `TSP_LSP_PATH` 或
+`target/<rust-target>/release/tsp-lsp`。`package-vsix.mjs` 会拒绝 `--rust-target`
+（请改用 `--target`）、未知、重复、缺少取值或位置参数形式的 flag；
+`scripts/bundle-server.mjs` 只接受 `--rust-binary` 与 `--rust-target`。
 
 目前覆盖 `darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64`、
 `linux-armhf`、`alpine-x64`、`alpine-arm64`、`win32-x64` 和 `win32-arm64`。

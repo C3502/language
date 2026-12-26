@@ -74,7 +74,8 @@ export default defineConfig({
         ],
       },
       'package:platform': {
-        // Cross-target packaging consumes the pre-staged binary from
+        // `--target <vscode-target>` selects the platform and derives the Rust
+        // target. Cross-target packaging consumes the pre-staged binary from
         // `target/<rust-target>/release/tsp-lsp` (or `--rust-binary` /
         // `TSP_LSP_PATH`). Do not add `tsp-language-server#rust:lsp:build`
         // here: cross-compile CI has no Rust toolchain and the host build

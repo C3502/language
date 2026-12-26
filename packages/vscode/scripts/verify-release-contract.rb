@@ -87,6 +87,7 @@ jobs = ci.fetch('jobs', {})
 
 required_ci_jobs = %w[
   workflow-contract
+  resolve-runners
   check
   rust-lint
   rust-test
@@ -104,6 +105,7 @@ required_ci_jobs.each do |job_name|
 end
 
 contract_job = require_job(jobs['workflow-contract'], 'workflow-contract')
+resolve_runners_job = require_job(jobs['resolve-runners'], 'resolve-runners')
 check_job = require_job(jobs['check'], 'check')
 rust_lint_job = require_job(jobs['rust-lint'], 'rust-lint')
 rust_test_job = require_job(jobs['rust-test'], 'rust-test')
@@ -114,6 +116,32 @@ cli_job = require_job(jobs['build-cli'], 'build-cli')
 universal_cli_job = require_job(jobs['build-cli-universal'], 'build-cli-universal')
 vsix_job = require_job(jobs['package-vscode'], 'package-vscode')
 e2e_job = require_job(jobs['vscode-e2e'], 'vscode-e2e')
+
+resolved_full_matrix = "needs.resolve-runners.outputs.full_matrix == 'true'"
+resolver_outputs = resolve_runners_job['outputs'] || {}
+unless resolver_outputs['full_matrix'].to_s.include?('steps.matrix.outputs.full_matrix')
+  error('resolve-runners must expose the resolved full_matrix output')
+end
+matrix_scope = step_named(resolve_runners_job, 'Resolve matrix scope')
+unless matrix_scope
+  error('resolve-runners must contain a Resolve matrix scope step')
+else
+  scope_condition = matrix_scope.dig('env', 'RUN_FULL_MATRIX').to_s
+  [
+    "github.event_name == 'push'",
+    "github.event_name == 'workflow_dispatch'",
+    'inputs.full_matrix'
+  ].each do |fragment|
+    unless scope_condition.include?(fragment)
+      error("Resolve matrix scope must include #{fragment}")
+    end
+  end
+  require_step_commands(
+    matrix_scope,
+    'Resolve matrix scope',
+    ['full_matrix=true', 'full_matrix=false']
+  )
+end
 
 contract_commands = job_commands(contract_job)
 error('workflow-contract must run actionlint') unless
@@ -289,6 +317,17 @@ unless actual_build_only_targets.sort == expected_cli_build_only_targets.sort
 end
 
 cli_steps = Array(cli_job['steps'])
+unless cli_job['runs-on'].to_s.include?(resolved_full_matrix)
+  error('build-cli runner selection must use the resolved full_matrix output')
+end
+cli_steps.each_with_index do |step, index|
+  condition = step['if'].to_s
+  next if condition.include?('matrix.core == true') &&
+          condition.include?(resolved_full_matrix)
+
+  label = step['name'] || step['uses'] || "step #{index + 1}"
+  error("build-cli #{label} must select core targets or the resolved full matrix")
+end
 test_step = cli_steps.find { |step| step['name'] == 'Test CLI' }
 unless test_step
   error('build-cli must contain a Test CLI step')
@@ -536,6 +575,7 @@ unless validate_job
 else
   validate_needs = Array(validate_job['needs'])
   %w[
+    resolve-runners
     build-cli
     build-cli-universal
     package-vscode
@@ -552,9 +592,8 @@ else
   unless validate_commands.include?('verify-release-artifacts.py downloaded --root ci-artifacts')
     error('validate-artifacts must run verify-release-artifacts.py downloaded --root ci-artifacts')
   end
-  unless validate_job['if'].to_s.include?('workflow_dispatch') &&
-         validate_job['if'].to_s.include?('full_matrix')
-    error('validate-artifacts must run for workflow_dispatch full_matrix builds')
+  unless validate_job['if'].to_s.include?(resolved_full_matrix)
+    error('validate-artifacts must run whenever the resolved full matrix is enabled')
   end
 end
 
@@ -652,13 +691,29 @@ unless ci_wait
   error('release validate must wait for a successful CI run')
 else
   ci_wait_commands = ci_wait['run'].to_s
-  %w[.event .head_branch push main].each do |fragment|
+  %w[
+    .event
+    .head_branch
+    "push"
+    "workflow_dispatch"
+    "main"
+    Validate release artifacts
+    /jobs?per_page=100
+    $1 == "completed" && $2 == "success"
+  ].each do |fragment|
     unless ci_wait_commands.include?(fragment)
-      error("manual ci_run_id validation must include #{fragment}")
+      error("CI run selection must include #{fragment}")
     end
   end
-  error('automatic CI lookup must filter for pushes to main') unless
-    ci_wait_commands.include?('branch=main')
+  expected_selector =
+    'select((.event == "push" and .head_branch == "main") or ' \
+    '.event == "workflow_dispatch")'
+  unless ci_wait_commands.include?(expected_selector)
+    error('automatic CI lookup must accept main pushes and workflow_dispatch runs')
+  end
+  unless ci_wait_commands.include?('head_sha=$TARGET_SHA&per_page=30')
+    error('automatic CI lookup must query runs for the exact release commit')
+  end
 end
 
 unless release_validate_job.fetch('outputs', {}).keys.sort ==

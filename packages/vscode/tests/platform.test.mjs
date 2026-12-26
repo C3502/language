@@ -3,6 +3,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import url from 'node:url'
 import {
+  bundleServerArgs,
+  parsePackageOptions,
+  resolvePackagePlan,
+} from '../scripts/package-vsix.mjs'
+import {
   inferHostVscodeTarget,
   rustTargetFromVscodeTarget,
   VSCODE_TARGET_RUST_TARGETS,
@@ -228,6 +233,128 @@ it('Node and VS Code requirements cover the extension host runtime', () => {
   assert.equal(vscodePackageJson.engines.node, '>=22.13.0')
   assert.equal(vscodePackageJson.devDependencies['@types/vscode'], '1.101.0')
   assert.equal(languageServerPackageJson.engines.node, '>=22.13.0')
+})
+
+it('package-vsix accepts supported flags in space and equals forms', () => {
+  assert.deepEqual(parsePackageOptions([]), {})
+  assert.deepEqual(
+    parsePackageOptions([
+      '--target',
+      'linux-x64',
+      '--out',
+      'out/tsp-linux.vsix',
+      '--rust-binary',
+      '/tmp/tsp-lsp',
+    ]),
+    {
+      target: 'linux-x64',
+      out: 'out/tsp-linux.vsix',
+      rustBinary: '/tmp/tsp-lsp',
+    },
+  )
+  assert.deepEqual(
+    parsePackageOptions([
+      '--target=darwin-arm64',
+      '--out=out/tsp-darwin.vsix',
+      '--rust-binary=/tmp/tsp-lsp',
+    ]),
+    {
+      target: 'darwin-arm64',
+      out: 'out/tsp-darwin.vsix',
+      rustBinary: '/tmp/tsp-lsp',
+    },
+  )
+})
+
+it('package-vsix rejects unknown, duplicate, missing, positional and conflicting flags', () => {
+  assert.throws(
+    () => parsePackageOptions(['--platform', 'linux-x64']),
+    /Unknown option --platform/,
+  )
+  assert.throws(
+    () => parsePackageOptions(['--rust-target', 'x86_64-unknown-linux-gnu']),
+    /derives the Rust target from --target/,
+  )
+  assert.throws(
+    () => parsePackageOptions(['--rust-target=x86_64-unknown-linux-gnu']),
+    /derives the Rust target from --target/,
+  )
+  assert.throws(
+    () => parsePackageOptions(['--target']),
+    /Missing value for --target/,
+  )
+  assert.throws(
+    () => parsePackageOptions(['--target=']),
+    /Missing value for --target/,
+  )
+  assert.throws(
+    () => parsePackageOptions(['--target', '--out', 'out.vsix']),
+    /Missing value for --target/,
+  )
+  assert.throws(
+    () => parsePackageOptions(['--target', 'linux-x64', '--target=darwin-arm64']),
+    /Duplicate option --target/,
+  )
+  assert.throws(
+    () => parsePackageOptions(['linux-x64']),
+    /Unexpected positional argument linux-x64/,
+  )
+})
+
+it('package-vsix derives the Rust target and forwards --rust-binary', () => {
+  const plan = resolvePackagePlan(
+    parsePackageOptions([
+      '--target',
+      'linux-x64',
+      '--out',
+      'out/tsp-linux.vsix',
+      '--rust-binary',
+      'stage/linux/tsp-lsp',
+    ]),
+    { cwd: repositoryRoot },
+  )
+  assert.equal(plan.target, 'linux-x64')
+  assert.equal(plan.rustTarget, 'x86_64-unknown-linux-gnu')
+  assert.equal(plan.output, path.join(packageRoot, 'out', 'tsp-linux.vsix'))
+  assert.equal(
+    plan.rustBinary,
+    path.join(repositoryRoot, 'stage', 'linux', 'tsp-lsp'),
+  )
+  assert.deepEqual(bundleServerArgs(plan), [
+    '--rust-target',
+    'x86_64-unknown-linux-gnu',
+    '--rust-binary',
+    path.join(repositoryRoot, 'stage', 'linux', 'tsp-lsp'),
+  ])
+
+  const stagedPlan = resolvePackagePlan(
+    parsePackageOptions(['--target=win32-arm64']),
+    { packageDirectory: '/tmp/tsp-package' },
+  )
+  assert.equal(stagedPlan.rustTarget, 'aarch64-pc-windows-msvc')
+  assert.equal(
+    stagedPlan.output,
+    path.join('/tmp/tsp-package', 'tsp-vscode-win32-arm64.vsix'),
+  )
+  assert.equal(stagedPlan.rustBinary, undefined)
+  assert.deepEqual(bundleServerArgs(stagedPlan), [
+    '--rust-target',
+    'aarch64-pc-windows-msvc',
+  ])
+
+  const hostPlan = resolvePackagePlan(
+    parsePackageOptions([]),
+    { hostTarget: 'darwin-x64', packageDirectory: '/tmp/tsp-package' },
+  )
+  assert.equal(hostPlan.target, 'darwin-x64')
+  assert.equal(hostPlan.rustTarget, 'x86_64-apple-darwin')
+  assert.throws(
+    () => resolvePackagePlan(
+      parsePackageOptions(['--target=web']),
+      { packageDirectory: '/tmp/tsp-package' },
+    ),
+    /Unsupported VS Code target web/,
+  )
 })
 
 function readJobMatrix(workflow, jobName) {

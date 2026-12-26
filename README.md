@@ -230,11 +230,28 @@ cargo run -p tsp-cli -- build examples/hello.tsp --target native --emit-c -o /tm
 
 ## 代码生成后端
 
-仓库提供两个基于宏展开后 AST 的代码生成后端，均可通过 `tsp build --emit <js|native>` 调用：
+仓库提供两个基于宏展开后语义模型与共享 Core IR 的代码生成后端，均通过
+`tsp build --target <js|native>` 调用（默认 `js`）：
 
-- **原生后端（`crates/tsp-backend-native`）**：经由 MIR 降级输出可移植 LLVM IR（兼容 Linux glibc、macOS libSystem 与 Windows UCRT/MSVC），支持完整控制流、类/继承/虚表/接口默认方法/可调用构造器/参数属性、常量与带标签枚举、`match`/`yield`、生成器与自定义 `Iterable`、`using`/`await using`、状态化 `Promise` 与微任务/定时器事件循环（`then`/`catch`/`finally`/`all`/`race`/`allSettled`/`any`/`withResolvers`/`setTimeout`/`AbortController`）、泛型 RTTI 与接口/联合/交叉 `instanceof`/受检查 `as` Trap、托管堆分配、20 个 `std/operator` 协议、多文件相对模块链接，以及覆盖 `std` / `std/collections` / `std/utils` / `std/binary` / `std/async` / `std/process` 的标准库原生运行时。
-- **JavaScript 后端（`crates/tsp-backend-js`）**：输出独立可运行的 ES Module（`.mjs`），完整覆盖上述语言特性、多文件模块打包与实时可变重导出、20 个运算符协议分发、泛型/接口/联合/交叉 RTTI 与受检查 `as` Trap，以及无全局遮蔽冲突的标准库运行时绑定。
-- **跨后端一致性与跨平台 CI**：`crates/tsp-cli/tests/backend_parity.rs` 将 44 组覆盖全语言与标准库的 TSP 程序分别通过原生后端（`clang`）与 JS 后端（`node`）编译运行，校验标准输出与 Trap 退出状态严格一致；`.github/workflows/backends.yml` 在 Linux、macOS 与 Windows 平台持续验证双后端与一致性测试。
+- **原生后端（`crates/tsp-backend-c`）**：将 Core IR 降级为 C11 并调用系统
+  `clang`/`cc`（优先 `clang`，可用 `CC` 环境变量覆盖）编译为原生可执行文件；
+  加 `--emit-c` 只输出可读 C11 源码（配合 `-o FILE` 写入文件）。支持完整控制流、
+  类/继承/接口默认方法/可调用构造器/参数属性、常量与带标签枚举、`match`/`yield`、
+  生成器与自定义 `Iterable`、`using`/`await using`、状态化 `Promise` 与微任务/
+  定时器事件循环、泛型 RTTI 与接口/联合/交叉 `instanceof`/受检查 `as` Trap、
+  托管堆分配、标准运算符协议、多文件相对模块链接，以及 `std`、`std/types`、
+  `std/operator`、`std/collections`、`std/async`、`std/math`、`std/time`、
+  `std/encoding`、`std/process` 和 `std/ast` 的标准库原生运行时。
+- **JavaScript 后端（`crates/tsp-backend-js`）**：输出独立可运行的 ES Module
+  （`.mjs`），内附运行时，完整覆盖上述语言特性、多文件模块打包与实时可变重导出、
+  标准运算符协议分发、泛型/接口/联合/交叉 RTTI 与受检查 `as` Trap，以及无全局
+  遮蔽冲突的标准库运行时绑定。
+- **跨后端一致性与跨平台 CI**：`crates/tsp-backend-c/tests/parity_js_native.rs`
+  将一批覆盖全语言与标准库的 TSP 程序分别通过原生后端（`clang`）与 JS 后端
+  （`node`）编译运行，校验标准输出与退出状态严格一致；
+  `.github/workflows/CI.yml` 的 `backends` 任务在 Linux、macOS 与 Windows 平台
+  运行双后端与 CLI 测试。`crates/tsp-backend-c/tests/e2e_native.rs` 与
+  `crates/tsp-backend-js/tests/e2e_node.rs` 分别覆盖原生与 Node 端到端执行。
 
 ## 后续范围
 
@@ -246,29 +263,29 @@ cargo run -p tsp-cli -- build examples/hello.tsp --target native --emit-c -o /tm
 pnpm install
 pnpm exec vp run check
 pnpm exec vp run build
-cargo run -p tsp-cli -- parse crates/tsp-core/examples/basic.tsp
-cargo run -p tsp-cli -- resolve crates/tsp-core/examples/basic.tsp
-cargo run -p tsp-cli -- check crates/tsp-core/examples
-cargo run -p tsp-cli -- check crates/tsp-core/examples --json
-cargo run -p tsp-cli -- build crates/tsp-core/examples/basic.tsp --emit js -o /tmp/basic.mjs
-cargo run -p tsp-cli -- build crates/tsp-core/examples/basic.tsp --emit native -o /tmp/basic.ll
+cargo run -p tsp-cli -- lex examples/hello.tsp
+cargo run -p tsp-cli -- parse examples/hello.tsp
+cargo run -p tsp-cli -- parse examples/hello.tsp --debug-ast
+cargo run -p tsp-cli -- check examples/hello.tsp
+cargo run -p tsp-cli -- check examples/hello.tsp --json
+cargo run -p tsp-cli -- ir examples/hello.tsp
+cargo run -p tsp-cli -- build examples/hello.tsp --target js -o /tmp/hello.mjs
+cargo run -p tsp-cli -- build examples/hello.tsp --target native -o /tmp/hello
+cargo run -p tsp-cli -- run examples/hello.tsp --target js
 ```
 
-`parse` 输出 `Debug` 格式 AST；`resolve` 在最小名称解析通过时输出成功信息；
-`check` 可递归检查目录中的 `.tsp` 文件，输出带错误码、阶段和源码片段的诊断，
-`--json` 用于 CI 或编辑器集成。没有专用错误码的诊断会按阶段回退为
-`parse-error` 或 `semantic-error`。失败时均以非零状态退出。
+`tsp` 命令使用 `clap` 提供 `lex`、`parse`、`check`、`ir`、`build` 和 `run` 子命令：
+`lex` 打印 token 流；`parse` 默认输出简洁摘要，加 `--debug-ast` 输出完整 `Debug`
+格式 AST；`check` 串联词法、解析、语义检查与 Core IR 降级并输出带错误码、阶段和
+源码片段的诊断，`--json` 用于 CI 或编辑器集成；`ir` 输出脱糖后的可读 Core IR；
+`build` 接受 `--target js|native`、`-o/--output` 与原生选项（`--emit-c`、`--force`）；
+`run` 编译并执行 JS 或原生产物。没有专用错误码的诊断会按阶段回退为 `parse-error`
+或 `semantic-error`，失败时均以非零状态退出。
 
-构建并测试 napi 绑定的原生与 WASI 目标：
-
-```bash
-pnpm exec vp run tsp-native#test
-pnpm exec vp run tsp-native#test:wasi
-```
-
-构建语言服务器后可独立启动：
+语言服务器可独立构建并启动（`tsp` CLI 没有 `lsp` 子命令）：
 
 ```bash
+cargo run -p tsp-lsp --bin tsp-lsp
 pnpm exec vp run tsp-language-server#build
 node packages/language-server/dist/bin.cjs
 ```
@@ -279,26 +296,34 @@ VS Code 扩展开发：
 pnpm exec vp run vscode:prepare
 pnpm exec vp run tsp-vscode#package
 pnpm exec vp run tsp-vscode#package:platform \
-  --platform tsp-native-linux-x64-gnu \
-  --target linux-x64
-pnpm exec vp run tsp-vscode#package:web
+  --target darwin-arm64
 ```
 
 在 VS Code 中按 `F5` 会执行 `TSP: Prepare Extension` 任务并启动扩展开发宿主。
-本地包位于 `packages/vscode/tsp-vscode-<target>.vsix`。GitHub Actions 会构建
-25 个 napi 原生/WASI 目标；宿主可直接运行的目标会加载 `.node`/WASI 绑定执行
-smoke test，其余交叉目标只验证产物格式与平台元数据。CLI 与 NAPI 覆盖相同的 25 个
-发布目标，包括 macOS（含 universal）、Windows、Linux、FreeBSD、Android、
-OpenHarmony 和 WASI。CLI 在 9 个目标上执行原生 smoke test，其余 16 个目标记录
-跳过原因。随后生成九个平台的 VSIX artifact 和一个 Web VSIX，并在
-CI 中校验归档布局与二进制架构。`package:web` 生成
-`tsp-vscode-web.vsix`，使用浏览器入口、模块 Worker 和 WASI Rust LSP，
-不依赖 Node.js 原生扩展宿主。独立的 `vscode-e2e` 任务在 Ubuntu/Xvfb 中启动
-真实 VS Code Extension Host，验证扩展激活、语言服务器启动、诊断和补全。
+`packages/vscode` 的 Vite+ 任务包括 `build`、`test`、`test:e2e`、`bundle`、`package`
+和 `package:platform`；`test` 运行语法高亮、扩展打包、发布校验、配置与平台测试，
+`test:e2e` 启动真实 Extension Host。本地包位于
+`packages/vscode/tsp-vscode-<target>.vsix`，可用 `--out <path>` 覆盖输出路径；
+`package:platform` 通过 `--target <target>` 选择平台，并可用 `--rust-binary <path>`
+（或环境变量 `TSP_LSP_PATH`、预置的 `target/<rust-target>/release/tsp-lsp`）指定
+待打包的 `tsp-lsp` 二进制。`scripts/package-vsix.mjs` 只接受 `--target`、`--out`
+和 `--rust-binary`，`scripts/bundle-server.mjs` 只接受 `--rust-binary` 和
+`--rust-target`；未知、重复或缺少取值的 flag 都会报错。
 
-扩展运行时最低要求 VS Code 1.101（扩展宿主 Node.js 22.15.1），WASI 回退要求
-Node.js 22.13+。仓库构建工具 Vite+ 支持 Node `^22.18.0`、`^24.11.0` 或
-`>=26.0.0`；CI 使用 Node 24。
+CI 会构建 25 个 CLI 目标并额外打包 9 个平台的 VSIX（`darwin-arm64`、`darwin-x64`、
+`linux-x64`、`linux-arm64`、`linux-armhf`、`alpine-x64`、`alpine-arm64`、
+`win32-x64` 和 `win32-arm64`）。CLI 在 9 个目标上执行原生 smoke test（`--version`、
+`parse`、`check`、`ir` 及绝对/盘符路径解析），其余 16 个交叉目标只校验产物路径与
+平台元数据并记录跳过原因。`vscode-e2e` 任务在 Ubuntu/Xvfb 中启动真实 VS Code
+Extension Host，验证扩展激活、内置语言服务器启动、诊断、补全和现代 LSP 能力；
+`package-vscode` 为每个平台生成带 `TargetPlatform` 的 VSIX，解包验证布局，并在
+Linux x64 上对解包产物再跑一次 Extension Host E2E。普通 `pull_request` 只运行
+`core` 目标以缩短反馈时间；推送到 `main` 以及 `workflow_dispatch` 且
+`full_matrix=true`（默认）时运行完整矩阵并执行 `validate-artifacts`。
+
+扩展运行时最低要求 VS Code 1.101（扩展宿主 Node.js 22.15.1），要求 Node.js
+22.13+。仓库构建工具 Vite+ 支持 Node `^22.18.0`、`^24.11.0` 或 `>=26.0.0`；CI 使用
+Node 24。
 
 Linux GNU CLI 使用固定 Zig 0.15.2 和 glibc 基线构建：x86_64、aarch64、
 armv7 和 s390x 为 2.17，ppc64le 为 2.19，riscv64 为 2.34，loongarch64 为
@@ -306,7 +331,7 @@ armv7 和 s390x 为 2.17，ppc64le 为 2.19，riscv64 为 2.34，loongarch64 为
 检查静态 CRT，Windows GNU 检查 MinGW 运行库泄漏（msvcrt.dll 是 GNU 目标
 使用的系统 CRT）；macOS universal 产物使用 `lipo` 验证 arm64 与 x86_64。
 
-Rust CLI 的跨平台构建通过 Vite+ task 执行：
+Rust CLI 与 LSP 的跨平台构建通过 Vite+ task 执行：
 
 ```bash
 pnpm exec vp run rust:cli:build --target aarch64-apple-darwin
@@ -323,78 +348,64 @@ CI artifact 命名为 `tsp-cli-<target>`，macOS 额外提供
 `tsp-cli-universal-apple-darwin`。Android CLI 使用 NDK API 24 链接，OpenHarmony
 CLI 使用 OpenHarmony SDK 链接。WASI CLI 提供 `wasm32-wasip1` 和
 `wasm32-wasip1-threads` 两种构建，后者需要支持 WASI 线程的运行时。发布工作流复用
-CI 产物，先校验 `.github/release-artifacts.json` 中固定的 25 个 CLI、25 个 NAPI、10 个 VSIX
-和 native loader 的完整集合与格式，再生成 `SHA256SUMS` 并创建 GitHub Release；
-任何缺失、架构不符或依赖不合规的产物都会阻止发布。
+CI 产物：它按精确提交 SHA 选择成功的 `CI.yml` 运行（`push` 到 `main` 或
+`workflow_dispatch` 完整矩阵），并要求该运行存在成功的 `Validate release artifacts`
+任务；随后按 `.github/release-artifacts.json` 校验 25 个 CLI 归档与 9 个平台 VSIX
+的完整集合与格式，再生成 `SHA256SUMS` 并创建 GitHub Release；任何缺失、架构不符
+或依赖不合规的产物都会阻止发布。
 
-CI 只对当前 runner 能直接执行的 CLI 目标运行 `--version`、`parse`、`resolve`
-和 `check`，并额外验证 Unix 绝对路径（含空格）及 Windows 盘符路径、相对模块
-解析。交叉构建的 Android、OpenHarmony、WASI 等目标会输出明确的跳过原因。
-每个 `tsp-cli-<target>` artifact 只包含一个文件，通常为 `tsp`。Windows 使用
-`tsp.exe`，WASI 使用 `tsp.wasm`，macOS universal 的 CI artifact 使用
-`tsp-universal-apple-darwin`。发布归档中，Windows 使用 `.zip`，其余目标使用
-`.tar.gz`，macOS universal 的文件名统一为 `tsp`。发布阶段会重新校验归档中的
-文件名、原生二进制的可执行权限及平台约束，以及 WASM 文件头。
-
-Rust 侧的原有 LSP 入口仍可用于对照：
-
-```bash
-cargo run -p tsp-lsp --bin tsp-lsp
-cargo run -p tsp-cli -- lsp
-```
+每个 `tsp-cli-<target>` artifact 同时包含 `tsp` 和 `tsp-lsp` 两个二进制（Windows
+使用 `.exe` 后缀，WASI 使用 `.wasm` 后缀）。发布归档中，Windows 使用 `.zip`，其余
+目标使用 `.tar.gz`；macOS universal 归档包含 `tsp-universal-apple-darwin` 与
+`tsp-lsp-universal-apple-darwin`，其他目标按平台命名 `tsp` / `tsp-lsp`（Windows
+为 `.exe`，WASI 为 `.wasm`）。发布阶段会重新校验归档中的文件名、原生二进制的
+可执行权限及平台约束，以及 WASM 文件头。VSIX artifact 命名为 `vsix-<target>`，
+发布资产对应 `tsp-vscode-<target>.vsix`。
 
 ## 代码结构
 
-- `crates/tsp-core`：核心库，lib target 仍命名为 `tsp`，包含词法、AST、解析、
-  语法校验和名称解析。
-- `crates/tsp-cli`：`tsp` 命令，使用 `clap` 提供 `parse`、`resolve`、`check`、
-  `build` 和 `lsp` 子命令。
-- `crates/tsp-backend-js`：消费宏展开后的 AST，输出最小 Node.js ES module；
-  子集外语法产生 `backend-unsupported` 诊断。
-- `crates/tsp-lsp`：LSP 协议 framing、UTF-16 位置转换、AST 索引、服务端和
-  `tsp-lsp` 二进制。
-- `crates/tsp-napi`：napi-rs 边界，将 `parse()`、`analyze()`、
-  `signatureHelp()` 和 UTF-16 位置转换为 JS 可消费的 JSON。
-- `packages/native`：napi-rs 根加载器、类型声明和跨目标测试；
-  `packages/native/npm/*` 分别发布原生 `.node` 平台包和 WASI 平台包。
-- `packages/language-server`：定位并启动 `crates/tsp-lsp` 的 Node 薄层。
-- `packages/vscode`：VS Code 扩展与内置语言服务器打包逻辑。
+- `crates/tsp-diagnostics`：字节级 `Span`、诊断结构、源码映射与终端/JSON 渲染。
+- `crates/tsp-syntax`：词法分析器、token、AST、解析器与解析期本地校验。
+- `crates/tsp-sema`：符号表、名称解析、类型系统与类型检查、标准库身份表、模块图、
+  目标筛选以及引用/符号查询。
+- `crates/tsp-ir`：Core IR、宏展开与编译期求值、降级与可读打印。
+- `crates/tsp-backend-js`：消费脱糖后的 Core IR，输出可运行的 Node.js ES module。
+- `crates/tsp-backend-c`：消费 Core IR，输出 C11 源码并驱动原生编译。
+- `crates/tsp-lsp`：LSP 协议 framing、UTF-16 位置转换、工作区缓存、请求处理器、
+  服务端和 `tsp-lsp` 二进制。
+- `crates/tsp-cli`：`tsp` 命令，使用 `clap` 提供 `lex`、`parse`、`check`、`ir`、
+  `build` 和 `run` 子命令。
+- `packages/language-server`：定位并启动 `crates/tsp-lsp` 的 Node.js stdio 薄层。
+- `packages/vscode`：VS Code 扩展、内置语言服务器打包逻辑和发布校验脚本。
 - `tools/eslint`：工作区 ESLint 配置与 TypeScript 6 API 兼容层。
 
-`tsp-core` 内部模块：
+## 测试
 
-- `src/span.rs`：源码范围。
-- `src/diagnostic.rs`：诊断、稳定错误码与行列转换。
-- `src/check.rs`：解析/名称解析统一检查入口，供 CLI 和编辑器复用。
-- `src/lexer.rs`：词法分析。
-- `src/ast.rs`：公开 AST 数据结构。
-- `src/parser.rs`：解析器和公开的 `parse(source: &str)`。
-- `src/validation.rs`：解析后的本地语法校验。
-- `src/operator.rs`：固定运算符协议到标准库方法与返回类型的映射。
-- `src/project.rs`：目录级模块解析、导入导出图和跨模块诊断。
-- `src/resolve.rs`：名称解析、保守静态检查与规范类型身份，公开 `resolve` 与
-  `resolve_source`。
-- `src/stdlib.rs`：标准库模块、导出、enum 成员和内建宏身份表。
-
-测试按词法、声明、类型、结构语法、模式、控制流、模块、元编程和名称解析拆分；
-`crates/tsp-core/tests/spec_confirmed.rs` 直接解析[语言规范](language-design.md)
-第 1 章的每段代码示例。`crates/tsp-core/tests/type_aliases.rs` 覆盖 `type` 别名的
-声明、作用域、导出与 `quote` 结构；`crates/tsp-core/tests/heritage_validation.rs`
-覆盖泛型重名、重复父类型和循环继承；
-`crates/tsp-core/tests/implements_contracts.rs` 覆盖接口成员契约；
-`crates/tsp-core/tests/access_control.rs` 覆盖成员、构造器和静态位置访问控制；
-`crates/tsp-core/tests/match_reachability.rs` 覆盖 match 重复与不可达分支；
-`crates/tsp-core/tests/match_exhaustiveness.rs` 覆盖已知 Boolean/enum 的运行时
-与类型级穷尽性；
-`crates/tsp-core/tests/type_checks.rs` 覆盖赋值、构造、`implements`、泛型推导、
-空安全和资源协议；`crates/tsp-core/tests/stdlib_semantics.rs` 覆盖标准库模块、
-enum 成员、命名空间访问和导入身份；
-`crates/tsp-core/tests/v0_1_56_semantics.rs` 覆盖移除语法、`readonly` 和元组
-越界检查。`crates/tsp-lsp/tests/stdio.rs` 验证 Rust LSP 的增量编辑与未闭合调用
-签名帮助，`packages/language-server/tests/server.test.ts` 会启动真实 Node 语言
-服务器并验证初始化、增量诊断、悬停、类型别名、文档高亮、跨文件定义、引用、
-折叠、文档链接、签名帮助、semantic tokens、标准库 enum 补全/悬停、关闭和退出
-流程。
+- `crates/tsp-syntax/tests`：`lexer.rs`、`parser.rs`、`stdlib_corpus.rs` 与
+  `perf_regression.rs` 覆盖词法、语法、标准库语料与解析性能。
+- `crates/tsp-sema/tests`：`name_resolution.rs`、`type_check.rs`、`type_system.rs`、
+  `flow_and_model.rs`、`symbol_at_queries.rs`、`target_filtering.rs` 与
+  `perf_regression.rs` 覆盖名称解析、类型检查、控制流建模、目标筛选与符号查询。
+- `crates/tsp-ir/tests`：`ir_and_eval.rs`、`macro_expansion.rs`、
+  `macro_targets_and_hygiene.rs`、`eval_reference_and_builtins.rs` 与
+  `perf_regression.rs` 覆盖 Core IR、宏展开、编译期求值与卫生性。
+- `crates/tsp-backend-c/tests/parity_js_native.rs` 与 `e2e_native.rs` 覆盖 JS/C11
+  差分一致性与原生端到端执行；`crates/tsp-backend-js/tests/e2e_node.rs` 覆盖
+  Node.js 端到端执行。
+- `crates/tsp-cli/tests/cli_integration.rs` 覆盖 `lex`、`parse`、`check`、`ir`、
+  `build`、`run` 的成功/失败路径、`--json`、`--emit-c` 以及平台/架构筛选。
+- `crates/tsp-lsp/tests/lsp_stdio.rs` 覆盖 LSP 初始化、增量编辑、悬停、定义、
+  补全、语义标记等标准请求；`lsp_modern_features.rs` 覆盖文档高亮、折叠、选择范围、
+  文档链接、类型定义、工作区符号、内联提示与 semantic tokens range/delta；
+  `lsp_incremental_and_provenance.rs`、`lsp_macro_fixture.rs`、`lsp_hello_showcase.rs`
+  与 `lsp_production.rs` 覆盖增量同步、宏溯源与端到端示例。
+- `packages/language-server/tests/completion-performance.test.ts` 通过
+  `lsp-harness.ts` 启动真实 Rust 语言服务器，校验成员、顶层和导入补全在大型文档上
+  仍满足毫秒级预算。
+- `packages/vscode/tests`：`grammar/run.mjs` 用 `vscode-textmate` 和 Oniguruma 校验
+  语法高亮断言；`platform.test.mjs`、`config.test.ts`、`extension-bundle.mjs`、
+  `server-smoke.mjs`、`release_verifier_test.py` 与 `e2e/` 覆盖扩展打包、配置、
+  服务器 smoke 与真实 Extension Host E2E。
 
 ## 解析约定
 
@@ -403,5 +414,5 @@ enum 成员、命名空间访问和导入身份；
 - ASI 仍是保守子集：当前 token 位于换行之后、`}` 之前或 EOF 之前时允许省略
   分号；后缀 `++`/`--` 不会跨越换行；跨行点号链仍会继续。
 - 关键字中的上下文词（例如 `type`、`namespace`）可在合法标识符位置使用。
-- Prelude 只自动绑定 `Number`、`String`、`Boolean`、`BigInt`、`Symbol` 和
-  `Object`。这些名称与 `std` 中的类声明共享类型身份。其他标准库名称通过显式导入使用。
+- Prelude 只自动绑定 `Int`、`Float`、`String`、`Boolean`、`Object` 和 `RegExp`。
+  这些名称与 `std` 中的声明共享类型身份；其他标准库名称通过显式导入使用。

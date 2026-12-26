@@ -63,6 +63,7 @@ async function run() {
   await verifyEditorAssistance(workspaceFolder)
   await verifyCrossFileSemanticTokens(workspaceFolder)
   await verifyObjectLiteralDiagnostic(workspaceFolder)
+  await verifyModernLanguageFeatures(workspaceFolder)
 }
 
 async function verifyDocumentationCommentEditing() {
@@ -658,6 +659,269 @@ async function verifyObjectLiteralDiagnostic(workspaceFolder) {
   log('object literal produced a parse diagnostic at the opening brace')
 }
 
+async function verifyModernLanguageFeatures(workspaceFolder) {
+  const { uri, document } = await openFixture(
+    workspaceFolder,
+    'modern-providers.tsp',
+  )
+
+  const countPosition = positionOfText(document, 'count = count + 1')
+  const highlights = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeDocumentHighlights',
+      uri,
+      countPosition,
+    ),
+    result => Array.isArray(result) && result.length >= 3,
+    'document highlights for `count`',
+  )
+  assert.ok(
+    highlights.every(highlight => document.getText(highlight.range) === 'count'),
+    'Every document highlight should cover `count`.',
+  )
+  assert.ok(
+    highlights.some(highlight =>
+      highlight.kind === vscode.DocumentHighlightKind.Write,
+    ),
+    'Expected a Write highlight for `count`.',
+  )
+  assert.ok(
+    highlights.some(highlight =>
+      highlight.kind === vscode.DocumentHighlightKind.Read,
+    ),
+    'Expected a Read highlight for `count`.',
+  )
+  log(`document highlights received: ${highlights.length} occurrences of \`count\``)
+
+  const foldingRanges = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeFoldingRangeProvider',
+      uri,
+    ),
+    result => Array.isArray(result) && result.length > 0,
+    'folding ranges',
+  )
+  const commentStart = positionOfText(document, '/**').line
+  const commentEnd = positionOfText(document, '*/').line
+  assert.ok(
+    foldingRanges.some(range =>
+      range.start === commentStart
+      && range.end === commentEnd
+      && (range.kind === undefined
+        || range.kind === vscode.FoldingRangeKind.Comment
+        || range.kind === 'comment'),
+    ),
+    `Expected a comment folding range over lines ${commentStart}-${commentEnd}.`,
+  )
+  const bumpLine = positionOfText(document, 'function bump').line
+  const ifLine = positionOfText(document, 'if (count < 10)').line
+  assert.ok(
+    foldingRanges.some(range => range.start === bumpLine && range.end > bumpLine),
+    'Expected a folding range for `function bump`.',
+  )
+  assert.ok(
+    foldingRanges.some(range => range.start === ifLine && range.end > ifLine),
+    'Expected a folding range for the nested `if` block.',
+  )
+  log(
+    `folding ranges received: comment, function, nested block (${
+      foldingRanges.length
+    } total)`,
+  )
+
+  const selectionPosition = positionOfText(document, 'left + right')
+  const selection = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeSelectionRangeProvider',
+      uri,
+      [selectionPosition],
+    ),
+    result => Array.isArray(result) && result.length === 1 && result[0]?.range,
+    'selection range chain for `left`',
+  )
+  const chain = []
+  let current = selection[0]
+  while (current) {
+    chain.push(current.range)
+    current = current.parent
+  }
+  assert.ok(
+    chain.length >= 3,
+    `Expected a nested selection chain; received ${chain.length} ranges.`,
+  )
+  assert.ok(
+    chain[0].contains(selectionPosition),
+    'Innermost selection should contain the cursor.',
+  )
+  for (let index = 1; index < chain.length; index += 1) {
+    const child = chain[index - 1]
+    const parent = chain[index]
+    assert.ok(
+      parent.contains(child.start)
+      && parent.contains(child.end)
+      && !parent.isEqual(child),
+      'Each selection parent should strictly contain its child.',
+    )
+  }
+  log(`selection range chain received: ${chain.length} nested ranges`)
+
+  const links = await waitForResult(
+    () => vscode.commands.executeCommand('vscode.executeLinkProvider', uri),
+    result =>
+      Array.isArray(result)
+      && result.some(link =>
+        link.target
+        && path.basename(link.target.fsPath) === 'modern-providers-dep.tsp',
+      )
+      && result.some(link =>
+        link.target
+        && link.target.fsPath.endsWith(
+          path.join('stdlib', 'std', 'process.d.tsp'),
+        ),
+      ),
+    'document links for relative and stdlib imports',
+  )
+  const relativeLink = links.find(link =>
+    link.target
+    && path.basename(link.target.fsPath) === 'modern-providers-dep.tsp',
+  )
+  assert.ok(relativeLink, 'Relative module link was not returned.')
+  assert.ok(
+    document.getText(relativeLink.range).includes('./modern-providers-dep.tsp'),
+    'Relative link should cover the module specifier.',
+  )
+  const stdlibLink = links.find(link =>
+    link.target
+    && link.target.fsPath.endsWith(path.join('stdlib', 'std', 'process.d.tsp')),
+  )
+  assert.ok(stdlibLink, 'Standard library link was not returned.')
+  assert.ok(
+    document.getText(stdlibLink.range).includes('std/process'),
+    'Standard library link should cover the module specifier.',
+  )
+  log('document links received: ./modern-providers-dep.tsp and std/process')
+
+  const shapeParameter = positionOfText(document, 'shape: Shape')
+  const typeDefinitions = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeTypeDefinitionProvider',
+      uri,
+      shapeParameter,
+    ),
+    result => definitionLocations(result).length > 0,
+    'type definition for `shape: Shape`',
+  )
+  const shapeDeclarationLine = positionOfText(document, 'interface Shape').line
+  const shapeDefinition = definitionLocations(typeDefinitions).find(location =>
+    uriEquals(location.uri, uri)
+    && location.range.start.line === shapeDeclarationLine
+    && document.getText(location.range) === 'Shape',
+  )
+  assert.ok(
+    shapeDefinition,
+    'Type definition did not resolve to the `Shape` interface.',
+  )
+  log('type definition received: `shape` -> `interface Shape`')
+
+  const symbols = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeWorkspaceSymbolProvider',
+      'providerprobe',
+    ),
+    result =>
+      Array.isArray(result)
+      && result.some(symbol => symbol.name === 'ProviderProbe'),
+    'workspace symbol for `ProviderProbe`',
+  )
+  const probeSymbol = symbols.find(symbol => symbol.name === 'ProviderProbe')
+  assert.ok(
+    probeSymbol,
+    'Workspace symbol for `ProviderProbe` was not returned.',
+  )
+  assert.equal(probeSymbol.kind, vscode.SymbolKind.Class)
+  const symbolUri = symbolLocationUri(probeSymbol)
+  assert.ok(
+    symbolUri && uriEquals(symbolUri, uri),
+    '`ProviderProbe` should point at the `modern-providers.tsp` fixture.',
+  )
+  log('workspace symbol received: ProviderProbe (Class)')
+
+  const inlayRange = new vscode.Range(
+    new vscode.Position(0, 0),
+    document.positionAt(document.getText().length),
+  )
+  const hints = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeInlayHintProvider',
+      uri,
+      inlayRange,
+    ),
+    result => Array.isArray(result) && result.length > 0,
+    'inlay hints for inferred types and call parameters',
+  )
+  const totalEnd = positionAfterText(document, 'let total')
+  assert.ok(
+    hints.some(hint =>
+      inlayHintLabel(hint) === ': Int'
+      && samePosition(hint.position, totalEnd),
+    ),
+    'Expected an inferred `: Int` inlay hint after `total`.',
+  )
+  assert.ok(
+    hints.some(hint =>
+      inlayHintLabel(hint) === 'left:'
+      && hint.kind === vscode.InlayHintKind.Parameter,
+    ),
+    'Expected a `left:` parameter inlay hint for `add`.',
+  )
+  assert.ok(
+    hints.some(hint =>
+      inlayHintLabel(hint) === 'right:'
+      && hint.kind === vscode.InlayHintKind.Parameter,
+    ),
+    'Expected a `right:` parameter inlay hint for `add`.',
+  )
+  log(
+    `inlay hints received: ${hints.length} hints including \`: Int\`, `
+    + '`left:`, `right:`',
+  )
+
+  const circleLine = positionOfText(document, 'class Circle').line
+  const tokenRange = new vscode.Range(
+    new vscode.Position(circleLine, 0),
+    new vscode.Position(circleLine + 1, 0),
+  )
+  const rangeTokens = await waitForResult(
+    async () => {
+      const [legend, tokens] = await Promise.all([
+        vscode.commands.executeCommand(
+          'vscode.provideDocumentSemanticTokensLegend',
+          uri,
+        ),
+        vscode.commands.executeCommand(
+          'vscode.provideDocumentRangeSemanticTokens',
+          uri,
+          tokenRange,
+        ),
+      ])
+      return decodeSemanticTokens(legend, tokens)
+    },
+    tokens =>
+      tokens.some(token => token.tokenType === 'class')
+      && tokens.every(token =>
+        token.line >= circleLine && token.line < circleLine + 1,
+      ),
+    'range semantic tokens for `class Circle`',
+  )
+  const classToken = rangeTokens.find(token =>
+    token.line === circleLine && token.tokenType === 'class',
+  )
+  assert.ok(classToken, 'Expected a `class` semantic token for `Circle`.')
+  log(
+    'range semantic tokens received: `Circle` classified as class within the requested range',
+  )
+}
+
 async function openFixture(workspaceFolder, fileName) {
   const uri = vscode.Uri.joinPath(workspaceFolder.uri, fileName)
   const document = await withTimeout(
@@ -777,6 +1041,26 @@ function definitionLocations(result) {
     }
     return []
   })
+}
+
+function symbolLocationUri(symbol) {
+  const location = symbol?.location
+  if (!location) {
+    return undefined
+  }
+  if (location.uri) {
+    return location.uri
+  }
+  return location.fsPath ? location : undefined
+}
+
+function inlayHintLabel(hint) {
+  if (typeof hint.label === 'string') {
+    return hint.label
+  }
+  return Array.isArray(hint.label)
+    ? hint.label.map(part => part.value ?? '').join('')
+    : ''
 }
 
 function decodeSemanticTokens(legend, semanticTokens) {
