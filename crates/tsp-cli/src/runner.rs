@@ -201,6 +201,8 @@ mod interrupts {
 
 #[cfg(not(any(unix, windows)))]
 mod interrupts {
+    use std::sync::{atomic::AtomicBool, Arc};
+
     pub(super) struct SignalGuard;
 
     impl SignalGuard {
