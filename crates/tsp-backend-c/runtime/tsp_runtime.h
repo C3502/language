@@ -270,6 +270,8 @@ typedef struct TspIterator {
   uint8_t mode;
   TspValue aux;
   bool done;
+  /* Optional module step: yields a value, or undefined when exhausted. */
+  TspValue (*custom_next)(struct TspIterator *);
 } TspIterator;
 
 typedef enum {

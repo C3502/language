@@ -24,6 +24,32 @@ const TspEnumMeta tsp_std_weekday_meta = {
     .name = "Weekday", .type_id = 0xFFFFFFB0u,
     .variant_names = tsp_weekday_variants, .variant_count = 7u};
 
+static bool tsp_date_localtime(time_t seconds, struct tm *out) {
+#ifdef _WIN32
+  return localtime_s(out, &seconds) == 0;
+#else
+  return localtime_r(&seconds, out) != NULL;
+#endif
+}
+
+static bool tsp_date_matches_local(time_t seconds, const struct tm *wall) {
+  struct tm actual;
+  return tsp_date_localtime(seconds, &actual) &&
+         wall->tm_year == actual.tm_year && wall->tm_mon == actual.tm_mon &&
+         wall->tm_mday == actual.tm_mday && wall->tm_hour == actual.tm_hour &&
+         wall->tm_min == actual.tm_min && wall->tm_sec == actual.tm_sec;
+}
+
+static bool tsp_date_probe_local(const struct tm *wall, int isdst,
+                                 time_t *out) {
+  struct tm probe = *wall;
+  probe.tm_isdst = isdst;
+  errno = 0;
+  *out = mktime(&probe);
+  return (*out != (time_t)-1 || errno != EOVERFLOW) &&
+         tsp_date_matches_local(*out, wall);
+}
+
 /* Passed by address to Rust's Date FFI; convert local civil time to UTC. */
 static bool tsp_date_host_local_to_utc(int64_t year, int32_t month_index,
                                        int32_t day, int32_t hour,
@@ -40,6 +66,18 @@ static bool tsp_date_host_local_to_utc(int64_t year, int32_t month_index,
   value.tm_hour = hour;
   value.tm_min = minute;
   value.tm_sec = second;
+
+  /* An overlap can represent two instants; match JS by taking the earlier one. */
+  time_t dst, standard;
+  bool dst_exact = tsp_date_probe_local(&value, 1, &dst);
+  bool standard_exact = tsp_date_probe_local(&value, 0, &standard);
+  if (dst_exact || standard_exact) {
+    *out_seconds = (int64_t)(dst_exact && (!standard_exact || dst < standard)
+                                ? dst : standard);
+    return true;
+  }
+
+  /* Let the host normalize nonexistent local times in a spring-forward gap. */
   value.tm_isdst = -1;
   errno = 0;
   time_t local = mktime(&value);
@@ -53,19 +91,7 @@ static bool tsp_date_host_local_to_utc(int64_t year, int32_t month_index,
      * civil components really describe that instant; otherwise propagate the
      * host conversion failure instead of manufacturing a valid date.
      */
-    struct tm epoch;
-#ifdef _WIN32
-    if (localtime_s(&epoch, &local) != 0) {
-      return false;
-    }
-#else
-    if (localtime_r(&local, &epoch) == NULL) {
-      return false;
-    }
-#endif
-    if (value.tm_year != epoch.tm_year || value.tm_mon != epoch.tm_mon ||
-        value.tm_mday != epoch.tm_mday || value.tm_hour != epoch.tm_hour ||
-        value.tm_min != epoch.tm_min || value.tm_sec != epoch.tm_sec) {
+    if (!tsp_date_matches_local(local, &value)) {
       return false;
     }
   }
@@ -92,11 +118,7 @@ static bool tsp_date_host_local_components(double milliseconds, int64_t *out) {
   if (millis < 0) millis = 0;
   if (millis > 999) millis = 999;
   struct tm local_buf;
-#ifdef _WIN32
-  if (localtime_s(&local_buf, &seconds) != 0) {
-#else
-  if (localtime_r(&seconds, &local_buf) == NULL) {
-#endif
+  if (!tsp_date_localtime(seconds, &local_buf)) {
     return false;
   }
   out[0] = (int64_t)local_buf.tm_year + 1900;

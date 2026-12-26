@@ -277,6 +277,15 @@ static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
   return result;
 }
 
+static TspValue tsp_regexp_iterator_next(TspIterator *iterator) {
+  if (iterator->done) return tsp_undefined();
+  TspRegExp *regexp = (TspRegExp *)iterator->aux.as.obj;
+  TspString *input = (TspString *)iterator->source.as.obj;
+  TspValue match = tsp_regexp_exec_at(regexp, input, true);
+  if (match.tag == TSP_VAL_UNDEFINED) iterator->done = true;
+  return match;
+}
+
 static TspValue tsp_regexp_match_all(TspRegExp *regexp, TspString *input) {
   if (!tsp_regexp_is_global(regexp)) {
     tsp_trap("String.matchAll expects a global RegExp");
@@ -297,23 +306,15 @@ static TspValue tsp_regexp_match_all(TspRegExp *regexp, TspString *input) {
   iterator->header.type_id = 0;
   iterator->source = roots[0];
   iterator->index = 0;
-  iterator->mode = 4u;
+  iterator->mode = TSP_ITERATOR_MODE_DEFAULT;
   iterator->aux = roots[1];
   iterator->done = false;
+  iterator->custom_next = tsp_regexp_iterator_next;
   roots[2] = tsp_obj(&iterator->header);
   roots[0] = roots[2];
   TspValue result = roots[0];
   tsp_gc_pop_roots(&frame);
   return result;
-}
-
-TspValue tsp_regexp_iterator_next(TspIterator *iterator) {
-  if (iterator->done) return tsp_undefined();
-  TspRegExp *regexp = (TspRegExp *)iterator->aux.as.obj;
-  TspString *input = (TspString *)iterator->source.as.obj;
-  TspValue match = tsp_regexp_exec_at(regexp, input, true);
-  if (match.tag == TSP_VAL_UNDEFINED) iterator->done = true;
-  return match;
 }
 
 static TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t argc,

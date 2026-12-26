@@ -37,11 +37,11 @@ const mocks = vi.hoisted(() => {
       dispose: vi.fn(),
     })),
     showErrorMessage: vi.fn(),
-    registerCommand: vi.fn(disposable),
+    registerCommand: vi.fn((_command: string, _handler: () => void | Promise<void>) => disposable()),
     executeCommand: vi.fn(),
     onDidChangeConfiguration: vi.fn(disposable),
     onDidChangeWorkspaceFolders: vi.fn(disposable),
-    onDidGrantWorkspaceTrust: vi.fn(disposable),
+    onDidGrantWorkspaceTrust: vi.fn((_listener: () => void) => disposable()),
     createFileSystemWatcher: vi.fn(() => ({
       onDidCreate: vi.fn(disposable),
       onDidChange: vi.fn(disposable),
@@ -310,8 +310,7 @@ describe('language server lifecycle', () => {
     await activateExtension(context, platform)
     expect(createClient).toHaveBeenCalledTimes(1)
     mocks.workspace.isTrusted = true
-    const trustListener = mocks.onDidGrantWorkspaceTrust.mock.calls[0]?.[0] as
-      (() => void) | undefined
+    const trustListener = mocks.onDidGrantWorkspaceTrust.mock.calls[0]?.[0]
     expect(trustListener).toBeDefined()
     await trustListener?.()
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -357,7 +356,7 @@ describe('language server lifecycle', () => {
     await activateExtension(context, platform)
     stateListeners[0]!({ newState: 1 })
     const restart = mocks.registerCommand.mock.calls
-      .find(call => call[0] === 'tsp.restartServer')?.[1] as (() => Promise<void>) | undefined
+      .find(([command]) => command === 'tsp.restartServer')?.[1]
     await restart?.()
     expect(createClient).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(10_000)
