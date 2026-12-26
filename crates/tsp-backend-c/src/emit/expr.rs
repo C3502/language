@@ -190,7 +190,12 @@ impl CEmitter<'_> {
             CoreConst::Bool(false) => "tsp_bool(false)".to_string(),
             CoreConst::Null => "tsp_null()".to_string(),
             CoreConst::Undefined => "tsp_undefined()".to_string(),
-            CoreConst::RegExp { .. } => "tsp_unsupported(\"RegExp\")".to_string(),
+            CoreConst::RegExp { pattern, flags } => format!(
+                "tsp_regexp_literal({}, {}, {})",
+                c_string_literal(pattern),
+                pattern.len(),
+                c_string_literal(flags)
+            ),
         };
         self.line(&format!("slots[{dest}] = {rendered};"));
     }
@@ -802,6 +807,10 @@ impl CEmitter<'_> {
             "&tsp_std_base64_alphabet_meta".to_string()
         } else if enum_id == tsp_ir::TEXT_ENCODING_ENUM {
             "&tsp_std_text_encoding_meta".to_string()
+        } else if enum_id == tsp_ir::PROMISE_SETTLED_RESULT_ENUM {
+            "&tsp_std_promise_settled_result_meta".to_string()
+        } else if enum_id == tsp_ir::SETTLE_MODE_ENUM {
+            "&tsp_std_settle_mode_meta".to_string()
         } else {
             format!("&tsp_enum_meta_{}", enum_id.0)
         };

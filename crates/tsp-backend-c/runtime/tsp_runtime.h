@@ -54,7 +54,8 @@ typedef enum {
   TSP_OBJ_ITERATOR,
   TSP_OBJ_REACTION,
   TSP_OBJ_GENERATOR,
-  TSP_OBJ_DATE
+  TSP_OBJ_DATE,
+  TSP_OBJ_REGEXP
 } TspObjKind;
 
 typedef struct TspHeader TspHeader;
@@ -278,6 +279,13 @@ struct TspGenerator {
   bool dispose_requested;
 };
 
+typedef struct TspRegExp {
+  TspHeader header;
+  TspValue pattern;
+  TspValue flags;
+  int64_t last_index;
+} TspRegExp;
+
 typedef enum {
   TSP_PROMISE_PENDING = 0,
   TSP_PROMISE_FULFILLED = 1,
@@ -290,7 +298,10 @@ typedef enum {
   TSP_REACTION_FINALLY = 2,
   TSP_REACTION_FINALLY_FORWARD = 3,
   TSP_REACTION_ALL = 4,
-  TSP_REACTION_AWAIT = 5
+  TSP_REACTION_AWAIT = 5,
+  TSP_REACTION_ANY = 6,
+  TSP_REACTION_RACE = 7,
+  TSP_REACTION_ALL_SETTLED = 8
 } TspReactionKind;
 
 typedef struct TspPromise TspPromise;
@@ -565,6 +576,9 @@ TspValue tsp_iterable_to_array(TspValue value);
 
 /* Promises and microtasks. */
 void tsp_promise_init(void);
+TspValue tsp_regexp_literal(const char *pattern, size_t pattern_len, const char *flags);
+TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_call_regexp_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_promise_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_call_promise_method(TspValue receiver, const char *method,
                                  uint32_t argc, TspValue *args);
@@ -607,6 +621,8 @@ extern const TspEnumMeta tsp_std_month_meta;
 extern const TspEnumMeta tsp_std_weekday_meta;
 extern const TspEnumMeta tsp_std_base64_alphabet_meta;
 extern const TspEnumMeta tsp_std_text_encoding_meta;
+extern const TspEnumMeta tsp_std_promise_settled_result_meta;
+extern const TspEnumMeta tsp_std_settle_mode_meta;
 
 #include "tsp_runtime_ffi.h"
 

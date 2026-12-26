@@ -31,6 +31,7 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
         include_str!("../../runtime/tsp_int_float.c"),
     ),
     ("tsp_string.c", include_str!("../../runtime/tsp_string.c")),
+    ("tsp_regexp.c", include_str!("../../runtime/tsp_regexp.c")),
     ("tsp_object.c", include_str!("../../runtime/tsp_object.c")),
     (
         "tsp_collections.c",
@@ -357,6 +358,12 @@ impl<'a> CEmitter<'a> {
         }
         if enumeration == tsp_ir::TEXT_ENCODING_ENUM {
             return 0xFFFF_FF90;
+        }
+        if enumeration == tsp_ir::PROMISE_SETTLED_RESULT_ENUM {
+            return 0xFFFF_FF80;
+        }
+        if enumeration == tsp_ir::SETTLE_MODE_ENUM {
+            return 0xFFFF_FF70;
         }
         *self.enum_type_ids.get(&enumeration).unwrap_or(&0)
     }

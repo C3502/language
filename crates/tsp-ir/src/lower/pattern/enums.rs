@@ -108,6 +108,20 @@ impl Lowerer<'_> {
                 variants: vec!["Utf8".to_string()],
             });
         }
+        if enum_id == crate::ir::PROMISE_SETTLED_RESULT_ENUM {
+            return Some(EnumMeta {
+                name: "SettledResult".to_string(),
+                is_tagged: true,
+                variants: vec!["Fulfilled".to_string(), "Rejected".to_string()],
+            });
+        }
+        if enum_id == crate::ir::SETTLE_MODE_ENUM {
+            return Some(EnumMeta {
+                name: "SettleMode".to_string(),
+                is_tagged: false,
+                variants: vec!["FailFast".to_string(), "AllSettled".to_string()],
+            });
+        }
         self.program
             .enumeration(enum_id)
             .map(|enumeration| EnumMeta {

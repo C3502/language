@@ -268,6 +268,12 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
     case TSP_OBJ_BUILTIN:
     case TSP_OBJ_DATE:
       break;
+    case TSP_OBJ_REGEXP: {
+      TspRegExp *regexp = (TspRegExp *)header;
+      tsp_gc_worklist_value(work, regexp->pattern);
+      tsp_gc_worklist_value(work, regexp->flags);
+      break;
+    }
   }
 }
 

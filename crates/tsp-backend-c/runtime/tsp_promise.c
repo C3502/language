@@ -8,6 +8,21 @@
 
 #include "tsp_runtime.h"
 
+static const char *const tsp_promise_settled_variants[] = {"Fulfilled", "Rejected"};
+const TspEnumMeta tsp_std_promise_settled_result_meta = {
+    .name = "SettledResult",
+    .type_id = 0xFFFFFF80u,
+    .variant_names = tsp_promise_settled_variants,
+    .variant_count = 2u,
+};
+static const char *const tsp_settle_mode_variants[] = {"FailFast", "AllSettled"};
+const TspEnumMeta tsp_std_settle_mode_meta = {
+    .name = "SettleMode",
+    .type_id = 0xFFFFFF70u,
+    .variant_names = tsp_settle_mode_variants,
+    .variant_count = 2u,
+};
+
 static bool tsp_prom_ready = false;
 static TspValue tsp_prom_pending_root;
 static TspValue tsp_prom_unhandled_root;
@@ -369,6 +384,57 @@ static void tsp_prom_run_all(TspPromiseReaction *reaction) {
   tsp_gc_pop_roots(&frame);
 }
 
+static void tsp_prom_run_settled(TspPromiseReaction *reaction) {
+  TspPromise *aggregate = reaction->aggregate;
+  if (aggregate->state != TSP_PROMISE_PENDING || reaction->index >= aggregate->all_count) return;
+  TspValue payload[1] = {reaction->source_value};
+  TspValue outcome = tsp_enum_new(&tsp_std_promise_settled_result_meta,
+      reaction->source_rejected ? 1u : 0u, 1u, payload);
+  aggregate->all_values[reaction->index] = outcome;
+  if (aggregate->all_remaining > 0) aggregate->all_remaining--;
+  if (aggregate->all_remaining == 0) {
+    TspValue roots[2] = {tsp_prom_obj(&aggregate->header), tsp_undefined()};
+    TspRootFrame frame;
+    tsp_gc_push_roots(&frame, roots, 2);
+    roots[1] = tsp_array_new(aggregate->all_count, aggregate->all_values);
+    tsp_prom_settle(aggregate, TSP_PROMISE_FULFILLED, roots[1]);
+    tsp_gc_pop_roots(&frame);
+  }
+}
+
+static void tsp_prom_run_any(TspPromiseReaction *reaction) {
+  TspPromise *aggregate = reaction->aggregate;
+  if (aggregate->state != TSP_PROMISE_PENDING) return;
+  if (!reaction->source_rejected) {
+    TspValue roots[2] = {tsp_prom_obj(&aggregate->header), reaction->source_value};
+    TspRootFrame frame;
+    tsp_gc_push_roots(&frame, roots, 2);
+    tsp_prom_settle(aggregate, TSP_PROMISE_FULFILLED, roots[1]);
+    tsp_gc_pop_roots(&frame);
+    return;
+  }
+  if (reaction->index < aggregate->all_count) {
+  }
+  if (aggregate->all_remaining > 0) aggregate->all_remaining--;
+  if (aggregate->all_remaining == 0) {
+    TspValue error = tsp_std_error_new("Error",
+        "AggregateError: all promises were rejected");
+    tsp_prom_settle(aggregate, TSP_PROMISE_REJECTED, error);
+  }
+}
+
+static void tsp_prom_run_race(TspPromiseReaction *reaction) {
+  TspPromise *aggregate = reaction->aggregate;
+  if (aggregate->state != TSP_PROMISE_PENDING) return;
+  TspValue roots[2] = {tsp_prom_obj(&aggregate->header), reaction->source_value};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  tsp_prom_settle(aggregate,
+      reaction->source_rejected ? TSP_PROMISE_REJECTED : TSP_PROMISE_FULFILLED,
+      roots[1]);
+  tsp_gc_pop_roots(&frame);
+}
+
 static void tsp_prom_run_reaction(TspValue reaction_value) {
   TspPromiseReaction *reaction = (TspPromiseReaction *)reaction_value.as.obj;
   if (reaction->kind == TSP_REACTION_AWAIT) {
@@ -377,6 +443,18 @@ static void tsp_prom_run_reaction(TspValue reaction_value) {
   }
   if (reaction->kind == TSP_REACTION_ALL) {
     tsp_prom_run_all(reaction);
+    return;
+  }
+  if (reaction->kind == TSP_REACTION_ALL_SETTLED) {
+    tsp_prom_run_settled(reaction);
+    return;
+  }
+  if (reaction->kind == TSP_REACTION_ANY) {
+    tsp_prom_run_any(reaction);
+    return;
+  }
+  if (reaction->kind == TSP_REACTION_RACE) {
+    tsp_prom_run_race(reaction);
     return;
   }
   if (reaction->kind == TSP_REACTION_FINALLY) {
@@ -504,6 +582,14 @@ TspValue tsp_async_return(TspValue value) {
 
 static TspValue tsp_prom_all(uint32_t argc, TspValue *args) {
   TspValue iterable = argc > 0 ? args[0] : tsp_undefined();
+  bool settled = false;
+  if (argc > 1) {
+    if (args[1].tag == TSP_VAL_INT) {
+      settled = args[1].as.i == 1;
+    } else if (tsp_is_obj_kind(args[1], TSP_OBJ_ENUM)) {
+      settled = ((TspEnum *)args[1].as.obj)->variant == 1u;
+    }
+  }
   TspValue roots[4] = {iterable, tsp_undefined(), tsp_undefined(),
                        tsp_undefined()};
   TspRootFrame frame;
@@ -528,7 +614,8 @@ static TspValue tsp_prom_all(uint32_t argc, TspValue *args) {
   for (uint32_t i = 0; i < items->length; i++) {
     roots[3] = items->items[i];
     if (tsp_is_obj_kind(roots[3], TSP_OBJ_PROMISE)) {
-      TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_ALL);
+      TspValue reaction_value = tsp_prom_reaction_new(
+          settled ? TSP_REACTION_ALL_SETTLED : TSP_REACTION_ALL);
       TspPromiseReaction *reaction =
           (TspPromiseReaction *)reaction_value.as.obj;
       reaction->aggregate = aggregate;
@@ -548,6 +635,84 @@ static TspValue tsp_prom_all(uint32_t argc, TspValue *args) {
   }
   tsp_gc_pop_roots(&frame);
   return roots[2];
+}
+
+static TspValue tsp_prom_race(uint32_t argc, TspValue *args) {
+  TspValue iterable = argc > 0 ? args[0] : tsp_undefined();
+  TspValue roots[4] = {iterable, tsp_undefined(), tsp_undefined(), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 4);
+  roots[1] = tsp_iterable_to_array(iterable);
+  TspArray *items = (TspArray *)roots[1].as.obj;
+  roots[2] = tsp_prom_new_pending();
+  TspPromise *aggregate = (TspPromise *)roots[2].as.obj;
+  aggregate->all_count = items->length;
+  for (uint32_t i = 0; i < items->length; i++) {
+    roots[3] = items->items[i];
+    if (!tsp_is_obj_kind(roots[3], TSP_OBJ_PROMISE)) {
+      tsp_prom_settle(aggregate, TSP_PROMISE_FULFILLED, roots[3]);
+      break;
+    }
+    TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_RACE);
+    TspPromiseReaction *reaction =
+        (TspPromiseReaction *)reaction_value.as.obj;
+    reaction->aggregate = aggregate;
+    tsp_prom_attach(roots[3], reaction_value);
+  }
+  tsp_gc_pop_roots(&frame);
+  return roots[2];
+}
+
+static TspValue tsp_prom_any(uint32_t argc, TspValue *args) {
+  TspValue iterable = argc > 0 ? args[0] : tsp_undefined();
+  TspValue roots[4] = {iterable, tsp_undefined(), tsp_undefined(), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 4);
+  roots[1] = tsp_iterable_to_array(iterable);
+  TspArray *items = (TspArray *)roots[1].as.obj;
+  roots[2] = tsp_prom_new_pending();
+  TspPromise *aggregate = (TspPromise *)roots[2].as.obj;
+  aggregate->all_count = items->length;
+  aggregate->all_remaining = items->length;
+  if (items->length > 0) {
+  }
+  if (items->length == 0) {
+    roots[3] = tsp_std_error_new("Error",
+        "AggregateError: all promises were rejected");
+    tsp_prom_settle(aggregate, TSP_PROMISE_REJECTED, roots[3]);
+  }
+  for (uint32_t i = 0; i < items->length; i++) {
+    roots[3] = items->items[i];
+    if (tsp_is_obj_kind(roots[3], TSP_OBJ_PROMISE)) {
+      TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_ANY);
+      TspPromiseReaction *reaction =
+          (TspPromiseReaction *)reaction_value.as.obj;
+      reaction->aggregate = aggregate;
+      reaction->index = i;
+      tsp_prom_attach(roots[3], reaction_value);
+    } else {
+      tsp_prom_settle(aggregate, TSP_PROMISE_FULFILLED, roots[3]);
+      break;
+    }
+  }
+  tsp_gc_pop_roots(&frame);
+  return roots[2];
+}
+
+static TspValue tsp_prom_with_resolvers(void) {
+  TspValue roots[3] = {tsp_prom_new_pending(), tsp_undefined(), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 3);
+  roots[1] = tsp_get_bound_method(roots[0], "resolve");
+  roots[2] = tsp_get_bound_method(roots[0], "reject");
+  static const TspClassMeta meta = {
+      .name = "Promise.WithResolvers", .type_id = 0};
+  TspValue record = tsp_obj_new(&meta);
+  tsp_member_set(record, "promise", roots[0]);
+  tsp_member_set(record, "resolve", roots[1]);
+  tsp_member_set(record, "reject", roots[2]);
+  tsp_gc_pop_roots(&frame);
+  return record;
 }
 
 static TspValue tsp_prom_constructor(uint32_t argc, TspValue *args) {
@@ -619,6 +784,15 @@ TspValue tsp_promise_builtin(const char *name, uint32_t argc,
   }
   if (strcmp(name, "Promise.all") == 0) {
     return tsp_prom_all(argc, args);
+  }
+  if (strcmp(name, "Promise.race") == 0) {
+    return tsp_prom_race(argc, args);
+  }
+  if (strcmp(name, "Promise.any") == 0) {
+    return tsp_prom_any(argc, args);
+  }
+  if (strcmp(name, "Promise.withResolvers") == 0) {
+    return tsp_prom_with_resolvers();
   }
   tsp_trapf("unknown Promise builtin: %s", name);
 }

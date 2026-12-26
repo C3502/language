@@ -69,6 +69,12 @@ pub const BASE64_ALPHABET_ENUM: EnumId = EnumId(u32::MAX - 5);
 /// Synthetic enum identity for `TextEncoding` declared in `std/encoding`.
 pub const TEXT_ENCODING_ENUM: EnumId = EnumId(u32::MAX - 6);
 
+/// Synthetic enum identity for `Promise.SettledResult`.
+pub const PROMISE_SETTLED_RESULT_ENUM: EnumId = EnumId(u32::MAX - 7);
+
+/// Synthetic enum identity for `SettleMode`.
+pub const SETTLE_MODE_ENUM: EnumId = EnumId(u32::MAX - 8);
+
 /// A complete lowered program ready for any backend or the evaluator.
 #[derive(Clone, Debug)]
 pub struct CoreProgram {

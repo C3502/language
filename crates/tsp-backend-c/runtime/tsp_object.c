@@ -472,6 +472,22 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
   if (tsp_is_obj_kind(object_value, TSP_OBJ_PROMISE)) {
     return tsp_get_bound_method(object_value, name);
   }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_REGEXP)) {
+    TspRegExp *regexp = (TspRegExp *)object_value.as.obj;
+    if (strcmp(name, "source") == 0) return regexp->pattern;
+    if (strcmp(name, "flags") == 0) return regexp->flags;
+    if (strcmp(name, "lastIndex") == 0) return tsp_int(regexp->last_index);
+    TspString *flags = (TspString *)regexp->flags.as.obj;
+    const char *single = NULL;
+    if (strcmp(name, "global") == 0) single = "g";
+    if (strcmp(name, "ignoreCase") == 0) single = "i";
+    if (strcmp(name, "multiline") == 0) single = "m";
+    if (strcmp(name, "dotAll") == 0) single = "s";
+    if (strcmp(name, "unicode") == 0) single = "u";
+    if (strcmp(name, "sticky") == 0) single = "y";
+    if (single != NULL) return tsp_bool(strchr(flags->bytes, single[0]) != NULL);
+    return tsp_get_bound_method(object_value, name);
+  }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_ERROR)) {
     TspError *error = (TspError *)object_value.as.obj;
     if (strcmp(name, "name") == 0) {
@@ -562,6 +578,11 @@ void tsp_member_set(TspValue object_value, const char *name, TspValue value) {
       error->stack = value;
       return;
     }
+  }
+  if (tsp_is_obj_kind(object_value, TSP_OBJ_REGEXP) &&
+      strcmp(name, "lastIndex") == 0 && value.tag == TSP_VAL_INT) {
+    ((TspRegExp *)object_value.as.obj)->last_index = value.as.i;
+    return;
   }
   tsp_trap("member is not writable");
 }

@@ -73,6 +73,10 @@ const __tsp_std = {
   Map: __tsp_map_constructor,
   Set: __tsp_set_constructor,
   Promise: __tsp_promise_namespace,
+  SettleMode: Object.freeze({
+    FailFast: __tsp_enum(__TSP_SETTLE_MODE_ENUM, 0),
+    AllSettled: __tsp_enum(__TSP_SETTLE_MODE_ENUM, 1),
+  }),
   Math: __tsp_math,
   Date: __tsp_date_namespace,
   Json: __tsp_json,
@@ -131,3 +135,42 @@ __tsp_register_enum(__TSP_MONTH_ENUM, "Month", false, ["January", "February", "M
 __tsp_register_enum(__TSP_WEEKDAY_ENUM, "Weekday", false, ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]);
 __tsp_register_enum(__TSP_BASE64_ALPHABET_ENUM, "Alphabet", false, ["Standard", "UrlSafe"]);
 __tsp_register_enum(__TSP_TEXT_ENCODING_ENUM, "TextEncoding", false, ["Utf8"]);
+__tsp_register_enum(__TSP_PROMISE_SETTLED_RESULT_ENUM, "SettledResult", true, ["Fulfilled", "Rejected"]);
+__tsp_register_enum(__TSP_SETTLE_MODE_ENUM, "SettleMode", false, ["FailFast", "AllSettled"]);
+__tsp_promise_namespace.SettledResult = Object.freeze({
+  Fulfilled: (value) => __tsp_enum(__TSP_PROMISE_SETTLED_RESULT_ENUM, 0, [value]),
+  Rejected: (reason) => __tsp_enum(__TSP_PROMISE_SETTLED_RESULT_ENUM, 1, [reason]),
+});
+
+(function installPromiseCombinators() {
+  const nativeAll = __tsp_promise_namespace.all.bind(__tsp_promise_namespace);
+  __tsp_promise_namespace.all = function all(values, mode) {
+    if (mode === undefined || mode === null) return nativeAll(values);
+    const modeValue = typeof mode === "bigint" ? mode : (mode && typeof mode === "object" ? mode.tag : 0);
+    if (modeValue !== 1) return nativeAll(values);
+    return Promise.all(Array.from(values, (value) =>
+      Promise.resolve(value).then(
+        (fulfilled) => __tsp_enum(__TSP_PROMISE_SETTLED_RESULT_ENUM, 0, [fulfilled]),
+        (reason) => __tsp_enum(__TSP_PROMISE_SETTLED_RESULT_ENUM, 1, [reason])
+      )
+    ));
+  };
+  if (typeof __tsp_promise_namespace.any !== "function") {
+    __tsp_promise_namespace.any = function any(values) {
+      return new Promise((resolve, reject) => {
+        const items = Array.from(values);
+        if (items.length === 0) {
+          reject(new Error("AggregateError: all promises were rejected"));
+          return;
+        }
+        let remaining = items.length;
+        items.forEach((value) => Promise.resolve(value).then(resolve, () => {
+          remaining -= 1;
+          if (remaining === 0) reject(new Error("AggregateError: all promises were rejected"));
+        }));
+      });
+    };
+  }
+})();
+
+__tsp_register_enum(__TSP_PROMISE_SETTLED_RESULT_ENUM, "SettledResult", true, ["Fulfilled", "Rejected"]);

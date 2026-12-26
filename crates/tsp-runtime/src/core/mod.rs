@@ -6,6 +6,8 @@ pub mod float_fmt;
 pub mod json;
 pub mod math;
 pub mod parse;
+pub mod process;
+pub mod regexp;
 pub mod string;
 pub mod unicode;
 

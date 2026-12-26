@@ -107,6 +107,12 @@ TspRtStatus tsp_rt_json_stringify(const uint8_t *tokens, size_t len,
                                   uint32_t indent, TspRtJsonOutcome *out);
 
 
+TspRtStatus tsp_rt_regexp_exec(const uint8_t *pattern, size_t pattern_len,
+    const uint8_t *flags, size_t flags_len, const uint8_t *text,
+    size_t text_len, size_t start, bool sticky, TspRtBytes *out);
+TspRtStatus tsp_rt_regexp_escape(const uint8_t *text, size_t text_len,
+    TspRtBytes *out);
+
 void tsp_rt_free_bytes(uint8_t *data, size_t len);
 
 static inline TSP_MAYBE_UNUSED TspValue tsp_rt_string_result(
@@ -139,7 +145,7 @@ static inline TSP_MAYBE_UNUSED void tsp_rt_format_result(
 }
 
 _Static_assert(TSP_OBJ_STRING == 0, "TspObjKind first discriminant");
-_Static_assert(TSP_OBJ_DATE == 17, "TspObjKind last discriminant");
+_Static_assert(TSP_OBJ_REGEXP == 18, "TspObjKind last discriminant");
 _Static_assert(TSP_ITERATOR_MODE_ENTRIES == 3, "TspIteratorMode discriminant");
 _Static_assert(TSP_GENERATOR_DISPOSED == 4, "TspGeneratorStatus discriminant");
 _Static_assert(TSP_PROMISE_REJECTED == 2, "TspPromiseState discriminant");

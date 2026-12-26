@@ -126,6 +126,8 @@ impl Lowerer<'_> {
         self.register_weekday_enum();
         self.register_base64_alphabet_enum();
         self.register_text_encoding_enum();
+        self.register_promise_settled_result_enum();
+        self.register_settle_mode_enum();
         // Enum-member symbols are indexed after enum ids exist.
         self.index_enum_variants();
     }
@@ -165,6 +167,14 @@ impl Lowerer<'_> {
     /// Registers `TextEncoding` from `std/encoding`.
     pub(crate) fn register_text_encoding_enum(&mut self) {
         self.register_stdlib_enum("TextEncoding", crate::ir::TEXT_ENCODING_ENUM);
+    }
+
+    pub(crate) fn register_promise_settled_result_enum(&mut self) {
+        self.register_stdlib_enum("SettledResult", crate::ir::PROMISE_SETTLED_RESULT_ENUM);
+    }
+
+    pub(crate) fn register_settle_mode_enum(&mut self) {
+        self.register_stdlib_enum("SettleMode", crate::ir::SETTLE_MODE_ENUM);
     }
 
     /// Maps every stdlib enum declaration named `name` to the synthetic

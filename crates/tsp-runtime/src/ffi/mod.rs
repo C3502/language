@@ -15,6 +15,8 @@ use crate::core::unicode;
 mod date;
 mod json;
 mod parse;
+mod process;
+mod regexp;
 mod string;
 
 type Bytes = TspRtBytes;

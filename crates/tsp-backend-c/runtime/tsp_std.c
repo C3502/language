@@ -192,6 +192,9 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
   if (strncmp(name, "Promise", 7u) == 0) {
     return tsp_promise_builtin(name, argc, args);
   }
+  if (strncmp(name, "RegExp", 6u) == 0) {
+    return tsp_call_regexp_builtin(name, argc, args);
+  }
   TspValue math_value = tsp_undefined();
   if (tsp_math_builtin(name, argc, args, &math_value)) {
     return math_value;
@@ -370,6 +373,9 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_PROMISE)) {
     return tsp_call_promise_method(object, name, argc, args);
+  }
+  if (tsp_is_obj_kind(object, TSP_OBJ_REGEXP)) {
+    return tsp_regexp_method(object, name, argc, args);
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_GENERATOR)) {
     if (strcmp(name, "next") == 0) {

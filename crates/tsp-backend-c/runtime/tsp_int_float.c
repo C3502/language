@@ -609,6 +609,9 @@ static void format_value_into(TspValue value, TspStrBuf *buf) {
       tsp_sbuf_append_cstr(buf, iso);
       return;
     }
+    case TSP_OBJ_REGEXP:
+      tsp_sbuf_append_cstr(buf, "[RegExp]");
+      return;
   }
   tsp_sbuf_append_cstr(buf, "[Object]");
 }
