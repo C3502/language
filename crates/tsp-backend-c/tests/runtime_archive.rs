@@ -44,9 +44,7 @@ impl Binary {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout)
-            .expect("UTF-8 output")
-            .replace("\r\n", "\n")
+        String::from_utf8(output.stdout).expect("UTF-8 output")
     }
 }
 
@@ -56,16 +54,7 @@ impl Drop for Binary {
     }
 }
 
-#[test]
-fn console_calls_directly_and_dead_strips_unrelated_features() {
-    let source = "import { Console } from \"std/process\"\nConsole.info(\"hello\")\n";
-    let c = compile_model_to_c(&SemanticModel::analyze_file("hello.tsp", source));
-    assert!(!c.diagnostics.has_errors());
-    assert!(c.code.contains("= tsp_console_info(1u,"));
-    assert!(!c.code.contains("tsp_call_builtin_name"));
-
-    let binary = Binary::build(source);
-    assert_eq!(binary.stdout(), "hello\n");
+fn assert_no_optional_builtins(binary: &Binary) {
     let bytes = fs::read(binary.path()).expect("read executable");
     for marker in [
         b"Date.parse".as_slice(),
@@ -86,7 +75,20 @@ fn console_calls_directly_and_dead_strips_unrelated_features() {
 }
 
 #[test]
-fn ordering_comparisons_do_not_pull_date_runtime() {
+fn console_calls_directly_and_dead_strips_unrelated_features() {
+    let source = "import { Console } from \"std/process\"\nConsole.info(\"hello\")\n";
+    let c = compile_model_to_c(&SemanticModel::analyze_file("hello.tsp", source));
+    assert!(!c.diagnostics.has_errors());
+    assert!(c.code.contains("= tsp_console_info(1u,"));
+    assert!(!c.code.contains("tsp_call_builtin_name"));
+
+    let binary = Binary::build(source);
+    assert_eq!(binary.stdout(), "hello\n");
+    assert_no_optional_builtins(&binary);
+}
+
+#[test]
+fn ordering_comparisons_do_not_pull_optional_runtime_modules() {
     let source = r#"
 import { Console } from "std/process"
 import { Ordering } from "std/operator"
@@ -99,13 +101,7 @@ Console.info((left.compareTo(right) == Ordering.Less).toString())
 "#;
     let binary = Binary::build(source);
     assert_eq!(binary.stdout(), "true\ntrue\n");
-    let bytes = fs::read(binary.path()).expect("read executable");
-    assert!(
-        !bytes
-            .windows(b"Date.parse".len())
-            .any(|window| window == b"Date.parse"),
-        "Date runtime was pulled by primitive compareTo"
-    );
+    assert_no_optional_builtins(&binary);
 }
 
 #[test]

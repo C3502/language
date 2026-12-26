@@ -5,6 +5,9 @@ static uint32_t tsp_regexp_flag_count(TspString *flags, const char *flag) {
   return strchr(flags->bytes, flag[0]) != NULL ? 1u : 0u;
 }
 
+static TspValue tsp_regexp_method(TspValue receiver, const char *name,
+                                  uint32_t argc, TspValue *args);
+
 static TspValue tsp_regexp_make(const char *pattern, size_t pattern_len,
                                 const char *flags, size_t flags_len) {
   TspValue roots[3] = {tsp_undefined(), tsp_undefined(), tsp_undefined()};
@@ -31,6 +34,7 @@ static TspValue tsp_regexp_make(const char *pattern, size_t pattern_len,
     tsp_trap("invalid regular expression");
   }
   tsp_gc_pop_roots(&frame);
+  tsp_install_regexp_method(tsp_regexp_method);
   return roots[2];
 }
 
@@ -49,7 +53,7 @@ static bool tsp_regexp_is_sticky(TspRegExp *regexp) {
   return tsp_regexp_flag_count(flags, "y") != 0;
 }
 
-TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
+static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
                                    bool advance_empty) {
   TspString *pattern = (TspString *)regexp->pattern.as.obj;
   TspString *flags = (TspString *)regexp->flags.as.obj;
@@ -100,7 +104,7 @@ TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
   return roots[0];
 }
 
-TspValue tsp_regexp_match_all(TspRegExp *regexp, TspString *input) {
+static TspValue tsp_regexp_match_all(TspRegExp *regexp, TspString *input) {
   if (!tsp_regexp_is_global(regexp)) {
     tsp_trap("String.matchAll expects a global RegExp");
   }
@@ -122,7 +126,7 @@ TspValue tsp_regexp_match_all(TspRegExp *regexp, TspString *input) {
   return result;
 }
 
-TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t argc,
+static TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t argc,
                            TspValue *args) {
   TspRegExp *regexp = (TspRegExp *)receiver.as.obj;
   if (strcmp(name, "toString") == 0) {
@@ -138,11 +142,16 @@ TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t argc,
     tsp_gc_pop_roots(&frame);
     return result;
   }
-  if (strcmp(name, "exec") == 0 || strcmp(name, "test") == 0) {
+  if (strcmp(name, "exec") == 0 || strcmp(name, "test") == 0 ||
+      strcmp(name, "__tsp_match_all") == 0) {
     if (argc == 0 || !tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
       tsp_trap("RegExp method expects a String");
     }
-    TspValue match = tsp_regexp_exec_at(regexp, (TspString *)args[0].as.obj, true);
+    TspString *input = (TspString *)args[0].as.obj;
+    if (strcmp(name, "__tsp_match_all") == 0) {
+      return tsp_regexp_match_all(regexp, input);
+    }
+    TspValue match = tsp_regexp_exec_at(regexp, input, true);
     return strcmp(name, "test") == 0 ? tsp_bool(match.tag != TSP_VAL_UNDEFINED) : match;
   }
   return tsp_unsupported(name);

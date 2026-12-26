@@ -409,7 +409,8 @@ fn build_native_emits_c_binaries_with_overwrite_protection_and_flags() {
         .filter(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            name.starts_with("libtsp_c_runtime-") && name.ends_with(".a")
+            name.starts_with("libtsp_c_runtime-")
+                && (name.ends_with(".a") || name.ends_with(".lib"))
         })
         .any(|entry| {
             let bytes = fs::read(entry.path()).expect("read runtime archive");

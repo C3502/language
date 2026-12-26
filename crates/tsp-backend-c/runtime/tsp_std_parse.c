@@ -1,10 +1,89 @@
-/*
- * Standard library numeric/string conversions: String.fromCharCode,
- * String.fromCodePoint, Int.parse, and Float.parse.
- */
-
+/* Primitive static builtins, separate from core instance-method dispatch.
+ * Int.parse and Float.parse produce Promises. */
 #include "tsp_runtime.h"
-#include <errno.h>
+
+TspValue tsp_primitive_builtin(const char *name, uint32_t argc, TspValue *args) {
+  if (strcmp(name, "Int.getMinValue") == 0) {
+    return tsp_int(INT64_MIN);
+  }
+  if (strcmp(name, "Int.getMaxValue") == 0) {
+    return tsp_int(INT64_MAX);
+  }
+  if (strcmp(name, "Float.getEpsilon") == 0) {
+    return tsp_float(DBL_EPSILON);
+  }
+  if (strcmp(name, "Float.getMinValue") == 0) {
+    return tsp_float(tsp_rt_float_min_value());
+  }
+  if (strcmp(name, "Float.getMaxValue") == 0) {
+    return tsp_float(DBL_MAX);
+  }
+  if (strcmp(name, "Float.getNaN") == 0) {
+    return tsp_float(NAN);
+  }
+  if (strcmp(name, "Float.getPositiveInfinity") == 0) {
+    return tsp_float(INFINITY);
+  }
+  if (strcmp(name, "Float.getNegativeInfinity") == 0) {
+    return tsp_float(-INFINITY);
+  }
+  if (strcmp(name, "Error") == 0 ||
+      strcmp(name, "Error.constructor") == 0) {
+    return tsp_std_error_create(argc, args);
+  }
+  if (strcmp(name, "String") == 0) {
+    return tsp_to_string(argc > 0 ? args[0] : tsp_undefined());
+  }
+  if (strcmp(name, "Boolean") == 0) {
+    return tsp_bool(tsp_truthy(argc > 0 ? args[0] : tsp_undefined()));
+  }
+  if (strcmp(name, "Int") == 0) {
+    if (argc == 0) {
+      return tsp_int(0);
+    }
+    if (args[0].tag == TSP_VAL_INT) {
+      return args[0];
+    }
+    if (args[0].tag == TSP_VAL_FLOAT) {
+      return tsp_int((int64_t)args[0].as.f);
+    }
+    if (args[0].tag == TSP_VAL_BOOL) {
+      return tsp_int(args[0].as.b ? 1 : 0);
+    }
+    tsp_trap("cannot convert value to Int");
+  }
+  if (strcmp(name, "Float") == 0) {
+    if (argc == 0) {
+      return tsp_float(0.0);
+    }
+    if (args[0].tag == TSP_VAL_FLOAT) {
+      return args[0];
+    }
+    if (args[0].tag == TSP_VAL_INT) {
+      return tsp_float((double)args[0].as.i);
+    }
+    tsp_trap("cannot convert value to Float");
+  }
+  if (strcmp(name, "Int.parse") == 0) {
+    return tsp_std_int_parse(argc, args);
+  }
+  if (strcmp(name, "Float.parse") == 0) {
+    return tsp_std_float_parse(argc, args);
+  }
+  if (strcmp(name, "String.fromCharCode") == 0) {
+    return tsp_std_string_from_char_codes(argc, args);
+  }
+  if (strcmp(name, "String.fromCodePoint") == 0) {
+    return tsp_std_string_from_code_points(argc, args);
+  }
+  if (strcmp(name, "Array.from") == 0) {
+    if (argc == 0) {
+      return tsp_array_new(0u, NULL);
+    }
+    return tsp_iterable_to_array(args[0]);
+  }
+  tsp_trapf("unknown standard library builtin: %s", name);
+}
 
 static void tsp_std_units_push(uint16_t **units, size_t *length,
                                size_t *capacity, uint16_t unit) {

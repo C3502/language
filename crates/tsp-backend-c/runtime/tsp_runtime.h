@@ -561,8 +561,6 @@ TspValue tsp_console_info(uint32_t argc, TspValue *args);
 TspValue tsp_console_error(uint32_t argc, TspValue *args);
 TspValue tsp_console_call(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_std_int_to_string_radix(int64_t value, int64_t radix);
-TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input, bool update);
-TspValue tsp_regexp_match_all(TspRegExp *regexp, TspString *input);
 TspValue tsp_primitive_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_math_call(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_process_call(const char *name, uint32_t argc, TspValue *args);
@@ -589,13 +587,19 @@ TspValue tsp_map_new(uint32_t argc, TspValue *args);
 TspValue tsp_set_new(uint32_t argc, TspValue *args);
 TspValue tsp_iterable_to_array(TspValue value);
 
-/* Promises and microtasks. */
+/* Optional instance dispatch, installed by the object constructors. */
+typedef TspValue (*TspMethodHook)(TspValue, const char *, uint32_t, TspValue *);
+void tsp_install_date_method(TspMethodHook hook);
+void tsp_install_regexp_method(TspMethodHook hook);
+void tsp_install_timers_method(TspMethodHook hook);
+void tsp_install_promise_method(TspMethodHook hook);
+
+/* Regular expressions. */
 TspValue tsp_regexp_literal(const char *pattern, size_t pattern_len, const char *flags);
-TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_call_regexp_builtin(const char *name, uint32_t argc, TspValue *args);
+
+/* Promises and microtasks. */
 TspValue tsp_promise_builtin(const char *name, uint32_t argc, TspValue *args);
-TspValue tsp_call_promise_method(TspValue receiver, const char *method,
-                                 uint32_t argc, TspValue *args);
 TspValue tsp_promise_pending(void);
 TspValue tsp_promise_resolved(TspValue value);
 TspValue tsp_promise_rejected(TspValue reason);
@@ -611,7 +615,7 @@ bool tsp_step_timer_jobs(void);
 /* Process bridge. */
 extern int tsp_program_argc;
 extern char **tsp_program_argv;
-void tsp_process_set_arguments(int argc, char **argv);
+void tsp_init_program(int argc, char **argv);
 
 /* Cooperative aborts and monotonic timers. */
 typedef struct TspAbortSignal TspAbortSignal;
@@ -677,15 +681,11 @@ uint64_t tsp_delay_arg(uint32_t argc, TspValue *args, const char *label);
 TspValue tsp_timers_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_timers_method(TspValue receiver, const char *name, uint32_t argc,
                            TspValue *args);
-bool tsp_timers_member(TspValue receiver, const char *name, TspValue *out);
 bool tsp_timers_step(void);
-void tsp_timers_dispose(TspValue receiver);
 
 /* Math, encoding, and date standard library modules. */
 TspValue tsp_encoding_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_date_builtin(const char *name, uint32_t argc, TspValue *args);
-TspValue tsp_date_method(TspValue receiver, const char *name, uint32_t argc,
-                         TspValue *args);
 void tsp_install_date_formatter(void (*format)(double, char *, size_t));
 
 /* Standard library error construction, string helpers, and JSON support. */

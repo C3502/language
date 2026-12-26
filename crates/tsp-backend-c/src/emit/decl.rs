@@ -322,8 +322,8 @@ fn module_init_order(program: &CoreProgram) -> Vec<usize> {
 pub(crate) fn emit_main(emitter: &CEmitter) -> String {
     let mut out = String::new();
     out.push_str("int main(int argc, char **argv) {\n");
+    out.push_str("  tsp_init_program(argc, argv);\n");
     out.push_str("  tsp_gc_init();\n");
-    out.push_str("  tsp_process_set_arguments(argc, argv);\n");
 
     let global_count = emitter.program.globals.len();
     if global_count > 0 {

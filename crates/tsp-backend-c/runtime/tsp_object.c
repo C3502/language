@@ -376,6 +376,26 @@ static bool tsp_find_static_field(const TspClassMeta *meta, const char *name,
   return false;
 }
 
+static bool tsp_try_get_async_member(TspValue receiver, const char *name, TspValue *out) {
+  if (receiver.tag != TSP_VAL_OBJ || receiver.as.obj == NULL) return false;
+  TspHeader *header = receiver.as.obj;
+  if (header->kind == TSP_OBJ_ABORT_CONTROLLER &&
+      strcmp(name, "signal") == 0) {
+    *out = tsp_obj(&((TspAbortController *)header)->signal->header);
+    return true;
+  }
+  if (header->kind == TSP_OBJ_ABORT_SIGNAL) {
+    TspAbortSignal *signal = (TspAbortSignal *)header;
+    if (strcmp(name, "aborted") == 0) { *out = tsp_bool(signal->aborted); return true; }
+    if (strcmp(name, "reason") == 0) { *out = signal->reason; return true; }
+  }
+  if (header->kind == TSP_OBJ_TIMER && strcmp(name, "active") == 0) {
+    *out = tsp_bool(((TspTimer *)header)->active);
+    return true;
+  }
+  return false;
+}
+
 TspValue tsp_member_get(TspValue object_value, const char *name) {
   if (tsp_is_nullish(object_value)) {
     tsp_trap("cannot read a member of null or undefined");
@@ -455,7 +475,7 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
   }
   {
     TspValue member = tsp_undefined();
-    if (tsp_timers_member(object_value, name, &member)) {
+    if (tsp_try_get_async_member(object_value, name, &member)) {
       return member;
     }
   }
@@ -626,8 +646,7 @@ TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
         tsp_is_obj_kind(object_value, TSP_OBJ_ABORT_SIGNAL) ||
         tsp_is_obj_kind(object_value, TSP_OBJ_TIMER) ||
         tsp_is_obj_kind(object_value, TSP_OBJ_ABORT_LISTENER)) {
-      tsp_timers_dispose(object_value);
-      return tsp_undefined();
+      return tsp_call_primitive_method(object_value, name, 0u, NULL);
     }
     if (tsp_is_obj_kind(object_value, TSP_OBJ_OBJECT)) {
       TspObject *object = (TspObject *)object_value.as.obj;

@@ -439,15 +439,13 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
         &output);
     return tsp_rt_string_result(status, output, name);
   }
-  if (strcmp(name, "match") == 0 && argc > 0 &&
-      tsp_is_obj_kind(args[0], TSP_OBJ_REGEXP)) {
-    TspRegExp *regexp = (TspRegExp *)args[0].as.obj;
-    return tsp_regexp_exec_at(regexp, (TspString *)object.as.obj, true);
-  }
-  if (strcmp(name, "matchAll") == 0 && argc > 0 &&
-      tsp_is_obj_kind(args[0], TSP_OBJ_REGEXP)) {
-    return tsp_regexp_match_all((TspRegExp *)args[0].as.obj,
-                                (TspString *)object.as.obj);
+  if (argc > 0 && tsp_is_obj_kind(args[0], TSP_OBJ_REGEXP)) {
+    if (strcmp(name, "match") == 0) {
+      return tsp_call_primitive_method(args[0], "exec", 1u, &object);
+    }
+    if (strcmp(name, "matchAll") == 0) {
+      return tsp_call_primitive_method(args[0], "__tsp_match_all", 1u, &object);
+    }
   }
   tsp_trapf("method not found: %s", name);
 }

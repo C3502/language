@@ -1,10 +1,25 @@
 /* Startup and shutdown without static dependencies on optional features. */
 #include "tsp_runtime.h"
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+
+static void tsp_set_binary_output(FILE *stream) {
+  int fd = _fileno(stream);
+  if (fd >= 0) (void)_setmode(fd, _O_BINARY);
+}
+#endif
+
 int tsp_program_argc;
 char **tsp_program_argv;
 
-void tsp_process_set_arguments(int argc, char **argv) {
+void tsp_init_program(int argc, char **argv) {
+#ifdef _WIN32
+  /* Keep the same UTF-8 bytes and LF newlines as the JS backend. */
+  tsp_set_binary_output(stdout);
+  tsp_set_binary_output(stderr);
+#endif
   tsp_program_argc = argc;
   tsp_program_argv = argv;
 }

@@ -6,13 +6,14 @@
 //! would deadlock waiting for the parent process.
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use crate::NativeOptions;
+use crate::driver::{hash_bytes, TempDirGuard};
 
 static RUNTIME_LIB: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
@@ -88,41 +89,117 @@ fn target_root(workspace: &Path) -> PathBuf {
     }
 }
 
-fn isolated_target_dir() -> PathBuf {
-    env::temp_dir().join("tsp-runtime-cargo-target")
+fn hash_part(hash: &mut u64, bytes: &[u8]) {
+    hash_bytes(hash, &(bytes.len() as u64).to_le_bytes());
+    hash_bytes(hash, bytes);
 }
 
-fn find_built_runtime_lib(target_dir: &Path) -> Option<PathBuf> {
-    for profile in ["runtime-release", "release", "debug"] {
-        if let Some(path) = first_existing_in(&target_dir.join(profile)) {
-            return Some(path);
+fn hash_file(hash: &mut u64, path: &Path, name: &Path) -> Result<(), String> {
+    hash_part(hash, name.as_os_str().as_encoded_bytes());
+    let bytes =
+        fs::read(path).map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+    hash_part(hash, &bytes);
+    Ok(())
+}
+
+fn hash_sources(hash: &mut u64, root: &Path, directory: &Path) -> Result<(), String> {
+    let mut entries = fs::read_dir(directory)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|e| e.path()))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|error| format!("failed to list {}: {error}", directory.display()))?;
+    entries.sort_unstable();
+    for path in entries {
+        if path.is_dir() {
+            hash_sources(hash, root, &path)?;
+        } else {
+            // Include non-Rust inputs too (e.g. include_bytes! data).
+            hash_file(hash, &path, path.strip_prefix(root).unwrap_or(&path))?;
         }
     }
-    let entries = fs::read_dir(target_dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            for profile in ["runtime-release", "release", "debug"] {
-                if let Some(found) = first_existing_in(&path.join(profile)) {
-                    return Some(found);
-                }
+    Ok(())
+}
+
+fn runtime_fingerprint(
+    workspace: &Path,
+    cargo: &OsStr,
+    target: Option<&OsStr>,
+    rustc_version: &[u8],
+) -> Result<String, String> {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for part in [
+        b"tsp-runtime-v1".as_slice(),
+        env::consts::OS.as_bytes(),
+        env::consts::ARCH.as_bytes(),
+        cargo.as_encoded_bytes(),
+        target.unwrap_or_default().as_encoded_bytes(),
+        rustc_version,
+    ] {
+        hash_part(&mut hash, part);
+    }
+    let mut environment: Vec<_> = env::vars_os()
+        .filter(|(key, _)| {
+            let key = key.to_string_lossy();
+            matches!(
+                key.as_ref(),
+                "TARGET"
+                    | "HOST"
+                    | "MACOSX_DEPLOYMENT_TARGET"
+                    | "SDKROOT"
+                    | "RUSTFLAGS"
+                    | "RUSTC"
+                    | "RUSTC_WRAPPER"
+                    | "RUSTC_WORKSPACE_WRAPPER"
+                    | "RUSTUP_TOOLCHAIN"
+                    | "CARGO_ENCODED_RUSTFLAGS"
+            ) || key.starts_with("CARGO_BUILD_")
+                || key.starts_with("CARGO_PROFILE_")
+                || (key.starts_with("CARGO_TARGET_") && key != "CARGO_TARGET_DIR")
+        })
+        .collect();
+    environment.sort_unstable();
+    for (key, value) in environment {
+        hash_part(&mut hash, key.as_encoded_bytes());
+        hash_part(&mut hash, value.as_encoded_bytes());
+    }
+    for name in ["Cargo.toml", "Cargo.lock", "crates/tsp-runtime/Cargo.toml"] {
+        hash_file(&mut hash, &workspace.join(name), Path::new(name))?;
+    }
+    let cargo_home = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|home| home.join(".cargo")));
+    for directory in workspace
+        .ancestors()
+        .map(|path| path.join(".cargo"))
+        .chain(cargo_home)
+    {
+        for name in ["config", "config.toml"] {
+            let path = directory.join(name);
+            if path.is_file() {
+                hash_file(&mut hash, &path, Path::new(name))?;
             }
         }
     }
-    None
+    hash_sources(
+        &mut hash,
+        workspace,
+        &workspace.join("crates/tsp-runtime/src"),
+    )?;
+    Ok(format!("{hash:016x}"))
 }
 
-fn build_runtime_lib(workspace: &Path) -> Result<PathBuf, String> {
-    let target_dir = isolated_target_dir();
-    fs::create_dir_all(&target_dir).map_err(|error| {
-        format!(
-            "failed to create isolated runtime target directory {}: {error}",
-            target_dir.display()
-        )
-    })?;
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+fn build_runtime_lib(
+    workspace: &Path,
+    cargo: &OsStr,
+    target: Option<&OsStr>,
+    target_dir: &Path,
+) -> Result<PathBuf, String> {
     let manifest = workspace.join("Cargo.toml");
-    let output = Command::new(&cargo)
+    let mut command = Command::new(cargo);
+    command
+        .current_dir(workspace)
         .arg("build")
         .arg("--profile")
         .arg("runtime-release")
@@ -131,15 +208,16 @@ fn build_runtime_lib(workspace: &Path) -> Result<PathBuf, String> {
         .arg("--manifest-path")
         .arg(&manifest)
         .arg("--target-dir")
-        .arg(&target_dir)
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .output()
-        .map_err(|error| {
-            format!(
-                "failed to invoke Cargo to build tsp-runtime with manifest {}: {error}",
-                manifest.display()
-            )
-        })?;
+        .arg(target_dir);
+    if let Some(target) = target {
+        command.arg("--target").arg(target);
+    }
+    let output = command.output().map_err(|error| {
+        format!(
+            "failed to invoke Cargo to build tsp-runtime with manifest {}: {error}",
+            manifest.display()
+        )
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -148,15 +226,68 @@ fn build_runtime_lib(workspace: &Path) -> Result<PathBuf, String> {
             output.status
         ));
     }
-    find_built_runtime_lib(&target_dir).ok_or_else(|| {
-        format!(
-            "Cargo built tsp-runtime but no static library was found under {}",
-            target_dir.display()
-        )
-    })
+    // Only inspect this invocation's fresh target directory, not an older
+    // debug/release archive or an archive built for a different target.
+    first_existing_in(&target_dir.join("runtime-release"))
+        .or_else(|| {
+            fs::read_dir(target_dir)
+                .ok()?
+                .flatten()
+                .find_map(|entry| first_existing_in(&entry.path().join("runtime-release")))
+        })
+        .ok_or_else(|| {
+            format!(
+                "Cargo built tsp-runtime but no static library was found under {}",
+                target_dir.display()
+            )
+        })
 }
 
-fn resolve_runtime_lib() -> Result<PathBuf, String> {
+fn cached_runtime_lib(
+    cache_dir: &Path,
+    key: &str,
+    msvc: bool,
+    build: impl FnOnce(&Path) -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    let name = if msvc {
+        format!("tsp_runtime-{key}.lib")
+    } else {
+        format!("libtsp_runtime-{key}.a")
+    };
+    let archive = cache_dir.join(&name);
+    if archive.is_file() {
+        return Ok(archive);
+    }
+    fs::create_dir_all(cache_dir)
+        .map_err(|error| format!("failed to create {}: {error}", cache_dir.display()))?;
+    let lock_path = cache_dir.join(format!(".build-{key}.lock"));
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|error| format!("failed to open {}: {error}", lock_path.display()))?;
+    // Keep the lock file in place, so all contenders lock the same inode.
+    // The OS releases the lock on close or process exit, with no stale timeout
+    // that could displace a live builder on a slow machine.
+    lock.lock()
+        .map_err(|error| format!("failed to lock {}: {error}", lock_path.display()))?;
+    if archive.is_file() {
+        return Ok(archive);
+    }
+    let staging = TempDirGuard::create_in(cache_dir, "rust-runtime-build")?;
+    let built = build(&staging.path.join("target"))?;
+    let staged = staging.path.join(name);
+    fs::copy(&built, &staged)
+        .map_err(|error| format!("failed to stage {}: {error}", built.display()))?;
+    match fs::rename(&staged, &archive) {
+        Ok(()) => Ok(archive),
+        Err(_) if archive.is_file() => Ok(archive),
+        Err(error) => Err(format!("failed to publish {}: {error}", archive.display())),
+    }
+}
+
+fn resolve_runtime_lib(rust_target: Option<&str>) -> Result<PathBuf, String> {
     if let Some(path) = env_override() {
         return Ok(path);
     }
@@ -181,9 +312,50 @@ fn resolve_runtime_lib() -> Result<PathBuf, String> {
             runtime_library_names().join(" or ")
         ));
     };
-    // Let Cargo validate source-workspace artifacts. A previous release build
-    // sitting under target/ may expose an older C ABI than the current CLI.
-    build_runtime_lib(&workspace)
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let target = env::var_os("CARGO_BUILD_TARGET")
+        .filter(|target| !target.is_empty())
+        .or_else(|| rust_target.map(OsString::from));
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
+    let version = Command::new(rustc)
+        .current_dir(&workspace)
+        .arg("-vV")
+        .output();
+    // A prebuilt workspace archive is useful if the Rust toolchain is absent.
+    // When it is present, don't trust unversioned workspace artifacts: they
+    // may expose an older ABI than the CLI.
+    if matches!(&version, Err(error) if error.kind() == ErrorKind::NotFound)
+        || !workspace.join("crates/tsp-runtime/src").is_dir()
+    {
+        let root = target_root(&workspace);
+        let target_dir = target.as_ref().map(|triple| root.join(triple));
+        for root in target_dir.iter().chain(std::iter::once(&root)) {
+            for profile in ["runtime-release", "release", "debug"] {
+                if let Some(archive) = first_existing_in(&root.join(profile)) {
+                    return Ok(archive);
+                }
+            }
+        }
+    }
+    let version =
+        version.map_err(|error| format!("failed to identify the Rust compiler: {error}"))?;
+    if !version.status.success() {
+        return Err(format!(
+            "failed to identify the Rust compiler ({}): {}",
+            version.status,
+            String::from_utf8_lossy(&version.stderr)
+        ));
+    }
+    let key = runtime_fingerprint(&workspace, &cargo, target.as_deref(), &version.stdout)?;
+    let msvc = target.as_ref().map_or(cfg!(target_env = "msvc"), |target| {
+        target.to_string_lossy().contains("msvc")
+    });
+    cached_runtime_lib(
+        &env::temp_dir().join("tsp-runtime-cache"),
+        &key,
+        msvc,
+        |target_dir| build_runtime_lib(&workspace, &cargo, target.as_deref(), target_dir),
+    )
 }
 
 /// Returns the cache-aware path to `libtsp_runtime.a` (or Windows equivalent).
@@ -191,8 +363,10 @@ fn resolve_runtime_lib() -> Result<PathBuf, String> {
 /// The result is computed once per process.  A nested Cargo build always uses
 /// an isolated target directory so it cannot deadlock against a parent
 /// `cargo test` invocation holding the workspace target lock.
-pub(crate) fn locate_or_build_runtime_lib(_options: &NativeOptions) -> Result<PathBuf, String> {
-    RUNTIME_LIB.get_or_init(resolve_runtime_lib).clone()
+pub(crate) fn locate_or_build_runtime_lib(rust_target: Option<&str>) -> Result<PathBuf, String> {
+    RUNTIME_LIB
+        .get_or_init(|| resolve_runtime_lib(rust_target))
+        .clone()
 }
 
 #[cfg(test)]
@@ -206,11 +380,100 @@ mod tests {
     }
 
     #[test]
-    fn isolated_target_is_not_the_workspace_target() {
-        let isolated = isolated_target_dir();
-        if let Some(workspace) = find_workspace_root() {
-            assert_ne!(isolated, target_root(&workspace));
+    fn fingerprint_tracks_sources_profile_and_target() {
+        let temp = TempDirGuard::create_in(&env::temp_dir(), "fingerprint-test").unwrap();
+        let root = &temp.path;
+        let src = root.join("crates/tsp-runtime/src");
+        fs::create_dir_all(src.join("ffi")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[profile.runtime-release]\nopt-level = 2\n",
+        )
+        .unwrap();
+        fs::write(root.join("Cargo.lock"), "").unwrap();
+        fs::write(
+            root.join("crates/tsp-runtime/Cargo.toml"),
+            "[package]\nname = 'tsp-runtime'",
+        )
+        .unwrap();
+        fs::write(src.join("lib.rs"), "mod ffi;").unwrap();
+        let nested = src.join("ffi/mod.rs");
+        fs::write(&nested, "pub fn probe() {}").unwrap();
+
+        let key = |target, version| {
+            runtime_fingerprint(root, OsStr::new("cargo"), Some(OsStr::new(target)), version)
+                .unwrap()
+        };
+        let original = key("target-one", b"rustc v1");
+        assert_eq!(original, key("target-one", b"rustc v1"));
+        assert_ne!(original, key("target-two", b"rustc v1"));
+        assert_ne!(original, key("target-one", b"rustc v2"));
+        fs::write(&nested, "pub fn probe() -> u32 { 1 }").unwrap();
+        let edited = key("target-one", b"rustc v1");
+        assert_ne!(original, edited);
+        fs::write(
+            root.join("Cargo.toml"),
+            "[profile.runtime-release]\nopt-level = 3\n",
+        )
+        .unwrap();
+        assert_ne!(edited, key("target-one", b"rustc v1"));
+    }
+
+    #[test]
+    fn runtime_cache_child() {
+        let Some(root) = env::var_os("TSP_TEST_RUNTIME_CACHE_CHILD").map(PathBuf::from) else {
+            return;
+        };
+        let archive = cached_runtime_lib(&root, "test-key", cfg!(windows), |target| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(root.join("only-one-builder"))
+                .expect("another process already ran the build");
+            fs::create_dir(target).unwrap();
+            let built = target.join("mutable-cargo-output");
+            fs::write(&built, "complete archive").unwrap();
+            Ok(built)
+        })
+        .unwrap();
+        assert_eq!(archive.parent(), Some(root.as_path()));
+        assert_eq!(fs::read_to_string(archive).unwrap(), "complete archive");
+    }
+
+    #[test]
+    fn independent_processes_publish_one_archive() {
+        let temp = TempDirGuard::create_in(&env::temp_dir(), "runtime-cache-test").unwrap();
+        let children: Vec<_> = (0..4)
+            .map(|_| {
+                Command::new(env::current_exe().unwrap())
+                    .args(["--exact", "runtime_lib::tests::runtime_cache_child"])
+                    .env("TSP_TEST_RUNTIME_CACHE_CHILD", &temp.path)
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for child in children {
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
-        assert!(isolated.ends_with("tsp-runtime-cargo-target"));
+        assert!(temp.path.join("only-one-builder").is_file());
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .open(temp.path.join(".build-test-key.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        // A cache hit shouldn't need either the build lock or a Cargo target.
+        let archive = cached_runtime_lib(&temp.path, "test-key", cfg!(windows), |_| {
+            panic!("immutable archive should be used without building")
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(archive).unwrap(), "complete archive");
     }
 }

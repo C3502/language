@@ -6,7 +6,9 @@
 //! embedded runtime sources, and entries are published atomically so parallel
 //! builds can share them safely.
 
+use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -83,7 +85,7 @@ fn pick_compiler() -> &'static Compiler {
                 return compiler;
             }
         }
-        for candidate in ["clang", "cc"] {
+        for candidate in ["clang", "gcc", "cc"] {
             let available = Command::new(candidate)
                 .arg("--version")
                 .output()
@@ -101,6 +103,104 @@ fn pick_compiler() -> &'static Compiler {
             leading_args: Vec::new(),
         }
     })
+}
+
+fn compiler_target(compiler: &Compiler) -> &'static str {
+    static TARGET: OnceLock<String> = OnceLock::new();
+    TARGET.get_or_init(|| {
+        compiler
+            .command()
+            .arg("-dumpmachine")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .filter(|triple| !triple.is_empty())
+            .unwrap_or_default()
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkerFlavor {
+    WindowsMsvc,
+    WindowsGnu,
+    Darwin,
+    Elf,
+}
+
+impl LinkerFlavor {
+    fn from_target(triple: &str) -> Self {
+        if triple.contains("msvc") || (triple.is_empty() && cfg!(target_env = "msvc")) {
+            Self::WindowsMsvc
+        } else if triple.contains("windows")
+            || triple.contains("mingw")
+            || (triple.is_empty() && cfg!(windows))
+        {
+            Self::WindowsGnu
+        } else if triple.contains("apple") || (triple.is_empty() && cfg!(target_os = "macos")) {
+            Self::Darwin
+        } else {
+            Self::Elf
+        }
+    }
+
+    fn is_windows(self) -> bool {
+        matches!(self, Self::WindowsMsvc | Self::WindowsGnu)
+    }
+
+    fn rust_target(self, c_target: &str) -> Option<&'static str> {
+        let arch = c_target.split('-').next()?;
+        match (self, arch) {
+            (Self::WindowsMsvc, "x86_64") => Some("x86_64-pc-windows-msvc"),
+            (Self::WindowsMsvc, "aarch64" | "arm64") => Some("aarch64-pc-windows-msvc"),
+            (Self::WindowsMsvc, "i386" | "i486" | "i586" | "i686") => Some("i686-pc-windows-msvc"),
+            (Self::WindowsGnu, "x86_64") => Some("x86_64-pc-windows-gnu"),
+            (Self::WindowsGnu, "i386" | "i486" | "i586" | "i686") => Some("i686-pc-windows-gnu"),
+            _ => None,
+        }
+    }
+
+    fn link_system_libraries(self, command: &mut Command, options: &NativeOptions) {
+        if self.is_windows() {
+            // Use driver-level library names. A bare *.lib is treated as an
+            // input file by clang before the linker can search the SDK paths.
+            command.args([
+                "-lkernel32",
+                "-lws2_32",
+                "-luserenv",
+                "-lbcrypt",
+                "-lntdll",
+                "-ladvapi32",
+                "-ldbghelp",
+                "-lsynchronization",
+            ]);
+        }
+        match self {
+            Self::WindowsMsvc => {
+                command.args(["-Wl,/OPT:REF", "-Wl,/OPT:ICF"]);
+            }
+            Self::Darwin => {
+                command.args(["-lm", "-lpthread", "-liconv", "-Wl,-dead_strip"]);
+                if options.opt_level > 0 && !options.sanitize {
+                    // Localize symbols so -dead_strip can discard unused C
+                    // and Rust runtime entry points.
+                    command.args(["-Wl,-x", "-Wl,-exported_symbols_list,/dev/null"]);
+                    if options.opt_level >= 3 {
+                        command.arg("-Wl,-S");
+                    }
+                }
+            }
+            Self::WindowsGnu | Self::Elf => {
+                if self == Self::Elf {
+                    command.args(["-lm", "-lpthread", "-ldl"]);
+                }
+                command.arg("-Wl,--gc-sections");
+                if options.opt_level > 0 && !options.sanitize {
+                    command.arg("-Wl,-s");
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -131,6 +231,8 @@ fn detect_boehm_gc() -> &'static Option<BoehmFlags> {
 
 struct Toolchain {
     compiler: &'static Compiler,
+    target: &'static str,
+    linker: LinkerFlavor,
     use_boehm: bool,
     boehm_flags: BoehmFlags,
 }
@@ -138,6 +240,7 @@ struct Toolchain {
 impl Toolchain {
     fn resolve(options: &NativeOptions) -> Self {
         let compiler = pick_compiler();
+        let target = compiler_target(compiler);
         let detected = detect_boehm_gc();
         let (use_boehm, boehm_flags) = match options.use_boehm_gc {
             Some(true) => (true, detected.clone().unwrap_or_default()),
@@ -146,6 +249,8 @@ impl Toolchain {
         };
         Self {
             compiler,
+            target,
+            linker: LinkerFlavor::from_target(target),
             use_boehm,
             boehm_flags,
         }
@@ -157,10 +262,10 @@ impl Toolchain {
             .arg("-Wall")
             .arg("-Wextra")
             .arg("-Werror");
-        if cfg!(target_os = "windows") {
+        if self.linker.is_windows() {
             command.arg("-D_CRT_SECURE_NO_WARNINGS");
         }
-        if options.sanitize && !cfg!(target_os = "windows") {
+        if options.sanitize && !self.linker.is_windows() {
             command
                 .arg("-fsanitize=address,undefined")
                 .arg("-fno-omit-frame-pointer")
@@ -188,37 +293,12 @@ impl Toolchain {
                 command.args(&self.boehm_flags.link);
             }
         }
-        if cfg!(target_os = "windows") {
-            command
-                .arg("ws2_32.lib")
-                .arg("userenv.lib")
-                .arg("bcrypt.lib")
-                .arg("ntdll.lib")
-                .arg("advapi32.lib")
-                .args(["-Wl,/OPT:REF", "-Wl,/OPT:ICF"]);
-        } else if cfg!(target_os = "macos") {
-            command.args(["-lm", "-lpthread", "-liconv", "-Wl,-dead_strip"]);
-            if options.opt_level > 0 && !options.sanitize {
-                // Mach-O treats externally visible symbols as dead-strip
-                // roots.  Release executables export nothing, so localizing
-                // all symbols lets `-dead_strip` drop unused C and Rust
-                // runtime entry points.
-                command.args(["-Wl,-x", "-Wl,-exported_symbols_list,/dev/null"]);
-                if options.opt_level >= 3 {
-                    command.arg("-Wl,-S");
-                }
-            }
-        } else {
-            command.args(["-lm", "-lpthread", "-ldl", "-Wl,--gc-sections"]);
-            if options.opt_level > 0 && !options.sanitize {
-                command.arg("-Wl,-s");
-            }
-        }
+        self.linker.link_system_libraries(command, options);
     }
 }
 
-struct TempDirGuard {
-    path: PathBuf,
+pub(crate) struct TempDirGuard {
+    pub(crate) path: PathBuf,
 }
 
 impl TempDirGuard {
@@ -226,7 +306,7 @@ impl TempDirGuard {
         Self::create_in(&std::env::temp_dir(), label)
     }
 
-    fn create_in(parent: &Path, label: &str) -> Result<Self, String> {
+    pub(crate) fn create_in(parent: &Path, label: &str) -> Result<Self, String> {
         for _ in 0..64 {
             let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let timestamp = SystemTime::now()
@@ -294,7 +374,7 @@ fn invoke_compiler(
     Ok(())
 }
 
-fn hash_bytes(hash: &mut u64, bytes: &[u8]) {
+pub(crate) fn hash_bytes(hash: &mut u64, bytes: &[u8]) {
     for byte in bytes {
         *hash ^= u64::from(*byte);
         *hash = hash.wrapping_mul(0x100_0000_01b3);
@@ -311,6 +391,8 @@ fn runtime_cache_key(toolchain: &Toolchain, options: &NativeOptions) -> String {
     }
     hash_bytes(&mut hash, std::env::consts::OS.as_bytes());
     hash_bytes(&mut hash, std::env::consts::ARCH.as_bytes());
+    hash_bytes(&mut hash, toolchain.target.as_bytes());
+    hash_bytes(&mut hash, &[0]);
     hash_bytes(&mut hash, &[options.opt_level, u8::from(options.sanitize)]);
     hash_bytes(&mut hash, &[u8::from(toolchain.use_boehm)]);
     if let Some(ar) = std::env::var_os("AR") {
@@ -334,17 +416,100 @@ fn runtime_cache_key(toolchain: &Toolchain, options: &NativeOptions) -> String {
     format!("{hash:016x}")
 }
 
+enum RuntimeObjects {
+    Archive(PathBuf),
+    Loose {
+        objects: Vec<PathBuf>,
+        _temp: TempDirGuard,
+    },
+}
+
+impl RuntimeObjects {
+    fn add_to(&self, command: &mut Command) {
+        match self {
+            Self::Archive(archive) => command.arg(archive),
+            Self::Loose { objects, .. } => command.args(objects),
+        };
+    }
+}
+
+fn archiver_command(program: &Path, archive: &Path, msvc: bool) -> Command {
+    let mut command = Command::new(program);
+    if msvc {
+        let mut output = OsString::from("/OUT:");
+        output.push(archive);
+        command.arg("/NOLOGO").arg(output);
+    } else {
+        command.arg("rcs").arg(archive);
+    }
+    command
+}
+
+fn create_runtime_archive(
+    linker: LinkerFlavor,
+    archive: &Path,
+    objects: &[PathBuf],
+) -> Result<bool, String> {
+    let configured = std::env::var_os("AR").filter(|ar| !ar.is_empty());
+    let mut candidates = vec![PathBuf::from("llvm-ar"), PathBuf::from("ar")];
+    if linker == LinkerFlavor::WindowsMsvc {
+        candidates.push(PathBuf::from("lib.exe"));
+    }
+    if let Some(ar) = configured {
+        candidates.insert(0, ar.into());
+    }
+    let mut first_failure = None;
+    for candidate in candidates {
+        let msvc = candidate
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("lib") || name.eq_ignore_ascii_case("llvm-lib")
+            });
+        let failure = match archiver_command(&candidate, archive, msvc)
+            .args(objects)
+            .output()
+        {
+            Ok(output) if output.status.success() => return Ok(true),
+            // Some toolchain shims report command-not-found as exit 127.
+            Ok(output) if output.status.code() == Some(127) => continue,
+            Ok(output) => format!(
+                "archiver {candidate:?} failed with status {}: {}{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout)
+            ),
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => format!("failed to invoke archiver {candidate:?}: {error}"),
+        };
+        first_failure.get_or_insert(failure);
+        // A failed archiver may have left a partial archive that the next
+        // candidate would try to update instead of recreating.
+        if let Err(error) = fs::remove_file(archive) {
+            if error.kind() != ErrorKind::NotFound {
+                return Err(format!("failed to remove {}: {error}", archive.display()));
+            }
+        }
+    }
+    first_failure.map_or(Ok(false), Err)
+}
+
 fn compile_runtime_archive(
     toolchain: &Toolchain,
     options: &NativeOptions,
-) -> Result<PathBuf, String> {
+) -> Result<RuntimeObjects, String> {
     let cache_dir = std::env::temp_dir().join("tsp-runtime-cache");
     fs::create_dir_all(&cache_dir)
         .map_err(|error| format!("failed to create {}: {error}", cache_dir.display()))?;
     let key = runtime_cache_key(toolchain, options);
-    let cached = cache_dir.join(format!("libtsp_c_runtime-{key}.a"));
+    let suffix = if toolchain.linker == LinkerFlavor::WindowsMsvc {
+        "lib"
+    } else {
+        "a"
+    };
+    let cached = cache_dir.join(format!("libtsp_c_runtime-{key}.{suffix}"));
     if cached.is_file() {
-        return Ok(cached);
+        return Ok(RuntimeObjects::Archive(cached));
     }
 
     // Put the staging directory beside the cache entry so publishing is atomic
@@ -372,31 +537,19 @@ fn compile_runtime_archive(
         objects.push(object_path);
     }
 
-    let archive = temp.path.join("runtime.a");
-    let ar = std::env::var_os("AR").unwrap_or_else(|| {
-        if cfg!(target_env = "msvc") {
-            "llvm-ar".into()
-        } else {
-            "ar".into()
+    let archive = temp.path.join(format!("runtime.{suffix}"));
+    if !create_runtime_archive(toolchain.linker, &archive, &objects)? {
+        if toolchain.linker.is_windows() {
+            return Ok(RuntimeObjects::Loose {
+                objects,
+                _temp: temp,
+            });
         }
-    });
-    let output = Command::new(&ar)
-        .arg("rcs")
-        .arg(&archive)
-        .args(objects)
-        .output()
-        .map_err(|error| format!("failed to invoke archiver {ar:?}: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "archiver {ar:?} failed with status {}: {}{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr),
-            String::from_utf8_lossy(&output.stdout)
-        ));
+        return Err("no archiver found; set AR or install llvm-ar or ar".to_string());
     }
     match fs::rename(&archive, &cached) {
-        Ok(()) => Ok(cached),
-        Err(_) if cached.is_file() => Ok(cached),
+        Ok(()) => Ok(RuntimeObjects::Archive(cached)),
+        Err(_) if cached.is_file() => Ok(RuntimeObjects::Archive(cached)),
         Err(error) => Err(format!(
             "failed to publish runtime archive {}: {error}",
             cached.display()
@@ -424,7 +577,7 @@ pub fn compile_c_to_binary(
     let mut command = toolchain.compiler.command();
     toolchain.apply_flags(&mut command, options);
     command.arg(&source_path).arg("-o").arg(output_bin);
-    let runtime_lib = locate_or_build_runtime_lib(options)?;
+    let runtime_lib = locate_or_build_runtime_lib(toolchain.linker.rust_target(toolchain.target))?;
     toolchain.link_runtime(&mut command, options, &runtime_lib);
     invoke_compiler(&mut command, toolchain.compiler, "compiling C source")
 }
@@ -438,7 +591,7 @@ pub fn compile_user_source_to_binary(
 ) -> Result<(), String> {
     let toolchain = Toolchain::resolve(options);
     let runtime_archive = compile_runtime_archive(&toolchain, options)?;
-    let runtime_lib = locate_or_build_runtime_lib(options)?;
+    let runtime_lib = locate_or_build_runtime_lib(toolchain.linker.rust_target(toolchain.target))?;
     let temp = TempDirGuard::create("native-user")?;
     let header_path = temp.path.join("tsp_runtime.h");
     fs::write(&header_path, runtime_header_bundle())
@@ -450,13 +603,9 @@ pub fn compile_user_source_to_binary(
 
     let mut command = toolchain.compiler.command();
     toolchain.apply_flags(&mut command, options);
-    command
-        .arg("-I")
-        .arg(&temp.path)
-        .arg(&source_path)
-        .arg(&runtime_archive)
-        .arg("-o")
-        .arg(output_bin);
+    command.arg("-I").arg(&temp.path).arg(&source_path);
+    runtime_archive.add_to(&mut command);
+    command.arg("-o").arg(output_bin);
     toolchain.link_runtime(&mut command, options, &runtime_lib);
     invoke_compiler(
         &mut command,

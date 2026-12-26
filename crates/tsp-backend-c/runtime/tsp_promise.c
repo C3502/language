@@ -117,8 +117,12 @@ static void tsp_prom_unlink_unhandled(TspPromise *promise) {
   promise->in_unhandled = false;
 }
 
+static TspValue tsp_call_promise_method(TspValue receiver, const char *method,
+                                        uint32_t argc, TspValue *args);
+
 static TspValue tsp_prom_new_pending(void) {
   tsp_promise_init();
+  tsp_install_promise_method(tsp_call_promise_method);
   TspPromise *promise = (TspPromise *)tsp_alloc(sizeof(TspPromise));
   promise->header.kind = TSP_OBJ_PROMISE;
   promise->header.type_id = 0;
@@ -756,7 +760,7 @@ static TspValue tsp_prom_constructor(uint32_t argc, TspValue *args) {
   return roots[1];
 }
 
-TspValue tsp_call_promise_method(TspValue receiver, const char *method,
+static TspValue tsp_call_promise_method(TspValue receiver, const char *method,
                                  uint32_t argc, TspValue *args) {
   TspPromise *promise = (TspPromise *)receiver.as.obj;
   if (strcmp(method, "then") == 0) {

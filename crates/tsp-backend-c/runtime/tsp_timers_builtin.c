@@ -125,8 +125,14 @@ TspValue tsp_timers_builtin(const char *name, uint32_t argc, TspValue *args) {
   tsp_trapf("unknown timer builtin: %s", name);
 }
 
+static void tsp_timers_dispose(TspValue receiver);
+
 TspValue tsp_timers_method(TspValue receiver, const char *name, uint32_t argc,
                            TspValue *args) {
+  if (strcmp(name, "__tsp_dispose_if_present") == 0) {
+    tsp_timers_dispose(receiver);
+    return tsp_undefined();
+  }
   TspHeader *header = receiver.as.obj;
   if (header->kind == TSP_OBJ_ABORT_CONTROLLER) {
     TspAbortController *controller = (TspAbortController *)header;
@@ -151,15 +157,8 @@ TspValue tsp_timers_method(TspValue receiver, const char *name, uint32_t argc,
           TspValue call_args[1] = {signal->reason};
           (void)tsp_call_value(roots[1], 1u, call_args);
         }
-        TspAbortListener *inert =
-            (TspAbortListener *)tsp_alloc(sizeof(TspAbortListener));
-        inert->header.kind = TSP_OBJ_ABORT_LISTENER;
-        inert->callback = tsp_undefined();
-        inert->promise = tsp_undefined();
-        inert->timer = NULL;
-        inert->signal = NULL;
-        inert->target = NULL;
-        inert->active = false;
+        TspAbortListener *inert = tsp_listener_new(
+            NULL, tsp_undefined(), tsp_undefined(), NULL, NULL);
         roots[2] = tsp_obj(&inert->header);
       } else {
         TspAbortListener *node = tsp_listener_new(
@@ -210,27 +209,7 @@ TspValue tsp_timers_method(TspValue receiver, const char *name, uint32_t argc,
   tsp_trapf("timer method not found: %s", name);
 }
 
-bool tsp_timers_member(TspValue receiver, const char *name, TspValue *out) {
-  if (receiver.tag != TSP_VAL_OBJ || receiver.as.obj == NULL) return false;
-  TspHeader *header = receiver.as.obj;
-  if (header->kind == TSP_OBJ_ABORT_CONTROLLER &&
-      strcmp(name, "signal") == 0) {
-    *out = tsp_obj(&((TspAbortController *)header)->signal->header);
-    return true;
-  }
-  if (header->kind == TSP_OBJ_ABORT_SIGNAL) {
-    TspAbortSignal *signal = (TspAbortSignal *)header;
-    if (strcmp(name, "aborted") == 0) { *out = tsp_bool(signal->aborted); return true; }
-    if (strcmp(name, "reason") == 0) { *out = signal->reason; return true; }
-  }
-  if (header->kind == TSP_OBJ_TIMER && strcmp(name, "active") == 0) {
-    *out = tsp_bool(((TspTimer *)header)->active);
-    return true;
-  }
-  return false;
-}
-
-void tsp_timers_dispose(TspValue receiver) {
+static void tsp_timers_dispose(TspValue receiver) {
   if (receiver.tag != TSP_VAL_OBJ || receiver.as.obj == NULL) return;
   TspHeader *header = receiver.as.obj;
   if (header->kind == TSP_OBJ_ABORT_CONTROLLER) {

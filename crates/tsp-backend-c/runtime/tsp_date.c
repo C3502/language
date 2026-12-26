@@ -72,6 +72,8 @@ static void tsp_date_host_local_components(double milliseconds, int64_t *out) {
 }
 
 static void tsp_date_format_iso(double milliseconds, char *out, size_t capacity);
+static TspValue tsp_date_method(TspValue receiver, const char *name,
+                                uint32_t argc, TspValue *args);
 
 static TspValue tsp_date_new(double milliseconds, bool utc) {
   TspDate *date = (TspDate *)tsp_alloc(sizeof(TspDate));
@@ -80,6 +82,7 @@ static TspValue tsp_date_new(double milliseconds, bool utc) {
   date->milliseconds = milliseconds;
   date->utc = utc;
   tsp_install_date_formatter(tsp_date_format_iso);
+  tsp_install_date_method(tsp_date_method);
   return tsp_obj(&date->header);
 }
 
@@ -233,7 +236,7 @@ static TspValue tsp_date_checked_timestamp(double milliseconds) {
   return tsp_int(value);
 }
 
-TspValue tsp_date_method(TspValue receiver, const char *name, uint32_t argc,
+static TspValue tsp_date_method(TspValue receiver, const char *name, uint32_t argc,
                          TspValue *args) {
   double milliseconds = tsp_date_value(receiver);
   bool utc = ((TspDate *)receiver.as.obj)->utc;

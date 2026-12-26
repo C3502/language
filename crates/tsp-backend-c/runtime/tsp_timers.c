@@ -131,6 +131,7 @@ void tsp_abort_signal(TspAbortSignal *signal, TspValue reason) {
 }
 
 TspValue tsp_signal_new(void) {
+  tsp_install_timers_method(tsp_timers_method);
   TspAbortSignal *signal = (TspAbortSignal *)tsp_alloc(sizeof(TspAbortSignal));
   signal->header.kind = TSP_OBJ_ABORT_SIGNAL;
   signal->reason = tsp_undefined();
@@ -140,6 +141,7 @@ TspValue tsp_signal_new(void) {
 TspAbortListener *tsp_listener_new(TspAbortSignal *signal,
                                            TspValue callback, TspValue promise,
                                            TspTimer *timer, TspAbortSignal *target) {
+  tsp_install_timers_method(tsp_timers_method);
   TspAbortListener *node = (TspAbortListener *)tsp_alloc(sizeof(TspAbortListener));
   node->header.kind = TSP_OBJ_ABORT_LISTENER;
   node->callback = callback;
@@ -147,7 +149,9 @@ TspAbortListener *tsp_listener_new(TspAbortSignal *signal,
   node->timer = timer;
   node->signal = signal;
   node->target = target;
-  node->active = true;
+  node->active = signal != NULL;
+  /* onAbort on an already-aborted signal returns an inert listener. */
+  if (signal == NULL) return node;
   if (signal->listeners_tail == NULL) {
     signal->listeners_head = node;
   } else {
@@ -171,6 +175,7 @@ TspValue tsp_make_controller(void) {
 
 TspTimer *tsp_timer_new(uint8_t kind, TspValue callback) {
   tsp_timers_init();
+  tsp_install_timers_method(tsp_timers_method);
   TspTimer *timer = (TspTimer *)tsp_alloc(sizeof(TspTimer));
   timer->header.kind = TSP_OBJ_TIMER;
   timer->kind = kind;

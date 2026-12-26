@@ -1,4 +1,4 @@
-/* Primitive builtin functions and instance method routing. */
+/* Primitive and optional object instance method routing. */
 #include "tsp_runtime.h"
 
 static const char *const tsp_ordering_variants[] = {
@@ -7,87 +7,23 @@ const TspEnumMeta tsp_std_ordering_meta = {
     .name = "Ordering", .type_id = 0xFFFFFFD0u,
     .variant_names = tsp_ordering_variants, .variant_count = 4u};
 
-TspValue tsp_primitive_builtin(const char *name, uint32_t argc, TspValue *args) {
-  if (strcmp(name, "Int.getMinValue") == 0) {
-    return tsp_int(INT64_MIN);
-  }
-  if (strcmp(name, "Int.getMaxValue") == 0) {
-    return tsp_int(INT64_MAX);
-  }
-  if (strcmp(name, "Float.getEpsilon") == 0) {
-    return tsp_float(DBL_EPSILON);
-  }
-  if (strcmp(name, "Float.getMinValue") == 0) {
-    return tsp_float(tsp_rt_float_min_value());
-  }
-  if (strcmp(name, "Float.getMaxValue") == 0) {
-    return tsp_float(DBL_MAX);
-  }
-  if (strcmp(name, "Float.getNaN") == 0) {
-    return tsp_float(NAN);
-  }
-  if (strcmp(name, "Float.getPositiveInfinity") == 0) {
-    return tsp_float(INFINITY);
-  }
-  if (strcmp(name, "Float.getNegativeInfinity") == 0) {
-    return tsp_float(-INFINITY);
-  }
-  if (strcmp(name, "Error") == 0 ||
-      strcmp(name, "Error.constructor") == 0) {
-    return tsp_std_error_create(argc, args);
-  }
-  if (strcmp(name, "String") == 0) {
-    return tsp_to_string(argc > 0 ? args[0] : tsp_undefined());
-  }
-  if (strcmp(name, "Boolean") == 0) {
-    return tsp_bool(tsp_truthy(argc > 0 ? args[0] : tsp_undefined()));
-  }
-  if (strcmp(name, "Int") == 0) {
-    if (argc == 0) {
-      return tsp_int(0);
-    }
-    if (args[0].tag == TSP_VAL_INT) {
-      return args[0];
-    }
-    if (args[0].tag == TSP_VAL_FLOAT) {
-      return tsp_int((int64_t)args[0].as.f);
-    }
-    if (args[0].tag == TSP_VAL_BOOL) {
-      return tsp_int(args[0].as.b ? 1 : 0);
-    }
-    tsp_trap("cannot convert value to Int");
-  }
-  if (strcmp(name, "Float") == 0) {
-    if (argc == 0) {
-      return tsp_float(0.0);
-    }
-    if (args[0].tag == TSP_VAL_FLOAT) {
-      return args[0];
-    }
-    if (args[0].tag == TSP_VAL_INT) {
-      return tsp_float((double)args[0].as.i);
-    }
-    tsp_trap("cannot convert value to Float");
-  }
-  if (strcmp(name, "Int.parse") == 0) {
-    return tsp_std_int_parse(argc, args);
-  }
-  if (strcmp(name, "Float.parse") == 0) {
-    return tsp_std_float_parse(argc, args);
-  }
-  if (strcmp(name, "String.fromCharCode") == 0) {
-    return tsp_std_string_from_char_codes(argc, args);
-  }
-  if (strcmp(name, "String.fromCodePoint") == 0) {
-    return tsp_std_string_from_code_points(argc, args);
-  }
-  if (strcmp(name, "Array.from") == 0) {
-    if (argc == 0) {
-      return tsp_array_new(0u, NULL);
-    }
-    return tsp_iterable_to_array(args[0]);
-  }
-  tsp_trapf("unknown standard library builtin: %s", name);
+/* Optional modules register their methods at construction time, keeping
+ * their archive members out of executables that only use core values. */
+static TspMethodHook tsp_date_dispatch;
+static TspMethodHook tsp_regexp_dispatch;
+static TspMethodHook tsp_timers_dispatch;
+static TspMethodHook tsp_promise_dispatch;
+
+void tsp_install_date_method(TspMethodHook hook) { tsp_date_dispatch = hook; }
+void tsp_install_regexp_method(TspMethodHook hook) { tsp_regexp_dispatch = hook; }
+void tsp_install_timers_method(TspMethodHook hook) { tsp_timers_dispatch = hook; }
+void tsp_install_promise_method(TspMethodHook hook) { tsp_promise_dispatch = hook; }
+
+static TspValue tsp_call_method_hook(TspMethodHook hook, TspValue object,
+                                     const char *name, uint32_t argc,
+                                     TspValue *args) {
+  if (hook == NULL) tsp_trapf("optional method dispatch not installed: %s", name);
+  return hook(object, name, argc, args);
 }
 
 TspValue tsp_call_primitive_method(TspValue object, const char *name,
@@ -247,7 +183,7 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
     }
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_DATE)) {
-    return tsp_date_method(object, name, argc, args);
+    return tsp_call_method_hook(tsp_date_dispatch, object, name, argc, args);
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_STRING)) {
     return tsp_std_string_method(object, name, argc, args);
@@ -260,16 +196,16 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
     return tsp_call_collection_method(object, name, argc, args);
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_PROMISE)) {
-    return tsp_call_promise_method(object, name, argc, args);
+    return tsp_call_method_hook(tsp_promise_dispatch, object, name, argc, args);
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_ABORT_CONTROLLER) ||
       tsp_is_obj_kind(object, TSP_OBJ_ABORT_SIGNAL) ||
       tsp_is_obj_kind(object, TSP_OBJ_TIMER) ||
       tsp_is_obj_kind(object, TSP_OBJ_ABORT_LISTENER)) {
-    return tsp_timers_method(object, name, argc, args);
+    return tsp_call_method_hook(tsp_timers_dispatch, object, name, argc, args);
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_REGEXP)) {
-    return tsp_regexp_method(object, name, argc, args);
+    return tsp_call_method_hook(tsp_regexp_dispatch, object, name, argc, args);
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_GENERATOR)) {
     if (strcmp(name, "next") == 0) {

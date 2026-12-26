@@ -31,6 +31,8 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
     }));
     let toolchain = Toolchain {
         compiler,
+        target: "x86_64-unknown-linux-gnu",
+        linker: LinkerFlavor::Elf,
         use_boehm: false,
         boehm_flags: BoehmFlags::default(),
     };
@@ -56,6 +58,8 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
 
     let with_gc = Toolchain {
         compiler,
+        target: toolchain.target,
+        linker: toolchain.linker,
         use_boehm: true,
         boehm_flags: BoehmFlags {
             compile: vec!["-I/gc".to_string()],
@@ -70,8 +74,68 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
     }));
     let other_toolchain = Toolchain {
         compiler: other_compiler,
+        target: toolchain.target,
+        linker: toolchain.linker,
         use_boehm: false,
         boehm_flags: BoehmFlags::default(),
     };
     assert_ne!(key, runtime_cache_key(&other_toolchain, &options));
+
+    let other_target = Toolchain {
+        target: "x86_64-pc-windows-msvc",
+        linker: LinkerFlavor::WindowsMsvc,
+        ..toolchain
+    };
+    assert_ne!(key, runtime_cache_key(&other_target, &options));
+}
+
+#[test]
+fn windows_link_flags_follow_the_compiler_target() {
+    let link = |triple, sanitize| {
+        let mut command = Command::new("clang");
+        LinkerFlavor::from_target(triple).link_system_libraries(
+            &mut command,
+            &NativeOptions {
+                opt_level: 2,
+                sanitize,
+                ..NativeOptions::default()
+            },
+        );
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let msvc = link("x86_64-pc-windows-msvc", false);
+    let mingw = link("x86_64-w64-mingw32", false);
+    let gnu = link("x86_64-w64-windows-gnu", false);
+    assert_eq!(mingw, gnu);
+    for flags in [&msvc, &gnu] {
+        for library in ["-lws2_32", "-luserenv", "-lbcrypt", "-lntdll", "-ladvapi32"] {
+            assert!(flags.iter().any(|arg| arg == library));
+        }
+        assert!(!flags.iter().any(|arg| arg.ends_with(".lib")));
+    }
+    assert!(msvc.ends_with(&["-Wl,/OPT:REF".into(), "-Wl,/OPT:ICF".into()]));
+    assert!(gnu.ends_with(&["-Wl,--gc-sections".into(), "-Wl,-s".into()]));
+    assert!(link("x86_64-w64-windows-gnu", true).ends_with(&["-Wl,--gc-sections".into()]));
+    assert_eq!(
+        LinkerFlavor::WindowsGnu.rust_target("x86_64-w64-mingw32"),
+        Some("x86_64-pc-windows-gnu")
+    );
+}
+
+#[test]
+fn archivers_use_native_output_syntax() {
+    let archive = Path::new("some directory/tsp.lib");
+    let command = archiver_command(Path::new("llvm-ar"), archive, false);
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        ["rcs", "some directory/tsp.lib"]
+    );
+    let command = archiver_command(Path::new("lib.exe"), archive, true);
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        ["/NOLOGO", "/OUT:some directory/tsp.lib"]
+    );
 }
