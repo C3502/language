@@ -24,10 +24,8 @@ pub fn run_stdio() -> io::Result<()> {
 /// Runs the language server over process stdin and stdout with an optional
 /// local standard-library directory.
 pub fn run_stdio_with_stdlib_dir(stdlib_dir: Option<PathBuf>) -> io::Result<()> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let reader = BufReader::new(stdin.lock());
-    let writer = BufWriter::new(stdout.lock());
+    let reader = BufReader::new(io::stdin());
+    let writer = BufWriter::new(io::stdout());
     let mut server = LspServer::with_stdlib_dir(stdlib_dir);
     let clean = server.run(reader, writer)?;
     if !clean {

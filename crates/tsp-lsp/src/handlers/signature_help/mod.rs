@@ -167,8 +167,6 @@ fn render_response(
 ) -> Value {
     let active_signature = select_signature(signatures, active_parameter, preferred);
     let selected = &signatures[active_signature];
-    let last_param = selected.parameters.len().saturating_sub(1) as u32;
-    let active_parameter = (active_parameter as u32).min(last_param);
     let rendered: Vec<Value> = signatures
         .iter()
         .map(|signature| {
@@ -186,11 +184,15 @@ fn render_response(
             value
         })
         .collect();
-    json!({
+    let mut response = json!({
         "signatures": rendered,
         "activeSignature": active_signature,
-        "activeParameter": active_parameter,
-    })
+    });
+    if !selected.parameters.is_empty() {
+        let last_param = (selected.parameters.len() - 1) as u32;
+        response["activeParameter"] = json!((active_parameter as u32).min(last_param));
+    }
+    response
 }
 
 fn parameter_json(param: &ParamInfo) -> Value {

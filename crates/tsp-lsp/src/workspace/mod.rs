@@ -5,7 +5,7 @@
 //! to [`DiskFs`] for files that are not open, so unsaved edits participate in
 //! analysis without duplicating any semantic logic.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ mod overlay;
 
 pub use cache::CacheStats;
 use cache::{model_dependencies, CachedExpanded, CachedModel};
-use discovery::{discover_tsp_files, relative_module_path};
+use discovery::{discover_tsp_files, discover_tsp_files_with_info, relative_module_path};
 pub(super) use documents::Document;
 pub use index::{ExportedSymbolSummary, WorkspaceSymbolSummary};
 use overlay::OverlayFs;
@@ -34,6 +34,7 @@ pub struct Workspace {
     docs: HashMap<String, Document>,
     path_by_uri: HashMap<String, String>,
     uri_by_path: HashMap<String, String>,
+    aliases_by_path: HashMap<String, HashSet<String>>,
     models: HashMap<String, CachedModel>,
     target_models: HashMap<(String, CompilationTarget), CachedModel>,
     expanded: HashMap<String, CachedExpanded>,
@@ -46,6 +47,7 @@ pub struct Workspace {
     semantic_epoch: u64,
     stdlib_dir: Option<PathBuf>,
     target: CompilationTarget,
+    discovery_truncated: bool,
 }
 
 impl Default for Workspace {
@@ -54,6 +56,7 @@ impl Default for Workspace {
             docs: HashMap::new(),
             path_by_uri: HashMap::new(),
             uri_by_path: HashMap::new(),
+            aliases_by_path: HashMap::new(),
             models: HashMap::new(),
             target_models: HashMap::new(),
             expanded: HashMap::new(),
@@ -66,6 +69,7 @@ impl Default for Workspace {
             semantic_epoch: 0,
             stdlib_dir: None,
             target: CompilationTarget::host(),
+            discovery_truncated: false,
         }
     }
 }
@@ -120,7 +124,7 @@ impl Workspace {
     /// used. The walk is bounded in depth and file count, skips common build
     /// and dependency directories, never follows directory symlinks, and
     /// excludes the configured standard-library tree and open documents.
-    pub(crate) fn discover_workspace_files(&self, current_path: &str) -> Vec<String> {
+    pub(crate) fn discover_workspace_files(&mut self, current_path: &str) -> Vec<String> {
         let roots: Vec<PathBuf> = if self.roots.is_empty() {
             Path::new(current_path)
                 .parent()
@@ -135,7 +139,14 @@ impl Workspace {
             excluded.push(stdlib.clone());
         }
         excluded.extend(self.docs.keys().map(PathBuf::from));
-        discover_tsp_files(&roots, &excluded, current_path, || self.is_cancelled())
+        let result =
+            discover_tsp_files_with_info(&roots, &excluded, current_path, || self.is_cancelled());
+        self.discovery_truncated |= result.truncated;
+        result.files
+    }
+
+    pub(crate) fn take_discovery_truncation_notice(&mut self) -> bool {
+        std::mem::take(&mut self.discovery_truncated)
     }
 
     /// Lists `.tsp` files reachable from `from_file` for module completion.
@@ -411,6 +422,18 @@ impl Workspace {
             .map(|(key, _)| key.clone())
             .collect();
         for key in &stale_models {
+            if key != path
+                && self
+                    .models
+                    .get(key)
+                    .is_some_and(|model| model.deps.contains(path))
+            {
+                if let Some(doc) = self.docs.get_mut(key) {
+                    doc.dependency_epoch = self.semantic_epoch;
+                }
+            }
+        }
+        for key in &stale_models {
             self.models.remove(key);
             self.index_caches.remove(key);
             self.disk_line_indexes.remove(key);
@@ -433,6 +456,9 @@ impl Workspace {
     /// Clears every cached model (used when the compilation target changes).
     fn invalidate_all(&mut self) {
         self.semantic_epoch = self.semantic_epoch.wrapping_add(1);
+        for doc in self.docs.values_mut() {
+            doc.dependency_epoch = self.semantic_epoch;
+        }
         self.models.clear();
         self.target_models.clear();
         self.expanded.clear();

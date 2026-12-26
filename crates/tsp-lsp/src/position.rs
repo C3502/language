@@ -65,12 +65,19 @@ impl LineIndex {
     /// Builds a line index for `text`.
     pub fn new(text: &str) -> Self {
         let mut line_starts = vec![0];
-        line_starts.extend(
-            text.bytes()
-                .enumerate()
-                .filter(|&(_, byte)| byte == b'\n')
-                .map(|(index, _)| (index + 1) as u32),
-        );
+        let bytes = text.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'\r' {
+                if bytes.get(index + 1) == Some(&b'\n') {
+                    index += 1;
+                }
+                line_starts.push((index + 1) as u32);
+            } else if bytes[index] == b'\n' {
+                line_starts.push((index + 1) as u32);
+            }
+            index += 1;
+        }
         Self { line_starts }
     }
 
@@ -99,10 +106,19 @@ impl LineIndex {
             return text.len() as u32;
         };
         let line_start = line_start as usize;
-        let line_end = self
-            .line_starts
-            .get(position.line as usize + 1)
-            .map_or(text.len(), |&next| (next as usize).saturating_sub(1));
+        let line_end =
+            self.line_starts
+                .get(position.line as usize + 1)
+                .map_or(text.len(), |&next| {
+                    let mut end = next as usize;
+                    if text.as_bytes().get(end - 1) == Some(&b'\n') {
+                        end -= 1;
+                    }
+                    if text.as_bytes().get(end.wrapping_sub(1)) == Some(&b'\r') {
+                        end -= 1;
+                    }
+                    end
+                });
         let line = &text[line_start..line_end];
         if line.is_ascii() {
             let character = (position.character as usize).min(line.len());
@@ -110,7 +126,7 @@ impl LineIndex {
         }
         let mut utf16 = 0u32;
         for (index, ch) in text[line_start..].char_indices() {
-            if ch == '\n' || utf16 >= position.character {
+            if ch == '\n' || ch == '\r' || utf16 >= position.character {
                 return (line_start + index) as u32;
             }
             utf16 += ch.len_utf16() as u32;

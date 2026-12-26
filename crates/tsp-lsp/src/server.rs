@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 
 use serde_json::{json, Value};
 use tsp_sema::{ArchitectureTarget, EvaluationPhase, PlatformTarget};
@@ -15,7 +15,7 @@ use crate::handlers::{
     workspace_symbol,
 };
 use crate::position::{uri_to_path, LineIndex, Position, Range};
-use crate::protocol::{read_message, write_message};
+use crate::protocol::{read_frame, write_message, Frame};
 use crate::stdlib;
 use crate::workspace::Workspace;
 
@@ -71,10 +71,104 @@ impl LspServer {
     ///
     /// Returns `Ok(true)` when the client completed a clean `shutdown` then
     /// `exit` handshake.
-    pub fn run<R: BufRead, W: Write>(&mut self, mut reader: R, mut writer: W) -> io::Result<bool> {
-        while let Some(message) = read_message(&mut reader)? {
-            for response in self.handle_message(message) {
-                write_message(&mut writer, &response)?;
+    pub fn run<R: BufRead + Send + 'static, W: Write>(
+        &mut self,
+        mut reader: R,
+        mut writer: W,
+    ) -> io::Result<bool> {
+        #[derive(Default)]
+        struct Tracker {
+            active: std::collections::HashMap<String, Arc<AtomicBool>>,
+            pending: HashSet<String>,
+        }
+        enum Event {
+            Frame(Frame),
+            Request(Value, Arc<AtomicBool>),
+            Cancel(Value),
+        }
+        let tracker = Arc::new(Mutex::new(Tracker::default()));
+        let (sender, receiver) = mpsc::channel::<Event>();
+        let reader_tracker = Arc::clone(&tracker);
+        let reader_events = sender.clone();
+        std::thread::spawn(move || loop {
+            match read_frame(&mut reader) {
+                Ok(None) => break,
+                Ok(Some(Frame::ParseError(error))) => {
+                    let _ = reader_events.send(Event::Frame(Frame::ParseError(error)));
+                }
+                Ok(Some(Frame::Message(message))) => {
+                    if message.get("method").and_then(Value::as_str) == Some("$/cancelRequest") {
+                        let _ = reader_events.send(Event::Cancel(message));
+                        continue;
+                    }
+                    let flag = message.get("id").map(|id| {
+                        let key = cancel_key(id);
+                        let token = Arc::new(AtomicBool::new(false));
+                        let mut state = reader_tracker.lock().unwrap();
+                        if state.pending.remove(&key) {
+                            token.store(true, Ordering::Relaxed);
+                        }
+                        state.active.insert(key, Arc::clone(&token));
+                        token
+                    });
+                    let _ = match flag {
+                        Some(token) => reader_events.send(Event::Request(message, token)),
+                        None => reader_events.send(Event::Frame(Frame::Message(message))),
+                    };
+                }
+                Err(_error) => break,
+            }
+        });
+
+        while let Ok(event) = receiver.recv() {
+            match event {
+                Event::Cancel(message) => {
+                    if let Some(id) = message.pointer("/params/id") {
+                        let key = cancel_key(id);
+                        let mut state = tracker.lock().unwrap();
+                        if let Some(token) = state.active.get(&key) {
+                            token.store(true, Ordering::Relaxed);
+                        } else {
+                            if state.pending.len() >= MAX_PENDING_CANCELLATIONS {
+                                state.pending.clear();
+                            }
+                            state.pending.insert(key);
+                        }
+                    }
+                }
+                Event::Frame(Frame::ParseError(error)) => {
+                    write_message(
+                        &mut writer,
+                        &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":error}}),
+                    )?;
+                }
+                Event::Frame(Frame::Message(message)) => {
+                    for response in self.handle_message(message) {
+                        write_message(&mut writer, &response)?;
+                    }
+                }
+                Event::Request(message, token) => {
+                    self.cancellation = Arc::clone(&token);
+                    self.workspace.set_cancellation(Arc::clone(&token));
+                    let id = message.get("id").cloned();
+                    let responses = if token.load(Ordering::Relaxed) {
+                        error_response(id.clone(), -32800, "request cancelled")
+                    } else {
+                        let responses = self.handle_message_internal(message, false);
+                        if token.load(Ordering::Relaxed) {
+                            error_response(id.clone(), -32800, "request cancelled")
+                        } else {
+                            responses
+                        }
+                    };
+                    if let Some(id) = &id {
+                        let mut state = tracker.lock().unwrap();
+                        state.active.remove(&cancel_key(id));
+                    }
+                    for response in responses {
+                        write_message(&mut writer, &response)?;
+                    }
+                }
             }
             if self.exit_requested {
                 break;
@@ -85,6 +179,10 @@ impl LspServer {
 
     /// Handles one JSON-RPC message and returns the messages to send back.
     pub fn handle_message(&mut self, message: Value) -> Vec<Value> {
+        self.handle_message_internal(message, true)
+    }
+
+    fn handle_message_internal(&mut self, message: Value, fresh_cancellation: bool) -> Vec<Value> {
         let id = message.get("id").cloned();
         let request_key = id.as_ref().map(cancel_key);
         let Some(method) = message.get("method").and_then(Value::as_str) else {
@@ -107,7 +205,9 @@ impl LspServer {
             if self.cancelled_requests.remove(request_key) {
                 return error_response(id, -32800, "request cancelled");
             }
-            self.cancellation.store(false, Ordering::Relaxed);
+            if fresh_cancellation {
+                self.cancellation = Arc::new(AtomicBool::new(false));
+            }
             self.workspace.set_cancellation(self.cancellation.clone());
         }
 
@@ -243,8 +343,22 @@ impl LspServer {
                 }
             }
         };
+        let mut responses = responses;
+        if self.workspace.take_discovery_truncation_notice() {
+            responses.push(json!({
+                "jsonrpc": "2.0",
+                "method": "window/logMessage",
+                "params": {
+                    "type": 3,
+                    "message": "TSP workspace discovery reached its file or directory-depth limit; results may be incomplete."
+                }
+            }));
+        }
         if let Some(request_key) = &request_key {
             self.cancelled_requests.remove(request_key);
+            if fresh_cancellation {
+                self.cancellation.store(false, Ordering::Relaxed);
+            }
         }
         responses
     }
@@ -311,6 +425,22 @@ impl LspServer {
         let version = params
             .pointer("/textDocument/version")
             .and_then(Value::as_i64);
+        if let (Some(incoming), Some(current)) = (version, self.workspace.version(uri)) {
+            if incoming < current {
+                eprintln!(
+                    "Ignoring stale didChange for {uri}: version {incoming} is older than {current}"
+                );
+                return Vec::new();
+            }
+        }
+        let has_full_change = changes.iter().any(|change| change.get("range").is_none());
+        if self.workspace.is_desynchronized(uri) && !has_full_change {
+            eprintln!(
+                "Ignoring incremental didChange for desynchronized document {uri} (version {:?}); waiting for a full-text change",
+                version
+            );
+            return Vec::new();
+        }
         let Some(current) = self.workspace.text(uri) else {
             return Vec::new();
         };
@@ -321,6 +451,11 @@ impl LspServer {
             .cloned()
             .unwrap_or_else(|| LineIndex::new(&text));
         let Some((text, line_index)) = apply_content_changes(&text, &line_index, changes) else {
+            self.workspace.mark_desynchronized(uri);
+            eprintln!(
+                "Invalid contentChanges for {uri} (version {:?}); document marked desynchronized until a full-text replacement",
+                version
+            );
             return Vec::new();
         };
         if !self

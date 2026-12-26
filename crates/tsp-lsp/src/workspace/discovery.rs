@@ -14,14 +14,29 @@ const SCAN_MAX_FILES: usize = 2000;
 /// `excluded` holds canonical file paths to skip (open documents or the
 /// standard-library tree); `current_path` is also skipped. Directory symlinks
 /// are never followed, and common dependency/build directories are ignored.
+pub(crate) struct DiscoveryResult {
+    pub files: Vec<String>,
+    pub truncated: bool,
+}
+
 pub(crate) fn discover_tsp_files(
     roots: &[PathBuf],
     excluded: &[PathBuf],
     current_path: &str,
     cancelled: impl Fn() -> bool,
 ) -> Vec<String> {
+    discover_tsp_files_with_info(roots, excluded, current_path, cancelled).files
+}
+
+pub(crate) fn discover_tsp_files_with_info(
+    roots: &[PathBuf],
+    excluded: &[PathBuf],
+    current_path: &str,
+    cancelled: impl Fn() -> bool,
+) -> DiscoveryResult {
     let mut files = Vec::new();
     let mut inspected = 0usize;
+    let mut truncated = false;
     for root in roots {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         if !root.is_dir() {
@@ -30,6 +45,7 @@ pub(crate) fn discover_tsp_files(
         let mut stack = vec![(root, 0usize)];
         while let Some((dir, depth)) = stack.pop() {
             if inspected >= SCAN_MAX_FILES || cancelled() {
+                truncated |= inspected >= SCAN_MAX_FILES;
                 break;
             }
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -37,6 +53,7 @@ pub(crate) fn discover_tsp_files(
             };
             for entry in entries.flatten() {
                 if inspected >= SCAN_MAX_FILES || cancelled() {
+                    truncated |= inspected >= SCAN_MAX_FILES;
                     break;
                 }
                 let file_type = match entry.file_type() {
@@ -50,6 +67,12 @@ pub(crate) fn discover_tsp_files(
                     continue;
                 }
                 if file_type.is_dir() {
+                    if depth >= SCAN_MAX_DEPTH
+                        && !SCAN_SKIPPED_DIRS.contains(&name.as_ref())
+                        && !excluded.iter().any(|skip| path.starts_with(skip))
+                    {
+                        truncated = true;
+                    }
                     if depth < SCAN_MAX_DEPTH
                         && !SCAN_SKIPPED_DIRS.contains(&name.as_ref())
                         && !excluded.iter().any(|skip| path.starts_with(skip))
@@ -73,7 +96,8 @@ pub(crate) fn discover_tsp_files(
     }
     files.sort();
     files.dedup();
-    files
+    let _ = truncated;
+    DiscoveryResult { files, truncated }
 }
 
 fn is_tsp_path(path: &Path) -> bool {

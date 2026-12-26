@@ -42,7 +42,8 @@ async function createNodeClient(
   outputChannel: vscode.LogOutputChannel,
   traceOutputChannel: vscode.LogOutputChannel,
 ): Promise<CreatedLanguageClient> {
-  const server = resolveServer(context)
+  const trusted = vscode.workspace.isTrusted
+  const server = resolveServer(context, trusted, outputChannel)
   if (!server) {
     throw new Error(
       'The bundled TSP language server was not found. Run `vp run tsp-vscode#bundle`, or set `tsp.server.path`.',
@@ -129,18 +130,26 @@ function stdlibArgs(context: vscode.ExtensionContext): string[] {
     : []
 }
 
-function resolveServer(
+export function resolveServer(
   context: vscode.ExtensionContext,
+  trusted = vscode.workspace.isTrusted,
+  outputChannel?: vscode.LogOutputChannel,
 ): ResolvedServer | undefined {
   const workspaceFolders = vscode.workspace.workspaceFolders ?? []
   const cwd = workspaceFolders[0]?.uri.fsPath ?? context.extensionPath
-  const extraArgs = vscode.workspace
-    .getConfiguration('tsp')
-    .get<string[]>('server.args', [])
-  const configuredPath = vscode.workspace
-    .getConfiguration('tsp')
-    .get<string | null>('server.path')
-    ?.trim()
+  const configuration = vscode.workspace.getConfiguration('tsp')
+  const extraArgs = trusted
+    ? configuration.get<string[]>('server.args', [])
+    : []
+  const configuredPath = trusted
+    ? configuration.get<string | null>('server.path')?.trim()
+    : undefined
+
+  if (!trusted) {
+    outputChannel?.appendLine(
+      '[security] Untrusted workspace: ignoring tsp.server.path and tsp.server.args; using bundled server only.',
+    )
+  }
 
   if (configuredPath) {
     const configured = resolveConfiguredServer(
@@ -149,9 +158,10 @@ function resolveServer(
       context.extensionPath,
       [...extraArgs, ...stdlibArgs(context)],
     )
-    if (configured) {
-      return configured
-    }
+    if (configured) return configured
+    throw new Error(
+      `Configured tsp.server.path could not be resolved: ${configuredPath}`,
+    )
   }
 
   for (const variable of LANGUAGE_SERVER_ENVIRONMENT_VARIABLES) {

@@ -13,6 +13,8 @@ pub struct Document {
     pub(super) line_index: Arc<LineIndex>,
     pub(super) revision: u64,
     pub(super) version: Option<i64>,
+    pub(super) dependency_epoch: u64,
+    pub(super) desynchronized: bool,
 }
 
 impl Workspace {
@@ -45,6 +47,8 @@ impl Workspace {
                 line_index: Arc::new(LineIndex::new(text)),
                 revision,
                 version,
+                dependency_epoch: 0,
+                desynchronized: false,
             },
         );
         self.invalidate_path(&path);
@@ -83,6 +87,7 @@ impl Workspace {
             if version.is_some() {
                 existing.version = version;
             }
+            existing.desynchronized = false;
         } else {
             self.docs.insert(
                 path.clone(),
@@ -91,10 +96,16 @@ impl Workspace {
                     line_index: Arc::new(line_index),
                     revision,
                     version,
+                    dependency_epoch: 0,
+                    desynchronized: false,
                 },
             );
         }
         self.invalidate_path(&path);
+        self.aliases_by_path
+            .entry(path)
+            .or_default()
+            .insert(uri.to_string());
         true
     }
 
@@ -103,6 +114,14 @@ impl Workspace {
         let Some(path) = self.path_by_uri.get(uri).cloned() else {
             return;
         };
+        self.path_by_uri.remove(uri);
+        if let Some(aliases) = self.aliases_by_path.get_mut(&path) {
+            aliases.remove(uri);
+            if !aliases.is_empty() {
+                return;
+            }
+        }
+        self.aliases_by_path.remove(&path);
         self.docs.remove(&path);
         self.invalidate_path(&path);
     }
@@ -174,15 +193,31 @@ impl Workspace {
     /// another module invalidates this document's semantic snapshot.
     pub(crate) fn semantic_revision(&self, uri: &str) -> Option<(u64, u64)> {
         let path = self.path_by_uri.get(uri)?;
-        self.docs
-            .get(path)
-            .map(|doc| (doc.revision, self.semantic_epoch))
+        let doc = self.docs.get(path)?;
+        // Only edits to this document or paths that are actual dependencies
+        // of it should change its semantic-token revision.
+        Some((doc.revision, doc.dependency_epoch))
     }
 
     /// Returns the LSP document version last reported for `uri`.
     pub fn version(&self, uri: &str) -> Option<i64> {
         let path = self.path_by_uri.get(uri)?;
         self.docs.get(path).and_then(|doc| doc.version)
+    }
+
+    pub(crate) fn is_desynchronized(&self, uri: &str) -> bool {
+        self.path_by_uri
+            .get(uri)
+            .and_then(|path| self.docs.get(path))
+            .is_some_and(|doc| doc.desynchronized)
+    }
+
+    pub(crate) fn mark_desynchronized(&mut self, uri: &str) {
+        if let Some(path) = self.path_by_uri.get(uri) {
+            if let Some(doc) = self.docs.get_mut(path) {
+                doc.desynchronized = true;
+            }
+        }
     }
 
     /// Returns the shared request-scoped module index cache for `uri`.
@@ -240,6 +275,10 @@ impl Workspace {
     }
     fn remember_uri(&mut self, uri: &str) {
         let path = uri_to_path(uri);
+        self.aliases_by_path
+            .entry(path.clone())
+            .or_default()
+            .insert(uri.to_string());
         self.path_by_uri.insert(uri.to_string(), path.clone());
         self.uri_by_path.insert(path, uri.to_string());
     }

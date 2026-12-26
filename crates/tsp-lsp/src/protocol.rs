@@ -7,11 +7,25 @@ use std::io::{self, BufRead, Read, Write};
 
 use serde_json::Value;
 
+pub enum Frame {
+    Message(Value),
+    ParseError(String),
+}
+
 /// Reads one `Content-Length` framed JSON message.
 ///
 /// Returns `Ok(None)` when the stream reaches a clean end of file before a
 /// header block starts.
 pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
+    match read_frame(reader)? {
+        None => Ok(None),
+        Some(Frame::Message(message)) => Ok(Some(message)),
+        Some(Frame::ParseError(error)) => Err(io::Error::new(io::ErrorKind::InvalidData, error)),
+    }
+}
+
+/// Reads one frame while keeping a complete body with invalid JSON recoverable.
+pub fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<Frame>> {
     const MAX_CONTENT_LENGTH: usize = 64 * 1024 * 1024;
     const MAX_HEADERS: usize = 64;
     const MAX_HEADER_LINE: usize = 8 * 1024;
@@ -85,9 +99,10 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
     })?;
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body)?;
-    let message = serde_json::from_slice(&body)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(Some(message))
+    match serde_json::from_slice(&body) {
+        Ok(message) => Ok(Some(Frame::Message(message))),
+        Err(error) => Ok(Some(Frame::ParseError(error.to_string()))),
+    }
 }
 
 /// Writes one JSON message with a `Content-Length` header.

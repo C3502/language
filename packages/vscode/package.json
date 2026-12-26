@@ -29,10 +29,13 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": true,
-      "description": "The TSP extension runs the Rust language server in the extension host."
+      "supported": "limited",
+      "description": "In untrusted workspaces TSP uses only the bundled language server and ignores workspace-configured server paths and arguments."
     },
-    "virtualWorkspaces": true
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "The native TSP language server requires local filesystem paths and a local standard library."
+    }
   },
   "contributes": {
     "languages": [
