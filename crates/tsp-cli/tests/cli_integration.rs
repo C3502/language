@@ -78,6 +78,16 @@ fn as_str(path: &Path) -> &str {
     path.to_str().expect("temporary test path is UTF-8")
 }
 
+fn assert_same_path(actual: &serde_json::Value, expected: &Path) {
+    assert_eq!(
+        actual
+            .as_str()
+            .expect("expected path string in JSON output")
+            .replace('\\', "/"),
+        as_str(expected).replace('\\', "/")
+    );
+}
+
 const HELLO_SOURCE: &str = r#"
 import { Console } from "std/process"
 
@@ -202,7 +212,7 @@ fn check_reports_semantic_and_lowering_errors_and_supports_json() {
     assert_eq!(ok_payload["errorCount"], 0);
     assert_eq!(ok_payload["warningCount"], 0);
     assert_eq!(ok_payload["diagnostics"].as_array().map(Vec::len), Some(0));
-    assert_eq!(ok_payload["file"], as_str(&valid));
+    assert_same_path(&ok_payload["file"], &valid);
 
     let semantic_out = tsp(&["check", as_str(&semantic)]);
     assert_failure(&semantic_out, "check semantic error");
@@ -232,7 +242,7 @@ fn check_reports_semantic_and_lowering_errors_and_supports_json() {
     assert_eq!(payload["success"], false);
     assert_eq!(payload["errorCount"], 1);
     assert_eq!(payload["warningCount"], 0);
-    assert_eq!(payload["file"], as_str(&lowering));
+    assert_same_path(&payload["file"], &lowering);
     let diagnostic = &payload["diagnostics"][0];
     assert_eq!(diagnostic["severity"], "error");
     assert_eq!(diagnostic["code"], "E5004");
@@ -243,7 +253,7 @@ fn check_reports_semantic_and_lowering_errors_and_supports_json() {
         "{diagnostic}"
     );
     assert_eq!(diagnostic["labels"][0]["primary"], true);
-    assert_eq!(diagnostic["labels"][0]["file"], as_str(&lowering));
+    assert_same_path(&diagnostic["labels"][0]["file"], &lowering);
     assert_eq!(diagnostic["labels"][0]["line"], 1);
     assert_eq!(diagnostic["labels"][0]["column"], 16);
 
