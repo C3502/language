@@ -6,6 +6,28 @@
 use crate::lower::prelude::*;
 use crate::lower::{FnCtx, Lowerer};
 
+/// One call expression together with its lowering context.
+pub(super) struct CallSite<'a> {
+    pub(super) ctx: &'a mut FnCtx,
+    pub(super) expr: &'a Expr,
+    pub(super) callee: &'a Expr,
+    pub(super) is_optional: bool,
+    pub(super) args: &'a [Argument],
+    pub(super) trailing_closure: Option<&'a BlockStmt>,
+    pub(super) ty: TypeId,
+    pub(super) span: &'a Span,
+}
+
+/// Fallback call-lowering context when no resolved call was recorded.
+struct CallFallbackSite<'a> {
+    ctx: &'a mut FnCtx,
+    callee: &'a Expr,
+    is_optional: bool,
+    args: Vec<CoreExpr>,
+    ty: TypeId,
+    span: &'a Span,
+}
+
 impl Lowerer<'_> {
     pub(crate) fn maybe_hoist(
         &self,
@@ -82,18 +104,17 @@ impl Lowerer<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower_call(
-        &mut self,
-        ctx: &mut FnCtx,
-        expr: &Expr,
-        callee: &Expr,
-        is_optional: bool,
-        args: &[Argument],
-        trailing_closure: Option<&BlockStmt>,
-        ty: TypeId,
-        span: &Span,
-    ) -> CoreExpr {
+    pub(super) fn lower_call(&mut self, site: CallSite<'_>) -> CoreExpr {
+        let CallSite {
+            ctx,
+            expr,
+            callee,
+            is_optional,
+            args,
+            trailing_closure,
+            ty,
+            span,
+        } = site;
         let mut core_args: Vec<CoreExpr> = args
             .iter()
             .map(|argument| self.lower_expr(ctx, &argument.expr))
@@ -193,25 +214,36 @@ impl Lowerer<'_> {
                 ResolvedCall::CallableValue => {}
             }
         }
-        self.lower_call_fallback(ctx, callee, is_optional, core_args, ty, span)
+        self.lower_call_fallback(CallFallbackSite {
+            ctx,
+            callee,
+            is_optional,
+            args: core_args,
+            ty,
+            span,
+        })
     }
 
     /// Fallback call lowering for callees without a recorded resolution (for
     /// example code in modules other than the analyzed entry module).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower_call_fallback(
-        &mut self,
-        ctx: &mut FnCtx,
-        callee: &Expr,
-        is_optional: bool,
-        args: Vec<CoreExpr>,
-        ty: TypeId,
-        span: &Span,
-    ) -> CoreExpr {
+    fn lower_call_fallback(&mut self, site: CallFallbackSite<'_>) -> CoreExpr {
+        let CallFallbackSite {
+            ctx,
+            callee,
+            is_optional,
+            args,
+            ty,
+            span,
+        } = site;
         match &callee.kind {
-            ExprKind::Paren(inner) => {
-                self.lower_call_fallback(ctx, inner, is_optional, args, ty, span)
-            }
+            ExprKind::Paren(inner) => self.lower_call_fallback(CallFallbackSite {
+                ctx,
+                callee: inner,
+                is_optional,
+                args,
+                ty,
+                span,
+            }),
             ExprKind::Member {
                 object,
                 property,

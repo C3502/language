@@ -6,6 +6,17 @@
 use crate::lower::prelude::*;
 use crate::lower::{FnCtx, Lowerer, TailMode};
 
+/// One match arm and the result-slot context it lowers into.
+struct MatchArmSite<'a> {
+    ctx: &'a mut FnCtx,
+    arm: &'a MatchArm,
+    scrutinee: &'a CoreExpr,
+    result: crate::ir::LocalId,
+    matched: crate::ir::LocalId,
+    ty: TypeId,
+    stmts: &'a mut Vec<CoreStmt>,
+}
+
 impl Lowerer<'_> {
     /// Lowers `match` into a scrutinee local, an ordered decision tree, and a
     /// final result slot. Each arm's block body delivers through the result
@@ -55,7 +66,15 @@ impl Lowerer<'_> {
             span: match_expr.span,
         };
         for arm in &match_expr.arms {
-            self.lower_match_arm(ctx, arm, &scrutinee_expr, result, matched, ty, &mut stmts);
+            self.lower_match_arm(MatchArmSite {
+                ctx,
+                arm,
+                scrutinee: &scrutinee_expr,
+                result,
+                matched,
+                ty,
+                stmts: &mut stmts,
+            });
         }
         let not_matched = CoreExpr {
             kind: CoreExprKind::Unary {
@@ -92,17 +111,16 @@ impl Lowerer<'_> {
     }
 
     /// Appends one match arm's guarded, `!matched`-gated decision subtree.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower_match_arm(
-        &mut self,
-        ctx: &mut FnCtx,
-        arm: &MatchArm,
-        scrutinee: &CoreExpr,
-        result: crate::ir::LocalId,
-        matched: crate::ir::LocalId,
-        ty: TypeId,
-        stmts: &mut Vec<CoreStmt>,
-    ) {
+    fn lower_match_arm(&mut self, site: MatchArmSite<'_>) {
+        let MatchArmSite {
+            ctx,
+            arm,
+            scrutinee,
+            result,
+            matched,
+            ty,
+            stmts,
+        } = site;
         let bool_ty = self.bool_type();
         let span = arm.span;
         ctx.push_scope();

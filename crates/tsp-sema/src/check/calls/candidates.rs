@@ -1,0 +1,327 @@
+//! Call candidate construction from functions, callable values, and methods.
+
+use tsp_diagnostics::Span;
+use tsp_syntax::ast::{ClassMember, FunctionDeclaration, InterfaceMember};
+
+use super::super::{DeclRef, TypeChecker};
+use crate::symbol::SymbolId;
+use crate::ty::arena::{CallableType, Type, TypeId};
+use crate::ty::lower::TypeEnv;
+
+use super::{CallKind, CalleeLookup, Candidate, ConstructorArgs, MethodDecl, ParamSpec};
+
+impl<'a> TypeChecker<'a> {
+    pub(super) fn candidates_from_value_type(
+        &mut self,
+        ty: TypeId,
+        is_new: bool,
+        span: Span,
+    ) -> CalleeLookup {
+        if ty == TypeId::ERROR || ty == TypeId::UNKNOWN {
+            return CalleeLookup::Unknown;
+        }
+        match self.arena().get(ty).clone() {
+            Type::Union(members) => {
+                let mut combined = Vec::new();
+                let mut saw_unknown = false;
+                let mut saw_rejected = false;
+                for member in members {
+                    if matches!(self.arena().get(member), Type::Null | Type::Undefined) {
+                        continue;
+                    }
+                    match self.candidates_from_value_type(member, is_new, span) {
+                        CalleeLookup::Candidates(mut candidates) => {
+                            combined.append(&mut candidates);
+                        }
+                        CalleeLookup::Unknown => saw_unknown = true,
+                        CalleeLookup::Rejected => saw_rejected = true,
+                        CalleeLookup::NotCallable(_) => {}
+                    }
+                }
+                if !combined.is_empty() {
+                    CalleeLookup::Candidates(combined)
+                } else if saw_rejected {
+                    CalleeLookup::Rejected
+                } else if saw_unknown {
+                    CalleeLookup::Unknown
+                } else {
+                    CalleeLookup::NotCallable(ty)
+                }
+            }
+            Type::Intersection(members) => {
+                let mut combined = Vec::new();
+                for member in members {
+                    if let CalleeLookup::Candidates(mut candidates) =
+                        self.candidates_from_value_type(member, is_new, span)
+                    {
+                        combined.append(&mut candidates);
+                    }
+                }
+                if combined.is_empty() {
+                    CalleeLookup::NotCallable(ty)
+                } else {
+                    CalleeLookup::Candidates(combined)
+                }
+            }
+            Type::Callable(callable) => {
+                if is_new && !callable.is_constructor {
+                    return CalleeLookup::NotCallable(ty);
+                }
+                let candidate = self.candidate_from_callable(callable, None);
+                CalleeLookup::Candidates(vec![candidate])
+            }
+            Type::Nominal { symbol, args } => {
+                if let Some(info) = self.world.registry.interface(symbol).cloned() {
+                    let signatures = if is_new {
+                        &info.construct_signatures
+                    } else {
+                        &info.call_signatures
+                    };
+                    if signatures.is_empty() {
+                        return CalleeLookup::NotCallable(ty);
+                    }
+                    let subst = self.nominal_subst(symbol, &args);
+                    let mut candidates = Vec::with_capacity(signatures.len());
+                    for signature in signatures {
+                        let substituted = self.substitute_callable(signature.clone(), &subst);
+                        candidates.push(self.candidate_from_callable(substituted, Some(ty)));
+                    }
+                    return CalleeLookup::Candidates(candidates);
+                }
+                if is_new && self.world.registry.class(symbol).is_some() {
+                    return self.constructor_candidates(
+                        symbol,
+                        ConstructorArgs::Known(args),
+                        false,
+                        span,
+                    );
+                }
+                CalleeLookup::NotCallable(ty)
+            }
+            Type::ConstructorOf(symbol) => {
+                self.constructor_candidates(symbol, ConstructorArgs::Infer, false, span)
+            }
+            Type::TypeParam { symbol, .. } => {
+                if let Some(param) = self.find_type_param_decl(symbol) {
+                    if let Some(constraint) = param.constraint {
+                        let scope = self
+                            .world
+                            .type_param_scopes
+                            .get(&symbol)
+                            .copied()
+                            .unwrap_or(self.module_scope);
+                        let env = TypeEnv::new(scope);
+                        let constraint_ty = self.lower_type_in(&constraint, &env);
+                        return self.candidates_from_value_type(constraint_ty, is_new, span);
+                    }
+                }
+                CalleeLookup::Unknown
+            }
+            _ => CalleeLookup::NotCallable(ty),
+        }
+    }
+
+    pub(super) fn candidate_from_callable(
+        &mut self,
+        callable: CallableType,
+        receiver: Option<TypeId>,
+    ) -> Candidate {
+        let generic_symbols = callable.type_params.clone();
+        let generics = self.generic_specs_from_symbols(&generic_symbols);
+        let declared_generics = generic_symbols.len();
+        let mut params = Vec::with_capacity(callable.params.len());
+        for param in &callable.params {
+            let ty = match receiver {
+                Some(receiver) => self.replace_this(param.ty, receiver),
+                None => param.ty,
+            };
+            params.push(ParamSpec {
+                ty,
+                is_optional: param.is_optional && !param.is_rest,
+                is_rest: param.is_rest,
+            });
+        }
+        let mut return_type = match receiver {
+            Some(receiver) => self.replace_this(callable.return_type, receiver),
+            None => callable.return_type,
+        };
+        if callable.is_async && !self.is_promise_type(return_type) {
+            return_type = self.wrap_promise(return_type);
+        }
+        Candidate {
+            kind: CallKind::Callable,
+            params,
+            return_type,
+            is_constructor: callable.is_constructor,
+            generics,
+            declared_generics,
+        }
+    }
+
+    pub(super) fn function_candidates(&mut self, symbol: SymbolId) -> CalleeLookup {
+        let info = self.analysis.symbols.symbol(symbol).clone();
+        let base_scope = self.symbol_binding_scope(symbol);
+        let mut candidates = Vec::new();
+        for (overload_index, node) in info.overloads.iter().enumerate() {
+            let Some(DeclRef::Function(function)) = self.decls.get(&(info.module, *node)).copied()
+            else {
+                continue;
+            };
+            let function: FunctionDeclaration = function.clone();
+            let scope = self.type_scope_for_params(&function.type_params, base_scope);
+            let env = TypeEnv::new(scope);
+            let params = self.parameter_specs(&function.params, &env, None);
+            let return_type = self.lower_return_type(
+                function.return_type.as_ref(),
+                function.is_async,
+                &env,
+                None,
+            );
+            let return_type = if function.is_generator {
+                self.generator_return_types
+                    .get(&(info.module, function.span))
+                    .copied()
+                    .unwrap_or(return_type)
+            } else {
+                return_type
+            };
+            let generics = self.lower_generics(&function.type_params, &env);
+            candidates.push(Candidate {
+                kind: CallKind::Function {
+                    symbol,
+                    overload_index,
+                },
+                params,
+                return_type,
+                is_constructor: false,
+                generics,
+                declared_generics: function.type_params.len(),
+            });
+        }
+        if candidates.is_empty() {
+            CalleeLookup::Unknown
+        } else {
+            CalleeLookup::Candidates(candidates)
+        }
+    }
+
+    pub(super) fn collect_method_candidates(
+        &mut self,
+        owner: SymbolId,
+        owner_args: Vec<TypeId>,
+        receiver_ty: TypeId,
+        name: &str,
+        is_static: bool,
+    ) -> Vec<Candidate> {
+        let declarations = self.method_declarations(owner, name, is_static);
+        if declarations.is_empty() {
+            return Vec::new();
+        }
+        let owner_scope = self.symbol_type_scope(owner);
+        let owner_subst = self.nominal_subst(owner, &owner_args);
+        let mut candidates = Vec::with_capacity(declarations.len());
+        for (overload_index, declaration) in declarations.iter().enumerate() {
+            let scope = self.type_scope_for_params(&declaration.type_params, owner_scope);
+            let mut env = TypeEnv::new(scope);
+            env.subst = owner_subst.clone();
+            let params = self.parameter_specs(&declaration.params, &env, Some(receiver_ty));
+            let mut return_type = self.lower_return_type(
+                declaration.return_type.as_ref(),
+                declaration.is_async,
+                &env,
+                Some(receiver_ty),
+            );
+            if declaration.is_generator {
+                let module = self.analysis.symbols.symbol(owner).module;
+                if let Some(generator_type) = self
+                    .generator_return_types
+                    .get(&(module, declaration.span))
+                    .copied()
+                {
+                    return_type = generator_type;
+                }
+            }
+            let generics = self.lower_generics(&declaration.type_params, &env);
+            candidates.push(Candidate {
+                kind: CallKind::Method {
+                    owner,
+                    name: name.to_string(),
+                    overload_index,
+                },
+                params,
+                return_type,
+                is_constructor: false,
+                generics,
+                declared_generics: declaration.type_params.len(),
+            });
+        }
+        candidates
+    }
+
+    pub(super) fn method_declarations(
+        &self,
+        owner: SymbolId,
+        name: &str,
+        is_static: bool,
+    ) -> Vec<MethodDecl> {
+        let info = self.analysis.symbols.symbol(owner);
+        let Some(node) = info.decl_node else {
+            return Vec::new();
+        };
+        let mut declarations = Vec::new();
+        match self.decls.get(&(info.module, node)).copied() {
+            Some(DeclRef::Class(class)) => {
+                for member in &class.members {
+                    if let ClassMember::Method {
+                        is_static: member_static,
+                        is_async,
+                        is_generator,
+                        name: member_name,
+                        type_params,
+                        params,
+                        return_type,
+                        span,
+                        ..
+                    } = member
+                    {
+                        if *member_static == is_static && member_name.name == name {
+                            declarations.push(MethodDecl {
+                                is_async: *is_async,
+                                is_generator: *is_generator,
+                                span: *span,
+                                type_params: type_params.clone(),
+                                params: params.clone(),
+                                return_type: return_type.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            Some(DeclRef::Interface(interface)) if !is_static => {
+                for member in &interface.members {
+                    if let InterfaceMember::Method {
+                        name: member_name,
+                        type_params,
+                        params,
+                        return_type,
+                        ..
+                    } = member
+                    {
+                        if member_name.name == name {
+                            declarations.push(MethodDecl {
+                                is_async: false,
+                                is_generator: false,
+                                span: member_name.span,
+                                type_params: type_params.clone(),
+                                params: params.clone(),
+                                return_type: return_type.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        declarations
+    }
+}

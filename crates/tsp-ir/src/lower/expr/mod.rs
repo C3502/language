@@ -41,13 +41,33 @@ impl Lowerer<'_> {
                 op,
                 prefix,
                 operand,
-            } => self.lower_update(ctx, expr, *op, *prefix, operand, ty, &span),
-            ExprKind::Binary { op, left, right } => {
-                self.lower_binary(ctx, expr, *op, left, right, ty, &span)
-            }
-            ExprKind::Assign { op, left, right } => {
-                self.lower_assignment(ctx, expr, *op, left, right, ty, &span)
-            }
+            } => self.lower_update(operators::UpdateSite {
+                ctx,
+                expr,
+                op: *op,
+                prefix: *prefix,
+                operand,
+                ty,
+                span: &span,
+            }),
+            ExprKind::Binary { op, left, right } => self.lower_binary(operators::BinarySite {
+                ctx,
+                expr,
+                op: *op,
+                left,
+                right,
+                ty,
+                span: &span,
+            }),
+            ExprKind::Assign { op, left, right } => self.lower_assignment(assign::AssignmentSite {
+                ctx,
+                expr,
+                op: *op,
+                left,
+                right,
+                ty,
+                span: &span,
+            }),
             ExprKind::Conditional {
                 condition,
                 then_branch,
@@ -118,16 +138,16 @@ impl Lowerer<'_> {
                 args,
                 trailing_closure,
                 ..
-            } => self.lower_call(
+            } => self.lower_call(calls::CallSite {
                 ctx,
                 expr,
                 callee,
-                *is_optional,
+                is_optional: *is_optional,
                 args,
-                trailing_closure.as_ref(),
+                trailing_closure: trailing_closure.as_ref(),
                 ty,
-                &span,
-            ),
+                span: &span,
+            }),
             ExprKind::ArrowFunction(arrow) => self.lower_arrow(ctx, arrow, ty, &span),
             ExprKind::GeneratorFunction(generator) => {
                 self.lower_generator(ctx, generator, ty, &span)

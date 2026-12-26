@@ -1,0 +1,203 @@
+//! Constructor overload discovery and accessibility filtering.
+
+use std::collections::HashMap;
+
+use tsp_diagnostics::Span;
+use tsp_syntax::ast::{AccessModifier, ClassMember, Parameter};
+
+use super::super::TypeChecker;
+use crate::symbol::SymbolId;
+use crate::ty::arena::{CallableParam, Type, TypeId};
+use crate::ty::lower::TypeEnv;
+
+/// Constructor parameters in declaration or lowered-registry form.
+pub(super) enum ConstructorParams {
+    Ast(Vec<Parameter>),
+    Lowered(Vec<CallableParam>),
+}
+
+/// One constructor declaration before candidate construction.
+pub(super) struct ConstructorDecl {
+    access: AccessModifier,
+    params: ConstructorParams,
+}
+
+use super::{CallKind, CalleeLookup, Candidate, ConstructorArgs, GenericSpec, ParamSpec};
+
+impl<'a> TypeChecker<'a> {
+    pub(super) fn constructor_candidates(
+        &mut self,
+        symbol: SymbolId,
+        bindings: ConstructorArgs,
+        for_super: bool,
+        span: Span,
+    ) -> CalleeLookup {
+        let Some(info) = self.world.registry.class(symbol).cloned() else {
+            return CalleeLookup::Unknown;
+        };
+        if info.is_abstract && !for_super {
+            let name = self.analysis.symbols.symbol(symbol).name.clone();
+            self.error(
+                "E3049",
+                format!("cannot instantiate abstract class `{name}`"),
+                span,
+            );
+            return CalleeLookup::Rejected;
+        }
+
+        let declarations = self.constructor_declarations(symbol, &info);
+        let accessible: Vec<(usize, &ConstructorDecl)> = declarations
+            .iter()
+            .enumerate()
+            .filter(|(_, declaration)| self.constructor_is_accessible(symbol, declaration.access))
+            .collect();
+        if accessible.is_empty() {
+            let name = self.analysis.symbols.symbol(symbol).name.clone();
+            self.error(
+                "E3048",
+                format!("constructor of `{name}` is not accessible"),
+                span,
+            );
+            return CalleeLookup::Rejected;
+        }
+
+        let class_scope = self.symbol_type_scope(symbol);
+        let mut class_args = Vec::new();
+        let mut class_subst = HashMap::new();
+        let mut generics = Vec::new();
+        let mut declared_generics = 0usize;
+        match &bindings {
+            ConstructorArgs::Known(known_args) => {
+                class_args.extend(known_args.iter().copied());
+                for (position, param) in info.type_params.iter().enumerate() {
+                    if position < class_args.len() {
+                        continue;
+                    }
+                    let argument = match param.default {
+                        Some(default) => self.substitute_type(default, &class_subst),
+                        None => self.arena_mut().intern(Type::TypeParam {
+                            symbol: param.symbol,
+                            name: param.name.clone(),
+                        }),
+                    };
+                    class_args.push(argument);
+                }
+                for (param, argument) in info.type_params.iter().zip(class_args.iter()) {
+                    class_subst.insert(param.symbol, *argument);
+                }
+            }
+            ConstructorArgs::Infer => {
+                for param in &info.type_params {
+                    let argument = self.arena_mut().intern(Type::TypeParam {
+                        symbol: param.symbol,
+                        name: param.name.clone(),
+                    });
+                    class_subst.insert(param.symbol, argument);
+                    class_args.push(argument);
+                    generics.push(GenericSpec {
+                        symbol: Some(param.symbol),
+                        constraint: param.constraint,
+                        default: param.default,
+                    });
+                }
+                declared_generics = info.type_params.len();
+            }
+        }
+        let instance = self.arena_mut().nominal(symbol, class_args);
+        let return_type = if for_super { TypeId::VOID } else { instance };
+        let mut env = TypeEnv::new(class_scope);
+        env.subst = class_subst;
+
+        let mut candidates = Vec::with_capacity(accessible.len());
+        for (overload_index, declaration) in accessible {
+            let params = match &declaration.params {
+                ConstructorParams::Ast(params) => {
+                    self.parameter_specs(params, &env, Some(instance))
+                }
+                ConstructorParams::Lowered(params) => {
+                    let mut specs = Vec::with_capacity(params.len());
+                    for param in params {
+                        specs.push(ParamSpec {
+                            ty: self.replace_this(param.ty, instance),
+                            is_optional: param.is_optional && !param.is_rest,
+                            is_rest: param.is_rest,
+                        });
+                    }
+                    specs
+                }
+            };
+            candidates.push(Candidate {
+                kind: CallKind::Constructor {
+                    class_symbol: symbol,
+                    overload_index,
+                },
+                params,
+                return_type,
+                is_constructor: true,
+                generics: generics.clone(),
+                declared_generics,
+            });
+        }
+        CalleeLookup::Candidates(candidates)
+    }
+
+    pub(super) fn constructor_declarations(
+        &self,
+        symbol: SymbolId,
+        info: &crate::ty::ClassInfo,
+    ) -> Vec<ConstructorDecl> {
+        if let Some(class) = self.class_decl(symbol) {
+            let mut declarations = Vec::new();
+            for member in &class.members {
+                if let ClassMember::Constructor { access, params, .. } = member {
+                    declarations.push(ConstructorDecl {
+                        access: access.unwrap_or(AccessModifier::Public),
+                        params: ConstructorParams::Ast(params.clone()),
+                    });
+                }
+            }
+            if !declarations.is_empty() {
+                return declarations;
+            }
+        }
+        if info.constructors.is_empty() {
+            return vec![ConstructorDecl {
+                access: AccessModifier::Public,
+                params: ConstructorParams::Lowered(Vec::new()),
+            }];
+        }
+        info.constructors
+            .iter()
+            .enumerate()
+            .map(|(index, signature)| ConstructorDecl {
+                access: info
+                    .constructor_access
+                    .get(index)
+                    .copied()
+                    .unwrap_or(AccessModifier::Public),
+                params: ConstructorParams::Lowered(signature.params.clone()),
+            })
+            .collect()
+    }
+
+    pub(super) fn constructor_is_accessible(
+        &self,
+        class_symbol: SymbolId,
+        access: AccessModifier,
+    ) -> bool {
+        match access {
+            AccessModifier::Public => true,
+            AccessModifier::Private => self
+                .classes
+                .last()
+                .is_some_and(|context| context.symbol == class_symbol),
+            AccessModifier::Protected => match self.classes.last() {
+                Some(context) => {
+                    context.symbol == class_symbol
+                        || self.class_is_subclass(context.symbol, class_symbol)
+                }
+                None => false,
+            },
+        }
+    }
+}

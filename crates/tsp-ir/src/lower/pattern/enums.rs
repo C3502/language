@@ -6,6 +6,8 @@
 use crate::lower::prelude::*;
 use crate::lower::{FnCtx, Lowerer};
 
+use super::EnumPatternSite;
+
 /// Source-level metadata for a lowered enum, including the synthetic
 /// `IteratorResult` protocol enum whose stdlib declaration file is skipped.
 pub(crate) struct EnumMeta {
@@ -129,17 +131,19 @@ impl Lowerer<'_> {
 
     /// Lowers an enum pattern. Tagged enums compare identity, tag, and each
     /// payload field; constant enums compare the constructed variant value.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower_enum_pattern(
+    pub(super) fn lower_enum_pattern(
         &mut self,
         ctx: &mut FnCtx,
-        pattern_node: tsp_syntax::ast::NodeId,
-        path: &QualifiedName,
-        args: Option<&[Pattern]>,
-        value: &CoreExpr,
-        bindings: &mut Vec<CoreStmt>,
-        span: Span,
+        site: EnumPatternSite<'_>,
     ) -> CoreExpr {
+        let EnumPatternSite {
+            pattern_node,
+            path,
+            args,
+            value,
+            bindings,
+            span,
+        } = site;
         let bool_ty = self.bool_type();
         let int_ty = self.int_type();
         let Some((enum_id, variant)) = self.resolve_enum_pattern(ctx, pattern_node, path) else {

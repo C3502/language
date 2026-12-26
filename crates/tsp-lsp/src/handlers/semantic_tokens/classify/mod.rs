@@ -91,20 +91,34 @@ pub(super) struct Classifier<'a, 'c> {
     pub(super) annotation_by_name: HashMap<&'a str, SymbolId>,
 }
 
+/// Inputs for building a [`Classifier`] for one module's token stream.
+pub(super) struct ClassifierInput<'a, 'c> {
+    pub(super) model: &'a SemanticModel,
+    pub(super) expanded: Option<&'a ExpandedModel>,
+    pub(super) cache: &'c ModuleIndexCache,
+    pub(super) index: &'c ModuleIndex<'a>,
+    pub(super) module_id: ModuleId,
+    pub(super) source_id: SourceId,
+    pub(super) is_stdlib_doc: bool,
+    pub(super) path: &'a str,
+    pub(super) text: &'a str,
+    pub(super) tokens: &'a [LexToken],
+}
+
 impl<'a, 'c> Classifier<'a, 'c> {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(
-        model: &'a SemanticModel,
-        expanded: Option<&'a ExpandedModel>,
-        cache: &'c ModuleIndexCache,
-        index: &'c ModuleIndex<'a>,
-        module_id: ModuleId,
-        source_id: SourceId,
-        is_stdlib_doc: bool,
-        path: &'a str,
-        text: &'a str,
-        tokens: &'a [LexToken],
-    ) -> Self {
+    pub(super) fn new(input: ClassifierInput<'a, 'c>) -> Self {
+        let ClassifierInput {
+            model,
+            expanded,
+            cache,
+            index,
+            module_id,
+            source_id,
+            is_stdlib_doc,
+            path,
+            text,
+            tokens,
+        } = input;
         let mut stdlib_type_by_name = HashMap::new();
         let mut stdlib_receiver_by_name = HashMap::new();
         for symbol in model.symbols().iter_symbols() {

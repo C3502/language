@@ -7,20 +7,30 @@ use super::helpers::*;
 use crate::lower::prelude::*;
 use crate::lower::{FnCtx, Lowerer};
 
+/// One assignment expression together with its lowering context.
+pub(super) struct AssignmentSite<'a> {
+    pub(super) ctx: &'a mut FnCtx,
+    pub(super) expr: &'a Expr,
+    pub(super) op: AssignOp,
+    pub(super) left: &'a Expr,
+    pub(super) right: &'a Expr,
+    pub(super) ty: TypeId,
+    pub(super) span: &'a Span,
+}
+
 impl Lowerer<'_> {
     /// Lowers `left op= right`, reading and writing the left-hand location
     /// exactly once.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower_assignment(
-        &mut self,
-        ctx: &mut FnCtx,
-        expr: &Expr,
-        op: AssignOp,
-        left: &Expr,
-        right: &Expr,
-        ty: TypeId,
-        span: &Span,
-    ) -> CoreExpr {
+    pub(super) fn lower_assignment(&mut self, site: AssignmentSite<'_>) -> CoreExpr {
+        let AssignmentSite {
+            ctx,
+            expr,
+            op,
+            left,
+            right,
+            ty,
+            span,
+        } = site;
         let mut stmts = Vec::new();
         let Some(target) = self.lower_lvalue(ctx, left, true, &mut stmts) else {
             return CoreExpr::undefined(ty, *span);

@@ -1,0 +1,276 @@
+//! Declaration checking, function bodies, and declaration symbol lookup.
+
+use tsp_syntax::ast::{Declaration, FunctionDeclaration, Ident, NamespaceItem, QualifiedName};
+
+use super::super::{GeneratorContext, ReturnContext, TypeChecker};
+use super::vars::block_returns;
+use super::BodySpec;
+use crate::ty::arena::TypeId;
+use crate::ty::lower::TypeEnv;
+
+impl<'a> TypeChecker<'a> {
+    // ------------------------------------------------------------------
+    // Declarations and bodies
+    // ------------------------------------------------------------------
+
+    pub(super) fn check_declaration(&mut self, declaration: &Declaration) {
+        match declaration {
+            Declaration::Function(function) => self.check_function_declaration(function),
+            Declaration::Class(class) => self.check_class_declaration(class),
+            Declaration::Interface(interface) => self.check_interface_declaration(interface),
+            Declaration::Namespace(namespace) => {
+                let Some(symbol) = self.namespace_symbol(&namespace.name) else {
+                    return;
+                };
+                let Some(namespace_scope) = self.analysis.symbols.symbol(symbol).namespace_scope
+                else {
+                    return;
+                };
+                let saved_scope = self.module_scope;
+                self.module_scope = namespace_scope;
+                self.push_env(TypeEnv::new(namespace_scope));
+                self.push_locals();
+                for item in &namespace.items {
+                    if let NamespaceItem::Statement(statement) = item {
+                        self.check_statement(statement);
+                    }
+                }
+                self.pop_locals();
+                self.pop_env();
+                self.module_scope = saved_scope;
+            }
+            Declaration::DeclareGlobal(global) => {
+                for statement in &global.statements {
+                    self.check_statement(statement);
+                }
+            }
+            Declaration::Enum(_)
+            | Declaration::TypeBlock(_)
+            | Declaration::Annotation(_)
+            | Declaration::Macro(_) => {}
+        }
+    }
+
+    pub(super) fn check_function_declaration(&mut self, function: &FunctionDeclaration) {
+        let Some(body) = &function.body else {
+            return;
+        };
+        let symbol = function
+            .name
+            .as_ref()
+            .and_then(|name| self.declaration_symbol(name));
+        let base_scope = symbol
+            .map(|symbol| self.symbol_binding_scope(symbol))
+            .unwrap_or_else(|| self.current_env().scope);
+        self.check_body(BodySpec {
+            type_params: &function.type_params,
+            params: &function.params,
+            return_type: function.return_type.as_ref(),
+            body,
+            is_async: function.is_async,
+            is_constructor: false,
+            fixed_body_return: None,
+            base_scope,
+            class_context: None,
+            is_generator: function.is_generator,
+            declared_span: Some(function.span),
+        });
+        if let Some(symbol) = symbol {
+            let callable = self.function_value_type(symbol);
+            self.record_binding(Some(symbol), callable);
+        }
+    }
+
+    /// Checks a function-like body: lowers and binds parameters, checks the
+    /// block, infers or validates the return type, and restores checker state.
+    pub(super) fn check_body(&mut self, spec: BodySpec<'_>) -> TypeId {
+        let saved_classes = match spec.class_context.clone() {
+            Some(context) => std::mem::replace(&mut self.classes, vec![context]),
+            None => std::mem::take(&mut self.classes),
+        };
+        let saved_trailing = self.in_trailing_closure;
+        self.in_trailing_closure = false;
+
+        let scope = if spec.type_params.is_empty() {
+            spec.base_scope
+        } else {
+            self.type_scope_for_params(spec.type_params, spec.base_scope)
+        };
+        let env = TypeEnv::new(scope);
+        self.push_env(env.clone());
+        self.push_locals();
+
+        let this_type = spec.class_context.as_ref().map(|context| context.this_type);
+        for param in spec.params {
+            let mut base = param
+                .ty
+                .as_ref()
+                .map(|ty| self.lower_type_in(ty, &env))
+                .unwrap_or(TypeId::UNKNOWN);
+            if let Some(this_type) = this_type {
+                base = self.replace_this(base, this_type);
+            }
+            let declared = if param.is_rest {
+                base
+            } else if param.is_optional {
+                self.arena_mut().optional(base)
+            } else {
+                base
+            };
+            if let Some(default) = &param.default {
+                self.check_expr(default, Some(declared));
+            }
+            self.bind_binding_pattern(&param.pattern, declared, !param.is_readonly);
+        }
+
+        let annotation = spec.return_type.map(|ty| {
+            let lowered = self.lower_type_in(ty, &env);
+            match this_type {
+                Some(this_type) => self.replace_this(lowered, this_type),
+                None => lowered,
+            }
+        });
+
+        let (declared_return, body_return, generator_context) =
+            if let Some(fixed) = spec.fixed_body_return {
+                (fixed, fixed, None)
+            } else if spec.is_generator {
+                match annotation.and_then(|ty| self.generator_parts(ty)) {
+                    Some((yield_type, return_type)) => (
+                        annotation.unwrap_or(TypeId::UNKNOWN),
+                        return_type,
+                        Some(GeneratorContext {
+                            yield_type,
+                            infer_yield: false,
+                            inferred_yields: Vec::new(),
+                        }),
+                    ),
+                    None => (
+                        annotation.unwrap_or(TypeId::UNKNOWN),
+                        TypeId::UNKNOWN,
+                        Some(GeneratorContext {
+                            yield_type: TypeId::UNKNOWN,
+                            infer_yield: true,
+                            inferred_yields: Vec::new(),
+                        }),
+                    ),
+                }
+            } else {
+                match (spec.is_async, annotation) {
+                    (false, Some(annotation)) => (annotation, annotation, None),
+                    (false, None) => (TypeId::UNKNOWN, TypeId::UNKNOWN, None),
+                    (true, Some(annotation)) if self.is_promise_type(annotation) => {
+                        (annotation, self.unwrap_promise(annotation), None)
+                    }
+                    (true, Some(annotation)) => {
+                        let declared = self.wrap_promise(annotation);
+                        (declared, annotation, None)
+                    }
+                    (true, None) => (TypeId::UNKNOWN, TypeId::UNKNOWN, None),
+                }
+            };
+
+        self.returns.push(ReturnContext {
+            body_return,
+            is_constructor: spec.is_constructor,
+            inferred_returns: Vec::new(),
+            generator: generator_context,
+        });
+
+        self.check_block(spec.body);
+        let context = self.returns.pop().expect("return context");
+        let final_return = if let Some(generator) = context.generator.as_ref() {
+            let yielded = if generator.inferred_yields.is_empty() {
+                generator.yield_type
+            } else {
+                self.arena_mut().union(&generator.inferred_yields)
+            };
+            let returned = if context.inferred_returns.is_empty() {
+                if body_return == TypeId::UNKNOWN {
+                    TypeId::VOID
+                } else {
+                    body_return
+                }
+            } else {
+                self.arena_mut().union(&context.inferred_returns)
+            };
+            self.generator_type(yielded, returned)
+        } else if body_return == TypeId::UNKNOWN {
+            let result = if context.inferred_returns.is_empty() {
+                TypeId::VOID
+            } else {
+                self.arena_mut().union(&context.inferred_returns)
+            };
+            if spec.is_async {
+                self.wrap_promise(result)
+            } else {
+                result
+            }
+        } else {
+            if !spec.is_constructor
+                && body_return != TypeId::VOID
+                && !self.accepts_no_return(body_return)
+                && !block_returns(spec.body)
+            {
+                let wanted = self.display(body_return);
+                self.error(
+                    "E3063",
+                    format!("not all code paths return a value of type `{wanted}`"),
+                    spec.body.span,
+                );
+            }
+            declared_return
+        };
+
+        self.pop_locals();
+        self.pop_env();
+        self.classes = saved_classes;
+        self.in_trailing_closure = saved_trailing;
+        if spec.is_generator {
+            if let Some(span) = spec.declared_span {
+                self.generator_return_types
+                    .insert((self.module, span), final_return);
+            }
+        }
+        final_return
+    }
+
+    /// Resolves a declaration name to its symbol, falling back to scope lookup
+    /// for later overloads whose name span is not the symbol's declaration span.
+    pub(super) fn declaration_symbol(&self, name: &Ident) -> Option<crate::symbol::SymbolId> {
+        self.symbol_at(name.span)
+            .or_else(|| {
+                self.analysis
+                    .symbols
+                    .lookup_value(self.module_scope, &name.name)
+            })
+            .or_else(|| {
+                self.analysis
+                    .symbols
+                    .lookup_type(self.module_scope, &name.name)
+            })
+    }
+
+    pub(super) fn namespace_symbol(&self, name: &QualifiedName) -> Option<crate::symbol::SymbolId> {
+        let first = name.parts.first()?;
+        let mut symbol = self
+            .symbol_at(first.span)
+            .or_else(|| {
+                self.analysis
+                    .symbols
+                    .lookup_value(self.module_scope, &first.name)
+            })
+            .or_else(|| {
+                self.analysis
+                    .symbols
+                    .lookup_type(self.module_scope, &first.name)
+            })?;
+        for part in name.parts.iter().skip(1) {
+            symbol = self
+                .analysis
+                .symbols
+                .lookup_member_in_namespace(symbol, &part.name)?;
+        }
+        Some(symbol)
+    }
+}

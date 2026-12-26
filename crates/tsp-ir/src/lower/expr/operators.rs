@@ -7,6 +7,39 @@ use super::helpers::*;
 use crate::lower::prelude::*;
 use crate::lower::{FnCtx, Lowerer};
 
+/// One update expression together with its lowering context.
+pub(super) struct UpdateSite<'a> {
+    pub(super) ctx: &'a mut FnCtx,
+    pub(super) expr: &'a Expr,
+    pub(super) op: UpdateOp,
+    pub(super) prefix: bool,
+    pub(super) operand: &'a Expr,
+    pub(super) ty: TypeId,
+    pub(super) span: &'a Span,
+}
+
+/// One binary expression together with its lowering context.
+pub(super) struct BinarySite<'a> {
+    pub(super) ctx: &'a mut FnCtx,
+    pub(super) expr: &'a Expr,
+    pub(super) op: BinaryOp,
+    pub(super) left: &'a Expr,
+    pub(super) right: &'a Expr,
+    pub(super) ty: TypeId,
+    pub(super) span: &'a Span,
+}
+
+/// One protocol-dispatched binary operation with already-lowered operands.
+struct ProtocolBinarySite<'a> {
+    ctx: &'a mut FnCtx,
+    op: BinaryOp,
+    method: String,
+    left: CoreExpr,
+    right: CoreExpr,
+    ty: TypeId,
+    span: &'a Span,
+}
+
 impl Lowerer<'_> {
     // ------------------------------------------------------------------
     // Unary, update, binary, and assignment operators
@@ -78,17 +111,16 @@ impl Lowerer<'_> {
     }
 
     /// Lowers `x++`/`--x` into read-modify-write over the left-hand location.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower_update(
-        &mut self,
-        ctx: &mut FnCtx,
-        expr: &Expr,
-        op: UpdateOp,
-        prefix: bool,
-        operand: &Expr,
-        ty: TypeId,
-        span: &Span,
-    ) -> CoreExpr {
+    pub(super) fn lower_update(&mut self, site: UpdateSite<'_>) -> CoreExpr {
+        let UpdateSite {
+            ctx,
+            expr,
+            op,
+            prefix,
+            operand,
+            ty,
+            span,
+        } = site;
         let mut stmts = Vec::new();
         let Some(target) = self.lower_lvalue(ctx, operand, true, &mut stmts) else {
             return CoreExpr::undefined(ty, *span);
@@ -168,21 +200,28 @@ impl Lowerer<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower_binary(
-        &mut self,
-        ctx: &mut FnCtx,
-        expr: &Expr,
-        op: BinaryOp,
-        left: &Expr,
-        right: &Expr,
-        ty: TypeId,
-        span: &Span,
-    ) -> CoreExpr {
+    pub(super) fn lower_binary(&mut self, site: BinarySite<'_>) -> CoreExpr {
+        let BinarySite {
+            ctx,
+            expr,
+            op,
+            left,
+            right,
+            ty,
+            span,
+        } = site;
         let left_value = self.lower_expr(ctx, left);
         let right_value = self.lower_expr(ctx, right);
         if let Some(method) = self.operator_protocol_method(ctx.module, expr) {
-            return self.lower_protocol_binary(ctx, op, method, left_value, right_value, ty, span);
+            return self.lower_protocol_binary(ProtocolBinarySite {
+                ctx,
+                op,
+                method,
+                left: left_value,
+                right: right_value,
+                ty,
+                span,
+            });
         }
         let left_ty = effective_type(
             left_value.ty,
@@ -207,17 +246,16 @@ impl Lowerer<'_> {
     }
 
     /// Lowers a binary operator dispatched to a fixed `std/operator` protocol.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower_protocol_binary(
-        &mut self,
-        ctx: &mut FnCtx,
-        op: BinaryOp,
-        method: String,
-        left: CoreExpr,
-        right: CoreExpr,
-        ty: TypeId,
-        span: &Span,
-    ) -> CoreExpr {
+    fn lower_protocol_binary(&mut self, site: ProtocolBinarySite<'_>) -> CoreExpr {
+        let ProtocolBinarySite {
+            ctx,
+            op,
+            method,
+            left,
+            right,
+            ty,
+            span,
+        } = site;
         let bool_ty = self.bool_type();
         if method == "equals" {
             let call = CoreExpr {

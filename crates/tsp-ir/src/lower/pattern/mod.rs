@@ -9,6 +9,26 @@
 use super::prelude::*;
 use super::{FnCtx, Lowerer};
 
+/// One identifier or type pattern binding site.
+struct PatternBindingSite<'a> {
+    pattern_node: tsp_syntax::ast::NodeId,
+    name_span: Span,
+    name: &'a str,
+    mutable: bool,
+    value: CoreExpr,
+    bindings: &'a mut Vec<CoreStmt>,
+}
+
+/// One enum pattern together with its lowering context.
+pub(super) struct EnumPatternSite<'a> {
+    pub(super) pattern_node: tsp_syntax::ast::NodeId,
+    pub(super) path: &'a QualifiedName,
+    pub(super) args: Option<&'a [Pattern]>,
+    pub(super) value: &'a CoreExpr,
+    pub(super) bindings: &'a mut Vec<CoreStmt>,
+    pub(super) span: Span,
+}
+
 impl Lowerer<'_> {
     /// Lowers a top-level pattern test. When `allow_bindings` is true, the
     /// binding `let`s are appended to `bindings`; otherwise they are embedded
@@ -55,12 +75,14 @@ impl Lowerer<'_> {
             PatternKind::Ident { is_mutable, name } => {
                 self.bind_pattern_ident(
                     ctx,
-                    pattern.id,
-                    name.span,
-                    &name.name,
-                    *is_mutable,
-                    value.clone(),
-                    bindings,
+                    PatternBindingSite {
+                        pattern_node: pattern.id,
+                        name_span: name.span,
+                        name: &name.name,
+                        mutable: *is_mutable,
+                        value: value.clone(),
+                        bindings,
+                    },
                 );
                 CoreExpr::boolean(true, bool_ty, span)
             }
@@ -80,12 +102,14 @@ impl Lowerer<'_> {
                 };
                 self.bind_pattern_ident(
                     ctx,
-                    pattern.id,
-                    name.span,
-                    &name.name,
-                    *is_mutable,
-                    value.clone(),
-                    bindings,
+                    PatternBindingSite {
+                        pattern_node: pattern.id,
+                        name_span: name.span,
+                        name: &name.name,
+                        mutable: *is_mutable,
+                        value: value.clone(),
+                        bindings,
+                    },
                 );
                 test
             }
@@ -111,29 +135,29 @@ impl Lowerer<'_> {
             }
             PatternKind::Enum { path, args } => self.lower_enum_pattern(
                 ctx,
-                pattern.id,
-                path,
-                args.as_deref(),
-                value,
-                bindings,
-                span,
+                EnumPatternSite {
+                    pattern_node: pattern.id,
+                    path,
+                    args: args.as_deref(),
+                    value,
+                    bindings,
+                    span,
+                },
             ),
             PatternKind::Or(alternatives) => self.lower_or_pattern(ctx, alternatives, value, span),
         }
     }
 
     /// Declares one binding local for a matched identifier or type pattern.
-    #[allow(clippy::too_many_arguments)]
-    fn bind_pattern_ident(
-        &mut self,
-        ctx: &mut FnCtx,
-        pattern_node: tsp_syntax::ast::NodeId,
-        name_span: Span,
-        name: &str,
-        mutable: bool,
-        value: CoreExpr,
-        bindings: &mut Vec<CoreStmt>,
-    ) {
+    fn bind_pattern_ident(&mut self, ctx: &mut FnCtx, site: PatternBindingSite<'_>) {
+        let PatternBindingSite {
+            pattern_node,
+            name_span,
+            name,
+            mutable,
+            value,
+            bindings,
+        } = site;
         // Name analysis records the resolved symbol against the pattern node.
         // Alias alternatives in an or-pattern share the same symbol so each
         // alternative writes the same local slot.

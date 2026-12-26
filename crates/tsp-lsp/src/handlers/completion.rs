@@ -168,18 +168,18 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
         lexical_completions(model, expanded, &path, module_id, &prefix_lower, range);
 
     if !prefix.is_empty() {
-        auto_import_completions(
+        auto_import_completions(AutoImportRequest {
             workspace,
             uri,
-            &path,
-            &text,
-            &line_index,
-            &ast,
-            &prefix_lower,
+            path: &path,
+            text: &text,
+            line_index: &line_index,
+            ast: &ast,
+            prefix_lower: &prefix_lower,
             range,
-            &mut visible,
-            &mut items,
-        );
+            visible: &mut visible,
+            items: &mut items,
+        });
     }
     completion_list(items)
 }
@@ -520,19 +520,33 @@ fn lexical_completions(
     (items, seen)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn auto_import_completions(
-    workspace: &mut Workspace,
-    uri: &str,
-    path: &str,
-    text: &str,
-    line_index: &LineIndex,
-    ast: &SourceFile,
-    prefix_lower: &str,
+/// Inputs for appending auto-import completion items.
+struct AutoImportRequest<'a> {
+    workspace: &'a mut Workspace,
+    uri: &'a str,
+    path: &'a str,
+    text: &'a str,
+    line_index: &'a LineIndex,
+    ast: &'a SourceFile,
+    prefix_lower: &'a str,
     range: Range,
-    visible: &mut HashSet<String>,
-    items: &mut Vec<Value>,
-) {
+    visible: &'a mut HashSet<String>,
+    items: &'a mut Vec<Value>,
+}
+
+fn auto_import_completions(request: AutoImportRequest<'_>) {
+    let AutoImportRequest {
+        workspace,
+        uri,
+        path,
+        text,
+        line_index,
+        ast,
+        prefix_lower,
+        range,
+        visible,
+        items,
+    } = request;
     for (name, candidates) in code_action::stdlib_exports() {
         if visible.contains(name) || !matches_prefix(name, prefix_lower) {
             continue;

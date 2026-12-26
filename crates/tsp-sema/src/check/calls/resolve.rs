@@ -1,0 +1,460 @@
+//! Callee resolution for identifiers, members, constructors, and `super`.
+
+use tsp_diagnostics::Span;
+use tsp_syntax::ast::{ClassDeclaration, Expr, ExprKind, Ident};
+
+use super::super::{DeclRef, TypeChecker};
+use crate::symbol::{SymbolId, SymbolKind};
+use crate::ty::arena::{Type, TypeId};
+
+use super::{
+    CallKind, CalleeLookup, CalleeResolution, Candidate, ConstructorArgs, GenericSpec, ParamSpec,
+};
+
+impl<'a> TypeChecker<'a> {
+    pub(super) fn resolve_callee(&mut self, callee: &Expr, is_new: bool) -> CalleeResolution {
+        match &callee.kind {
+            ExprKind::Paren(inner) => self.resolve_callee(inner, is_new),
+            ExprKind::Ident(ident) => {
+                let label = ident.name.clone();
+                let lookup = self.resolve_ident_callee(callee, ident, is_new);
+                CalleeResolution {
+                    lookup,
+                    optional_result: false,
+                    is_super: false,
+                    label,
+                }
+            }
+            ExprKind::Super => {
+                let lookup = self.resolve_super_constructor(callee.span);
+                CalleeResolution {
+                    lookup,
+                    optional_result: false,
+                    is_super: true,
+                    label: "super".to_string(),
+                }
+            }
+            ExprKind::Member {
+                object,
+                property,
+                optional,
+            } => self.resolve_member_callee(callee, object, property, *optional, is_new),
+            _ => {
+                let ty = self.synth_expr(callee);
+                let lookup = self.candidates_from_value_type(ty, is_new, callee.span);
+                let label = if ty == TypeId::UNKNOWN {
+                    "expression".to_string()
+                } else {
+                    self.display(ty)
+                };
+                CalleeResolution {
+                    lookup,
+                    optional_result: false,
+                    is_super: false,
+                    label,
+                }
+            }
+        }
+    }
+
+    pub(super) fn resolve_ident_callee(
+        &mut self,
+        callee: &Expr,
+        ident: &Ident,
+        is_new: bool,
+    ) -> CalleeLookup {
+        if let Some(symbol) = self.resolve_ident_symbol(callee.id, ident) {
+            if let Some(binding) = self.local_by_symbol(symbol) {
+                return self.candidates_from_value_type(binding.ty, is_new, callee.span);
+            }
+            return self.callee_from_symbol(symbol, is_new, callee.span);
+        }
+        if let Some(binding) = self.lookup_local(&ident.name) {
+            return self.candidates_from_value_type(binding.ty, is_new, callee.span);
+        }
+        CalleeLookup::Unknown
+    }
+
+    pub(super) fn callee_from_symbol(
+        &mut self,
+        symbol: SymbolId,
+        is_new: bool,
+        span: Span,
+    ) -> CalleeLookup {
+        let info = self.analysis.symbols.symbol(symbol).clone();
+        match info.kind {
+            SymbolKind::Function => self.function_candidates(symbol),
+            SymbolKind::Class => {
+                self.constructor_candidates(symbol, ConstructorArgs::Infer, false, span)
+            }
+            SymbolKind::Interface => {
+                let nominal = self.declared_nominal(symbol);
+                self.candidates_from_value_type(nominal, is_new, span)
+            }
+            SymbolKind::Variable(_) | SymbolKind::Parameter => {
+                if let Some(binding) = self.local_by_symbol(symbol) {
+                    return self.candidates_from_value_type(binding.ty, is_new, span);
+                }
+                let ty = self.symbol_value_type(symbol);
+                self.candidates_from_value_type(ty, is_new, span)
+            }
+            SymbolKind::Enum | SymbolKind::Namespace => {
+                let ty = self.symbol_value_type(symbol);
+                CalleeLookup::NotCallable(ty)
+            }
+            _ => CalleeLookup::Unknown,
+        }
+    }
+
+    pub(super) fn resolve_super_constructor(&mut self, span: Span) -> CalleeLookup {
+        let Some(context) = self.classes.last().cloned() else {
+            self.error(
+                "E3051",
+                "`super` is only available inside a derived class member",
+                span,
+            );
+            return CalleeLookup::Rejected;
+        };
+        let Some(super_type) = context.super_type else {
+            self.error(
+                "E3051",
+                "`super` is only available inside a derived class member",
+                span,
+            );
+            return CalleeLookup::Rejected;
+        };
+        match self.arena().get(super_type).clone() {
+            Type::Nominal { symbol, args } => {
+                self.constructor_candidates(symbol, ConstructorArgs::Known(args), true, span)
+            }
+            Type::ConstructorOf(symbol) => {
+                self.constructor_candidates(symbol, ConstructorArgs::Known(Vec::new()), true, span)
+            }
+            _ => CalleeLookup::Unknown,
+        }
+    }
+
+    pub(super) fn resolve_member_callee(
+        &mut self,
+        callee: &Expr,
+        object: &Expr,
+        property: &Ident,
+        optional: bool,
+        is_new: bool,
+    ) -> CalleeResolution {
+        let label = property.name.clone();
+        let namespace_symbol = self.resolve_namespace_member(callee, object, property);
+        if let Some(symbol) = namespace_symbol {
+            if let Some(parent) = self.object_symbol_of_expr(object) {
+                if self.world.registry.class(parent).is_some() {
+                    if let Some(lookup) = self.static_member_callee(parent, property, is_new) {
+                        return CalleeResolution {
+                            lookup,
+                            optional_result: false,
+                            is_super: false,
+                            label,
+                        };
+                    }
+                }
+                if let Some(enum_info) = self.world.registry.enumeration(parent).cloned() {
+                    if enum_info.is_tagged {
+                        if let Some(variant) =
+                            enum_info.variants.iter().find(|v| v.name == property.name)
+                        {
+                            let generics: Vec<GenericSpec> = enum_info
+                                .type_params
+                                .iter()
+                                .map(|tp| GenericSpec {
+                                    symbol: Some(tp.symbol),
+                                    constraint: tp.constraint,
+                                    default: tp.default,
+                                })
+                                .collect();
+                            let type_param_types: Vec<TypeId> = enum_info
+                                .type_params
+                                .iter()
+                                .map(|tp| {
+                                    self.arena_mut().intern(Type::TypeParam {
+                                        symbol: tp.symbol,
+                                        name: tp.name.clone(),
+                                    })
+                                })
+                                .collect();
+                            let return_type = self.arena_mut().nominal(parent, type_param_types);
+                            let params: Vec<ParamSpec> = variant
+                                .payload
+                                .iter()
+                                .map(|&ty| ParamSpec {
+                                    ty,
+                                    is_optional: false,
+                                    is_rest: false,
+                                })
+                                .collect();
+                            let candidate = Candidate {
+                                kind: CallKind::Callable,
+                                params,
+                                return_type,
+                                is_constructor: false,
+                                declared_generics: generics.len(),
+                                generics,
+                            };
+                            return CalleeResolution {
+                                lookup: CalleeLookup::Candidates(vec![candidate]),
+                                optional_result: false,
+                                is_super: false,
+                                label,
+                            };
+                        }
+                    }
+                }
+                let lookup = self.callee_from_symbol(symbol, is_new, callee.span);
+                if !matches!(lookup, CalleeLookup::Unknown) {
+                    return CalleeResolution {
+                        lookup,
+                        optional_result: false,
+                        is_super: false,
+                        label,
+                    };
+                }
+            }
+        }
+
+        let (receiver_ty, optional_result, is_super) = if matches!(object.kind, ExprKind::Super) {
+            let Some(context) = self.classes.last().cloned() else {
+                self.error(
+                    "E3051",
+                    "`super` is only available inside a derived class member",
+                    object.span,
+                );
+                return CalleeResolution {
+                    lookup: CalleeLookup::Rejected,
+                    optional_result: false,
+                    is_super: false,
+                    label,
+                };
+            };
+            let Some(super_type) = context.super_type else {
+                self.error(
+                    "E3051",
+                    "`super` is only available inside a derived class member",
+                    object.span,
+                );
+                return CalleeResolution {
+                    lookup: CalleeLookup::Rejected,
+                    optional_result: false,
+                    is_super: false,
+                    label,
+                };
+            };
+            (super_type, false, true)
+        } else {
+            let mut object_ty = self.synth_expr(object);
+            let mut nullable_result = false;
+            if optional {
+                let stripped = self.strip_nullish(object_ty);
+                nullable_result = stripped != object_ty;
+                object_ty = stripped;
+            } else if self.is_nullish_union(object_ty) {
+                let display = self.display(object_ty);
+                self.error(
+                    "E3043",
+                    format!(
+                        "object of type `{display}` may be null or undefined; use optional chaining"
+                    ),
+                    object.span,
+                );
+                return CalleeResolution {
+                    lookup: CalleeLookup::Rejected,
+                    optional_result: false,
+                    is_super: false,
+                    label,
+                };
+            }
+            if object_ty == TypeId::ERROR || object_ty == TypeId::UNKNOWN {
+                return CalleeResolution {
+                    lookup: CalleeLookup::Unknown,
+                    optional_result: nullable_result,
+                    is_super: false,
+                    label,
+                };
+            }
+            (object_ty, nullable_result, false)
+        };
+
+        let static_access = matches!(
+            self.arena().get(receiver_ty),
+            Type::ConstructorOf(_) | Type::Namespace(_)
+        );
+        let Some(found) = self.lookup_member(receiver_ty, &property.name, static_access) else {
+            let display = self.display(receiver_ty);
+            self.error(
+                "E3043",
+                format!(
+                    "property `{}` does not exist on type `{display}`",
+                    property.name
+                ),
+                property.span,
+            );
+            return CalleeResolution {
+                lookup: CalleeLookup::Rejected,
+                optional_result,
+                is_super,
+                label,
+            };
+        };
+        if !self.check_member_access(found.owner, found.sig.access, property.span) {
+            return CalleeResolution {
+                lookup: CalleeLookup::Rejected,
+                optional_result,
+                is_super,
+                label,
+            };
+        }
+        let owner_args = self.owner_args_for_receiver(receiver_ty, found.owner);
+        let candidates = self.collect_method_candidates(
+            found.owner,
+            owner_args,
+            receiver_ty,
+            &property.name,
+            static_access,
+        );
+        if candidates.is_empty() {
+            let lookup = self.candidates_from_value_type(found.ty, is_new, callee.span);
+            return CalleeResolution {
+                lookup,
+                optional_result,
+                is_super,
+                label,
+            };
+        }
+        self.record_expr(callee, found.ty);
+        CalleeResolution {
+            lookup: CalleeLookup::Candidates(candidates),
+            optional_result,
+            is_super,
+            label,
+        }
+    }
+
+    pub(super) fn static_member_callee(
+        &mut self,
+        class_symbol: SymbolId,
+        property: &Ident,
+        is_new: bool,
+    ) -> Option<CalleeLookup> {
+        let static_receiver = self.arena_mut().intern(Type::ConstructorOf(class_symbol));
+        let found = self.lookup_member(static_receiver, &property.name, true)?;
+        if !self.check_member_access(found.owner, found.sig.access, property.span) {
+            return Some(CalleeLookup::Rejected);
+        }
+        let owner_args = self.owner_args_for_receiver(static_receiver, found.owner);
+        let candidates = self.collect_method_candidates(
+            found.owner,
+            owner_args,
+            static_receiver,
+            &property.name,
+            true,
+        );
+        if candidates.is_empty() {
+            return Some(self.candidates_from_value_type(found.ty, is_new, property.span));
+        }
+        Some(CalleeLookup::Candidates(candidates))
+    }
+
+    pub(super) fn class_decl(&self, symbol: SymbolId) -> Option<&'a ClassDeclaration> {
+        let info = self.analysis.symbols.symbol(symbol);
+        let node = info.decl_node?;
+        match self.decls.get(&(info.module, node))? {
+            DeclRef::Class(class) => Some(*class),
+            _ => None,
+        }
+    }
+
+    /// Finds the type arguments this receiver supplies for `owner`.
+    pub(super) fn owner_args_for_receiver(
+        &mut self,
+        receiver_ty: TypeId,
+        owner: SymbolId,
+    ) -> Vec<TypeId> {
+        match self.arena().get(receiver_ty).clone() {
+            Type::Nominal { symbol, args } => {
+                if symbol == owner {
+                    return args;
+                }
+                if self.world.registry.class(symbol).is_some() {
+                    for (class_symbol, class_args) in
+                        self.class_chain_with_args(symbol, args.clone())
+                    {
+                        if class_symbol == owner {
+                            return class_args;
+                        }
+                        let Some(info) = self.world.registry.class(class_symbol).cloned() else {
+                            continue;
+                        };
+                        let subst = self.nominal_subst(class_symbol, &class_args);
+                        for implemented in info.implements {
+                            let substituted = self.substitute_type(implemented, &subst);
+                            let Some((interface, interface_args)) = self.nominal_parts(substituted)
+                            else {
+                                continue;
+                            };
+                            for (candidate, candidate_args) in
+                                self.interface_closure_with_args(interface, interface_args)
+                            {
+                                if candidate == owner {
+                                    return candidate_args;
+                                }
+                            }
+                        }
+                    }
+                    Vec::new()
+                } else if self.world.registry.interface(symbol).is_some() {
+                    for (interface, interface_args) in
+                        self.interface_closure_with_args(symbol, args)
+                    {
+                        if interface == owner {
+                            return interface_args;
+                        }
+                    }
+                    Vec::new()
+                } else {
+                    Vec::new()
+                }
+            }
+            Type::ConstructorOf(symbol) | Type::Namespace(symbol) => {
+                let params = self
+                    .world
+                    .registry
+                    .type_params(symbol)
+                    .unwrap_or(&[])
+                    .to_vec();
+                let mut args = Vec::with_capacity(params.len());
+                for param in &params {
+                    args.push(self.arena_mut().intern(Type::TypeParam {
+                        symbol: param.symbol,
+                        name: param.name.clone(),
+                    }));
+                }
+                if symbol == owner {
+                    return args;
+                }
+                for (class_symbol, class_args) in self.class_chain_with_args(symbol, args) {
+                    if class_symbol == owner {
+                        return class_args;
+                    }
+                }
+                Vec::new()
+            }
+            Type::Intersection(members) => {
+                for member in members {
+                    let args = self.owner_args_for_receiver(member, owner);
+                    if !args.is_empty() {
+                        return args;
+                    }
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+}

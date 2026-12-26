@@ -44,6 +44,18 @@ impl TypeParamInfo {
     }
 }
 
+/// Description of one declared member before it is merged into a scope.
+#[derive(Copy, Clone, Debug)]
+struct MemberSpec {
+    ty: TypeId,
+    readonly: bool,
+    optional: bool,
+    is_static: bool,
+    access: AccessModifier,
+    is_abstract: bool,
+    has_default: bool,
+}
+
 /// Signature of one class or interface member.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberSig {
@@ -56,24 +68,16 @@ pub struct MemberSig {
     pub has_default: bool,
 }
 
-impl MemberSig {
-    fn new(
-        ty: TypeId,
-        is_readonly: bool,
-        is_optional: bool,
-        is_static: bool,
-        access: AccessModifier,
-        is_abstract: bool,
-        has_default: bool,
-    ) -> Self {
+impl From<MemberSpec> for MemberSig {
+    fn from(spec: MemberSpec) -> Self {
         Self {
-            ty,
-            is_readonly,
-            is_optional,
-            is_static,
-            access,
-            is_abstract,
-            has_default,
+            ty: spec.ty,
+            is_readonly: spec.readonly,
+            is_optional: spec.optional,
+            is_static: spec.is_static,
+            access: spec.access,
+            is_abstract: spec.is_abstract,
+            has_default: spec.has_default,
         }
     }
 }
@@ -391,13 +395,15 @@ impl<'a> TypeLowerer<'a> {
                     self.add_member(
                         &mut members,
                         &name.name,
-                        ty,
-                        *is_readonly,
-                        *is_optional,
-                        *is_static,
-                        access.unwrap_or(AccessModifier::Public),
-                        *is_abstract,
-                        false,
+                        MemberSpec {
+                            ty,
+                            readonly: *is_readonly,
+                            optional: *is_optional,
+                            is_static: *is_static,
+                            access: access.unwrap_or(AccessModifier::Public),
+                            is_abstract: *is_abstract,
+                            has_default: false,
+                        },
                     );
                 }
                 ClassMember::Method {
@@ -423,13 +429,15 @@ impl<'a> TypeLowerer<'a> {
                     self.add_member(
                         &mut members,
                         &name.name,
-                        sig,
-                        false,
-                        *is_optional,
-                        *is_static,
-                        access.unwrap_or(AccessModifier::Public),
-                        *is_abstract,
-                        false,
+                        MemberSpec {
+                            ty: sig,
+                            readonly: false,
+                            optional: *is_optional,
+                            is_static: *is_static,
+                            access: access.unwrap_or(AccessModifier::Public),
+                            is_abstract: *is_abstract,
+                            has_default: false,
+                        },
                     );
                 }
                 ClassMember::Getter {
@@ -444,13 +452,15 @@ impl<'a> TypeLowerer<'a> {
                     self.add_member(
                         &mut members,
                         &name.name,
-                        ty,
-                        true,
-                        false,
-                        *is_static,
-                        access.unwrap_or(AccessModifier::Public),
-                        *is_abstract,
-                        false,
+                        MemberSpec {
+                            ty,
+                            readonly: true,
+                            optional: false,
+                            is_static: *is_static,
+                            access: access.unwrap_or(AccessModifier::Public),
+                            is_abstract: *is_abstract,
+                            has_default: false,
+                        },
                     );
                 }
                 ClassMember::Setter {
@@ -465,13 +475,15 @@ impl<'a> TypeLowerer<'a> {
                     self.add_member(
                         &mut members,
                         &name.name,
-                        ty,
-                        false,
-                        false,
-                        *is_static,
-                        access.unwrap_or(AccessModifier::Public),
-                        *is_abstract,
-                        false,
+                        MemberSpec {
+                            ty,
+                            readonly: false,
+                            optional: false,
+                            is_static: *is_static,
+                            access: access.unwrap_or(AccessModifier::Public),
+                            is_abstract: *is_abstract,
+                            has_default: false,
+                        },
                     );
                 }
                 ClassMember::Constructor { access, params, .. } => {
@@ -489,13 +501,15 @@ impl<'a> TypeLowerer<'a> {
                         self.add_member(
                             &mut members,
                             &name.name,
-                            ty,
-                            param.is_readonly,
-                            param.is_optional,
-                            false,
-                            param.access.unwrap_or(AccessModifier::Public),
-                            false,
-                            false,
+                            MemberSpec {
+                                ty,
+                                readonly: param.is_readonly,
+                                optional: param.is_optional,
+                                is_static: false,
+                                access: param.access.unwrap_or(AccessModifier::Public),
+                                is_abstract: false,
+                                has_default: false,
+                            },
                         );
                     }
                 }
@@ -530,13 +544,15 @@ impl<'a> TypeLowerer<'a> {
                     self.add_member(
                         &mut members,
                         &name.name,
-                        ty,
-                        *is_readonly,
-                        *is_optional,
-                        false,
-                        AccessModifier::Public,
-                        true,
-                        false,
+                        MemberSpec {
+                            ty,
+                            readonly: *is_readonly,
+                            optional: *is_optional,
+                            is_static: false,
+                            access: AccessModifier::Public,
+                            is_abstract: true,
+                            has_default: false,
+                        },
                     );
                 }
                 InterfaceMember::Method {
@@ -559,13 +575,15 @@ impl<'a> TypeLowerer<'a> {
                     self.add_member(
                         &mut members,
                         &name.name,
-                        sig,
-                        false,
-                        *is_optional,
-                        false,
-                        AccessModifier::Public,
-                        !*is_default,
-                        *is_default,
+                        MemberSpec {
+                            ty: sig,
+                            readonly: false,
+                            optional: *is_optional,
+                            is_static: false,
+                            access: AccessModifier::Public,
+                            is_abstract: !*is_default,
+                            has_default: *is_default,
+                        },
                     );
                 }
                 InterfaceMember::Getter {
@@ -578,13 +596,15 @@ impl<'a> TypeLowerer<'a> {
                     self.add_member(
                         &mut members,
                         &name.name,
-                        ty,
-                        true,
-                        false,
-                        false,
-                        AccessModifier::Public,
-                        !*is_default,
-                        *is_default,
+                        MemberSpec {
+                            ty,
+                            readonly: true,
+                            optional: false,
+                            is_static: false,
+                            access: AccessModifier::Public,
+                            is_abstract: !*is_default,
+                            has_default: *is_default,
+                        },
                     );
                 }
                 InterfaceMember::Setter {
@@ -597,13 +617,15 @@ impl<'a> TypeLowerer<'a> {
                     self.add_member(
                         &mut members,
                         &name.name,
-                        ty,
-                        false,
-                        false,
-                        false,
-                        AccessModifier::Public,
-                        !*is_default,
-                        *is_default,
+                        MemberSpec {
+                            ty,
+                            readonly: false,
+                            optional: false,
+                            is_static: false,
+                            access: AccessModifier::Public,
+                            is_abstract: !*is_default,
+                            has_default: *is_default,
+                        },
                     );
                 }
                 InterfaceMember::CallSignature {
@@ -800,28 +822,13 @@ impl<'a> TypeLowerer<'a> {
         let lowered = self.lower_or_unknown(param.ty.as_ref(), env);
         self.optional(lowered, param.is_optional)
     }
-    #[allow(clippy::too_many_arguments)]
     fn add_member(
         &mut self,
         members: &mut HashMap<String, MemberSig>,
         name: &str,
-        ty: TypeId,
-        readonly: bool,
-        optional: bool,
-        is_static: bool,
-        access: AccessModifier,
-        is_abstract: bool,
-        has_default: bool,
+        spec: MemberSpec,
     ) {
-        let sig = MemberSig::new(
-            ty,
-            readonly,
-            optional,
-            is_static,
-            access,
-            is_abstract,
-            has_default,
-        );
+        let sig = MemberSig::from(spec);
         let Some(existing) = members.get_mut(name) else {
             members.insert(name.to_string(), sig);
             return;
@@ -829,8 +836,8 @@ impl<'a> TypeLowerer<'a> {
         // Getter/setter pairs merge into one readable+writable property.
         if existing.is_readonly != sig.is_readonly {
             existing.is_readonly = false;
-            existing.is_abstract &= is_abstract;
-            existing.has_default |= has_default;
+            existing.is_abstract &= spec.is_abstract;
+            existing.has_default |= spec.has_default;
             return;
         }
         let previous = existing.ty;

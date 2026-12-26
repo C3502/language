@@ -1,0 +1,311 @@
+//! Parameter and generic signature lowering, completion, and substitution.
+
+use std::collections::{HashMap, HashSet};
+
+use tsp_diagnostics::Span;
+use tsp_syntax::ast::{
+    ClassMember, Expr, ExprKind, InterfaceMember, LiteralKind, Parameter, TypeNode, TypeParameter,
+};
+
+use super::super::{DeclRef, TypeChecker};
+use crate::symbol::SymbolId;
+use crate::ty::arena::TypeId;
+use crate::ty::lower::TypeEnv;
+
+use super::{CallCompletion, Candidate, GenericSpec, ParamRef, ParamSpec};
+
+impl<'a> TypeChecker<'a> {
+    pub(super) fn parameter_specs(
+        &mut self,
+        params: &[Parameter],
+        env: &TypeEnv,
+        this_type: Option<TypeId>,
+    ) -> Vec<ParamSpec> {
+        let mut specs = Vec::with_capacity(params.len());
+        for param in params {
+            let base = match &param.ty {
+                Some(ty) => self.lower_type_in(ty, env),
+                None => TypeId::UNKNOWN,
+            };
+            let mut ty = match this_type {
+                Some(receiver) => self.replace_this(base, receiver),
+                None => base,
+            };
+            if param.is_rest {
+                specs.push(ParamSpec {
+                    ty,
+                    is_optional: false,
+                    is_rest: true,
+                });
+                continue;
+            }
+            if param.is_optional {
+                ty = self.arena_mut().optional(ty);
+            }
+            specs.push(ParamSpec {
+                ty,
+                is_optional: param.is_optional || param.default.is_some(),
+                is_rest: false,
+            });
+        }
+        specs
+    }
+
+    pub(super) fn lower_return_type(
+        &mut self,
+        ty: Option<&TypeNode>,
+        is_async: bool,
+        env: &TypeEnv,
+        this_type: Option<TypeId>,
+    ) -> TypeId {
+        let mut return_type = match ty {
+            Some(node) => self.lower_type_in(node, env),
+            None => TypeId::UNKNOWN,
+        };
+        if let Some(receiver) = this_type {
+            return_type = self.replace_this(return_type, receiver);
+        }
+        if is_async && !self.is_promise_type(return_type) {
+            return_type = self.wrap_promise(return_type);
+        }
+        return_type
+    }
+
+    pub(super) fn lower_generics(
+        &mut self,
+        params: &[TypeParameter],
+        env: &TypeEnv,
+    ) -> Vec<GenericSpec> {
+        let mut specs = Vec::with_capacity(params.len());
+        for param in params {
+            let symbol = self.world.span_symbols.get(&param.name.span).copied();
+            let constraint = param
+                .constraint
+                .as_ref()
+                .map(|ty| self.lower_type_in(ty, env));
+            let default = param.default.as_ref().map(|ty| self.lower_type_in(ty, env));
+            specs.push(GenericSpec {
+                symbol,
+                constraint,
+                default,
+            });
+        }
+        specs
+    }
+
+    pub(super) fn generic_specs_from_symbols(&mut self, symbols: &[SymbolId]) -> Vec<GenericSpec> {
+        let mut specs = Vec::with_capacity(symbols.len());
+        for symbol in symbols {
+            let mut spec = GenericSpec {
+                symbol: Some(*symbol),
+                constraint: None,
+                default: None,
+            };
+            if let Some(param) = self.find_type_param_decl(*symbol) {
+                let scope = self
+                    .world
+                    .type_param_scopes
+                    .get(symbol)
+                    .copied()
+                    .unwrap_or(self.module_scope);
+                let env = TypeEnv::new(scope);
+                spec.constraint = param
+                    .constraint
+                    .as_ref()
+                    .map(|ty| self.lower_type_in(ty, &env));
+                spec.default = param
+                    .default
+                    .as_ref()
+                    .map(|ty| self.lower_type_in(ty, &env));
+            }
+            specs.push(spec);
+        }
+        specs
+    }
+
+    pub(super) fn find_type_param_decl(&self, symbol: SymbolId) -> Option<TypeParameter> {
+        let find = |params: &[TypeParameter]| -> Option<TypeParameter> {
+            params
+                .iter()
+                .find(|param| self.world.span_symbols.get(&param.name.span) == Some(&symbol))
+                .cloned()
+        };
+        for decl in self.decls.values() {
+            let found = match decl {
+                DeclRef::Function(function) => find(&function.type_params),
+                DeclRef::Class(class) => find(&class.type_params).or_else(|| {
+                    class.members.iter().find_map(|member| match member {
+                        ClassMember::Method { type_params, .. } => find(type_params),
+                        _ => None,
+                    })
+                }),
+                DeclRef::Interface(interface) => find(&interface.type_params).or_else(|| {
+                    interface.members.iter().find_map(|member| match member {
+                        InterfaceMember::Method { type_params, .. }
+                        | InterfaceMember::CallSignature { type_params, .. }
+                        | InterfaceMember::ConstructSignature { type_params, .. } => {
+                            find(type_params)
+                        }
+                        _ => None,
+                    })
+                }),
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    pub(super) fn lower_type_arguments(&mut self, type_args: &[TypeNode]) -> Vec<TypeId> {
+        let mut lowered = Vec::with_capacity(type_args.len());
+        for ty in type_args {
+            lowered.push(self.lower_type(ty));
+        }
+        lowered
+    }
+
+    pub(super) fn complete_call(&mut self, completion: CallCompletion<'_>) -> TypeId {
+        let CallCompletion {
+            expr,
+            candidate,
+            mut subst,
+            optional_result,
+            is_optional,
+            is_super,
+        } = completion;
+        self.finalize_generics(candidate, &mut subst, expr.span);
+        let mut return_type = self.substitute_type(candidate.return_type, &subst);
+        if is_super {
+            return_type = TypeId::VOID;
+        }
+        if is_optional || optional_result {
+            return_type = self.arena_mut().optional(return_type);
+        }
+        self.record_call(expr, candidate.kind.clone().into_resolved());
+        return_type
+    }
+
+    pub(super) fn finalize_generics(
+        &mut self,
+        candidate: &Candidate,
+        subst: &mut HashMap<SymbolId, TypeId>,
+        span: Span,
+    ) {
+        for generic in &candidate.generics {
+            let Some(symbol) = generic.symbol else {
+                continue;
+            };
+            let needs_value = subst
+                .get(&symbol)
+                .is_none_or(|ty| *ty == TypeId::UNKNOWN || *ty == TypeId::ERROR);
+            if !needs_value {
+                continue;
+            }
+            let value = match generic.default {
+                Some(default) => self.substitute_type(default, subst),
+                None => TypeId::UNKNOWN,
+            };
+            subst.insert(symbol, value);
+        }
+        for generic in &candidate.generics {
+            let Some(symbol) = generic.symbol else {
+                continue;
+            };
+            let Some(constraint) = generic.constraint else {
+                continue;
+            };
+            let Some(bound) = subst.get(&symbol).copied() else {
+                continue;
+            };
+            if bound == TypeId::UNKNOWN || bound == TypeId::ERROR {
+                continue;
+            }
+            let constraint = self.substitute_type(constraint, subst);
+            if constraint == TypeId::UNKNOWN || constraint == TypeId::ERROR {
+                continue;
+            }
+            if !self.is_assignable(bound, constraint) {
+                let name = self.analysis.symbols.symbol(symbol).name.clone();
+                let found = self.display(bound);
+                let wanted = self.display(constraint);
+                self.error(
+                    "E3052",
+                    format!(
+                        "type argument `{name}` = `{found}` does not satisfy constraint `{wanted}`"
+                    ),
+                    span,
+                );
+            }
+        }
+    }
+
+    pub(super) fn argument_expected_type(
+        &mut self,
+        candidate: &Candidate,
+        param_ref: Option<ParamRef>,
+        raw: TypeId,
+        generic_symbols: &HashSet<SymbolId>,
+        subst: &HashMap<SymbolId, TypeId>,
+        expr: &Expr,
+    ) -> Option<TypeId> {
+        if is_nullish_literal(expr) {
+            return None;
+        }
+        let mut erased = self.erase_unbound_generics(raw, generic_symbols, subst);
+        if let Some(param_ref) = param_ref {
+            if self.param_is_optional(candidate, param_ref) {
+                erased = self.strip_nullish(erased);
+            }
+        }
+        self.usable_expected(erased)
+    }
+
+    pub(super) fn usable_expected(&self, ty: TypeId) -> Option<TypeId> {
+        if ty == TypeId::UNKNOWN || ty == TypeId::ERROR || ty == TypeId::NEVER {
+            None
+        } else {
+            Some(ty)
+        }
+    }
+
+    pub(super) fn raw_param_type(&self, candidate: &Candidate, param_ref: ParamRef) -> TypeId {
+        match param_ref {
+            ParamRef::Fixed(index) => candidate
+                .params
+                .get(index)
+                .map(|param| param.ty)
+                .unwrap_or(TypeId::ERROR),
+            ParamRef::Rest(index) => candidate
+                .params
+                .get(index)
+                .map(|param| self.rest_element(param.ty))
+                .unwrap_or(TypeId::ERROR),
+        }
+    }
+
+    pub(super) fn param_is_optional(&self, candidate: &Candidate, param_ref: ParamRef) -> bool {
+        match param_ref {
+            ParamRef::Fixed(index) => candidate
+                .params
+                .get(index)
+                .is_some_and(|param| param.is_optional && !param.is_rest),
+            ParamRef::Rest(_) => false,
+        }
+    }
+
+    pub(super) fn rest_element(&self, ty: TypeId) -> TypeId {
+        self.arena().array_element(ty).unwrap_or(ty)
+    }
+}
+
+/// Whether `expr` is a direct `null` or `undefined` literal.
+fn is_nullish_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(literal) => {
+            matches!(literal.kind, LiteralKind::Null | LiteralKind::Undefined)
+        }
+        ExprKind::Paren(inner) => is_nullish_literal(inner),
+        _ => false,
+    }
+}

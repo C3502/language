@@ -237,23 +237,38 @@ pub(crate) struct CallParameters {
     pub(crate) variadic: bool,
 }
 
+/// Inputs for resolving the parameter names of a call site.
+pub(crate) struct CallParameterRequest<'a, 'index> {
+    pub(crate) model: &'a SemanticModel,
+    pub(crate) cache: &'a ModuleIndexCache,
+    pub(crate) index: &'a ModuleIndex<'index>,
+    pub(crate) module_id: ModuleId,
+    pub(crate) call: &'a Expr,
+    pub(crate) arg_count: usize,
+    pub(crate) expanded: Option<&'a ExpandedModel>,
+    pub(crate) path: &'a str,
+    pub(crate) text: &'a str,
+}
+
 /// Resolves the parameter names of the overload selected for `call`.
 ///
 /// The resolution order mirrors [`signature_help`]: semantic resolved call
 /// first, then member resolution, annotations, and macro-expanded symbols.
 /// The overload is chosen by how many arguments the call supplies.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn call_parameter_names(
-    model: &SemanticModel,
-    cache: &ModuleIndexCache,
-    index: &ModuleIndex<'_>,
-    module_id: ModuleId,
-    call: &Expr,
-    arg_count: usize,
-    expanded: Option<&ExpandedModel>,
-    path: &str,
-    text: &str,
+    request: CallParameterRequest<'_, '_>,
 ) -> Option<CallParameters> {
+    let CallParameterRequest {
+        model,
+        cache,
+        index,
+        module_id,
+        call,
+        arg_count,
+        expanded,
+        path,
+        text,
+    } = request;
     let ExprKind::Call { callee, .. } = &call.kind else {
         return None;
     };

@@ -10,11 +10,12 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use tsp_ir::ExpandedModel;
 use tsp_sema::ty::{LiteralTypeValue, Type, TypeId};
-use tsp_sema::SemanticModel;
+use tsp_sema::{ModuleId, SemanticModel};
 use tsp_syntax::ast::{BindingPattern, ExprKind, VariableKind};
 
-use crate::handlers::ast_index::{DeclKind, ModuleIndex};
+use crate::handlers::ast_index::{DeclKind, ModuleIndex, ModuleIndexCache};
 use crate::handlers::{signature_help, uri_param};
 use crate::position::{LineIndex, Position, Range};
 use crate::workspace::Workspace;
@@ -56,17 +57,17 @@ pub fn inlay_hint(workspace: &mut Workspace, params: &Value) -> Value {
             &line_index,
             &mut hints,
         );
-        collect_parameter_hints(
+        collect_parameter_hints(ParameterHintRequest {
             model,
             expanded,
-            &cache,
-            &index,
-            module.id,
-            &path,
-            &text,
-            &line_index,
-            &mut hints,
-        );
+            cache: &cache,
+            index: &index,
+            module_id: module.id,
+            path: &path,
+            text: &text,
+            line_index: &line_index,
+            hints: &mut hints,
+        });
     }
 
     if let Some(range) = requested_range {
@@ -127,18 +128,31 @@ fn collect_type_hints(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_parameter_hints(
-    model: &SemanticModel,
-    expanded: Option<&tsp_ir::ExpandedModel>,
-    cache: &crate::handlers::ast_index::ModuleIndexCache,
-    index: &ModuleIndex<'_>,
-    module_id: tsp_sema::ModuleId,
-    path: &str,
-    text: &str,
-    line_index: &LineIndex,
-    hints: &mut Vec<(Position, Value)>,
-) {
+/// Inputs for collecting parameter-name hints across one module.
+struct ParameterHintRequest<'a, 'index> {
+    model: &'a SemanticModel,
+    expanded: Option<&'a ExpandedModel>,
+    cache: &'a ModuleIndexCache,
+    index: &'a ModuleIndex<'index>,
+    module_id: ModuleId,
+    path: &'a str,
+    text: &'a str,
+    line_index: &'a LineIndex,
+    hints: &'a mut Vec<(Position, Value)>,
+}
+
+fn collect_parameter_hints(request: ParameterHintRequest<'_, '_>) {
+    let ParameterHintRequest {
+        model,
+        expanded,
+        cache,
+        index,
+        module_id,
+        path,
+        text,
+        line_index,
+        hints,
+    } = request;
     for site in &index.calls {
         let ExprKind::Call { args, .. } = &site.call.kind else {
             continue;
@@ -146,17 +160,19 @@ fn collect_parameter_hints(
         if args.is_empty() {
             continue;
         }
-        let Some(parameters) = signature_help::call_parameter_names(
-            model,
-            cache,
-            index,
-            module_id,
-            site.call,
-            args.len(),
-            expanded,
-            path,
-            text,
-        ) else {
+        let Some(parameters) =
+            signature_help::call_parameter_names(signature_help::CallParameterRequest {
+                model,
+                cache,
+                index,
+                module_id,
+                call: site.call,
+                arg_count: args.len(),
+                expanded,
+                path,
+                text,
+            })
+        else {
             continue;
         };
         for (arg_index, argument) in args.iter().enumerate() {

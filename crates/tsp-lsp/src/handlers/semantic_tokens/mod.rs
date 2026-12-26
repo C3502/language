@@ -24,7 +24,7 @@ use crate::handlers::uri_param;
 use crate::position::{LineIndex, Position, Range};
 use crate::workspace::Workspace;
 
-use classify::{Classifier, LexToken};
+use classify::{Classifier, ClassifierInput, LexToken};
 
 /// Semantic token legend: token types.
 pub const TOKEN_TYPES: &[&str] = &[
@@ -199,18 +199,18 @@ fn compute_tokens(workspace: &mut Workspace, uri: &str) -> Option<Vec<RawToken>>
             span: token.span,
         })
         .collect();
-    let classifier = Classifier::new(
+    let classifier = Classifier::new(ClassifierInput {
         model,
         expanded,
-        &cache,
-        &index,
-        module.id,
+        cache: &cache,
+        index: &index,
+        module_id: module.id,
         source_id,
         is_stdlib_doc,
-        &path,
-        &text,
-        &tokens,
-    );
+        path: &path,
+        text: &text,
+        tokens: &tokens,
+    });
 
     let line_index = cached_line_index.unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let mut raw_tokens = Vec::new();

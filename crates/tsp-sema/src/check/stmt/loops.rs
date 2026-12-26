@@ -1,0 +1,308 @@
+//! Condition, loop, `return`, and `try` statement checking.
+
+use tsp_syntax::ast::{
+    Expr, ForInStmt, ForOfStmt, ForStmt, ForTarget, IfStmt, ReturnStmt, ReturnValue, TryStmt,
+    VariableKind,
+};
+
+use super::super::TypeChecker;
+use super::is_lvalue_shaped;
+use crate::ty::arena::{Type, TypeId};
+
+impl<'a> TypeChecker<'a> {
+    // ------------------------------------------------------------------
+    // Conditions and loops
+    // ------------------------------------------------------------------
+
+    /// Checks that a condition expression is `Boolean`.
+    pub(super) fn check_condition(&mut self, condition: &Expr) {
+        let ty = self.check_expr(condition, None);
+        if ty == TypeId::ERROR || ty == TypeId::UNKNOWN || ty == TypeId::NEVER {
+            return;
+        }
+        let boolean = self.boolean_type();
+        if !self.is_assignable(ty, boolean) {
+            let found = self.display(ty);
+            self.error(
+                "E3060",
+                format!("condition must be `Boolean`, found `{found}`"),
+                condition.span,
+            );
+        }
+    }
+
+    pub(super) fn check_if_statement(&mut self, if_stmt: &IfStmt) {
+        self.check_condition(&if_stmt.condition);
+        self.check_scoped_statement(&if_stmt.then_branch);
+        if let Some(else_branch) = &if_stmt.else_branch {
+            self.check_scoped_statement(else_branch);
+        }
+    }
+
+    pub(super) fn check_for_statement(&mut self, for_stmt: &ForStmt) {
+        self.push_locals();
+        if let Some(init) = &for_stmt.init {
+            self.check_for_target(init);
+        }
+        if let Some(condition) = &for_stmt.condition {
+            self.check_condition(condition);
+        }
+        if let Some(update) = &for_stmt.update {
+            self.synth_expr(update);
+        }
+        self.check_scoped_statement(&for_stmt.body);
+        self.pop_locals();
+    }
+
+    pub(super) fn check_for_in_statement(&mut self, for_in: &ForInStmt) {
+        self.synth_expr(&for_in.iterable);
+        let key_ty = self.string_type();
+        self.push_locals();
+        self.bind_loop_target(&for_in.target, key_ty, for_in.span);
+        self.check_scoped_statement(&for_in.body);
+        self.pop_locals();
+    }
+
+    pub(super) fn check_for_of_statement(&mut self, for_of: &ForOfStmt) {
+        let iterable_ty = self.synth_expr(&for_of.iterable);
+        let element_ty = self.for_of_element_type(iterable_ty, for_of.is_await, for_of.span);
+        self.push_locals();
+        self.bind_loop_target(&for_of.target, element_ty, for_of.span);
+        self.check_scoped_statement(&for_of.body);
+        self.pop_locals();
+    }
+
+    /// Computes the element type produced by a `for..of` iteration.
+    pub(crate) fn for_of_element_type(
+        &mut self,
+        iterable_ty: TypeId,
+        is_await: bool,
+        span: tsp_diagnostics::Span,
+    ) -> TypeId {
+        if iterable_ty == TypeId::ERROR || iterable_ty == TypeId::UNKNOWN {
+            return iterable_ty;
+        }
+        let base = if is_await && self.is_promise_type(iterable_ty) {
+            self.unwrap_promise(iterable_ty)
+        } else {
+            iterable_ty
+        };
+        let element = if let Some(element) = self.array_element_of(base) {
+            element
+        } else if self.is_string_like(base) {
+            self.string_type()
+        } else if let Some((yielded, _)) = self.generator_parts(base) {
+            yielded
+        } else if let Type::Tuple { elements, .. } = self.arena().get(base).clone() {
+            let mut members = Vec::new();
+            for element in &elements {
+                if element.is_rest {
+                    members.push(
+                        self.arena()
+                            .array_element(element.ty)
+                            .unwrap_or(TypeId::UNKNOWN),
+                    );
+                } else {
+                    members.push(element.ty);
+                }
+            }
+            if members.is_empty() {
+                TypeId::UNDEFINED
+            } else {
+                self.arena_mut().union(&members)
+            }
+        } else if let Some(protocol) = self.protocols.iterable {
+            if let Some(args) = self.find_protocol_implementation(base, protocol) {
+                args.first().copied().unwrap_or(TypeId::UNKNOWN)
+            } else {
+                let display = self.display(base);
+                self.error("E3061", format!("type `{display}` is not iterable"), span)
+            }
+        } else {
+            let display = self.display(base);
+            self.error("E3061", format!("type `{display}` is not iterable"), span)
+        };
+        if is_await {
+            self.unwrap_promise(element)
+        } else {
+            element
+        }
+    }
+
+    pub(super) fn check_for_target(&mut self, target: &ForTarget) {
+        match target {
+            ForTarget::Variable(declaration) => self.check_variable_declaration(declaration),
+            ForTarget::Expr(expr) => {
+                if is_lvalue_shaped(expr) {
+                    let lvalue = self.check_lvalue(expr);
+                    if !lvalue.mutable && lvalue.ty != TypeId::ERROR {
+                        let display = self.display(lvalue.ty);
+                        self.error(
+                            "E3046",
+                            format!("cannot assign to immutable value of type `{display}`"),
+                            expr.span,
+                        );
+                    }
+                } else {
+                    self.synth_expr(expr);
+                }
+            }
+        }
+    }
+
+    /// Binds or assigns the target of a `for..in` / `for..of` loop.
+    pub(super) fn bind_loop_target(
+        &mut self,
+        target: &ForTarget,
+        element_ty: TypeId,
+        _span: tsp_diagnostics::Span,
+    ) {
+        match target {
+            ForTarget::Variable(declaration) => {
+                let mutable = matches!(declaration.kind, VariableKind::Let);
+                let element_ty =
+                    if declaration.is_await && matches!(declaration.kind, VariableKind::Using) {
+                        self.unwrap_promise(element_ty)
+                    } else {
+                        element_ty
+                    };
+                let declared = declaration.ty.as_ref().map(|ty| self.lower_type(ty));
+                let ty = if let Some(declared) = declared {
+                    self.check_loop_assignable(element_ty, declared, declaration.span);
+                    declared
+                } else if mutable {
+                    self.widen_literal(element_ty)
+                } else {
+                    element_ty
+                };
+                self.bind_binding_pattern(&declaration.pattern, ty, mutable);
+            }
+            ForTarget::Expr(expr) => {
+                let lvalue = self.check_lvalue(expr);
+                if !lvalue.mutable && lvalue.ty != TypeId::ERROR {
+                    let display = self.display(lvalue.ty);
+                    self.error(
+                        "E3046",
+                        format!("cannot assign to immutable value of type `{display}`"),
+                        expr.span,
+                    );
+                }
+                self.check_loop_assignable(element_ty, lvalue.ty, expr.span);
+            }
+        }
+    }
+
+    pub(super) fn check_loop_assignable(
+        &mut self,
+        source: TypeId,
+        target: TypeId,
+        span: tsp_diagnostics::Span,
+    ) {
+        if matches!(source, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER)
+            || matches!(target, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER)
+        {
+            return;
+        }
+        if !self.is_assignable(source, target) {
+            let found = self.display(source);
+            let wanted = self.display(target);
+            self.error(
+                "E3055",
+                format!("type mismatch: expected `{wanted}`, found `{found}`"),
+                span,
+            );
+        }
+    }
+
+    pub(super) fn check_return_statement(&mut self, return_stmt: &ReturnStmt) {
+        let Some(context) = self.returns.last().cloned() else {
+            self.error(
+                "E3062",
+                "`return` is only allowed inside a function body",
+                return_stmt.span,
+            );
+            if let Some(ReturnValue::Expr(expr)) = &return_stmt.value {
+                self.synth_expr(expr);
+            }
+            return;
+        };
+        if context.is_constructor {
+            if let Some(ReturnValue::Expr(expr)) = &return_stmt.value {
+                self.synth_expr(expr);
+            }
+            if return_stmt.value.is_some() {
+                self.error(
+                    "E3062",
+                    "a constructor cannot return a value",
+                    return_stmt.span,
+                );
+            }
+            return;
+        }
+        match &return_stmt.value {
+            None => {
+                if !self.accepts_no_return(context.body_return) {
+                    let wanted = self.display(context.body_return);
+                    self.error(
+                        "E3063",
+                        format!("function must return a value of type `{wanted}`"),
+                        return_stmt.span,
+                    );
+                }
+            }
+            Some(ReturnValue::Expr(expr)) => {
+                if context.body_return == TypeId::UNKNOWN {
+                    let ty = self.synth_expr(expr);
+                    let widened = self.widen_literal(ty);
+                    if let Some(active) = self.returns.last_mut() {
+                        active.inferred_returns.push(widened);
+                    }
+                } else {
+                    let expected = context.body_return;
+                    self.check_expr(expr, Some(expected));
+                }
+            }
+            Some(ReturnValue::Type(ty)) => {
+                let lowered = self.lower_type(ty);
+                if !matches!(lowered, TypeId::ERROR | TypeId::UNKNOWN)
+                    && !matches!(context.body_return, TypeId::ERROR | TypeId::UNKNOWN)
+                    && !self.is_assignable(lowered, context.body_return)
+                {
+                    let found = self.display(lowered);
+                    let wanted = self.display(context.body_return);
+                    self.error(
+                        "E3055",
+                        format!("type mismatch: expected `{wanted}`, found `{found}`"),
+                        return_stmt.span,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_try_statement(&mut self, try_stmt: &TryStmt) {
+        self.check_block(&try_stmt.body);
+        for catch in &try_stmt.catches {
+            self.push_locals();
+            if let Some(pattern) = &catch.pattern {
+                let error_ty = self.catch_error_type();
+                self.bind_pattern(pattern, error_ty);
+            }
+            if let Some(guard) = &catch.guard {
+                self.check_condition(guard);
+            }
+            self.check_block(&catch.body);
+            self.pop_locals();
+        }
+        if let Some(finally) = &try_stmt.finally {
+            self.check_block(finally);
+        }
+    }
+
+    pub(super) fn catch_error_type(&mut self) -> TypeId {
+        match self.well_known().error {
+            Some(symbol) => self.arena_mut().nominal(symbol, Vec::new()),
+            None => TypeId::UNKNOWN,
+        }
+    }
+}

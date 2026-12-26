@@ -1,0 +1,454 @@
+//! Arrow functions, generators, and callable-type helpers.
+
+use tsp_diagnostics::Span;
+use tsp_syntax::ast::{
+    ArrowBody, ArrowFnExpr, ArrowFnParams, BindingPattern, ExprKind, Ident, StmtKind,
+};
+
+use super::super::{LocalBinding, ReturnContext, TypeChecker};
+use crate::symbol::SymbolId;
+use crate::ty::arena::{CallableParam, CallableType, TupleElementType, Type, TypeId};
+
+impl<'a> TypeChecker<'a> {
+    pub(super) fn check_arrow_fn(
+        &mut self,
+        arrow: &ArrowFnExpr,
+        expected: Option<TypeId>,
+    ) -> TypeId {
+        let expected_callable = expected.and_then(|ty| self.callable_of_type(ty));
+        let expected_signature = expected_callable.as_ref().map(|callable| {
+            (
+                callable.params.clone(),
+                callable.return_type,
+                callable.is_async,
+            )
+        });
+
+        let saved_trailing = self.in_trailing_closure;
+        self.in_trailing_closure = false;
+
+        let outer_env = self.current_env().clone();
+        let (type_params, params) = match &arrow.params {
+            ArrowFnParams::Ident(ident) => (Vec::new(), vec![ArrowParam::Simple(ident.clone())]),
+            ArrowFnParams::List {
+                type_params,
+                params,
+            } => (
+                type_params.clone(),
+                params
+                    .iter()
+                    .map(|param| ArrowParam::Full(Box::new(param.clone())))
+                    .collect(),
+            ),
+        };
+
+        let base_scope = if type_params.is_empty() {
+            outer_env.scope
+        } else {
+            self.type_scope_for_params(&type_params, outer_env.scope)
+        };
+        let mut env = outer_env.clone();
+        env.scope = base_scope;
+        let type_param_symbols: Vec<SymbolId> = type_params
+            .iter()
+            .filter_map(|param| self.world.span_symbols.get(&param.name.span).copied())
+            .collect();
+        self.push_env(env.clone());
+        self.push_locals();
+
+        let mut callable_params = Vec::new();
+        for (index, param) in params.iter().enumerate() {
+            let expected_param = expected_signature
+                .as_ref()
+                .and_then(|(params, _, _)| params.get(index))
+                .cloned();
+            match param {
+                ArrowParam::Simple(ident) => {
+                    let ty = expected_param
+                        .as_ref()
+                        .map(|param| param.ty)
+                        .unwrap_or(TypeId::UNKNOWN);
+                    let is_optional = expected_param
+                        .as_ref()
+                        .is_some_and(|param| param.is_optional);
+                    let is_rest = expected_param.as_ref().is_some_and(|param| param.is_rest);
+                    let symbol = self
+                        .symbol_at(ident.span)
+                        .or_else(|| self.resolve_ident_name_symbol(ident));
+                    self.record_binding(symbol, ty);
+                    self.bind_local(
+                        &ident.name,
+                        LocalBinding {
+                            symbol,
+                            ty,
+                            mutable: true,
+                        },
+                    );
+                    callable_params.push(CallableParam {
+                        name: ident.name.clone(),
+                        ty,
+                        is_optional,
+                        is_rest,
+                    });
+                    let _ = is_optional;
+                }
+                ArrowParam::Full(param) => {
+                    let annotation = param.ty.as_ref().map(|ty| self.lower_type_in(ty, &env));
+                    let base_ty = annotation
+                        .or_else(|| expected_param.as_ref().map(|param| param.ty))
+                        .unwrap_or(TypeId::UNKNOWN);
+                    let declared = if param.is_rest {
+                        base_ty
+                    } else if param.is_optional {
+                        self.arena_mut().optional(base_ty)
+                    } else {
+                        base_ty
+                    };
+                    if let Some(default) = &param.default {
+                        self.check_expr(default, Some(base_ty));
+                    }
+                    self.bind_binding_pattern(&param.pattern, declared, true);
+                    callable_params.push(CallableParam {
+                        name: param_name(&param.pattern),
+                        ty: declared,
+                        is_optional: param.is_optional || param.default.is_some(),
+                        is_rest: param.is_rest,
+                    });
+                }
+            }
+        }
+
+        let annotation_return = arrow
+            .return_type
+            .as_ref()
+            .map(|ty| self.lower_type_in(ty, &env));
+        let expected_return = expected_signature.as_ref().map(|(_, ret, _)| *ret);
+        let (body_expected, declared_return) = match (arrow.is_async, annotation_return) {
+            (false, Some(annotation)) => (annotation, annotation),
+            (false, None) => (
+                expected_return
+                    .filter(|ty| *ty != TypeId::UNKNOWN)
+                    .unwrap_or(TypeId::UNKNOWN),
+                TypeId::UNKNOWN,
+            ),
+            (true, Some(annotation)) if self.is_promise_type(annotation) => {
+                let inner = self.unwrap_promise(annotation);
+                (inner, annotation)
+            }
+            (true, Some(annotation)) => {
+                let declared = self.wrap_promise(annotation);
+                (annotation, declared)
+            }
+            (true, None) => {
+                if let Some(expected) = expected_return {
+                    if self.is_promise_type(expected) {
+                        (self.unwrap_promise(expected), expected)
+                    } else if expected != TypeId::UNKNOWN {
+                        let declared = self.wrap_promise(expected);
+                        (expected, declared)
+                    } else {
+                        (TypeId::UNKNOWN, TypeId::UNKNOWN)
+                    }
+                } else {
+                    (TypeId::UNKNOWN, TypeId::UNKNOWN)
+                }
+            }
+        };
+
+        let body_expected = if body_expected == TypeId::UNKNOWN {
+            None
+        } else {
+            Some(body_expected)
+        };
+        let declared_return = match &arrow.body {
+            ArrowBody::Expr(inner) => {
+                let result = self.check_expr(inner, body_expected);
+                if annotation_return.is_none() && expected_return.is_none() {
+                    if arrow.is_async {
+                        self.wrap_promise(result)
+                    } else {
+                        result
+                    }
+                } else if annotation_return.is_none() {
+                    if arrow.is_async {
+                        if expected_return.is_some_and(|ty| self.is_promise_type(ty)) {
+                            expected_return.unwrap_or_else(|| self.wrap_promise(result))
+                        } else {
+                            self.wrap_promise(result)
+                        }
+                    } else {
+                        result
+                    }
+                } else {
+                    declared_return
+                }
+            }
+            ArrowBody::Block(block) => {
+                self.returns.push(ReturnContext {
+                    body_return: body_expected.unwrap_or(TypeId::UNKNOWN),
+                    is_constructor: false,
+                    inferred_returns: Vec::new(),
+                    generator: None,
+                });
+                self.push_locals();
+                let tail = self.check_block_with_tail(block, body_expected);
+                self.pop_locals();
+                let collected = {
+                    let context = self.returns.pop().expect("return context");
+                    context.inferred_returns
+                };
+                let mut returned = collected;
+                if let Some(tail) = tail {
+                    returned.push(tail);
+                }
+                let collected_union = if returned.is_empty() {
+                    TypeId::VOID
+                } else {
+                    self.arena_mut().union(&returned)
+                };
+                let has_tail = tail.is_some();
+                if let Some(expected) = body_expected {
+                    if !has_tail
+                        && !statement_returns_block(block)
+                        && !self.accepts_no_return(expected)
+                        && !return_types_satisfy(&returned, expected)
+                    {
+                        self.error("E3063", "not all code paths return a value", block.span);
+                    }
+                    if arrow.is_async && expected_return.is_none() {
+                        self.wrap_promise(expected)
+                    } else {
+                        declared_return
+                    }
+                } else if arrow.is_async {
+                    let inner = if collected_union == TypeId::VOID {
+                        TypeId::VOID
+                    } else {
+                        collected_union
+                    };
+                    self.wrap_promise(inner)
+                } else {
+                    collected_union
+                }
+            }
+        };
+
+        self.pop_locals();
+        self.pop_env();
+        self.in_trailing_closure = saved_trailing;
+
+        let callable = CallableType {
+            is_constructor: false,
+            is_async: arrow.is_async,
+            type_params: type_param_symbols,
+            params: callable_params,
+            return_type: declared_return,
+        };
+        self.arena_mut().intern(Type::Callable(callable))
+    }
+
+    pub(crate) fn accepts_no_return(&self, ty: TypeId) -> bool {
+        ty == TypeId::VOID
+            || ty == TypeId::UNDEFINED
+            || ty == TypeId::UNKNOWN
+            || ty == TypeId::NEVER
+            || ty == TypeId::ERROR
+            || self.is_assignable(TypeId::UNDEFINED, ty)
+    }
+
+    pub(super) fn check_generator_fn(
+        &mut self,
+        generator: &tsp_syntax::ast::GeneratorFnExpr,
+    ) -> TypeId {
+        let saved_trailing = self.in_trailing_closure;
+        self.in_trailing_closure = false;
+        let saved_classes = std::mem::take(&mut self.classes);
+        let outer_env = self.current_env().clone();
+        let scope = if generator.type_params.is_empty() {
+            outer_env.scope
+        } else {
+            self.type_scope_for_params(&generator.type_params, outer_env.scope)
+        };
+        let mut env = outer_env;
+        env.scope = scope;
+        self.push_env(env.clone());
+        self.push_locals();
+        let mut callable_params = Vec::new();
+        for param in &generator.params {
+            let base_ty = param
+                .ty
+                .as_ref()
+                .map(|ty| self.lower_type_in(ty, &env))
+                .unwrap_or(TypeId::UNKNOWN);
+            let declared = if param.is_optional {
+                self.arena_mut().optional(base_ty)
+            } else {
+                base_ty
+            };
+            self.bind_binding_pattern(&param.pattern, declared, true);
+            callable_params.push(CallableParam {
+                name: param_name(&param.pattern),
+                ty: declared,
+                is_optional: param.is_optional || param.default.is_some(),
+                is_rest: param.is_rest,
+            });
+        }
+        let return_type = generator
+            .return_type
+            .as_ref()
+            .map(|ty| self.lower_type_in(ty, &env))
+            .unwrap_or(TypeId::UNKNOWN);
+        self.returns.push(ReturnContext {
+            body_return: return_type,
+            is_constructor: false,
+            inferred_returns: Vec::new(),
+            generator: None,
+        });
+        self.check_block(&generator.body);
+        self.returns.pop();
+        self.pop_locals();
+        self.pop_env();
+        self.classes = saved_classes;
+        self.in_trailing_closure = saved_trailing;
+        let type_params = generator
+            .type_params
+            .iter()
+            .filter_map(|param| self.world.span_symbols.get(&param.name.span).copied())
+            .collect();
+        self.arena_mut().intern(Type::Callable(CallableType {
+            is_constructor: false,
+            is_async: generator.is_async,
+            type_params,
+            params: callable_params,
+            return_type,
+        }))
+    }
+
+    pub(super) fn spread_element_types(&mut self, ty: TypeId, span: Span) -> Vec<TypeId> {
+        match self.arena().get(ty).clone() {
+            Type::Tuple { elements, .. } => elements
+                .into_iter()
+                .map(|element| {
+                    if element.is_rest {
+                        self.arena()
+                            .array_element(element.ty)
+                            .unwrap_or(TypeId::UNKNOWN)
+                    } else {
+                        element.ty
+                    }
+                })
+                .collect(),
+            _ => {
+                if let Some(element) = self.array_element_of(ty) {
+                    vec![element]
+                } else if self.is_string_like(ty) {
+                    vec![self.string_type()]
+                } else if ty == TypeId::UNKNOWN || ty == TypeId::ERROR {
+                    vec![ty]
+                } else {
+                    let display = self.display(ty);
+                    self.error(
+                        "E3057",
+                        format!("type `{display}` is not iterable in a spread position"),
+                        span,
+                    );
+                    vec![TypeId::ERROR]
+                }
+            }
+        }
+    }
+
+    /// Returns a callable view of `ty`, looking through callable interfaces.
+    pub(crate) fn callable_of_type(&mut self, ty: TypeId) -> Option<CallableType> {
+        match self.arena().get(ty).clone() {
+            Type::Callable(callable) => Some(callable),
+            Type::Nominal { symbol, args } => {
+                let signatures = self.world.registry.call_signatures(symbol)?.to_vec();
+                let signature = signatures.first()?.clone();
+                let subst = self.nominal_subst(symbol, &args);
+                let substituted = self.substitute_callable(signature, &subst);
+                Some(substituted)
+            }
+            Type::Intersection(members) => {
+                for member in members {
+                    if let Some(callable) = self.callable_of_type(member) {
+                        return Some(callable);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn substitute_callable(
+        &mut self,
+        callable: CallableType,
+        subst: &std::collections::HashMap<SymbolId, TypeId>,
+    ) -> CallableType {
+        let params = callable
+            .params
+            .into_iter()
+            .map(|mut param| {
+                param.ty = self.substitute_type(param.ty, subst);
+                param
+            })
+            .collect();
+        let return_type = self.substitute_type(callable.return_type, subst);
+        CallableType {
+            params,
+            return_type,
+            ..callable
+        }
+    }
+}
+
+/// One arrow parameter before binding.
+enum ArrowParam {
+    Simple(Ident),
+    Full(Box<tsp_syntax::ast::Parameter>),
+}
+
+pub(super) fn param_name(pattern: &BindingPattern) -> String {
+    match pattern {
+        BindingPattern::Ident { name, .. } => name.name.clone(),
+        BindingPattern::Array { .. } => String::new(),
+    }
+}
+
+pub(super) fn tuple_expected_at(elements: &[TupleElementType], position: usize) -> Option<TypeId> {
+    if let Some(element) = elements.get(position) {
+        if element.is_rest {
+            return None;
+        }
+        return Some(element.ty);
+    }
+    let rest = elements.iter().find(|element| element.is_rest)?;
+    if rest.is_rest {
+        // Rest element types are array-like; element lookup needs the arena,
+        // so callers fall back to synthesizing when this returns None.
+        return None;
+    }
+    Some(rest.ty)
+}
+
+fn statement_returns_block(block: &tsp_syntax::ast::BlockStmt) -> bool {
+    super::super::stmt::block_returns(block)
+}
+
+/// Returns whether `block` ends with a `yield` statement delivering to the
+/// enclosing match arm.
+pub(super) fn block_ends_with_match_yield(block: &tsp_syntax::ast::BlockStmt) -> bool {
+    block
+        .statements
+        .last()
+        .is_some_and(|statement| match &statement.kind {
+            StmtKind::Expr { expr, .. } => matches!(expr.kind, ExprKind::Yield { .. }),
+            StmtKind::Block(inner) => block_ends_with_match_yield(inner),
+            _ => false,
+        })
+}
+
+fn return_types_satisfy(types: &[TypeId], expected: TypeId) -> bool {
+    !types.is_empty() && types.contains(&expected)
+}
