@@ -60,6 +60,7 @@ type TimerHandle = ReturnType<typeof setTimeout>
 let crashRestartTimestamps: number[] = []
 let crashRestartTimer: TimerHandle | undefined
 let crashStateDisposer: (() => void) | undefined
+let trustGrantDisposable: { dispose(): void } | undefined
 let sessionGeneration = 0
 let watchedFileBatcher: WatchedFileBatcher | undefined
 
@@ -93,26 +94,31 @@ export function createWatchedFileBatcher(options: {
   let refreshConfiguration = false
   let timer: TimerHandle | undefined
   let disposed = false
+  let inFlight: Promise<void> = Promise.resolve()
 
-  const flush = async (): Promise<void> => {
+  const flush = (): Promise<void> => {
     if (timer) clearTimeout(timer)
     timer = undefined
-    if (pending.size === 0) return
-    const entries = [...pending.values()]
-    pending.clear()
-    const refresh = refreshConfiguration
-    refreshConfiguration = false
-    try {
-      const changes = await Promise.all(entries.map(async ({ uri, type }) => ({
-        uri: (await options.notify(uri, type)).uri,
-        type,
-      })))
-      await options.send(changes)
-      if (refresh) await options.refresh()
-    }
-    catch (error) {
-      options.log(`Failed to forward watched file changes: ${formatError(error)}`)
-    }
+    inFlight = inFlight.then(async () => {
+      if (disposed || pending.size === 0) return
+      const entries = [...pending.values()]
+      pending.clear()
+      const refresh = refreshConfiguration
+      refreshConfiguration = false
+      try {
+        const changes = await Promise.all(entries.map(async ({ uri, type }) => ({
+          uri: (await options.notify(uri, type)).uri,
+          type,
+        })))
+        if (disposed) return
+        await options.send(changes)
+        if (!disposed && refresh) await options.refresh()
+      }
+      catch (error) {
+        if (!disposed) options.log(`Failed to forward watched file changes: ${formatError(error)}`)
+      }
+    })
+    return inFlight
   }
 
   return {
@@ -160,6 +166,14 @@ export async function activateExtension(
   platform = extensionPlatform
   outputChannel = vscode.window.createOutputChannel('TSP Language Server', {
     log: true,
+  })
+  const trust = (vscode.workspace as typeof vscode.workspace & {
+    onDidGrantWorkspaceTrust?(listener: () => void): { dispose(): void }
+  }).onDidGrantWorkspaceTrust
+  trustGrantDisposable = trust?.(() => {
+    if (!deactivated) {
+      void restartServer(context)
+    }
   })
   traceOutputChannel = vscode.window.createOutputChannel(
     'TSP Language Server Trace',
@@ -238,18 +252,20 @@ function enqueueWatchedFile(uri: vscode.Uri, type: vscode.FileChangeType): void 
 }
 
 export async function deactivateExtension(): Promise<void> {
+  deactivated = true
+  sessionGeneration += 1
   try {
-    sessionGeneration += 1
     if (crashRestartTimer) clearTimeout(crashRestartTimer)
     crashRestartTimer = undefined
     watchedFileBatcher?.dispose()
     watchedFileBatcher = undefined
+    trustGrantDisposable?.dispose()
+    trustGrantDisposable = undefined
     await stopActiveClient('deactivate')
   }
   finally {
     // Clear every piece of restart/recovery state so an in-flight restart
     // loop cannot resurrect a client after disposal.
-    deactivated = true
     restartPending = false
     consecutiveStartFailures = 0
     languageServerState = 'stopped'
@@ -303,6 +319,7 @@ async function startServer(context: vscode.ExtensionContext): Promise<boolean> {
   languageServerState = 'starting'
   languageServerError = undefined
   setStatus('$(sync~spin) TSP', 'Starting TSP language server')
+  const generation = sessionGeneration
 
   try {
     const initializationOptions = await currentPlatform.readCompilationTarget()
@@ -312,6 +329,18 @@ async function startServer(context: vscode.ExtensionContext): Promise<boolean> {
       outputChannel,
       traceOutputChannel,
     )
+    if (deactivated || generation !== sessionGeneration) {
+      await created.client.stop().catch(() => {})
+      created.dispose?.()
+      return false
+    }
+    log(`Starting TSP language server through ${created.description}`)
+    await created.client.start()
+    if (deactivated || generation !== sessionGeneration) {
+      await created.client.stop().catch(() => {})
+      created.dispose?.()
+      return false
+    }
     activeClient = created.client
     activeClientDisposer = created.dispose
     crashStateDisposer = created.client.onDidChangeState?.((event) => {
@@ -319,17 +348,22 @@ async function startServer(context: vscode.ExtensionContext): Promise<boolean> {
         void handleUnexpectedStop(context)
       }
     })?.dispose
-    log(`Starting TSP language server through ${created.description}`)
-    await created.client.start()
     languageServerState = 'running'
     languageServerError = undefined
     consecutiveStartFailures = 0
     await updateTraceLevel(created.client)
+    if (deactivated || generation !== sessionGeneration) {
+      await stopActiveClient('stale start')
+      return false
+    }
     setStatus('$(check) TSP', 'TSP language server is running')
     log('TSP language server started')
     return true
   }
   catch (error) {
+    if (deactivated || generation !== sessionGeneration) {
+      return false
+    }
     await stopActiveClient('start failure')
     const message = formatError(error)
     consecutiveStartFailures = Math.min(
@@ -402,6 +436,9 @@ async function restartServer(context: vscode.ExtensionContext): Promise<void> {
   if (deactivated) {
     return
   }
+  sessionGeneration += 1
+  if (crashRestartTimer) clearTimeout(crashRestartTimer)
+  crashRestartTimer = undefined
   if (restarting) {
     restartPending = true
     log('TSP language server restart already in progress; queued another restart')

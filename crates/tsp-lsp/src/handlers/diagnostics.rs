@@ -20,6 +20,9 @@ use crate::workspace::Workspace;
 
 /// Builds a `textDocument/publishDiagnostics` notification for `uri`.
 pub fn publish_diagnostics(workspace: &mut Workspace, uri: &str) -> Value {
+    if workspace.is_cancelled() {
+        return notification(uri, Vec::new());
+    }
     let diagnostics = collect(workspace, uri);
     notification(uri, diagnostics)
 }
@@ -45,6 +48,7 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
         return Vec::new();
     };
     let cached_line_index = workspace.line_index_arc(uri);
+    let cancellation = workspace.cancellation_flag();
     let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
         return Vec::new();
     };
@@ -99,16 +103,30 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
         raw_line_index: cached_line_index.unwrap_or_else(|| Arc::new(LineIndex::new(raw_text))),
         path: &path,
     };
-    let mut output: Vec<Value> = diagnostics
-        .iter()
-        .filter_map(|(diagnostic, from_expanded)| mapper.to_lsp(diagnostic, *from_expanded))
-        .collect();
+    let mut output = Vec::new();
+    for (diagnostic, from_expanded) in &diagnostics {
+        if cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Vec::new();
+        }
+        if let Some(value) = mapper.to_lsp(diagnostic, *from_expanded) {
+            output.push(value);
+        }
+    }
 
     // Conditionally inactive regions are rendered as `Hint` diagnostics with
     // the `Unnecessary` tag, which dims them without adding squiggles or
     // Problems panel entries.
     let mut seen_inactive = HashSet::new();
     for region in &inactive_regions {
+        if cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Vec::new();
+        }
         if !seen_inactive.insert((region.span.start, region.span.end)) {
             continue;
         }

@@ -4,6 +4,9 @@ mod common;
 
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -11,7 +14,7 @@ use tsp_lsp::position::{path_to_uri, LineIndex, Position};
 use tsp_lsp::protocol::{read_message, write_message};
 use tsp_lsp::LspServer;
 
-use common::{initialize, open, repo_stdlib};
+use common::{initialize, open, position_in, repo_stdlib};
 
 fn request(server: &mut LspServer, id: i64, method: &str, params: Value) -> Value {
     server
@@ -429,4 +432,224 @@ fn active_cancel_request_returns_minus_32800_and_server_stays_alive() {
         .expect("server thread")
         .expect("server run"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rename_rejects_same_scope_collision_and_cross_file_rebinding() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/rename-collision.tsp";
+    let source = "function old(): Int { return 1 }\nfunction existing(): Int { return 2 }\n";
+    open(&mut server, uri, source);
+    let response = request(
+        &mut server,
+        20,
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": position_in(source, "function old", "old"),
+            "newName": "existing",
+        }),
+    );
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    assert!(response["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("same scope")));
+
+    let variable_uri = "tsp://workspace/rename-variable-collision.tsp";
+    let variable_source = "let old = 1\nlet existing = 2\nold\n";
+    open(&mut server, variable_uri, variable_source);
+    let response = request(
+        &mut server,
+        23,
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": variable_uri },
+            "position": position_in(variable_source, "let old", "old"),
+            "newName": "existing",
+        }),
+    );
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+
+    let dir = temp_dir("rename-import");
+    let a_path = dir.join("a.tsp");
+    let b_path = dir.join("b.tsp");
+    let a_uri = path_to_uri(&a_path.to_string_lossy(), false);
+    let b_uri = path_to_uri(&b_path.to_string_lossy(), false);
+    let a_source = "export function old(): Int { return 1 }\n";
+    let b_source = "import { old } from \"./a.tsp\"\nlet existing = 1\nold()\n";
+    std::fs::write(&a_path, a_source).expect("write a");
+    std::fs::write(&b_path, b_source).expect("write b");
+    open(&mut server, &a_uri, a_source);
+    open(&mut server, &b_uri, b_source);
+    let response = request(
+        &mut server,
+        21,
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": a_uri },
+            "position": position_in(a_source, "function old", "old"),
+            "newName": "existing",
+        }),
+    );
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+
+    let aliased = "import { old as local } from \"./a.tsp\"\nlocal()\n";
+    std::fs::write(&b_path, aliased).expect("write aliased");
+    let b_uri = path_to_uri(&b_path.to_string_lossy(), false);
+    open(&mut server, &b_uri, aliased);
+    let response = request(
+        &mut server,
+        22,
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": a_uri },
+            "position": position_in(a_source, "function old", "old"),
+            "newName": "renamed",
+        }),
+    );
+    assert!(response.get("error").is_none(), "{response}");
+    assert!(response["result"]["changes"].is_object());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn run_returns_promptly_on_reader_eof_and_after_one_frame() {
+    let (done, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut server = LspServer::new();
+        let mut output = Vec::new();
+        done.send(server.run(Cursor::new(Vec::<u8>::new()), &mut output))
+            .expect("send eof result");
+    });
+    assert!(receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("immediate EOF must return")
+        .is_ok());
+
+    let mut input = Vec::new();
+    write_message(
+        &mut input,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+    )
+    .expect("frame");
+    let (done, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut server = LspServer::new();
+        let mut output = Vec::new();
+        done.send(server.run(Cursor::new(input), &mut output))
+            .expect("send frame result");
+    });
+    assert!(receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("EOF after frame must return")
+        .is_ok());
+}
+
+#[test]
+fn uri_aliases_close_in_either_order_and_virtual_remove_cleans_every_mapping() {
+    let dir = temp_dir("uri-alias-orders");
+    let path = dir.join("same.tsp");
+    let canonical = std::fs::canonicalize(&path).unwrap_or(path.clone());
+    let encoded = path_to_uri(&canonical.to_string_lossy(), false);
+    let localhost = encoded.replacen("file://", "file://localhost", 1);
+    for (first, second) in [(&encoded, &localhost), (&localhost, &encoded)] {
+        let mut server = LspServer::new();
+        initialize(&mut server);
+        open(&mut server, first, "let value = 1;\n");
+        open(&mut server, second, "let value = 2;\n");
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({ "textDocument": { "uri": first } }),
+        );
+        assert_eq!(server.workspace().text(second), Some("let value = 2;\n"));
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({ "textDocument": { "uri": second } }),
+        );
+        assert!(server.workspace().open_uris().is_empty());
+    }
+    let virtual_uri = "tsp://workspace/virtual.tsp";
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let result = request(
+        &mut server,
+        30,
+        "tsp/setVirtualFile",
+        json!({ "uri": virtual_uri, "source": "let value = 1;\n" }),
+    );
+    assert_eq!(result["result"], true);
+    let result = request(
+        &mut server,
+        31,
+        "tsp/removeVirtualFile",
+        json!({ "uri": virtual_uri }),
+    );
+    assert_eq!(result["result"], true);
+    assert!(server.workspace().path(virtual_uri).is_none());
+    assert!(server.workspace().text(virtual_uri).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn desynchronized_semantic_tokens_and_save_wait_for_full_resync() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/desync.tsp";
+    let source = "let value = 1;\n";
+    open(&mut server, uri, source);
+    did_change(
+        &mut server,
+        uri,
+        2,
+        vec![json!({
+            "range": {
+                "start": { "line": 0, "character": 20 },
+                "end": { "line": 0, "character": 19 }
+            },
+            "text": "x"
+        })],
+    );
+    for (id, method, extra) in [
+        (40, "textDocument/semanticTokens/full", json!({})),
+        (
+            41,
+            "textDocument/semanticTokens/full/delta",
+            json!({ "previousResultId": "missing" }),
+        ),
+        (
+            42,
+            "textDocument/semanticTokens/range",
+            json!({
+                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 10 } }
+            }),
+        ),
+    ] {
+        let mut params = json!({ "textDocument": { "uri": uri } });
+        if let Some(object) = extra.as_object() {
+            for (key, value) in object {
+                params[key] = value.clone();
+            }
+        }
+        let response = request(&mut server, id, method, params);
+        assert_eq!(response["result"], Value::Null, "{method}: {response}");
+    }
+    let save = notify(
+        &mut server,
+        "textDocument/didSave",
+        json!({ "textDocument": { "uri": uri } }),
+    );
+    assert!(save
+        .iter()
+        .any(|message| message["method"] == "window/logMessage"));
+    let save = notify(
+        &mut server,
+        "textDocument/didSave",
+        json!({ "textDocument": { "uri": uri }, "text": "let value = 2;\n" }),
+    );
+    assert!(save
+        .iter()
+        .any(|message| message["method"] == "textDocument/publishDiagnostics"));
 }

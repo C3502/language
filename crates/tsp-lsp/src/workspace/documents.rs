@@ -118,9 +118,18 @@ impl Workspace {
         if let Some(aliases) = self.aliases_by_path.get_mut(&path) {
             aliases.remove(uri);
             if !aliases.is_empty() {
+                let surviving = aliases
+                    .iter()
+                    .find(|uri| uri.starts_with("file://localhost/"))
+                    .or_else(|| aliases.iter().next())
+                    .cloned();
+                if let Some(surviving) = surviving {
+                    self.uri_by_path.insert(path, surviving);
+                }
                 return;
             }
         }
+        self.uri_by_path.remove(&path);
         self.aliases_by_path.remove(&path);
         self.docs.remove(&path);
         self.invalidate_path(&path);
@@ -138,6 +147,9 @@ impl Workspace {
             return false;
         };
         let removed = self.docs.remove(&path).is_some();
+        self.path_by_uri.retain(|_, value| value != &path);
+        self.aliases_by_path.remove(&path);
+        self.uri_by_path.remove(&path);
         self.invalidate_path(&path);
         removed
     }
@@ -280,6 +292,13 @@ impl Workspace {
             .or_default()
             .insert(uri.to_string());
         self.path_by_uri.insert(uri.to_string(), path.clone());
-        self.uri_by_path.insert(path, uri.to_string());
+        let surviving = self.aliases_by_path[&path]
+            .iter()
+            .find(|uri| uri.starts_with("file://localhost/"))
+            .or_else(|| self.aliases_by_path[&path].iter().next())
+            .cloned();
+        if let Some(surviving) = surviving {
+            self.uri_by_path.insert(path, surviving);
+        }
     }
 }

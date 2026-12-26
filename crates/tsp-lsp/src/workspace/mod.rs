@@ -5,7 +5,7 @@
 //! to [`DiskFs`] for files that are not open, so unsaved edits participate in
 //! analysis without duplicating any semantic logic.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -34,7 +34,7 @@ pub struct Workspace {
     docs: HashMap<String, Document>,
     path_by_uri: HashMap<String, String>,
     uri_by_path: HashMap<String, String>,
-    aliases_by_path: HashMap<String, HashSet<String>>,
+    aliases_by_path: HashMap<String, BTreeSet<String>>,
     models: HashMap<String, CachedModel>,
     target_models: HashMap<(String, CompilationTarget), CachedModel>,
     expanded: HashMap<String, CachedExpanded>,
@@ -261,6 +261,10 @@ impl Workspace {
         self.cancellation
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub(crate) fn cancellation_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.cancellation.clone()
     }
 
     /// Returns the compilation target used for conditional compilation.

@@ -39,10 +39,16 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
         items,
     } = request;
     for (name, candidates) in code_action::stdlib_exports() {
+        if workspace.is_cancelled() {
+            return;
+        }
         if visible.contains(name) || !matches_prefix(name, prefix_lower) {
             continue;
         }
         for candidate in candidates {
+            if workspace.is_cancelled() {
+                return;
+            }
             let slot = if candidate.value {
                 Slot::Value
             } else {
@@ -76,10 +82,16 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
         matches_prefix(name, prefix_lower)
     });
     for module in semantic_candidates {
+        if workspace.is_cancelled() {
+            return;
+        }
         let Some(specifier) = code_action::relative_specifier(path, &module.path) else {
             continue;
         };
         for (name, (has_value, has_type)) in module.exports {
+            if workspace.is_cancelled() {
+                return;
+            }
             if visible.contains(&name) {
                 continue;
             }
@@ -97,6 +109,9 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
     }
 
     for (candidate_path, exports) in workspace.workspace_export_summaries(path, prefix_lower) {
+        if workspace.is_cancelled() {
+            return;
+        }
         if candidate_path == path {
             continue;
         }
@@ -104,6 +119,9 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
             continue;
         };
         for export in exports {
+            if workspace.is_cancelled() {
+                return;
+            }
             let name = &export.name;
             if visible.contains(name) || !matches_prefix(name, prefix_lower) {
                 continue;

@@ -13,9 +13,13 @@ use crate::workspace::Workspace;
 
 /// Handles `textDocument/documentSymbol`.
 pub fn document_symbol(workspace: &mut Workspace, params: &Value) -> Value {
+    if workspace.is_cancelled() {
+        return json!([]);
+    }
     let Some(uri) = uri_param(params) else {
         return json!([]);
     };
+    let cancellation = workspace.cancellation_flag();
     let Some(path) = workspace.path(uri).map(str::to_string) else {
         return json!([]);
     };
@@ -37,6 +41,12 @@ pub fn document_symbol(workspace: &mut Workspace, params: &Value) -> Value {
         index: &index,
     };
     for item in &module.ast.items {
+        if cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return json!([]);
+        }
         outline.module_item(item);
     }
     Value::Array(outline.symbols)

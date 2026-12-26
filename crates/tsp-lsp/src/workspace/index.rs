@@ -50,10 +50,15 @@ struct IndexEntry {
 pub(super) struct WorkspaceIndex {
     files: Option<Vec<String>>,
     entries: HashMap<String, IndexEntry>,
+    generation: u64,
+    entries_generation: Option<u64>,
+    metadata_calls: usize,
 }
 
 impl WorkspaceIndex {
     pub(super) fn invalidate_path(&mut self, path: &str) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries_generation = None;
         self.entries.remove(path);
         // A watcher may report creation of a path that the previous bounded
         // walk never saw. Rediscovery is lazy and only happens on the next
@@ -62,6 +67,8 @@ impl WorkspaceIndex {
     }
 
     pub(super) fn invalidate_all(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries_generation = None;
         self.files = None;
         self.entries.clear();
     }
@@ -84,6 +91,9 @@ impl WorkspaceIndex {
         excluded: &HashSet<String>,
         cancelled: &impl Fn() -> bool,
     ) {
+        if self.entries_generation == Some(self.generation) {
+            return;
+        }
         let mut present = HashSet::new();
         for path in paths {
             if cancelled() {
@@ -93,6 +103,7 @@ impl WorkspaceIndex {
                 continue;
             }
             present.insert(path.to_string());
+            self.metadata_calls = self.metadata_calls.saturating_add(1);
             let Ok(metadata) = fs::metadata(path) else {
                 self.entries.remove(path);
                 continue;
@@ -123,6 +134,12 @@ impl WorkspaceIndex {
             );
         }
         self.entries.retain(|path, _| present.contains(path));
+        self.entries_generation = Some(self.generation);
+    }
+
+    #[cfg(test)]
+    fn metadata_calls(&self) -> usize {
+        self.metadata_calls
     }
 
     pub(super) fn exports(
@@ -387,4 +404,44 @@ fn symbol_summary(entry: &DeclEntry<'_>) -> Option<WorkspaceSymbolSummary> {
         kind,
         full_span: entry.name_span,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn clean_snapshot_skips_metadata_until_invalidated() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tsp-lsp-index-cache-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("directory");
+        let path = dir.join("mod.tsp");
+        std::fs::write(&path, "export function alpha(): Int { return 1 }\n").expect("source");
+        let path = path.to_string_lossy().to_string();
+        let mut index = WorkspaceIndex::default();
+        let paths = vec![path.clone()];
+        let excluded = HashSet::new();
+        let never_cancelled = || false;
+
+        let _ = index.exports(&paths, &excluded, "", &never_cancelled);
+        let first = index.metadata_calls();
+        assert_eq!(first, 1);
+        let _ = index.exports(&paths, &excluded, "", &never_cancelled);
+        assert_eq!(index.metadata_calls(), first);
+
+        std::fs::write(&path, "export function beta(): Int { return 2 }\n")
+            .expect("updated source");
+        index.invalidate_path(&path);
+        let refreshed = index.exports(&paths, &excluded, "beta", &never_cancelled);
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(index.metadata_calls(), first + 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

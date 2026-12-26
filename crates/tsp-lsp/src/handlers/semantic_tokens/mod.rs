@@ -122,6 +122,9 @@ pub fn semantic_tokens_full(
     let Some(uri) = uri_param(params) else {
         return empty_full();
     };
+    if workspace.is_desynchronized(uri) {
+        return Value::Null;
+    }
     let Some(revision) = workspace.semantic_revision(uri) else {
         return empty_full();
     };
@@ -157,6 +160,9 @@ pub fn semantic_tokens_range(
     let Some(uri) = uri_param(params) else {
         return empty();
     };
+    if workspace.is_desynchronized(uri) {
+        return Value::Null;
+    }
     let Some(range) = range_param(params) else {
         return empty();
     };
@@ -199,6 +205,9 @@ pub fn semantic_tokens_delta(
     let Some(uri) = uri_param(params) else {
         return empty_full();
     };
+    if workspace.is_desynchronized(uri) {
+        return Value::Null;
+    }
     let previous_id = params
         .get("previousResultId")
         .and_then(Value::as_str)
@@ -244,6 +253,10 @@ pub fn semantic_tokens_delta(
 }
 
 fn compute_tokens(workspace: &mut Workspace, uri: &str) -> Option<Vec<RawToken>> {
+    if workspace.is_cancelled() {
+        return None;
+    }
+    let cancellation = workspace.cancellation_flag();
     let path = workspace.path(uri).map(str::to_string)?;
     let is_stdlib_doc = crate::stdlib::is_stdlib_file(workspace.stdlib_dir(), &path);
     let text = workspace.text_arc(uri)?;
@@ -279,6 +292,12 @@ fn compute_tokens(workspace: &mut Workspace, uri: &str) -> Option<Vec<RawToken>>
     let line_index = cached_line_index.unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let mut raw_tokens = Vec::new();
     for (position, token) in tokens.iter().enumerate() {
+        if cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return None;
+        }
         let Some(class) = classifier.classify(position) else {
             continue;
         };

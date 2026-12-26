@@ -94,6 +94,9 @@ const KEYWORDS: &[&str] = &[
 
 /// Handles `textDocument/completion`.
 pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
+    if workspace.is_cancelled() {
+        return completion_list(Vec::new());
+    }
     let Some(uri) = uri_param(params) else {
         return completion_list(Vec::new());
     };
@@ -115,6 +118,7 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     }
 
     let cache = workspace.index_cache(uri);
+    let cancellation = workspace.cancellation_flag();
     let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
         return completion_list(Vec::new());
     };
@@ -168,10 +172,20 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     let (prefix_start, prefix) = word_prefix(&text, offset);
     let prefix_lower = prefix.to_lowercase();
     let range = line_index.range(&text, prefix_start, offset);
-    let (mut items, mut visible) =
-        lexical_completions(model, expanded, &path, module_id, &prefix_lower, range);
+    let (mut items, mut visible) = lexical_completions(
+        model,
+        expanded,
+        &path,
+        module_id,
+        &prefix_lower,
+        range,
+        cancellation.as_ref(),
+    );
 
     if !prefix.is_empty() {
+        if workspace.is_cancelled() {
+            return completion_list(Vec::new());
+        }
         auto_import_completions(AutoImportRequest {
             workspace,
             uri,
@@ -240,11 +254,15 @@ fn lexical_completions(
     module: ModuleId,
     prefix_lower: &str,
     range: Range,
+    cancellation: Option<&Arc<std::sync::atomic::AtomicBool>>,
 ) -> (Vec<Value>, HashSet<String>) {
     let mut items = Vec::new();
     let mut seen = HashSet::new();
 
     for symbol_id in model.visible_symbols_in_module(module) {
+        if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return (Vec::new(), HashSet::new());
+        }
         let symbol = model.symbols().symbol(symbol_id);
         if !seen.insert(symbol.name.clone()) || !matches_prefix(&symbol.name, prefix_lower) {
             continue;
@@ -267,6 +285,10 @@ fn lexical_completions(
             .find(|module| module.path == path)
         {
             for symbol in expanded.model.symbols().iter_symbols() {
+                if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+                {
+                    return (Vec::new(), HashSet::new());
+                }
                 if symbol.module != expanded_module.id {
                     continue;
                 }
@@ -287,6 +309,9 @@ fn lexical_completions(
     }
 
     for &name in tsp_sema::stdlib::PRELUDE_NAMES {
+        if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return (Vec::new(), HashSet::new());
+        }
         if !seen.insert(name.to_string()) {
             continue;
         }
@@ -303,6 +328,9 @@ fn lexical_completions(
     }
 
     for &keyword in KEYWORDS {
+        if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return (Vec::new(), HashSet::new());
+        }
         if matches_prefix(keyword, prefix_lower) {
             items.push(with_text_edit(
                 json!({

@@ -29,14 +29,24 @@ struct SymbolEntry {
 
 /// Handles `workspace/symbol`.
 pub fn workspace_symbol(workspace: &mut Workspace, params: &Value) -> Value {
+    if workspace.is_cancelled() {
+        return json!([]);
+    }
     let query = params
         .get("query")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_lowercase();
+    let cancellation = workspace.cancellation_flag();
     let open_uris = workspace.open_uris();
     let mut open_paths: HashSet<String> = HashSet::new();
     for uri in &open_uris {
+        if cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return json!([]);
+        }
         if let Some(path) = workspace.path(uri) {
             open_paths.insert(path.to_string());
         }
@@ -45,14 +55,32 @@ pub fn workspace_symbol(workspace: &mut Workspace, params: &Value) -> Value {
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
     for uri in &open_uris {
+        if cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return json!([]);
+        }
         if let Some(model) = workspace.analysis(uri) {
-            collect_model_symbols(model, &query, &mut entries, &mut seen);
+            collect_model_symbols(
+                model,
+                &query,
+                &mut entries,
+                &mut seen,
+                cancellation.as_ref(),
+            );
         }
     }
 
     let fallback_path = open_paths.iter().next().cloned().unwrap_or_default();
     let mut lightweight_line_indexes: HashMap<String, (String, LineIndex)> = HashMap::new();
     for (path, symbol) in workspace.workspace_symbol_summaries(&fallback_path, &query) {
+        if cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return json!([]);
+        }
         let key = (path.clone(), symbol.full_span.start, symbol.full_span.end);
         if !seen.insert(key) {
             continue;
@@ -108,10 +136,14 @@ fn collect_model_symbols(
     query_lower: &str,
     out: &mut Vec<SymbolEntry>,
     seen: &mut HashSet<(String, u32, u32)>,
+    cancellation: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) {
     let mut line_indexes: HashMap<SourceId, LineIndex> = HashMap::new();
     let indexes = ModuleIndexCache::new();
     for info in model.symbols().iter_symbols() {
+        if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
         if info.decl_span.is_empty() {
             continue;
         }

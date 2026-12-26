@@ -1,6 +1,6 @@
 //! JSON-RPC request routing for the TSP language server.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +21,35 @@ use crate::workspace::Workspace;
 
 const MAX_PENDING_CANCELLATIONS: usize = 1024;
 
+#[derive(Default)]
+struct BoundedTombstones {
+    set: HashSet<String>,
+    order: VecDeque<String>,
+}
+impl BoundedTombstones {
+    fn insert(&mut self, key: String) {
+        if self.set.contains(&key) {
+            return;
+        }
+        if self.set.len() >= MAX_PENDING_CANCELLATIONS {
+            while let Some(oldest) = self.order.pop_front() {
+                if self.set.remove(&oldest) {
+                    break;
+                }
+            }
+        }
+        self.set.insert(key.clone());
+        self.order.push_back(key);
+    }
+    fn remove(&mut self, key: &str) -> bool {
+        let removed = self.set.remove(key);
+        if removed {
+            self.order.retain(|item| item != key);
+        }
+        removed
+    }
+}
+
 /// Stateful LSP server that routes JSON-RPC messages to semantic handlers.
 pub struct LspServer {
     workspace: Workspace,
@@ -28,7 +57,7 @@ pub struct LspServer {
     client_document_changes: bool,
     shutdown_requested: bool,
     exit_requested: bool,
-    cancelled_requests: HashSet<String>,
+    cancelled_requests: BoundedTombstones,
     cancellation: Arc<AtomicBool>,
 }
 
@@ -52,7 +81,7 @@ impl LspServer {
             client_document_changes: false,
             shutdown_requested: false,
             exit_requested: false,
-            cancelled_requests: HashSet::new(),
+            cancelled_requests: BoundedTombstones::default(),
             cancellation: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -79,7 +108,7 @@ impl LspServer {
         #[derive(Default)]
         struct Tracker {
             active: std::collections::HashMap<String, Arc<AtomicBool>>,
-            pending: HashSet<String>,
+            pending: BoundedTombstones,
         }
         enum Event {
             Frame(Frame),
@@ -88,12 +117,11 @@ impl LspServer {
         let tracker = Arc::new(Mutex::new(Tracker::default()));
         let (sender, receiver) = mpsc::channel::<Event>();
         let reader_tracker = Arc::clone(&tracker);
-        let reader_events = sender.clone();
-        std::thread::spawn(move || loop {
+        let reader_handle = std::thread::spawn(move || loop {
             match read_frame(&mut reader) {
                 Ok(None) => break,
                 Ok(Some(Frame::ParseError(error))) => {
-                    let _ = reader_events.send(Event::Frame(Frame::ParseError(error)));
+                    let _ = sender.send(Event::Frame(Frame::ParseError(error)));
                 }
                 Ok(Some(Frame::Message(message))) => {
                     if message.get("method").and_then(Value::as_str) == Some("$/cancelRequest") {
@@ -105,9 +133,6 @@ impl LspServer {
                                 // loop, so signal it directly from the reader.
                                 token.store(true, Ordering::Relaxed);
                             } else {
-                                if state.pending.len() >= MAX_PENDING_CANCELLATIONS {
-                                    state.pending.clear();
-                                }
                                 state.pending.insert(key);
                             }
                         }
@@ -124,8 +149,8 @@ impl LspServer {
                         token
                     });
                     let _ = match flag {
-                        Some(token) => reader_events.send(Event::Request(message, token)),
-                        None => reader_events.send(Event::Frame(Frame::Message(message))),
+                        Some(token) => sender.send(Event::Request(message, token)),
+                        None => sender.send(Event::Frame(Frame::Message(message))),
                     };
                 }
                 Err(_error) => break,
@@ -172,6 +197,9 @@ impl LspServer {
                 break;
             }
         }
+        if !self.exit_requested || reader_handle.is_finished() {
+            let _ = reader_handle.join();
+        }
         Ok(self.shutdown_requested)
     }
 
@@ -191,9 +219,6 @@ impl LspServer {
 
         if method == "$/cancelRequest" {
             if let Some(cancelled) = params.get("id") {
-                if self.cancelled_requests.len() >= MAX_PENDING_CANCELLATIONS {
-                    self.cancelled_requests.clear();
-                }
                 self.cancelled_requests.insert(cancel_key(cancelled));
                 self.cancellation.store(true, Ordering::Relaxed);
             }
@@ -478,6 +503,20 @@ impl LspServer {
         let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
             return Vec::new();
         };
+        if params.get("text").and_then(Value::as_str).is_none()
+            && self.workspace.is_desynchronized(uri)
+        {
+            return vec![json!({
+                "jsonrpc": "2.0",
+                "method": "window/logMessage",
+                "params": {
+                    "type": 3,
+                    "message": format!(
+                        "Skipping didSave diagnostics for desynchronized document {uri}; waiting for a full-text resync."
+                    ),
+                }
+            })];
+        }
         if let Some(text) = params.get("text").and_then(Value::as_str) {
             if !self.workspace.change(uri, text) {
                 self.workspace.open(uri, text);
@@ -657,4 +696,23 @@ fn error_response(id: Option<Value>, code: i64, message: &str) -> Vec<Value> {
             "message": message,
         },
     })]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_tombstones_evict_only_the_oldest() {
+        let mut tombstones = BoundedTombstones::default();
+        for index in 0..=MAX_PENDING_CANCELLATIONS {
+            tombstones.insert(index.to_string());
+        }
+        assert!(!tombstones.set.contains("0"));
+        assert!(tombstones
+            .set
+            .contains(&MAX_PENDING_CANCELLATIONS.to_string()));
+        assert_eq!(tombstones.set.len(), MAX_PENDING_CANCELLATIONS);
+        assert!(tombstones.order.front().is_some_and(|key| key == "1"));
+    }
 }

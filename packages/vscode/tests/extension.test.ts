@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => {
     executeCommand: vi.fn(),
     onDidChangeConfiguration: vi.fn(disposable),
     onDidChangeWorkspaceFolders: vi.fn(disposable),
+    onDidGrantWorkspaceTrust: vi.fn(disposable),
     createFileSystemWatcher: vi.fn(() => ({
       onDidCreate: vi.fn(disposable),
       onDidChange: vi.fn(disposable),
@@ -79,6 +80,7 @@ vi.mock('vscode', () => ({
     },
     onDidChangeConfiguration: mocks.onDidChangeConfiguration,
     onDidChangeWorkspaceFolders: mocks.onDidChangeWorkspaceFolders,
+    onDidGrantWorkspaceTrust: mocks.onDidGrantWorkspaceTrust,
     get workspaceFolders() {
       return mocks.workspace.workspaceFolders
     },
@@ -265,6 +267,141 @@ describe('language server lifecycle', () => {
     expect(crashRestartDelay(timestamps, now + 2)).toBe(1_000)
     expect(crashRestartDelay(timestamps, now + 3)).toBeUndefined()
   })
+
+  it('restarts when workspace trust is granted', async () => {
+    const clients: LanguageClientLike[] = []
+    const descriptions: string[] = []
+    const customPath = path.join(os.tmpdir(), 'trusted-tsp-server.mjs')
+    mocks.workspace.getConfiguration.mockReturnValue({
+      get: (key: string, fallback: unknown) =>
+        key === 'server.path' ? customPath : fallback,
+    })
+    const createClient = vi.fn(async (): Promise<CreatedLanguageClient> => {
+      const client: LanguageClientLike = {
+        sendNotification: vi.fn(async () => {}),
+        setTrace: vi.fn(async () => {}),
+        start: vi.fn(async () => {}),
+        stop: vi.fn(async () => {}),
+      }
+      clients.push(client)
+      const description = clients.length === 1 ? 'bundled' : customPath
+      descriptions.push(description)
+      return {
+        client,
+        description,
+      }
+    })
+    const platform: ExtensionPlatform = {
+      createClient,
+      isTspConfig: () => false,
+      notifyWatchedFile: vi.fn(async uri => ({ uri: uri.toString() })),
+      readCompilationTarget: vi.fn(async () => ({
+        architecture: '',
+        evaluation: '',
+        platform: '',
+      })),
+      shouldRestartForConfiguration: () => false,
+    }
+    const context = {
+      extensionPath: os.tmpdir(),
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext
+
+    await activateExtension(context, platform)
+    expect(createClient).toHaveBeenCalledTimes(1)
+    mocks.workspace.isTrusted = true
+    const trustListener = mocks.onDidGrantWorkspaceTrust.mock.calls[0]?.[0] as
+      (() => void) | undefined
+    expect(trustListener).toBeDefined()
+    await trustListener?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(createClient).toHaveBeenCalledTimes(2)
+    expect(descriptions[1]).toBe(customPath)
+    expect(clients[0]!.stop).toHaveBeenCalledTimes(1)
+    await deactivateExtension()
+  })
+
+  it('manual restart cancels a pending crash backoff timer', async () => {
+    vi.useFakeTimers()
+    const stateListeners: Array<(event: { newState: number }) => void> = []
+    const clients: LanguageClientLike[] = []
+    const createClient = vi.fn(async (): Promise<CreatedLanguageClient> => {
+      const client: LanguageClientLike = {
+        sendNotification: vi.fn(async () => {}),
+        setTrace: vi.fn(async () => {}),
+        start: vi.fn(async () => {}),
+        stop: vi.fn(async () => {}),
+        onDidChangeState: vi.fn((listener) => {
+          stateListeners.push(listener)
+          return { dispose: vi.fn() }
+        }),
+      }
+      clients.push(client)
+      return { client, description: `server-${clients.length}` }
+    })
+    const platform: ExtensionPlatform = {
+      createClient,
+      isTspConfig: () => false,
+      notifyWatchedFile: vi.fn(async uri => ({ uri: uri.toString() })),
+      readCompilationTarget: vi.fn(async () => ({
+        architecture: '',
+        evaluation: '',
+        platform: '',
+      })),
+      shouldRestartForConfiguration: () => false,
+    }
+    const context = {
+      extensionPath: os.tmpdir(),
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext
+    await activateExtension(context, platform)
+    stateListeners[0]!({ newState: 1 })
+    const restart = mocks.registerCommand.mock.calls
+      .find(call => call[0] === 'tsp.restartServer')?.[1] as (() => Promise<void>) | undefined
+    await restart?.()
+    expect(createClient).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(createClient).toHaveBeenCalledTimes(2)
+    await deactivateExtension()
+  })
+
+  it('does not publish a client when deactivated during an in-flight start', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const client: LanguageClientLike = {
+      sendNotification: vi.fn(async () => {}),
+      setTrace: vi.fn(async () => {}),
+      start: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+    }
+    const platform: ExtensionPlatform = {
+      createClient: vi.fn(async () => {
+        await gate
+        return { client, description: 'in-flight' }
+      }),
+      isTspConfig: () => false,
+      notifyWatchedFile: vi.fn(async uri => ({ uri: uri.toString() })),
+      readCompilationTarget: vi.fn(async () => ({
+        architecture: '',
+        evaluation: '',
+        platform: '',
+      })),
+      shouldRestartForConfiguration: () => false,
+    }
+    const context = {
+      extensionPath: os.tmpdir(),
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext
+    const activation = activateExtension(context, platform)
+    await Promise.resolve()
+    await deactivateExtension()
+    release()
+    await activation
+    expect(client.start).not.toHaveBeenCalled()
+    expect(client.stop).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('watched file notifications', () => {
@@ -310,6 +447,28 @@ describe('watched file notifications', () => {
     ])
     expect(refresh).not.toHaveBeenCalled()
     batcher.dispose()
+  })
+
+  it('drops pending and post-dispose notifications', async () => {
+    vi.useFakeTimers()
+    const notify = vi.fn(async (uri: vscode.Uri) => ({ uri: uri.toString() }))
+    const send = vi.fn(async () => {})
+    const batcher = createWatchedFileBatcher({
+      delay: 10,
+      isConfig: () => false,
+      log: vi.fn(),
+      notify,
+      refresh: vi.fn(async () => {}),
+      send,
+    })
+    const uri = ({ toString: () => 'file:///workspace/disposed.tsp' }) as unknown as vscode.Uri
+    batcher.add(uri, 1 as vscode.FileChangeType)
+    batcher.dispose()
+    await vi.advanceTimersByTimeAsync(20)
+    await batcher.flush()
+    batcher.add(uri, 2 as vscode.FileChangeType)
+    expect(notify).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
   })
 })
 

@@ -4,10 +4,11 @@
 //! symbols, and validates that the replacement text is a single non-keyword
 //! TSP identifier. Illegal replacement names surface as JSON-RPC `-32602`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 use tsp_diagnostics::SourceId;
+use tsp_sema::{ScopeId, SymbolId};
 use tsp_syntax::token::{Keyword, TokenKind};
 
 use crate::handlers::references;
@@ -64,9 +65,18 @@ pub fn rename_with_document_changes(
     if search.target.is_stdlib {
         return Ok(Value::Null);
     }
+    if workspace.is_cancelled() {
+        return Err("rename cancelled".to_string());
+    }
+    if new_name != search.target.name {
+        validate_conflicts(workspace, &search, new_name)?;
+    }
 
     let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for entry in search.entries {
+        if workspace.is_cancelled() {
+            return Err("rename cancelled".to_string());
+        }
         let uri = workspace.uri_for_path(&entry.path, false);
         grouped.entry(uri).or_default().push(json!({
             "range": entry.range.to_json(),
@@ -94,6 +104,91 @@ pub fn rename_with_document_changes(
         changes.insert(uri, Value::Array(edits));
     }
     Ok(json!({ "changes": Value::Object(changes) }))
+}
+
+fn validate_conflicts(
+    workspace: &mut Workspace,
+    search: &references::ReferenceSearch,
+    new_name: &str,
+) -> Result<(), String> {
+    let paths: HashSet<String> = search.entries.iter().map(|e| e.path.clone()).collect();
+    for path in paths {
+        let Some(model) = workspace.analysis_for_path(&path) else {
+            continue;
+        };
+        let targets: HashSet<SymbolId> = model
+            .symbols()
+            .iter_symbols()
+            .filter(|symbol| {
+                model.modules().module(symbol.module).path == search.target.path
+                    && search.target.contains(symbol.decl_span)
+            })
+            .map(|symbol| symbol.id)
+            .collect();
+        let mut scopes: HashMap<SymbolId, Vec<ScopeId>> = HashMap::new();
+        for scope in model.symbols().iter_scopes() {
+            for symbol in scope
+                .value_bindings
+                .values()
+                .chain(scope.type_bindings.values())
+            {
+                scopes.entry(*symbol).or_default().push(scope.id);
+            }
+        }
+        for target in &targets {
+            for scope_id in scopes.get(target).into_iter().flatten() {
+                let scope = model.symbols().scope(*scope_id);
+                let conflict = scope
+                    .value_bindings
+                    .get(new_name)
+                    .or_else(|| scope.type_bindings.get(new_name))
+                    .copied();
+                if conflict.is_some_and(|symbol| !targets.contains(&symbol)) {
+                    return Err(format!(
+                        "Cannot rename `{}` to `{new_name}` in `{path}`: a declaration named `{new_name}` already exists in the same scope",
+                        search.target.name
+                    ));
+                }
+            }
+        }
+
+        // A local rename can introduce a new binding that captures an outer
+        // binding at an existing use site.  We do not reject a merely
+        // shadowing declaration (which is often intentional), but do reject
+        // when the outer `new_name` symbol is actually referenced in the
+        // lexical span covered by this rename's references.
+        let mut target_bounds: Option<(u32, u32)> = None;
+        for entry in search.entries.iter().filter(|entry| entry.path == path) {
+            let bounds = target_bounds.get_or_insert((entry.start, entry.end));
+            bounds.0 = bounds.0.min(entry.start);
+            bounds.1 = bounds.1.max(entry.end);
+        }
+        if let Some((start, end)) = target_bounds {
+            for (span, symbol_id) in &model.analysis().span_refs {
+                if span.start < start || span.end > end {
+                    continue;
+                }
+                let symbol = model.symbols().symbol(*symbol_id);
+                if symbol.name != new_name || targets.contains(symbol_id) {
+                    continue;
+                }
+                let Some(module) = model
+                    .modules()
+                    .iter()
+                    .find(|module| module.source_id == span.source)
+                else {
+                    continue;
+                };
+                if module.path == path {
+                    return Err(format!(
+                        "Cannot rename `{}` to `{new_name}` in `{path}`: the new name would capture an existing binding used in the renamed scope",
+                        search.target.name
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Returns whether `name` lexes as one non-keyword TSP identifier.
