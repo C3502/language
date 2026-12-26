@@ -20,15 +20,15 @@ pub(crate) fn run_file(
     options: NativeOptions,
     compilation_target: tsp_sema::CompilationTarget,
 ) -> ExitCode {
-    interrupts::install();
+    let signal_guard = interrupts::SignalGuard::install();
     match target {
         "js" => {
             if let Err(code) = reject_native_flags_for_js(&options) {
                 return code;
             }
-            run_js_file(path, compilation_target)
+            run_js_file(path, compilation_target, &signal_guard)
         }
-        "native" => run_native_file(path, options, compilation_target),
+        "native" => run_native_file(path, options, compilation_target, &signal_guard),
         other => {
             eprintln!("error: unsupported run target \"{other}\" (supported: js, native)");
             ExitCode::FAILURE
@@ -38,19 +38,19 @@ pub(crate) fn run_file(
 
 /// Installs a minimal Unix interrupt handler which only records the signal.
 ///
-/// Everything except an atomic store runs on the main thread, so temporary
-/// directory cleanup can use the normal RAII `Drop` implementation.
+/// The guard restores the previous handlers when dropped. Everything except
+/// the atomic store runs on the main thread, so temporary directory cleanup
+/// can use the normal RAII `Drop` implementation.
 #[cfg(unix)]
 mod interrupts {
     use std::os::raw::c_int;
     use std::sync::atomic::{AtomicI32, Ordering};
-    use std::sync::Once;
 
     const SIGINT: c_int = 2;
     const SIGTERM: c_int = 15;
+    const SIG_ERR: usize = usize::MAX;
 
     static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
-    static INSTALL: Once = Once::new();
 
     extern "C" {
         fn signal(signum: c_int, handler: usize) -> usize;
@@ -60,33 +60,128 @@ mod interrupts {
         INTERRUPTED.store(signum, Ordering::SeqCst);
     }
 
-    pub(super) fn install() {
-        INSTALL.call_once(|| {
-            let handler = record_signal as *const () as usize;
-            // SAFETY: `record_signal` only performs a lock-free atomic store,
-            // which is async-signal-safe, and the process runs one CLI command
-            // per invocation.
-            unsafe {
-                signal(SIGINT, handler);
-                signal(SIGTERM, handler);
-            }
-        });
+    pub(super) struct SignalGuard {
+        previous_int: Option<usize>,
+        previous_term: Option<usize>,
     }
 
-    pub(super) fn pending() -> Option<i32> {
-        match INTERRUPTED.load(Ordering::SeqCst) {
-            0 => None,
-            signum => Some(signum),
+    impl SignalGuard {
+        pub(super) fn install() -> Self {
+            INTERRUPTED.store(0, Ordering::SeqCst);
+            let handler = record_signal as *const () as usize;
+            // SAFETY: `record_signal` only performs a lock-free atomic store,
+            // which is async-signal-safe. Drop restores the handlers returned
+            // by `signal`, so embedded and repeated invocations are clean.
+            let previous_int = unsafe { signal(SIGINT, handler) };
+            let previous_term = unsafe { signal(SIGTERM, handler) };
+            Self {
+                previous_int: (previous_int != SIG_ERR).then_some(previous_int),
+                previous_term: (previous_term != SIG_ERR).then_some(previous_term),
+            }
+        }
+
+        pub(super) fn pending(&self) -> Option<i32> {
+            match INTERRUPTED.load(Ordering::SeqCst) {
+                0 => None,
+                signum => Some(signum),
+            }
+        }
+    }
+
+    impl Drop for SignalGuard {
+        fn drop(&mut self) {
+            // SAFETY: these are the handler values returned by `signal` when
+            // this guard installed its handlers.
+            unsafe {
+                if let Some(handler) = self.previous_term {
+                    signal(SIGTERM, handler);
+                }
+                if let Some(handler) = self.previous_int {
+                    signal(SIGINT, handler);
+                }
+            }
         }
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod interrupts {
-    pub(super) fn install() {}
+    use std::sync::atomic::{AtomicI32, Ordering};
 
-    pub(super) fn pending() -> Option<i32> {
-        None
+    const CTRL_C_EVENT: u32 = 0;
+    const CTRL_BREAK_EVENT: u32 = 1;
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+
+    static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+
+    unsafe extern "system" fn record_console_event(event: u32) -> i32 {
+        match event {
+            CTRL_C_EVENT => {
+                INTERRUPTED.store(SIGINT, Ordering::SeqCst);
+                1
+            }
+            CTRL_BREAK_EVENT => {
+                INTERRUPTED.store(SIGTERM, Ordering::SeqCst);
+                1
+            }
+            _ => 0,
+        }
+    }
+
+    pub(super) struct SignalGuard {
+        installed: bool,
+    }
+
+    impl SignalGuard {
+        pub(super) fn install() -> Self {
+            INTERRUPTED.store(0, Ordering::SeqCst);
+            // SAFETY: the handler only performs an atomic store, and is a
+            // valid `PHANDLER_ROUTINE` with the matching calling convention.
+            let installed = unsafe { SetConsoleCtrlHandler(Some(record_console_event), 1) } != 0;
+            Self { installed }
+        }
+
+        pub(super) fn pending(&self) -> Option<i32> {
+            match INTERRUPTED.load(Ordering::SeqCst) {
+                0 => None,
+                signum => Some(signum),
+            }
+        }
+    }
+
+    impl Drop for SignalGuard {
+        fn drop(&mut self) {
+            if self.installed {
+                // SAFETY: removes the exact handler registered by install.
+                unsafe {
+                    SetConsoleCtrlHandler(Some(record_console_event), 0);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod interrupts {
+    pub(super) struct SignalGuard;
+
+    impl SignalGuard {
+        pub(super) fn install() -> Self {
+            Self
+        }
+
+        pub(super) fn pending(&self) -> Option<i32> {
+            None
+        }
     }
 }
 
@@ -98,9 +193,12 @@ enum ChildOutcome {
 /// Waits for `child` while noticing a pending terminal signal. On Unix the
 /// signal only sets a flag; killing and reaping the child happens here on the
 /// main thread so the caller can drop [`TempRunDir`] normally.
-fn wait_for_child(child: &mut Child) -> std::io::Result<ChildOutcome> {
+fn wait_for_child(
+    child: &mut Child,
+    signal_guard: &interrupts::SignalGuard,
+) -> std::io::Result<ChildOutcome> {
     loop {
-        if let Some(signum) = interrupts::pending() {
+        if let Some(signum) = signal_guard.pending() {
             let _ = child.kill();
             let _ = child.wait();
             return Ok(ChildOutcome::Interrupted(signum));
@@ -110,6 +208,12 @@ fn wait_for_child(child: &mut Child) -> std::io::Result<ChildOutcome> {
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     }
+}
+
+fn interrupted_exit_code(signal_guard: &interrupts::SignalGuard) -> Option<ExitCode> {
+    signal_guard
+        .pending()
+        .map(|signum| ExitCode::from(((128 + signum) & 0xff) as u8))
 }
 
 fn outcome_to_exit_code(outcome: Result<ChildOutcome, std::io::Error>, label: &str) -> ExitCode {
@@ -195,11 +299,21 @@ fn exit_code_from_status(status: ExitStatus) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn run_js_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
+fn run_js_file(
+    path: &Path,
+    target: tsp_sema::CompilationTarget,
+    signal_guard: &interrupts::SignalGuard,
+) -> ExitCode {
+    if let Some(code) = interrupted_exit_code(signal_guard) {
+        return code;
+    }
     let output = match compile_to_js(path, target) {
         Ok(output) => output,
         Err(code) => return code,
     };
+    if let Some(code) = interrupted_exit_code(signal_guard) {
+        return code;
+    }
 
     let temp_dir = match TempRunDir::create() {
         Ok(dir) => dir,
@@ -229,7 +343,7 @@ fn run_js_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let outcome = wait_for_child(&mut child);
+    let outcome = wait_for_child(&mut child, signal_guard);
     drop(temp_dir);
     outcome_to_exit_code(outcome, &format!("failed to execute node (`{node}`)"))
 }
@@ -240,7 +354,11 @@ fn run_native_file(
     path: &Path,
     options: NativeOptions,
     target: tsp_sema::CompilationTarget,
+    signal_guard: &interrupts::SignalGuard,
 ) -> ExitCode {
+    if let Some(code) = interrupted_exit_code(signal_guard) {
+        return code;
+    }
     let model = match analyze_for_native(path, target) {
         Ok(model) => model,
         Err(code) => return code,
@@ -255,7 +373,14 @@ fn run_native_file(
     let temp_path = temp_dir
         .path
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    if let Err(error) = tsp_backend_c::compile_model_to_binary(&model, &temp_path, &options) {
+    if let Some(code) = interrupted_exit_code(signal_guard) {
+        return code;
+    }
+    let compile_result = tsp_backend_c::compile_model_to_binary(&model, &temp_path, &options);
+    if let Some(code) = interrupted_exit_code(signal_guard) {
+        return code;
+    }
+    if let Err(error) = compile_result {
         report_native_error(error);
         return ExitCode::FAILURE;
     }
@@ -273,7 +398,7 @@ fn run_native_file(
             return ExitCode::FAILURE;
         }
     };
-    let outcome = wait_for_child(&mut child);
+    let outcome = wait_for_child(&mut child, signal_guard);
     drop(temp_dir);
     outcome_to_exit_code(outcome, "failed to execute native binary")
 }

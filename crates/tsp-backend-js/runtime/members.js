@@ -2,6 +2,46 @@
 
 const __tsp_member_cache = new WeakMap();
 const __tsp_field_state = new WeakMap();
+const __tsp_regexp_metadata = new WeakMap();
+
+function __tsp_regexp_groups(groups, convertRange) {
+  if (groups === undefined || groups === null) return undefined;
+  const result = new Map();
+  for (const name of Object.keys(groups)) {
+    const value = groups[name];
+    result.set(
+      name,
+      convertRange && Array.isArray(value) ? [BigInt(value[0]), BigInt(value[1])] : value
+    );
+  }
+  return result;
+}
+
+function __tsp_regexp_match(result) {
+  if (result === null || result === undefined) return result;
+  if (!Array.isArray(result) || !Object.prototype.hasOwnProperty.call(result, "index")) return result;
+  const match = Array.prototype.slice.call(result);
+  const metadata = {
+    index: BigInt(result.index),
+    input: result.input,
+    groups: __tsp_regexp_groups(result.groups, false),
+    indices: undefined,
+  };
+  if (result.indices !== undefined) {
+    const source = result.indices;
+    const indices = [];
+    for (let index = 0; index < source.length; index += 1) {
+      const range = source[index];
+      indices.push(Array.isArray(range) ? [BigInt(range[0]), BigInt(range[1])] : undefined);
+    }
+    __tsp_regexp_metadata.set(indices, {
+      groups: __tsp_regexp_groups(source.groups, true),
+    });
+    metadata.indices = indices;
+  }
+  __tsp_regexp_metadata.set(match, metadata);
+  return match;
+}
 
 function __tsp_cache_table(object) {
   let table = __tsp_member_cache.get(object);
@@ -117,6 +157,12 @@ function __tsp_index_set(object, index, value) {
 function __tsp_member_get(object, key) {
   if (object === null || object === undefined) {
     __tsp_trap(`cannot read member "${String(key)}" of ${object}`);
+  }
+  if (typeof object === "object") {
+    const regexpMetadata = __tsp_regexp_metadata.get(object);
+    if (regexpMetadata && Object.prototype.hasOwnProperty.call(regexpMetadata, key)) {
+      return regexpMetadata[key];
+    }
   }
   if (typeof object === "string" && typeof __tsp_string_member === "function") return __tsp_string_member(object, key);
   if (typeof object === "number" && typeof __tsp_number_member === "function") return __tsp_number_member(object, key);

@@ -1052,6 +1052,39 @@ Console.info(C.other.toString())
 }
 
 #[test]
+fn module_initializers_follow_source_interleaving() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+
+const a: Int = 2
+class C {
+  static y: Int = a + 1
+}
+const b: Int = C.y + 1
+Console.info(b.toString())
+
+function log(text: String): void {
+  Console.info(text)
+  return
+}
+
+log("1")
+class A {
+  static { log("A") }
+}
+log("2")
+class B {
+  static { log("B") }
+}
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["4", "1", "A", "2", "B"]);
+}
+
+#[test]
 fn class_static_field_can_read_an_imported_constant() {
     let run = run_memory_project(
         "/project/main.tsp",
@@ -1175,6 +1208,164 @@ await main()
             "settled=2",
             "identity=true"
         ]
+    );
+}
+
+#[test]
+fn tsp_promise_combinators_consume_custom_tsp_iterables() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Promise, SettleMode } from "std/async"
+import { Generator, Iterable, Iterator } from "std/collections"
+import { Error } from "std"
+
+class One implements Iterable<Int> {
+  iterator(): Iterator<Int> {
+    return [1, 2].iterator()
+  }
+}
+
+class Empty implements Iterable<Int> {
+  iterator(): Iterator<Int> {
+    const values: Int[] = []
+    return values.iterator()
+  }
+}
+
+function* generated(): Generator<Int> {
+  yield 3
+  yield 4
+}
+
+async function main(): Promise<void, Error> {
+  const all = await Promise.all(One())
+  Console.info("all=" + all.join(","))
+  const settled = await Promise.all(generated(), SettleMode.AllSettled)
+  Console.info("settled=" + settled.length.toString())
+  const race = await Promise.race(One())
+  Console.info("race=" + race.toString())
+  const any = await Promise.any(generated())
+  Console.info("any=" + any.toString())
+  const emptyAll = await Promise.all(Empty())
+  Console.info("empty-all=" + emptyAll.length.toString())
+  const emptySettled = await Promise.all(Empty(), SettleMode.AllSettled)
+  Console.info("empty-settled=" + emptySettled.length.toString())
+  try {
+    await Promise.any(Empty())
+    Console.info("empty=unexpected")
+  } catch {
+    Console.info("empty=rejected")
+  }
+}
+
+await main()
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec![
+            "all=1,2",
+            "settled=2",
+            "race=1",
+            "any=3",
+            "empty-all=0",
+            "empty-settled=0",
+            "empty=rejected"
+        ]
+    );
+}
+
+#[test]
+fn timer_reset_reuses_delay_and_stays_disposed() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Promise, Timer } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void, Error> {
+  let fired = 0
+  const reused = Timer.timeout(20, (): void => {
+    fired = fired + 1
+    return
+  })
+  reused.reset()
+  await Timer.sleep(25)
+  Console.info("reuse=" + fired.toString())
+
+  const explicit = Timer.timeout(20, (): void => {
+    fired = fired + 1
+    return
+  })
+  explicit.reset(5)
+  await Timer.sleep(10)
+  Console.info("explicit=" + fired.toString())
+
+  const disposed = Timer.timeout(5, (): void => {
+    fired = fired + 1
+    return
+  })
+  disposed.dispose()
+  disposed.reset()
+  await Timer.sleep(10)
+  Console.info("disposed=" + fired.toString())
+}
+
+await main()
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec!["reuse=1", "explicit=2", "disposed=2"]
+    );
+}
+
+#[test]
+fn regexp_match_metadata_and_modern_flags_are_exposed() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { Promise } from "std/async"
+
+async function main(): Promise<void, Error> {
+  const plain = /a/
+  const hit = plain.exec("😀a")
+  Console.info(hit?.index?.toString() ?? "none")
+  Console.info(hit?.input ?? "none")
+  Console.info(hit?.get(0) ?? "none")
+
+  const named = /(?<word>[a-z]+)/
+  const namedHit = named.exec("abc")
+  Console.info(namedHit?.groups?.get("word") ?? "none")
+
+  const indexed = /(a)/d
+  const indexedHit = indexed.exec("a")
+  const range: RegExp.MatchRange = indexedHit?.indices?.get(0) ?? [0, 0]
+  Console.info(indexed.hasIndices.toString())
+  Console.info(range[0].toString())
+
+  try {
+    const unicodeSets = await RegExp.parse("[a]", "v")
+    Console.info("v=" + unicodeSets.unicodeSets.toString())
+  } catch {
+    Console.info("v=unsupported")
+  }
+}
+
+await main()
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec!["2", "😀a", "a", "abc", "true", "0", "v=true"]
     );
 }
 

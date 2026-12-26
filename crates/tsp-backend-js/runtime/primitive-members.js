@@ -145,11 +145,11 @@ function __tsp_string_member(value, key) {
   if (key === "match") {
     return (pattern) => {
       const result = value.match(pattern);
-      return result === null ? undefined : result;
+      return result === null ? undefined : __tsp_regexp_match(result);
     };
   }
   if (key === "matchAll") {
-    return (pattern) => __tsp_wrap_iterator(value.matchAll(pattern), null);
+    return (pattern) => __tsp_wrap_iterator(value.matchAll(pattern), __tsp_regexp_match);
   }
   if (key === "search") return (pattern) => BigInt(value.search(pattern));
   if (key === "normalize") return (form) => value.normalize(form);

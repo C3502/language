@@ -10,6 +10,10 @@ function __tsp_reduce_callback(callback) {
 
 function __tsp_array_member(array, key) {
   if (key === "length") return BigInt(array.length);
+  const regexpMetadata = __tsp_regexp_metadata.get(array);
+  if (regexpMetadata && Object.prototype.hasOwnProperty.call(regexpMetadata, key)) {
+    return regexpMetadata[key];
+  }
   if (key === "get") return (index) => __tsp_index_get(array, index);
   if (key === "set") {
     return (index, value) => {
@@ -188,13 +192,15 @@ function __tsp_regexp_member(regexp, key) {
   if (key === "dotAll") return regexp.dotAll;
   if (key === "sticky") return regexp.sticky;
   if (key === "unicode") return regexp.unicode;
+  if (key === "hasIndices") return Boolean(regexp.hasIndices);
+  if (key === "unicodeSets") return Boolean(regexp.unicodeSets);
   if (key === "test") {
     return (text) => regexp.test(text);
   }
   if (key === "exec") {
     return (text) => {
       const result = regexp.exec(text);
-      return result === null ? undefined : result;
+      return result === null ? undefined : __tsp_regexp_match(result);
     };
   }
   return __tsp_bind(regexp, key);

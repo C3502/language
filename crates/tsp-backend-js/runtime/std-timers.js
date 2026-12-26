@@ -12,7 +12,10 @@ class __TspTimer {
     this.active = false;
   }
   reset(milliseconds) {
-    const delay = __tsp_int_count(milliseconds, "milliseconds");
+    const delay =
+      milliseconds === undefined
+        ? this._milliseconds
+        : __tsp_int_count(milliseconds, "milliseconds");
     if (delay < 0) __tsp_trap("Timer duration must be non-negative");
     this._milliseconds = delay;
     if (!this.active) return;

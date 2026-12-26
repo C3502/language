@@ -238,43 +238,43 @@ fn emit_class(emitter: &mut JsEmitter<'_>, class: &CoreClass) {
 /// Emits user static field initializers and static blocks from the owning
 /// module initializer.  Keeping these out of the class body avoids evaluating
 /// them while module globals are still in their temporal dead zone.
-fn emit_class_static_initializers(emitter: &mut JsEmitter<'_>, class: &CoreClass) {
+fn emit_class_static_initializer(
+    emitter: &mut JsEmitter<'_>,
+    class: &CoreClass,
+    initializer: &StaticInitializer,
+) {
     let class_name = emitter.class_name(class.id);
     let scope = LocalScope::top_level(&emitter.names, Some(class.id));
     emitter.push_scope(scope);
-    let ordered = ordered_static_initializers(class);
-    for initializer in ordered {
-        match initializer {
-            StaticInitializer::Field { name, default } => {
-                let key = computed_member_key(&name, false);
-                let default_text = emitter.emit_expr(&default);
-                let function = if expr_contains_await(&default) {
-                    "async function"
-                } else {
-                    "function"
-                };
-                let await_prefix = if expr_contains_await(&default) {
-                    "await "
-                } else {
-                    ""
-                };
-                emitter.line(&format!(
-                    "{class_name}.{key} = {await_prefix}({function} () {{ return {default_text}; }}).call({class_name});"
-                ));
-            }
-            StaticInitializer::Block(block) => {
-                emitter.begin_body(&block);
-                if block.is_empty() {
-                    continue;
-                }
-                let is_async = stmts_contain_await(&block);
+    match initializer {
+        StaticInitializer::Field { name, default } => {
+            let key = computed_member_key(name, false);
+            let default_text = emitter.emit_expr(default);
+            let function = if expr_contains_await(default) {
+                "async function"
+            } else {
+                "function"
+            };
+            let await_prefix = if expr_contains_await(default) {
+                "await "
+            } else {
+                ""
+            };
+            emitter.line(&format!(
+                "{class_name}.{key} = {await_prefix}({function} () {{ return {default_text}; }}).call({class_name});"
+            ));
+        }
+        StaticInitializer::Block(block) => {
+            emitter.begin_body(block);
+            if !block.is_empty() {
+                let is_async = stmts_contain_await(block);
                 if is_async {
                     emitter.line("(async function () {");
                 } else {
                     emitter.line("(function () {");
                 }
                 emitter.indent();
-                emitter.emit_stmts(&block);
+                emitter.emit_stmts(block);
                 emitter.dedent();
                 let await_prefix = if is_async { "await " } else { "" };
                 emitter.line(&format!("{await_prefix}}}).call({class_name});"));
@@ -293,7 +293,7 @@ enum StaticInitializer {
 /// Reconstructs source order for static fields and blocks from the spans
 /// carried by their lowered initializers. Core IR stores the two categories
 /// separately, but every non-empty initializer still retains its source start.
-fn ordered_static_initializers(class: &CoreClass) -> Vec<StaticInitializer> {
+fn ordered_static_initializers(class: &CoreClass) -> Vec<(u32, StaticInitializer)> {
     let mut result = Vec::new();
     for field in class.fields.iter().filter(|field| field.is_static) {
         if let Some(default) = &field.default {
@@ -313,9 +313,6 @@ fn ordered_static_initializers(class: &CoreClass) -> Vec<StaticInitializer> {
     }
     result.sort_by_key(|(start, _)| *start);
     result
-        .into_iter()
-        .map(|(_, initializer)| initializer)
-        .collect()
 }
 
 fn block_start(block: &[CoreStmt]) -> Option<u32> {
@@ -500,7 +497,9 @@ fn module_init_function_name(index: usize) -> String {
 }
 
 /// Emits one async initializer per module (in dependency order) and awaits
-/// them at top level. Globals are assigned before the module's init statements.
+/// them at top level. All executable module items are sorted by their source
+/// span so globals, class static initializers, and top-level statements retain
+/// their original interleaving.
 pub(crate) fn emit_modules(emitter: &mut JsEmitter<'_>) {
     let program = emitter.program;
     let order = emitter.module_order.clone();
@@ -533,22 +532,89 @@ pub(crate) fn emit_modules(emitter: &mut JsEmitter<'_>) {
         let scope = LocalScope::top_level(&emitter.names, None);
         emitter.push_scope(scope);
         emitter.begin_body(&module.init_stmts);
+
+        #[derive(Clone)]
+        enum ModuleInitializer {
+            Global(tsp_ir::ir::GlobalId),
+            Class {
+                class_id: ClassId,
+                initializer: StaticInitializer,
+            },
+            Stmt(CoreStmt),
+        }
+
+        let mut items: Vec<(u32, usize, ModuleInitializer)> = Vec::new();
+        let mut sequence = 0usize;
         for global_id in &module.globals {
             let Some(global) = program.global(*global_id) else {
                 continue;
             };
             if let Some(init) = &global.init {
-                let value = emitter.emit_expr(init);
-                let global_name = emitter.global_name(global.id);
-                emitter.line(&format!("{global_name} = {value};"));
+                items.push((
+                    init.span.start,
+                    sequence,
+                    ModuleInitializer::Global(global.id),
+                ));
+                sequence += 1;
             }
         }
         for class_id in &module.classes {
-            if let Some(class) = program.class(*class_id) {
-                emit_class_static_initializers(emitter, class);
+            let Some(class) = program.class(*class_id) else {
+                continue;
+            };
+            for (start, initializer) in ordered_static_initializers(class) {
+                items.push((
+                    start,
+                    sequence,
+                    ModuleInitializer::Class {
+                        class_id: class.id,
+                        initializer,
+                    },
+                ));
+                sequence += 1;
             }
         }
-        emitter.emit_stmts(&module.init_stmts);
+        for stmt in &module.init_stmts {
+            items.push((
+                stmt_start(stmt).unwrap_or(u32::MAX),
+                sequence,
+                ModuleInitializer::Stmt(stmt.clone()),
+            ));
+            sequence += 1;
+        }
+        items.sort_by_key(|(start, sequence, _)| (*start, *sequence));
+
+        for (_, _, item) in items {
+            match item {
+                ModuleInitializer::Global(global_id) => {
+                    let Some(global) = program.global(global_id) else {
+                        continue;
+                    };
+                    let Some(init) = &global.init else {
+                        continue;
+                    };
+                    let value = emitter.emit_expr(init);
+                    let global_name = emitter.global_name(global.id);
+                    emitter.line(&format!("{global_name} = {value};"));
+                }
+                ModuleInitializer::Class {
+                    class_id,
+                    initializer,
+                } => {
+                    if let Some(class) = program.class(class_id) {
+                        emit_class_static_initializer(emitter, class, &initializer);
+                    }
+                }
+                ModuleInitializer::Stmt(stmt) => {
+                    // Static blocks have their own body-local assignment scan;
+                    // restore the module scan before emitting each top-level
+                    // statement so immutable locals are still declared `let`
+                    // when later statements assign to them.
+                    emitter.begin_body(&module.init_stmts);
+                    emitter.emit_stmts(std::slice::from_ref(&stmt));
+                }
+            }
+        }
         emitter.pop_scope();
         emitter.dedent();
         emitter.line("}");

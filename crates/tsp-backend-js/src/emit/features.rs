@@ -155,6 +155,17 @@ fn classify_type(model: &SemanticModel, ty: TypeId) -> ReceiverKind {
         Type::Tuple { .. } => ReceiverKind::Collection,
         Type::Nominal { symbol, .. } => {
             let well_known = model.types().well_known();
+            let regexp_match = well_known
+                .regexp
+                .and_then(|regexp| model.symbols().lookup_member_in_namespace(regexp, "Match"));
+            let regexp_indices = well_known.regexp.and_then(|regexp| {
+                model
+                    .symbols()
+                    .lookup_member_in_namespace(regexp, "MatchIndices")
+            });
+            let regexp_groups = well_known
+                .regexp
+                .and_then(|regexp| model.symbols().lookup_member_in_namespace(regexp, "Groups"));
             if well_known.is_int(*symbol)
                 || well_known.is_float(*symbol)
                 || well_known.is_string(*symbol)
@@ -171,6 +182,9 @@ fn classify_type(model: &SemanticModel, ty: TypeId) -> ReceiverKind {
                 || well_known.map == Some(*symbol)
                 || well_known.set == Some(*symbol)
                 || well_known.regexp == Some(*symbol)
+                || regexp_match == Some(*symbol)
+                || regexp_indices == Some(*symbol)
+                || regexp_groups == Some(*symbol)
             {
                 return ReceiverKind::Collection;
             }
