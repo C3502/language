@@ -1,3 +1,4 @@
+use super::case_fold::{range_contains_fold, simple_case_fold};
 use super::parser::Parser;
 use super::{
     Anchor, Atom, CharClass, ClassExpr, ClassItem, ClassSet, Expr, Flags, Match, RegexError,
@@ -110,14 +111,13 @@ impl Regex {
             return None;
         }
         /*
-         * ECMAScript's non-sticky Unicode RegExp execution starts searching
-         * from a code-point boundary.  A caller may still provide any
+         * ECMAScript's Unicode RegExp execution starts matching at a
+         * code-point boundary. A caller may still provide any
          * UTF-16 code-unit index (including the low half of a surrogate
          * pair); normalize that cursor back to the pair's lead unit rather
          * than rejecting or trapping it.
          */
-        let start = if !self.flags.sticky
-            && self.flags.unicode_mode()
+        let start = if self.flags.unicode_mode()
             && start > 0
             && start < input.len()
             && is_high_surrogate(input[start - 1])
@@ -471,22 +471,18 @@ impl Regex {
         if !self.flags.ignore_case {
             return value;
         }
+        if self.flags.unicode_mode() {
+            return simple_case_fold(value);
+        }
         let Some(ch) = char::from_u32(value) else {
             return value;
         };
-        if self.flags.unicode_mode() {
-            match value {
-                0x212A => 'k' as u32,
-                0x017F => 's' as u32,
-                _ => ch.to_lowercase().next().unwrap_or(ch) as u32,
-            }
+        let mut uppercase = ch.to_uppercase();
+        let upper = uppercase.next().unwrap_or(ch) as u32;
+        if uppercase.next().is_some() || (value >= 0x80 && upper < 0x80) {
+            value
         } else {
-            let upper = ch.to_uppercase().next().unwrap_or(ch) as u32;
-            if value >= 0x80 && upper < 0x80 {
-                value
-            } else {
-                upper
-            }
+            upper
         }
     }
 
@@ -494,10 +490,19 @@ impl Regex {
         fn item(regex: &Regex, value: &ClassItem, code: u32) -> bool {
             match value {
                 ClassItem::Range(low, high) => {
+                    if (*low..=*high).contains(&code) {
+                        return true;
+                    }
+                    if !regex.flags.ignore_case {
+                        return false;
+                    }
                     let c = regex.canonicalize(code);
+                    if regex.flags.unicode_mode() {
+                        return range_contains_fold(*low, *high, c);
+                    }
                     let l = regex.canonicalize(*low);
                     let h = regex.canonicalize(*high);
-                    (*low <= code && code <= *high) || (l.min(h) <= c && c <= l.max(h))
+                    (l.min(h)..=l.max(h)).contains(&c)
                 }
                 ClassItem::Set(set) => regex.class_set_matches(*set, code),
                 ClassItem::Class(nested) => nested.negated != regex.class_matches(nested, code),

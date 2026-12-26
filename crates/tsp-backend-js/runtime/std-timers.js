@@ -171,7 +171,6 @@ function __tsp_timer_interval_schedule(milliseconds, callback) {
         schedule();
         return;
       }
-      remaining = milliseconds;
       if (!disposed) callback();
     }, Number(chunk));
   };
@@ -208,23 +207,21 @@ const __tsp_timer_namespace = {
     const delay = __tsp_i64(milliseconds);
     if (delay < 0n) __tsp_trap("Timer.interval duration must be non-negative");
     let counter = 0n;
-    let pending = null;
+    const pending = new Set();
     let disposed = false;
-    let stop = null;
     let abortListener = null;
     const dispose = () => {
       if (disposed) return;
       disposed = true;
-      if (stop !== null) stop();
-      stop = null;
       if (abortListener !== null && signal !== undefined && signal !== null) {
         signal._listeners.delete(abortListener);
         abortListener = null;
       }
-      if (pending) {
-        pending.resolve(__tsp_iterator_result(false, undefined));
-        pending = null;
+      for (const wait of pending) {
+        wait.stop();
+        wait.resolve(__tsp_iterator_result(false, undefined));
       }
+      pending.clear();
     };
     if (signal !== undefined && signal !== null) {
       abortListener = dispose;
@@ -237,16 +234,14 @@ const __tsp_timer_namespace = {
           resolve(__tsp_iterator_result(false, undefined));
           return;
         }
-        pending = { resolve };
-        stop = __tsp_timer_interval_schedule(delay, () => {
-          stop = null;
-          pending = null;
-          if (!disposed) {
-            const value = counter;
-            counter += 1n;
-            resolve(__tsp_iterator_result(true, value));
-          }
+        const wait = { resolve, stop: null };
+        wait.stop = __tsp_timer_interval_schedule(delay, () => {
+          if (!pending.delete(wait)) return;
+          const value = counter;
+          counter += 1n;
+          resolve(__tsp_iterator_result(true, value));
         });
+        pending.add(wait);
       });
     return {
       next: nextTick,

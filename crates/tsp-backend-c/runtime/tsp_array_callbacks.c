@@ -60,6 +60,10 @@ TspValue tsp_array_extra_callback(TspValue receiver, const char *method,
       roots[2] = tsp_arr_cb_at(roots[0], index);
       TspValue call_args[3] = {roots[2], tsp_int((int64_t)index), roots[0]};
       roots[3] = tsp_call_value(roots[1], 3u, call_args);
+      if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame);
+        return tsp_undefined();
+      }
       bool truthy = tsp_truthy(roots[3]);
       if (strcmp(method, "every") == 0 && !truthy) {
         every = false;
@@ -123,6 +127,10 @@ TspValue tsp_array_extra_callback(TspValue receiver, const char *method,
       TspValue call_args[4] = {roots[2], roots[3], tsp_int((int64_t)index),
                                roots[0]};
       roots[4] = tsp_call_value(roots[1], 4u, call_args);
+      if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame);
+        return tsp_undefined();
+      }
       roots[2] = roots[4];
     }
     TspValue result = roots[2];

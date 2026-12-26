@@ -61,6 +61,7 @@ static int tsp_arr_mut_call_compare(TspValue comparator, TspValue left,
   }
   TspValue args[2] = {left, right};
   TspValue result = tsp_call_value(comparator, 2u, args);
+  if (tsp_error_pending()) return 0;
   bool unordered = false;
   int order = tsp_ordering_comparison(result, &unordered);
   return unordered ? 0 : order;
@@ -92,9 +93,14 @@ static TspValue tsp_arr_mut_sort(TspValue receiver, uint32_t argc,
   TspArray *values = (TspArray *)roots[2].as.obj;
   for (uint32_t i = 1; i < values->length; i++) {
     uint32_t j = i;
-    while (j > 0 &&
-           tsp_arr_mut_call_compare(roots[1], values->items[j - 1u],
-                                    values->items[j]) > 0) {
+    while (j > 0) {
+      int order = tsp_arr_mut_call_compare(roots[1], values->items[j - 1u],
+                                           values->items[j]);
+      if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame);
+        return tsp_undefined();
+      }
+      if (order <= 0) break;
       TspValue swap = values->items[j - 1u];
       values->items[j - 1u] = values->items[j];
       values->items[j] = swap;

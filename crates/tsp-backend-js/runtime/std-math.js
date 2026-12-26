@@ -189,35 +189,27 @@ function __tsp_sum_precise_from_bigint(value) {
   const magnitude = negative ? -value : value;
   const bit_length = magnitude.toString(2).length;
   const sign_bit = negative ? 1n << 63n : 0n;
-  let shift = Math.max(bit_length - 53, 0);
-  let significand = magnitude >> BigInt(shift);
-  if (shift > 0) {
+  // The accumulator is in units of 2^-1074. Every subnormal and every
+  // normal with exponent -1022 is exact and already has the right bit layout.
+  let bits = sign_bit | magnitude;
+  if (bit_length > 53) {
+    let shift = bit_length - 53;
+    let significand = magnitude >> BigInt(shift);
     const round_bit = (magnitude >> BigInt(shift - 1)) & 1n;
     const sticky = (magnitude & ((1n << BigInt(shift - 1)) - 1n)) !== 0n;
     if (round_bit === 1n && (sticky || (significand & 1n) === 1n)) significand += 1n;
-  }
-  if (significand === 1n << 53n) {
-    significand >>= 1n;
-    shift += 1;
-  }
-  const exponent = shift - 1022;
-  if (exponent > 1023) return negative ? -Infinity : Infinity;
-  if (exponent < -1022) {
-    const bits = sign_bit | magnitude;
-    const bytes = new Uint8Array(8);
-    for (let index = 0; index < 8; index += 1) {
-      bytes[7 - index] = Number((bits >> BigInt(index * 8)) & 0xffn);
+    if (significand === 1n << 53n) {
+      significand >>= 1n;
+      shift += 1;
     }
-    return new DataView(bytes.buffer).getFloat64(0, false);
+    const exponent = shift - 1022;
+    if (exponent > 1023) return negative ? -Infinity : Infinity;
+    bits = sign_bit | (BigInt(exponent + 1023) << 52n) |
+      (significand & ((1n << 52n) - 1n));
   }
-  const exponent_bits = BigInt(exponent + 1023);
-  const bits =
-    sign_bit | (exponent_bits << 52n) | (significand & ((1n << 52n) - 1n));
-  const bytes = new Uint8Array(8);
-  for (let index = 0; index < 8; index += 1) {
-    bytes[7 - index] = Number((bits >> BigInt(index * 8)) & 0xffn);
-  }
-  return new DataView(bytes.buffer).getFloat64(0, false);
+  const view = new DataView(new ArrayBuffer(8));
+  view.setBigUint64(0, bits);
+  return view.getFloat64(0);
 }
 
 function __tsp_sum_precise(items) {

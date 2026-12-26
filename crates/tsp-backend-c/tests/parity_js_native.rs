@@ -3980,3 +3980,341 @@ await main()
 "#;
     assert_js_native_parity(source);
 }
+
+#[test]
+fn round6_regexp_replace_state_and_substitutions() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { AbortSignal, Promise } from "std/async"
+import { Optional } from "std/types"
+
+async function main(): Promise<void, Error> {
+  const text: String = "aba"
+  const global = /a/g
+  let calls = 0
+  const replace: RegExp.ReplacementCallback = (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => {
+    calls = calls + 1
+    Console.info("during=" + global.lastIndex.toString())
+    return "X"
+  }
+  global.lastIndex = 1
+  Console.info(text.replace(global, replace) + ":" + global.lastIndex.toString())
+  global.lastIndex = 1
+  try {
+    text.replace(global, (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => {
+      calls = calls + 1
+      try { AbortSignal.abort(Error("stop")).throwIfAborted() } finally { calls = calls + 0 }
+      return "unreachable"
+    })
+  } catch (error) {
+    Console.info(error.message + ":" + global.lastIndex.toString() + ":" + calls.toString())
+  }
+  global.lastIndex = 1
+  Console.info(text.replace(global, "X") + ":" + global.lastIndex.toString())
+  global.lastIndex = 1
+  Console.info(text.replaceAll(global, "X") + ":" + global.lastIndex.toString())
+  const absent: String = "b"
+  global.lastIndex = 9
+  Console.info(absent.replace(global, "X") + ":" + global.lastIndex.toString())
+
+  const plain = /a/
+  plain.lastIndex = 2
+  Console.info(text.replace(plain, (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => "X") + ":" + plain.lastIndex.toString())
+  const sticky = /a/y
+  sticky.lastIndex = 2
+  Console.info(text.replace(sticky, (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => sticky.lastIndex.toString()) + ":" + sticky.lastIndex.toString())
+  sticky.lastIndex = 1
+  Console.info(text.replace(sticky, "X") + ":" + sticky.lastIndex.toString())
+  const emptySticky = /(?:)/y
+  emptySticky.lastIndex = 1
+  Console.info(text.replace(emptySticky, (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => "|") + ":" + emptySticky.lastIndex.toString())
+
+  const emoji: String = "😀"
+  Console.info(emoji.replace(/(?:)/gu, (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => "|"))
+  Console.info(emoji.replace(/(?:)/gv, "|"))
+  Console.info(emoji.replace(/(?:)/g, "|").length.toString())
+  const ab: String = "abc"
+  Console.info(ab.replace(/(?<letter>b)(z)?/, "[$$][$&][$`][$'][$1][$2][$01][$20][$3][$<letter>][$<missing>]"))
+}
+await main()
+"#,
+        "round6-regexp-replace",
+    );
+    assert_eq!(
+        stdout,
+        "during=0\nduring=0\nXbX:0\nstop:0:3\nXbX:0\nXbX:0\nb:0\nXba:2\nab3:3\naba:0\na|ba:1\n|😀|\n|😀|\n5\na[$][b][a][c][b][][b][0][$3][b][]c\n"
+    );
+}
+
+#[test]
+fn round6_regexp_simple_fold_parity() {
+    let cases = [
+        ("i", "İ", false, false),
+        ("i", "ı", false, false),
+        ("ß", "ẞ", false, true),
+        ("ß", "SS", false, false),
+        ("k", "K", false, true),
+        ("s", "ſ", false, true),
+        ("ς", "σ", true, true),
+        ("Σ", "ς", true, true),
+        ("Σ", "σ", true, true),
+        ("[K-Å]", "k", false, true),
+        ("[A-Å]", "é", true, true),
+    ];
+    let mut source = String::from("import { Console } from \"std/process\"\n");
+    let mut expected = String::new();
+    for (pattern, text, legacy, unicode) in cases {
+        for (flags, matched) in [("i", legacy), ("iu", unicode), ("iv", unicode)] {
+            source.push_str(&format!(
+                "Console.info(/^{pattern}$/{flags}.test(\"{text}\").toString())\n"
+            ));
+            expected.push_str(if matched { "true\n" } else { "false\n" });
+        }
+    }
+    assert_eq!(
+        parity_stdout(&source, "round6-regexp-simple-fold"),
+        expected
+    );
+}
+
+#[test]
+fn round6_regexp_many_named_groups_and_callback_args() {
+    let pattern = (0..260)
+        .map(|i| format!("(?<g{i}>{i}:)"))
+        .collect::<String>();
+    let input = (0..260).map(|i| format!("{i}:")).collect::<String>();
+    let source = r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { AbortSignal, Promise } from "std/async"
+import { Optional } from "std/types"
+
+async function main(): Promise<void, Error> {
+  const re = /__PATTERN__/dg
+  const input: String = "!__INPUT__"
+  const hit = re.exec(input)
+  Console.info(hit?.groups?.get("g0") ?? "missing")
+  Console.info(hit?.groups?.get("g255") ?? "missing")
+  Console.info(hit?.groups?.get("g259") ?? "missing")
+  Console.info((hit?.indices?.groups?.get("g259")?.[1] ?? -1).toString())
+  const replace: RegExp.ReplacementCallback =
+    (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => {
+      Console.info(rest.length.toString())
+      Console.info(rest[0] as String)
+      Console.info(rest[255] as String)
+      Console.info(rest[259] as String)
+      Console.info((rest[260] as Int).toString())
+      Console.info(rest[261] == input && rest[262] != undefined ? "input-and-groups" : "missing")
+      return "ok"
+    }
+  Console.info(input.replace(re, replace))
+  try {
+    input.replace(re, (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => {
+      try { AbortSignal.abort(Error("many captures")).throwIfAborted() } finally { re.lastIndex = re.lastIndex }
+      return "unreachable"
+    })
+  } catch (error) {
+    Console.info(error.message + ":" + re.lastIndex.toString())
+  }
+}
+await main()
+"#
+    .replace("__PATTERN__", &pattern)
+    .replace("__INPUT__", &input);
+    assert_eq!(
+        parity_stdout(&source, "round6-regexp-many-groups"),
+        format!(
+            "0:\n255:\n259:\n{}\n263\n0:\n255:\n259:\n1\ninput-and-groups\n!ok\nmany captures:0\n",
+            input.len() + 1
+        )
+    );
+}
+
+#[test]
+fn round6_throwing_collection_callbacks_stop_immediately() {
+    let mut source = String::from(
+        r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { AbortSignal, Promise } from "std/async"
+import { Array, Map, Set } from "std/collections"
+import { Ordering } from "std/operator"
+
+let trace: String = ""
+function fail(value: Int): void {
+  trace = trace + value.toString()
+  AbortSignal.abort(Error("stop")).throwIfAborted()
+}
+
+async function main(): Promise<void, Error> {
+  const values: Array<Int> = [1, 2, 3]
+  const map = new Map<Int, Int>()
+  map.set(1, 1).set(2, 2).set(3, 3)
+  const set = new Set<Int>()
+  set.add(1).add(2).add(3)
+  const predicate = (value: Int): Boolean => {
+    try { fail(value) } finally { trace = trace + "!" }
+    return false
+  }
+  const reducer = (acc: Int, value: Int): Int => {
+    try { fail(value) } finally { trace = trace + "!" }
+    return acc
+  }
+  const compare = (a: Int, b: Int): Ordering => {
+    try { fail(9) } finally { trace = trace + "!" }
+    return a.compareTo(b)
+  }
+  const mapper = (value: Int): Int => {
+    try { fail(value) } finally { trace = trace + "!" }
+    return value
+  }
+  const flatMapper = (value: Int): Int[] => {
+    try { fail(value) } finally { trace = trace + "!" }
+    return [value]
+  }
+"#,
+    );
+    for (name, call) in [
+        ("forEach", "values.forEach(fail)"),
+        ("map", "values.map(mapper)"),
+        ("filter", "values.filter(predicate)"),
+        ("flatMap", "values.flatMap(flatMapper)"),
+        ("reduce", "values.reduce(reducer, 0)"),
+        ("reduceRight", "values.reduceRight(reducer, 0)"),
+        ("some", "values.some(predicate)"),
+        ("every", "values.every(predicate)"),
+        ("find", "values.findFirst(predicate)"),
+        ("findIndex", "values.findFirstIndex(predicate)"),
+        ("findLast", "values.findLast(predicate)"),
+        ("findLastIndex", "values.findLastIndex(predicate)"),
+        ("sort", "values.sort(compare)"),
+        ("toSorted", "values.toSorted(compare)"),
+        ("Map.forEach", "map.forEach(fail)"),
+        ("Set.forEach", "set.forEach(fail)"),
+    ] {
+        source.push_str(&format!(
+            r#"
+  trace = ""
+  try {{
+    {call}
+  }} catch (error) {{
+    Console.info("{name}:" + trace + ":" + error.message)
+  }}
+"#
+        ));
+    }
+    source.push_str("  Console.info(values.join(\",\"))\n}\nawait main()\n");
+    let stdout = parity_stdout(&source, "round6-throwing-collection-callbacks");
+    assert_eq!(
+        stdout,
+        concat!(
+            "forEach:1:stop\nmap:1!:stop\nfilter:1!:stop\nflatMap:1!:stop\nreduce:1!:stop\n",
+            "reduceRight:3!:stop\nsome:1!:stop\nevery:1!:stop\nfind:1!:stop\nfindIndex:1!:stop\n",
+            "findLast:3!:stop\nfindLastIndex:3!:stop\nsort:9!:stop\ntoSorted:9!:stop\n",
+            "Map.forEach:1:stop\nSet.forEach:1:stop\n1,2,3\n"
+        )
+    );
+}
+
+#[test]
+fn round6_timer_interval_yields_and_closes_pending_waits() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Timer, AbortController, AbortSignal, Promise } from "std/async"
+import { IteratorResult } from "std/collections"
+
+function describe(step: IteratorResult<Int, void>): String {
+  return match (step) {
+    IteratorResult.Yield(tick) => tick.toString(),
+    IteratorResult.Done(_) => "Done"
+  }
+}
+
+async function main(): Promise<void, Error> {
+  const sequence = Timer.interval(0)
+  const iterator = sequence.iterator()
+  let trace: String = ""
+  for await (const tick of sequence) {
+    trace = trace + tick.toString()
+    if (tick == 2) break
+  }
+  Console.info(trace)
+  Console.info("after-break=" + describe(await iterator.next()))
+
+  const manual = Timer.interval(0).iterator()
+  const first = manual.next()
+  const second = manual.next()
+  Console.info("queued=" + describe(await first) + ":" + describe(await second))
+
+  const toClose = Timer.interval(0)
+  const closable = toClose.iterator()
+  for await (const tick of toClose) {
+    const pending = closable.next()
+    // The loop's early-exit disposal must settle the outstanding manual next.
+    pending.then((step) => Console.info("disposed=" + describe(step)))
+    break
+  }
+  Console.info("after-dispose=" + describe(await closable.next()))
+
+  const controller = new AbortController()
+  const active = Timer.interval(4294967296, controller.signal).iterator()
+  const pendingA = active.next()
+  const pendingB = active.next()
+  Timer.setTimeout(1, () => controller.abort(Error("stop")))
+  Console.info("aborted=" + describe(await pendingA) + ":" + describe(await pendingB))
+  Console.info("after-abort=" + describe(await active.next()))
+  const early = Timer.interval(4294967296, AbortSignal.abort()).iterator()
+  Console.info("pre-aborted=" + describe(await early.next()))
+}
+await main()
+"#,
+        "round6-timer-interval",
+    );
+    assert_eq!(
+        stdout,
+        "012\nafter-break=Done\nqueued=0:1\ndisposed=Done\nafter-dispose=Done\naborted=Done:Done\nafter-abort=Done\npre-aborted=Done\n"
+    );
+}
+
+#[test]
+fn round6_sum_precise_subnormal_and_special_value_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Float } from "std"
+import { sumPrecise } from "std/math"
+
+const tiny = Float.getMinValue()
+const largestSubnormal: Float = 2.225073858507201e-308
+const smallestNormal: Float = 2.2250738585072014e-308
+const empty: Float[] = []
+Console.info(sumPrecise([tiny]).toString())
+Console.info(sumPrecise([tiny, tiny]).toString())
+Console.info(sumPrecise([1e20, tiny, -1e20]).toString())
+Console.info(sumPrecise([largestSubnormal]).toString())
+Console.info(sumPrecise([largestSubnormal, tiny]).toString())
+Console.info(sumPrecise([smallestNormal]).toString())
+Console.info(sumPrecise([smallestNormal, -tiny]).toString())
+Console.info(sumPrecise([-tiny]).toString())
+Console.info(sumPrecise([Float.getNaN(), tiny]).toString())
+Console.info(sumPrecise([Float.getPositiveInfinity(), tiny]).toString())
+Console.info(sumPrecise([Float.getNegativeInfinity(), tiny]).toString())
+Console.info(sumPrecise([Float.getNegativeInfinity(), Float.getPositiveInfinity()]).toString())
+Console.info((1.0 / sumPrecise([-0.0])).toString())
+Console.info((1.0 / sumPrecise(empty)).toString())
+"#,
+        "round6-sum-precise",
+    );
+    assert_eq!(
+        stdout,
+        concat!(
+            "5e-324\n1e-323\n5e-324\n2.225073858507201e-308\n2.2250738585072014e-308\n",
+            "2.2250738585072014e-308\n2.225073858507201e-308\n-5e-324\n",
+            "NaN\nInfinity\n-Infinity\nNaN\n-Infinity\n-Infinity\n"
+        )
+    );
+}

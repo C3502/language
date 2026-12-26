@@ -119,3 +119,25 @@ Timer.setTimeout(1, fire)
     );
     assert_eq!(binary.stdout(), "before\ntimer\n");
 }
+
+#[test]
+fn interval_iteration_and_string_methods_do_not_pull_regexp() {
+    let binary = Binary::build(
+        r#"
+import { Console } from "std/process"
+import { Timer } from "std/async"
+const text: String = "tick"
+for await (const tick of Timer.interval(0)) {
+  Console.info(text.toUpperCase() + ":" + tick.toString())
+  break
+}
+"#,
+    );
+    assert_eq!(binary.stdout(), "TICK:0\n");
+    let bytes = fs::read(binary.path()).expect("read executable");
+    let marker = b"RegExp.parse";
+    assert!(
+        !bytes.windows(marker.len()).any(|window| window == marker),
+        "Timer/iterator/String code pulled in RegExp.parse",
+    );
+}

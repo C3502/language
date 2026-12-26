@@ -687,6 +687,19 @@ struct TspTimer {
   uint8_t kind;
   bool active;
 };
+typedef struct TspIntervalTick TspIntervalTick;
+typedef struct TspTimerInterval {
+  TspTimer timer;
+  TspIntervalTick *head;
+  TspIntervalTick *tail;
+  uint64_t ticks;
+  bool disposed;
+} TspTimerInterval;
+struct TspIntervalTick {
+  TspTimer timer;
+  TspTimerInterval *interval;
+  TspIntervalTick *pending_next;
+};
 struct TspAbortSignal {
   TspHeader header;
   TspValue reason;
@@ -703,7 +716,9 @@ void tsp_timers_init(void);
 enum {
   TSP_TIMER_SLEEP = 1,
   TSP_TIMER_CALLBACK = 2,
-  TSP_TIMER_ABORT = 3
+  TSP_TIMER_ABORT = 3,
+  TSP_TIMER_INTERVAL,
+  TSP_TIMER_INTERVAL_TICK
 };
 
 /* Shared by the timer queue and its builtin bindings. */
@@ -712,6 +727,7 @@ TspValue tsp_timers_error(void);
 void tsp_timer_remove(TspTimer *timer);
 void tsp_listener_detach(TspAbortListener *listener);
 void tsp_timer_stop(TspTimer *timer);
+void tsp_timer_dispose(TspTimer *timer);
 void tsp_timer_activate(TspTimer *timer);
 void tsp_abort_signal(TspAbortSignal *signal, TspValue reason);
 TspValue tsp_signal_new(void);
@@ -720,6 +736,8 @@ TspAbortListener *tsp_listener_new(TspAbortSignal *signal, TspValue callback,
                                     TspAbortSignal *target);
 TspValue tsp_make_controller(void);
 TspTimer *tsp_timer_new(uint8_t kind, TspValue callback);
+TspValue tsp_timer_interval_new(uint64_t delay, TspValue signal);
+TspValue tsp_timer_interval_next(TspTimerInterval *interval);
 uint64_t tsp_delay_arg(uint32_t argc, TspValue *args, const char *label);
 TspValue tsp_timers_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_timers_method(TspValue receiver, const char *name, uint32_t argc,

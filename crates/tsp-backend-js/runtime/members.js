@@ -4,6 +4,15 @@ const __tsp_member_cache = new WeakMap();
 const __tsp_field_state = new WeakMap();
 const __tsp_regexp_metadata = new WeakMap();
 
+function __tsp_regexp_last_index(regexp) {
+  if (regexp.__tsp_last_index === undefined) regexp.__tsp_last_index = 0n;
+  return regexp.__tsp_last_index;
+}
+
+function __tsp_regexp_sync_last_index(regexp) {
+  regexp.__tsp_last_index = BigInt(regexp.lastIndex);
+}
+
 function __tsp_regexp_groups(groups, convertRange) {
   if (groups === undefined || groups === null) return undefined;
   const result = new Map();

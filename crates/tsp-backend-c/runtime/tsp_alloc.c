@@ -357,6 +357,18 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
       if (timer->next != NULL) {
         tsp_gc_worklist_push(work, &timer->next->header);
       }
+      if (timer->kind == TSP_TIMER_INTERVAL) {
+        TspTimerInterval *interval = (TspTimerInterval *)timer;
+        if (interval->head != NULL) {
+          tsp_gc_worklist_push(work, &interval->head->timer.header);
+        }
+      } else if (timer->kind == TSP_TIMER_INTERVAL_TICK) {
+        TspIntervalTick *tick = (TspIntervalTick *)timer;
+        tsp_gc_worklist_push(work, &tick->interval->timer.header);
+        if (tick->pending_next != NULL) {
+          tsp_gc_worklist_push(work, &tick->pending_next->timer.header);
+        }
+      }
       break;
     }
     case TSP_OBJ_ABORT_LISTENER: {

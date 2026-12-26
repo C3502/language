@@ -76,6 +76,10 @@ TspValue tsp_array_extra_transform(TspValue receiver, const char *method,
       roots[3] = tsp_arr_transform_item(roots[0], i);
       TspValue call_args[3] = {roots[3], tsp_int((int64_t)i), roots[0]};
       TspValue mapped = tsp_call_value(roots[1], 3u, call_args);
+      if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame);
+        return tsp_undefined();
+      }
       TspValue call_roots[1] = {mapped};
       TspRootFrame call_frame;
       tsp_gc_push_roots(&call_frame, call_roots, 1);

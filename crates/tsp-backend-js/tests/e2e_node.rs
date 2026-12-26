@@ -1709,6 +1709,56 @@ Console.info((1.0 / sumPrecise(c)).toString())
 }
 
 #[test]
+fn math_sum_precise_encodes_subnormal_and_special_values() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Float } from "std"
+import { sumPrecise } from "std/math"
+
+const tiny = Float.getMinValue()
+const largestSubnormal: Float = 2.225073858507201e-308
+const smallestNormal: Float = 2.2250738585072014e-308
+const empty: Float[] = []
+Console.info(sumPrecise([tiny]).toString())
+Console.info(sumPrecise([tiny, tiny]).toString())
+Console.info(sumPrecise([1e20, tiny, -1e20]).toString())
+Console.info(sumPrecise([largestSubnormal]).toString())
+Console.info(sumPrecise([largestSubnormal, tiny]).toString())
+Console.info(sumPrecise([smallestNormal]).toString())
+Console.info(sumPrecise([smallestNormal, -tiny]).toString())
+Console.info(sumPrecise([-tiny]).toString())
+Console.info(sumPrecise([Float.getNaN(), tiny]).toString())
+Console.info(sumPrecise([Float.getPositiveInfinity(), tiny]).toString())
+Console.info(sumPrecise([Float.getNegativeInfinity(), tiny]).toString())
+Console.info(sumPrecise([Float.getPositiveInfinity(), Float.getNegativeInfinity()]).toString())
+Console.info((1.0 / sumPrecise([-0.0])).toString())
+Console.info((1.0 / sumPrecise(empty)).toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        [
+            "5e-324",
+            "1e-323",
+            "5e-324",
+            "2.225073858507201e-308",
+            "2.2250738585072014e-308",
+            "2.2250738585072014e-308",
+            "2.225073858507201e-308",
+            "-5e-324",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "NaN",
+            "-Infinity",
+            "-Infinity",
+        ]
+    );
+}
+
+#[test]
 fn default_imports_named_reexports_and_entry_exports_bind_values() {
     let mut fs = MemoryFs::new();
     fs.add(

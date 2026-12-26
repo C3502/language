@@ -207,6 +207,37 @@ fn regexp_case_folding_duplicate_names_and_v_sets() {
 }
 
 #[test]
+fn regexp_simple_case_folding_is_distinct_from_legacy_canonicalization() {
+    for (pattern, input, legacy, unicode) in [
+        ("i", "İ", false, false),
+        ("i", "ı", false, false),
+        ("ß", "ẞ", false, true),
+        ("ß", "SS", false, false),
+        ("k", "K", false, true),
+        ("s", "ſ", false, true),
+        ("Σ", "σ", true, true),
+        ("Σ", "ς", true, true),
+        ("σ", "ς", true, true),
+        ("Б", "б", true, true),
+        ("Ꭰ", "ꭰ", true, true),
+        ("𐐀", "𐐨", false, true),
+        ("𑢠", "𑣀", false, true),
+        ("𞤀", "𞤢", false, true),
+    ] {
+        for (flags, expected) in [("i", legacy), ("iu", unicode), ("iv", unicode)] {
+            for (pattern, input) in [(pattern, input), (input, pattern)] {
+                let regex = Regex::compile(&format!("^{pattern}$"), flags).unwrap();
+                assert_eq!(
+                    regex.exec(input, 0).is_some(),
+                    expected,
+                    "/^{pattern}$/{flags} against {input:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn date_ffi_rejects_large_day_before_integer_truncation() {
     let mut result = 0.0_f64;
 

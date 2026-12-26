@@ -173,7 +173,38 @@ function __tsp_string_member(value, key) {
   if (key === "search") return (pattern) => BigInt(value.search(pattern));
   if (key === "normalize") return (form) => value.normalize(form);
   if (key === "toString") return () => value;
-  if (key === "replace" || key === "replaceAll") return (search, replacement) => value[key](search, replacement);
+  if (key === "replace" || key === "replaceAll") {
+    return (search, replacement) => {
+      if (!(search instanceof RegExp)) return value[key](search, replacement);
+      const global = search.global;
+      const sticky = search.sticky;
+      if (global) {
+        search.__tsp_last_index = 0n;
+      } else if (sticky) {
+        search.lastIndex = Number(__tsp_regexp_last_index(search));
+      }
+      let called = false;
+      const replacer = typeof replacement !== "function" ? replacement : (...args) => {
+        called = true;
+        if (sticky && !global) __tsp_regexp_sync_last_index(search);
+        const last = args.length - 1;
+        const named = typeof args[last] === "object";
+        if (named) args[last] = __tsp_regexp_groups(args[last], false);
+        const offset = last - (named ? 2 : 1);
+        args[offset] = BigInt(args[offset]);
+        return replacement(...args);
+      };
+      try {
+        return value[key](search, replacer);
+      } finally {
+        if (global) {
+          search.__tsp_last_index = 0n;
+        } else if (sticky && !called && key === "replace") {
+          __tsp_regexp_sync_last_index(search);
+        }
+      }
+    };
+  }
   const member = value[key];
   return typeof member === "function" ? member.bind(value) : member;
 }

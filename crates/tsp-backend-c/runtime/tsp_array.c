@@ -231,6 +231,10 @@ TspValue tsp_col_array_map(TspValue object, uint32_t argc,
     roots[4] = i < *current_length ? items[i] : tsp_undefined();
     TspValue call_args[3] = {roots[4], tsp_int((int64_t)i), object};
     roots[3] = tsp_call_value(roots[1], 3u, call_args);
+    if (tsp_error_pending()) {
+      tsp_gc_pop_roots(&frame);
+      return tsp_undefined();
+    }
     result->items[i] = roots[3];
   }
   tsp_gc_pop_roots(&frame);
@@ -255,6 +259,10 @@ TspValue tsp_col_array_filter(TspValue object, uint32_t argc,
     roots[4] = i < *current_length ? items[i] : tsp_undefined();
     TspValue call_args[3] = {roots[4], tsp_int((int64_t)i), object};
     roots[3] = tsp_call_value(roots[1], 3u, call_args);
+    if (tsp_error_pending()) {
+      tsp_gc_pop_roots(&frame);
+      return tsp_undefined();
+    }
     if (tsp_truthy(roots[3])) {
       tsp_array_push(roots[2], roots[4]);
     }

@@ -182,15 +182,6 @@ function __tsp_set_member(set, key) {
   return __tsp_bind(set, key);
 }
 
-function __tsp_regexp_last_index(regexp) {
-  if (regexp.__tsp_last_index === undefined) regexp.__tsp_last_index = 0n;
-  return regexp.__tsp_last_index;
-}
-
-function __tsp_regexp_sync_last_index(regexp) {
-  regexp.__tsp_last_index = BigInt(regexp.lastIndex);
-}
-
 function __tsp_regexp_read_cursor(regexp, source) {
   const has_cursor = regexp.global || regexp.sticky;
   if (!has_cursor) return { proceed: true, host: 0 };

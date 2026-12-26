@@ -521,10 +521,10 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
   }
   if ((strcmp(name, "replace") == 0 || strcmp(name, "replaceAll") == 0) &&
       argc >= 2 && tsp_is_obj_kind(args[0], TSP_OBJ_REGEXP) &&
-      tsp_std_string_callable(args[1])) {
+      (tsp_is_obj_kind(args[1], TSP_OBJ_STRING) || tsp_std_string_callable(args[1]))) {
     TspValue hook_args[3] = {object, args[1],
                              tsp_int(strcmp(name, "replaceAll") == 0 ? 1 : 0)};
-    return tsp_call_primitive_method(args[0], "__tsp_replace_callback", 3u,
+    return tsp_call_primitive_method(args[0], "__tsp_replace", 3u,
                                      hook_args);
   }
   if (strcmp(name, "normalize") == 0) {

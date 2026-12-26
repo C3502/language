@@ -447,7 +447,11 @@ TspValue tsp_col_map_method(TspValue receiver, const char *method,
       roots[2] = map->entries[i].key;
       roots[3] = map->entries[i].value;
       TspValue call_args[3] = {roots[3], roots[2], roots[0]};
-      result = tsp_call_value(roots[1], 3u, call_args);
+      (void)tsp_call_value(roots[1], 3u, call_args);
+      if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame);
+        return tsp_undefined();
+      }
       i++;
     }
     result = tsp_undefined();

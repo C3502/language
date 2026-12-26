@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+mod case_fold;
 mod engine;
 mod parser;
 pub(crate) mod wtf8;
