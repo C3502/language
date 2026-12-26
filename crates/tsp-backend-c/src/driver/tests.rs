@@ -156,3 +156,31 @@ fn archivers_use_native_output_syntax() {
         ["/NOLOGO", "/OUT:some directory/tsp.lib"]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn interrupt_does_not_wait_for_inherited_pipe_handles() {
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+    use std::time::Duration;
+
+    let interrupted = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = interrupted.clone();
+    let worker = thread::spawn(move || {
+        let mut command = Command::new("sh");
+        // Keep a descendant holding the inherited pipes after the shell's
+        // process group is killed.  `setsid` is not present on every Unix
+        // host, so gracefully fall back to an ordinary child there.
+        command.args([
+            "-c",
+            "if command -v setsid >/dev/null 2>&1; then setsid sh -c 'sleep 30' & else sleep 30 & fi; wait",
+        ]);
+        run_command_interruptible(&mut command, Some(&flag), "pipe-test")
+    });
+    thread::sleep(Duration::from_millis(100));
+    interrupted.store(true, std::sync::atomic::Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let result = worker.join().expect("driver thread");
+    assert_eq!(result, Err(INTERRUPTED_MESSAGE.to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}

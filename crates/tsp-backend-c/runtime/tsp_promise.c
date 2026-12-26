@@ -601,6 +601,35 @@ TspValue tsp_async_return(TspValue value) {
   return roots[1];
 }
 
+/*
+ * Promise combinators must turn a non-iterable argument into a rejected
+ * promise, not let the generic conversion helper trap before the combinator
+ * gets a chance to settle its result.  Objects are iterable when they expose
+ * the runtime's `iterator()` protocol; all other object kinds handled by
+ * `tsp_iterable_to_array` are intrinsically iterable.
+ */
+static TspValue tsp_prom_iterable_to_array(TspValue value) {
+  bool valid = tsp_is_obj_kind(value, TSP_OBJ_ARRAY) ||
+               tsp_is_obj_kind(value, TSP_OBJ_TUPLE) ||
+               tsp_is_obj_kind(value, TSP_OBJ_STRING) ||
+               tsp_is_obj_kind(value, TSP_OBJ_MAP) ||
+               tsp_is_obj_kind(value, TSP_OBJ_SET) ||
+               tsp_is_obj_kind(value, TSP_OBJ_ITERATOR) ||
+               tsp_is_obj_kind(value, TSP_OBJ_GENERATOR);
+  if (tsp_is_obj_kind(value, TSP_OBJ_OBJECT)) {
+    TspValue iterator = tsp_member_get(value, "iterator");
+    if (tsp_error_pending()) {
+      return tsp_undefined();
+    }
+    valid = tsp_prom_is_callable(iterator);
+  }
+  if (!valid) {
+    tsp_raise(tsp_std_error_new("TypeError", "value is not iterable"));
+    return tsp_undefined();
+  }
+  return tsp_iterable_to_array(value);
+}
+
 static TspValue tsp_prom_all(uint32_t argc, TspValue *args) {
   TspValue iterable = argc > 0 ? args[0] : tsp_undefined();
   bool settled = false;
@@ -615,7 +644,25 @@ static TspValue tsp_prom_all(uint32_t argc, TspValue *args) {
                        tsp_undefined()};
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 4);
-  roots[1] = tsp_iterable_to_array(iterable);
+  roots[1] = tsp_prom_iterable_to_array(iterable);
+  if (tsp_error_pending()) {
+    TspResult taken = tsp_try_take();
+    roots[1] = taken.value;
+    roots[2] = tsp_prom_new_pending();
+    tsp_prom_settle((TspPromise *)roots[2].as.obj, TSP_PROMISE_REJECTED,
+                    roots[1]);
+    tsp_gc_pop_roots(&frame);
+    return roots[2];
+  }
+  if (!tsp_is_obj_kind(roots[1], TSP_OBJ_ARRAY) ||
+      roots[1].as.obj == NULL) {
+    roots[2] = tsp_prom_new_pending();
+    roots[3] = tsp_std_error_new("TypeError", "value is not iterable");
+    tsp_prom_settle((TspPromise *)roots[2].as.obj, TSP_PROMISE_REJECTED,
+                    roots[3]);
+    tsp_gc_pop_roots(&frame);
+    return roots[2];
+  }
   TspArray *items = (TspArray *)roots[1].as.obj;
   roots[2] = tsp_prom_new_pending();
   TspPromise *aggregate = (TspPromise *)roots[2].as.obj;
@@ -634,24 +681,17 @@ static TspValue tsp_prom_all(uint32_t argc, TspValue *args) {
   }
   for (uint32_t i = 0; i < items->length; i++) {
     roots[3] = items->items[i];
-    if (tsp_is_obj_kind(roots[3], TSP_OBJ_PROMISE)) {
-      TspValue reaction_value = tsp_prom_reaction_new(
-          settled ? TSP_REACTION_ALL_SETTLED : TSP_REACTION_ALL);
-      TspPromiseReaction *reaction =
-          (TspPromiseReaction *)reaction_value.as.obj;
-      reaction->aggregate = aggregate;
-      reaction->index = i;
-      tsp_prom_attach(roots[3], reaction_value);
-    } else {
-      aggregate->all_values[i] = roots[3];
-      if (aggregate->all_remaining > 0) {
-        aggregate->all_remaining--;
-      }
-    }
+    roots[3] = tsp_promise_resolved(roots[3]);
+    TspValue reaction_value = tsp_prom_reaction_new(
+        settled ? TSP_REACTION_ALL_SETTLED : TSP_REACTION_ALL);
+    TspPromiseReaction *reaction =
+        (TspPromiseReaction *)reaction_value.as.obj;
+    reaction->aggregate = aggregate;
+    reaction->index = i;
+    tsp_prom_attach(roots[3], reaction_value);
   }
-  if (aggregate->state == TSP_PROMISE_PENDING &&
-      aggregate->all_remaining == 0) {
-    roots[3] = tsp_array_new(aggregate->all_count, aggregate->all_values);
+  if (items->length == 0) {
+    roots[3] = tsp_array_new(0u, NULL);
     tsp_prom_settle(aggregate, TSP_PROMISE_FULFILLED, roots[3]);
   }
   tsp_gc_pop_roots(&frame);
@@ -663,17 +703,32 @@ static TspValue tsp_prom_race(uint32_t argc, TspValue *args) {
   TspValue roots[4] = {iterable, tsp_undefined(), tsp_undefined(), tsp_undefined()};
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 4);
-  roots[1] = tsp_iterable_to_array(iterable);
+  roots[1] = tsp_prom_iterable_to_array(iterable);
+  if (tsp_error_pending()) {
+    TspResult taken = tsp_try_take();
+    roots[1] = taken.value;
+    roots[2] = tsp_prom_new_pending();
+    tsp_prom_settle((TspPromise *)roots[2].as.obj, TSP_PROMISE_REJECTED,
+                    roots[1]);
+    tsp_gc_pop_roots(&frame);
+    return roots[2];
+  }
+  if (!tsp_is_obj_kind(roots[1], TSP_OBJ_ARRAY) ||
+      roots[1].as.obj == NULL) {
+    roots[2] = tsp_prom_new_pending();
+    roots[3] = tsp_std_error_new("TypeError", "value is not iterable");
+    tsp_prom_settle((TspPromise *)roots[2].as.obj, TSP_PROMISE_REJECTED,
+                    roots[3]);
+    tsp_gc_pop_roots(&frame);
+    return roots[2];
+  }
   TspArray *items = (TspArray *)roots[1].as.obj;
   roots[2] = tsp_prom_new_pending();
   TspPromise *aggregate = (TspPromise *)roots[2].as.obj;
   aggregate->all_count = items->length;
   for (uint32_t i = 0; i < items->length; i++) {
     roots[3] = items->items[i];
-    if (!tsp_is_obj_kind(roots[3], TSP_OBJ_PROMISE)) {
-      tsp_prom_settle(aggregate, TSP_PROMISE_FULFILLED, roots[3]);
-      break;
-    }
+    roots[3] = tsp_promise_resolved(roots[3]);
     TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_RACE);
     TspPromiseReaction *reaction =
         (TspPromiseReaction *)reaction_value.as.obj;
@@ -689,7 +744,25 @@ static TspValue tsp_prom_any(uint32_t argc, TspValue *args) {
   TspValue roots[4] = {iterable, tsp_undefined(), tsp_undefined(), tsp_undefined()};
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 4);
-  roots[1] = tsp_iterable_to_array(iterable);
+  roots[1] = tsp_prom_iterable_to_array(iterable);
+  if (tsp_error_pending()) {
+    TspResult taken = tsp_try_take();
+    roots[1] = taken.value;
+    roots[2] = tsp_prom_new_pending();
+    tsp_prom_settle((TspPromise *)roots[2].as.obj, TSP_PROMISE_REJECTED,
+                    roots[1]);
+    tsp_gc_pop_roots(&frame);
+    return roots[2];
+  }
+  if (!tsp_is_obj_kind(roots[1], TSP_OBJ_ARRAY) ||
+      roots[1].as.obj == NULL) {
+    roots[2] = tsp_prom_new_pending();
+    roots[3] = tsp_std_error_new("TypeError", "value is not iterable");
+    tsp_prom_settle((TspPromise *)roots[2].as.obj, TSP_PROMISE_REJECTED,
+                    roots[3]);
+    tsp_gc_pop_roots(&frame);
+    return roots[2];
+  }
   TspArray *items = (TspArray *)roots[1].as.obj;
   roots[2] = tsp_prom_new_pending();
   TspPromise *aggregate = (TspPromise *)roots[2].as.obj;
@@ -704,17 +777,13 @@ static TspValue tsp_prom_any(uint32_t argc, TspValue *args) {
   }
   for (uint32_t i = 0; i < items->length; i++) {
     roots[3] = items->items[i];
-    if (tsp_is_obj_kind(roots[3], TSP_OBJ_PROMISE)) {
-      TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_ANY);
-      TspPromiseReaction *reaction =
-          (TspPromiseReaction *)reaction_value.as.obj;
-      reaction->aggregate = aggregate;
-      reaction->index = i;
-      tsp_prom_attach(roots[3], reaction_value);
-    } else {
-      tsp_prom_settle(aggregate, TSP_PROMISE_FULFILLED, roots[3]);
-      break;
-    }
+    roots[3] = tsp_promise_resolved(roots[3]);
+    TspValue reaction_value = tsp_prom_reaction_new(TSP_REACTION_ANY);
+    TspPromiseReaction *reaction =
+        (TspPromiseReaction *)reaction_value.as.obj;
+    reaction->aggregate = aggregate;
+    reaction->index = i;
+    tsp_prom_attach(roots[3], reaction_value);
   }
   tsp_gc_pop_roots(&frame);
   return roots[2];

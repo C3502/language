@@ -37,7 +37,7 @@ typedef struct {
 } TspJsonTokens;
 
 static void tsp_json_tokens_reserve(TspJsonTokens *tokens, size_t extra) {
-  size_t needed = tokens->length + extra;
+  size_t needed = tsp_size_add(tokens->length, extra);
   if (needed <= tokens->capacity) {
     return;
   }
@@ -48,7 +48,8 @@ static void tsp_json_tokens_reserve(TspJsonTokens *tokens, size_t extra) {
     }
     next *= 2u;
   }
-  uint8_t *grown = (uint8_t *)tsp_buf_realloc_atomic(tokens->data, next);
+  uint8_t *grown = (uint8_t *)tsp_buf_realloc_atomic_accounted(
+      tokens->data, tokens->capacity, next);
   if (grown == NULL) {
     tsp_trap("out of memory");
   }
@@ -113,9 +114,10 @@ static bool tsp_json_cycle_push(TspJsonCycleStack *stack, TspHeader *header) {
   if (stack->length == stack->capacity) {
     size_t next = stack->capacity == 0 ? 16u
                                        : tsp_size_mul(stack->capacity, 2u);
-    TspHeader **grown =
-        (TspHeader **)tsp_buf_realloc_atomic(
-            stack->items, tsp_size_mul(next, sizeof(TspHeader *)));
+    TspHeader **grown = (TspHeader **)tsp_buf_realloc_atomic_accounted(
+        stack->items,
+        tsp_size_mul(stack->capacity, sizeof(TspHeader *)),
+        tsp_size_mul(next, sizeof(TspHeader *)));
     if (grown == NULL) {
       tsp_trap("out of memory");
     }
@@ -258,8 +260,10 @@ static void tsp_json_flatten_value(TspJsonFlattener *flattener,
       }
       TspValue child = array->items[task->index++];
       if (length == capacity) {
+        size_t old_capacity = capacity;
         capacity = tsp_size_mul(capacity, 2u);
-        tasks = (TspJsonTask *)tsp_buf_realloc_atomic(tasks,
+        tasks = (TspJsonTask *)tsp_buf_realloc_atomic_accounted(
+            tasks, tsp_size_mul(old_capacity, sizeof(TspJsonTask)),
             tsp_size_mul(capacity, sizeof(TspJsonTask)));
       }
       tasks[length++] = (TspJsonTask){child, 0u, 0u, 0u, NULL};
@@ -280,13 +284,16 @@ static void tsp_json_flatten_value(TspJsonFlattener *flattener,
     }
     tsp_json_tokens_string(&flattener->tokens, (TspString *)entry->key.as.obj);
     if (length == capacity) {
+      size_t old_capacity = capacity;
       capacity = tsp_size_mul(capacity, 2u);
-      tasks = (TspJsonTask *)tsp_buf_realloc_atomic(tasks,
+      tasks = (TspJsonTask *)tsp_buf_realloc_atomic_accounted(
+          tasks, tsp_size_mul(old_capacity, sizeof(TspJsonTask)),
           tsp_size_mul(capacity, sizeof(TspJsonTask)));
     }
     tasks[length++] = (TspJsonTask){entry->value, 0u, 0u, 0u, NULL};
   }
-  tsp_buf_free_atomic(tasks);
+  tsp_buf_free_atomic_accounted(
+      tasks, tsp_size_mul(capacity, sizeof(TspJsonTask)));
 }
 
 static TspValue tsp_json_stringify(uint32_t argc, TspValue *args) {
@@ -332,8 +339,11 @@ static TspValue tsp_json_stringify(uint32_t argc, TspValue *args) {
     }
     tsp_rt_free_bytes(outcome.bytes.data, outcome.bytes.len);
   }
-  tsp_buf_free_atomic(flattener.tokens.data);
-  tsp_buf_free_atomic(flattener.cycles.items);
+  tsp_buf_free_atomic_accounted(flattener.tokens.data,
+                                flattener.tokens.capacity);
+  tsp_buf_free_atomic_accounted(
+      flattener.cycles.items,
+      tsp_size_mul(flattener.cycles.capacity, sizeof(TspHeader *)));
   tsp_gc_pop_roots(&frame);
   return result;
 }

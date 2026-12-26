@@ -52,7 +52,8 @@ static void tsp_class_registry_grow(void) {
       }
       next[slot] = tsp_class_slots[i];
     }
-    tsp_buf_free_ptrs(tsp_class_slots);
+    tsp_buf_free_ptrs_accounted(
+        tsp_class_slots, tsp_size_mul(tsp_class_capacity, sizeof(TspClassSlot)));
   }
   tsp_class_slots = next;
   tsp_class_capacity = next_capacity;
@@ -282,7 +283,8 @@ static const TspMethodEntry *tsp_find_static_method_in(const TspClassMeta *meta,
 static char *tsp_accessor_name(const char *prefix, const char *name) {
   size_t prefix_len = strlen(prefix);
   size_t name_len = strlen(name);
-  char *full = (char *)tsp_buf_alloc_atomic(prefix_len + name_len + 1u);
+  size_t full_bytes = tsp_size_add(tsp_size_add(prefix_len, name_len), 1u);
+  char *full = (char *)tsp_buf_alloc_atomic(full_bytes);
   if (full == NULL) {
     tsp_trap("out of memory");
   }
@@ -297,7 +299,7 @@ static const TspMethodEntry *tsp_find_accessor_in(const TspClassMeta *meta,
                                                   uint32_t argc) {
   char *full = tsp_accessor_name(prefix, name);
   const TspMethodEntry *entry = tsp_find_method_in(meta, full, argc);
-  tsp_buf_free_atomic(full);
+  tsp_buf_free_atomic_accounted(full, strlen(full) + 1u);
   return entry;
 }
 
@@ -306,7 +308,7 @@ static const TspMethodEntry *tsp_find_static_accessor_in(
     uint32_t argc) {
   char *full = tsp_accessor_name(prefix, name);
   const TspMethodEntry *entry = tsp_find_static_method_in(meta, full, argc);
-  tsp_buf_free_atomic(full);
+  tsp_buf_free_atomic_accounted(full, strlen(full) + 1u);
   return entry;
 }
 

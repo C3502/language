@@ -89,8 +89,9 @@ static void tsp_std_units_push(uint16_t **units, size_t *length,
                                size_t *capacity, uint16_t unit) {
   if (*length == *capacity) {
     size_t next = *capacity == 0 ? 16u : tsp_size_mul(*capacity, 2u);
-    uint16_t *grown = (uint16_t *)tsp_buf_realloc_atomic(
-        *units, tsp_size_mul(next, sizeof(uint16_t)));
+    uint16_t *grown = (uint16_t *)tsp_buf_realloc_atomic_accounted(
+        *units, tsp_size_mul(*capacity, sizeof(uint16_t)),
+        tsp_size_mul(next, sizeof(uint16_t)));
     if (grown == NULL) {
       tsp_trap("out of memory");
     }
@@ -106,14 +107,16 @@ TspValue tsp_std_string_from_char_codes(uint32_t argc, TspValue *args) {
   size_t capacity = 0;
   for (uint32_t i = 0; i < argc; i++) {
     if (args[i].tag != TSP_VAL_INT) {
-      tsp_buf_free_atomic(units);
+      tsp_buf_free_atomic_accounted(
+          units, tsp_size_mul(capacity, sizeof(uint16_t)));
       tsp_trap("String.fromCharCode expects Int arguments");
     }
     tsp_std_units_push(&units, &length, &capacity,
                        (uint16_t)((uint64_t)args[i].as.i & 0xFFFFu));
   }
   TspValue result = tsp_str_from_utf16_units(units, length);
-  tsp_buf_free_atomic(units);
+  tsp_buf_free_atomic_accounted(
+      units, tsp_size_mul(capacity, sizeof(uint16_t)));
   return result;
 }
 
@@ -124,12 +127,14 @@ TspValue tsp_std_string_from_code_points(uint32_t argc,
   size_t capacity = 0;
   for (uint32_t i = 0; i < argc; i++) {
     if (args[i].tag != TSP_VAL_INT) {
-      tsp_buf_free_atomic(units);
+      tsp_buf_free_atomic_accounted(
+          units, tsp_size_mul(capacity, sizeof(uint16_t)));
       tsp_trap("String.fromCodePoint expects Int arguments");
     }
     int64_t code = args[i].as.i;
     if (code < 0 || code > 0x10FFFF) {
-      tsp_buf_free_atomic(units);
+      tsp_buf_free_atomic_accounted(
+          units, tsp_size_mul(capacity, sizeof(uint16_t)));
       tsp_trap("invalid code point");
     }
     if (code >= 0x10000) {
@@ -143,7 +148,8 @@ TspValue tsp_std_string_from_code_points(uint32_t argc,
     }
   }
   TspValue result = tsp_str_from_utf16_units(units, length);
-  tsp_buf_free_atomic(units);
+  tsp_buf_free_atomic_accounted(
+      units, tsp_size_mul(capacity, sizeof(uint16_t)));
   return result;
 }
 

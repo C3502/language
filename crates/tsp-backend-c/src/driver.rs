@@ -13,9 +13,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 fn kill_process_tree(child: &std::process::Child) {
@@ -29,6 +30,124 @@ fn kill_process_tree(child: &std::process::Child) {
 
 #[cfg(not(unix))]
 fn kill_process_tree(_child: &std::process::Child) {}
+
+#[cfg(windows)]
+struct WindowsJob(isize);
+
+#[cfg(windows)]
+impl Drop for WindowsJob {
+    fn drop(&mut self) {
+        unsafe extern "system" {
+            fn CloseHandle(handle: isize) -> i32;
+        }
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl WindowsJob {
+    fn terminate(&self) {
+        unsafe extern "system" {
+            fn TerminateJobObject(job: isize, exit_code: u32) -> i32;
+        }
+        unsafe {
+            let _ = TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn assign_windows_job(child: &std::process::Child) -> Option<WindowsJob> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct BasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+    #[repr(C)]
+    struct ExtendedLimitInformation {
+        basic_limit_information: BasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+    unsafe extern "system" {
+        fn CreateJobObjectW(attrs: *mut core::ffi::c_void, name: *const u16) -> isize;
+        fn SetInformationJobObject(
+            job: isize,
+            class: u32,
+            info: *const core::ffi::c_void,
+            len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+        if job == 0 {
+            return None;
+        }
+        let mut info = ExtendedLimitInformation {
+            basic_limit_information: BasicLimitInformation {
+                per_process_user_time_limit: 0,
+                per_job_user_time_limit: 0,
+                limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                minimum_working_set_size: 0,
+                maximum_working_set_size: 0,
+                active_process_limit: 0,
+                affinity: 0,
+                priority_class: 0,
+                scheduling_class: 0,
+            },
+            io_info: IoCounters {
+                read_operation_count: 0,
+                write_operation_count: 0,
+                other_operation_count: 0,
+                read_transfer_count: 0,
+                write_transfer_count: 0,
+                other_transfer_count: 0,
+            },
+            process_memory_limit: 0,
+            job_memory_limit: 0,
+            peak_process_memory_used: 0,
+            peak_job_memory_used: 0,
+        };
+        if SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            (&mut info as *mut ExtendedLimitInformation).cast::<core::ffi::c_void>(),
+            std::mem::size_of::<ExtendedLimitInformation>() as u32,
+        ) == 0
+            || AssignProcessToJobObject(job, child.as_raw_handle() as isize) == 0
+        {
+            let _ = CloseHandle(job);
+            return None;
+        }
+        Some(WindowsJob(job))
+    }
+}
 
 use crate::emit::{runtime_header_bundle, RUNTIME_FFI_HEADER, RUNTIME_FILES, RUNTIME_HEADER};
 use crate::runtime_lib::locate_or_build_runtime_lib;
@@ -76,29 +195,68 @@ pub(crate) fn run_command_interruptible(
     let mut child = command
         .spawn()
         .map_err(|error| format!("{label}: {error}"))?;
+    #[cfg(windows)]
+    let job = assign_windows_job(&child);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let (stdout_tx, stdout_rx) = mpsc::channel();
+    let (stderr_tx, stderr_rx) = mpsc::channel();
     let stdout_reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut stream) = stdout {
             let _ = stream.read_to_end(&mut bytes);
         }
-        bytes
+        let _ = stdout_tx.send(bytes);
     });
     let stderr_reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut stream) = stderr {
             let _ = stream.read_to_end(&mut bytes);
         }
-        bytes
+        let _ = stderr_tx.send(bytes);
     });
+    let reap_readers = |timeout: bool,
+                        stdout_reader: std::thread::JoinHandle<()>,
+                        stderr_reader: std::thread::JoinHandle<()>|
+     -> (Vec<u8>, Vec<u8>) {
+        if timeout {
+            let stdout = stdout_rx
+                .recv_timeout(Duration::from_millis(200))
+                .unwrap_or_default();
+            let stderr = stderr_rx
+                .recv_timeout(Duration::from_millis(200))
+                .unwrap_or_default();
+            if stdout.is_empty() {
+                drop(stdout_reader);
+            } else {
+                let _ = stdout_reader.join();
+            }
+            if stderr.is_empty() {
+                drop(stderr_reader);
+            } else {
+                let _ = stderr_reader.join();
+            }
+            (stdout, stderr)
+        } else {
+            let stdout = stdout_rx.recv().unwrap_or_default();
+            let stderr = stderr_rx.recv().unwrap_or_default();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            (stdout, stderr)
+        }
+    };
     let status = loop {
         if is_interrupted(interrupt) {
             kill_process_tree(&child);
+            #[cfg(windows)]
+            if let Some(job) = &job {
+                job.terminate();
+            }
             let _ = child.kill();
             let _ = child.wait();
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
+            #[cfg(windows)]
+            drop(job);
+            let _ = reap_readers(true, stdout_reader, stderr_reader);
             return Err(INTERRUPTED_MESSAGE.to_owned());
         }
         match child.try_wait() {
@@ -106,16 +264,22 @@ pub(crate) fn run_command_interruptible(
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
             Err(error) => {
                 kill_process_tree(&child);
+                #[cfg(windows)]
+                if let Some(job) = &job {
+                    job.terminate();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
+                #[cfg(windows)]
+                drop(job);
+                let _ = reap_readers(true, stdout_reader, stderr_reader);
                 return Err(format!("{label}: {error}"));
             }
         }
     };
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader.join().unwrap_or_default();
+    #[cfg(windows)]
+    drop(job);
+    let (stdout, stderr) = reap_readers(false, stdout_reader, stderr_reader);
     Ok(std::process::Output {
         status,
         stdout,

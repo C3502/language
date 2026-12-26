@@ -54,7 +54,7 @@ static TspValue tsp_invoke_builtin(TspBuiltin *builtin, const char *method,
   }
   *end = '\0';
   TspValue result = builtin->call(full, argc, args);
-  tsp_buf_free_atomic(full);
+  tsp_buf_free_atomic_accounted(full, len);
   return result;
 }
 

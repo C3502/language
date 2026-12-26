@@ -1,5 +1,7 @@
 use super::parser::Parser;
-use super::{Anchor, Atom, ClassItem, ClassSet, Expr, Flags, Match, RegexError};
+use super::{
+    Anchor, Atom, CharClass, ClassExpr, ClassItem, ClassSet, Expr, Flags, Match, RegexError,
+};
 
 pub(crate) const MAX_PATTERN_DEPTH: usize = 64;
 pub(crate) const MAX_AST_NODES: usize = 4096;
@@ -29,12 +31,6 @@ fn is_low_surrogate(unit: u16) -> bool {
 
 fn combine_pair(high: u16, low: u16) -> u32 {
     0x10000 + (((u32::from(high) - 0xD800) << 10) | (u32::from(low) - 0xDC00))
-}
-
-fn simple_fold(value: u32) -> u32 {
-    char::from_u32(value)
-        .map(|ch| ch.to_lowercase().next().unwrap_or(ch) as u32)
-        .unwrap_or(value)
 }
 
 fn is_line_terminator(value: u32) -> bool {
@@ -339,6 +335,35 @@ impl Regex {
                 out
             }
             Expr::NamedRef(_) | Expr::NumericRef(_) => Vec::new(),
+            Expr::NamedBackref(indices) => {
+                let mut out = Vec::new();
+                for state in states {
+                    if *budget == 0 {
+                        break;
+                    }
+                    *budget -= 1;
+                    let mut matched = false;
+                    for index in indices {
+                        if state.groups.get(*index).copied().flatten().is_some() {
+                            if let Some(pos) = self.match_backref(input, &state, *index) {
+                                let mut next = state.clone();
+                                next.pos = pos;
+                                out.push(next);
+                                matched = true;
+                            }
+                            break;
+                        }
+                    }
+                    if !matched
+                        && indices
+                            .iter()
+                            .all(|index| state.groups.get(*index).copied().flatten().is_none())
+                    {
+                        out.push(state);
+                    }
+                }
+                out
+            }
             Expr::Repeat {
                 node,
                 min,
@@ -431,28 +456,81 @@ impl Regex {
             Atom::Literal(want) => self.eq_code(*want, code),
             Atom::Dot => self.flags.dot_all || !is_line_terminator(code),
             Atom::Class(class) => {
-                let found = class.items.iter().any(|item| match item {
-                    ClassItem::Range(low, high) => {
-                        if self.flags.ignore_case {
-                            let folded = simple_fold(code);
-                            let low_folded = simple_fold(*low);
-                            let high_folded = simple_fold(*high);
-                            (*low <= code && code <= *high)
-                                || (low_folded.min(high_folded) <= folded
-                                    && folded <= low_folded.max(high_folded))
-                        } else {
-                            *low <= code && code <= *high
-                        }
-                    }
-                    ClassItem::Set(set) => class_set_matches(*set, code),
-                });
+                let found = self.class_matches(class, code);
                 class.negated != found
             }
         }
     }
 
     fn eq_code(&self, left: u32, right: u32) -> bool {
-        left == right || (self.flags.ignore_case && simple_fold(left) == simple_fold(right))
+        left == right
+            || (self.flags.ignore_case && self.canonicalize(left) == self.canonicalize(right))
+    }
+
+    fn canonicalize(&self, value: u32) -> u32 {
+        if !self.flags.ignore_case {
+            return value;
+        }
+        let Some(ch) = char::from_u32(value) else {
+            return value;
+        };
+        if self.flags.unicode_mode() {
+            match value {
+                0x212A => 'k' as u32,
+                0x017F => 's' as u32,
+                _ => ch.to_lowercase().next().unwrap_or(ch) as u32,
+            }
+        } else {
+            let upper = ch.to_uppercase().next().unwrap_or(ch) as u32;
+            if value >= 0x80 && upper < 0x80 {
+                value
+            } else {
+                upper
+            }
+        }
+    }
+
+    fn class_matches(&self, class: &CharClass, code: u32) -> bool {
+        fn item(regex: &Regex, value: &ClassItem, code: u32) -> bool {
+            match value {
+                ClassItem::Range(low, high) => {
+                    let c = regex.canonicalize(code);
+                    let l = regex.canonicalize(*low);
+                    let h = regex.canonicalize(*high);
+                    (*low <= code && code <= *high) || (l.min(h) <= c && c <= l.max(h))
+                }
+                ClassItem::Set(set) => regex.class_set_matches(*set, code),
+                ClassItem::Class(nested) => nested.negated != regex.class_matches(nested, code),
+            }
+        }
+        match &class.expr {
+            ClassExpr::Union(items) => items.iter().any(|it| item(self, it, code)),
+            ClassExpr::Intersection(items) => items.iter().all(|it| item(self, it, code)),
+            ClassExpr::Subtraction(items) => {
+                let Some((first, rest)) = items.split_first() else {
+                    return false;
+                };
+                item(self, first, code) && rest.iter().all(|it| !item(self, it, code))
+            }
+        }
+    }
+
+    fn class_set_matches(&self, set: ClassSet, code: u32) -> bool {
+        match set {
+            ClassSet::Digit(negated) => matches!(code, 0x30..=0x39) != negated,
+            ClassSet::Word(negated) => {
+                let base = is_word(code)
+                    || (self.flags.unicode_mode()
+                        && self.flags.ignore_case
+                        && matches!(self.canonicalize(code), 0x73 | 0x6B));
+                base != negated
+            }
+            ClassSet::Space(negated) => {
+                matches!(code, 0x09..=0x0D | 0x20 | 0xA0 | 0x1680 | 0x2000..=0x200A |
+                    0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF)
+                    != negated
+            }
+        }
     }
 
     fn anchor_matches(&self, anchor: Anchor, input: &[u16], pos: usize) -> bool {
@@ -473,33 +551,14 @@ impl Regex {
                         && next.is_some_and(|unit| is_line_terminator(u32::from(unit))))
             }
             Anchor::WordBoundary(positive) => {
-                let left = prev.is_some_and(|unit| is_word(u32::from(unit)));
-                let right = next.is_some_and(|unit| is_word(u32::from(unit)));
+                let left = prev.is_some_and(|unit| {
+                    self.class_set_matches(ClassSet::Word(false), u32::from(unit))
+                });
+                let right = next.is_some_and(|unit| {
+                    self.class_set_matches(ClassSet::Word(false), u32::from(unit))
+                });
                 (left != right) == positive
             }
-        }
-    }
-}
-
-fn class_set_matches(set: ClassSet, code: u32) -> bool {
-    match set {
-        ClassSet::Digit(negated) => matches!(code, 0x30..=0x39) != negated,
-        ClassSet::Word(negated) => is_word(code) != negated,
-        ClassSet::Space(negated) => {
-            matches!(
-                code,
-                0x09..=0x0D
-                    | 0x20
-                    | 0xA0
-                    | 0x1680
-                    | 0x2000..=0x200A
-                    | 0x2028
-                    | 0x2029
-                    | 0x202F
-                    | 0x205F
-                    | 0x3000
-                    | 0xFEFF
-            ) != negated
         }
     }
 }

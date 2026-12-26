@@ -186,6 +186,27 @@ fn regexp_surface_features_and_rejection_are_deterministic() {
 }
 
 #[test]
+fn regexp_case_folding_duplicate_names_and_v_sets() {
+    assert!(Regex::compile("k", "i").unwrap().exec("K", 0).is_none());
+    assert!(Regex::compile("k", "iu").unwrap().exec("K", 0).is_some());
+    assert!(Regex::compile("\\w", "iu").unwrap().exec("ſ", 0).is_some());
+    assert!(Regex::compile("[k]", "i").unwrap().exec("K", 0).is_none());
+    assert!(Regex::compile("[k]", "iu").unwrap().exec("K", 0).is_some());
+
+    let a = Regex::compile("(?<x>a)|(?<x>b)", "u").unwrap();
+    assert!(a.exec("a", 0).is_some());
+    assert!(a.exec("b", 0).is_some());
+    assert!(Regex::compile("(?<x>a)(?<x>b)", "u").is_err());
+
+    let intersection = Regex::compile("[[a-z]&&[^aeiou]]", "v").unwrap();
+    assert!(intersection.exec("b", 0).is_some());
+    assert!(intersection.exec("a", 0).is_none());
+    let subtraction = Regex::compile("[[a-z]--[aeiou]]", "v").unwrap();
+    assert!(subtraction.exec("b", 0).is_some());
+    assert!(subtraction.exec("a", 0).is_none());
+}
+
+#[test]
 fn date_ffi_rejects_large_day_before_integer_truncation() {
     let mut result = 0.0_f64;
 

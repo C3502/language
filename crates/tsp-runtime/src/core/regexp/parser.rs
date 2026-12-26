@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::{Anchor, Atom, CharClass, ClassItem, ClassSet, Expr, RegexError};
+use super::{Anchor, Atom, CharClass, ClassExpr, ClassItem, ClassSet, Expr, RegexError};
 
 const MAX_PATTERN_DEPTH: usize = super::engine::MAX_PATTERN_DEPTH;
 
@@ -12,7 +12,9 @@ pub(crate) struct Parser<'a> {
     pub(crate) nodes: usize,
     pub(crate) unicode: bool,
     pub(crate) unicode_sets: bool,
-    pub(crate) names: HashMap<String, usize>,
+    pub(crate) names: HashMap<String, Vec<usize>>,
+    name_paths: HashMap<String, Vec<Vec<usize>>>,
+    branch_path: Vec<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -26,6 +28,8 @@ impl<'a> Parser<'a> {
             unicode,
             unicode_sets,
             names: HashMap::new(),
+            name_paths: HashMap::new(),
+            branch_path: Vec::new(),
         }
     }
 
@@ -75,10 +79,16 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn alternation(&mut self) -> Result<Expr, RegexError> {
+        self.branch_path.push(0);
         let mut branches = vec![self.sequence()?];
+        self.branch_path.pop();
+        let mut branch = 0usize;
         while self.peek() == Some(u16::from(b'|')) {
             self.at += 1;
+            branch += 1;
+            self.branch_path.push(branch);
             branches.push(self.sequence()?);
+            self.branch_path.pop();
         }
         if branches.len() == 1 {
             Ok(branches.remove(0))
@@ -238,9 +248,17 @@ impl<'a> Parser<'a> {
                             let group_name = self.group_name()?;
                             self.captures += 1;
                             let captured = self.captures;
-                            if self.names.insert(group_name.clone(), captured).is_some() {
+                            let slots = self.names.entry(group_name.clone()).or_default();
+                            let paths = self.name_paths.entry(group_name.clone()).or_default();
+                            let current = self.branch_path.clone();
+                            if paths
+                                .iter()
+                                .any(|path| path.iter().zip(current.iter()).all(|(a, b)| a == b))
+                            {
                                 return Err(Self::error("duplicate capture group name"));
                             }
+                            slots.push(captured);
+                            paths.push(current);
                             index = Some(captured);
                             name = Some(group_name);
                         }
@@ -378,14 +396,14 @@ impl<'a> Parser<'a> {
             'B' => Expr::Anchor(Anchor::WordBoundary(false)),
             'd' | 'D' | 'w' | 'W' | 's' | 'S' => Expr::Atom(Atom::Class(CharClass {
                 negated: false,
-                items: vec![ClassItem::Set(match ascii {
+                expr: ClassExpr::Union(vec![ClassItem::Set(match ascii {
                     'd' => ClassSet::Digit(false),
                     'D' => ClassSet::Digit(true),
                     'w' => ClassSet::Word(false),
                     'W' => ClassSet::Word(true),
                     's' => ClassSet::Space(false),
                     _ => ClassSet::Space(true),
-                })],
+                })]),
             })),
             'f' => Expr::Atom(Atom::Literal(0x0C)),
             'n' => Expr::Atom(Atom::Literal(0x0A)),
@@ -501,7 +519,8 @@ impl<'a> Parser<'a> {
         } else {
             false
         };
-        let mut items = Vec::new();
+        let mut operands: Vec<Vec<ClassItem>> = vec![Vec::new()];
+        let mut operator: Option<u16> = None;
         loop {
             let Some(unit) = self.peek() else {
                 return Err(Self::error("unterminated character class"));
@@ -511,22 +530,31 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.unicode_sets
-                && unit == u16::from(b'&')
-                && self.peek_at(1) == Some(u16::from(b'&'))
+                && ((unit == u16::from(b'&') && self.peek_at(1) == Some(u16::from(b'&')))
+                    || (unit == u16::from(b'-') && self.peek_at(1) == Some(u16::from(b'-'))))
             {
-                return Err(Self::error("extended set intersections are unsupported"));
+                let op = unit;
+                if operator.is_some_and(|old| old != op) {
+                    return Err(Self::error("mixed character-class set operators"));
+                }
+                operator = Some(op);
+                self.at += 2;
+                operands.push(Vec::new());
+                continue;
             }
-            if self.unicode_sets
-                && unit == u16::from(b'-')
-                && self.peek_at(1) == Some(u16::from(b'-'))
-            {
-                return Err(Self::error("extended set subtraction is unsupported"));
+            if unit == u16::from(b'[') {
+                self.at += 1;
+                operands
+                    .last_mut()
+                    .unwrap()
+                    .push(ClassItem::Class(self.class()?));
+                continue;
             }
             let low = if unit == u16::from(b'\\') {
                 self.at += 1;
                 match self.class_escape()? {
                     ClassAtom::Set(set) => {
-                        items.push(ClassItem::Set(set));
+                        operands.last_mut().unwrap().push(ClassItem::Set(set));
                         continue;
                     }
                     ClassAtom::Value(value) => value,
@@ -552,12 +580,39 @@ impl<'a> Parser<'a> {
                 if high < low {
                     return Err(Self::error("character class range out of order"));
                 }
-                items.push(ClassItem::Range(low, high));
+                operands
+                    .last_mut()
+                    .unwrap()
+                    .push(ClassItem::Range(low, high));
             } else {
-                items.push(ClassItem::Range(low, low));
+                operands
+                    .last_mut()
+                    .unwrap()
+                    .push(ClassItem::Range(low, low));
             }
         }
-        Ok(CharClass { negated, items })
+        if operands.iter().any(Vec::is_empty) {
+            return Err(Self::error("empty character-class set operand"));
+        }
+        let expr = match operator {
+            None => ClassExpr::Union(operands.into_iter().flatten().collect()),
+            Some(op) => {
+                let mut items = Vec::new();
+                for operand in operands {
+                    let nested = CharClass {
+                        negated: false,
+                        expr: ClassExpr::Union(operand),
+                    };
+                    items.push(ClassItem::Class(nested));
+                }
+                if op == u16::from(b'&') {
+                    ClassExpr::Intersection(items)
+                } else {
+                    ClassExpr::Subtraction(items)
+                }
+            }
+        };
+        Ok(CharClass { negated, expr })
     }
 }
 
@@ -568,16 +623,15 @@ enum ClassAtom {
 
 fn resolve_refs(
     expr: &mut Expr,
-    names: &HashMap<String, usize>,
+    names: &HashMap<String, Vec<usize>>,
     captures: usize,
 ) -> Result<(), RegexError> {
     match expr {
         Expr::NamedRef(name) => {
-            let index = names
+            let indices = names
                 .get(name)
-                .copied()
                 .ok_or_else(|| RegexError::Pattern(format!("unknown group name: {name}")))?;
-            *expr = Expr::Backref(index);
+            *expr = Expr::NamedBackref(indices.clone());
         }
         Expr::NumericRef(index) => {
             if *index == 0 || *index > captures {
@@ -596,7 +650,11 @@ fn resolve_refs(
         Expr::Repeat { node, .. } | Expr::Group { node, .. } | Expr::Lookaround { node, .. } => {
             resolve_refs(node, names, captures)?
         }
-        Expr::Empty | Expr::Backref(_) | Expr::Atom(_) | Expr::Anchor(_) => {}
+        Expr::Empty
+        | Expr::Backref(_)
+        | Expr::NamedBackref(_)
+        | Expr::Atom(_)
+        | Expr::Anchor(_) => {}
     }
     Ok(())
 }

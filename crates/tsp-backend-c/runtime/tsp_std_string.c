@@ -5,6 +5,83 @@
 
 #include "tsp_runtime.h"
 
+static bool tsp_std_string_callable(TspValue value) {
+  return tsp_is_obj_kind(value, TSP_OBJ_CLOSURE) ||
+         tsp_is_obj_kind(value, TSP_OBJ_BOUND_METHOD) ||
+         tsp_is_obj_kind(value, TSP_OBJ_BUILTIN);
+}
+
+static bool tsp_std_units_find(const uint16_t *haystack, size_t haystack_len,
+                               const uint16_t *needle, size_t needle_len,
+                               size_t start, size_t *out_index);
+
+static TspValue tsp_std_string_replace_literal_callback(TspValue object,
+                                                         TspValue search_value,
+                                                         TspValue callback,
+                                                         bool all) {
+  TspValue roots[6] = {object, search_value, callback, tsp_undefined(),
+                       tsp_undefined(), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 6);
+  size_t hay_len = 0, needle_len = 0, hay_cap = 0, needle_cap = 0;
+  uint16_t *hay = tsp_str_to_utf16_units(roots[0], &hay_len, &hay_cap);
+  uint16_t *needle = tsp_str_to_utf16_units(roots[1], &needle_len, &needle_cap);
+  roots[3] = tsp_str_from_cstr("");
+  size_t cursor = 0;
+  bool replaced = false;
+  for (;;) {
+    size_t found = 0;
+    if (!tsp_std_units_find(hay, hay_len, needle, needle_len, cursor, &found)) {
+      break;
+    }
+    replaced = true;
+    roots[4] = tsp_str_slice_units(roots[0], (int64_t)found,
+                                   (int64_t)(found + needle_len));
+    TspValue call_args[3] = {roots[4], tsp_int((int64_t)found), roots[0]};
+    roots[5] = tsp_call_value(roots[2], 3u, call_args);
+    if (tsp_error_pending()) {
+      tsp_gc_pop_roots(&frame);
+      tsp_buf_free_atomic_accounted(hay, tsp_size_mul(hay_cap, sizeof(uint16_t)));
+      tsp_buf_free_atomic_accounted(needle, tsp_size_mul(needle_cap, sizeof(uint16_t)));
+      return tsp_undefined();
+    }
+    roots[5] = tsp_to_string(roots[5]);
+    if (tsp_error_pending()) {
+      tsp_gc_pop_roots(&frame);
+      tsp_buf_free_atomic_accounted(hay, tsp_size_mul(hay_cap, sizeof(uint16_t)));
+      tsp_buf_free_atomic_accounted(needle, tsp_size_mul(needle_cap, sizeof(uint16_t)));
+      return tsp_undefined();
+    }
+    roots[4] = tsp_str_slice_units(roots[0], (int64_t)cursor, (int64_t)found);
+    roots[3] = tsp_str_concat(roots[3], roots[4]);
+    roots[3] = tsp_str_concat(roots[3], roots[5]);
+    if (!all) {
+      cursor = found + needle_len;
+      break;
+    }
+    if (needle_len == 0) {
+      if (found >= hay_len) break;
+      roots[4] = tsp_str_slice_units(roots[0], (int64_t)found,
+                                     (int64_t)(found + 1u));
+      roots[3] = tsp_str_concat(roots[3], roots[4]);
+      cursor = found + 1u;
+    } else {
+      cursor = found + needle_len;
+    }
+    /* Rebuild against the progressively transformed prefix/suffix. */
+    if (needle_len != 0 && cursor >= hay_len) break;
+  }
+  tsp_buf_free_atomic_accounted(hay, tsp_size_mul(hay_cap, sizeof(uint16_t)));
+  tsp_buf_free_atomic_accounted(needle, tsp_size_mul(needle_cap, sizeof(uint16_t)));
+  if (replaced) {
+    TspValue suffix = tsp_str_slice_units(roots[0], (int64_t)cursor, (int64_t)hay_len);
+    roots[3] = tsp_str_concat(roots[3], suffix);
+  }
+  TspValue result = roots[3];
+  tsp_gc_pop_roots(&frame);
+  return replaced ? result : object;
+}
+
 TspValue tsp_std_int_to_string_radix(int64_t value, int64_t radix) {
   TspRtBytes encoded = {0};
   TspRtStatus status = tsp_rt_int_to_radix(value, radix, &encoded);
@@ -93,8 +170,12 @@ static TspValue tsp_std_string_index_of(TspValue object, uint32_t argc,
                                         TspValue *args, bool last) {
   size_t haystack_len = 0;
   size_t needle_len = 0;
-  uint16_t *haystack = tsp_str_to_utf16_units(object, &haystack_len);
-  uint16_t *needle = tsp_str_to_utf16_units(args[0], &needle_len);
+  size_t haystack_capacity = 0;
+  size_t needle_capacity = 0;
+  uint16_t *haystack =
+      tsp_str_to_utf16_units(object, &haystack_len, &haystack_capacity);
+  uint16_t *needle =
+      tsp_str_to_utf16_units(args[0], &needle_len, &needle_capacity);
   int64_t position = last ? (int64_t)haystack_len : 0;
   if (argc > 1 && args[1].tag == TSP_VAL_INT) {
     position = args[1].as.i;
@@ -121,8 +202,10 @@ static TspValue tsp_std_string_index_of(TspValue object, uint32_t argc,
       }
     }
   }
-  tsp_buf_free_atomic(haystack);
-  tsp_buf_free_atomic(needle);
+  tsp_buf_free_atomic_accounted(
+      haystack, tsp_size_mul(haystack_capacity, sizeof(uint16_t)));
+  tsp_buf_free_atomic_accounted(
+      needle, tsp_size_mul(needle_capacity, sizeof(uint16_t)));
   return tsp_int(result);
 }
 
@@ -130,8 +213,12 @@ static TspValue tsp_std_string_starts_with(TspValue object, uint32_t argc,
                                            TspValue *args, bool ends) {
   size_t haystack_len = 0;
   size_t needle_len = 0;
-  uint16_t *haystack = tsp_str_to_utf16_units(object, &haystack_len);
-  uint16_t *needle = tsp_str_to_utf16_units(args[0], &needle_len);
+  size_t haystack_capacity = 0;
+  size_t needle_capacity = 0;
+  uint16_t *haystack =
+      tsp_str_to_utf16_units(object, &haystack_len, &haystack_capacity);
+  uint16_t *needle =
+      tsp_str_to_utf16_units(args[0], &needle_len, &needle_capacity);
   int64_t position = ends ? (int64_t)haystack_len : 0;
   if (argc > 1 && args[1].tag == TSP_VAL_INT) {
     position = args[1].as.i;
@@ -151,8 +238,10 @@ static TspValue tsp_std_string_starts_with(TspValue object, uint32_t argc,
         memcmp(haystack + ((size_t)position - needle_len), needle,
                needle_len * sizeof(uint16_t)) == 0;
   }
-  tsp_buf_free_atomic(haystack);
-  tsp_buf_free_atomic(needle);
+  tsp_buf_free_atomic_accounted(
+      haystack, tsp_size_mul(haystack_capacity, sizeof(uint16_t)));
+  tsp_buf_free_atomic_accounted(
+      needle, tsp_size_mul(needle_capacity, sizeof(uint16_t)));
   return tsp_bool(matches);
 }
 
@@ -355,8 +444,12 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
       tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
     size_t haystack_len = 0;
     size_t needle_len = 0;
-    uint16_t *haystack = tsp_str_to_utf16_units(object, &haystack_len);
-    uint16_t *needle = tsp_str_to_utf16_units(args[0], &needle_len);
+    size_t haystack_capacity = 0;
+    size_t needle_capacity = 0;
+    uint16_t *haystack =
+        tsp_str_to_utf16_units(object, &haystack_len, &haystack_capacity);
+    uint16_t *needle =
+        tsp_str_to_utf16_units(args[0], &needle_len, &needle_capacity);
     int64_t position = 0;
     if (argc > 1 && args[1].tag == TSP_VAL_INT) {
       position = tsp_std_clamp_unit_position(args[1].as.i, haystack_len);
@@ -365,8 +458,10 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
     bool present =
         tsp_std_units_find(haystack, haystack_len, needle, needle_len,
                            (size_t)position, &found);
-    tsp_buf_free_atomic(haystack);
-    tsp_buf_free_atomic(needle);
+    tsp_buf_free_atomic_accounted(
+        haystack, tsp_size_mul(haystack_capacity, sizeof(uint16_t)));
+    tsp_buf_free_atomic_accounted(
+        needle, tsp_size_mul(needle_capacity, sizeof(uint16_t)));
     return tsp_bool(present);
   }
   if (strcmp(name, "indexOf") == 0 && argc > 0 &&
@@ -417,6 +512,20 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
         (const uint8_t *)replacement->bytes, replacement->byte_len,
         strcmp(name, "replaceAll") == 0, &output);
     return tsp_rt_string_result(status, output, name);
+  }
+  if ((strcmp(name, "replace") == 0 || strcmp(name, "replaceAll") == 0) &&
+      argc >= 2 && tsp_is_obj_kind(args[0], TSP_OBJ_STRING) &&
+      tsp_std_string_callable(args[1])) {
+    return tsp_std_string_replace_literal_callback(
+        object, args[0], args[1], strcmp(name, "replaceAll") == 0);
+  }
+  if ((strcmp(name, "replace") == 0 || strcmp(name, "replaceAll") == 0) &&
+      argc >= 2 && tsp_is_obj_kind(args[0], TSP_OBJ_REGEXP) &&
+      tsp_std_string_callable(args[1])) {
+    TspValue hook_args[3] = {object, args[1],
+                             tsp_int(strcmp(name, "replaceAll") == 0 ? 1 : 0)};
+    return tsp_call_primitive_method(args[0], "__tsp_replace_callback", 3u,
+                                     hook_args);
   }
   if (strcmp(name, "normalize") == 0) {
     TspString *string = (TspString *)object.as.obj;

@@ -349,11 +349,11 @@ static void tsp_col_buf_append(char **buffer, size_t *used, size_t *capacity,
     while (next < needed) {
       next = tsp_size_mul(next, 2u);
     }
-    char *grown = (char *)tsp_buf_realloc_atomic(*buffer, next);
+    char *grown = (char *)tsp_buf_realloc_atomic_accounted(
+        *buffer, *capacity, next);
     if (grown == NULL) {
       tsp_trap("out of memory");
     }
-    tsp_gc_account_bytes(next - *capacity);
     *buffer = grown;
     *capacity = next;
   }
@@ -394,8 +394,7 @@ TspValue tsp_col_array_join(TspValue object, uint32_t argc,
     tsp_col_buf_append(&buffer, &used, &capacity, part->bytes, part->byte_len);
   }
   TspValue result = tsp_str_from_literal(buffer == NULL ? "" : buffer, used);
-  tsp_gc_release_bytes(capacity);
-  tsp_buf_free_atomic(buffer);
+  tsp_buf_free_atomic_accounted(buffer, capacity);
   tsp_gc_pop_roots(&frame);
   return result;
 }

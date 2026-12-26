@@ -20,10 +20,7 @@ typedef struct {
 } TspStrBuf;
 
 static void tsp_sbuf_reserve(TspStrBuf *buf, size_t extra) {
-  if (extra > SIZE_MAX - buf->length - 1u) {
-    tsp_trap("string is too large");
-  }
-  size_t needed = buf->length + extra + 1u;
+  size_t needed = tsp_size_add(tsp_size_add(buf->length, extra), 1u);
   if (needed <= buf->capacity) {
     return;
   }
@@ -35,11 +32,11 @@ static void tsp_sbuf_reserve(TspStrBuf *buf, size_t extra) {
     }
     next *= 2u;
   }
-  char *grown = (char *)tsp_buf_realloc_atomic(buf->data, next);
+  char *grown = (char *)tsp_buf_realloc_atomic_accounted(
+      buf->data, buf->capacity, next);
   if (grown == NULL) {
     tsp_trap("out of memory");
   }
-  tsp_gc_account_bytes(next - buf->capacity);
   buf->data = grown;
   buf->capacity = next;
 }
@@ -323,8 +320,7 @@ TspValue tsp_to_string(TspValue value) {
   format_value_into(value, &buffer);
   TspValue result = tsp_str_from_literal(
       buffer.data == NULL ? "" : buffer.data, buffer.length);
-  tsp_gc_release_bytes(buffer.capacity);
-  tsp_buf_free_atomic(buffer.data);
+  tsp_buf_free_atomic_accounted(buffer.data, buffer.capacity);
   return result;
 }
 

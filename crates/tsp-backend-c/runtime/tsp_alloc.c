@@ -74,7 +74,16 @@ void *tsp_buf_realloc_ptrs(void *ptr, size_t bytes) {
   if (next == NULL) tsp_trap("out of memory");
   return next;
 }
+void *tsp_buf_realloc_ptrs_accounted(void *ptr, size_t old_bytes,
+                                     size_t new_bytes) {
+  (void)old_bytes;
+  return tsp_buf_realloc_ptrs(ptr, new_bytes);
+}
 void tsp_buf_free_ptrs(void *ptr) { (void)ptr; }
+void tsp_buf_free_ptrs_accounted(void *ptr, size_t bytes) {
+  (void)ptr;
+  (void)bytes;
+}
 void *tsp_buf_alloc_atomic(size_t bytes) {
   size_t actual = bytes == 0 ? 1 : bytes;
   void *ptr = GC_MALLOC_ATOMIC(actual);
@@ -87,7 +96,16 @@ void *tsp_buf_realloc_atomic(void *ptr, size_t bytes) {
   if (next == NULL) tsp_trap("out of memory");
   return next;
 }
+void *tsp_buf_realloc_atomic_accounted(void *ptr, size_t old_bytes,
+                                       size_t new_bytes) {
+  (void)old_bytes;
+  return tsp_buf_realloc_atomic(ptr, new_bytes);
+}
 void tsp_buf_free_atomic(void *ptr) { (void)ptr; }
+void tsp_buf_free_atomic_accounted(void *ptr, size_t bytes) {
+  (void)ptr;
+  (void)bytes;
+}
 
 #else
 
@@ -618,13 +636,41 @@ void *tsp_buf_realloc_ptrs(void *ptr, size_t bytes) {
   if (next == NULL) tsp_trap("out of memory");
   return next;
 }
+void *tsp_buf_realloc_ptrs_accounted(void *ptr, size_t old_bytes,
+                                     size_t new_bytes) {
+  void *next = tsp_buf_realloc_ptrs(ptr, new_bytes);
+  if (new_bytes >= old_bytes) {
+    tsp_gc_account_bytes(new_bytes - old_bytes);
+  } else {
+    tsp_gc_release_bytes(old_bytes - new_bytes);
+  }
+  return next;
+}
 void tsp_buf_free_ptrs(void *ptr) { free(ptr); }
+void tsp_buf_free_ptrs_accounted(void *ptr, size_t bytes) {
+  tsp_gc_release_bytes(bytes);
+  free(ptr);
+}
 void *tsp_buf_alloc_atomic(size_t bytes) { return tsp_buf_checked_alloc(bytes, false); }
 void *tsp_buf_realloc_atomic(void *ptr, size_t bytes) {
   void *next = realloc(ptr, bytes == 0 ? 1 : bytes);
   if (next == NULL) tsp_trap("out of memory");
   return next;
 }
+void *tsp_buf_realloc_atomic_accounted(void *ptr, size_t old_bytes,
+                                       size_t new_bytes) {
+  void *next = tsp_buf_realloc_atomic(ptr, new_bytes);
+  if (new_bytes >= old_bytes) {
+    tsp_gc_account_bytes(new_bytes - old_bytes);
+  } else {
+    tsp_gc_release_bytes(old_bytes - new_bytes);
+  }
+  return next;
+}
 void tsp_buf_free_atomic(void *ptr) { free(ptr); }
+void tsp_buf_free_atomic_accounted(void *ptr, size_t bytes) {
+  tsp_gc_release_bytes(bytes);
+  free(ptr);
+}
 
 #endif

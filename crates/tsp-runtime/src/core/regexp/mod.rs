@@ -116,6 +116,7 @@ pub(crate) enum Expr {
         node: Box<Expr>,
     },
     Backref(usize),
+    NamedBackref(Vec<usize>),
     NamedRef(String),
     NumericRef(usize),
     Atom(Atom),
@@ -134,13 +135,21 @@ pub(crate) enum Atom {
 #[derive(Clone, Debug)]
 pub(crate) struct CharClass {
     pub(crate) negated: bool,
-    pub(crate) items: Vec<ClassItem>,
+    pub(crate) expr: ClassExpr,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ClassExpr {
+    Union(Vec<ClassItem>),
+    Intersection(Vec<ClassItem>),
+    Subtraction(Vec<ClassItem>),
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum ClassItem {
     Range(u32, u32),
     Set(ClassSet),
+    Class(CharClass),
 }
 
 #[derive(Clone, Copy, Debug)]

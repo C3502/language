@@ -86,9 +86,12 @@ static TspValue tsp_regexp_named_groups(TspRegExp *regexp, TspValue input,
   TspValue roots[4] = {input, tsp_undefined(), tsp_undefined(),
                        tsp_undefined()};
   TspRootFrame frame;
-  tsp_gc_push_roots(&frame, roots, 3);
+  tsp_gc_push_roots(&frame, roots, 4);
   TspString *pattern = (TspString *)regexp->pattern.as.obj;
   roots[1] = tsp_map_new(0u, NULL);
+  size_t name_offsets[256], name_lengths[256];
+  uint32_t name_capture[256];
+  size_t name_count = 0;
   uint32_t capture = 0;
   bool escaped = false;
   bool in_class = false;
@@ -133,22 +136,46 @@ static TspValue tsp_regexp_named_groups(TspRegExp *regexp, TspValue input,
 
     capture++;
     if (named && name_end < pattern->byte_len &&
-        capture < (uint32_t)group_count) {
-      roots[2] = tsp_str_from_literal(pattern->bytes + name_start,
-                                      name_end - name_start);
-      int64_t begin = offsets[capture * 2];
-      int64_t finish = offsets[capture * 2 + 1];
-      if (begin < 0 || finish < begin) {
-        roots[3] = tsp_undefined();
-      } else if (indices) {
-        TspValue range_items[2] = {tsp_int(begin), tsp_int(finish)};
-        roots[3] = tsp_array_new(2u, range_items);
-      } else {
-        roots[3] = tsp_str_slice_units(roots[0], begin, finish);
-      }
-      TspValue args[2] = {roots[2], roots[3]};
-      (void)tsp_col_map_method(roots[1], "set", 2u, args);
+        capture < (uint32_t)group_count && name_count < 256u) {
+      name_offsets[name_count] = name_start;
+      name_lengths[name_count] = name_end - name_start;
+      name_capture[name_count] = capture;
+      name_count++;
     }
+  }
+  for (size_t n = 0; n < name_count; n++) {
+    bool already = false;
+    roots[2] = tsp_str_from_literal(pattern->bytes + name_offsets[n], name_lengths[n]);
+    TspValue has_args[1] = {roots[2]};
+    TspValue has = tsp_col_map_method(roots[1], "has", 1u, has_args);
+    already = has.tag == TSP_VAL_BOOL && has.as.b;
+    if (already) continue;
+    uint32_t selected = name_capture[n];
+    bool found = false;
+    for (size_t j = n; j < name_count; j++) {
+      if (name_lengths[j] != name_lengths[n] ||
+          memcmp(pattern->bytes + name_offsets[j], pattern->bytes + name_offsets[n],
+                 name_lengths[n]) != 0) continue;
+      int64_t begin = offsets[name_capture[j] * 2];
+      int64_t finish = offsets[name_capture[j] * 2 + 1];
+      if (begin >= 0 && finish >= begin) {
+        selected = name_capture[j];
+        found = true;
+        break;
+      }
+    }
+    int64_t begin = offsets[selected * 2];
+    int64_t finish = offsets[selected * 2 + 1];
+    if (!found) {
+      roots[3] = tsp_undefined();
+    } else if (indices) {
+      TspValue range_items[2] = {tsp_int(begin), tsp_int(finish)};
+      roots[3] = tsp_array_new(2u, range_items);
+    } else {
+      roots[3] = tsp_str_slice_units(roots[0], begin, finish);
+    }
+    TspValue set_args[2] = {roots[2], roots[3]};
+    (void)tsp_col_map_method(roots[1], "set", 2u, set_args);
   }
   TspValue result = roots[1];
   tsp_gc_pop_roots(&frame);
@@ -277,6 +304,74 @@ static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
   return result;
 }
 
+static TspValue tsp_regexp_replace_callback(TspRegExp *regexp, TspValue input,
+                                            TspValue callback, bool all) {
+  if (all && !tsp_regexp_is_global(regexp)) {
+    tsp_trap("String.replaceAll expects a global RegExp");
+  }
+  TspValue roots[6] = {input, callback, tsp_undefined(), tsp_str_from_cstr(""),
+                       tsp_undefined(), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 6);
+  int64_t saved_last_index = regexp->last_index;
+  if (all) regexp->last_index = 0;
+  size_t cursor = 0;
+  bool replaced = false;
+  for (;;) {
+    roots[2] = tsp_regexp_exec_at(regexp, (TspString *)roots[0].as.obj, true);
+    if (roots[2].tag == TSP_VAL_UNDEFINED) break;
+    replaced = true;
+    TspArray *match = (TspArray *)roots[2].as.obj;
+    size_t begin = match->regexp_index < 0 ? 0u : (size_t)match->regexp_index;
+    TspValue whole = match->length > 0 ? match->items[0] : tsp_undefined();
+    size_t match_len = tsp_is_obj_kind(whole, TSP_OBJ_STRING)
+                           ? ((TspString *)whole.as.obj)->length
+                           : 0u;
+    roots[4] =
+        tsp_str_slice_units(roots[0], (int64_t)cursor, (int64_t)begin);
+    roots[3] = tsp_str_concat(roots[3], roots[4]);
+    uint32_t extra = match->regexp_groups.tag == TSP_VAL_UNDEFINED ? 2u : 3u;
+    uint32_t argc = match->length + extra;
+    if (argc > 256u) tsp_trap("too many RegExp captures for replacement callback");
+    TspValue call_args[256];
+    for (uint32_t i = 0; i < match->length; i++) call_args[i] = match->items[i];
+    call_args[match->length] = tsp_int((int64_t)begin);
+    call_args[match->length + 1u] = roots[0];
+    if (extra == 3u) call_args[match->length + 2u] = match->regexp_groups;
+    roots[5] = tsp_call_value(roots[1], argc, call_args);
+    if (tsp_error_pending()) {
+      regexp->last_index = saved_last_index;
+      tsp_gc_pop_roots(&frame);
+      return tsp_undefined();
+    }
+    roots[5] = tsp_to_string(roots[5]);
+    if (tsp_error_pending()) {
+      regexp->last_index = saved_last_index;
+      tsp_gc_pop_roots(&frame);
+      return tsp_undefined();
+    }
+    roots[3] = tsp_str_concat(roots[3], roots[5]);
+    cursor = begin + match_len;
+    if (all && match_len == 0 && begin < ((TspString *)roots[0].as.obj)->length) {
+      roots[4] = tsp_str_slice_units(roots[0], (int64_t)begin,
+                                     (int64_t)(begin + 1u));
+      roots[3] = tsp_str_concat(roots[3], roots[4]);
+      cursor = begin + 1u;
+    }
+    if (!all) break;
+  }
+  if (replaced) {
+    roots[4] = tsp_str_slice_units(roots[0], (int64_t)cursor,
+                                   (int64_t)((TspString *)roots[0].as.obj)->length);
+    roots[3] = tsp_str_concat(roots[3], roots[4]);
+  }
+  if (all) regexp->last_index = 0;
+  else regexp->last_index = saved_last_index;
+  TspValue result = replaced ? roots[3] : roots[0];
+  tsp_gc_pop_roots(&frame);
+  return result;
+}
+
 static TspValue tsp_regexp_iterator_next(TspIterator *iterator) {
   if (iterator->done) return tsp_undefined();
   TspRegExp *regexp = (TspRegExp *)iterator->aux.as.obj;
@@ -335,7 +430,15 @@ static TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t 
     return result;
   }
   if (strcmp(name, "exec") == 0 || strcmp(name, "test") == 0 ||
-      strcmp(name, "__tsp_match_all") == 0) {
+      strcmp(name, "__tsp_match_all") == 0 ||
+      strcmp(name, "__tsp_replace_callback") == 0) {
+    if (strcmp(name, "__tsp_replace_callback") == 0) {
+      if (argc < 3 || !tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
+        tsp_trap("RegExp replacement callback expects a String");
+      }
+      return tsp_regexp_replace_callback(
+          regexp, args[0], args[1], args[2].tag == TSP_VAL_INT && args[2].as.i != 0);
+    }
     if (argc == 0 || !tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
       tsp_trap("RegExp method expects a String");
     }

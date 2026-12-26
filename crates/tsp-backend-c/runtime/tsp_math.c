@@ -426,14 +426,17 @@ static TspValue tsp_math_dispatch(const char *name, uint32_t argc,
     }
     for (uint32_t i = 0; i < array->length; i++) {
       if (!tsp_math_number(array->items[i], &numbers[i])) {
-        tsp_buf_free_atomic(numbers);
+        tsp_buf_free_atomic_accounted(
+            numbers,
+            tsp_size_mul(sizeof(double), (size_t)array->length));
         tsp_trap("sumPrecise expects numbers");
       }
     }
     double sum = 0.0;
     TspRtStatus status =
         tsp_rt_math_sum_precise(numbers, array->length, &sum);
-    tsp_buf_free_atomic(numbers);
+    tsp_buf_free_atomic_accounted(
+        numbers, tsp_size_mul(sizeof(double), (size_t)array->length));
     if (status != TSP_RT_OK) {
       tsp_trapf("sumPrecise failed with status %d", (int)status);
     }

@@ -473,10 +473,16 @@ void tsp_gc_release_bytes(size_t bytes);
 void *tsp_buf_alloc_ptrs(size_t bytes);
 void *tsp_buf_calloc_ptrs(size_t count, size_t elem_size);
 void *tsp_buf_realloc_ptrs(void *ptr, size_t bytes);
+void *tsp_buf_realloc_ptrs_accounted(void *ptr, size_t old_bytes,
+                                     size_t new_bytes);
 void tsp_buf_free_ptrs(void *ptr);
+void tsp_buf_free_ptrs_accounted(void *ptr, size_t bytes);
 void *tsp_buf_alloc_atomic(size_t bytes);
 void *tsp_buf_realloc_atomic(void *ptr, size_t bytes);
+void *tsp_buf_realloc_atomic_accounted(void *ptr, size_t old_bytes,
+                                       size_t new_bytes);
 void tsp_buf_free_atomic(void *ptr);
+void tsp_buf_free_atomic_accounted(void *ptr, size_t bytes);
 
 /* Checked Int, Float, traps, and conversion to string. */
 _Noreturn void tsp_trap(const char *msg);
@@ -535,7 +541,8 @@ TspValue tsp_str_slice_units(TspValue string, int64_t start, int64_t end);
 bool tsp_str_char_code_at(TspValue string, int64_t index, uint32_t *out_unit);
 bool tsp_str_code_point_at(TspValue string, int64_t index,
                            uint32_t *out_code_point);
-uint16_t *tsp_str_to_utf16_units(TspValue string, size_t *out_length);
+uint16_t *tsp_str_to_utf16_units(TspValue string, size_t *out_length,
+                                 size_t *out_capacity);
 size_t tsp_str_code_point_count(TspValue string);
 TspValue tsp_str_code_point_at_ordinal(TspValue string, size_t ordinal);
 bool tsp_str_next_code_point(TspValue string, size_t *cursor, TspValue *out);

@@ -47,7 +47,8 @@ static uint8_t *tsp_encoding_bytes(TspValue value, size_t *out_length) {
   }
   for (uint32_t i = 0; i < array->length; i++) {
     if (array->items[i].tag != TSP_VAL_INT) {
-      tsp_buf_free_atomic(bytes);
+      tsp_buf_free_atomic_accounted(bytes,
+                                    array->length == 0 ? 1u : array->length);
       tsp_trap("byte array elements must be Int");
     }
     bytes[i] = (uint8_t)((uint64_t)array->items[i].as.i & 0xFFu);
@@ -98,7 +99,7 @@ static TspValue tsp_base64_encode(uint32_t argc, TspValue *args) {
   TspRtBytes encoded = {0};
   TspRtStatus status = tsp_rt_encoding_base64_encode(bytes, length, alphabet,
                                                      &encoded);
-  tsp_buf_free_atomic(bytes);
+  tsp_buf_free_atomic_accounted(bytes, length == 0 ? 1u : length);
   return tsp_rt_string_result(status, encoded, "Base64.encode");
 }
 
@@ -150,7 +151,7 @@ static TspValue tsp_text_encoding_decode(uint32_t argc, TspValue *args) {
   TspRtBytes decoded = {0};
   TspRtStatus status =
       tsp_rt_encoding_utf8_decode(bytes, length, &decoded);
-  tsp_buf_free_atomic(bytes);
+  tsp_buf_free_atomic_accounted(bytes, length == 0 ? 1u : length);
   if (status == TSP_RT_INVALID_UTF8) {
     return tsp_promise_rejected(
         tsp_std_error_new("Error", "TextEncoding.decode: invalid UTF-8"));

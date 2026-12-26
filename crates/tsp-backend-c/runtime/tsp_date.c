@@ -230,7 +230,8 @@ static TspValue tsp_date_parse_call(uint32_t argc, TspValue *args) {
     message[sizeof prefix - 1u + string->byte_len] = '"';
     message[message_len] = '\0';
     TspValue rejected = tsp_date_rejected(message);
-    tsp_buf_free_atomic(message);
+    tsp_buf_free_atomic_accounted(message,
+                                  tsp_size_add(message_len, 1u));
     return rejected;
   }
   return tsp_date_resolved(tsp_date_new(millis, false));

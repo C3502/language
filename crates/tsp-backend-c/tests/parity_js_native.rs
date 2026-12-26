@@ -3854,6 +3854,7 @@ fn date_create_rejects_out_of_range_day_instead_of_wrapping_parity() {
 import { Console } from "std/process"
 import { Error } from "std"
 import { Promise } from "std/async"
+import { Optional } from "std/types"
 import { Date, Month } from "std/time"
 
 async function main(): Promise<void, Error> {
@@ -3869,4 +3870,113 @@ await main()
 "#;
     let stdout = parity_stdout(source, "date-out-of-range-day");
     assert_eq!(stdout, "rejected:Date.create: invalid calendar date\n");
+}
+
+#[test]
+fn round5_runtime_callbacks_and_regexp_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise } from "std/async"
+import { Optional } from "std/types"
+
+async function main(): Promise<void, Error> {
+  const aba: String = "aba"
+  Console.info(aba.replace("b", (matched, index, input): String => {
+    return "[" + matched + ":" + index.toString() + ":" + input + "]"
+  }))
+  Console.info(aba.replaceAll("a", (matched, index, _): String => {
+    return matched + index.toString()
+  }))
+  const abText: String = "ab"
+  const literalEmpty: String = abText.replaceAll("", (matched, index, _): String => {
+    return "|" + index.toString()
+  })
+  Console.info(literalEmpty)
+  const regexp = await RegExp.parse("(a)(?<x>b)", "")
+  const regexpCallback: RegExp.ReplacementCallback =
+    (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => {
+      return "[" + matched + "]"
+    }
+  Console.info(abText.replace(regexp, regexpCallback))
+  const globalRegexp = await RegExp.parse("(a)(?<x>b)", "g")
+  const repeatedText: String = "ab ab"
+  Console.info(repeatedText.replaceAll(globalRegexp, regexpCallback))
+  const emptyGlobal = await RegExp.parse("", "g")
+  Console.info(abText.replaceAll(emptyGlobal, regexpCallback))
+  Console.info((await Promise.race<Int>([11, 22])).toString())
+  const p11: Promise<Int, Error> = Promise.resolve(11)
+  const p22: Promise<Int, Error> = Promise.resolve(22)
+  Console.info((await Promise.any<Promise<Int, Error>>([p11, p22])).toString())
+  const mixed11: Promise<Int, Error> = Promise.resolve(11)
+  Console.info((await Promise.race<Promise<Int, Error> | Int>([mixed11, 22])).toString())
+  Console.info((await Promise.race<Promise<Int, Error> | Int>([22, mixed11])).toString())
+  const rejected: Promise<Int, Error> = Promise.reject(Error("rejected"))
+  Console.info((await Promise.any<Promise<Int, Error> | Int>([rejected, 22])).toString())
+  const unicode = await RegExp.parse("k", "iu")
+  Console.info(unicode.exec("K") == undefined ? "fold:no" : "fold:yes")
+  const legacy = await RegExp.parse("k", "i")
+  Console.info(legacy.exec("K") == undefined ? "legacy:no" : "legacy:yes")
+  const word = await RegExp.parse("\\w", "iu")
+  Console.info(word.exec("ſ") == undefined ? "word:no" : "word:yes")
+  const duplicate = await RegExp.parse("(?<x>a)|(?<x>b)", "u")
+  Console.info(duplicate.exec("a")?.groups?.get("x")?.toString() ?? "none")
+  Console.info(duplicate.exec("b")?.groups?.get("x")?.toString() ?? "none")
+  try {
+    await RegExp.parse("(?<x>a)(?<x>b)", "u")
+    Console.info("duplicate:accepted")
+  } catch (_) {
+    Console.info("duplicate:rejected")
+  }
+  const sets = await RegExp.parse("[[a-z]&&[^aeiou]]", "v")
+  Console.info(sets.exec("b") == undefined ? "set:no" : "set:yes")
+  const subtraction = await RegExp.parse("[[a-z]--[aeiou]]", "v")
+  Console.info(subtraction.exec("a") == undefined ? "subtract:yes" : "subtract:no")
+  try {
+    const bad: Promise<Int, Error> = Promise.reject(Error("iter"))
+    await Promise.all<Promise<Int, Error>, void>([bad])
+  } catch (e) {
+    Console.info(e.message)
+  }
+}
+
+await main()
+"#;
+    assert_js_native_parity(source);
+}
+
+#[test]
+fn promise_combinators_throwing_generator_reject_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { AbortSignal, Promise, SettleMode } from "std/async"
+import { Generator, Iterable, Iterator } from "std/collections"
+
+function* broken(): Generator<Int> {
+  yield 1
+  AbortSignal.abort(Error("iterator broke")).throwIfAborted()
+}
+
+class BrokenIterable implements Iterable<Int> {
+  iterator(): Iterator<Int> {
+    return broken()
+  }
+}
+
+async function main(): Promise<void, Error> {
+  try { await Promise.all<Int>(broken()) } catch (e) { Console.info("all:" + e.message) }
+  try { await Promise.race<Int>(broken()) } catch (e) { Console.info("race:" + e.message) }
+  try { await Promise.any<Int>(broken()) } catch (e) { Console.info("any:" + e.message) }
+  try { await Promise.all<Int>(broken(), SettleMode.AllSettled) } catch (e) { Console.info("settled:" + e.message) }
+  const custom = new BrokenIterable()
+  try { await Promise.all<Int>(custom) } catch (e) { Console.info("custom-all:" + e.message) }
+  try { await Promise.race<Int>(custom) } catch (e) { Console.info("custom-race:" + e.message) }
+  try { await Promise.any<Int>(custom) } catch (e) { Console.info("custom-any:" + e.message) }
+  try { await Promise.all<Int>(custom, SettleMode.AllSettled) } catch (e) { Console.info("custom-settled:" + e.message) }
+}
+
+await main()
+"#;
+    assert_js_native_parity(source);
 }

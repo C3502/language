@@ -1491,3 +1491,35 @@ main()
     assert_success(&run);
     assert_eq!(run.stdout, "500\n4390\n");
 }
+
+#[test]
+fn native_transient_buffers_do_not_drift_under_repetition() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise } from "std/async"
+import { Json, JsonValue, TextEncoding } from "std/encoding"
+import { Date, Month } from "std/time"
+
+async function main(): Promise<void, Error> {
+  let i = 0
+  while (i < 100) {
+    const parsed: JsonValue = await Json.parse("{\"a\":[1,true,null]}")
+    const text: String = await Json.stringify(parsed)
+    const date: Date = await Date.create(2024, Month.January, 1)
+    const encoded = TextEncoding.encode(text)
+    const decoded: String = await TextEncoding.decode(encoded)
+    const error = new Error(decoded)
+    Console.info((date.getYear() + error.message.length).toString())
+    i = i + 1
+  }
+  Console.info("bounded")
+}
+
+await main()
+"#;
+    let output = run_source(source, "native-transient-buffers");
+    assert_success(&output);
+    assert!(output.stdout.ends_with("bounded\n"));
+    assert_eq!(output.stdout.lines().count(), 101);
+}

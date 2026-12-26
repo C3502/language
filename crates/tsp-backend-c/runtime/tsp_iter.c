@@ -239,6 +239,10 @@ TspValue tsp_iterable_to_array(TspValue value) {
     roots[1] = tsp_col_array_capacity(0u);
     for (;;) {
       TspValue next = tsp_iterator_next(value);
+      if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame);
+        return tsp_undefined();
+      }
       TspEnum *item = (TspEnum *)next.as.obj;
       if (item->variant == 1u) {
         break;
@@ -267,6 +271,55 @@ TspValue tsp_iterable_to_array(TspValue value) {
     }
     tsp_gc_pop_roots(&frame);
     return roots[1];
+  }
+  if (tsp_is_obj_kind(value, TSP_OBJ_ITERATOR) ||
+      tsp_is_obj_kind(value, TSP_OBJ_OBJECT)) {
+    TspValue roots[3] = {value, tsp_undefined(), tsp_undefined()};
+    TspRootFrame frame;
+    tsp_gc_push_roots(&frame, roots, 3);
+    roots[1] = tsp_member_get(roots[0], "iterator");
+    if (roots[1].tag == TSP_VAL_UNDEFINED) {
+      tsp_gc_pop_roots(&frame);
+      tsp_trap("value is not iterable");
+    }
+    roots[1] = tsp_call_value(roots[1], 0u, NULL);
+    if (tsp_error_pending()) {
+      tsp_gc_pop_roots(&frame);
+      return tsp_undefined();
+    }
+    roots[2] = tsp_col_array_capacity(0u);
+    for (;;) {
+      TspValue step = tsp_call_method(roots[1], "next", 0u, NULL);
+      if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame);
+        return tsp_undefined();
+      }
+      bool done = false;
+      TspValue item = tsp_undefined();
+      if (tsp_is_obj_kind(step, TSP_OBJ_ENUM)) {
+        TspEnum *outcome = (TspEnum *)step.as.obj;
+        done = outcome->variant == 1u;
+        if (outcome->payload_count > 0u) {
+          item = outcome->payload[0];
+        }
+      } else {
+        TspValue done_value = tsp_member_get(step, "done");
+        done = done_value.tag == TSP_VAL_BOOL
+                   ? done_value.as.b
+                   : done_value.tag == TSP_VAL_INT
+                         ? done_value.as.i != 0
+                         : done_value.tag != TSP_VAL_UNDEFINED &&
+                               done_value.tag != TSP_VAL_NULL;
+        item = tsp_member_get(step, "value");
+      }
+      if (done) {
+        break;
+      }
+      tsp_array_push(roots[2], item);
+    }
+    TspValue result = roots[2];
+    tsp_gc_pop_roots(&frame);
+    return result;
   }
   tsp_trap("value is not iterable");
 }

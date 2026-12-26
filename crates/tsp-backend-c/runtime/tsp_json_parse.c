@@ -65,9 +65,11 @@ typedef struct {
 
 static TspValue tsp_json_build_value(TspJsonReader *reader) {
   enum { MAX_DEPTH = 1024 };
+  size_t stack_bytes = tsp_size_mul(sizeof(TspJsonBuildFrame), MAX_DEPTH);
   TspJsonBuildFrame *stack = (TspJsonBuildFrame *)tsp_buf_alloc_atomic(
-      tsp_size_mul(sizeof(TspJsonBuildFrame), MAX_DEPTH));
+      stack_bytes);
   size_t root_count = tsp_size_add(tsp_size_mul(MAX_DEPTH, 2u), 1u);
+  size_t roots_bytes = tsp_size_mul(root_count, sizeof(TspValue));
   TspValue *roots = (TspValue *)tsp_buf_calloc_ptrs(root_count,
                                                    sizeof(TspValue));
   TspRootFrame root_frame;
@@ -154,8 +156,8 @@ static TspValue tsp_json_build_value(TspJsonReader *reader) {
     if (depth == 0) {
       TspValue result = current;
       tsp_gc_pop_roots(&root_frame);
-      tsp_buf_free_atomic(stack);
-      tsp_buf_free_ptrs(roots);
+      tsp_buf_free_atomic_accounted(stack, stack_bytes);
+      tsp_buf_free_ptrs_accounted(roots, roots_bytes);
       return result;
     }
     TspJsonBuildFrame *parent = &stack[depth - 1u];
