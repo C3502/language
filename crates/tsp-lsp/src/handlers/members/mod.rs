@@ -116,8 +116,25 @@ pub fn resolve_member_cached<'a>(
     for (owner, is_static) in receiver_candidates(model, module_id, source_id, site.object) {
         if access_mode == AccessMode::Write {
             if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
-                if let Some(decl) = resolve_symbol_cached(model, cache, member, None) {
-                    return Some(decl);
+                let member_module = model
+                    .modules()
+                    .module(model.symbols().symbol(member).module);
+                let member_index = cache.get(member_module.source_id, &member_module.ast);
+                let is_getter = member_index
+                    .decl_by_span(model.symbols().symbol(member).decl_span)
+                    .is_some_and(|entry| {
+                        matches!(
+                            entry.kind,
+                            DeclKind::ClassMember {
+                                member: tsp_syntax::ast::ClassMember::Getter { .. },
+                                ..
+                            }
+                        )
+                    });
+                if !is_getter {
+                    if let Some(decl) = resolve_symbol_cached(model, cache, member, None) {
+                        return Some(decl);
+                    }
                 }
             }
         } else if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {

@@ -2,9 +2,9 @@
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    ArrowBody, ArrowFnParams, BindingPattern, ExportKind, Expr, ExprKind, Ident, ImportDeclaration,
-    MatchArmBody, ModuleItem, Pattern, PatternKind, QuotePart, SourceFile, Statement, StmtKind,
-    TemplatePart, TypeNode, VariableKind, YieldValue,
+    ArrowBody, ArrowFnParams, AssignOp, BindingPattern, ExportKind, Expr, ExprKind, Ident,
+    ImportDeclaration, MatchArmBody, ModuleItem, Pattern, PatternKind, QuotePart, SourceFile,
+    Statement, StmtKind, TemplatePart, TypeNode, VariableKind, YieldValue,
 };
 
 use super::{
@@ -258,8 +258,13 @@ impl<'a> Walker<'a> {
                 self.expr(left);
                 self.expr(right);
             }
-            ExprKind::Assign { left, right, .. } => {
-                self.record_write_target(left);
+            // The parser represents both simple and compound assignments as
+            // `ExprKind::Assign`; keep the complete operator list explicit so
+            // member accesses such as `obj.value += 1` are write sites too.
+            ExprKind::Assign { op, left, right } => {
+                if is_write_assignment(*op) {
+                    self.record_write_target(left);
+                }
                 self.expr(left);
                 self.expr(right);
             }
@@ -440,6 +445,28 @@ impl<'a> Walker<'a> {
             kind: DeclKind::PatternBinding { is_mutable, ty },
         });
     }
+}
+
+fn is_write_assignment(op: AssignOp) -> bool {
+    matches!(
+        op,
+        AssignOp::Assign
+            | AssignOp::AddAssign
+            | AssignOp::SubtractAssign
+            | AssignOp::MultiplyAssign
+            | AssignOp::DivideAssign
+            | AssignOp::RemainderAssign
+            | AssignOp::ExponentAssign
+            | AssignOp::ShiftLeftAssign
+            | AssignOp::ShiftRightAssign
+            | AssignOp::ShiftRightUnsignedAssign
+            | AssignOp::BitwiseAndAssign
+            | AssignOp::BitwiseOrAssign
+            | AssignOp::BitwiseXorAssign
+            | AssignOp::LogicalAndAssign
+            | AssignOp::LogicalOrAssign
+            | AssignOp::NullishAssign
+    )
 }
 
 /// Walks `ast` and returns the completed syntax index.

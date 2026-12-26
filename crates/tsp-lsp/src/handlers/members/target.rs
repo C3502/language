@@ -49,23 +49,22 @@ pub fn resolve_member_target<'a>(
     let source_id = module.source_id;
     for (owner, is_static) in receiver_candidates(model, module_id, source_id, site.object) {
         if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
-            if let Some(target) = resolve_symbol_target(model, cache, member, None) {
-                let member_module = model
-                    .modules()
-                    .module(model.symbols().symbol(member).module);
-                let member_index = cache.get(member_module.source_id, &member_module.ast);
-                let is_setter = member_index
-                    .decl_by_span(model.symbols().symbol(member).decl_span)
-                    .is_some_and(|entry| {
-                        matches!(
-                            entry.kind,
-                            DeclKind::ClassMember {
-                                member: ClassMember::Setter { .. },
-                                ..
-                            }
-                        )
-                    });
-                if access_mode == AccessMode::Write || !is_setter {
+            let member_module = model
+                .modules()
+                .module(model.symbols().symbol(member).module);
+            let member_index = cache.get(member_module.source_id, &member_module.ast);
+            let is_accessor = member_index
+                .decl_by_span(model.symbols().symbol(member).decl_span)
+                .and_then(|entry| match entry.kind {
+                    DeclKind::ClassMember { member, .. } => Some(member),
+                    _ => None,
+                });
+            let is_getter = matches!(is_accessor, Some(ClassMember::Getter { .. }));
+            let is_setter = matches!(is_accessor, Some(ClassMember::Setter { .. }));
+            if (access_mode == AccessMode::Write && !is_getter)
+                || (access_mode == AccessMode::Read && !is_setter)
+            {
+                if let Some(target) = resolve_symbol_target(model, cache, member, None) {
                     return Some(target);
                 }
             }

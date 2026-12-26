@@ -758,7 +758,7 @@ fn rename_rejects_lexical_capture_but_allows_unused_shadowing() {
         (
             63,
             "const outer: Int = 10\nfunction f(): Int {\n  const inner: Int = 1\n  {\n    const outer: Int = 2\n    return inner\n  }\n}\n",
-            false,
+            true,
         ),
     ] {
         open(&mut server, uri, source);
@@ -776,6 +776,144 @@ fn rename_rejects_lexical_capture_but_allows_unused_shadowing() {
             assert_eq!(response["error"]["code"], -32602, "{response}");
         } else {
             assert!(response.get("error").is_none(), "{response}");
+        }
+    }
+}
+
+#[test]
+fn rename_rejects_module_scope_capture_in_both_directions() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/rename-module-capture.tsp";
+
+    for (id, source) in [
+        (64, "let old = 1\n{\n  let x = 2\n  let y = old\n}\n"),
+        (
+            65,
+            "let old = 1\nfunction f(): Int {\n  let x = 2\n  return old\n}\n",
+        ),
+    ] {
+        open(&mut server, uri, source);
+        let response = request(
+            &mut server,
+            id,
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": position_in(source, "let old", "old"),
+                "newName": "x",
+            }),
+        );
+        assert_eq!(response["error"]["code"], -32602, "{response}");
+    }
+
+    let source = "let old = 1\nlet a = old\n{\n  let x = 2\n  let b = x\n}\n";
+    open(&mut server, uri, source);
+    let response = request(
+        &mut server,
+        66,
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": position_in(source, "let old", "old"),
+            "newName": "x",
+        }),
+    );
+    assert!(response.get("error").is_none(), "{response}");
+}
+
+#[test]
+fn compound_assignment_member_accesses_resolve_to_setters() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/compound-accessors.tsp";
+    let mut request_id = 70;
+
+    for source in [
+        "/** Getter documentation. */\nclass Counter {\n  /** Getter documentation. */\n  get value(): Int { return 1 }\n  /** Setter documentation. */\n  set value(v: Int) {}\n}\nlet counter = Counter()\n".to_string(),
+        "/** Getter documentation. */\nclass Base {\n  /** Getter documentation. */\n  get value(): Int { return 1 }\n}\nclass Child extends Base {\n  /** Setter documentation. */\n  set value(v: Int) {}\n}\nlet counter = Child()\n".to_string(),
+    ] {
+        for op in ["+=", "-=", "*=", "/="] {
+            let source = format!(
+                "{source}let read = counter.value\nlet write = counter.value {op} 2\n"
+            );
+            open(&mut server, uri, &source);
+
+            let getter = position_in(&source, "get value", "value");
+            let setter = position_in(&source, "set value", "value");
+            let read_position = position_in(&source, "let read = counter.value", "value");
+            let write_position = position_in(&source, &format!("counter.value {op}"), "value");
+
+            let read_definition = request(
+                &mut server,
+                request_id,
+                "textDocument/definition",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": read_position,
+                }),
+            );
+            request_id += 1;
+            assert_eq!(
+                read_definition["result"]["range"]["start"], getter,
+                "{op}: {read_definition}"
+            );
+
+            let write_definition = request(
+                &mut server,
+                request_id,
+                "textDocument/definition",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": write_position,
+                }),
+            );
+            request_id += 1;
+            assert_eq!(
+                write_definition["result"]["range"]["start"], setter,
+                "{op}: {write_definition}"
+            );
+
+            let read_hover = request(
+                &mut server,
+                request_id,
+                "textDocument/hover",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": read_position,
+                }),
+            );
+            request_id += 1;
+            let read_hover = read_hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(read_hover.contains("Getter documentation."), "{read_hover}");
+            assert!(
+                !read_hover.contains("Setter documentation."),
+                "{read_hover}"
+            );
+
+            let write_hover = request(
+                &mut server,
+                request_id,
+                "textDocument/hover",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": write_position,
+                }),
+            );
+            request_id += 1;
+            let write_hover = write_hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(
+                write_hover.contains("Setter documentation."),
+                "{write_hover}"
+            );
+            assert!(
+                !write_hover.contains("Getter documentation."),
+                "{write_hover}"
+            );
         }
     }
 }

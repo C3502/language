@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 use tsp_diagnostics::SourceId;
-use tsp_sema::{ScopeId, SymbolId};
+use tsp_sema::{ScopeId, SymbolId, SymbolKind};
 use tsp_syntax::token::{Keyword, TokenKind};
 
 use crate::handlers::references;
@@ -212,6 +212,47 @@ fn validate_conflicts(
             .map(|module| module.source_id)
             .unwrap_or(SourceId(0));
         let lexed = tsp_syntax::lex(source_id, source);
+        let lexical_candidates: Vec<(SymbolId, (u32, u32))> = model
+            .symbols()
+            .iter_symbols()
+            .filter(|symbol| {
+                model.modules().module(symbol.module).path == path
+                    && symbol.name == new_name
+                    && is_value_binding(symbol.kind)
+                    && is_lexical_binding(model, &scopes, symbol.id)
+            })
+            .filter_map(|symbol| {
+                let bounds = symbol_lexical_scope_bounds(model, symbol.id)?;
+                let nested = scope_bounds
+                    .iter()
+                    .any(|outer| is_strictly_nested(bounds, *outer));
+                nested.then_some((symbol.id, bounds))
+            })
+            .collect();
+
+        // A reference to the renamed binding inside a nested declaration of
+        // `new_name` would resolve to that inner binding after the rename.
+        // This is the reverse direction of capture detection: the source
+        // currently says `old`, but the edit changes it to `new_name`.
+        for token in &lexed.tokens {
+            if token.kind != TokenKind::Ident
+                || !lexical_candidates
+                    .iter()
+                    .any(|(_, bounds)| bounds.0 <= token.span.start && token.span.start < bounds.1)
+            {
+                continue;
+            }
+            let Some(symbol_id) = model.symbol_at(source_id, token.span.start) else {
+                continue;
+            };
+            if targets.contains(&symbol_id) {
+                return Err(format!(
+                    "Cannot rename `{}` to `{new_name}` in `{path}`: a renamed reference would be captured and rebound by a nested declaration",
+                    search.target.name
+                ));
+            }
+        }
+
         for &(start, end) in &scope_bounds {
             for token in &lexed.tokens {
                 if token.kind != TokenKind::Ident
@@ -229,15 +270,17 @@ fn validate_conflicts(
                 if targets.contains(&symbol_id) {
                     continue;
                 }
-                let symbol = model.symbols().symbol(symbol_id);
-                // A nested declaration (and references bound to it) already
-                // shadows the candidate name. Renaming the outer binding does
-                // not change those resolutions, so preserve this harmless
-                // shadowing. Same-scope declarations have already been
-                // rejected above as collisions.
-                if scope_bounds.iter().any(|(scope_start, scope_end)| {
-                    symbol.decl_span.start >= *scope_start && symbol.decl_span.end <= *scope_end
-                }) {
+                if !is_lexical_binding(model, &scopes, symbol_id) {
+                    continue;
+                }
+                // A candidate declaration in a strictly nested lexical scope
+                // already shadows this name and remains harmless. References
+                // to a binding outside the renamed scope, however, would be
+                // captured by the newly renamed declaration.
+                if lexical_candidates
+                    .iter()
+                    .any(|(candidate, _)| *candidate == symbol_id)
+                {
                     continue;
                 }
                 return Err(format!(
@@ -297,6 +340,59 @@ fn lexical_scope_bounds(
         })
         .map(|entry| (entry.full_span.start, entry.full_span.end))
         .min_by_key(|(start, end)| end - start)
+        .or(Some((0, source.len() as u32)))
+}
+
+fn symbol_lexical_scope_bounds(
+    model: &tsp_sema::SemanticModel,
+    symbol: SymbolId,
+) -> Option<(u32, u32)> {
+    let module = model
+        .modules()
+        .module(model.symbols().symbol(symbol).module);
+    let source = model.sources().try_get(module.source_id)?.text();
+    lexical_scope_bounds(
+        model,
+        source,
+        &module.path,
+        model.symbols().symbol(symbol).decl_span,
+    )
+}
+
+fn is_strictly_nested(inner: (u32, u32), outer: (u32, u32)) -> bool {
+    inner != outer && inner.0 >= outer.0 && inner.1 <= outer.1
+}
+
+fn is_value_binding(kind: SymbolKind) -> bool {
+    matches!(
+        kind,
+        SymbolKind::Class
+            | SymbolKind::Enum
+            | SymbolKind::Function
+            | SymbolKind::Macro
+            | SymbolKind::Namespace
+            | SymbolKind::Parameter
+            | SymbolKind::Variable(_)
+            | SymbolKind::Annotation
+    )
+}
+
+fn is_lexical_binding(
+    model: &tsp_sema::SemanticModel,
+    scopes: &HashMap<SymbolId, Vec<ScopeId>>,
+    symbol: SymbolId,
+) -> bool {
+    scopes.get(&symbol).into_iter().flatten().any(|scope_id| {
+        matches!(
+            model.symbols().scope(*scope_id).kind,
+            tsp_sema::ScopeKind::Prelude
+                | tsp_sema::ScopeKind::Module(_)
+                | tsp_sema::ScopeKind::Function
+                | tsp_sema::ScopeKind::Block
+                | tsp_sema::ScopeKind::Catch
+                | tsp_sema::ScopeKind::MatchArm
+        )
+    })
 }
 
 fn text_is_member_property(source: &str, start: u32) -> bool {
