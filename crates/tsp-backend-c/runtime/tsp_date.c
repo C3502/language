@@ -3,6 +3,10 @@
  * formatting are implemented by `tsp-runtime`; this file retains enum
  * metadata and the two private host time-zone hooks backed by the C library.
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "tsp_runtime.h"
 #include <time.h>
 
