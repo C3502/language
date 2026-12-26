@@ -30,6 +30,11 @@ typedef struct {
   size_t error_position;
 } TspRtJsonOutcome;
 
+typedef bool (*TspRtLocalToUtcFn)(int64_t year, int32_t month_index,
+                                  int32_t day, int32_t hour, int32_t minute,
+                                  int32_t second, int64_t *out_seconds);
+typedef void (*TspRtLocalComponentsFn)(double milliseconds, int64_t *out);
+
 TspRtStatus tsp_rt_encoding_base64_encode(const uint8_t *bytes, size_t len,
                                           uint32_t alphabet, TspRtBytes *out);
 TspRtStatus tsp_rt_encoding_base64_decode(const uint8_t *text, size_t len,
@@ -97,11 +102,16 @@ TspRtStatus tsp_rt_date_from_parts(int64_t year, int32_t month_index,
                                     int32_t day, int32_t hour, int32_t minute,
                                     int32_t second, int32_t millisecond,
                                     bool has_offset, int64_t offset_minutes,
+                                    TspRtLocalToUtcFn local_to_utc,
                                     double *out);
-TspRtStatus tsp_rt_date_parse_iso(const uint8_t *text, size_t len, double *out);
+TspRtStatus tsp_rt_date_parse_iso(const uint8_t *text, size_t len,
+                                  TspRtLocalToUtcFn local_to_utc, double *out);
 TspRtStatus tsp_rt_date_format_iso(double milliseconds, TspRtBytes *out);
-TspRtStatus tsp_rt_date_components(double milliseconds, bool utc, int64_t *out);
+TspRtStatus tsp_rt_date_components(double milliseconds, bool utc,
+                                   TspRtLocalComponentsFn local_components,
+                                   int64_t *out);
 TspRtStatus tsp_rt_date_timestamp(double milliseconds, int64_t *out);
+double tsp_rt_date_now_ms(void);
 TspRtStatus tsp_rt_json_parse(const uint8_t *text, size_t len,
                               TspRtJsonOutcome *out);
 TspRtStatus tsp_rt_json_stringify(const uint8_t *tokens, size_t len,

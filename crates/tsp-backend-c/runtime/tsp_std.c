@@ -1,6 +1,12 @@
 /* Primitive builtin functions and instance method routing. */
 #include "tsp_runtime.h"
 
+static const char *const tsp_ordering_variants[] = {
+    "Less", "Equal", "Greater", "Unordered"};
+const TspEnumMeta tsp_std_ordering_meta = {
+    .name = "Ordering", .type_id = 0xFFFFFFD0u,
+    .variant_names = tsp_ordering_variants, .variant_count = 4u};
+
 TspValue tsp_primitive_builtin(const char *name, uint32_t argc, TspValue *args) {
   if (strcmp(name, "Int.getMinValue") == 0) {
     return tsp_int(INT64_MIN);

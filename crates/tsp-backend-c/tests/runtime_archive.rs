@@ -86,6 +86,29 @@ fn console_calls_directly_and_dead_strips_unrelated_features() {
 }
 
 #[test]
+fn ordering_comparisons_do_not_pull_date_runtime() {
+    let source = r#"
+import { Console } from "std/process"
+import { Ordering } from "std/operator"
+const one: Int = 1
+const two: Int = 2
+const left: String = "a"
+const right: String = "b"
+Console.info((one.compareTo(two) == Ordering.Less).toString())
+Console.info((left.compareTo(right) == Ordering.Less).toString())
+"#;
+    let binary = Binary::build(source);
+    assert_eq!(binary.stdout(), "true\ntrue\n");
+    let bytes = fs::read(binary.path()).expect("read executable");
+    assert!(
+        !bytes
+            .windows(b"Date.parse".len())
+            .any(|window| window == b"Date.parse"),
+        "Date runtime was pulled by primitive compareTo"
+    );
+}
+
+#[test]
 fn first_class_console_and_timer_work_without_eager_promise_initialization() {
     let binary = Binary::build(
         r#"

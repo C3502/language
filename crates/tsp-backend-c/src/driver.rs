@@ -166,9 +166,10 @@ impl Toolchain {
                 .arg("-fno-omit-frame-pointer")
                 .arg("-g");
         }
-        if !cfg!(target_os = "windows") {
-            command.arg("-ffunction-sections").arg("-fdata-sections");
-        }
+        // Clang emits one section per function/data item on every supported
+        // target, including COFF. This lets the platform linker discard
+        // optional runtime modules without relying on a Unix-only `strip`.
+        command.arg("-ffunction-sections").arg("-fdata-sections");
         if options.opt_level > 0 {
             command.arg(format!("-O{}", options.opt_level));
         }
@@ -312,6 +313,12 @@ fn runtime_cache_key(toolchain: &Toolchain, options: &NativeOptions) -> String {
     hash_bytes(&mut hash, std::env::consts::ARCH.as_bytes());
     hash_bytes(&mut hash, &[options.opt_level, u8::from(options.sanitize)]);
     hash_bytes(&mut hash, &[u8::from(toolchain.use_boehm)]);
+    if let Some(ar) = std::env::var_os("AR") {
+        hash_bytes(&mut hash, ar.to_string_lossy().as_bytes());
+    }
+    if let Some(deployment_target) = std::env::var_os("MACOSX_DEPLOYMENT_TARGET") {
+        hash_bytes(&mut hash, deployment_target.to_string_lossy().as_bytes());
+    }
     for flag in &toolchain.boehm_flags.compile {
         hash_bytes(&mut hash, flag.as_bytes());
         hash_bytes(&mut hash, &[0]);

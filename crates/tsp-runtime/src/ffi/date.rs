@@ -1,27 +1,23 @@
 //! C ABI for Date calendar arithmetic. Host-local time zones are supplied by
-//! two tiny C hooks backed by `mktime` and `localtime`; all civil math and ISO
-//! parsing/formatting lives in `core::date`.
+//! callbacks backed by the host C library's `mktime` and `localtime`; all
+//! civil math and ISO parsing/formatting lives in `core::date`.
 
 use std::ptr;
 use std::slice;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::abi::{TspRtBytes, TspRtStatus};
 use crate::core::date::{self, Components, Zone};
 
-unsafe extern "C" {
-    fn tsp_date_host_local_to_utc(
-        year: i64,
-        month_index: i32,
-        day: i32,
-        hour: i32,
-        minute: i32,
-        second: i32,
-        out_seconds: *mut i64,
-    ) -> bool;
-    fn tsp_date_host_local_components(milliseconds: f64, out: *mut i64);
-}
+/// Host callback used when resolving a civil date in the local time zone.
+pub type TspRtLocalToUtcFn =
+    Option<unsafe extern "C" fn(i64, i32, i32, i32, i32, i32, *mut i64) -> bool>;
+
+/// Host callback used when decomposing an instant in the local time zone.
+pub type TspRtLocalComponentsFn = Option<unsafe extern "C" fn(f64, *mut i64)>;
 
 fn local_seconds(
+    callback: TspRtLocalToUtcFn,
     year: i64,
     month_index: i32,
     day: i32,
@@ -29,10 +25,9 @@ fn local_seconds(
     minute: i32,
     second: i32,
 ) -> Option<f64> {
+    let callback = callback?;
     let mut seconds = 0i64;
-    let valid = unsafe {
-        tsp_date_host_local_to_utc(year, month_index, day, hour, minute, second, &mut seconds)
-    };
+    let valid = unsafe { callback(year, month_index, day, hour, minute, second, &mut seconds) };
     valid.then_some(seconds as f64)
 }
 
@@ -57,6 +52,7 @@ pub unsafe extern "C" fn tsp_rt_date_from_parts(
     millisecond: i32,
     has_offset: bool,
     offset_minutes: i64,
+    local_to_utc: TspRtLocalToUtcFn,
     out: *mut f64,
 ) -> TspRtStatus {
     if out.is_null() {
@@ -77,7 +73,13 @@ pub unsafe extern "C" fn tsp_rt_date_from_parts(
         second,
         millisecond,
     };
-    match date::from_parts(&components, zone, local_seconds) {
+    match date::from_parts(
+        &components,
+        zone,
+        |year, month, day, hour, minute, second| {
+            local_seconds(local_to_utc, year, month, day, hour, minute, second)
+        },
+    ) {
         Some(value) => {
             unsafe { *out = value };
             TspRtStatus::Ok
@@ -90,6 +92,7 @@ pub unsafe extern "C" fn tsp_rt_date_from_parts(
 pub unsafe extern "C" fn tsp_rt_date_parse_iso(
     text: *const u8,
     len: usize,
+    local_to_utc: TspRtLocalToUtcFn,
     out: *mut f64,
 ) -> TspRtStatus {
     if out.is_null() {
@@ -101,7 +104,9 @@ pub unsafe extern "C" fn tsp_rt_date_parse_iso(
     let Some(parsed) = date::parse_iso(text) else {
         return TspRtStatus::InvalidArgument;
     };
-    match date::resolve(parsed, local_seconds) {
+    match date::resolve(parsed, |year, month, day, hour, minute, second| {
+        local_seconds(local_to_utc, year, month, day, hour, minute, second)
+    }) {
         Some(value) => {
             unsafe { *out = value };
             TspRtStatus::Ok
@@ -137,6 +142,20 @@ pub unsafe extern "C" fn tsp_rt_date_format_iso(
     TspRtStatus::Ok
 }
 
+/// Returns the current wall-clock time in Unix milliseconds.
+#[no_mangle]
+pub extern "C" fn tsp_rt_date_now_ms() -> f64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => {
+            duration.as_secs() as f64 * 1000.0 + f64::from(duration.subsec_nanos()) / 1_000_000.0
+        }
+        Err(error) => {
+            let duration = error.duration();
+            -(duration.as_secs() as f64 * 1000.0 + f64::from(duration.subsec_nanos()) / 1_000_000.0)
+        }
+    }
+}
+
 fn write_components(components: Components, out: *mut i64) {
     let values = [
         components.year,
@@ -158,6 +177,7 @@ fn write_components(components: Components, out: *mut i64) {
 pub unsafe extern "C" fn tsp_rt_date_components(
     milliseconds: f64,
     utc: bool,
+    local_components: TspRtLocalComponentsFn,
     out: *mut i64,
 ) -> TspRtStatus {
     if out.is_null() {
@@ -169,8 +189,11 @@ pub unsafe extern "C" fn tsp_rt_date_components(
     if utc {
         write_components(date::utc_components(milliseconds), out);
     } else {
+        let Some(local_components) = local_components else {
+            return TspRtStatus::InvalidArgument;
+        };
         let mut values = [0i64; 8];
-        unsafe { tsp_date_host_local_components(milliseconds, values.as_mut_ptr()) };
+        unsafe { local_components(milliseconds, values.as_mut_ptr()) };
         for (index, value) in values.into_iter().enumerate() {
             unsafe { *out.add(index) = value };
         }

@@ -1,16 +1,10 @@
 /*
  * Thin `std/time` Date runtime wrappers. Calendar arithmetic, ISO parsing and
  * formatting are implemented by `tsp-runtime`; this file retains enum
- * metadata and the two host time-zone hooks backed by the C library.
+ * metadata and the two private host time-zone hooks backed by the C library.
  */
 #include "tsp_runtime.h"
 #include <time.h>
-
-static const char *const tsp_ordering_variants[] = {
-    "Less", "Equal", "Greater", "Unordered"};
-const TspEnumMeta tsp_std_ordering_meta = {
-    .name = "Ordering", .type_id = 0xFFFFFFD0u,
-    .variant_names = tsp_ordering_variants, .variant_count = 4u};
 
 static const char *const tsp_month_variants[] = {
     "January", "February", "March", "April", "May", "June", "July",
@@ -25,10 +19,11 @@ const TspEnumMeta tsp_std_weekday_meta = {
     .name = "Weekday", .type_id = 0xFFFFFFB0u,
     .variant_names = tsp_weekday_variants, .variant_count = 7u};
 
-/* Called by Rust's Date FFI; convert a civil wall-clock value in TZ to UTC. */
-bool tsp_date_host_local_to_utc(int64_t year, int32_t month_index, int32_t day,
-                                int32_t hour, int32_t minute, int32_t second,
-                                int64_t *out_seconds) {
+/* Passed by address to Rust's Date FFI; convert local civil time to UTC. */
+static bool tsp_date_host_local_to_utc(int64_t year, int32_t month_index,
+                                       int32_t day, int32_t hour,
+                                       int32_t minute, int32_t second,
+                                       int64_t *out_seconds) {
   struct tm value;
   memset(&value, 0, sizeof value);
   value.tm_year = (int)(year - 1900);
@@ -54,8 +49,8 @@ bool tsp_date_host_local_to_utc(int64_t year, int32_t month_index, int32_t day,
   return true;
 }
 
-/* Called by Rust's Date FFI after it has validated the instant. */
-void tsp_date_host_local_components(double milliseconds, int64_t *out) {
+/* Passed by address to Rust's Date FFI after it has validated the instant. */
+static void tsp_date_host_local_components(double milliseconds, int64_t *out) {
   double floored = floor(milliseconds / 1000.0);
   time_t seconds = (time_t)floored;
   int millis = (int)(milliseconds - floored * 1000.0);
@@ -115,11 +110,7 @@ static TspValue tsp_date_rejected(const char *message) {
 }
 
 static double tsp_date_now_ms(void) {
-  struct timespec ts;
-  if (timespec_get(&ts, TIME_UTC) == TIME_UTC) {
-    return (double)ts.tv_sec * 1000.0 + (double)(ts.tv_nsec / 1000000);
-  }
-  return (double)time(NULL) * 1000.0;
+  return tsp_rt_date_now_ms();
 }
 
 static int64_t tsp_date_int_arg(TspValue value, const char *label) {
@@ -143,7 +134,8 @@ static double tsp_date_from_parts_ffi(int64_t year, int month_index, int64_t day
   double result = 0.0;
   TspRtStatus status = tsp_rt_date_from_parts(
       year, month_index, (int32_t)day, (int32_t)hour, (int32_t)minute,
-      (int32_t)second, (int32_t)millisecond, has_offset, offset_minutes, &result);
+      (int32_t)second, (int32_t)millisecond, has_offset, offset_minutes,
+      tsp_date_host_local_to_utc, &result);
   if (status == TSP_RT_INVALID_ARGUMENT) {
     *valid = false;
     return 0.0;
@@ -159,7 +151,8 @@ static TspValue tsp_date_parse_call(uint32_t argc, TspValue *args) {
   TspString *string = (TspString *)args[0].as.obj;
   double millis = 0.0;
   TspRtStatus status = tsp_rt_date_parse_iso(
-      (const uint8_t *)string->bytes, string->byte_len, &millis);
+      (const uint8_t *)string->bytes, string->byte_len,
+      tsp_date_host_local_to_utc, &millis);
   if (status != TSP_RT_OK) {
     static const char prefix[] = "Date.parse: invalid date \"";
     size_t message_len = sizeof prefix - 1u + string->byte_len + 1u;
@@ -273,24 +266,26 @@ TspValue tsp_date_method(TspValue receiver, const char *name, uint32_t argc,
     return tsp_enum_new(&tsp_std_ordering_meta, tag, 0u, NULL);
   }
   int64_t parts[8] = {0};
-  TspRtStatus status = tsp_rt_date_components(milliseconds, utc, parts);
+  TspRtStatus status = tsp_rt_date_components(
+      milliseconds, utc, tsp_date_host_local_components, parts);
   if (status == TSP_RT_OUT_OF_RANGE) tsp_trap("invalid Date");
   if (strcmp(name, "getTimezoneOffsetMinutes") == 0) {
     int64_t local[8] = {0};
     int64_t utc_parts[8] = {0};
-    tsp_rt_date_components(milliseconds, false, local);
-    tsp_rt_date_components(milliseconds, true, utc_parts);
+    tsp_rt_date_components(
+        milliseconds, false, tsp_date_host_local_components, local);
+    tsp_rt_date_components(milliseconds, true, NULL, utc_parts);
     double local_as_utc = 0.0;
     TspRtStatus ignored = tsp_rt_date_from_parts(
         local[0], (int32_t)local[1], (int32_t)local[2], (int32_t)local[4],
         (int32_t)local[5], (int32_t)local[6], (int32_t)local[7], true, 0,
-        &local_as_utc);
+        NULL, &local_as_utc);
     (void)ignored;
     double utc_instant = 0.0;
     status = tsp_rt_date_from_parts(
         utc_parts[0], (int32_t)utc_parts[1], (int32_t)utc_parts[2],
         (int32_t)utc_parts[4], (int32_t)utc_parts[5], (int32_t)utc_parts[6],
-        (int32_t)utc_parts[7], true, 0, &utc_instant);
+        (int32_t)utc_parts[7], true, 0, NULL, &utc_instant);
     return tsp_int((int64_t)((utc_instant - local_as_utc) / 60000.0));
   }
   if (strcmp(name, "getYear") == 0) return tsp_int(parts[0]);
