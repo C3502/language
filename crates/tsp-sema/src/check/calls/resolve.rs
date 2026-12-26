@@ -194,6 +194,7 @@ impl<'a> TypeChecker<'a> {
                                 kind: CallKind::Callable,
                                 params,
                                 return_type,
+                                return_template: None,
                                 is_constructor: false,
                                 declared_generics: generics.len(),
                                 generics,

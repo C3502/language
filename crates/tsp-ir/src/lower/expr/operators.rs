@@ -61,6 +61,21 @@ impl Lowerer<'_> {
         ty: TypeId,
         span: &Span,
     ) -> CoreExpr {
+        // Treat `-<integer literal>` as one unit so `i64::MIN` is representable.
+        if op == UnaryOp::Minus && self.operator_protocol_method(ctx.module, expr).is_none() {
+            if let ExprKind::Literal(literal) = &operand.kind {
+                if let LiteralKind::Int(raw) = &literal.kind {
+                    if let Some(value) = crate::lower::support::parse_signed_int_literal(raw, true)
+                    {
+                        return CoreExpr {
+                            kind: CoreExprKind::Const(CoreConst::Int(value)),
+                            ty,
+                            span: *span,
+                        };
+                    }
+                }
+            }
+        }
         let value = self.lower_expr(ctx, operand);
         if let Some(method) = self.operator_protocol_method(ctx.module, expr) {
             return CoreExpr {

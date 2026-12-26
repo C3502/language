@@ -4,7 +4,7 @@
 //! Output: desugared Core IR declarations, expressions, or statements.
 
 use super::prelude::*;
-use super::support::{decode_string_literal, parse_int_literal};
+use super::support::{decode_string_literal, parse_signed_int_literal};
 use super::Lowerer;
 
 impl Lowerer<'_> {
@@ -216,14 +216,13 @@ impl Lowerer<'_> {
                 for member in members {
                     let value = match &member.value {
                         Some(EnumConstantValue::Int { negative, raw }) => {
-                            let parsed = match parse_int_literal(raw) {
+                            let value = match parse_signed_int_literal(raw, *negative) {
                                 Some(parsed) => parsed,
                                 None => {
                                     self.invalid_numeric_literal(raw, "integer", member.span);
                                     0
                                 }
                             };
-                            let value = if *negative { -parsed } else { parsed };
                             next_const = Some(value.saturating_add(1));
                             Some(CoreConst::Int(value))
                         }

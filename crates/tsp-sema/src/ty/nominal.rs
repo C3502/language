@@ -486,8 +486,13 @@ impl<'a> TypeLowerer<'a> {
                         },
                     );
                 }
-                ClassMember::Constructor { access, params, .. } => {
-                    let sig = self.constructor_sig(params, &env, instance);
+                ClassMember::Constructor {
+                    access,
+                    type_params,
+                    params,
+                    ..
+                } => {
+                    let sig = self.constructor_sig(type_params, params, &env, instance);
                     constructors.push(sig);
                     constructor_access.push(access.unwrap_or(AccessModifier::Public));
                     for param in params {
@@ -517,7 +522,7 @@ impl<'a> TypeLowerer<'a> {
             }
         }
         if constructors.is_empty() {
-            constructors.push(self.constructor_sig(&[], &env, instance));
+            constructors.push(self.constructor_sig(&[], &[], &env, instance));
             constructor_access.push(AccessModifier::Public);
         }
         if let Some(info) = self.world.registry.classes.get_mut(&symbol) {
@@ -765,15 +770,22 @@ impl<'a> TypeLowerer<'a> {
     }
     fn constructor_sig(
         &mut self,
+        type_params: &[TypeParameter],
         params: &[Parameter],
         env: &TypeEnv,
         instance: TypeId,
     ) -> CallableType {
-        let params = self.lower_params(params, env);
+        let type_scope = self.type_scope_for_params(type_params, env.scope);
+        let callable_env = TypeEnv::new(type_scope);
+        let params = self.lower_params(params, &callable_env);
+        let type_params = type_params
+            .iter()
+            .filter_map(|p| self.world.span_symbols.get(&p.name.span).copied())
+            .collect();
         CallableType {
             is_constructor: true,
             is_async: false,
-            type_params: Vec::new(),
+            type_params,
             params,
             return_type: instance,
         }

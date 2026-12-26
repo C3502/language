@@ -12,6 +12,7 @@ use crate::symbol::SymbolId;
 use crate::ty::arena::TypeId;
 use crate::ty::lower::TypeEnv;
 
+use super::context::is_array_literal_expr;
 use super::{CallCompletion, Candidate, GenericSpec, ParamRef, ParamSpec};
 
 impl<'a> TypeChecker<'a> {
@@ -165,6 +166,32 @@ impl<'a> TypeChecker<'a> {
         lowered
     }
 
+    /// Resolves a candidate's declared return type once generic arguments are
+    /// known. Method candidates retain their return annotation AST so type
+    /// computations over method type parameters (for example
+    /// `Array.FlattenElement<U>`) are evaluated against the inferred arguments
+    /// instead of the unresolved parameters.
+    pub(super) fn refine_return_type(
+        &mut self,
+        candidate: &Candidate,
+        subst: &HashMap<SymbolId, TypeId>,
+    ) -> TypeId {
+        let Some(template) = &candidate.return_template else {
+            return self.substitute_type(candidate.return_type, subst);
+        };
+        let mut env = TypeEnv::new(template.scope);
+        env.subst = template.subst.clone();
+        for (symbol, ty) in subst {
+            env.subst.insert(*symbol, *ty);
+        }
+        self.lower_return_type(
+            template.node.as_ref(),
+            template.is_async,
+            &env,
+            template.receiver,
+        )
+    }
+
     pub(super) fn complete_call(&mut self, completion: CallCompletion<'_>) -> TypeId {
         let CallCompletion {
             expr,
@@ -175,7 +202,7 @@ impl<'a> TypeChecker<'a> {
             is_super,
         } = completion;
         self.finalize_generics(candidate, &mut subst, expr.span);
-        let mut return_type = self.substitute_type(candidate.return_type, &subst);
+        let mut return_type = self.refine_return_type(candidate, &subst);
         if is_super {
             return_type = TypeId::VOID;
         }
@@ -258,7 +285,13 @@ impl<'a> TypeChecker<'a> {
                 erased = self.strip_nullish(erased);
             }
         }
-        self.usable_expected(erased)
+        let expected = self.usable_expected(erased)?;
+        if is_array_literal_expr(expr) {
+            if let Some(literal_expected) = self.contextual_literal_expected(expected) {
+                return Some(literal_expected);
+            }
+        }
+        Some(expected)
     }
 
     pub(super) fn usable_expected(&self, ty: TypeId) -> Option<TypeId> {

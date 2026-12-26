@@ -8,7 +8,9 @@ use crate::symbol::SymbolId;
 use crate::ty::arena::{CallableType, Type, TypeId};
 use crate::ty::lower::TypeEnv;
 
-use super::{CallKind, CalleeLookup, Candidate, ConstructorArgs, MethodDecl, ParamSpec};
+use super::{
+    CallKind, CalleeLookup, Candidate, ConstructorArgs, MethodDecl, ParamSpec, ReturnTemplate,
+};
 
 impl<'a> TypeChecker<'a> {
     pub(super) fn candidates_from_value_type(
@@ -152,6 +154,7 @@ impl<'a> TypeChecker<'a> {
             kind: CallKind::Callable,
             params,
             return_type,
+            return_template: None,
             is_constructor: callable.is_constructor,
             generics,
             declared_generics,
@@ -193,6 +196,7 @@ impl<'a> TypeChecker<'a> {
                 },
                 params,
                 return_type,
+                return_template: None,
                 is_constructor: false,
                 generics,
                 declared_generics: function.type_params.len(),
@@ -242,6 +246,17 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             let generics = self.lower_generics(&declaration.type_params, &env);
+            let return_template = if declaration.is_generator {
+                None
+            } else {
+                Some(ReturnTemplate {
+                    node: declaration.return_type.clone(),
+                    scope,
+                    subst: owner_subst.clone(),
+                    is_async: declaration.is_async,
+                    receiver: Some(receiver_ty),
+                })
+            };
             candidates.push(Candidate {
                 kind: CallKind::Method {
                     owner,
@@ -250,6 +265,7 @@ impl<'a> TypeChecker<'a> {
                 },
                 params,
                 return_type,
+                return_template,
                 is_constructor: false,
                 generics,
                 declared_generics: declaration.type_params.len(),

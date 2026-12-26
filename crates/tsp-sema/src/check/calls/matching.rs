@@ -128,6 +128,7 @@ impl<'a> TypeChecker<'a> {
                 subst.insert(symbol, *argument);
             }
         }
+        let declared_subst = subst.clone();
         if let Some(expected) = expected {
             let mut trial = subst.clone();
             if self.unify_inner(
@@ -140,6 +141,35 @@ impl<'a> TypeChecker<'a> {
                 subst = trial;
             }
         }
+        let expected_bound = subst != declared_subst;
+        let mut outcome = match self.match_parameters(candidate, infos, &generic_symbols, subst) {
+            Ok(outcome) => outcome,
+            Err(RejectReason::NoMatch) if expected_bound => {
+                // Contextual inference from the expected return type may bind
+                // a generic that the parameters can only resolve differently
+                // (for example `flatMap`'s `FlattenElement`). Retry with only
+                // the explicit type arguments when that binding conflicts.
+                self.match_parameters(candidate, infos, &generic_symbols, declared_subst)?
+            }
+            Err(reason) => return Err(reason),
+        };
+        if let Some(expected) = expected {
+            let return_type = self.refine_return_type(candidate, &outcome.subst);
+            let mut trial = outcome.subst.clone();
+            if self.unify_inner(return_type, expected, &generic_symbols, &mut trial, 0) {
+                outcome.subst = trial;
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn match_parameters(
+        &mut self,
+        candidate: &Candidate,
+        infos: &[ArgInfo],
+        generic_symbols: &HashSet<SymbolId>,
+        subst: HashMap<SymbolId, TypeId>,
+    ) -> Result<MatchOutcome, RejectReason> {
         let mut outcome = MatchOutcome {
             subst,
             omitted: 0,
@@ -154,7 +184,7 @@ impl<'a> TypeChecker<'a> {
                 let Some((param_ref, next)) = self.place_trailing_closure(
                     candidate,
                     param_index,
-                    &generic_symbols,
+                    generic_symbols,
                     &mut outcome,
                 ) else {
                     return Err(RejectReason::NoMatch);
@@ -168,7 +198,7 @@ impl<'a> TypeChecker<'a> {
                 if !self.place_spread_argument(
                     candidate,
                     info.ty,
-                    &generic_symbols,
+                    generic_symbols,
                     &mut outcome,
                     &mut param_index,
                 ) {
@@ -183,7 +213,7 @@ impl<'a> TypeChecker<'a> {
             if param.is_rest {
                 let raw = self.rest_element(param.ty);
                 let mut trial = outcome.subst.clone();
-                if !self.unify_inner(raw, info.ty, &generic_symbols, &mut trial, 0) {
+                if !self.unify_inner(raw, info.ty, generic_symbols, &mut trial, 0) {
                     return Err(RejectReason::NoMatch);
                 }
                 outcome.subst = trial;
@@ -196,7 +226,7 @@ impl<'a> TypeChecker<'a> {
                 outcome.adaptations += 1;
             }
             let mut trial = outcome.subst.clone();
-            if !self.unify_inner(param.ty, info.ty, &generic_symbols, &mut trial, 0) {
+            if !self.unify_inner(param.ty, info.ty, generic_symbols, &mut trial, 0) {
                 return Err(RejectReason::NoMatch);
             }
             outcome.subst = trial;
@@ -376,6 +406,7 @@ impl<'a> TypeChecker<'a> {
             candidates,
             infos,
             explicit_type_args,
+            args,
             expected,
             span,
             label,
@@ -395,9 +426,19 @@ impl<'a> TypeChecker<'a> {
         }
         let mut matched: Vec<(usize, MatchOutcome)> = Vec::new();
         for (index, candidate) in candidates.iter().enumerate() {
-            match self.match_candidate(candidate, infos, explicit_type_args, expected) {
-                Ok(outcome) => matched.push((index, outcome)),
-                Err(RejectReason::ExplicitArity) | Err(RejectReason::NoMatch) => {}
+            let outcome = match self.match_candidate(candidate, infos, explicit_type_args, expected)
+            {
+                Ok(outcome) => Some(outcome),
+                Err(RejectReason::NoMatch) => self
+                    .contextual_infos(candidate, infos, explicit_type_args, args)
+                    .and_then(|contextual| {
+                        self.match_candidate(candidate, &contextual, explicit_type_args, expected)
+                            .ok()
+                    }),
+                Err(RejectReason::ExplicitArity) => None,
+            };
+            if let Some(outcome) = outcome {
+                matched.push((index, outcome));
             }
         }
         if matched.is_empty() {
@@ -493,11 +534,12 @@ impl<'a> TypeChecker<'a> {
     }
 }
 
-/// Ranks overloads: non-generic beats generic, fewer omitted defaults beats
-/// more, fixed parameters beat rest, and fewer literal adaptations beat more.
-fn match_rank(candidate: &Candidate, outcome: &MatchOutcome) -> (u8, usize, u8, usize) {
+/// Ranks overloads: fewer declared type parameters beats more (so a concrete
+/// overload beats a generic one), fewer omitted defaults beats more, fixed
+/// parameters beat rest, and fewer literal adaptations beat more.
+fn match_rank(candidate: &Candidate, outcome: &MatchOutcome) -> (usize, usize, u8, usize) {
     (
-        u8::from(candidate.declared_generics > 0),
+        candidate.declared_generics,
         outcome.omitted,
         u8::from(outcome.uses_rest),
         outcome.adaptations,

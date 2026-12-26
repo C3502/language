@@ -2686,6 +2686,50 @@ fn records_using_and_await_using_on_loop_declarations() {
     );
 }
 
+#[test]
+fn rejects_loop_declaration_initializers_in_for_in_and_for_of() {
+    for (source, needle) in [
+        (
+            "for (const x = items of items) { }",
+            "`for...of` declarations cannot have an initializer",
+        ),
+        (
+            "for (let x: Int = 1 of items) { }",
+            "`for...of` declarations cannot have an initializer",
+        ),
+        (
+            "for (using resource = open() of items) { }",
+            "`for...of` declarations cannot have an initializer",
+        ),
+        (
+            "for (const key = \"a\" in object) { }",
+            "`for...in` declarations cannot have an initializer",
+        ),
+        (
+            "for (let key: String = \"a\" in object) { }",
+            "`for...in` declarations cannot have an initializer",
+        ),
+    ] {
+        let result = parse_err(source, needle);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code.as_deref() == Some("E1100")),
+            "expected an E1100 diagnostic for {source:?}, got: {:?}",
+            result
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    parse_ok("for (const x of items) { }");
+    parse_ok("for (const key in object) { }");
+    parse_ok("for (let index: Int = 0; index < 3; index++) { }");
+}
+
 // ----------------------------------------------------------------------
 // Modifier validation, declaration files, and nesting depth
 // ----------------------------------------------------------------------

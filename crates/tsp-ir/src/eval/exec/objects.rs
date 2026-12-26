@@ -199,8 +199,12 @@ impl Evaluator<'_> {
             .iter()
             .find(|field| field.is_static && field.name == name)?;
         let holder = RuntimeValue::class_ref(class);
-        if let Some(value) = holder.get_field(&format!("__static_{name}")) {
-            return Some(value);
+        if let RuntimeValue::Object(handle) = &holder {
+            if let InternalState::ClassRef { statics } = &handle.borrow().internal {
+                if let Some(value) = statics.get(name) {
+                    return Some(value.clone());
+                }
+            }
         }
         let value = if let Some(default) = &field.default {
             let mut frame = Frame::new(holder.clone());
@@ -208,7 +212,11 @@ impl Evaluator<'_> {
         } else {
             RuntimeValue::Undefined
         };
-        holder.set_field(&format!("__static_{name}"), value.clone());
+        if let RuntimeValue::Object(handle) = &holder {
+            if let InternalState::ClassRef { statics } = &mut handle.borrow_mut().internal {
+                statics.insert(name.to_string(), value.clone());
+            }
+        }
         Some(value)
     }
 
@@ -217,12 +225,13 @@ impl Evaluator<'_> {
             return this.clone();
         };
         let base = self.program.class(class).and_then(|core| core.base);
-        let marker = RuntimeValue::object(None);
-        marker.set_field("__super_receiver", this.clone());
-        if let Some(base) = base {
-            marker.set_field("__super_class", RuntimeValue::Int(base.0 as i64));
-        }
-        marker
+        RuntimeValue::with_internal(
+            None,
+            InternalState::Super {
+                receiver: this.clone(),
+                class: base,
+            },
+        )
     }
 
     pub(super) fn matches_type(&self, value: &RuntimeValue, target: &RuntimeTypeDesc) -> bool {

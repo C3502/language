@@ -150,18 +150,77 @@ impl<'a> TypeChecker<'a> {
                 }
                 if let Some((actual_symbol, actual_args)) = self.nominal_parts(actual) {
                     if actual_symbol == symbol && actual_args.len() == args.len() {
+                        let mut trial = subst.clone();
+                        let mut matched = true;
                         for (pattern_arg, actual_arg) in args.iter().zip(actual_args.iter()) {
                             if !self.unify_inner(
                                 *pattern_arg,
                                 *actual_arg,
                                 generics,
-                                subst,
+                                &mut trial,
                                 depth + 1,
                             ) {
-                                return false;
+                                matched = false;
+                                break;
                             }
                         }
-                        return true;
+                        if matched {
+                            *subst = trial;
+                            return true;
+                        }
+                    }
+                }
+                // A callable value may satisfy an interface that declares a
+                // call or construct signature (for example `Array.Mapper`).
+                // Substitute the interface's type arguments into its
+                // signatures and unify against the actual callable so
+                // generics occurring inside those signatures still bind.
+                if let Some(actual_callable) = self.callable_of_type(actual) {
+                    let signatures = if actual_callable.is_constructor {
+                        self.world.registry.construct_signatures(symbol)
+                    } else {
+                        self.world.registry.call_signatures(symbol)
+                    };
+                    if let Some(signatures) = signatures {
+                        let signatures = signatures.to_vec();
+                        let frame = self.nominal_subst(symbol, &args);
+                        for signature in signatures {
+                            let pattern_callable = self.substitute_callable(signature, &frame);
+                            let pattern_ty =
+                                self.arena_mut().intern(Type::Callable(pattern_callable));
+                            let mut trial = subst.clone();
+                            if self.unify_inner(pattern_ty, actual, generics, &mut trial, depth + 1)
+                            {
+                                *subst = trial;
+                                return true;
+                            }
+                        }
+                    }
+                }
+                // Follow the actual value's nominal supertypes so generic
+                // arguments flowing through interfaces (for example
+                // `Array<Int>` to `Iterable<Int, R>`) are unified, not
+                // merely checked non-generically.
+                if let Some((actual_symbol, actual_args)) = self.nominal_parts(actual) {
+                    if actual_symbol != symbol {
+                        let supertypes = self.world.registry.supertypes(actual_symbol).to_vec();
+                        if !supertypes.is_empty() {
+                            let frame = self.nominal_subst(actual_symbol, &actual_args);
+                            for super_ty in supertypes {
+                                let resolved = self.substitute_type(super_ty, &frame);
+                                let mut trial = subst.clone();
+                                if self.unify_inner(
+                                    pattern,
+                                    resolved,
+                                    generics,
+                                    &mut trial,
+                                    depth + 1,
+                                ) {
+                                    *subst = trial;
+                                    return true;
+                                }
+                            }
+                        }
                     }
                 }
                 self.is_assignable(actual, pattern)
@@ -228,8 +287,8 @@ impl<'a> TypeChecker<'a> {
                             .zip(actual_callable.params.iter())
                         {
                             if !self.unify_inner(
-                                actual_param.ty,
                                 pattern_param.ty,
+                                actual_param.ty,
                                 generics,
                                 subst,
                                 depth + 1,

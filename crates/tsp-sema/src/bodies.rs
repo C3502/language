@@ -222,10 +222,18 @@ impl Resolver<'_> {
             ),
             ClassMember::Constructor {
                 annotations,
+                type_params,
                 params,
                 body,
                 ..
-            } => self.resolve_member_callable(annotations, &[], params, None, body.as_ref(), scope),
+            } => self.resolve_member_callable(
+                annotations,
+                type_params,
+                params,
+                None,
+                body.as_ref(),
+                scope,
+            ),
             ClassMember::StaticBlock { body, .. } => {
                 self.resolve_isolated_block(body, scope, ScopeKind::Function);
             }

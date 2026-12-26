@@ -9,11 +9,9 @@ use super::*;
 impl Evaluator<'_> {
     /// Finds a module that declares or owns `func`.
     pub(super) fn module_of_function(&self, func: FuncId) -> ModuleId {
-        self.program
-            .modules
-            .iter()
-            .find(|module| module.functions.contains(&func))
-            .map(|module| module.id)
+        self.function_modules
+            .get(&func)
+            .copied()
             .unwrap_or(self.program.entry)
     }
 

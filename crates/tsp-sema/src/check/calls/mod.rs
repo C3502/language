@@ -12,6 +12,7 @@
 mod candidates;
 mod closures;
 mod constructors;
+mod context;
 mod generics;
 mod matching;
 mod resolve;
@@ -25,6 +26,7 @@ use tsp_syntax::ast::{Argument, BlockStmt, Expr, Parameter, TypeNode, TypeParame
 use super::{ResolvedCall, TypeChecker};
 use crate::symbol::SymbolId;
 use crate::ty::arena::TypeId;
+use crate::ScopeId;
 
 /// How a selected call should be desugared later.
 #[derive(Clone, Debug)]
@@ -92,12 +94,27 @@ struct GenericSpec {
     default: Option<TypeId>,
 }
 
+/// Declaration context used to re-lower a method return type once the method
+/// type arguments are known. Type computations over an unresolved type
+/// parameter (for example `FlattenElement<U>`) only collapse to a bound while
+/// lowering, so the declared node is kept to recover the precise result after
+/// substitution.
+#[derive(Clone, Debug)]
+struct ReturnTemplate {
+    node: Option<TypeNode>,
+    scope: ScopeId,
+    subst: HashMap<SymbolId, TypeId>,
+    is_async: bool,
+    receiver: Option<TypeId>,
+}
+
 /// A callable overload ready for argument matching.
 #[derive(Clone, Debug)]
 struct Candidate {
     kind: CallKind,
     params: Vec<ParamSpec>,
     return_type: TypeId,
+    return_template: Option<ReturnTemplate>,
     is_constructor: bool,
     generics: Vec<GenericSpec>,
     declared_generics: usize,
@@ -192,6 +209,7 @@ struct CandidateSelection<'a> {
     candidates: &'a [Candidate],
     infos: &'a [ArgInfo],
     explicit_type_args: &'a [TypeId],
+    args: &'a [Argument],
     expected: Option<TypeId>,
     span: Span,
     label: &'a str,
@@ -255,6 +273,7 @@ impl<'a> TypeChecker<'a> {
             candidates: &candidates,
             infos: &infos,
             explicit_type_args: &explicit,
+            args,
             expected,
             span: expr.span,
             label: &label,

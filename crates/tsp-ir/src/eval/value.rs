@@ -9,7 +9,75 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
+use crate::eval::collection::{MapState, SetState};
 use crate::ir::{ClassId, EnumId, FuncId};
+
+/// Internal metadata attached to a runtime object.
+///
+/// Evaluator protocol state never lives in user-visible [`RuntimeObject::fields`],
+/// so a user class cannot hijack builtin dispatch by declaring a field named
+/// `__builtin` or by colliding with any other internal protocol name.
+#[derive(Clone, Debug, Default)]
+pub enum InternalState {
+    /// Ordinary user object.
+    #[default]
+    Plain,
+    /// Standard-library builtin constructor or static namespace.
+    Builtin {
+        /// Builtin module name.
+        module: String,
+        /// Builtin type/namespace name.
+        name: String,
+        /// Optional AST metadata for `std/ast` helper objects.
+        ast: Option<AstMeta>,
+    },
+    /// Bridged AST value without builtin methods.
+    Ast(AstMeta),
+    /// Class reference with lazily evaluated static field values.
+    ClassRef {
+        /// Cached static field values keyed by static field name.
+        statics: HashMap<String, RuntimeValue>,
+    },
+    /// `super` proxy carrying its receiver and starting base class.
+    Super {
+        /// Receiver that methods are invoked on.
+        receiver: RuntimeValue,
+        /// Base class where lookup starts.
+        class: Option<ClassId>,
+    },
+    /// State for a `for...of` iterator object.
+    Iterator {
+        /// Array or tuple of values being iterated.
+        source: RuntimeValue,
+        /// Next index to yield.
+        index: usize,
+    },
+    /// Hash-indexed ordered map state.
+    Map(MapState),
+    /// Hash-indexed ordered set state.
+    Set(SetState),
+    /// Marker for macro quote spread objects.
+    QuoteSpread,
+}
+
+/// Metadata retained for bridged AST objects used by compile-time macros.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AstMeta {
+    /// Source AST node kind (for example `Identifier` or `SourceFile`).
+    pub kind: String,
+    /// Source file identifier for the node's original span.
+    pub span_source: Option<u32>,
+    /// Source byte offset where the node starts.
+    pub span_start: Option<u32>,
+    /// Source byte offset where the node ends.
+    pub span_end: Option<u32>,
+    /// Original identifier spelling before macro mutation.
+    pub original_name: Option<String>,
+    /// Relative byte offset of the identifier spelling inside `text`.
+    pub name_rel_start: Option<u32>,
+    /// End relative byte offset of the identifier spelling inside `text`.
+    pub name_rel_end: Option<u32>,
+}
 
 /// Mutable heap object used by classes, builtins, and iterators.
 ///
@@ -19,8 +87,10 @@ use crate::ir::{ClassId, EnumId, FuncId};
 pub struct RuntimeObject {
     /// Instantiated class, when this is a user class instance.
     pub class: Option<ClassId>,
-    /// Named fields and internal marker fields.
+    /// Named user-visible fields.
     pub fields: HashMap<String, RuntimeValue>,
+    /// Typed evaluator-internal protocol state.
+    pub internal: InternalState,
 }
 
 impl RuntimeObject {
@@ -29,6 +99,16 @@ impl RuntimeObject {
         Self {
             class,
             fields: HashMap::new(),
+            internal: InternalState::Plain,
+        }
+    }
+
+    /// Creates an empty object carrying internal protocol state.
+    pub fn with_internal(class: Option<ClassId>, internal: InternalState) -> Self {
+        Self {
+            class,
+            fields: HashMap::new(),
+            internal,
         }
     }
 
@@ -117,20 +197,73 @@ impl RuntimeValue {
         }
     }
 
-    /// Creates a class-reference marker object.
+    /// Creates a class-reference object.
     pub fn class_ref(class: ClassId) -> Self {
-        let object = RuntimeObject::new(Some(class));
-        let value = Self::Object(Rc::new(RefCell::new(object)));
-        value.set_field("__class_ref", Self::Bool(true));
-        value
+        let object = RuntimeObject::with_internal(
+            Some(class),
+            InternalState::ClassRef {
+                statics: HashMap::new(),
+            },
+        );
+        Self::Object(Rc::new(RefCell::new(object)))
     }
 
-    /// Creates a standard-library builtin marker object.
+    /// Creates a standard-library builtin object.
     pub fn builtin(module: &str, name: &str) -> Self {
-        let value = Self::object(None);
-        value.set_field("__builtin", Self::String(name.to_string()));
-        value.set_field("__builtin_module", Self::String(module.to_string()));
-        value
+        Self::builtin_with_ast(module, name, None)
+    }
+
+    /// Creates a standard-library builtin object with optional AST metadata.
+    pub fn builtin_with_ast(module: &str, name: &str, ast: Option<AstMeta>) -> Self {
+        let object = RuntimeObject::with_internal(
+            None,
+            InternalState::Builtin {
+                module: module.to_string(),
+                name: name.to_string(),
+                ast,
+            },
+        );
+        Self::Object(Rc::new(RefCell::new(object)))
+    }
+
+    /// Creates a user-visible object carrying typed internal state.
+    pub fn with_internal(class: Option<ClassId>, internal: InternalState) -> Self {
+        Self::Object(Rc::new(RefCell::new(RuntimeObject::with_internal(
+            class, internal,
+        ))))
+    }
+
+    /// Replaces this object's internal state, returning whether it was an object.
+    pub fn set_internal(&self, internal: InternalState) -> bool {
+        match self {
+            Self::Object(object) => {
+                object.borrow_mut().internal = internal;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Clones this value's internal state when it is an object.
+    pub fn internal_state(&self) -> Option<InternalState> {
+        match self {
+            Self::Object(object) => Some(object.borrow().internal.clone()),
+            _ => None,
+        }
+    }
+
+    /// Returns AST metadata attached to this value, when present.
+    pub fn ast_meta(&self) -> Option<AstMeta> {
+        match self {
+            Self::Object(object) => match &object.borrow().internal {
+                InternalState::Ast(meta)
+                | InternalState::Builtin {
+                    ast: Some(meta), ..
+                } => Some(meta.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Returns the shared object handle when this is an object value.
@@ -160,25 +293,36 @@ impl RuntimeValue {
         }
     }
 
-    /// Returns the builtin marker name (`"Console"`, `"Math"`, ...), if any.
+    /// Returns the builtin name (`"Console"`, `"Math"`, ...), if any.
     pub fn builtin_name(&self) -> Option<String> {
-        match self.get_field("__builtin") {
-            Some(Self::String(name)) => Some(name),
+        match self {
+            Self::Object(object) => match &object.borrow().internal {
+                InternalState::Builtin { name, .. } => Some(name.clone()),
+                _ => None,
+            },
             _ => None,
         }
     }
 
-    /// Returns the builtin module marker, if any.
+    /// Returns the builtin module name, if any.
     pub fn builtin_module(&self) -> Option<String> {
-        match self.get_field("__builtin_module") {
-            Some(Self::String(module)) => Some(module),
+        match self {
+            Self::Object(object) => match &object.borrow().internal {
+                InternalState::Builtin { module, .. } => Some(module.clone()),
+                _ => None,
+            },
             _ => None,
         }
     }
 
-    /// Returns whether this object is a class-reference marker.
+    /// Returns whether this object is a class-reference object.
     pub fn is_class_ref(&self) -> bool {
-        matches!(self.get_field("__class_ref"), Some(Self::Bool(true)))
+        match self {
+            Self::Object(object) => {
+                matches!(object.borrow().internal, InternalState::ClassRef { .. })
+            }
+            _ => false,
+        }
     }
 
     /// Returns whether the value is `null` or `undefined`.

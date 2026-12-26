@@ -346,7 +346,7 @@ fn all_keywords_round_trip_and_reserved_set_matches_grammar() {
     assert_eq!(RESERVED_KEYWORDS.len(), 41);
 
     for &word in KEYWORDS {
-        let keyword = Keyword::from_str(word).expect("listed keyword must resolve");
+        let keyword = Keyword::parse(word).expect("listed keyword must resolve");
         assert_eq!(keyword.as_str(), word);
         assert_eq!(keyword.to_string(), word);
         assert_eq!(kinds(word), [TokenKind::Keyword(keyword)]);
@@ -368,11 +368,11 @@ fn all_keywords_round_trip_and_reserved_set_matches_grammar() {
         "satisfies",
         "throw",
     ] {
-        assert_eq!(Keyword::from_str(removed), None);
+        assert_eq!(Keyword::parse(removed), None);
         assert_eq!(kinds(removed), [TokenKind::Ident]);
     }
 
-    assert_eq!(Keyword::from_str("notAKeyword"), None);
+    assert_eq!(Keyword::parse("notAKeyword"), None);
     assert_eq!(kinds("letx typeofx"), [TokenKind::Ident, TokenKind::Ident]);
 }
 

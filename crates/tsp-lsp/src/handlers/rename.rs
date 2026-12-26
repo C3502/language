@@ -98,7 +98,7 @@ pub fn rename_with_document_changes(
 
 /// Returns whether `name` lexes as one non-keyword TSP identifier.
 pub(crate) fn is_valid_identifier(name: &str) -> bool {
-    if name.is_empty() || Keyword::from_str(name).is_some() {
+    if name.is_empty() || Keyword::parse(name).is_some() {
         return false;
     }
     let lexed = tsp_syntax::lex(SourceId(0), name);

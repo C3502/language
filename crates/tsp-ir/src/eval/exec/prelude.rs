@@ -11,9 +11,10 @@ pub(crate) use tsp_diagnostics::{Diagnostic, Label, Severity, SourceId, Span};
 pub(crate) use tsp_sema::ModuleId;
 
 pub(crate) use crate::eval::capabilities::EvalCapabilities;
+pub(crate) use crate::eval::collection::{MapState, SetState};
 pub(crate) use crate::eval::host::MacroHost;
 pub(crate) use crate::eval::value::{
-    format_float, EvalError, RuntimeArray, RuntimeObject, RuntimeValue,
+    format_float, AstMeta, EvalError, InternalState, RuntimeArray, RuntimeObject, RuntimeValue,
 };
 pub(crate) use crate::ir::{
     ClassId, CoreBinaryOp, CoreConst, CoreExpr, CoreExprKind, CoreFunction, CoreProgram, CoreStmt,

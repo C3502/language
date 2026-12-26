@@ -4,6 +4,7 @@
 //! Output: runtime values or structured evaluator signals for this responsibility.
 
 use super::*;
+use crate::eval::utf16::{utf16_code_unit_at, utf16_len};
 
 impl Evaluator<'_> {
     pub(super) fn eval_call(
@@ -39,19 +40,16 @@ impl Evaluator<'_> {
             RuntimeValue::Object(handle) => {
                 let (name, module) = {
                     let object = handle.borrow();
-                    let name = match object.get("__builtin") {
-                        Some(RuntimeValue::String(name)) => name,
+                    match &object.internal {
+                        InternalState::Builtin { name, module, .. } => {
+                            (name.clone(), module.clone())
+                        }
                         _ => {
                             return Err(Signal::Error(EvalError::Trap(
                                 "value is not callable".to_string(),
                             )))
                         }
-                    };
-                    let module = match object.get("__builtin_module") {
-                        Some(RuntimeValue::String(module)) => module,
-                        _ => String::new(),
-                    };
-                    (name, module)
+                    }
                 };
                 self.call_builtin(&module, &name, args)
             }
@@ -108,12 +106,8 @@ impl Evaluator<'_> {
             }
             return Ok(RuntimeValue::Undefined);
         }
-        if let Some(super_receiver) = receiver.get_field("__super_receiver") {
-            let base = match receiver.get_field("__super_class") {
-                Some(RuntimeValue::Int(id)) => Some(ClassId(id as u32)),
-                _ => None,
-            };
-            return self.call_instance_method(super_receiver, method, args, base);
+        if let Some(InternalState::Super { receiver, class }) = receiver.internal_state() {
+            return self.call_instance_method(receiver, method, args, class);
         }
         if let RuntimeValue::Object(handle) = &receiver {
             if receiver.is_class_ref() {
@@ -127,17 +121,27 @@ impl Evaluator<'_> {
                     "class has no static method `{method}`"
                 ))));
             }
-            if let Some(name) = receiver.builtin_name() {
-                let module = receiver.builtin_module().unwrap_or_default();
-                if module == "std/ast"
-                    && matches!(name.as_str(), "Diagnostic" | "Identifier" | "MacroContext")
-                {
-                    return self.call_std_ast_method(&receiver, &name, method, args);
+            match receiver.internal_state() {
+                Some(InternalState::Builtin { module, name, .. }) => {
+                    if module == "std/ast"
+                        && matches!(name.as_str(), "Diagnostic" | "Identifier" | "MacroContext")
+                    {
+                        return self.call_std_ast_method(&receiver, &name, method, args);
+                    }
+                    return self.call_builtin_method(&module, &name, method, args);
                 }
-                if matches!(name.as_str(), "Map" | "Set") {
-                    return self.collection_method(handle, &name, method, args);
+                Some(InternalState::Map(_)) => {
+                    return self.collection_method(handle, "Map", method, args);
                 }
-                return self.call_builtin_method(&module, &name, method, args);
+                Some(InternalState::Set(_)) => {
+                    return self.collection_method(handle, "Set", method, args);
+                }
+                Some(InternalState::Iterator { .. }) => {
+                    if matches!(method, "iterator" | "values") {
+                        return Ok(receiver.clone());
+                    }
+                }
+                _ => {}
             }
             // Release the borrow before entering user code: a method body may
             // mutate this receiver through `this`.
@@ -224,8 +228,8 @@ impl Evaluator<'_> {
         if optional && receiver.is_nullish() {
             return Ok(RuntimeValue::Undefined);
         }
-        if let Some(super_receiver) = receiver.get_field("__super_receiver") {
-            return Ok(super_receiver
+        if let Some(InternalState::Super { receiver, .. }) = receiver.internal_state() {
+            return Ok(receiver
                 .get_field(member)
                 .unwrap_or(RuntimeValue::Undefined));
         }
@@ -237,13 +241,17 @@ impl Evaluator<'_> {
                         return Ok(value);
                     }
                 }
-            } else if let Some(name) = receiver.builtin_name() {
-                let module = receiver.builtin_module().unwrap_or_default();
-                if let Some(value) = self.builtin_constant(&module, &name, member) {
-                    return Ok(value);
-                }
-                if matches!(name.as_str(), "Map" | "Set") && member == "size" {
-                    return Ok(RuntimeValue::Int(self.collection_size(handle)));
+            } else {
+                match receiver.internal_state() {
+                    Some(InternalState::Builtin { module, name, .. }) => {
+                        if let Some(value) = self.builtin_constant(&module, &name, member) {
+                            return Ok(value);
+                        }
+                    }
+                    Some(InternalState::Map(_) | InternalState::Set(_)) if member == "size" => {
+                        return Ok(RuntimeValue::Int(self.collection_size(handle)));
+                    }
+                    _ => {}
                 }
             }
             if let Some(value) = handle.borrow().get(member) {
@@ -264,7 +272,7 @@ impl Evaluator<'_> {
                 _ => Ok(RuntimeValue::Undefined),
             },
             RuntimeValue::String(text) => match member {
-                "length" => Ok(RuntimeValue::Int(text.chars().count() as i64)),
+                "length" => Ok(RuntimeValue::Int(utf16_len(&text) as i64)),
                 _ => Ok(RuntimeValue::Undefined),
             },
             other => Err(Signal::Error(EvalError::Trap(format!(
@@ -302,27 +310,14 @@ impl Evaluator<'_> {
                 if *index < 0 {
                     return Ok(RuntimeValue::Undefined);
                 }
-                Ok(text
-                    .chars()
-                    .nth(*index as usize)
-                    .map(|ch| RuntimeValue::String(ch.to_string()))
+                Ok(utf16_code_unit_at(text, *index as usize)
+                    .map(RuntimeValue::String)
                     .unwrap_or(RuntimeValue::Undefined))
             }
             (RuntimeValue::Object(handle), RuntimeValue::String(name)) => {
                 Ok(handle.borrow().get(name).unwrap_or(RuntimeValue::Undefined))
             }
-            (RuntimeValue::Object(handle), RuntimeValue::Int(index)) => {
-                let array = handle.borrow().get("__array");
-                if let Some(RuntimeValue::Array(items)) = array {
-                    Ok(items
-                        .borrow()
-                        .get(*index as usize)
-                        .cloned()
-                        .unwrap_or(RuntimeValue::Undefined))
-                } else {
-                    Ok(RuntimeValue::Undefined)
-                }
-            }
+            (RuntimeValue::Object(_), RuntimeValue::Int(_)) => Ok(RuntimeValue::Undefined),
             _ => Ok(RuntimeValue::Undefined),
         }
     }
@@ -333,15 +328,10 @@ fn for_in_keys(receiver: &RuntimeValue) -> RuntimeValue {
         RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
             (0..items.borrow().len()).map(index_key).collect()
         }
-        RuntimeValue::String(text) => (0..text.chars().count()).map(index_key).collect(),
+        RuntimeValue::String(text) => (0..utf16_len(text)).map(index_key).collect(),
         RuntimeValue::Object(handle) => {
             let object = handle.borrow();
-            let mut names: Vec<String> = object
-                .fields
-                .keys()
-                .filter(|name| !name.starts_with("__"))
-                .cloned()
-                .collect();
+            let mut names: Vec<String> = object.fields.keys().cloned().collect();
             names.sort();
             names.into_iter().map(RuntimeValue::String).collect()
         }

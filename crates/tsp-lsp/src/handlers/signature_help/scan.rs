@@ -119,7 +119,7 @@ fn is_call_paren(text: &str, open_pos: usize) -> bool {
         return false;
     };
     let ident = &text[start..end];
-    if Keyword::from_str(ident).is_some() {
+    if Keyword::parse(ident).is_some() {
         return false;
     }
     !preceded_by_keyword(text, start, "function")

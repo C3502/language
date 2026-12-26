@@ -90,7 +90,9 @@ impl Parser<'_> {
             self.at_modifier_keyword(Keyword::Abstract) && self.eat_keyword(Keyword::Abstract);
         let is_readonly =
             self.at_modifier_keyword(Keyword::Readonly) && self.eat_keyword(Keyword::Readonly);
-        if self.at_keyword(Keyword::Constructor) && self.peek_kind(1) == TokenKind::LeftParen {
+        if self.at_keyword(Keyword::Constructor)
+            && matches!(self.peek_kind(1), TokenKind::LeftParen | TokenKind::Less)
+        {
             self.bump();
             if is_static || is_abstract || is_readonly {
                 self.error(
@@ -98,12 +100,14 @@ impl Parser<'_> {
                     "class constructors cannot be static, abstract, or readonly",
                 );
             }
+            let type_params = self.parse_type_parameters();
             let params = self.parse_parameter_list();
             let body = self.parse_optional_block_or_eos();
             let end = self.prev_end();
             return ClassMember::Constructor {
                 annotations,
                 access,
+                type_params,
                 params,
                 body,
                 span: Span::new(self.source, start, end),

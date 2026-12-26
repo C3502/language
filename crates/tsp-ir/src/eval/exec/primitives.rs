@@ -5,6 +5,7 @@
 
 use super::helpers::*;
 use super::*;
+use crate::eval::utf16::{utf16_index_of, utf16_slice, utf16_units};
 
 impl Evaluator<'_> {
     // ------------------------------------------------------------------
@@ -209,13 +210,7 @@ impl Evaluator<'_> {
             "toString" => Ok(RuntimeValue::String(
                 RuntimeValue::Array(Rc::clone(&receiver)).stringify(),
             )),
-            "iterator" | "values" => {
-                let mut object = RuntimeObject::new(None);
-                object.set("__iterator_source", RuntimeValue::Array(receiver));
-                object.set("__iterator_index", RuntimeValue::Int(0));
-                object.set("__iterator_done", RuntimeValue::Bool(false));
-                Ok(RuntimeValue::Object(Rc::new(RefCell::new(object))))
-            }
+            "iterator" | "values" => Ok(iterator_object(RuntimeValue::Array(receiver))),
             "keys" => Ok(RuntimeValue::array(
                 (0..items.len())
                     .map(|index| RuntimeValue::Int(index as i64))
@@ -287,22 +282,20 @@ impl Evaluator<'_> {
                     .cloned()
                     .unwrap_or(RuntimeValue::Undefined)
                     .stringify();
+                let position = int_arg(&args, 1, 0)?;
                 Ok(RuntimeValue::Int(
-                    text.find(&needle)
-                        .map(|index| text[..index].chars().count() as i64)
+                    utf16_index_of(text, &needle, position)
+                        .map(|index| index as i64)
                         .unwrap_or(-1),
                 ))
             }
             "slice" => {
-                let chars: Vec<char> = text.chars().collect();
-                let start = int_arg(&args, 0, 0)?.max(0) as usize;
+                let start = int_arg(&args, 0, 0)?;
                 let end = match args.get(1) {
-                    Some(value) => int_from_value(value)?.max(0) as usize,
-                    None => chars.len(),
+                    Some(value) => Some(int_from_value(value)?),
+                    None => None,
                 };
-                let start = start.min(chars.len());
-                let end = end.min(chars.len()).max(start);
-                Ok(RuntimeValue::String(chars[start..end].iter().collect()))
+                Ok(RuntimeValue::String(utf16_slice(text, start, end)))
             }
             "split" => {
                 let separator = args
@@ -312,8 +305,9 @@ impl Evaluator<'_> {
                     .stringify();
                 if separator.is_empty() {
                     Ok(RuntimeValue::array(
-                        text.chars()
-                            .map(|ch| RuntimeValue::String(ch.to_string()))
+                        utf16_units(text)
+                            .into_iter()
+                            .map(RuntimeValue::String)
                             .collect(),
                     ))
                 } else {
@@ -325,25 +319,34 @@ impl Evaluator<'_> {
                 }
             }
             "repeat" => {
-                let count = int_arg(&args, 0, 0)?.max(0) as usize;
+                let count = int_arg(&args, 0, 0)?;
+                if count < 0 {
+                    return Err(Signal::Error(EvalError::Trap(
+                        "String.repeat count cannot be negative".to_string(),
+                    )));
+                }
+                let count = usize::try_from(count).map_err(|_| {
+                    Signal::Error(EvalError::Trap(
+                        "String.repeat count is out of range".to_string(),
+                    ))
+                })?;
+                let bytes = text.len().checked_mul(count).ok_or_else(|| {
+                    Signal::Error(EvalError::Trap(
+                        "String.repeat result exceeds the maximum string size".to_string(),
+                    ))
+                })?;
+                if bytes > MAX_EVAL_STRING_BYTES {
+                    return Err(Signal::Error(EvalError::Trap(format!(
+                        "String.repeat result of {bytes} bytes exceeds the {MAX_EVAL_STRING_BYTES}-byte limit"
+                    ))));
+                }
                 Ok(RuntimeValue::String(text.repeat(count)))
             }
-            "iterator" => {
-                let mut object = RuntimeObject::new(None);
-                object.set(
-                    "__iterator_source",
-                    RuntimeValue::array(
-                        text.chars()
-                            .map(|ch| RuntimeValue::String(ch.to_string()))
-                            .collect(),
-                    ),
-                );
-                object.set("__iterator_index", RuntimeValue::Int(0));
-                object.set("__iterator_done", RuntimeValue::Bool(false));
-                Ok(RuntimeValue::Object(std::rc::Rc::new(
-                    std::cell::RefCell::new(object),
-                )))
-            }
+            "iterator" => Ok(iterator_object(RuntimeValue::array(
+                text.chars()
+                    .map(|ch| RuntimeValue::String(ch.to_string()))
+                    .collect(),
+            ))),
             _ => Err(Signal::Error(EvalError::Trap(format!(
                 "unknown String method `{method}`"
             )))),
@@ -458,19 +461,16 @@ impl Evaluator<'_> {
         };
         let (source, index) = {
             let mut object = handle.borrow_mut();
-            let Some(source) = object.get("__iterator_source") else {
+            let InternalState::Iterator { source, index } = &mut object.internal else {
                 return Ok(None);
             };
-            let index = match object.get("__iterator_index") {
-                Some(RuntimeValue::Int(index)) => index,
-                _ => 0,
-            };
-            object.set("__iterator_index", RuntimeValue::Int(index + 1));
-            (source, index)
+            let current = *index;
+            *index += 1;
+            (source.clone(), current)
         };
         let item = match &source {
             RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
-                items.borrow().get(index as usize).cloned()
+                items.borrow().get(index).cloned()
             }
             _ => None,
         };
@@ -488,6 +488,10 @@ impl Evaluator<'_> {
             }))
         }
     }
+}
+
+pub(super) fn iterator_object(source: RuntimeValue) -> RuntimeValue {
+    RuntimeValue::with_internal(None, InternalState::Iterator { source, index: 0 })
 }
 
 fn normalize_array_index(index: i64, len: usize) -> usize {

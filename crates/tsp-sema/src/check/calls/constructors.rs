@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use tsp_diagnostics::Span;
-use tsp_syntax::ast::{AccessModifier, ClassMember, Parameter};
+use tsp_syntax::ast::{AccessModifier, ClassMember, Parameter, TypeParameter};
 
 use super::super::TypeChecker;
 use crate::symbol::SymbolId;
@@ -12,8 +12,14 @@ use crate::ty::lower::TypeEnv;
 
 /// Constructor parameters in declaration or lowered-registry form.
 pub(super) enum ConstructorParams {
-    Ast(Vec<Parameter>),
-    Lowered(Vec<CallableParam>),
+    Ast {
+        type_params: Vec<TypeParameter>,
+        params: Vec<Parameter>,
+    },
+    Lowered {
+        type_params: Vec<SymbolId>,
+        params: Vec<CallableParam>,
+    },
 }
 
 /// One constructor declaration before candidate construction.
@@ -105,20 +111,43 @@ impl<'a> TypeChecker<'a> {
         }
         let instance = self.arena_mut().nominal(symbol, class_args);
         let return_type = if for_super { TypeId::VOID } else { instance };
-        let mut env = TypeEnv::new(class_scope);
-        env.subst = class_subst;
-
         let mut candidates = Vec::with_capacity(accessible.len());
         for (overload_index, declaration) in accessible {
+            let mut candidate_generics = generics.clone();
             let params = match &declaration.params {
-                ConstructorParams::Ast(params) => {
-                    self.parameter_specs(params, &env, Some(instance))
+                ConstructorParams::Ast {
+                    type_params,
+                    params,
+                } => {
+                    let scope = self.type_scope_for_params(type_params, class_scope);
+                    let mut ctor_env = TypeEnv::new(scope);
+                    ctor_env.subst = class_subst.clone();
+                    if !type_params.is_empty() {
+                        candidate_generics.extend(self.lower_generics(type_params, &ctor_env));
+                    }
+                    self.parameter_specs(params, &ctor_env, Some(instance))
                 }
-                ConstructorParams::Lowered(params) => {
+                ConstructorParams::Lowered {
+                    type_params,
+                    params,
+                } => {
+                    if !type_params.is_empty() {
+                        let specs = self.generic_specs_from_symbols(type_params);
+                        candidate_generics.extend(specs.into_iter().map(|mut spec| {
+                            spec.constraint = spec
+                                .constraint
+                                .map(|constraint| self.substitute_type(constraint, &class_subst));
+                            spec.default = spec
+                                .default
+                                .map(|default| self.substitute_type(default, &class_subst));
+                            spec
+                        }));
+                    }
                     let mut specs = Vec::with_capacity(params.len());
                     for param in params {
+                        let substituted = self.substitute_type(param.ty, &class_subst);
                         specs.push(ParamSpec {
-                            ty: self.replace_this(param.ty, instance),
+                            ty: self.replace_this(substituted, instance),
                             is_optional: param.is_optional && !param.is_rest,
                             is_rest: param.is_rest,
                         });
@@ -133,8 +162,9 @@ impl<'a> TypeChecker<'a> {
                 },
                 params,
                 return_type,
+                return_template: None,
                 is_constructor: true,
-                generics: generics.clone(),
+                generics: candidate_generics,
                 declared_generics,
             });
         }
@@ -149,10 +179,19 @@ impl<'a> TypeChecker<'a> {
         if let Some(class) = self.class_decl(symbol) {
             let mut declarations = Vec::new();
             for member in &class.members {
-                if let ClassMember::Constructor { access, params, .. } = member {
+                if let ClassMember::Constructor {
+                    access,
+                    type_params,
+                    params,
+                    ..
+                } = member
+                {
                     declarations.push(ConstructorDecl {
                         access: access.unwrap_or(AccessModifier::Public),
-                        params: ConstructorParams::Ast(params.clone()),
+                        params: ConstructorParams::Ast {
+                            type_params: type_params.clone(),
+                            params: params.clone(),
+                        },
                     });
                 }
             }
@@ -163,7 +202,10 @@ impl<'a> TypeChecker<'a> {
         if info.constructors.is_empty() {
             return vec![ConstructorDecl {
                 access: AccessModifier::Public,
-                params: ConstructorParams::Lowered(Vec::new()),
+                params: ConstructorParams::Lowered {
+                    type_params: Vec::new(),
+                    params: Vec::new(),
+                },
             }];
         }
         info.constructors
@@ -175,7 +217,10 @@ impl<'a> TypeChecker<'a> {
                     .get(index)
                     .copied()
                     .unwrap_or(AccessModifier::Public),
-                params: ConstructorParams::Lowered(signature.params.clone()),
+                params: ConstructorParams::Lowered {
+                    type_params: signature.type_params.clone(),
+                    params: signature.params.clone(),
+                },
             })
             .collect()
     }

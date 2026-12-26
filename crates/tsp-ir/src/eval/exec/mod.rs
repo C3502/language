@@ -75,6 +75,8 @@ pub struct Evaluator<'a> {
     output: Vec<String>,
     macro_host: Option<MacroHost>,
     hygiene_counter: u64,
+    function_modules: HashMap<FuncId, ModuleId>,
+    globals_by_name: HashMap<String, GlobalId>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -85,6 +87,17 @@ impl<'a> Evaluator<'a> {
 
     /// Creates an evaluator with an explicit capability profile.
     pub fn with_capabilities(program: &'a CoreProgram, capabilities: EvalCapabilities) -> Self {
+        let function_modules = program
+            .modules
+            .iter()
+            .flat_map(|module| module.functions.iter().map(move |func| (*func, module.id)))
+            .collect();
+        let mut globals_by_name = HashMap::new();
+        for global in &program.globals {
+            globals_by_name
+                .entry(global.name.clone())
+                .or_insert(global.id);
+        }
         Self {
             program,
             capabilities,
@@ -98,6 +111,8 @@ impl<'a> Evaluator<'a> {
             output: Vec::new(),
             macro_host: None,
             hygiene_counter: 0,
+            function_modules,
+            globals_by_name,
         }
     }
 
@@ -188,15 +203,12 @@ impl<'a> Evaluator<'a> {
 
     /// Reads a module global by source name after ensuring it is initialized.
     pub fn get_global(&mut self, name: &str) -> Result<RuntimeValue, EvalError> {
-        let Some(global) = self
-            .program
-            .globals
-            .iter()
-            .find(|global| global.name == name)
-        else {
+        let Some(&id) = self.globals_by_name.get(name) else {
             return Err(EvalError::Trap(format!("unknown global `{name}`")));
         };
-        let id = global.id;
+        let Some(global) = self.program.global(id) else {
+            return Err(EvalError::Trap(format!("unknown global `{name}`")));
+        };
         let module = global.module;
         self.ensure_module(module, true).map_err(signal_error)?;
         self.ensure_global(id, true).map_err(signal_error)
@@ -227,11 +239,14 @@ pub use entry::{eval_function, eval_named};
 
 mod builtins;
 mod calls;
+mod collections;
 mod entry;
 mod expressions;
 mod helpers;
 mod invoke;
+mod json;
 mod macros;
+mod math;
 mod objects;
 mod operators;
 mod prelude;

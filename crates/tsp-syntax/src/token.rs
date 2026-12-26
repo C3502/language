@@ -18,8 +18,7 @@ macro_rules! keywords {
 
         impl Keyword {
             /// Looks up a keyword by its exact spelling.
-            #[allow(clippy::should_implement_trait)]
-            pub fn from_str(text: &str) -> Option<Self> {
+            pub fn parse(text: &str) -> Option<Self> {
                 Some(match text {
                     $($text => Self::$variant,)*
                     _ => return None,

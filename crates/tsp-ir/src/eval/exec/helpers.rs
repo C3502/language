@@ -4,6 +4,11 @@
 //! Output: validated 64-bit integers, IEEE-754 floats, or evaluator signals.
 
 use super::prelude::*;
+
+/// Maximum number of elements an evaluator-created array may contain.
+pub(super) const MAX_EVAL_ARRAY_LEN: usize = 1_000_000;
+/// Maximum byte size of an evaluator-created string.
+pub(super) const MAX_EVAL_STRING_BYTES: usize = 16 * 1024 * 1024;
 use super::{EvalResult, Signal};
 
 #[derive(Copy, Clone)]
@@ -32,11 +37,10 @@ pub(super) fn eval_const(value: &CoreConst) -> RuntimeValue {
         CoreConst::Null => RuntimeValue::Null,
         CoreConst::Undefined => RuntimeValue::Undefined,
         CoreConst::RegExp { pattern, flags } => {
-            let mut object = RuntimeObject::new(None);
-            object.set("pattern", RuntimeValue::String(pattern.clone()));
-            object.set("flags", RuntimeValue::String(flags.clone()));
-            object.set("__builtin", RuntimeValue::String("RegExp".to_string()));
-            RuntimeValue::Object(std::rc::Rc::new(std::cell::RefCell::new(object)))
+            let value = RuntimeValue::builtin("", "RegExp");
+            value.set_field("pattern", RuntimeValue::String(pattern.clone()));
+            value.set_field("flags", RuntimeValue::String(flags.clone()));
+            value
         }
     }
 }

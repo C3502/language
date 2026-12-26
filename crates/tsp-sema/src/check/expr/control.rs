@@ -18,9 +18,9 @@ impl<'a> TypeChecker<'a> {
             match self.arena().get(expected).clone() {
                 Type::Tuple {
                     elements: expected_elements,
-                    ..
+                    is_readonly,
                 } => {
-                    return self.check_array_as_tuple(elements, &expected_elements);
+                    return self.check_array_as_tuple(elements, &expected_elements, is_readonly);
                 }
                 _ if self.array_element_of(expected).is_some() => {
                     let element_expected = self.array_element_of(expected);
@@ -61,6 +61,7 @@ impl<'a> TypeChecker<'a> {
         &mut self,
         elements: &[Option<ArrayElement>],
         expected: &[TupleElementType],
+        is_readonly: bool,
     ) -> TypeId {
         let mut tuple_elements = Vec::new();
         let mut position = 0usize;
@@ -112,7 +113,7 @@ impl<'a> TypeChecker<'a> {
             position += 1;
         }
         self.arena_mut().intern(Type::Tuple {
-            is_readonly: false,
+            is_readonly,
             elements: tuple_elements,
         })
     }

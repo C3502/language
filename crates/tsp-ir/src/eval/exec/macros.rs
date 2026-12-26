@@ -234,17 +234,18 @@ impl Evaluator<'_> {
 }
 
 fn quote_spread(value: RuntimeValue) -> RuntimeValue {
-    let object = RuntimeValue::object(None);
-    object.set_field("__tsp_quote_spread", RuntimeValue::Bool(true));
+    let object = RuntimeValue::with_internal(None, InternalState::QuoteSpread);
     object.set_field("value", value);
     object
 }
 
 fn quote_fragment(text: String) -> RuntimeValue {
-    let object = RuntimeValue::object(None);
-    object.set_field(
-        "__tsp_ast_kind",
-        RuntimeValue::String("QuoteFragment".to_string()),
+    let object = RuntimeValue::with_internal(
+        None,
+        InternalState::Ast(AstMeta {
+            kind: "QuoteFragment".to_string(),
+            ..AstMeta::default()
+        }),
     );
     object.set_field("text", RuntimeValue::String(text));
     object
@@ -259,9 +260,7 @@ fn render_quote(parts: &[RuntimeValue]) -> String {
 }
 
 fn render_quote_part(value: &RuntimeValue) -> String {
-    let is_spread = value
-        .get_field("__tsp_quote_spread")
-        .is_some_and(|flag| flag.is_truthy());
+    let is_spread = matches!(value.internal_state(), Some(InternalState::QuoteSpread));
     if is_spread {
         let inner = value.get_field("value").unwrap_or(RuntimeValue::Undefined);
         let items = match &inner {
@@ -278,8 +277,8 @@ fn render_quote_part(value: &RuntimeValue) -> String {
 }
 
 fn render_quote_value(value: &RuntimeValue) -> String {
-    if let Some(RuntimeValue::String(kind)) = value.get_field("__tsp_ast_kind") {
-        if kind == "Identifier" {
+    if let Some(meta) = value.ast_meta() {
+        if meta.kind == "Identifier" {
             if let Some(RuntimeValue::String(text)) = value.get_field("text") {
                 return text;
             }
@@ -287,7 +286,7 @@ fn render_quote_value(value: &RuntimeValue) -> String {
                 return name;
             }
         } else if let Some(RuntimeValue::String(text)) = value.get_field("text") {
-            return apply_ast_name_mutation(value, &text);
+            return apply_ast_name_mutation(value, &text, &meta);
         }
     }
     value.stringify()
@@ -298,23 +297,18 @@ fn render_quote_value(value: &RuntimeValue) -> String {
 /// Bridged declarations store the original name together with its byte range
 /// inside `text`; when a macro replaced `node.name`, interpolating that node in
 /// a quote must render the updated spelling instead of the stale source text.
-fn apply_ast_name_mutation(value: &RuntimeValue, text: &str) -> String {
-    let Some(RuntimeValue::String(original)) = value.get_field("__orig_name") else {
+fn apply_ast_name_mutation(value: &RuntimeValue, text: &str, meta: &AstMeta) -> String {
+    let Some(original) = meta.original_name.as_deref() else {
         return text.to_string();
     };
-    let (Some(RuntimeValue::Int(rel_start)), Some(RuntimeValue::Int(rel_end))) = (
-        value.get_field("__name_rel_start"),
-        value.get_field("__name_rel_end"),
-    ) else {
+    let (Some(rel_start), Some(rel_end)) = (meta.name_rel_start, meta.name_rel_end) else {
         return text.to_string();
     };
-    let current = mutated_identifier_name(value.get_field("name"), &original);
+    let current = mutated_identifier_name(value.get_field("name"), original);
     if current == original {
         return text.to_string();
     }
-    let (Ok(start), Ok(end)) = (usize::try_from(rel_start), usize::try_from(rel_end)) else {
-        return text.to_string();
-    };
+    let (start, end) = (rel_start as usize, rel_end as usize);
     if start > end
         || end > text.len()
         || !text.is_char_boundary(start)
@@ -375,15 +369,13 @@ fn create_diagnostic(args: &[RuntimeValue]) -> RuntimeValue {
         Some(RuntimeValue::Undefined) | Some(RuntimeValue::Null) | None => RuntimeValue::Undefined,
         Some(value) => value.clone(),
     };
-    let object = RuntimeValue::object(None);
-    object.set_field("__builtin", RuntimeValue::String("Diagnostic".to_string()));
-    object.set_field(
-        "__builtin_module",
-        RuntimeValue::String("std/ast".to_string()),
-    );
-    object.set_field(
-        "__tsp_ast_kind",
-        RuntimeValue::String("Diagnostic".to_string()),
+    let object = RuntimeValue::builtin_with_ast(
+        "std/ast",
+        "Diagnostic",
+        Some(AstMeta {
+            kind: "Diagnostic".to_string(),
+            ..AstMeta::default()
+        }),
     );
     object.set_field("message", RuntimeValue::String(message));
     object.set_field("severity", RuntimeValue::Int(severity));
@@ -393,15 +385,13 @@ fn create_diagnostic(args: &[RuntimeValue]) -> RuntimeValue {
 }
 
 fn create_identifier_text(text: String) -> RuntimeValue {
-    let object = RuntimeValue::object(None);
-    object.set_field("__builtin", RuntimeValue::String("Identifier".to_string()));
-    object.set_field(
-        "__builtin_module",
-        RuntimeValue::String("std/ast".to_string()),
-    );
-    object.set_field(
-        "__tsp_ast_kind",
-        RuntimeValue::String("Identifier".to_string()),
+    let object = RuntimeValue::builtin_with_ast(
+        "std/ast",
+        "Identifier",
+        Some(AstMeta {
+            kind: "Identifier".to_string(),
+            ..AstMeta::default()
+        }),
     );
     object.set_field("text", RuntimeValue::String(text.clone()));
     object.set_field("name", RuntimeValue::String(text));
@@ -434,17 +424,9 @@ fn set_receiver_field(receiver: &RuntimeValue, name: &str, value: RuntimeValue) 
 }
 
 fn diagnostic_span(node: &RuntimeValue, fallback: Span) -> Span {
-    let source = match node.get_field("__span_source") {
-        Some(RuntimeValue::Int(value)) if value >= 0 => SourceId(value as u32),
-        _ => fallback.source,
-    };
-    let start = match node.get_field("__span_start") {
-        Some(RuntimeValue::Int(value)) if value >= 0 => value as u32,
-        _ => fallback.start,
-    };
-    let end = match node.get_field("__span_end") {
-        Some(RuntimeValue::Int(value)) if value >= 0 => value as u32,
-        _ => fallback.end,
-    };
+    let meta = node.ast_meta().unwrap_or_default();
+    let source = meta.span_source.map(SourceId).unwrap_or(fallback.source);
+    let start = meta.span_start.unwrap_or(fallback.start);
+    let end = meta.span_end.unwrap_or(fallback.end);
     Span::new(source, start, end)
 }

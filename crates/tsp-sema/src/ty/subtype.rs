@@ -466,10 +466,9 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let Some(source_slot) = source_slots.get(index) else {
-                if slot.optional {
-                    continue;
-                }
-                return false;
+                // A source callable may declare fewer parameters than the
+                // target expects and simply ignore the extra arguments.
+                continue;
             };
             if source_slot.rest {
                 if !self.sided(slot.ty, t_side, source_slot.ty, s_side) {

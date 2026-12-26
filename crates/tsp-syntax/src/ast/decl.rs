@@ -241,6 +241,7 @@ pub enum ClassMember {
     Constructor {
         annotations: Vec<Annotation>,
         access: Option<AccessModifier>,
+        type_params: Vec<TypeParameter>,
         params: Vec<Parameter>,
         body: Option<BlockStmt>,
         span: Span,

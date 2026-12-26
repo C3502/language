@@ -157,11 +157,15 @@ pub(super) fn walk_class<V: AstVisitor>(visitor: &mut V, class: &ClassDeclaratio
             }
             ClassMember::Constructor {
                 annotations,
+                type_params,
                 params,
                 body,
                 ..
             } => {
                 walk_annotations(visitor, annotations);
+                for param in type_params {
+                    walk_type_param(visitor, param);
+                }
                 walk_params(visitor, params);
                 if let Some(body) = body {
                     walk_block(visitor, body);

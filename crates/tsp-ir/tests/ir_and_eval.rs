@@ -632,8 +632,8 @@ function spread(items: String[]): QuoteExpression {
 
     let fragment = eval_compile_time(&program, "fragment", vec![string("foo")]);
     assert_eq!(
-        fragment.get_field("__tsp_ast_kind"),
-        Some(string("QuoteFragment"))
+        fragment.ast_meta().map(|meta| meta.kind),
+        Some("QuoteFragment".to_string())
     );
     let text = match fragment.get_field("text") {
         Some(RuntimeValue::String(text)) => text,
@@ -644,8 +644,8 @@ function spread(items: String[]): QuoteExpression {
 
     let body = eval_compile_time(&program, "body", vec![int(1)]);
     assert_eq!(
-        body.get_field("__tsp_ast_kind"),
-        Some(string("QuoteFragment"))
+        body.ast_meta().map(|meta| meta.kind),
+        Some("QuoteFragment".to_string())
     );
     let body_text = match body.get_field("text") {
         Some(RuntimeValue::String(text)) => text,
@@ -656,8 +656,8 @@ function spread(items: String[]): QuoteExpression {
 
     let nested = eval_compile_time(&program, "nested", vec![string("foo"), int(1)]);
     assert_eq!(
-        nested.get_field("__tsp_ast_kind"),
-        Some(string("QuoteFragment"))
+        nested.ast_meta().map(|meta| meta.kind),
+        Some("QuoteFragment".to_string())
     );
 
     let spread = eval_compile_time(
@@ -669,8 +669,8 @@ function spread(items: String[]): QuoteExpression {
         ])],
     );
     assert_eq!(
-        spread.get_field("__tsp_ast_kind"),
-        Some(string("QuoteFragment"))
+        spread.ast_meta().map(|meta| meta.kind),
+        Some("QuoteFragment".to_string())
     );
     assert_eq!(
         spread.get_field("text"),

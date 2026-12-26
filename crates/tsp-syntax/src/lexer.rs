@@ -142,7 +142,7 @@ impl<'a> Lexer<'a> {
         while self.peek_at(0).is_some_and(is_ident_part) {
             self.advance();
         }
-        Keyword::from_str(&self.text[start..self.position])
+        Keyword::parse(&self.text[start..self.position])
             .map_or(TokenKind::Ident, TokenKind::Keyword)
     }
 

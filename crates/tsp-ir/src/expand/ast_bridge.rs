@@ -12,6 +12,7 @@ use tsp_syntax::ast::{
     Ident, ImportDeclaration, InterfaceDeclaration, InterfaceMember, Statement, StmtKind,
 };
 
+use crate::eval::value::{AstMeta, InternalState};
 use crate::RuntimeValue;
 
 /// One annotatable AST target and the annotations attached to it.
@@ -498,19 +499,18 @@ pub(crate) fn build_target_value(
     let end = (text_end as usize).min(source_text.len()).max(start);
     let text = source_text.get(start..end).unwrap_or("").to_string();
 
-    let value = RuntimeValue::object(None);
-    value.set_field(
-        "__tsp_ast_kind",
-        RuntimeValue::String(target.kind.to_string()),
+    let value = RuntimeValue::with_internal(
+        None,
+        InternalState::Ast(AstMeta {
+            kind: target.kind.to_string(),
+            span_source: Some(source_id.0),
+            span_start: Some(target.span.start),
+            span_end: Some(target.span.end),
+            ..AstMeta::default()
+        }),
     );
     value.set_field("kind", RuntimeValue::String(target.kind.to_string()));
     value.set_field("text", RuntimeValue::String(text));
-    value.set_field("__span_source", RuntimeValue::Int(i64::from(source_id.0)));
-    value.set_field(
-        "__span_start",
-        RuntimeValue::Int(i64::from(target.span.start)),
-    );
-    value.set_field("__span_end", RuntimeValue::Int(i64::from(target.span.end)));
     value.set_field("isExport", RuntimeValue::Bool(target.is_export));
     value.set_field("isAsync", RuntimeValue::Bool(target.is_async));
     value.set_field("isStatic", RuntimeValue::Bool(target.is_static));
@@ -548,24 +548,26 @@ pub(crate) fn build_target_value(
         let rel_start = name.span.start.saturating_sub(text_start);
         let rel_end = name.span.end.saturating_sub(text_start).max(rel_start);
         value.set_field("name", identifier_value(&name.name));
-        value.set_field("__orig_name", RuntimeValue::String(name.name.clone()));
-        value.set_field("__name_rel_start", RuntimeValue::Int(i64::from(rel_start)));
-        value.set_field("__name_rel_end", RuntimeValue::Int(i64::from(rel_end)));
+        if let RuntimeValue::Object(handle) = &value {
+            if let InternalState::Ast(meta) = &mut handle.borrow_mut().internal {
+                meta.original_name = Some(name.name.clone());
+                meta.name_rel_start = Some(rel_start);
+                meta.name_rel_end = Some(rel_end);
+            }
+        }
     }
     value
 }
 
 /// Creates a standard `std/ast` `Identifier` runtime object.
 pub(crate) fn identifier_value(text: &str) -> RuntimeValue {
-    let value = RuntimeValue::object(None);
-    value.set_field("__builtin", RuntimeValue::String("Identifier".to_string()));
-    value.set_field(
-        "__builtin_module",
-        RuntimeValue::String("std/ast".to_string()),
-    );
-    value.set_field(
-        "__tsp_ast_kind",
-        RuntimeValue::String("Identifier".to_string()),
+    let value = RuntimeValue::builtin_with_ast(
+        "std/ast",
+        "Identifier",
+        Some(AstMeta {
+            kind: "Identifier".to_string(),
+            ..AstMeta::default()
+        }),
     );
     value.set_field("text", RuntimeValue::String(text.to_string()));
     value.set_field("name", RuntimeValue::String(text.to_string()));
@@ -633,10 +635,7 @@ pub(crate) fn render_macro_result_info(
 
 /// Renders one bridged AST node (or plain string) as source text.
 pub(crate) fn render_ast_value(value: &RuntimeValue) -> String {
-    if value
-        .get_field("__tsp_quote_spread")
-        .is_some_and(|flag| flag.is_truthy())
-    {
+    if matches!(value.internal_state(), Some(InternalState::QuoteSpread)) {
         let inner = value.get_field("value").unwrap_or(RuntimeValue::Undefined);
         return match inner {
             RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items
@@ -665,22 +664,20 @@ pub(crate) fn render_ast_value(value: &RuntimeValue) -> String {
 }
 
 fn apply_name_mutation(value: &RuntimeValue, text: &str) -> String {
-    let Some(RuntimeValue::String(original)) = value.get_field("__orig_name") else {
+    let Some(meta) = value.ast_meta() else {
         return text.to_string();
     };
-    let (Some(RuntimeValue::Int(rel_start)), Some(RuntimeValue::Int(rel_end))) = (
-        value.get_field("__name_rel_start"),
-        value.get_field("__name_rel_end"),
-    ) else {
+    let Some(original) = meta.original_name.as_deref() else {
         return text.to_string();
     };
-    let current = mutated_identifier_name(value.get_field("name"), &original);
+    let (Some(rel_start), Some(rel_end)) = (meta.name_rel_start, meta.name_rel_end) else {
+        return text.to_string();
+    };
+    let current = mutated_identifier_name(value.get_field("name"), original);
     if current == original {
         return text.to_string();
     }
-    let (Ok(start), Ok(end)) = (usize::try_from(rel_start), usize::try_from(rel_end)) else {
-        return text.to_string();
-    };
+    let (start, end) = (rel_start as usize, rel_end as usize);
     if start > end
         || end > text.len()
         || !text.is_char_boundary(start)

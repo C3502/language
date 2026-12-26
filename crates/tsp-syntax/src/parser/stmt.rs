@@ -460,6 +460,14 @@ impl Parser<'_> {
         self.parse_for_statement(label, annotations, start)
     }
 
+    fn reject_loop_initializer(&mut self, target: &ForTarget, message: &'static str) {
+        if let ForTarget::Variable(declaration) = target {
+            if declaration.default.is_some() {
+                self.error(declaration.span, message);
+            }
+        }
+    }
+
     fn parse_for_statement(
         &mut self,
         label: Option<Ident>,
@@ -488,6 +496,10 @@ impl Parser<'_> {
         if let Some(target) = first {
             if self.at_keyword(Keyword::In) {
                 self.bump();
+                self.reject_loop_initializer(
+                    &target,
+                    "`for...in` declarations cannot have an initializer",
+                );
                 if is_await {
                     self.error(
                         Span::new(self.source, start, self.prev_end()),
@@ -525,6 +537,10 @@ impl Parser<'_> {
             }
             if self.at_keyword(Keyword::Of) {
                 self.bump();
+                self.reject_loop_initializer(
+                    &target,
+                    "`for...of` declarations cannot have an initializer",
+                );
                 let iterable = Box::new(self.parse_expression());
                 self.expect(TokenKind::RightParen, "`)` after `for...of` header");
                 let body = Box::new(self.parse_statement());

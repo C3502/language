@@ -426,7 +426,7 @@ ClassGetterDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ 
 
 ClassSetterDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ "abstract" ] , "set" , MemberName , "(" , Parameter , ")" , ( BlockStatement | EOS ) ;
 
-ClassConstructorDeclaration = { Annotation } , [ AccessModifier ] , "constructor" , ParameterList , ( BlockStatement | EOS ) ;
+ClassConstructorDeclaration = { Annotation } , [ AccessModifier ] , "constructor" , [ TypeParameters ] , ParameterList , ( BlockStatement | EOS ) ;
 
 StaticBlockDeclaration = "static" , "{" , { Statement } , "}" ;
 
@@ -486,9 +486,11 @@ ForInitializer = VariableDeclaration
 
 VariableDeclaration = ( "let" | "const" | "using" ) , BindingPattern , [ ":" , TypeNode ] , [ "=" , Expression ] ;
 
-ForInStatement = "for" , "(" , ( VariableDeclaration | LeftHandSideExpression ) , "in" , Expression , ")" , Statement ;
+ForLoopDeclaration = ( "let" | "const" | "using" | ( "await" , "using" ) ) , BindingPattern , [ ":" , TypeNode ] ;
 
-ForOfStatement = "for" , [ "await" ] , "(" , ( VariableDeclaration | LeftHandSideExpression ) , "of" , Expression , ")" , Statement ;
+ForInStatement = "for" , "(" , ( ForLoopDeclaration | LeftHandSideExpression ) , "in" , Expression , ")" , Statement ;
+
+ForOfStatement = "for" , [ "await" ] , "(" , ( ForLoopDeclaration | LeftHandSideExpression ) , "of" , Expression , ")" , Statement ;
 
 ReturnStatement = "return" , ? no LineTerminator here ? , [ Expression | TypeNode ] , EOS ;
 

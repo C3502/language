@@ -78,6 +78,7 @@ impl<'a> TypeChecker<'a> {
             candidates: &candidates,
             infos: &infos,
             explicit_type_args: &explicit,
+            args: &[],
             expected,
             span: expr.span,
             label: &label,

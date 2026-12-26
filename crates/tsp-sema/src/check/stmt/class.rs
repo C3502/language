@@ -205,7 +205,12 @@ impl<'a> TypeChecker<'a> {
                         declared_span: None,
                     });
                 }
-                ClassMember::Constructor { params, body, .. } => {
+                ClassMember::Constructor {
+                    type_params,
+                    params,
+                    body,
+                    ..
+                } => {
                     let Some(body) = body else {
                         continue;
                     };
@@ -215,7 +220,7 @@ impl<'a> TypeChecker<'a> {
                         super_type,
                     };
                     self.check_body(BodySpec {
-                        type_params: &[],
+                        type_params,
                         params,
                         return_type: None,
                         body,

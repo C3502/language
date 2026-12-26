@@ -153,8 +153,10 @@ fn pattern_span(pattern: &BindingPattern) -> &Span {
     }
 }
 
-/// Parses a raw integer literal (without a leading minus sign).
-pub(crate) fn parse_int_literal(raw: &str) -> Option<i64> {
+/// Parses a raw unsigned integer magnitude, optionally applying a leading
+/// minus sign. The magnitude `i64::MAX + 1` is accepted only when negated so
+/// that `-9223372036854775808` lowers to `i64::MIN` without an overflow error.
+pub(crate) fn parse_signed_int_literal(raw: &str, negated: bool) -> Option<i64> {
     let text = raw.replace('_', "");
     let (radix, digits) =
         if let Some(rest) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -166,7 +168,32 @@ pub(crate) fn parse_int_literal(raw: &str) -> Option<i64> {
         } else {
             (10, text.as_str())
         };
-    i64::from_str_radix(digits, radix).ok()
+    let magnitude = u128::from_str_radix(digits, radix).ok()?;
+    if negated {
+        if magnitude == (i64::MAX as u128) + 1 {
+            Some(i64::MIN)
+        } else if magnitude <= i64::MAX as u128 {
+            Some(-(magnitude as i64))
+        } else {
+            None
+        }
+    } else if magnitude <= i64::MAX as u128 {
+        Some(magnitude as i64)
+    } else {
+        None
+    }
+}
+
+/// Parses a raw integer literal, accepting an optional leading sign.
+pub(crate) fn parse_int_literal(raw: &str) -> Option<i64> {
+    let text = raw.replace('_', "");
+    if let Some(digits) = text.strip_prefix('-') {
+        parse_signed_int_literal(digits, true)
+    } else if let Some(digits) = text.strip_prefix('+') {
+        parse_signed_int_literal(digits, false)
+    } else {
+        parse_signed_int_literal(&text, false)
+    }
 }
 
 /// Parses a raw float literal, returning `None` for malformed input.
