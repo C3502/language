@@ -196,6 +196,9 @@ pub struct TspArray {
     pub items: *mut TspValue,
     pub length: u32,
     pub capacity: u32,
+    pub regexp_match: bool,
+    pub regexp_index: i64,
+    pub regexp_input: TspValue,
 }
 
 #[repr(C)]

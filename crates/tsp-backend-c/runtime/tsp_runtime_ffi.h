@@ -213,7 +213,7 @@ TSP_STATIC_ASSERT_LAYOUT(TspString, 40, 8);
 _Static_assert(offsetof(TspString, byte_len) == 24, "TspString.byte_len");
 _Static_assert(offsetof(TspString, length) == 32, "TspString.length");
 _Static_assert(offsetof(TspString, bytes) == 40, "TspString.bytes");
-TSP_STATIC_ASSERT_LAYOUT(TspArray, 40, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspArray, 72, 8);
 _Static_assert(offsetof(TspArray, items) == 24, "TspArray.items");
 _Static_assert(offsetof(TspArray, length) == 32, "TspArray.length");
 _Static_assert(offsetof(TspArray, capacity) == 36, "TspArray.capacity");

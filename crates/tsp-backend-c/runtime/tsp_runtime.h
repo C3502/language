@@ -164,6 +164,10 @@ typedef struct TspArray {
   TspValue *items;
   uint32_t length;
   uint32_t capacity;
+  /* RegExp.Match is an array with non-index metadata properties. */
+  bool regexp_match;
+  int64_t regexp_index;
+  TspValue regexp_input;
 } TspArray;
 
 typedef struct TspTuple {

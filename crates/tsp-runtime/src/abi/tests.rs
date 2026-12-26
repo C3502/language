@@ -57,7 +57,7 @@ fn string_and_ffi_buffer_layout_match_c() {
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn representative_container_layouts_match_c() {
-    assert_eq!(size_of::<TspArray>(), 40);
+    assert_eq!(size_of::<TspArray>(), 72);
     assert_eq!(offset_of!(TspArray, items), 24);
     assert_eq!(offset_of!(TspArray, length), 32);
     assert_eq!(offset_of!(TspArray, capacity), 36);

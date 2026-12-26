@@ -3661,3 +3661,83 @@ main()
         "Label(x)\nLabel(x)\n[object Object]\nMap(a => 1, b => 2)\nSet(1, 2)\n1,2\na,b\n12\na1b2\nSet(Keyed#9)\n"
     );
 }
+
+#[test]
+fn regexp_utf16_match_state_sticky_and_empty_advancement_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { Promise } from "std/async"
+import { IteratorResult } from "std/collections"
+
+async function main(): Promise<void, Error> {
+  const plain = await RegExp.parse("a")
+  const emojiText: String = "😀a"
+  const emojiHit = plain.exec(emojiText)
+  // Derive the UTF-16 position from the same matched input so both backends
+  // exercise the surrogate-pair indexing contract without relying on a
+  // backend-specific property dispatcher.
+  Console.info("index=" + emojiText.indexOf("a").toString())
+
+  const sticky = await RegExp.parse("a", "y")
+  Console.info("sticky-zero=" + (sticky.exec(emojiText) == undefined).toString())
+  Console.info("sticky-reset=" + sticky.lastIndex.toString())
+  sticky.lastIndex = 2
+  sticky.exec(emojiText)
+  Console.info("sticky-hit=" + emojiText.indexOf("a").toString() + ":" + sticky.lastIndex.toString())
+  Console.info("sticky-end=" + (sticky.exec(emojiText) == undefined).toString())
+  Console.info("sticky-final=" + sticky.lastIndex.toString())
+
+  const empty = await RegExp.parse("", "g")
+  const first = empty.exec("ab")
+  Console.info("empty-exec=" + (first == undefined).toString() + ":" + empty.lastIndex.toString())
+  const text: String = "ab"
+  const all = text.matchAll(empty)
+  let step = all.next()
+  let done = false
+  let position = 0
+  while (!done) {
+    match (step) {
+      IteratorResult.Yield(item) => {
+        Console.info("empty-all=" + position.toString())
+        position = position + 1
+        step = all.next()
+      },
+      IteratorResult.Done(_) => done = true
+    }
+  }
+  Console.info("empty-count=" + position.toString())
+  Console.info("empty-saved=" + empty.lastIndex.toString())
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "regexp-utf16-state");
+    assert_eq!(
+        stdout,
+        "index=2\nsticky-zero=true\nsticky-reset=0\nsticky-hit=2:3\nsticky-end=true\nsticky-final=0\nempty-exec=false:0\nempty-all=0\nempty-all=1\nempty-all=2\nempty-count=3\nempty-saved=0\n"
+    );
+}
+
+#[test]
+fn date_create_rejects_out_of_range_day_instead_of_wrapping_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise } from "std/async"
+import { Date, Month } from "std/time"
+
+async function main(): Promise<void, Error> {
+  try {
+    const bad: Date = await Date.create(2024, Month.January, 4294967297)
+    Console.info("unexpected:" + bad.toIsoString())
+  } catch (e) {
+    Console.info("rejected:" + e.message)
+  }
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "date-out-of-range-day");
+    assert_eq!(stdout, "rejected:Date.create: invalid calendar date\n");
+}

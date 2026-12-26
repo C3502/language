@@ -1,0 +1,248 @@
+//! `try/catch/finally` and cleanup dispatch emission.
+
+use tsp_ir::{CoreStmt, LocalId};
+
+use super::CEmitter;
+use crate::emit::ControlFrame;
+
+impl CEmitter<'_> {
+    pub(super) fn emit_try(
+        &mut self,
+        body: &[CoreStmt],
+        catch_local: Option<LocalId>,
+        catch_body: &[CoreStmt],
+        finally_body: &[CoreStmt],
+    ) {
+        let try_id = self.label_counter;
+        self.label_counter += 1;
+        let result_name = format!("tsp_try_result_{try_id}");
+        let check_label = format!("tsp_try_check_{try_id}");
+        let finally_label = self.fresh_label("try_finally");
+        self.frames.push(ControlFrame::Try {
+            finally_label: finally_label.clone(),
+            check_label: check_label.clone(),
+            ctrl_used: false,
+            check_used: false,
+            in_catch: false,
+        });
+        for stmt in body {
+            self.emit_stmt(stmt);
+        }
+
+        let check_used = match self.frames.last() {
+            Some(ControlFrame::Try { check_used, .. }) => *check_used,
+            _ => false,
+        };
+        if check_used {
+            self.line(&format!("{check_label}: ;"));
+        }
+        let err_slot = if self.current_is_generator {
+            Some(self.alloc_temp())
+        } else {
+            None
+        };
+        let err_value_expr = if let Some(slot) = err_slot {
+            self.line("tsp_try_res = tsp_try_take();");
+            self.line(&format!("slots[{slot}] = tsp_try_res.value;"));
+            self.line("if (tsp_try_res.rejected) {");
+            format!("slots[{slot}]")
+        } else {
+            self.line(&format!("TspResult {result_name} = tsp_try_take();"));
+            self.line(&format!("if ({result_name}.rejected) {{"));
+            format!("{result_name}.value")
+        };
+        self.indent += 1;
+        let has_catch = catch_local.is_some() || !catch_body.is_empty();
+        if let Some(local) = catch_local {
+            let slot = local.0;
+            let is_boxed = self.boxed_locals.contains(&local);
+            if is_boxed && self.capture_locals.contains(&local) {
+                self.line(&format!("tsp_box_set(slots[{slot}], {err_value_expr});"));
+            } else if is_boxed {
+                self.line(&format!("slots[{slot}] = {err_value_expr};"));
+                self.line(&format!("slots[{slot}] = tsp_box_new(slots[{slot}]);"));
+            } else {
+                self.line(&format!("slots[{slot}] = {err_value_expr};"));
+            }
+        }
+        if has_catch {
+            if let Some(ControlFrame::Try { in_catch, .. }) = self.frames.last_mut() {
+                *in_catch = true;
+            }
+            for stmt in catch_body {
+                self.emit_stmt(stmt);
+            }
+            if let Some(ControlFrame::Try { in_catch, .. }) = self.frames.last_mut() {
+                *in_catch = false;
+            }
+        } else {
+            self.line(&format!("tsp_raise({err_value_expr});"));
+        }
+        self.indent -= 1;
+        self.line("}");
+
+        let ctrl_used = match self.frames.pop() {
+            Some(ControlFrame::Try { ctrl_used, .. }) => ctrl_used,
+            _ => false,
+        };
+        if ctrl_used {
+            self.line(&format!("{finally_label}: ;"));
+            for stmt in finally_body {
+                self.emit_stmt(stmt);
+            }
+            self.emit_try_dispatch();
+        } else {
+            for stmt in finally_body {
+                self.emit_stmt(stmt);
+            }
+        }
+        self.emit_pending_jump();
+    }
+
+    pub(super) fn emit_try_dispatch(&mut self) {
+        self.needs_ctrl = true;
+        self.needs_ctrl_loop = true;
+        let ctrl_var = self.ctrl_var();
+        let ctrl_loop_var = self.ctrl_loop_var();
+        self.line(&format!("if ({ctrl_var} != 0) {{"));
+        self.indent += 1;
+
+        let outer_try =
+            self.frames
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, frame)| match frame {
+                    ControlFrame::Try { finally_label, .. } => Some((index, finally_label.clone())),
+                    _ => None,
+                });
+        self.line(&format!("if ({ctrl_var} == 1) {{"));
+        self.indent += 1;
+        if let Some((outer_index, outer_label)) = outer_try.clone() {
+            if let Some(ControlFrame::Try { ctrl_used, .. }) = self.frames.get_mut(outer_index) {
+                *ctrl_used = true;
+            }
+            self.line(&format!("{ctrl_var} = 1;"));
+            self.line(&format!("goto {outer_label};"));
+        } else {
+            let control_slot = self.locals;
+            if self.current_is_generator {
+                self.line(&format!("{ctrl_var} = 0;"));
+                self.line("generator->state = -1;");
+                self.line("*done = true;");
+                self.line(&format!("return slots[{control_slot}];"));
+            } else {
+                if self.current_is_async {
+                    self.line(&format!(
+                        "tsp_return_value = tsp_async_return(slots[{control_slot}]);"
+                    ));
+                } else {
+                    self.line(&format!(
+                        "TspValue tsp_return_value = slots[{control_slot}];"
+                    ));
+                }
+                self.line("tsp_gc_pop_roots(&root_frame);");
+                self.line("return tsp_return_value;");
+            }
+        }
+        self.indent -= 1;
+        self.line("}");
+
+        if self.current_is_generator {
+            self.line(&format!("if ({ctrl_var} == 4) {{"));
+            self.indent += 1;
+            if let Some((outer_index, outer_label)) = outer_try {
+                if let Some(ControlFrame::Try { ctrl_used, .. }) = self.frames.get_mut(outer_index)
+                {
+                    *ctrl_used = true;
+                }
+                self.line(&format!("{ctrl_var} = 4;"));
+                self.line(&format!("goto {outer_label};"));
+            } else {
+                self.line(&format!("{ctrl_var} = 0;"));
+                self.line("generator->state = -1;");
+                self.line("*done = true;");
+                self.line("return tsp_undefined();");
+            }
+            self.indent -= 1;
+            self.line("}");
+        }
+
+        let loop_frames = self
+            .frames
+            .iter()
+            .enumerate()
+            .filter_map(|(index, frame)| match frame {
+                ControlFrame::Loop { uid, .. } => Some((index, *uid)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        for (ctrl_value, is_break) in [(2, true), (3, false)] {
+            self.line(&format!("if ({ctrl_var} == {ctrl_value}) {{"));
+            self.indent += 1;
+            if !loop_frames.is_empty() {
+                self.line(&format!("uint32_t tsp_target = {ctrl_loop_var};"));
+            }
+            self.line(&format!("{ctrl_var} = 0;"));
+            for (loop_index, uid) in &loop_frames {
+                let outer_try = self
+                    .frames
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(index, frame)| {
+                        if index <= *loop_index {
+                            return None;
+                        }
+                        match frame {
+                            ControlFrame::Try { finally_label, .. } => {
+                                Some((index, finally_label.clone()))
+                            }
+                            _ => None,
+                        }
+                    });
+                self.line(&format!("if (tsp_target == {uid}u) {{"));
+                self.indent += 1;
+                if let Some((outer_index, outer_label)) = outer_try {
+                    if let Some(ControlFrame::Try { ctrl_used, .. }) =
+                        self.frames.get_mut(outer_index)
+                    {
+                        *ctrl_used = true;
+                    }
+                    self.line(&format!("{ctrl_var} = {ctrl_value};"));
+                    self.line(&format!("{ctrl_loop_var} = {uid}u;"));
+                    self.line(&format!("goto {outer_label};"));
+                } else {
+                    if let Some(ControlFrame::Loop {
+                        break_label,
+                        continue_label,
+                        break_used,
+                        continue_used,
+                        ..
+                    }) = self.frames.get_mut(*loop_index)
+                    {
+                        let label = if is_break {
+                            *break_used = true;
+                            break_label.clone()
+                        } else {
+                            *continue_used = true;
+                            continue_label.clone()
+                        };
+                        self.line(&format!("goto {label};"));
+                    } else {
+                        self.line("tsp_trap(\"unresolved loop control target\");");
+                    }
+                }
+                self.indent -= 1;
+                self.line("}");
+            }
+            self.line("tsp_trap(\"unresolved loop control target\");");
+            self.indent -= 1;
+            self.line("}");
+        }
+
+        self.indent -= 1;
+        self.line("}");
+    }
+}

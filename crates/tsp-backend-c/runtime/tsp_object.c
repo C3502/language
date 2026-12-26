@@ -442,8 +442,13 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
     return tsp_get_bound_method(object_value, name);
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_ARRAY)) {
+    TspArray *array = (TspArray *)object_value.as.obj;
     if (strcmp(name, "length") == 0) {
-      return tsp_int((int64_t)((TspArray *)object_value.as.obj)->length);
+      return tsp_int((int64_t)array->length);
+    }
+    if (array->regexp_match) {
+      if (strcmp(name, "index") == 0) return tsp_int(array->regexp_index);
+      if (strcmp(name, "input") == 0) return array->regexp_input;
     }
     return tsp_get_bound_method(object_value, name);
   }

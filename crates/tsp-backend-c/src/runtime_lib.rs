@@ -480,6 +480,55 @@ mod tests {
         assert_ne!(edited, key("target-one", b"rustc v1"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn hash_sources_terminates_on_symlink_cycle() {
+        let temp = TempDirGuard::create_in(&env::temp_dir(), "hash-symlink-cycle").unwrap();
+        let source_root = temp.path.join("crates/tsp-runtime/src");
+        fs::create_dir_all(&source_root).unwrap();
+        fs::write(source_root.join("lib.rs"), "pub fn probe() {}").unwrap();
+        std::os::unix::fs::symlink(&source_root, source_root.join("cycle")).unwrap();
+
+        let mut with_cycle = 0xcbf2_9ce4_8422_2325u64;
+        hash_sources(&mut with_cycle, &temp.path, &source_root).unwrap();
+
+        let clean = TempDirGuard::create_in(&env::temp_dir(), "hash-symlink-clean").unwrap();
+        let clean_root = clean.path.join("crates/tsp-runtime/src");
+        fs::create_dir_all(&clean_root).unwrap();
+        fs::write(clean_root.join("lib.rs"), "pub fn probe() {}").unwrap();
+        let mut without_cycle = 0xcbf2_9ce4_8422_2325u64;
+        hash_sources(&mut without_cycle, &clean.path, &clean_root).unwrap();
+
+        assert_eq!(with_cycle, without_cycle);
+    }
+
+    #[test]
+    fn runtime_cache_map_isolated_by_key() {
+        let cache = RUNTIME_LIB.get_or_init(|| Mutex::new(HashMap::new()));
+        let first = CacheKey {
+            target_triple: Some("test-target-a".to_owned()),
+            profile: "runtime-release".to_owned(),
+            env_override: None,
+            workspace_fingerprint: "fingerprint-a".to_owned(),
+        };
+        let second = CacheKey {
+            target_triple: Some("test-target-b".to_owned()),
+            profile: "runtime-release".to_owned(),
+            env_override: None,
+            workspace_fingerprint: "fingerprint-b".to_owned(),
+        };
+        let first_path = PathBuf::from("/tmp/tsp-runtime-a.a");
+        let second_path = PathBuf::from("/tmp/tsp-runtime-b.a");
+        let mut entries = cache.lock().expect("runtime cache poisoned");
+        entries.insert(first.clone(), first_path.clone());
+        entries.insert(second.clone(), second_path.clone());
+        assert_eq!(entries.get(&first), Some(&first_path));
+        assert_eq!(entries.get(&second), Some(&second_path));
+        assert_ne!(entries.get(&first), entries.get(&second));
+        entries.remove(&first);
+        entries.remove(&second);
+    }
+
     #[test]
     fn runtime_cache_child() {
         let Some(root) = env::var_os("TSP_TEST_RUNTIME_CACHE_CHILD").map(PathBuf::from) else {

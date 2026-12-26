@@ -64,6 +64,19 @@ static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
   TspString *pattern = (TspString *)regexp->pattern.as.obj;
   TspString *flags = (TspString *)regexp->flags.as.obj;
   size_t start = (size_t)regexp->last_index;
+  /*
+   * The Rust ABI accepts a cursor at the end of the string, but not beyond
+   * it.  `matchAll` advances an empty match by one code unit, so its final
+   * probe necessarily lands just past the end and must terminate as a normal
+   * failed match rather than trap.
+   */
+  if (regexp->last_index < 0 || start > input->length) {
+    if (tsp_regexp_is_global(regexp) || tsp_regexp_is_sticky(regexp)) {
+      regexp->last_index = 0;
+    }
+    tsp_gc_pop_roots(&frame);
+    return tsp_undefined();
+  }
   TspRtBytes out = {NULL, 0};
   TspRtStatus status = tsp_rt_regexp_exec(
       (const uint8_t *)pattern->bytes, pattern->byte_len,
@@ -97,6 +110,10 @@ static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
     return tsp_undefined();
   }
   roots[2] = tsp_array_new(0u, NULL);
+  TspArray *match = (TspArray *)roots[2].as.obj;
+  match->regexp_match = true;
+  match->regexp_index = header[1];
+  match->regexp_input = roots[0];
   const int64_t *offsets = (const int64_t *)(out.data + 32u);
   for (int64_t i = 0; i < header[3]; i++) {
     int64_t begin = offsets[i * 2];
@@ -166,7 +183,7 @@ static TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t 
     if (strcmp(name, "__tsp_match_all") == 0) {
       return tsp_regexp_match_all(regexp, input);
     }
-    TspValue match = tsp_regexp_exec_at(regexp, input, true);
+    TspValue match = tsp_regexp_exec_at(regexp, input, false);
     return strcmp(name, "test") == 0 ? tsp_bool(match.tag != TSP_VAL_UNDEFINED) : match;
   }
   return tsp_unsupported(name);

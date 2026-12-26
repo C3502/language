@@ -167,6 +167,9 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
       for (uint32_t i = 0; i < array->length; i++) {
         tsp_gc_worklist_value(work, array->items[i]);
       }
+      if (array->regexp_match) {
+        tsp_gc_worklist_value(work, array->regexp_input);
+      }
       break;
     }
     case TSP_OBJ_TUPLE: {

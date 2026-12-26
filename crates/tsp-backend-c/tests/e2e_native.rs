@@ -1078,6 +1078,68 @@ await main()
 }
 
 #[test]
+fn native_deep_json_round_trips_without_stack_overflow() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise } from "std/async"
+import { Json, JsonValue } from "std/encoding"
+
+async function main(): Promise<void, Error> {
+  let arrays: String = "0"
+  let objects: String = "0"
+  let i = 0
+  while (i < 512) {
+    arrays = "[" + arrays + "]"
+    objects = "{\"a\":" + objects + "}"
+    i = i + 1
+  }
+
+  const parsedArrays: JsonValue = await Json.parse(arrays)
+  const parsedObjects: JsonValue = await Json.parse(objects)
+  const roundArrays: String = await Json.stringify(parsedArrays)
+  const roundObjects: String = await Json.stringify(parsedObjects)
+  Console.info((roundArrays == arrays).toString())
+  Console.info((roundObjects == objects).toString())
+  Console.info(roundArrays.length.toString())
+  Console.info(roundObjects.length.toString())
+}
+
+await main()
+"#;
+    let output = run_source(source, "native-deep-json");
+    assert_success(&output);
+    assert_eq!(output.stdout, "true\ntrue\n1025\n3073\n");
+}
+
+#[test]
+fn native_regexp_match_metadata_uses_utf16_indices() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { Promise } from "std/async"
+
+async function main(): Promise<void, Error> {
+  const text: String = "😀a"
+  const plain = await RegExp.parse("a")
+  const hit = plain.exec(text)
+  Console.info(hit?.index?.toString() ?? "missing")
+  Console.info(hit?.input?.length?.toString() ?? "missing")
+
+  const sticky = await RegExp.parse("a", "y")
+  sticky.lastIndex = 2
+  const stickyHit = sticky.exec(text)
+  Console.info((stickyHit?.index?.toString() ?? "missing") + ":" + sticky.lastIndex.toString())
+}
+
+await main()
+"#;
+    let output = run_source(source, "native-regexp-metadata");
+    assert_success(&output);
+    assert_eq!(output.stdout, "2\n3\n2:3\n");
+}
+
+#[test]
 fn deep_linked_list_survives_gc_without_stack_overflow() {
     let source = r#"
 import { Console } from "std/process"
