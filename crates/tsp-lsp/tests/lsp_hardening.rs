@@ -1,0 +1,432 @@
+//! Regression coverage for Wave 1-C LSP protocol hardening and cache fixes.
+
+mod common;
+
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+use tsp_lsp::position::{path_to_uri, LineIndex, Position};
+use tsp_lsp::protocol::{read_message, write_message};
+use tsp_lsp::LspServer;
+
+use common::{initialize, open, repo_stdlib};
+
+fn request(server: &mut LspServer, id: i64, method: &str, params: Value) -> Value {
+    server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))
+        .into_iter()
+        .find(|message| message.get("id").is_some())
+        .unwrap_or_else(|| panic!("no response for {method}"))
+}
+
+fn notify(server: &mut LspServer, method: &str, params: Value) -> Vec<Value> {
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": params,
+    }))
+}
+
+fn did_change(server: &mut LspServer, uri: &str, version: i64, changes: Vec<Value>) -> Vec<Value> {
+    notify(
+        server,
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri, "version": version },
+            "contentChanges": changes,
+        }),
+    )
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tsp-lsp-{name}-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(&path).expect("create temporary directory");
+    path
+}
+
+#[test]
+fn line_index_and_incremental_edits_support_lf_crlf_and_standalone_cr() {
+    for separator in ["\n", "\r\n", "\r"] {
+        let text = format!("let 名字 = \"😀x\";{separator}let value = 1;");
+        let index = LineIndex::new(&text);
+        let second_line = text.find("let value").expect("second line") as u32;
+        assert_eq!(index.position(&text, second_line), Position::new(1, 0));
+        let emoji = text.find('😀').expect("emoji") as u32;
+        let emoji_position = index.position(&text, emoji);
+        assert_eq!(emoji_position, Position::new(0, 10));
+        assert_eq!(index.offset(&text, emoji_position), emoji);
+        let x = text.find('x').expect("x") as u32;
+        let x_position = index.position(&text, x);
+        assert_eq!(index.offset(&text, x_position), x);
+
+        let mut server = LspServer::new();
+        initialize(&mut server);
+        let uri = format!("tsp://workspace/line-{}.tsp", separator.len());
+        open(&mut server, &uri, &text);
+        let start = json!({ "line": 0, "character": 10 });
+        let end = json!({ "line": 0, "character": 12 });
+        did_change(
+            &mut server,
+            &uri,
+            2,
+            vec![json!({ "range": { "start": start, "end": end }, "text": "🚀" })],
+        );
+        assert_eq!(
+            server.workspace().text(&uri),
+            Some(text.replace("😀x", "🚀x").as_str())
+        );
+    }
+}
+
+#[test]
+fn invalid_incremental_change_desynchronizes_then_full_change_recovers_and_stale_is_ignored() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/recovery.tsp";
+    let original = "let value = 1;\n";
+    open(&mut server, uri, original);
+
+    let invalid = did_change(
+        &mut server,
+        uri,
+        2,
+        vec![json!({
+            "range": {
+                "start": { "line": 0, "character": 14 },
+                "end": { "line": 0, "character": 13 }
+            },
+            "text": "9"
+        })],
+    );
+    assert!(
+        invalid.is_empty(),
+        "invalid incremental change must not publish"
+    );
+    assert_eq!(server.workspace().text(uri), Some(original));
+    assert_eq!(server.workspace().version(uri), Some(1));
+
+    // Incremental changes remain blocked while the overlay is desynchronized.
+    assert!(did_change(
+        &mut server,
+        uri,
+        3,
+        vec![json!({
+            "range": {
+                "start": { "line": 0, "character": 8 },
+                "end": { "line": 0, "character": 9 }
+            },
+            "text": "2"
+        })]
+    )
+    .is_empty());
+    assert_eq!(server.workspace().text(uri), Some(original));
+
+    did_change(
+        &mut server,
+        uri,
+        4,
+        vec![json!({ "text": "let value = 7;\n" })],
+    );
+    assert_eq!(server.workspace().text(uri), Some("let value = 7;\n"));
+    assert_eq!(server.workspace().version(uri), Some(4));
+
+    // A stale version must never regress the recovered overlay.
+    assert!(did_change(
+        &mut server,
+        uri,
+        3,
+        vec![json!({ "text": "let value = 3;\n" })]
+    )
+    .is_empty());
+    assert_eq!(server.workspace().text(uri), Some("let value = 7;\n"));
+    assert_eq!(server.workspace().version(uri), Some(4));
+}
+
+#[test]
+fn semantic_tokens_reuse_result_id_after_unrelated_edit() {
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
+    initialize(&mut server);
+    let a = "tsp://workspace/a.tsp";
+    let b = "tsp://workspace/b.tsp";
+    open(&mut server, a, "function alpha(): Int { return 1 }\n");
+    open(&mut server, b, "function beta(): Int { return 2 }\n");
+
+    let first = request(
+        &mut server,
+        2,
+        "textDocument/semanticTokens/full",
+        json!({ "textDocument": { "uri": a } }),
+    );
+    let first_id = first["result"]["resultId"]
+        .as_str()
+        .expect("result id")
+        .to_string();
+    assert!(!first["result"]["data"]
+        .as_array()
+        .expect("token data")
+        .is_empty());
+
+    did_change(
+        &mut server,
+        b,
+        2,
+        vec![json!({ "text": "function beta(): Int { return 99 }\n" })],
+    );
+    let second = request(
+        &mut server,
+        3,
+        "textDocument/semanticTokens/full",
+        json!({ "textDocument": { "uri": a } }),
+    );
+    assert_eq!(second["result"]["resultId"], first_id);
+
+    let delta = request(
+        &mut server,
+        4,
+        "textDocument/semanticTokens/full/delta",
+        json!({
+            "textDocument": { "uri": a },
+            "previousResultId": first_id,
+        }),
+    );
+    assert_eq!(delta["result"]["resultId"], second["result"]["resultId"]);
+    assert_eq!(delta["result"]["edits"], json!([]));
+}
+
+#[test]
+fn equivalent_uri_aliases_keep_overlay_until_last_close() {
+    let dir = temp_dir("uri-alias");
+    let path = dir.join("same file.tsp");
+    let canonical = std::fs::canonicalize(&path).unwrap_or(path.clone());
+    let encoded = path_to_uri(&canonical.to_string_lossy(), false);
+    let localhost = encoded.replacen("file://", "file://localhost", 1);
+
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    open(&mut server, &encoded, "let value = 1;\n");
+    open(&mut server, &localhost, "let value = 2;\n");
+    assert_eq!(server.workspace().text(&encoded), Some("let value = 2;\n"));
+
+    assert_eq!(server.workspace().open_uris(), vec![localhost.clone()]);
+
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({ "textDocument": { "uri": &encoded } }),
+    );
+    assert_eq!(server.workspace().text(&encoded), None);
+    assert_eq!(
+        server.workspace().text(&localhost),
+        Some("let value = 2;\n")
+    );
+    assert_eq!(server.workspace().open_uris(), vec![localhost.clone()]);
+
+    did_change(
+        &mut server,
+        &localhost,
+        3,
+        vec![json!({ "text": "let value = 3;\n" })],
+    );
+    assert_eq!(
+        server.workspace().text(&localhost),
+        Some("let value = 3;\n")
+    );
+
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({ "textDocument": { "uri": &localhost } }),
+    );
+    assert_eq!(server.workspace().text(&localhost), None);
+    assert!(server.workspace().open_uris().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn invalid_json_body_returns_parse_error_and_server_continues() {
+    let initialize = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "processId": null, "capabilities": {} },
+    });
+    let shutdown = json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null });
+    let exit = json!({ "jsonrpc": "2.0", "method": "exit" });
+    let mut input = Vec::new();
+    input.extend_from_slice(b"Content-Length: 9\r\n\r\nnot-json!");
+    write_message(&mut input, &initialize).expect("initialize frame");
+    write_message(&mut input, &shutdown).expect("shutdown frame");
+    write_message(&mut input, &exit).expect("exit frame");
+
+    let mut output = Vec::new();
+    let clean = LspServer::new()
+        .run(Cursor::new(input), &mut output)
+        .expect("server run");
+    assert!(clean);
+    let mut reader = Cursor::new(output);
+    let mut responses = Vec::new();
+    while let Some(message) = read_message(&mut reader).expect("read response") {
+        responses.push(message);
+    }
+    assert_eq!(responses.len(), 3, "unexpected responses: {responses:?}");
+    assert_eq!(responses[0]["error"]["code"], -32700);
+    assert_eq!(responses[1]["id"], 1);
+    assert!(responses[1].get("result").is_some(), "{}", responses[1]);
+    assert_eq!(responses[2]["id"], 2);
+    assert_eq!(responses[2]["result"], Value::Null);
+}
+
+#[test]
+fn zero_argument_signature_help_omits_active_parameter() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/zero-arg.tsp";
+    let source = "function foo(): Int { return 1 }\nlet value = foo()\n";
+    open(&mut server, uri, source);
+    let position =
+        json!({ "line": 1, "character": source.lines().nth(1).unwrap().len() as u32 - 1 });
+    let response = request(
+        &mut server,
+        2,
+        "textDocument/signatureHelp",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": position,
+            "context": { "triggerKind": 2, "triggerCharacter": "(" },
+        }),
+    );
+    let result = response["result"].clone();
+    assert!(result["signatures"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty()));
+    assert!(
+        result.get("activeParameter").is_none(),
+        "zero-argument signatures omit activeParameter: {result}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn active_cancel_request_returns_minus_32800_and_server_stays_alive() {
+    use std::io::BufReader;
+    use std::os::unix::net::UnixStream;
+    use std::thread;
+
+    let dir = temp_dir("cancel");
+    for index in 0..2000 {
+        let mut source = String::new();
+        for line in 0..100 {
+            source.push_str(&format!(
+                "function symbol_{index}_{line}(): Int {{ return {index} + {line} }}\n"
+            ));
+        }
+        std::fs::write(dir.join(format!("file_{index}.tsp")), source).expect("write fixture");
+    }
+    let root_uri = path_to_uri(&dir.to_string_lossy(), false);
+    let (server_stream, mut client_stream) = UnixStream::pair().expect("unix stream pair");
+    let server_read = server_stream.try_clone().expect("clone server read");
+    let server_write = server_stream;
+    let server_thread = thread::spawn(move || {
+        let mut server = LspServer::new();
+        server.run(BufReader::new(server_read), server_write)
+    });
+
+    write_message(
+        &mut client_stream,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "processId": null,
+                "rootUri": root_uri,
+                "capabilities": {},
+            },
+        }),
+    )
+    .expect("initialize request");
+    let mut client_reader = BufReader::new(client_stream.try_clone().expect("clone client read"));
+    let initialize_response = read_message(&mut client_reader)
+        .expect("initialize response")
+        .unwrap();
+    assert_eq!(initialize_response["id"], 1);
+
+    write_message(
+        &mut client_stream,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "workspace/symbol",
+            "params": { "query": "symbol_" },
+        }),
+    )
+    .expect("expensive request");
+    write_message(
+        &mut client_stream,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancelRequest",
+            "params": { "id": 2 },
+        }),
+    )
+    .expect("cancel request");
+
+    let response = read_message(&mut client_reader)
+        .expect("cancelled response")
+        .expect("cancelled response frame");
+    assert_eq!(response["id"], 2, "unexpected response: {response}");
+    assert_eq!(
+        response["error"]["code"], -32800,
+        "unexpected response: {response}"
+    );
+
+    write_message(
+        &mut client_stream,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": "tsp://workspace/missing.tsp" },
+                "position": { "line": 0, "character": 0 },
+            },
+        }),
+    )
+    .expect("follow-up request");
+    let follow_up = read_message(&mut client_reader)
+        .expect("follow-up response")
+        .expect("follow-up response frame");
+    assert_eq!(follow_up["id"], 3);
+
+    write_message(
+        &mut client_stream,
+        &json!({ "jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": null }),
+    )
+    .expect("shutdown request");
+    let shutdown = read_message(&mut client_reader)
+        .expect("shutdown response")
+        .expect("shutdown response frame");
+    assert_eq!(shutdown["id"], 4);
+    write_message(
+        &mut client_stream,
+        &json!({ "jsonrpc": "2.0", "method": "exit" }),
+    )
+    .expect("exit notification");
+    drop(client_stream);
+    assert!(server_thread
+        .join()
+        .expect("server thread")
+        .expect("server run"));
+    let _ = std::fs::remove_dir_all(dir);
+}

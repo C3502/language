@@ -84,7 +84,6 @@ impl LspServer {
         enum Event {
             Frame(Frame),
             Request(Value, Arc<AtomicBool>),
-            Cancel(Value),
         }
         let tracker = Arc::new(Mutex::new(Tracker::default()));
         let (sender, receiver) = mpsc::channel::<Event>();
@@ -98,7 +97,20 @@ impl LspServer {
                 }
                 Ok(Some(Frame::Message(message))) => {
                     if message.get("method").and_then(Value::as_str) == Some("$/cancelRequest") {
-                        let _ = reader_events.send(Event::Cancel(message));
+                        if let Some(id) = message.pointer("/params/id") {
+                            let key = cancel_key(id);
+                            let mut state = reader_tracker.lock().unwrap();
+                            if let Some(token) = state.active.get(&key) {
+                                // The request is already executing on the main
+                                // loop, so signal it directly from the reader.
+                                token.store(true, Ordering::Relaxed);
+                            } else {
+                                if state.pending.len() >= MAX_PENDING_CANCELLATIONS {
+                                    state.pending.clear();
+                                }
+                                state.pending.insert(key);
+                            }
+                        }
                         continue;
                     }
                     let flag = message.get("id").map(|id| {
@@ -122,20 +134,6 @@ impl LspServer {
 
         while let Ok(event) = receiver.recv() {
             match event {
-                Event::Cancel(message) => {
-                    if let Some(id) = message.pointer("/params/id") {
-                        let key = cancel_key(id);
-                        let mut state = tracker.lock().unwrap();
-                        if let Some(token) = state.active.get(&key) {
-                            token.store(true, Ordering::Relaxed);
-                        } else {
-                            if state.pending.len() >= MAX_PENDING_CANCELLATIONS {
-                                state.pending.clear();
-                            }
-                            state.pending.insert(key);
-                        }
-                    }
-                }
                 Event::Frame(Frame::ParseError(error)) => {
                     write_message(
                         &mut writer,
