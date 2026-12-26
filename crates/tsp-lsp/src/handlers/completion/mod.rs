@@ -133,13 +133,11 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
         let prefix_start = offset.saturating_sub(prefix.len() as u32);
         let range = line_index.range(&text, prefix_start, offset);
         let prefix_lower = prefix.to_lowercase();
-        return completion_list(annotation_completions(
-            model,
-            &cache,
-            module_id,
-            &prefix_lower,
-            range,
-        ));
+        let items: Vec<Value> =
+            annotation_completions(model, &cache, module_id, &prefix_lower, range)
+                .into_iter()
+                .collect();
+        return completion_list(items);
     }
 
     if let Some(expression_offset) = member_access_offset(&text, offset) {
@@ -211,6 +209,14 @@ fn completion_list(items: Vec<Value>) -> Value {
 
 fn matches_prefix(label: &str, prefix_lower: &str) -> bool {
     prefix_lower.is_empty() || label.to_lowercase().starts_with(prefix_lower)
+}
+
+/// Names allocated by the macro expander for hygienic locals and import
+/// aliases are compiler implementation details. They must never become
+/// insertable completion labels; ordinary macro-generated declarations keep
+/// their user-visible names and remain available.
+pub(super) fn is_synthetic_hygiene_name(name: &str) -> bool {
+    name.starts_with("__tsp_hyg_") || name.starts_with("__tsp_macro_ref_")
 }
 
 fn with_text_edit(mut item: Value, label: &str, range: Range) -> Value {
@@ -290,6 +296,9 @@ fn lexical_completions(
                     return (Vec::new(), HashSet::new());
                 }
                 if symbol.module != expanded_module.id {
+                    continue;
+                }
+                if is_synthetic_hygiene_name(&symbol.name) {
                     continue;
                 }
                 if !seen.insert(symbol.name.clone()) || !matches_prefix(&symbol.name, prefix_lower)

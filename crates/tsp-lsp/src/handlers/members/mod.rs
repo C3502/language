@@ -15,10 +15,10 @@ use tsp_sema::ty::{Type, TypeId};
 use tsp_sema::{ModuleId, ResolvedCall, SemanticModel, SymbolId, SymbolKind};
 use tsp_syntax::ast::{Expr, ExprKind};
 
-use crate::handlers::ast_index::{ModuleIndex, ModuleIndexCache};
+use crate::handlers::ast_index::{DeclKind, ModuleIndex, ModuleIndexCache};
 use crate::handlers::format;
 use entry::{overload_total, select_overload_entry};
-use find::find_member_decl_cached;
+use find::{find_member_decl_cached, AccessMode};
 
 pub(crate) use entry::entry_signature;
 pub use target::{resolve_member_target, ResolvedMemberTarget};
@@ -106,12 +106,40 @@ pub fn resolve_member_cached<'a>(
     }
     let site = index.member_at(offset)?;
     let property = site.property.name.as_str();
+    let access_mode = if index.write_spans.contains(&site.property.span) {
+        AccessMode::Write
+    } else {
+        AccessMode::Read
+    };
     let module = model.modules().module(module_id);
     let source_id = module.source_id;
     for (owner, is_static) in receiver_candidates(model, module_id, source_id, site.object) {
-        if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
-            if let Some(decl) = resolve_symbol_cached(model, cache, member, None) {
-                return Some(decl);
+        if access_mode == AccessMode::Write {
+            if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
+                if let Some(decl) = resolve_symbol_cached(model, cache, member, None) {
+                    return Some(decl);
+                }
+            }
+        } else if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
+            let member_module = model
+                .modules()
+                .module(model.symbols().symbol(member).module);
+            let member_index = cache.get(member_module.source_id, &member_module.ast);
+            let is_setter = member_index
+                .decl_by_span(model.symbols().symbol(member).decl_span)
+                .is_some_and(|entry| {
+                    matches!(
+                        entry.kind,
+                        DeclKind::ClassMember {
+                            member: tsp_syntax::ast::ClassMember::Setter { .. },
+                            ..
+                        }
+                    )
+                });
+            if !is_setter {
+                if let Some(decl) = resolve_symbol_cached(model, cache, member, None) {
+                    return Some(decl);
+                }
             }
         }
         let mut visited = Vec::new();
@@ -122,6 +150,7 @@ pub fn resolve_member_cached<'a>(
             property,
             Some(is_static),
             None,
+            access_mode,
             &mut visited,
         ) {
             return Some(decl);
@@ -198,7 +227,16 @@ fn resolve_call_cached(
         } => resolve_method_cached(model, cache, *owner, name, Some(*overload_index)),
         ResolvedCall::OperatorProtocol { protocol, method } => {
             let mut visited = Vec::new();
-            find_member_decl_cached(model, cache, *protocol, method, None, Some(0), &mut visited)
+            find_member_decl_cached(
+                model,
+                cache,
+                *protocol,
+                method,
+                None,
+                Some(0),
+                AccessMode::Read,
+                &mut visited,
+            )
         }
         ResolvedCall::Constructor { .. } | ResolvedCall::CallableValue => None,
     }
@@ -224,6 +262,7 @@ fn resolve_method_cached(
         name,
         None,
         overload_index,
+        AccessMode::Read,
         &mut visited,
     )
 }

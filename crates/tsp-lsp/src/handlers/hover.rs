@@ -174,7 +174,7 @@ impl HoverContext<'_, '_> {
 
         if let Some(symbol) = members::symbol_at_checked(model, index, source_id, text, offset) {
             if let Some(target) = members::resolve_symbol_cached(model, self.cache, symbol, None) {
-                let markdown = render_target(model, &target);
+                let markdown = render_use_site_target(model, symbol, &target, source_id, offset);
                 return Some((markdown, word_range(line_index, text, offset)));
             }
         }
@@ -236,6 +236,47 @@ fn render_target(model: &SemanticModel, target: &ResolvedDecl) -> String {
         .try_get(target.source_id)
         .and_then(|source| jsdoc::extract(source.text(), target.full_span.start));
     jsdoc::render_hover(&target.signature, doc.as_ref())
+}
+
+/// Renders a use-site hover using the flow-narrowed expression type when it
+/// is more specific than the declared binding type. Declaration-site hovers
+/// continue to use [`render_target`] and therefore show the declared type.
+fn render_use_site_target(
+    model: &SemanticModel,
+    symbol: tsp_sema::SymbolId,
+    target: &ResolvedDecl,
+    source_id: SourceId,
+    offset: u32,
+) -> String {
+    let kind = model.symbols().symbol(symbol).kind;
+    let is_binding = matches!(
+        kind,
+        tsp_sema::SymbolKind::Variable(_) | tsp_sema::SymbolKind::Parameter
+    );
+    if is_binding {
+        if let (Some(declared), Some(narrowed)) = (
+            model.type_of_symbol(symbol),
+            model.type_at(source_id, offset),
+        ) {
+            if declared != narrowed {
+                let declared_text = model.display_type(declared);
+                let narrowed_text = model.display_type(narrowed);
+                if target.signature.contains(&declared_text) {
+                    let signature = target.signature.replacen(&declared_text, &narrowed_text, 1);
+                    return render_signature(model, target, &signature);
+                }
+            }
+        }
+    }
+    render_target(model, target)
+}
+
+fn render_signature(model: &SemanticModel, target: &ResolvedDecl, signature: &str) -> String {
+    let doc = model
+        .sources()
+        .try_get(target.source_id)
+        .and_then(|source| jsdoc::extract(source.text(), target.full_span.start));
+    jsdoc::render_hover(signature, doc.as_ref())
 }
 
 fn unquote(source: &str) -> &str {

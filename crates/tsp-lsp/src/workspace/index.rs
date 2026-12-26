@@ -66,6 +66,15 @@ impl WorkspaceIndex {
         self.files = None;
     }
 
+    /// Invalidates summaries for an already-open overlay without forcing a
+    /// fresh disk walk.  Overlay edits cannot add/remove unopened workspace
+    /// members, so the discovered file list remains valid.
+    pub(super) fn invalidate_overlay_path(&mut self, path: &str) {
+        // The overlay path is excluded from lightweight disk summaries. Its
+        // text changing therefore does not make any unopened entry stale.
+        self.entries.remove(path);
+    }
+
     pub(super) fn invalidate_all(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.entries_generation = None;
@@ -442,6 +451,40 @@ mod tests {
         let refreshed = index.exports(&paths, &excluded, "beta", &never_cancelled);
         assert_eq!(refreshed.len(), 1);
         assert_eq!(index.metadata_calls(), first + 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn overlay_invalidation_does_not_restat_unopened_files() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tsp-lsp-overlay-index-cache-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("directory");
+        let disk = dir.join("disk.tsp");
+        let overlay = dir.join("open.tsp");
+        std::fs::write(&disk, "export function disk(): Int { return 1 }\n").expect("source");
+        let disk = disk.to_string_lossy().to_string();
+        let overlay = overlay.to_string_lossy().to_string();
+        let mut index = WorkspaceIndex::default();
+        let paths = vec![disk.clone()];
+        let excluded = HashSet::from([overlay.clone()]);
+        let never_cancelled = || false;
+        assert_eq!(
+            index.exports(&paths, &excluded, "", &never_cancelled).len(),
+            1
+        );
+        let first = index.metadata_calls();
+        index.invalidate_overlay_path(&overlay);
+        assert_eq!(
+            index.exports(&paths, &excluded, "", &never_cancelled).len(),
+            1
+        );
+        assert_eq!(index.metadata_calls(), first);
         std::fs::remove_dir_all(dir).ok();
     }
 }

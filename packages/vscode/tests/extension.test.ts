@@ -17,6 +17,7 @@ import {
   deactivateExtension,
 } from '../src/extension-shared'
 import {
+  createNodePlatform,
   LANGUAGE_SERVER_ENVIRONMENT_VARIABLES,
   resolveServer,
 } from '../src/node-platform'
@@ -48,6 +49,7 @@ const mocks = vi.hoisted(() => {
       onDidDelete: vi.fn(disposable),
       dispose: vi.fn(),
     })),
+    languageClientArgs: [] as unknown[],
     workspace: {
       isTrusted: true,
       workspaceFolders: [] as Array<{ uri: { fsPath: string } }> | undefined,
@@ -88,7 +90,11 @@ vi.mock('vscode', () => ({
 }))
 
 vi.mock('vscode-languageclient/node', () => ({
-  LanguageClient: class {},
+  LanguageClient: class {
+    constructor(...args: unknown[]) {
+      mocks.languageClientArgs.push(args)
+    }
+  },
   TransportKind: { stdio: 0 },
 }))
 
@@ -106,6 +112,7 @@ describe('server resolution security', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.languageClientArgs.length = 0
     vi.stubEnv('TSP_LANGUAGE_SERVER_PATH', '')
     vi.stubEnv('TSP_LSP_PATH', '')
     vi.stubEnv('TSP_RUST_LSP_PATH', '')
@@ -170,6 +177,35 @@ describe('server resolution security', () => {
 
     expect(() => resolveServer(context(), true))
       .toThrow(`Configured tsp.server.path could not be resolved: ${configured}`)
+  })
+
+  it('strips every Rust override and launches the bundled server in Restricted Mode', async () => {
+    vi.stubEnv('TSP_LANGUAGE_SERVER_PATH', path.join(workspacePath, 'host-lsp'))
+    vi.stubEnv('TSP_LSP_PATH', path.join(workspacePath, 'host-lsp-2'))
+    vi.stubEnv('TSP_RUST_LSP_PATH', path.join(workspacePath, 'host-lsp-3'))
+    mocks.workspace.isTrusted = false
+
+    const platform = createNodePlatform()
+    await platform.createClient(
+      context(),
+      { architecture: '', evaluation: '', platform: '' },
+      { appendLine: vi.fn() } as unknown as vscode.LogOutputChannel,
+      { appendLine: vi.fn() } as unknown as vscode.LogOutputChannel,
+    )
+
+    const args = mocks.languageClientArgs[0] as [
+      string,
+      string,
+      { command: string, args: string[], options?: { env?: Record<string, string | undefined> } },
+      unknown,
+    ]
+    const [,, serverOptions] = args
+    expect(serverOptions.command).toBe(process.execPath)
+    expect(serverOptions.args).toEqual([bundled])
+    expect(serverOptions.options?.env?.TSP_BUNDLED_ONLY).toBe('1')
+    for (const variable of SERVER_ENVIRONMENT_VARIABLES) {
+      expect(serverOptions.options?.env).not.toHaveProperty(variable)
+    }
   })
 })
 
@@ -400,6 +436,107 @@ describe('language server lifecycle', () => {
     await activation
     expect(client.start).not.toHaveBeenCalled()
     expect(client.stop).toHaveBeenCalledTimes(1)
+  })
+  it('coalesces a restart requested while createClient is pending', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const clients: LanguageClientLike[] = []
+    const platform: ExtensionPlatform = {
+      createClient: vi.fn(async (): Promise<CreatedLanguageClient> => {
+        if (clients.length === 0) await gate
+        const client: LanguageClientLike = {
+          sendNotification: vi.fn(async () => {}),
+          setTrace: vi.fn(async () => {}),
+          start: vi.fn(async () => {}),
+          stop: vi.fn(async () => {}),
+        }
+        clients.push(client)
+        return { client, description: `client-${clients.length}` }
+      }),
+      isTspConfig: () => false,
+      notifyWatchedFile: vi.fn(async uri => ({ uri: uri.toString() })),
+      readCompilationTarget: vi.fn(async () => ({ architecture: '', evaluation: '', platform: '' })),
+      shouldRestartForConfiguration: () => false,
+    }
+    const context = { extensionPath: os.tmpdir(), subscriptions: [] } as unknown as vscode.ExtensionContext
+    const activation = activateExtension(context, platform)
+    await Promise.resolve()
+    const restart = mocks.registerCommand.mock.calls.find(([command]) => command === 'tsp.restartServer')?.[1]
+    const pending = restart?.()
+    release()
+    const api = await activation
+    await pending
+    expect(clients).toHaveLength(2)
+    expect(api.getLanguageServerStatus().state).toBe('running')
+    expect(clients[0]!.stop).toHaveBeenCalledTimes(1)
+    await deactivateExtension()
+  })
+
+  it('coalesces trust grant while client.start is pending', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const clients: LanguageClientLike[] = []
+    const platform: ExtensionPlatform = {
+      createClient: vi.fn(async (): Promise<CreatedLanguageClient> => {
+        const client: LanguageClientLike = {
+          sendNotification: vi.fn(async () => {}),
+          setTrace: vi.fn(async () => {}),
+          start: vi.fn(async () => { if (clients.length === 0) await gate }),
+          stop: vi.fn(async () => {}),
+        }
+        clients.push(client)
+        return { client, description: `client-${clients.length}` }
+      }),
+      isTspConfig: () => false,
+      notifyWatchedFile: vi.fn(async uri => ({ uri: uri.toString() })),
+      readCompilationTarget: vi.fn(async () => ({ architecture: '', evaluation: '', platform: '' })),
+      shouldRestartForConfiguration: () => false,
+    }
+    const context = { extensionPath: os.tmpdir(), subscriptions: [] } as unknown as vscode.ExtensionContext
+    const activation = activateExtension(context, platform)
+    await Promise.resolve()
+    const trust = mocks.onDidGrantWorkspaceTrust.mock.calls[0]?.[0] as (() => void) | undefined
+    trust?.()
+    release()
+    const api = await activation
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(clients).toHaveLength(2)
+    expect(api.getLanguageServerStatus().state).toBe('running')
+    await deactivateExtension()
+  })
+
+  it('cleans up a client whose start rejects', async () => {
+    let count = 0
+    let rejected!: LanguageClientLike
+    const disposed = vi.fn()
+    const platform: ExtensionPlatform = {
+      createClient: vi.fn(async (): Promise<CreatedLanguageClient> => {
+        count += 1
+        const client: LanguageClientLike = {
+          sendNotification: vi.fn(async () => {}),
+          setTrace: vi.fn(async () => {}),
+          start: vi.fn(async () => { if (count === 2) throw new Error('boom') }),
+          stop: vi.fn(async () => {}),
+        }
+        if (count === 2) rejected = client
+        return { client, description: `client-${count}`, dispose: count === 2 ? disposed : undefined }
+      }),
+      isTspConfig: () => false,
+      notifyWatchedFile: vi.fn(async uri => ({ uri: uri.toString() })),
+      readCompilationTarget: vi.fn(async () => ({ architecture: '', evaluation: '', platform: '' })),
+      shouldRestartForConfiguration: () => false,
+    }
+    const context = { extensionPath: os.tmpdir(), subscriptions: [] } as unknown as vscode.ExtensionContext
+    await activateExtension(context, platform)
+    const restart = mocks.registerCommand.mock.calls.find(([command]) => command === 'tsp.restartServer')?.[1]
+    await restart?.()
+    expect(rejected.stop).toHaveBeenCalledTimes(1)
+    expect(disposed).toHaveBeenCalledTimes(1)
+    await deactivateExtension()
   })
 })
 

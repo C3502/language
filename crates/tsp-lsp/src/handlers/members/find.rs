@@ -8,6 +8,13 @@ use tsp_syntax::ast::{ClassMember, InterfaceMember};
 use super::{format, ResolvedDecl};
 use crate::handlers::ast_index::{DeclKind, ModuleIndexCache};
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum AccessMode {
+    Read,
+    Write,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn find_member_decl_cached(
     model: &SemanticModel,
     cache: &ModuleIndexCache,
@@ -15,6 +22,7 @@ pub(super) fn find_member_decl_cached(
     name: &str,
     static_filter: Option<bool>,
     overload_index: Option<usize>,
+    access_mode: AccessMode,
     visited: &mut Vec<SymbolId>,
 ) -> Option<ResolvedDecl> {
     if visited.contains(&owner) {
@@ -35,6 +43,7 @@ pub(super) fn find_member_decl_cached(
             name,
             static_filter,
             overload_index,
+            access_mode,
             source,
         ),
         DeclKind::Interface(interface) => {
@@ -60,6 +69,7 @@ pub(super) fn find_member_decl_cached(
                 name,
                 static_filter,
                 overload_index,
+                access_mode,
                 visited,
             ) {
                 return Some(decl);
@@ -69,6 +79,7 @@ pub(super) fn find_member_decl_cached(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_class_member(
     model: &SemanticModel,
     class: &tsp_syntax::ast::ClassDeclaration,
@@ -76,6 +87,7 @@ fn find_class_member(
     name: &str,
     static_filter: Option<bool>,
     overload_index: Option<usize>,
+    access_mode: AccessMode,
     source: &str,
 ) -> Option<(Span, Span, String)> {
     let owner_name = class.name.as_ref()?.name.as_str();
@@ -118,6 +130,12 @@ fn find_class_member(
             continue;
         }
         if matches!(member, ClassMember::Method { .. }) {
+            continue;
+        }
+        if access_mode == AccessMode::Read && matches!(member, ClassMember::Setter { .. }) {
+            continue;
+        }
+        if access_mode == AccessMode::Write && matches!(member, ClassMember::Getter { .. }) {
             continue;
         }
         let is_readonly = match member {

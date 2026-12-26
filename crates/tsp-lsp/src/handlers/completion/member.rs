@@ -18,16 +18,31 @@ pub(super) fn receiver_type(
     text: &str,
     expression_offset: u32,
 ) -> Option<TypeId> {
+    // Prefer the semantic expression type at the receiver's span. That type
+    // can be flow-narrowed (for example `x` inside `if (x instanceof C)`),
+    // while the declared symbol type remains the broad union.
+    let end = (expression_offset as usize).min(text.len());
+    let inside = end.saturating_sub(1) as u32;
+    if let Some(ty) = model.type_at(source_id, inside) {
+        let symbol_kind = model
+            .symbol_at(source_id, inside)
+            .map(|symbol| model.symbols().symbol(symbol).kind);
+        if ty != TypeId::UNKNOWN
+            && ty != TypeId::ERROR
+            && symbol_kind.is_some_and(|kind| {
+                matches!(
+                    kind,
+                    tsp_sema::SymbolKind::Variable(_) | tsp_sema::SymbolKind::Parameter
+                )
+            })
+        {
+            return Some(ty);
+        }
+    }
     if let Some(ty) = receiver_symbol_type(model, module, source_id, text, expression_offset) {
         return Some(ty);
     }
-    let cursor = (expression_offset as usize).min(text.len());
-    let offset = text
-        .get(..cursor)?
-        .char_indices()
-        .next_back()
-        .map(|(index, _)| index)?;
-    model.type_at(source_id, offset as u32)
+    None
 }
 
 fn receiver_symbol_type(

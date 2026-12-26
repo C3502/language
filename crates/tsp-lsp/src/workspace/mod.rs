@@ -125,6 +125,18 @@ impl Workspace {
     /// and dependency directories, never follows directory symlinks, and
     /// excludes the configured standard-library tree and open documents.
     pub(crate) fn discover_workspace_files(&mut self, current_path: &str) -> Vec<String> {
+        let result = self.discover_workspace_files_outcome(current_path);
+        if result.cancelled {
+            Vec::new()
+        } else {
+            result.files
+        }
+    }
+
+    fn discover_workspace_files_outcome(
+        &mut self,
+        current_path: &str,
+    ) -> discovery::DiscoveryResult {
         let roots: Vec<PathBuf> = if self.roots.is_empty() {
             Path::new(current_path)
                 .parent()
@@ -142,7 +154,7 @@ impl Workspace {
         let result =
             discover_tsp_files_with_info(&roots, &excluded, current_path, || self.is_cancelled());
         self.discovery_truncated |= result.truncated;
-        result.files
+        result
     }
 
     pub(crate) fn take_discovery_truncation_notice(&mut self) -> bool {
@@ -201,12 +213,17 @@ impl Workspace {
         relative
     }
 
-    fn workspace_file_paths(&mut self, current_path: &str) -> Vec<String> {
+    fn workspace_file_paths(&mut self, current_path: &str) -> Option<Vec<String>> {
         if self.file_index.files().is_none() {
-            let files = self.discover_workspace_files(current_path);
-            self.file_index.replace_files(files);
+            let discovery = self.discover_workspace_files_outcome(current_path);
+            // A cancelled walk is not a valid empty workspace. Do not cache
+            // it; the next uncancelled query will retry discovery.
+            if discovery.cancelled {
+                return None;
+            }
+            self.file_index.replace_files(discovery.files);
         }
-        self.file_index.files().unwrap_or_default().to_vec()
+        Some(self.file_index.files().unwrap_or_default().to_vec())
     }
 
     fn open_path_set(&self) -> std::collections::HashSet<String> {
@@ -220,7 +237,9 @@ impl Workspace {
         current_path: &str,
         prefix_lower: &str,
     ) -> Vec<(String, Vec<ExportedSymbolSummary>)> {
-        let paths = self.workspace_file_paths(current_path);
+        let Some(paths) = self.workspace_file_paths(current_path) else {
+            return Vec::new();
+        };
         let excluded = self.open_path_set();
         let cancellation = self.cancellation.clone();
         let cancelled = move || {
@@ -238,7 +257,9 @@ impl Workspace {
         current_path: &str,
         query_lower: &str,
     ) -> Vec<(String, WorkspaceSymbolSummary)> {
-        let paths = self.workspace_file_paths(current_path);
+        let Some(paths) = self.workspace_file_paths(current_path) else {
+            return Vec::new();
+        };
         let excluded = self.open_path_set();
         let cancellation = self.cancellation.clone();
         let cancelled = move || {
@@ -250,10 +271,13 @@ impl Workspace {
             .symbols(&paths, &excluded, query_lower, &cancelled)
     }
 
-    /// Installs the server request-cancellation flag consulted in bounded
-    /// workspace scans.
-    pub(crate) fn set_cancellation(&mut self, flag: Arc<AtomicBool>) {
-        self.cancellation = Some(flag);
+    /// Replaces the request-scoped cancellation flag, returning the previous
+    /// token so the caller can restore it when dispatch exits.
+    pub(crate) fn replace_cancellation(
+        &mut self,
+        flag: Option<Arc<AtomicBool>>,
+    ) -> Option<Arc<AtomicBool>> {
+        std::mem::replace(&mut self.cancellation, flag)
     }
 
     /// Whether the active request has been cancelled.
@@ -405,8 +429,22 @@ impl Workspace {
 
     /// Evicts every cached snapshot that transitively depends on `path`.
     fn invalidate_path(&mut self, path: &str) {
-        self.semantic_epoch = self.semantic_epoch.wrapping_add(1);
         self.file_index.invalidate_path(path);
+        self.invalidate_semantic_path(path);
+    }
+
+    /// Evicts semantic snapshots after an edit to an already-open overlay.
+    ///
+    /// Open documents are excluded from lightweight workspace discovery, so
+    /// editing one cannot change the set of unopened files. Keep the
+    /// discovery cache (and therefore avoid re-stat'ing every disk file).
+    fn invalidate_overlay_path(&mut self, path: &str) {
+        self.file_index.invalidate_overlay_path(path);
+        self.invalidate_semantic_path(path);
+    }
+
+    fn invalidate_semantic_path(&mut self, path: &str) {
+        self.semantic_epoch = self.semantic_epoch.wrapping_add(1);
         let stale_models: Vec<String> = self
             .models
             .iter()
@@ -474,5 +512,41 @@ impl Workspace {
     fn next_revision(&mut self) -> u64 {
         self.next_revision = self.next_revision.wrapping_add(1);
         self.next_revision
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn cancelled_cold_discovery_is_not_cached() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tsp-lsp-workspace-discovery-cancel-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("directory");
+        let path = dir.join("module.tsp");
+        std::fs::write(&path, "export function discovered(): Int { return 1 }\n").expect("source");
+        let mut workspace = Workspace::new();
+        workspace.set_roots(vec![dir.clone()]);
+        let cancelled = Arc::new(AtomicBool::new(true));
+        workspace.replace_cancellation(Some(Arc::clone(&cancelled)));
+        assert!(workspace
+            .workspace_symbol_summaries(&path.to_string_lossy(), "discovered")
+            .is_empty());
+        assert!(workspace.file_index.files().is_none());
+        cancelled.store(false, Ordering::Relaxed);
+        workspace.replace_cancellation(None);
+        let results = workspace.workspace_symbol_summaries(&path.to_string_lossy(), "discovered");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].1.name, "discovered");
+        std::fs::remove_dir_all(dir).ok();
     }
 }

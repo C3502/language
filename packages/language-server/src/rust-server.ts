@@ -48,7 +48,8 @@ type RustServerResolution
     | { error: string }
 
 function resolveRustServer(): RustServerResolution {
-  for (const variable of RUST_SERVER_ENVIRONMENT_VARIABLES) {
+  const bundledOnly = process.env.TSP_BUNDLED_ONLY === '1'
+  for (const variable of bundledOnly ? [] : RUST_SERVER_ENVIRONMENT_VARIABLES) {
     const configured = process.env[variable]?.trim()
     if (!configured || !isFilePath(configured)) {
       continue

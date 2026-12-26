@@ -19,12 +19,20 @@ use crate::position::{LineIndex, Position, Range};
 use crate::workspace::Workspace;
 
 /// Builds a `textDocument/publishDiagnostics` notification for `uri`.
-pub fn publish_diagnostics(workspace: &mut Workspace, uri: &str) -> Value {
-    if workspace.is_cancelled() {
-        return notification(uri, Vec::new());
+///
+/// Returns `None` when the overlay is desynchronized or the request was
+/// cancelled. Publishing an empty list for either case would erase valid
+/// diagnostics while the document's text is unknown or computation was
+/// aborted.
+pub fn publish_diagnostics(workspace: &mut Workspace, uri: &str) -> Option<Value> {
+    if workspace.is_desynchronized(uri) || workspace.is_cancelled() {
+        return None;
     }
-    let diagnostics = collect(workspace, uri);
-    notification(uri, diagnostics)
+    let diagnostics = collect(workspace, uri)?;
+    if workspace.is_cancelled() || workspace.is_desynchronized(uri) {
+        return None;
+    }
+    Some(notification(uri, diagnostics))
 }
 
 /// Builds an empty `textDocument/publishDiagnostics` notification.
@@ -43,22 +51,31 @@ fn notification(uri: &str, diagnostics: Vec<Value>) -> Value {
     })
 }
 
-fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
+fn collect(workspace: &mut Workspace, uri: &str) -> Option<Vec<Value>> {
+    if workspace.is_cancelled() {
+        return None;
+    }
     let Some(path) = workspace.path(uri).map(str::to_string) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let cached_line_index = workspace.line_index_arc(uri);
     let cancellation = workspace.cancellation_flag();
     let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let Some(module) = model.modules().iter().find(|module| module.path == path) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let raw_source_id = module.source_id;
     let Some(raw_text) = model.sources().try_get(raw_source_id).map(|s| s.text()) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
+    if cancellation
+        .as_ref()
+        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    {
+        return None;
+    }
     let inactive_regions = module.inactive_regions.clone();
     let expanded_source = expanded.and_then(|expanded| {
         let module = expanded
@@ -109,7 +126,7 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
         {
-            return Vec::new();
+            return None;
         }
         if let Some(value) = mapper.to_lsp(diagnostic, *from_expanded) {
             output.push(value);
@@ -125,7 +142,7 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
         {
-            return Vec::new();
+            return None;
         }
         if !seen_inactive.insert((region.span.start, region.span.end)) {
             continue;
@@ -142,7 +159,7 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
             "tags": [1],
         }));
     }
-    output
+    Some(output)
 }
 
 struct ExpandedMapping<'a> {

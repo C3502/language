@@ -205,6 +205,9 @@ pub(crate) fn collect_references(
         if workspace.is_cancelled() {
             break;
         }
+        if workspace.is_desynchronized_path(&path) {
+            return None;
+        }
         if paths_under_stdlib(workspace, &path) {
             continue;
         }

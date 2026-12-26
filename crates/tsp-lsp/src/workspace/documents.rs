@@ -80,6 +80,7 @@ impl Workspace {
             return false;
         };
         let revision = self.next_revision();
+        let existed = self.docs.contains_key(&path);
         if let Some(existing) = self.docs.get_mut(&path) {
             existing.text = Arc::from(text);
             existing.line_index = Arc::new(line_index);
@@ -101,7 +102,11 @@ impl Workspace {
                 },
             );
         }
-        self.invalidate_path(&path);
+        if existed {
+            self.invalidate_overlay_path(&path);
+        } else {
+            self.invalidate_path(&path);
+        }
         self.aliases_by_path
             .entry(path)
             .or_default()
@@ -222,6 +227,10 @@ impl Workspace {
             .get(uri)
             .and_then(|path| self.docs.get(path))
             .is_some_and(|doc| doc.desynchronized)
+    }
+
+    pub(crate) fn is_desynchronized_path(&self, path: &str) -> bool {
+        self.docs.get(path).is_some_and(|doc| doc.desynchronized)
     }
 
     pub(crate) fn mark_desynchronized(&mut self, uri: &str) {

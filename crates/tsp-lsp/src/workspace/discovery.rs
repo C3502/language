@@ -17,6 +17,7 @@ const SCAN_MAX_FILES: usize = 2000;
 pub(crate) struct DiscoveryResult {
     pub files: Vec<String>,
     pub truncated: bool,
+    pub cancelled: bool,
 }
 
 pub(crate) fn discover_tsp_files(
@@ -37,6 +38,7 @@ pub(crate) fn discover_tsp_files_with_info(
     let mut files = Vec::new();
     let mut inspected = 0usize;
     let mut truncated = false;
+    let mut was_cancelled = false;
     for root in roots {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         if !root.is_dir() {
@@ -44,16 +46,24 @@ pub(crate) fn discover_tsp_files_with_info(
         }
         let mut stack = vec![(root, 0usize)];
         while let Some((dir, depth)) = stack.pop() {
-            if inspected >= SCAN_MAX_FILES || cancelled() {
+            if inspected >= SCAN_MAX_FILES {
                 truncated |= inspected >= SCAN_MAX_FILES;
+                break;
+            }
+            if cancelled() {
+                was_cancelled = true;
                 break;
             }
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
             for entry in entries.flatten() {
-                if inspected >= SCAN_MAX_FILES || cancelled() {
+                if inspected >= SCAN_MAX_FILES {
                     truncated |= inspected >= SCAN_MAX_FILES;
+                    break;
+                }
+                if cancelled() {
+                    was_cancelled = true;
                     break;
                 }
                 let file_type = match entry.file_type() {
@@ -92,12 +102,22 @@ pub(crate) fn discover_tsp_files_with_info(
                 }
                 files.push(text);
             }
+            if was_cancelled || inspected >= SCAN_MAX_FILES {
+                break;
+            }
+        }
+        if was_cancelled {
+            break;
         }
     }
     files.sort();
     files.dedup();
     let _ = truncated;
-    DiscoveryResult { files, truncated }
+    DiscoveryResult {
+        files,
+        truncated,
+        cancelled: was_cancelled,
+    }
 }
 
 fn is_tsp_path(path: &Path) -> bool {
@@ -137,5 +157,37 @@ pub(super) fn relative_module_path(base_dir: &Path, target: &str) -> Option<Stri
         Some(joined)
     } else {
         Some(format!("./{joined}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn cancelled_discovery_is_distinct_from_empty_workspace() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tsp-lsp-discovery-cancel-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("directory");
+        std::fs::write(
+            dir.join("one.tsp"),
+            "export function one(): Int { return 1 }\n",
+        )
+        .expect("source");
+        let cancelled = discover_tsp_files_with_info(std::slice::from_ref(&dir), &[], "", || true);
+        assert!(cancelled.cancelled);
+        assert!(cancelled.files.is_empty());
+        let uncancelled =
+            discover_tsp_files_with_info(std::slice::from_ref(&dir), &[], "", || false);
+        assert!(!uncancelled.cancelled);
+        assert_eq!(uncancelled.files.len(), 1);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

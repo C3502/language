@@ -20,6 +20,9 @@ pub fn prepare_rename(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(uri) = uri_param(params) else {
         return Value::Null;
     };
+    if workspace.is_desynchronized(uri) {
+        return Value::Null;
+    }
     let Some(position) = position_param(params) else {
         return Value::Null;
     };
@@ -56,6 +59,11 @@ pub fn rename_with_document_changes(
     let Some(uri) = uri_param(params) else {
         return Ok(Value::Null);
     };
+    if workspace.is_desynchronized(uri) {
+        return Err(
+            "cannot rename a desynchronized document; apply a full-text sync first".to_string(),
+        );
+    }
     let Some(position) = position_param(params) else {
         return Ok(Value::Null);
     };
@@ -64,6 +72,15 @@ pub fn rename_with_document_changes(
     };
     if search.target.is_stdlib {
         return Ok(Value::Null);
+    }
+    for entry in &search.entries {
+        let affected_uri = workspace.uri_for_path(&entry.path, false);
+        if workspace.is_desynchronized(&affected_uri) {
+            return Err(format!(
+                "cannot rename `{}`: affected document `{affected_uri}` is desynchronized",
+                search.target.name
+            ));
+        }
     }
     if workspace.is_cancelled() {
         return Err("rename cancelled".to_string());
@@ -152,43 +169,141 @@ fn validate_conflicts(
             }
         }
 
-        // A local rename can introduce a new binding that captures an outer
-        // binding at an existing use site.  We do not reject a merely
-        // shadowing declaration (which is often intentional), but do reject
-        // when the outer `new_name` symbol is actually referenced in the
-        // lexical span covered by this rename's references.
-        let mut target_bounds: Option<(u32, u32)> = None;
-        for entry in search.entries.iter().filter(|entry| entry.path == path) {
-            let bounds = target_bounds.get_or_insert((entry.start, entry.end));
-            bounds.0 = bounds.0.min(entry.start);
-            bounds.1 = bounds.1.max(entry.end);
-        }
-        if let Some((start, end)) = target_bounds {
-            for (span, symbol_id) in &model.analysis().span_refs {
-                if span.start < start || span.end > end {
-                    continue;
-                }
-                let symbol = model.symbols().symbol(*symbol_id);
-                if symbol.name != new_name || targets.contains(symbol_id) {
-                    continue;
-                }
-                let Some(module) = model
+        // Binding capture is a lexical-scope property, not a property of the
+        // range spanned by references. Inspect the complete scope of the
+        // renamed declaration, including code after its final occurrence.
+        let lexical_targets: Vec<SymbolId> = targets
+            .iter()
+            .copied()
+            .filter(|id| {
+                matches!(
+                    model.symbols().symbol(*id).kind,
+                    tsp_sema::SymbolKind::Variable(_) | tsp_sema::SymbolKind::Parameter
+                )
+            })
+            .collect();
+        let Some(source) = model
+            .sources()
+            .try_get(
+                model
                     .modules()
                     .iter()
-                    .find(|module| module.source_id == span.source)
-                else {
+                    .find(|module| module.path == path)
+                    .map(|module| module.source_id)
+                    .unwrap_or(SourceId(0)),
+            )
+            .map(|source| source.text())
+        else {
+            continue;
+        };
+        let mut scope_bounds = Vec::new();
+        for target in &lexical_targets {
+            let decl = model.symbols().symbol(*target).decl_span;
+            if let Some(bounds) = lexical_scope_bounds(model, source, &path, decl) {
+                if !scope_bounds.contains(&bounds) {
+                    scope_bounds.push(bounds);
+                }
+            }
+        }
+        let source_id = model
+            .modules()
+            .iter()
+            .find(|module| module.path == path)
+            .map(|module| module.source_id)
+            .unwrap_or(SourceId(0));
+        let lexed = tsp_syntax::lex(source_id, source);
+        for &(start, end) in &scope_bounds {
+            for token in &lexed.tokens {
+                if token.kind != TokenKind::Ident
+                    || token.span.start < start
+                    || token.span.start >= end
+                    || source.get(token.span.start as usize..token.span.end as usize)
+                        != Some(new_name)
+                    || text_is_member_property(source, token.span.start)
+                {
+                    continue;
+                }
+                let Some(symbol_id) = model.symbol_at(source_id, token.span.start) else {
                     continue;
                 };
-                if module.path == path {
-                    return Err(format!(
-                        "Cannot rename `{}` to `{new_name}` in `{path}`: the new name would capture an existing binding used in the renamed scope",
-                        search.target.name
-                    ));
+                if targets.contains(&symbol_id) {
+                    continue;
                 }
+                let symbol = model.symbols().symbol(symbol_id);
+                // A nested declaration (and references bound to it) already
+                // shadows the candidate name. Renaming the outer binding does
+                // not change those resolutions, so preserve this harmless
+                // shadowing. Same-scope declarations have already been
+                // rejected above as collisions.
+                if scope_bounds.iter().any(|(scope_start, scope_end)| {
+                    symbol.decl_span.start >= *scope_start && symbol.decl_span.end <= *scope_end
+                }) {
+                    continue;
+                }
+                return Err(format!(
+                    "Cannot rename `{}` to `{new_name}` in `{path}`: an existing reference to `{new_name}` in the renamed lexical scope would be captured and rebound",
+                    search.target.name
+                ));
             }
         }
     }
     Ok(())
+}
+
+/// Returns the byte range of the nearest lexical block (or function body)
+/// that owns `decl`.
+fn lexical_scope_bounds(
+    model: &tsp_sema::SemanticModel,
+    source: &str,
+    path: &str,
+    decl: tsp_diagnostics::Span,
+) -> Option<(u32, u32)> {
+    let lexed = tsp_syntax::lex(SourceId(0), source);
+    let mut stack: Vec<u32> = Vec::new();
+    let mut best: Option<(u32, u32)> = None;
+    for token in &lexed.tokens {
+        match token.kind {
+            TokenKind::LeftBrace => stack.push(token.span.start),
+            TokenKind::RightBrace => {
+                if let Some(start) = stack.pop() {
+                    if start <= decl.start && token.span.end >= decl.end {
+                        let bound = (start, token.span.end);
+                        if best.is_none_or(|current| bound.1 - bound.0 < current.1 - current.0) {
+                            best = Some(bound);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    // Parameters live in the function's braces; the brace scan finds those.
+    // As a defensive fallback, use the sema module's syntax index for a
+    // function whose declaration encloses the target.
+    let module = model.modules().iter().find(|module| module.path == path)?;
+    let index = crate::handlers::ast_index::ModuleIndex::build(&module.ast);
+    index
+        .decls
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.kind,
+                crate::handlers::ast_index::DeclKind::Function(_)
+            ) && entry.full_span.start <= decl.start
+                && entry.full_span.end >= decl.end
+        })
+        .map(|entry| (entry.full_span.start, entry.full_span.end))
+        .min_by_key(|(start, end)| end - start)
+}
+
+fn text_is_member_property(source: &str, start: u32) -> bool {
+    source
+        .get(..start as usize)
+        .map(str::trim_end)
+        .is_some_and(|before| before.ends_with('.') || before.ends_with("?."))
 }
 
 /// Returns whether `name` lexes as one non-keyword TSP identifier.

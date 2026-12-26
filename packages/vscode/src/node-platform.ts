@@ -51,6 +51,15 @@ async function createNodeClient(
   }
 
   const environment = { ...process.env }
+  if (!trusted) {
+    // Restricted Mode must not allow a host-provided Rust binary to replace
+    // the packaged server.  The launcher and rust-server inspect all three
+    // legacy override variables, so remove every one before spawning.
+    for (const variable of LANGUAGE_SERVER_ENVIRONMENT_VARIABLES) {
+      delete environment[variable]
+    }
+    environment.TSP_BUNDLED_ONLY = '1'
+  }
   if (process.versions.electron) {
     environment.ELECTRON_RUN_AS_NODE = '1'
   }

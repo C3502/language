@@ -58,7 +58,6 @@ pub struct LspServer {
     shutdown_requested: bool,
     exit_requested: bool,
     cancelled_requests: BoundedTombstones,
-    cancellation: Arc<AtomicBool>,
 }
 
 impl Default for LspServer {
@@ -82,7 +81,6 @@ impl LspServer {
             shutdown_requested: false,
             exit_requested: false,
             cancelled_requests: BoundedTombstones::default(),
-            cancellation: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -171,19 +169,8 @@ impl LspServer {
                     }
                 }
                 Event::Request(message, token) => {
-                    self.cancellation = Arc::clone(&token);
-                    self.workspace.set_cancellation(Arc::clone(&token));
                     let id = message.get("id").cloned();
-                    let responses = if token.load(Ordering::Relaxed) {
-                        error_response(id.clone(), -32800, "request cancelled")
-                    } else {
-                        let responses = self.handle_message_internal(message, false);
-                        if token.load(Ordering::Relaxed) {
-                            error_response(id.clone(), -32800, "request cancelled")
-                        } else {
-                            responses
-                        }
-                    };
+                    let responses = self.handle_running_request(message, Arc::clone(&token));
                     if let Some(id) = &id {
                         let mut state = tracker.lock().unwrap();
                         state.active.remove(&cancel_key(id));
@@ -205,10 +192,31 @@ impl LspServer {
 
     /// Handles one JSON-RPC message and returns the messages to send back.
     pub fn handle_message(&mut self, message: Value) -> Vec<Value> {
-        self.handle_message_internal(message, true)
+        let id = message.get("id").cloned();
+        let Some(key) = id.as_ref().map(cancel_key) else {
+            return self.dispatch_message(message, None);
+        };
+        if self.cancelled_requests.remove(&key) {
+            return error_response(id, -32800, "request cancelled");
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        self.dispatch_message(message, Some(token))
     }
 
-    fn handle_message_internal(&mut self, message: Value, fresh_cancellation: bool) -> Vec<Value> {
+    fn handle_running_request(&mut self, message: Value, token: Arc<AtomicBool>) -> Vec<Value> {
+        let id = message.get("id").cloned();
+        if token.load(Ordering::Relaxed) {
+            return error_response(id, -32800, "request cancelled");
+        }
+        let responses = self.dispatch_message(message, Some(Arc::clone(&token)));
+        if token.load(Ordering::Relaxed) {
+            error_response(id, -32800, "request cancelled")
+        } else {
+            responses
+        }
+    }
+
+    fn dispatch_message(&mut self, message: Value, token: Option<Arc<AtomicBool>>) -> Vec<Value> {
         let id = message.get("id").cloned();
         let request_key = id.as_ref().map(cancel_key);
         let Some(method) = message.get("method").and_then(Value::as_str) else {
@@ -217,23 +225,76 @@ impl LspServer {
         let method = method.to_string();
         let params = message.get("params").cloned().unwrap_or(Value::Null);
 
-        if method == "$/cancelRequest" {
-            if let Some(cancelled) = params.get("id") {
-                self.cancelled_requests.insert(cancel_key(cancelled));
-                self.cancellation.store(true, Ordering::Relaxed);
+        if self.shutdown_requested {
+            if method == "exit" && request_key.is_none() {
+                self.exit_requested = true;
+                return Vec::new();
+            }
+            if request_key.is_some() {
+                return error_response(id, -32600, "server is shutting down");
             }
             return Vec::new();
         }
-        if let Some(request_key) = &request_key {
-            if self.cancelled_requests.remove(request_key) {
-                return error_response(id, -32800, "request cancelled");
+
+        if method == "$/cancelRequest" {
+            if let Some(cancelled) = params.get("id") {
+                self.cancelled_requests.insert(cancel_key(cancelled));
             }
-            if fresh_cancellation {
-                self.cancellation = Arc::new(AtomicBool::new(false));
+            return Vec::new();
+        }
+        if token.is_some() {
+            if let Some(request_key) = &request_key {
+                if self.cancelled_requests.remove(request_key) {
+                    return error_response(id, -32800, "request cancelled");
+                }
             }
-            self.workspace.set_cancellation(self.cancellation.clone());
         }
 
+        let previous_cancellation = self.workspace.replace_cancellation(token);
+        let responses = self.dispatch_with_guards(id, request_key, method, params);
+        self.workspace.replace_cancellation(previous_cancellation);
+        responses
+    }
+
+    fn dispatch_with_guards(
+        &mut self,
+        id: Option<Value>,
+        request_key: Option<String>,
+        method: String,
+        params: Value,
+    ) -> Vec<Value> {
+        let blocked = self.target_is_desynchronized(&params);
+        if blocked {
+            if matches!(
+                method.as_str(),
+                "textDocument/hover"
+                    | "textDocument/definition"
+                    | "textDocument/typeDefinition"
+                    | "textDocument/references"
+                    | "textDocument/completion"
+                    | "textDocument/signatureHelp"
+                    | "textDocument/inlayHint"
+                    | "textDocument/documentSymbol"
+                    | "textDocument/foldingRange"
+                    | "textDocument/selectionRange"
+                    | "textDocument/documentHighlight"
+                    | "textDocument/documentLink"
+                    | "textDocument/semanticTokens/full"
+                    | "textDocument/semanticTokens/range"
+                    | "textDocument/semanticTokens/full/delta"
+                    | "textDocument/prepareRename"
+                    | "textDocument/codeAction"
+            ) {
+                return respond(id, Value::Null);
+            }
+            if method == "textDocument/rename" {
+                return error_response(
+                    id,
+                    -32602,
+                    "cannot rename a desynchronized document; apply a full-text sync first",
+                );
+            }
+        }
         let responses = match method.as_str() {
             "initialize" => {
                 self.apply_initialize_roots(&params);
@@ -379,9 +440,6 @@ impl LspServer {
         }
         if let Some(request_key) = &request_key {
             self.cancelled_requests.remove(request_key);
-            if fresh_cancellation {
-                self.cancellation.store(false, Ordering::Relaxed);
-            }
         }
         responses
     }
@@ -390,8 +448,15 @@ impl LspServer {
         self.workspace
             .open_uris()
             .iter()
-            .map(|uri| diagnostics::publish_diagnostics(&mut self.workspace, uri))
+            .filter_map(|uri| diagnostics::publish_diagnostics(&mut self.workspace, uri))
             .collect()
+    }
+
+    fn target_is_desynchronized(&self, params: &Value) -> bool {
+        params
+            .pointer("/textDocument/uri")
+            .and_then(Value::as_str)
+            .is_some_and(|uri| self.workspace.is_desynchronized(uri))
     }
 
     /// Records `rootUri` / `workspaceFolders` and probes them for a local
@@ -435,7 +500,9 @@ impl LspServer {
             .pointer("/textDocument/version")
             .and_then(Value::as_i64);
         self.workspace.open_with_version(uri, text, version);
-        vec![diagnostics::publish_diagnostics(&mut self.workspace, uri)]
+        diagnostics::publish_diagnostics(&mut self.workspace, uri)
+            .into_iter()
+            .collect()
     }
 
     fn did_change(&mut self, params: &Value) -> Vec<Value> {
@@ -487,7 +554,9 @@ impl LspServer {
         {
             self.workspace.open_with_version(uri, &text, version);
         }
-        vec![diagnostics::publish_diagnostics(&mut self.workspace, uri)]
+        diagnostics::publish_diagnostics(&mut self.workspace, uri)
+            .into_iter()
+            .collect()
     }
 
     fn did_close(&mut self, params: &Value) -> Vec<Value> {
@@ -522,7 +591,9 @@ impl LspServer {
                 self.workspace.open(uri, text);
             }
         }
-        vec![diagnostics::publish_diagnostics(&mut self.workspace, uri)]
+        diagnostics::publish_diagnostics(&mut self.workspace, uri)
+            .into_iter()
+            .collect()
     }
 
     fn did_change_watched_files(&mut self, params: &Value) -> Vec<Value> {

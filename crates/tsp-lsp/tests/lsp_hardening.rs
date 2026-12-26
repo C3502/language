@@ -14,7 +14,7 @@ use tsp_lsp::position::{path_to_uri, LineIndex, Position};
 use tsp_lsp::protocol::{read_message, write_message};
 use tsp_lsp::LspServer;
 
-use common::{initialize, open, position_in, repo_stdlib};
+use common::{initialize, open, position_at, position_in, repo_stdlib};
 
 fn request(server: &mut LspServer, id: i64, method: &str, params: Value) -> Value {
     server
@@ -398,6 +398,32 @@ fn active_cancel_request_returns_minus_32800_and_server_stays_alive() {
         &mut client_stream,
         &json!({
             "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "tsp://workspace/cancel-diagnostics.tsp",
+                    "version": 1,
+                    "text": "let value = missing\n",
+                },
+            },
+        }),
+    )
+    .expect("didOpen after cancellation");
+    let diagnostics = read_message(&mut client_reader)
+        .expect("diagnostics response")
+        .expect("diagnostics frame");
+    assert_eq!(diagnostics["method"], "textDocument/publishDiagnostics");
+    assert!(
+        diagnostics["params"]["diagnostics"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["code"] == "E2008")),
+        "{diagnostics}"
+    );
+
+    write_message(
+        &mut client_stream,
+        &json!({
+            "jsonrpc": "2.0",
             "id": 3,
             "method": "textDocument/hover",
             "params": {
@@ -440,7 +466,11 @@ fn rename_rejects_same_scope_collision_and_cross_file_rebinding() {
     initialize(&mut server);
     let uri = "tsp://workspace/rename-collision.tsp";
     let source = "function old(): Int { return 1 }\nfunction existing(): Int { return 2 }\n";
-    open(&mut server, uri, source);
+    let diagnostics = open(&mut server, uri, source);
+    assert!(
+        diagnostics.is_empty(),
+        "macro fixture should analyze cleanly: {diagnostics:?}"
+    );
     let response = request(
         &mut server,
         20,
@@ -636,6 +666,56 @@ fn desynchronized_semantic_tokens_and_save_wait_for_full_resync() {
         let response = request(&mut server, id, method, params);
         assert_eq!(response["result"], Value::Null, "{method}: {response}");
     }
+    for (id, method, extra) in [
+        (
+            43,
+            "textDocument/hover",
+            json!({ "position": { "line": 0, "character": 4 } }),
+        ),
+        (
+            44,
+            "textDocument/definition",
+            json!({ "position": { "line": 0, "character": 4 } }),
+        ),
+        (
+            45,
+            "textDocument/completion",
+            json!({ "position": { "line": 0, "character": 4 } }),
+        ),
+    ] {
+        let mut params = json!({ "textDocument": { "uri": uri } });
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        assert_eq!(
+            request(&mut server, id, method, params)["result"],
+            Value::Null
+        );
+    }
+    let rename = request(
+        &mut server,
+        46,
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 4 },
+            "newName": "other",
+        }),
+    );
+    assert_eq!(rename["error"]["code"], -32602);
+    let watched = notify(
+        &mut server,
+        "workspace/didChangeWatchedFiles",
+        json!({
+            "changes": [{ "uri": uri, "type": 2 }]
+        }),
+    );
+    assert!(
+        !watched
+            .iter()
+            .any(|message| message["method"] == "textDocument/publishDiagnostics"),
+        "stale diagnostics: {watched:?}"
+    );
     let save = notify(
         &mut server,
         "textDocument/didSave",
@@ -652,4 +732,282 @@ fn desynchronized_semantic_tokens_and_save_wait_for_full_resync() {
     assert!(save
         .iter()
         .any(|message| message["method"] == "textDocument/publishDiagnostics"));
+}
+
+#[test]
+fn rename_rejects_lexical_capture_but_allows_unused_shadowing() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/rename-capture.tsp";
+    for (id, source, expected_error) in [
+        (
+            60,
+            "const outer: Int = 10\nfunction f(): Int {\n  const inner: Int = 1\n  return outer\n}\n",
+            true,
+        ),
+        (
+            61,
+            "const outer: Int = 10\nfunction f(): Int {\n  const inner: Int = 1\n  return inner + outer\n}\n",
+            true,
+        ),
+        (
+            62,
+            "const outer: Int = 10\nfunction f(): Int {\n  const inner: Int = 1\n  return inner\n}\n",
+            false,
+        ),
+        (
+            63,
+            "const outer: Int = 10\nfunction f(): Int {\n  const inner: Int = 1\n  {\n    const outer: Int = 2\n    return inner\n  }\n}\n",
+            false,
+        ),
+    ] {
+        open(&mut server, uri, source);
+        let response = request(
+            &mut server,
+            id,
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": position_in(source, "const inner", "inner"),
+                "newName": "outer",
+            }),
+        );
+        if expected_error {
+            assert_eq!(response["error"]["code"], -32602, "{response}");
+        } else {
+            assert!(response.get("error").is_none(), "{response}");
+        }
+    }
+}
+
+#[test]
+fn embedded_cancel_request_does_not_clear_following_diagnostics() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    assert!(notify(&mut server, "$/cancelRequest", json!({ "id": 77 }),).is_empty());
+    let messages = notify(
+        &mut server,
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": "tsp://workspace/cancel-embedded.tsp",
+                "version": 1,
+                "text": "let value = missing\n",
+            }
+        }),
+    );
+    assert!(
+        messages.iter().any(|message| {
+            message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["diagnostics"]
+                    .as_array()
+                    .is_some_and(|diagnostics| diagnostics.iter().any(|d| d["code"] == "E2008"))
+        }),
+        "diagnostics were cleared: {messages:?}"
+    );
+}
+
+#[test]
+fn shutdown_rejects_subsequent_requests_and_exit_is_clean() {
+    let mut input = Vec::new();
+    write_message(
+        &mut input,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+    )
+    .unwrap();
+    write_message(
+        &mut input,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null }),
+    )
+    .unwrap();
+    write_message(
+        &mut input,
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "workspace/symbol", "params": { "query": "x" } }),
+    )
+    .unwrap();
+    write_message(&mut input, &json!({ "jsonrpc": "2.0", "method": "exit" })).unwrap();
+    let mut output = Vec::new();
+    assert!(LspServer::new()
+        .run(Cursor::new(input), &mut output)
+        .expect("server run"));
+    let mut reader = Cursor::new(output);
+    let mut responses = Vec::new();
+    while let Some(message) = read_message(&mut reader).unwrap() {
+        responses.push(message);
+    }
+    assert_eq!(responses[1]["result"], Value::Null);
+    assert_eq!(responses[2]["error"]["code"], -32600);
+}
+
+#[test]
+fn narrowed_member_completion_and_hover_use_flow_type() {
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
+    initialize(&mut server);
+    let uri = "tsp://workspace/narrowed.tsp";
+    let source = "class C { length: Int = 1; onlyC: Int = 2 }\nclass D { other: Int = 3 }\nfunction f(x: C | D): Int { if (x instanceof C) { x. } return 1 }\n";
+    open(&mut server, uri, source);
+    let offset = source.find("x. }").unwrap() + 2;
+    let prefix = &source[..offset];
+    let line = prefix.matches('\n').count() as u32;
+    let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
+    let position = json!({
+        "line": line,
+        "character": prefix[line_start..].encode_utf16().count() as u32,
+    });
+    let completion = request(
+        &mut server,
+        70,
+        "textDocument/completion",
+        json!({ "textDocument": { "uri": uri }, "position": position }),
+    );
+    let labels: Vec<_> = completion["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(labels.contains(&"length"), "{labels:?}");
+    assert!(labels.contains(&"onlyC"), "{labels:?}");
+    assert!(
+        !labels.contains(&"other"),
+        "narrowed completion leaked D: {labels:?}"
+    );
+
+    let source = "class C { onlyC: Int = 2 }\nclass D { other: Int = 3 }\nfunction f(x: C | D): Int { if (x instanceof C) { return x.onlyC } return 1 }\n";
+    open(&mut server, uri, source);
+    let use_hover = request(
+        &mut server,
+        71,
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": position_in(source, "return x.onlyC", "x"),
+        }),
+    );
+    let declaration_hover = request(
+        &mut server,
+        72,
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": position_in(source, "function f(x: C | D)", "x"),
+        }),
+    );
+    assert!(use_hover["result"]["contents"]["value"]
+        .as_str()
+        .is_some_and(|text| text.contains("x: C") && !text.contains("C | D")));
+    assert!(declaration_hover["result"]["contents"]["value"]
+        .as_str()
+        .is_some_and(|text| text.contains("x: C | D")));
+}
+
+#[test]
+fn accessor_navigation_uses_read_getter_and_write_setter() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/accessors.tsp";
+    let source = "class Base { get value(): Int { return 1 } set value(v: Int) {} }\nclass Child extends Base { set value(v: Int) {} }\nlet child = Child()\nlet read = child.value\nchild.value = 2\n";
+    open(&mut server, uri, source);
+    let read = request(
+        &mut server,
+        73,
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": position_in(source, "let read = child.value", "value"),
+        }),
+    );
+    let write = request(
+        &mut server,
+        74,
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": position_in(source, "child.value = 2", "value"),
+        }),
+    );
+    assert_eq!(
+        read["result"]["range"]["start"],
+        json!({ "line": 0, "character": 17 }),
+        "{read}"
+    );
+    assert_eq!(
+        write["result"]["range"]["start"],
+        json!({ "line": 1, "character": 31 }),
+        "{write}"
+    );
+}
+
+#[test]
+fn macro_hygiene_locals_are_not_completion_labels() {
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
+    initialize(&mut server);
+    let uri = "tsp://workspace/macro-hygiene-completion.tsp";
+    let source = r#"import { Node } from "std/ast"
+macro probe(body: Node): Node {
+  return quote { { const x: Int = 1; ${body} } }
+}
+@probe
+function seeded(): Int {
+  return 0
+}
+"#;
+    let diagnostics = open(&mut server, uri, source);
+    assert!(
+        diagnostics.is_empty(),
+        "macro fixture should analyze cleanly: {diagnostics:?}"
+    );
+    let position = {
+        let offset = source.find("return 0").expect("return expression") + "return ".len();
+        let prefix = &source[..offset];
+        let line = prefix.matches('\n').count() as u32;
+        let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
+        json!({
+            "line": line,
+            "character": prefix[line_start..].encode_utf16().count() as u32,
+        })
+    };
+    let completion = request(
+        &mut server,
+        75,
+        "textDocument/completion",
+        json!({ "textDocument": { "uri": uri }, "position": position }),
+    );
+    let labels: Vec<_> = completion["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(
+        !labels.is_empty(),
+        "completion should return ordinary labels"
+    );
+    assert!(
+        !labels.iter().any(|label| label.starts_with("__tsp_hyg_")),
+        "synthetic hygiene local leaked into completion: {labels:?}"
+    );
+
+    let authored_uri = "tsp://workspace/authored-hygiene-name.tsp";
+    let authored_source = "const __tsp_hyg_user: Int = 1\n";
+    open(&mut server, authored_uri, authored_source);
+    let authored_completion = request(
+        &mut server,
+        76,
+        "textDocument/completion",
+        json!({
+            "textDocument": { "uri": authored_uri },
+            "position": position_at(authored_source, authored_source.len()),
+        }),
+    );
+    let authored_labels: Vec<_> = authored_completion["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(
+        authored_labels.contains(&"__tsp_hyg_user"),
+        "user-authored reserved-looking names must remain completable: {authored_labels:?}"
+    );
 }

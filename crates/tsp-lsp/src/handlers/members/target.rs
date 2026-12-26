@@ -12,7 +12,7 @@ use tsp_syntax::ast::{
 };
 
 use super::entry::select_overload_entry;
-use super::find::{class_member_head, interface_member_head, select_member};
+use super::find::{class_member_head, interface_member_head, select_member, AccessMode};
 use super::receiver_candidates;
 use crate::handlers::ast_index::{DeclKind, ModuleIndex, ModuleIndexCache};
 
@@ -40,12 +40,34 @@ pub fn resolve_member_target<'a>(
     }
     let site = index.member_at(offset)?;
     let property = site.property.name.as_str();
+    let access_mode = if index.write_spans.contains(&site.property.span) {
+        AccessMode::Write
+    } else {
+        AccessMode::Read
+    };
     let module = model.modules().module(module_id);
     let source_id = module.source_id;
     for (owner, is_static) in receiver_candidates(model, module_id, source_id, site.object) {
         if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
             if let Some(target) = resolve_symbol_target(model, cache, member, None) {
-                return Some(target);
+                let member_module = model
+                    .modules()
+                    .module(model.symbols().symbol(member).module);
+                let member_index = cache.get(member_module.source_id, &member_module.ast);
+                let is_setter = member_index
+                    .decl_by_span(model.symbols().symbol(member).decl_span)
+                    .is_some_and(|entry| {
+                        matches!(
+                            entry.kind,
+                            DeclKind::ClassMember {
+                                member: ClassMember::Setter { .. },
+                                ..
+                            }
+                        )
+                    });
+                if access_mode == AccessMode::Write || !is_setter {
+                    return Some(target);
+                }
             }
         }
         let mut visited = Vec::new();
@@ -56,6 +78,7 @@ pub fn resolve_member_target<'a>(
             property,
             Some(is_static),
             None,
+            access_mode,
             &mut visited,
         ) {
             return Some(target);
@@ -81,7 +104,16 @@ fn resolve_call_target(
         } => resolve_method_target(model, cache, *owner, name, Some(*overload_index)),
         ResolvedCall::OperatorProtocol { protocol, method } => {
             let mut visited = Vec::new();
-            find_member_target_cached(model, cache, *protocol, method, None, Some(0), &mut visited)
+            find_member_target_cached(
+                model,
+                cache,
+                *protocol,
+                method,
+                None,
+                Some(0),
+                AccessMode::Read,
+                &mut visited,
+            )
         }
         ResolvedCall::Constructor { .. } | ResolvedCall::CallableValue => None,
     }
@@ -107,6 +139,7 @@ fn resolve_method_target(
         name,
         None,
         overload_index,
+        AccessMode::Read,
         &mut visited,
     )
 }
@@ -128,6 +161,7 @@ pub(super) fn resolve_symbol_target(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_member_target_cached(
     model: &SemanticModel,
     cache: &ModuleIndexCache,
@@ -135,6 +169,7 @@ fn find_member_target_cached(
     name: &str,
     static_filter: Option<bool>,
     overload_index: Option<usize>,
+    access_mode: AccessMode,
     visited: &mut Vec<SymbolId>,
 ) -> Option<ResolvedMemberTarget> {
     if visited.contains(&owner) {
@@ -146,7 +181,9 @@ fn find_member_target_cached(
     let index = cache.get(module.source_id, &module.ast);
     let entry = index.decl_by_span(owner_symbol.decl_span)?;
     let direct = match &entry.kind {
-        DeclKind::Class(class) => class_member_target(class, name, static_filter, overload_index),
+        DeclKind::Class(class) => {
+            class_member_target(class, name, static_filter, overload_index, access_mode)
+        }
         DeclKind::Interface(interface) => interface_member_target(interface, name, overload_index),
         DeclKind::Enum(enumeration) => enum_member_target(enumeration, name),
         _ => None,
@@ -166,6 +203,7 @@ fn find_member_target_cached(
                 name,
                 static_filter,
                 overload_index,
+                access_mode,
                 visited,
             ) {
                 return Some(target);
@@ -180,6 +218,7 @@ fn class_member_target(
     name: &str,
     static_filter: Option<bool>,
     overload_index: Option<usize>,
+    access_mode: AccessMode,
 ) -> Option<Span> {
     let mut methods = Vec::new();
     for member in &class.members {
@@ -207,6 +246,12 @@ fn class_member_target(
             || static_filter.is_some_and(|want| want != is_static)
             || matches!(member, ClassMember::Method { .. })
         {
+            continue;
+        }
+        if access_mode == AccessMode::Read && matches!(member, ClassMember::Setter { .. }) {
+            continue;
+        }
+        if access_mode == AccessMode::Write && matches!(member, ClassMember::Getter { .. }) {
             continue;
         }
         return Some(member_name.span);
