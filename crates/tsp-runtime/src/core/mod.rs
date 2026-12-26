@@ -9,6 +9,7 @@ pub mod parse;
 pub mod process;
 pub mod regexp;
 pub mod string;
+pub mod timer;
 pub mod unicode;
 
 mod bigint;

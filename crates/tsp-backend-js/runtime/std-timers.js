@@ -1,7 +1,8 @@
 class __TspTimer {
-  constructor(handle, milliseconds) {
+  constructor(handle, milliseconds, callback) {
     this._handle = handle;
     this._milliseconds = milliseconds;
+    this._callback = callback;
     this.active = true;
   }
   dispose() {
@@ -14,6 +15,9 @@ class __TspTimer {
     const delay = __tsp_int_count(milliseconds, "milliseconds");
     if (delay < 0) __tsp_trap("Timer duration must be non-negative");
     this._milliseconds = delay;
+    if (!this.active) return;
+    globalThis.clearTimeout(this._handle);
+    this._handle = globalThis.setTimeout(() => this._callback(), delay);
   }
 }
 
@@ -58,11 +62,12 @@ const __tsp_timer_namespace = {
       });
     }
     let timer;
-    const handle = globalThis.setTimeout(() => {
+    const fire = () => {
       timer.active = false;
       if (typeof task === "function") task();
-    }, delay);
-    timer = new __TspTimer(handle, delay);
+    };
+    const handle = globalThis.setTimeout(() => fire(), delay);
+    timer = new __TspTimer(handle, delay, fire);
     return timer;
   },
   interval(milliseconds, signal) {
@@ -105,6 +110,13 @@ const __tsp_timer_namespace = {
   },
 };
 
+__tsp_timer_namespace.delay = __tsp_timer_namespace.timeout;
+__tsp_timer_namespace.setTimeout = __tsp_timer_namespace.timeout;
+__tsp_timer_namespace.cancel = (timer) => {
+  if (timer !== null && timer !== undefined) timer.dispose();
+};
+__tsp_timer_namespace.clearTimeout = __tsp_timer_namespace.cancel;
+
 class __TspAbortSignal {
   constructor() {
     this.aborted = false;
@@ -122,6 +134,9 @@ class __TspAbortSignal {
         this._listeners.delete(listener);
       },
     };
+  }
+  throwIfAborted() {
+    if (this.aborted) throw this.reason;
   }
   waitAborted() {
     if (this.aborted) return Promise.resolve(this.reason);

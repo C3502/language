@@ -436,6 +436,11 @@ export class AbortSignal {
   onAbort(listener: AbortSignal.Listener): Disposable<void>
 
   /**
+   * Throws the recorded abort reason when cancellation has been requested.
+   */
+  throwIfAborted(): void
+
+  /**
    * Returns a promise that fulfills when the signal is aborted.
    * @returns A promise carrying the recorded reason, or `undefined` when
    * cancellation has no reason.
@@ -533,6 +538,21 @@ export class Timer implements Disposable<void> {
    * @example `using timer = Timer.timeout(100, () => refresh())`
    */
   static timeout(milliseconds: Int, callback: Timer.Callback): Timer
+
+  /**
+   * Schedules a callback to run once after a delay.
+   */
+  static delay(milliseconds: Int, callback: Timer.Callback): Timer
+
+  /**
+   * Alias for `Timer.timeout` that schedules a callback to run once.
+   */
+  static setTimeout(milliseconds: Int, callback: Timer.Callback): Timer
+
+  /**
+   * Cancels a scheduled timer. Cancelling an inactive timer has no effect.
+   */
+  static cancel(timer: Timer): void
 
   /**
    * Attaches a timeout limit to an asynchronous task.

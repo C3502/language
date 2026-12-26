@@ -612,6 +612,18 @@ static void format_value_into(TspValue value, TspStrBuf *buf) {
     case TSP_OBJ_REGEXP:
       tsp_sbuf_append_cstr(buf, "[RegExp]");
       return;
+    case TSP_OBJ_ABORT_CONTROLLER:
+      tsp_sbuf_append_cstr(buf, "[AbortController]");
+      return;
+    case TSP_OBJ_ABORT_SIGNAL:
+      tsp_sbuf_append_cstr(buf, "[AbortSignal]");
+      return;
+    case TSP_OBJ_TIMER:
+      tsp_sbuf_append_cstr(buf, "[Timer]");
+      return;
+    case TSP_OBJ_ABORT_LISTENER:
+      tsp_sbuf_append_cstr(buf, "[AbortListener]");
+      return;
   }
   tsp_sbuf_append_cstr(buf, "[Object]");
 }

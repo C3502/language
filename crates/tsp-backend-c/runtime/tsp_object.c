@@ -472,6 +472,12 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
   if (tsp_is_obj_kind(object_value, TSP_OBJ_PROMISE)) {
     return tsp_get_bound_method(object_value, name);
   }
+  {
+    TspValue member = tsp_undefined();
+    if (tsp_timers_member(object_value, name, &member)) {
+      return member;
+    }
+  }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_REGEXP)) {
     TspRegExp *regexp = (TspRegExp *)object_value.as.obj;
     if (strcmp(name, "source") == 0) return regexp->pattern;
@@ -634,6 +640,13 @@ TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
   if (strcmp(name, "__tsp_dispose_if_present") == 0) {
     if (tsp_is_obj_kind(object_value, TSP_OBJ_GENERATOR)) {
       return tsp_generator_dispose(object_value);
+    }
+    if (tsp_is_obj_kind(object_value, TSP_OBJ_ABORT_CONTROLLER) ||
+        tsp_is_obj_kind(object_value, TSP_OBJ_ABORT_SIGNAL) ||
+        tsp_is_obj_kind(object_value, TSP_OBJ_TIMER) ||
+        tsp_is_obj_kind(object_value, TSP_OBJ_ABORT_LISTENER)) {
+      tsp_timers_dispose(object_value);
+      return tsp_undefined();
     }
     if (tsp_is_obj_kind(object_value, TSP_OBJ_OBJECT)) {
       TspObject *object = (TspObject *)object_value.as.obj;

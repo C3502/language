@@ -75,6 +75,11 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ),
     ("tsp_math.c", include_str!("../../runtime/tsp_math.c")),
     ("tsp_process.c", include_str!("../../runtime/tsp_process.c")),
+    ("tsp_timers.c", include_str!("../../runtime/tsp_timers.c")),
+    (
+        "tsp_timers_builtin.c",
+        include_str!("../../runtime/tsp_timers_builtin.c"),
+    ),
     (
         "tsp_encoding.c",
         include_str!("../../runtime/tsp_encoding.c"),

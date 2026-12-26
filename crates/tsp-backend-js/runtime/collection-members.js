@@ -180,6 +180,17 @@ function __tsp_set_member(set, key) {
 
 function __tsp_regexp_member(regexp, key) {
   if (key === "lastIndex") return BigInt(regexp.lastIndex);
+  if (key === "source") return regexp.source;
+  if (key === "flags") return regexp.flags;
+  if (key === "global") return regexp.global;
+  if (key === "ignoreCase") return regexp.ignoreCase;
+  if (key === "multiline") return regexp.multiline;
+  if (key === "dotAll") return regexp.dotAll;
+  if (key === "sticky") return regexp.sticky;
+  if (key === "unicode") return regexp.unicode;
+  if (key === "test") {
+    return (text) => regexp.test(text);
+  }
   if (key === "exec") {
     return (text) => {
       const result = regexp.exec(text);

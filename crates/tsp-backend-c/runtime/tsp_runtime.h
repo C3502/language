@@ -55,7 +55,11 @@ typedef enum {
   TSP_OBJ_REACTION,
   TSP_OBJ_GENERATOR,
   TSP_OBJ_DATE,
-  TSP_OBJ_REGEXP
+  TSP_OBJ_REGEXP,
+  TSP_OBJ_ABORT_CONTROLLER,
+  TSP_OBJ_ABORT_SIGNAL,
+  TSP_OBJ_TIMER,
+  TSP_OBJ_ABORT_LISTENER
 } TspObjKind;
 
 typedef struct TspHeader TspHeader;
@@ -582,8 +586,11 @@ TspValue tsp_call_regexp_builtin(const char *name, uint32_t argc, TspValue *args
 TspValue tsp_promise_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_call_promise_method(TspValue receiver, const char *method,
                                  uint32_t argc, TspValue *args);
+TspValue tsp_promise_pending(void);
 TspValue tsp_promise_resolved(TspValue value);
 TspValue tsp_promise_rejected(TspValue reason);
+void tsp_promise_fulfill(TspValue promise, TspValue value);
+void tsp_promise_reject_with(TspValue promise, TspValue reason);
 TspValue tsp_async_return(TspValue value);
 void tsp_drain_microtasks(void);
 int tsp_finish_program(void);
@@ -592,6 +599,53 @@ int tsp_finish_program(void);
 void tsp_process_set_arguments(int argc, char **argv);
 bool tsp_process_builtin(const char *name, uint32_t argc, TspValue *args,
                          TspValue *out);
+
+/* Cooperative aborts and monotonic timers. */
+typedef struct TspAbortSignal TspAbortSignal;
+typedef struct TspTimer TspTimer;
+typedef struct TspAbortListener {
+  TspHeader header;
+  TspValue callback;
+  TspValue promise;
+  TspTimer *timer;
+  TspAbortSignal *signal;
+  TspAbortSignal *target;
+  struct TspAbortListener *next;
+  bool active;
+} TspAbortListener;
+struct TspTimer {
+  TspHeader header;
+  TspValue callback;
+  TspValue promise;
+  TspValue abort_reason;
+  TspAbortSignal *signal;
+  TspAbortListener *listener;
+  TspTimer *next;
+  uint64_t deadline_ms;
+  uint64_t delay_ms;
+  uint64_t sequence;
+  uint8_t kind;
+  bool active;
+};
+struct TspAbortSignal {
+  TspHeader header;
+  TspValue reason;
+  TspAbortListener *listeners_head;
+  TspAbortListener *listeners_tail;
+  bool aborted;
+};
+typedef struct TspAbortController {
+  TspHeader header;
+  TspAbortSignal *signal;
+} TspAbortController;
+
+void tsp_timers_init(void);
+TspValue tsp_timers_builtin(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_timers_method(TspValue receiver, const char *name, uint32_t argc,
+                           TspValue *args);
+bool tsp_timers_member(TspValue receiver, const char *name, TspValue *out);
+bool tsp_timers_step(void);
+void tsp_timers_dispose(TspValue receiver);
 
 /* Math, encoding, and date standard library modules. */
 bool tsp_math_builtin(const char *name, uint32_t argc, TspValue *args,

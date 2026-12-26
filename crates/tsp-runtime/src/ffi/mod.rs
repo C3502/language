@@ -18,6 +18,7 @@ mod parse;
 mod process;
 mod regexp;
 mod string;
+mod timer;
 
 type Bytes = TspRtBytes;
 const OK: TspRtStatus = TspRtStatus::Ok;

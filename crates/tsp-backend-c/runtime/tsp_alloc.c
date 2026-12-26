@@ -274,6 +274,56 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
       tsp_gc_worklist_value(work, regexp->flags);
       break;
     }
+    case TSP_OBJ_ABORT_CONTROLLER: {
+      TspAbortController *controller = (TspAbortController *)header;
+      if (controller->signal != NULL) {
+        tsp_gc_worklist_push(work, &controller->signal->header);
+      }
+      break;
+    }
+    case TSP_OBJ_ABORT_SIGNAL: {
+      TspAbortSignal *signal = (TspAbortSignal *)header;
+      tsp_gc_worklist_value(work, signal->reason);
+      for (TspAbortListener *node = signal->listeners_head; node != NULL;
+           node = node->next) {
+        tsp_gc_worklist_push(work, &node->header);
+      }
+      break;
+    }
+    case TSP_OBJ_TIMER: {
+      TspTimer *timer = (TspTimer *)header;
+      tsp_gc_worklist_value(work, timer->callback);
+      tsp_gc_worklist_value(work, timer->promise);
+      tsp_gc_worklist_value(work, timer->abort_reason);
+      if (timer->signal != NULL) {
+        tsp_gc_worklist_push(work, &timer->signal->header);
+      }
+      if (timer->listener != NULL) {
+        tsp_gc_worklist_push(work, &timer->listener->header);
+      }
+      if (timer->next != NULL) {
+        tsp_gc_worklist_push(work, &timer->next->header);
+      }
+      break;
+    }
+    case TSP_OBJ_ABORT_LISTENER: {
+      TspAbortListener *listener = (TspAbortListener *)header;
+      tsp_gc_worklist_value(work, listener->callback);
+      tsp_gc_worklist_value(work, listener->promise);
+      if (listener->timer != NULL) {
+        tsp_gc_worklist_push(work, &listener->timer->header);
+      }
+      if (listener->signal != NULL) {
+        tsp_gc_worklist_push(work, &listener->signal->header);
+      }
+      if (listener->target != NULL) {
+        tsp_gc_worklist_push(work, &listener->target->header);
+      }
+      if (listener->next != NULL) {
+        tsp_gc_worklist_push(work, &listener->next->header);
+      }
+      break;
+    }
   }
 }
 

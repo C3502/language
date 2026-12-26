@@ -166,6 +166,11 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
       return out;
     }
   }
+  if (strncmp(name, "Timer", 5u) == 0 ||
+      strncmp(name, "AbortController", 15u) == 0 ||
+      strncmp(name, "AbortSignal", 11u) == 0) {
+    return tsp_timers_builtin(name, argc, args);
+  }
   if (strncmp(name, "Base64.", 7u) == 0 ||
       strncmp(name, "TextEncoding.", 13u) == 0) {
     return tsp_encoding_builtin(name, argc, args);
@@ -373,6 +378,12 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_PROMISE)) {
     return tsp_call_promise_method(object, name, argc, args);
+  }
+  if (tsp_is_obj_kind(object, TSP_OBJ_ABORT_CONTROLLER) ||
+      tsp_is_obj_kind(object, TSP_OBJ_ABORT_SIGNAL) ||
+      tsp_is_obj_kind(object, TSP_OBJ_TIMER) ||
+      tsp_is_obj_kind(object, TSP_OBJ_ABORT_LISTENER)) {
+    return tsp_timers_method(object, name, argc, args);
   }
   if (tsp_is_obj_kind(object, TSP_OBJ_REGEXP)) {
     return tsp_regexp_method(object, name, argc, args);

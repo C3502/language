@@ -2527,6 +2527,137 @@ main()
 }
 
 #[test]
+fn promise_combinators_and_settle_mode_parity() {
+    assert_js_native_parity(
+        r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise, SettleMode } from "std/async"
+
+async function main(): Promise<void, Error> {
+  const deferred = Promise.withResolvers<Int, Error>()
+  deferred.resolve(7)
+  Console.info((await deferred.promise).toString())
+  Console.info((await Promise.race<Int>([3, 4])).toString())
+  const good: Promise<Int, Error> = Promise.resolve(9)
+  const bad: Promise<Int, Error> = Promise.reject(Error("x"))
+  Console.info((await Promise.any<Promise<Int, Error>>([bad, good])).toString())
+  try {
+    const fail: Promise<Int, Error> = Promise.reject(Error("bad"))
+    const one: Promise<Int, Error> = Promise.resolve(1)
+    await Promise.all<Promise<Int, Error>, void>([one, fail], SettleMode.FailFast)
+  } catch (error) {
+    Console.info("failfast")
+  }
+  const two: Promise<Int, Error> = Promise.resolve(2)
+  const no: Promise<Int, Error> = Promise.reject(Error("no"))
+  const settled = await Promise.all<Promise<Int, Error>, void>(
+    [two, no],
+    SettleMode.AllSettled
+  )
+  for (const item of settled) {
+    Console.info(match (item) {
+      Promise.SettledResult.Fulfilled(value) => "ok:" + value.toString(),
+      Promise.SettledResult.Rejected(reason) => "err:" + reason.toString()
+    })
+  }
+}
+
+main()
+"#,
+    );
+}
+
+#[test]
+fn regexp_literals_and_methods_parity() {
+    assert_js_native_parity(
+        r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { Promise } from "std/async"
+import { IteratorResult } from "std/collections"
+
+async function main(): Promise<void, Error> {
+  const literal = /foo([0-9]+)/i
+  Console.info(literal.test("FOO7").toString())
+  const re = await RegExp.parse("foo(\\d+)", "i")
+  Console.info(re.source)
+  Console.info(re.flags)
+  Console.info(re.toString())
+  Console.info(re.test("FOO42").toString())
+  const hit = re.exec("FOO42")
+  Console.info((hit != undefined).toString())
+  Console.info(RegExp.escape("a.b+c"))
+  const text: String = "foo7"
+  Console.info(text.match(re) == undefined ? "none" : "matched")
+  const global = await RegExp.parse("foo([0-9]+)", "gi")
+  const step = text.matchAll(global).next()
+  Console.info(match (step) {
+    IteratorResult.Yield(_) => "matched",
+    IteratorResult.Done(_) => "none"
+  })
+}
+
+main()
+"#,
+    );
+}
+
+#[test]
+fn abort_controller_and_signal_parity() {
+    assert_js_native_parity(
+        r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { AbortController, AbortSignal, Promise } from "std/async"
+
+async function main(): Promise<void, Error> {
+  const controller = new AbortController()
+  Console.info(controller.signal.aborted.toString())
+  const handle = controller.signal.onAbort((_reason: Error | undefined): void => Console.info("aborted"))
+  controller.abort(Error("stop"))
+  Console.info(controller.signal.aborted.toString())
+  try {
+    controller.signal.throwIfAborted()
+  } catch (_error) {
+    Console.info("thrown")
+  }
+  handle.dispose()
+  Console.info(AbortSignal.abort().aborted.toString())
+}
+
+main()
+"#,
+    );
+}
+
+#[test]
+fn timer_sleep_and_abort_parity() {
+    assert_js_native_parity(
+        r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { AbortController, Promise, Timer } from "std/async"
+
+async function main(): Promise<void, Error> {
+  await Timer.sleep(10)
+  Console.info("slept")
+  const controller = new AbortController()
+  controller.abort(Error("cancelled"))
+  try {
+    await Timer.sleep(500, controller.signal)
+    Console.info("unexpected")
+  } catch (_error) {
+    Console.info("aborted")
+  }
+}
+
+main()
+"#,
+    );
+}
+
+#[test]
 fn math_stdlib_parity() {
     let source = r#"
 import { Console } from "std/process"

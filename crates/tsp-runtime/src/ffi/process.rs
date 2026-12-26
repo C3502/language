@@ -59,3 +59,9 @@ pub extern "C" fn tsp_rt_process_flush_stderr() -> TspRtStatus {
         TspRtStatus::InvalidArgument
     }
 }
+
+/// Terminates the current process after its caller flushes standard streams.
+#[no_mangle]
+pub extern "C" fn tsp_rt_process_exit(code: i32) -> ! {
+    process::exit(code)
+}

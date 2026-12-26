@@ -42,6 +42,11 @@ pub enum TspObjKind {
     TSP_OBJ_REACTION = 15,
     TSP_OBJ_GENERATOR = 16,
     TSP_OBJ_DATE = 17,
+    TSP_OBJ_REGEXP = 18,
+    TSP_OBJ_ABORT_CONTROLLER = 19,
+    TSP_OBJ_ABORT_SIGNAL = 20,
+    TSP_OBJ_TIMER = 21,
+    TSP_OBJ_ABORT_LISTENER = 22,
 }
 
 /// Status returned by the Rust-backed `tsp_rt_*` C entry points.

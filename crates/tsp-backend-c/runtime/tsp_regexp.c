@@ -100,11 +100,43 @@ static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
   return roots[0];
 }
 
+TspValue tsp_regexp_match_all(TspRegExp *regexp, TspString *input) {
+  if (!tsp_regexp_is_global(regexp)) {
+    tsp_trap("String.matchAll expects a global RegExp");
+  }
+  TspValue roots[2] = {tsp_undefined(), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  roots[0] = tsp_array_new(0u, NULL);
+  int64_t saved_index = regexp->last_index;
+  regexp->last_index = 0;
+  for (;;) {
+    TspValue match = tsp_regexp_exec_at(regexp, input, true);
+    if (match.tag == TSP_VAL_UNDEFINED) break;
+    tsp_array_push(roots[0], match);
+  }
+  regexp->last_index = saved_index;
+  roots[1] = tsp_iterator_new(roots[0]);
+  TspValue result = roots[1];
+  tsp_gc_pop_roots(&frame);
+  return result;
+}
+
 TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t argc,
                            TspValue *args) {
   TspRegExp *regexp = (TspRegExp *)receiver.as.obj;
   if (strcmp(name, "toString") == 0) {
-    return tsp_str_from_cstr("/");
+    TspValue roots[4] = {
+        tsp_str_from_cstr("/"), regexp->pattern, tsp_str_from_cstr("/"),
+        regexp->flags};
+    TspRootFrame frame;
+    tsp_gc_push_roots(&frame, roots, 4);
+    roots[0] = tsp_str_concat(roots[0], roots[1]);
+    roots[0] = tsp_str_concat(roots[0], roots[2]);
+    roots[0] = tsp_str_concat(roots[0], roots[3]);
+    TspValue result = roots[0];
+    tsp_gc_pop_roots(&frame);
+    return result;
   }
   if (strcmp(name, "exec") == 0 || strcmp(name, "test") == 0) {
     if (argc == 0 || !tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
