@@ -50,11 +50,13 @@ TspValue tsp_std_error_new(const char *name, const char *message) {
   error->cause = tsp_undefined();
   size_t name_len = strlen(name);
   size_t message_len = strlen(message);
-  size_t stack_len = name_len + (message_len > 0 ? message_len + 2u : 0u);
+  size_t stack_len =
+      tsp_size_add(name_len, message_len > 0 ? tsp_size_add(message_len, 2u) : 0u);
   if (stack_len == 0) {
     roots[3] = tsp_str_from_cstr("Error");
   } else {
-    char *stack_text = (char *)tsp_buf_alloc_atomic(stack_len + 1u);
+    char *stack_text =
+        (char *)tsp_buf_alloc_atomic(tsp_size_add(stack_len, 1u));
     if (stack_text == NULL) {
       tsp_trap("out of memory");
     }
@@ -80,7 +82,8 @@ TspValue tsp_std_error_create(uint32_t argc, TspValue *args) {
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 2);
   TspString *text = (TspString *)roots[0].as.obj;
-  char *copy = (char *)tsp_buf_alloc_atomic(text->byte_len + 1u);
+  char *copy =
+      (char *)tsp_buf_alloc_atomic(tsp_size_add(text->byte_len, 1u));
   if (copy == NULL) {
     tsp_trap("out of memory");
   }

@@ -5,17 +5,26 @@
 //! the workspace `target/` lock, so invoking Cargo against that same directory
 //! would deadlock waiting for the parent process.
 
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::driver::{hash_bytes, TempDirGuard};
 
-static RUNTIME_LIB: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    target_triple: Option<String>,
+    profile: String,
+    env_override: Option<PathBuf>,
+    workspace_fingerprint: String,
+}
+
+static RUNTIME_LIB: OnceLock<Mutex<HashMap<CacheKey, PathBuf>>> = OnceLock::new();
 
 fn runtime_library_names() -> &'static [&'static str] {
     if cfg!(target_os = "windows") {
@@ -103,6 +112,21 @@ fn hash_file(hash: &mut u64, path: &Path, name: &Path) -> Result<(), String> {
 }
 
 fn hash_sources(hash: &mut u64, root: &Path, directory: &Path) -> Result<(), String> {
+    let mut visited = HashSet::new();
+    hash_sources_visited(hash, root, directory, &mut visited)
+}
+
+fn hash_sources_visited(
+    hash: &mut u64,
+    root: &Path,
+    directory: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
+    let canonical = fs::canonicalize(directory)
+        .map_err(|error| format!("failed to resolve {}: {error}", directory.display()))?;
+    if !visited.insert(canonical) {
+        return Ok(());
+    }
     let mut entries = fs::read_dir(directory)
         .and_then(|entries| {
             entries
@@ -113,7 +137,7 @@ fn hash_sources(hash: &mut u64, root: &Path, directory: &Path) -> Result<(), Str
     entries.sort_unstable();
     for path in entries {
         if path.is_dir() {
-            hash_sources(hash, root, &path)?;
+            hash_sources_visited(hash, root, &path, visited)?;
         } else {
             // Include non-Rust inputs too (e.g. include_bytes! data).
             hash_file(hash, &path, path.strip_prefix(root).unwrap_or(&path))?;
@@ -358,15 +382,52 @@ fn resolve_runtime_lib(rust_target: Option<&str>) -> Result<PathBuf, String> {
     )
 }
 
+fn workspace_fingerprint() -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    if let Some(workspace) = find_workspace_root() {
+        hash_part(&mut hash, workspace.as_os_str().as_encoded_bytes());
+        for name in ["Cargo.toml", "Cargo.lock"] {
+            let _ = hash_file(&mut hash, &workspace.join(name), Path::new(name));
+        }
+        let _ = hash_sources(
+            &mut hash,
+            &workspace,
+            &workspace.join("crates/tsp-runtime/src"),
+        );
+    }
+    format!("{hash:016x}")
+}
+
+fn cache_key(rust_target: Option<&str>) -> CacheKey {
+    let target = env::var_os("CARGO_BUILD_TARGET")
+        .filter(|target| !target.is_empty())
+        .map(|target| target.to_string_lossy().into_owned())
+        .or_else(|| rust_target.map(str::to_owned));
+    CacheKey {
+        target_triple: target,
+        profile: "runtime-release".to_owned(),
+        env_override: env_override(),
+        workspace_fingerprint: workspace_fingerprint(),
+    }
+}
+
 /// Returns the cache-aware path to `libtsp_runtime.a` (or Windows equivalent).
 ///
-/// The result is computed once per process.  A nested Cargo build always uses
-/// an isolated target directory so it cannot deadlock against a parent
-/// `cargo test` invocation holding the workspace target lock.
+/// Results are keyed by target/profile/environment/workspace fingerprint. A
+/// nested Cargo build always uses an isolated target directory so it cannot
+/// deadlock against a parent `cargo test` invocation holding the workspace lock.
 pub(crate) fn locate_or_build_runtime_lib(rust_target: Option<&str>) -> Result<PathBuf, String> {
-    RUNTIME_LIB
-        .get_or_init(|| resolve_runtime_lib(rust_target))
-        .clone()
+    let key = cache_key(rust_target);
+    let cache = RUNTIME_LIB.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(path) = cache.lock().expect("runtime cache poisoned").get(&key) {
+        return Ok(path.clone());
+    }
+    let result = resolve_runtime_lib(rust_target)?;
+    cache
+        .lock()
+        .expect("runtime cache poisoned")
+        .insert(key, result.clone());
+    Ok(result)
 }
 
 #[cfg(test)]

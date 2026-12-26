@@ -21,7 +21,7 @@ typedef struct {
 } TspU16Buffer;
 
 static void tsp_u16_reserve(TspU16Buffer *buffer, size_t extra) {
-  size_t needed = buffer->length + extra;
+  size_t needed = tsp_size_add(buffer->length, extra);
   if (needed <= buffer->capacity) {
     return;
   }
@@ -30,10 +30,11 @@ static void tsp_u16_reserve(TspU16Buffer *buffer, size_t extra) {
     if (next > SIZE_MAX / 2u) {
       tsp_trap("string is too large");
     }
-    next *= 2u;
+    next = tsp_size_mul(next, 2u);
   }
   uint16_t *grown =
-      (uint16_t *)tsp_buf_realloc_atomic(buffer->units, next * sizeof(uint16_t));
+      (uint16_t *)tsp_buf_realloc_atomic(
+          buffer->units, tsp_size_mul(next, sizeof(uint16_t)));
   if (grown == NULL) {
     tsp_trap("out of memory");
   }
@@ -184,7 +185,8 @@ static size_t tsp_utf16_encode(const uint16_t *units, size_t count,
 static TspValue tsp_str_alloc_units(const uint16_t *units, size_t count) {
   size_t byte_len = tsp_utf16_encoded_size(units, count);
   TspString *string =
-      (TspString *)tsp_alloc(sizeof(TspString) + byte_len + 1u);
+      (TspString *)tsp_alloc(
+          tsp_size_add(tsp_size_add(sizeof(TspString), byte_len), 1u));
   tsp_gc_account_bytes(byte_len);
   string->header.kind = TSP_OBJ_STRING;
   string->header.type_id = 0;

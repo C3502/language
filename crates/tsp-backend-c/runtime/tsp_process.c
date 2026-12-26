@@ -74,8 +74,13 @@ static bool tsp_process_builtin(const char *name, uint32_t argc, TspValue *args,
   if (strcmp(name, "Process.exit") == 0) {
     tsp_rt_process_flush_stdout();
     tsp_rt_process_flush_stderr();
-    int32_t code = argc > 0 && args[0].tag == TSP_VAL_INT
-                       ? (int32_t)args[0].as.i : 0;
+    int32_t code = 0;
+    if (argc > 0 && args[0].tag == TSP_VAL_INT) {
+      if (args[0].as.i < INT32_MIN || args[0].as.i > INT32_MAX) {
+        tsp_trap("Process.exit code is outside the int32 range");
+      }
+      code = (int32_t)args[0].as.i;
+    }
     tsp_rt_process_exit(code);
   }
   return false;

@@ -59,6 +59,7 @@ pub enum TspRtStatus {
     InvalidUtf8 = 3,
     InvalidBase64 = 4,
     OutOfRange = 5,
+    IoError = 6,
 }
 
 /// Ownership-transferring byte buffer returned by Rust.

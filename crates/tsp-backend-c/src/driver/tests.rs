@@ -15,6 +15,14 @@ fn split_command_spec_handles_multiple_words_and_quotes() {
         split_command_spec("'ccache' \"clang -wrapper\""),
         ["ccache", "clang -wrapper"]
     );
+    assert_eq!(
+        split_command_spec(r#"ccache clang\ wrapper"#),
+        ["ccache", "clang wrapper"]
+    );
+    assert_eq!(
+        split_command_spec(r#""clang \"wrapped\"""#),
+        [r#"clang "wrapped""#]
+    );
     assert!(split_command_spec("   ").is_empty());
     assert_eq!(Compiler::from_spec("   "), None);
     let compiler = Compiler::from_spec("ccache clang").expect("compiler spec");
@@ -121,7 +129,15 @@ fn windows_link_flags_follow_the_compiler_target() {
     assert!(link("x86_64-w64-windows-gnu", true).ends_with(&["-Wl,--gc-sections".into()]));
     assert_eq!(
         LinkerFlavor::WindowsGnu.rust_target("x86_64-w64-mingw32"),
-        Some("x86_64-pc-windows-gnu")
+        Some("x86_64-pc-windows-gnu".to_owned())
+    );
+    assert_eq!(
+        LinkerFlavor::Elf.rust_target("aarch64-linux-gnu"),
+        Some("aarch64-unknown-linux-gnu".to_owned())
+    );
+    assert_eq!(
+        LinkerFlavor::Darwin.rust_target("x86_64-apple-darwin"),
+        Some("x86_64-apple-darwin".to_owned())
     );
 }
 

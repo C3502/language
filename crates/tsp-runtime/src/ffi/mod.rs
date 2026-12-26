@@ -345,14 +345,17 @@ pub extern "C" fn tsp_rt_float_min_value() -> f64 {
     float_fmt::MIN_VALUE
 }
 
-unsafe fn float_output(result: Result<String, FloatFormatError>, out: *mut Bytes) -> TspRtStatus {
+unsafe fn float_output<F>(out: *mut Bytes, operation: F) -> TspRtStatus
+where
+    F: FnOnce() -> Result<String, FloatFormatError>,
+{
     if out.is_null() {
         return TspRtStatus::InvalidArgument;
     }
     // SAFETY: checked non-null above.
     let output = unsafe { &mut *out };
     *output = empty_bytes();
-    match result {
+    match operation() {
         Ok(text) => finish_bytes(text.into_bytes(), output),
         Err(error) => float_status(error),
     }
@@ -362,7 +365,7 @@ unsafe fn float_output(result: Result<String, FloatFormatError>, out: *mut Bytes
 /// `out` must be writable and later released with `tsp_rt_free_bytes`.
 #[no_mangle]
 pub unsafe extern "C" fn tsp_rt_float_to_string(value: f64, out: *mut Bytes) -> TspRtStatus {
-    unsafe { float_output(Ok(float_fmt::to_string(value)), out) }
+    unsafe { float_output(out, || Ok(float_fmt::to_string(value))) }
 }
 
 /// # Safety
@@ -373,12 +376,15 @@ pub unsafe extern "C" fn tsp_rt_float_to_radix(
     radix: i32,
     out: *mut Bytes,
 ) -> TspRtStatus {
-    let result = if !(2..=36).contains(&radix) {
-        Err(FloatFormatError::RadixOutOfRange)
-    } else {
-        float_fmt::to_string_radix(value, radix as u32)
-    };
-    unsafe { float_output(result, out) }
+    unsafe {
+        float_output(out, || {
+            if !(2..=36).contains(&radix) {
+                Err(FloatFormatError::RadixOutOfRange)
+            } else {
+                float_fmt::to_string_radix(value, radix as u32)
+            }
+        })
+    }
 }
 
 /// # Safety
@@ -389,12 +395,15 @@ pub unsafe extern "C" fn tsp_rt_float_to_fixed(
     digits: i32,
     out: *mut Bytes,
 ) -> TspRtStatus {
-    let result = if !(0..=100).contains(&digits) {
-        Err(FloatFormatError::DigitsOutOfRange)
-    } else {
-        float_fmt::to_fixed(value, digits as u32)
-    };
-    unsafe { float_output(result, out) }
+    unsafe {
+        float_output(out, || {
+            if !(0..=100).contains(&digits) {
+                Err(FloatFormatError::DigitsOutOfRange)
+            } else {
+                float_fmt::to_fixed(value, digits as u32)
+            }
+        })
+    }
 }
 
 /// # Safety
@@ -405,14 +414,17 @@ pub unsafe extern "C" fn tsp_rt_float_to_exponential(
     fraction_digits: i32,
     out: *mut Bytes,
 ) -> TspRtStatus {
-    let result = if fraction_digits == -1 {
-        float_fmt::to_exponential(value, None)
-    } else if (0..=100).contains(&fraction_digits) {
-        float_fmt::to_exponential(value, Some(fraction_digits as u32))
-    } else {
-        Err(FloatFormatError::DigitsOutOfRange)
-    };
-    unsafe { float_output(result, out) }
+    unsafe {
+        float_output(out, || {
+            if fraction_digits == -1 {
+                float_fmt::to_exponential(value, None)
+            } else if (0..=100).contains(&fraction_digits) {
+                float_fmt::to_exponential(value, Some(fraction_digits as u32))
+            } else {
+                Err(FloatFormatError::DigitsOutOfRange)
+            }
+        })
+    }
 }
 
 /// # Safety
@@ -423,14 +435,17 @@ pub unsafe extern "C" fn tsp_rt_float_to_precision(
     precision: i32,
     out: *mut Bytes,
 ) -> TspRtStatus {
-    let result = if precision == -1 {
-        float_fmt::to_precision(value, None)
-    } else if (1..=100).contains(&precision) {
-        float_fmt::to_precision(value, Some(precision as u32))
-    } else {
-        Err(FloatFormatError::PrecisionOutOfRange)
-    };
-    unsafe { float_output(result, out) }
+    unsafe {
+        float_output(out, || {
+            if precision == -1 {
+                float_fmt::to_precision(value, None)
+            } else if (1..=100).contains(&precision) {
+                float_fmt::to_precision(value, Some(precision as u32))
+            } else {
+                Err(FloatFormatError::PrecisionOutOfRange)
+            }
+        })
+    }
 }
 
 /// # Safety

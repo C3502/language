@@ -15,7 +15,8 @@ typedef enum {
   TSP_RT_ALLOCATION_FAILED = 2,
   TSP_RT_INVALID_UTF8 = 3,
   TSP_RT_INVALID_BASE64 = 4,
-  TSP_RT_OUT_OF_RANGE = 5
+  TSP_RT_OUT_OF_RANGE = 5,
+  TSP_RT_IO_ERROR = 6
 } TspRtStatus;
 
 typedef struct {
@@ -172,6 +173,7 @@ _Static_assert(TSP_GENERATOR_DISPOSED == 4, "TspGeneratorStatus discriminant");
 _Static_assert(TSP_PROMISE_REJECTED == 2, "TspPromiseState discriminant");
 _Static_assert(TSP_REACTION_AWAIT == 5, "TspReactionKind discriminant");
 _Static_assert(TSP_RT_OUT_OF_RANGE == 5, "TspRtStatus discriminant");
+_Static_assert(TSP_RT_IO_ERROR == 6, "TspRtStatus discriminant");
 _Static_assert(sizeof(TspValTag) == 4, "TspValTag size");
 _Static_assert(sizeof(TspTag) == 4, "TspTag size");
 _Static_assert(sizeof(TspObjKind) == 4, "TspObjKind size");

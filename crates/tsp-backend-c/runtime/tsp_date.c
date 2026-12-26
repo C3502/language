@@ -179,8 +179,10 @@ static TspValue tsp_date_parse_call(uint32_t argc, TspValue *args) {
       tsp_date_host_local_to_utc, &millis);
   if (status != TSP_RT_OK) {
     static const char prefix[] = "Date.parse: invalid date \"";
-    size_t message_len = sizeof prefix - 1u + string->byte_len + 1u;
-    char *message = (char *)tsp_buf_alloc_atomic(message_len + 1u);
+    size_t message_len =
+        tsp_size_add(tsp_size_add(sizeof prefix - 1u, string->byte_len), 1u);
+    char *message =
+        (char *)tsp_buf_alloc_atomic(tsp_size_add(message_len, 1u));
     if (message == NULL) tsp_trap("out of memory");
     memcpy(message, prefix, sizeof prefix - 1u);
     memcpy(message + sizeof prefix - 1u, string->bytes, string->byte_len);

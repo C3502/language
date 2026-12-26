@@ -1,5 +1,7 @@
 use std::ptr;
 
+use super::process::tsp_rt_process_env;
+use super::string::{tsp_rt_str_repeat, tsp_rt_str_split};
 use super::*;
 
 fn decode(bytes: TspRtBytes) -> Vec<u8> {
@@ -42,6 +44,30 @@ fn base64_ffi_validates_outputs_and_inputs() {
         unsafe { tsp_rt_encoding_base64_decode(invalid.as_ptr(), invalid.len(), 0, &mut bytes) };
     assert_eq!(status, TspRtStatus::InvalidBase64);
     assert!(bytes.data.is_null());
+}
+
+#[test]
+fn string_float_process_ffi_reject_invalid_spans_before_work() {
+    let mut bytes = TspRtBytes {
+        data: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { tsp_rt_str_repeat(b"a".as_ptr(), 1, 2, ptr::null_mut()) },
+        TspRtStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { tsp_rt_str_split(b"a".as_ptr(), 1, ptr::null(), 0, false, -1, ptr::null_mut()) },
+        TspRtStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { tsp_rt_float_to_string(1.0, ptr::null_mut()) },
+        TspRtStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { tsp_rt_process_env(ptr::null(), isize::MAX as usize + 1, &mut bytes) },
+        TspRtStatus::InvalidArgument
+    );
 }
 
 #[test]

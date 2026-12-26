@@ -15,10 +15,10 @@ pub(crate) const RUNTIME_FILES: &[(&str, &str)] = &[
     ("tsp_string.c", include_str!("../../runtime/tsp_string.c")),
     ("tsp_regexp.c", include_str!("../../runtime/tsp_regexp.c")),
     ("tsp_object.c", include_str!("../../runtime/tsp_object.c")),
-    (
-        "tsp_collections.c",
-        include_str!("../../runtime/tsp_collections.c"),
-    ),
+    ("tsp_array.c", include_str!("../../runtime/tsp_array.c")),
+    ("tsp_map.c", include_str!("../../runtime/tsp_map.c")),
+    ("tsp_set.c", include_str!("../../runtime/tsp_set.c")),
+    ("tsp_iter.c", include_str!("../../runtime/tsp_iter.c")),
     (
         "tsp_array_callbacks.c",
         include_str!("../../runtime/tsp_array_callbacks.c"),

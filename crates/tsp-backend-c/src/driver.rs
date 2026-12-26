@@ -58,10 +58,25 @@ fn split_command_spec(spec: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
-    for ch in spec.chars() {
+    let mut chars = spec.chars();
+    while let Some(ch) = chars.next() {
         match quote {
+            Some('\'') if ch == '\'' => quote = None,
+            Some('"') if ch == '"' => quote = None,
+            Some('"') if ch == '\\' => {
+                if let Some(next @ ('"' | '\\')) = chars.next() {
+                    current.push(next);
+                } else {
+                    current.push(ch);
+                }
+            }
             Some(active) if ch == active => quote = None,
             Some(_) => current.push(ch),
+            None if ch == '\\' => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            }
             None if ch == '"' || ch == '\'' => quote = Some(ch),
             None if ch.is_whitespace() => {
                 if !current.is_empty() {
@@ -148,15 +163,32 @@ impl LinkerFlavor {
         matches!(self, Self::WindowsMsvc | Self::WindowsGnu)
     }
 
-    fn rust_target(self, c_target: &str) -> Option<&'static str> {
-        let arch = c_target.split('-').next()?;
-        match (self, arch) {
+    fn rust_target(self, c_target: &str) -> Option<String> {
+        let arch = match c_target.split('-').next()? {
+            "amd64" => "x86_64",
+            "arm64" => "aarch64",
+            arch => arch,
+        };
+        let canonical = match (self, arch) {
             (Self::WindowsMsvc, "x86_64") => Some("x86_64-pc-windows-msvc"),
-            (Self::WindowsMsvc, "aarch64" | "arm64") => Some("aarch64-pc-windows-msvc"),
+            (Self::WindowsMsvc, "aarch64") => Some("aarch64-pc-windows-msvc"),
             (Self::WindowsMsvc, "i386" | "i486" | "i586" | "i686") => Some("i686-pc-windows-msvc"),
             (Self::WindowsGnu, "x86_64") => Some("x86_64-pc-windows-gnu"),
             (Self::WindowsGnu, "i386" | "i486" | "i586" | "i686") => Some("i686-pc-windows-gnu"),
+            (Self::Darwin, "x86_64") => Some("x86_64-apple-darwin"),
+            (Self::Darwin, "aarch64") => Some("aarch64-apple-darwin"),
+            (Self::Elf, "x86_64") => Some("x86_64-unknown-linux-gnu"),
+            (Self::Elf, "aarch64") => Some("aarch64-unknown-linux-gnu"),
+            (Self::Elf, "riscv64") => Some("riscv64gc-unknown-linux-gnu"),
+            (Self::Elf, "arm") | (Self::Elf, "armv7") => Some("armv7-unknown-linux-gnueabihf"),
             _ => None,
+        };
+        if canonical.is_some() {
+            canonical.map(str::to_owned)
+        } else if c_target.contains("linux") || c_target.contains("apple") {
+            Some(c_target.to_owned())
+        } else {
+            None
         }
     }
 
@@ -222,10 +254,27 @@ fn detect_boehm_gc() -> &'static Option<BoehmFlags> {
                 .success()
                 .then(|| split_command_spec(&String::from_utf8_lossy(&output.stdout)))
         };
-        Some(BoehmFlags {
-            compile: flags("--cflags")?,
-            link: flags("--libs")?,
-        })
+        if let (Some(compile), Some(link)) = (flags("--cflags"), flags("--libs")) {
+            return Some(BoehmFlags { compile, link });
+        }
+        for prefix in ["/usr", "/usr/local", "/opt/homebrew", "/opt/local"] {
+            let include = Path::new(prefix).join("include");
+            let header = include.join("gc/gc.h");
+            let library = Path::new(prefix).join("lib/libgc.so");
+            let library = library.exists()
+                || Path::new(prefix).join("lib/libgc.a").exists()
+                || Path::new(prefix).join("lib/libgc.dylib").exists();
+            if header.is_file() && library {
+                return Some(BoehmFlags {
+                    compile: vec![format!("-I{}", include.display())],
+                    link: vec![
+                        format!("-L{}", Path::new(prefix).join("lib").display()),
+                        "-lgc".to_owned(),
+                    ],
+                });
+            }
+        }
+        None
     })
 }
 
@@ -238,22 +287,29 @@ struct Toolchain {
 }
 
 impl Toolchain {
-    fn resolve(options: &NativeOptions) -> Self {
+    fn resolve(options: &NativeOptions) -> Result<Self, String> {
         let compiler = pick_compiler();
         let target = compiler_target(compiler);
         let detected = detect_boehm_gc();
         let (use_boehm, boehm_flags) = match options.use_boehm_gc {
-            Some(true) => (true, detected.clone().unwrap_or_default()),
+            Some(true) => (
+                true,
+                detected
+                    .clone()
+                    .ok_or_else(|| {
+                        "Boehm GC was requested, but bdw-gc headers/library were not found via pkg-config or standard paths".to_owned()
+                    })?,
+            ),
             Some(false) => (false, BoehmFlags::default()),
             None => (detected.is_some(), detected.clone().unwrap_or_default()),
         };
-        Self {
+        Ok(Self {
             compiler,
             target,
             linker: LinkerFlavor::from_target(target),
             use_boehm,
             boehm_flags,
-        }
+        })
     }
 
     fn apply_flags(&self, command: &mut Command, options: &NativeOptions) {
@@ -567,7 +623,7 @@ pub fn compile_c_to_binary(
     output_bin: &Path,
     options: &NativeOptions,
 ) -> Result<(), String> {
-    let toolchain = Toolchain::resolve(options);
+    let toolchain = Toolchain::resolve(options)?;
     let temp = TempDirGuard::create("native")?;
     let source_path = temp.path.join("program.c");
     fs::write(&source_path, c_source)
@@ -577,7 +633,8 @@ pub fn compile_c_to_binary(
     let mut command = toolchain.compiler.command();
     toolchain.apply_flags(&mut command, options);
     command.arg(&source_path).arg("-o").arg(output_bin);
-    let runtime_lib = locate_or_build_runtime_lib(toolchain.linker.rust_target(toolchain.target))?;
+    let runtime_target = toolchain.linker.rust_target(toolchain.target);
+    let runtime_lib = locate_or_build_runtime_lib(runtime_target.as_deref())?;
     toolchain.link_runtime(&mut command, options, &runtime_lib);
     invoke_compiler(&mut command, toolchain.compiler, "compiling C source")
 }
@@ -589,9 +646,10 @@ pub fn compile_user_source_to_binary(
     output_bin: &Path,
     options: &NativeOptions,
 ) -> Result<(), String> {
-    let toolchain = Toolchain::resolve(options);
+    let toolchain = Toolchain::resolve(options)?;
     let runtime_archive = compile_runtime_archive(&toolchain, options)?;
-    let runtime_lib = locate_or_build_runtime_lib(toolchain.linker.rust_target(toolchain.target))?;
+    let runtime_target = toolchain.linker.rust_target(toolchain.target);
+    let runtime_lib = locate_or_build_runtime_lib(runtime_target.as_deref())?;
     let temp = TempDirGuard::create("native-user")?;
     let header_path = temp.path.join("tsp_runtime.h");
     fs::write(&header_path, runtime_header_bundle())

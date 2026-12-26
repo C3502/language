@@ -467,6 +467,20 @@ void tsp_buf_free_atomic(void *ptr);
 /* Checked Int, Float, traps, and conversion to string. */
 _Noreturn void tsp_trap(const char *msg);
 _Noreturn void tsp_trapf(const char *format, ...);
+
+static inline size_t tsp_size_add(size_t left, size_t right) {
+  if (right > SIZE_MAX - left) {
+    tsp_trap("size arithmetic overflow");
+  }
+  return left + right;
+}
+
+static inline size_t tsp_size_mul(size_t left, size_t right) {
+  if (left != 0 && right > SIZE_MAX / left) {
+    tsp_trap("size arithmetic overflow");
+  }
+  return left * right;
+}
 TspValue tsp_iadd(TspValue a, TspValue b);
 TspValue tsp_isub(TspValue a, TspValue b);
 TspValue tsp_imul(TspValue a, TspValue b);
@@ -572,6 +586,7 @@ TspValue tsp_primitive_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_math_call(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_process_call(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_iterator_new(TspValue source);
+TspValue tsp_col_iterator_new_mode(TspValue source, uint8_t mode);
 TspValue tsp_iterator_next(TspValue iterator);
 TspValue tsp_generator_new(TspGeneratorStep step_fn, uint32_t slot_count,
                            TspValue self);

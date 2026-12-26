@@ -45,27 +45,24 @@ fn fail(status: &mut TspRtStatus, error: StringError) -> TspRtStatus {
     TspRtStatus::Ok
 }
 
-unsafe fn run(
-    value: *const u8,
-    len: usize,
-    result: Result<Vec<u8>, StringError>,
-    out: *mut Bytes,
-) -> TspRtStatus {
+unsafe fn run<F>(value: *const u8, len: usize, out: *mut Bytes, operation: F) -> TspRtStatus
+where
+    F: FnOnce(&[u8]) -> Result<Vec<u8>, StringError>,
+{
     if out.is_null() {
         return TspRtStatus::InvalidArgument;
     }
-    let output = unsafe { &mut *out };
-    *output = empty();
     let value = match unsafe { input(value, len) } {
         Ok(value) => value,
         Err(status) => return status,
     };
-    let encoded = match result {
+    let encoded = match operation(value) {
         Ok(encoded) => encoded,
         Err(StringError::TooLarge) => return TspRtStatus::OutOfRange,
         Err(StringError::InvalidNormalization) => return TspRtStatus::InvalidArgument,
     };
-    let _ = value;
+    let output = unsafe { &mut *out };
+    *output = empty();
     *output = owned(encoded);
     TspRtStatus::Ok
 }
@@ -97,10 +94,7 @@ pub unsafe extern "C" fn tsp_rt_str_repeat(
     count: i64,
     out: *mut Bytes,
 ) -> TspRtStatus {
-    let Ok(source) = (unsafe { input(value, len) }) else {
-        return TspRtStatus::InvalidArgument;
-    };
-    unsafe { run(value, len, string::repeat(source, count), out) }
+    unsafe { run(value, len, out, |source| string::repeat(source, count)) }
 }
 
 #[no_mangle]
@@ -113,13 +107,17 @@ pub unsafe extern "C" fn tsp_rt_str_pad(
     at_start: bool,
     out: *mut Bytes,
 ) -> TspRtStatus {
-    let Ok(source) = (unsafe { input(value, len) }) else {
+    if out.is_null() {
         return TspRtStatus::InvalidArgument;
-    };
+    }
     let Ok(fill) = (unsafe { input(fill, fill_len) }) else {
         return TspRtStatus::InvalidArgument;
     };
-    unsafe { run(value, len, string::pad(source, fill, target, at_start), out) }
+    unsafe {
+        run(value, len, out, |source| {
+            string::pad(source, fill, target, at_start)
+        })
+    }
 }
 
 #[no_mangle]
@@ -133,9 +131,9 @@ pub unsafe extern "C" fn tsp_rt_str_replace(
     all: bool,
     out: *mut Bytes,
 ) -> TspRtStatus {
-    let Ok(source) = (unsafe { input(value, len) }) else {
+    if out.is_null() {
         return TspRtStatus::InvalidArgument;
-    };
+    }
     let Ok(search) = (unsafe { input(search, search_len) }) else {
         return TspRtStatus::InvalidArgument;
     };
@@ -143,12 +141,9 @@ pub unsafe extern "C" fn tsp_rt_str_replace(
         return TspRtStatus::InvalidArgument;
     };
     unsafe {
-        run(
-            value,
-            len,
-            string::replace_all(source, search, replacement, all),
-            out,
-        )
+        run(value, len, out, |source| {
+            string::replace_all(source, search, replacement, all)
+        })
     }
 }
 
@@ -159,10 +154,7 @@ pub unsafe extern "C" fn tsp_rt_str_normalize(
     form: u32,
     out: *mut Bytes,
 ) -> TspRtStatus {
-    let Ok(source) = (unsafe { input(value, len) }) else {
-        return TspRtStatus::InvalidArgument;
-    };
-    unsafe { run(value, len, string::normalize(source, form), out) }
+    unsafe { run(value, len, out, |source| string::normalize(source, form)) }
 }
 
 /// Packs each split part as a little-endian `u32` byte length followed by
@@ -178,6 +170,9 @@ pub unsafe extern "C" fn tsp_rt_str_split(
     limit: i64,
     out: *mut Bytes,
 ) -> TspRtStatus {
+    if out.is_null() {
+        return TspRtStatus::InvalidArgument;
+    }
     let Ok(source) = (unsafe { input(value, len) }) else {
         return TspRtStatus::InvalidArgument;
     };
@@ -190,10 +185,12 @@ pub unsafe extern "C" fn tsp_rt_str_split(
         None
     };
     let parts = string::split(source, separator, limit);
-    let capacity = parts
-        .iter()
-        .map(|part| 4usize.saturating_add(part.len()))
-        .sum();
+    let capacity = match parts.iter().try_fold(0usize, |acc, part| {
+        acc.checked_add(4usize)?.checked_add(part.len())
+    }) {
+        Some(capacity) => capacity,
+        None => return TspRtStatus::OutOfRange,
+    };
     if capacity > isize::MAX as usize {
         return TspRtStatus::OutOfRange;
     }
@@ -204,9 +201,6 @@ pub unsafe extern "C" fn tsp_rt_str_split(
         };
         packed.extend_from_slice(&length.to_le_bytes());
         packed.extend_from_slice(&part);
-    }
-    if out.is_null() {
-        return TspRtStatus::InvalidArgument;
     }
     unsafe { *out = owned(packed) };
     TspRtStatus::Ok

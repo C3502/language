@@ -92,7 +92,8 @@ void tsp_abort_signal(TspAbortSignal *signal, TspValue reason) {
   signal->listeners_tail = NULL;
   size_t count = 0;
   for (TspAbortListener *node = head; node != NULL; node = node->next) count++;
-  TspValue *roots = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * (count + 2u));
+  TspValue *roots = (TspValue *)tsp_buf_alloc_ptrs(
+      tsp_size_mul(sizeof(TspValue), tsp_size_add(count, 2u)));
   if (roots == NULL) tsp_trap("out of memory");
   roots[0] = tsp_obj(&signal->header);
   roots[1] = reason;
