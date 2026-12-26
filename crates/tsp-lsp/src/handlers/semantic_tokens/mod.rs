@@ -62,7 +62,9 @@ pub struct SemanticTokensStore {
 
 struct StoredTokens {
     result_id: String,
+    revision: (u64, u64),
     data: Vec<u32>,
+    raw: Vec<RawToken>,
 }
 
 impl SemanticTokensStore {
@@ -76,14 +78,26 @@ impl SemanticTokensStore {
         self.documents.remove(uri);
     }
 
-    fn store(&mut self, uri: &str, data: Vec<u32>) -> String {
-        self.next_id = self.next_id.wrapping_add(1);
-        let result_id = format!("tsp-tokens-{}", self.next_id);
+    fn store(&mut self, uri: &str, revision: (u64, u64), raw: Vec<RawToken>) -> String {
+        let Some(data) = encode_tokens(Some(raw.clone())) else {
+            return String::new();
+        };
+        let result_id = self
+            .documents
+            .get(uri)
+            .filter(|stored| stored.revision == revision)
+            .map(|stored| stored.result_id.clone())
+            .unwrap_or_else(|| {
+                self.next_id = self.next_id.wrapping_add(1);
+                format!("tsp-tokens-{}", self.next_id)
+            });
         self.documents.insert(
             uri.to_string(),
             StoredTokens {
                 result_id: result_id.clone(),
+                revision,
                 data,
+                raw,
             },
         );
         result_id
@@ -91,6 +105,7 @@ impl SemanticTokensStore {
 }
 
 /// One classified token before delta encoding.
+#[derive(Clone)]
 struct RawToken {
     start: Position,
     length: u32,
@@ -107,34 +122,69 @@ pub fn semantic_tokens_full(
     let Some(uri) = uri_param(params) else {
         return empty_full();
     };
-    let Some(data) = encode_tokens(compute_tokens(workspace, uri)) else {
+    let Some(revision) = workspace.semantic_revision(uri) else {
         return empty_full();
     };
-    let result_id = store.store(uri, data.clone());
+    if let Some(stored) = store
+        .documents
+        .get(uri)
+        .filter(|stored| stored.revision == revision)
+    {
+        return json!({
+            "resultId": stored.result_id,
+            "data": stored.data,
+        });
+    }
+    let Some(raw) = compute_tokens(workspace, uri) else {
+        return empty_full();
+    };
+    let result_id = store.store(uri, revision, raw);
+    let Some(stored) = store.documents.get(uri) else {
+        return empty_full();
+    };
     json!({
         "resultId": result_id,
-        "data": data,
+        "data": stored.data,
     })
 }
 
 /// Handles `textDocument/semanticTokens/range`.
-pub fn semantic_tokens_range(workspace: &mut Workspace, params: &Value) -> Value {
+pub fn semantic_tokens_range(
+    workspace: &mut Workspace,
+    store: &mut SemanticTokensStore,
+    params: &Value,
+) -> Value {
     let Some(uri) = uri_param(params) else {
         return empty();
     };
     let Some(range) = range_param(params) else {
         return empty();
     };
-    let Some(tokens) = compute_tokens(workspace, uri) else {
+    let Some(revision) = workspace.semantic_revision(uri) else {
         return empty();
     };
-    let filtered: Vec<RawToken> = tokens
-        .into_iter()
+    if !store
+        .documents
+        .get(uri)
+        .is_some_and(|stored| stored.revision == revision)
+    {
+        let Some(raw) = compute_tokens(workspace, uri) else {
+            return empty();
+        };
+        store.store(uri, revision, raw);
+    }
+    let Some(stored) = store.documents.get(uri) else {
+        return empty();
+    };
+    let filtered: Vec<RawToken> = stored
+        .raw
+        .iter()
         .filter(|token| {
             let end = Position::new(token.start.line, token.start.character + token.length);
             position_key(token.start) >= position_key(range.start)
                 && position_key(end) <= position_key(range.end)
         })
+        .cloned()
         .collect();
     let data = encode_tokens(Some(filtered)).unwrap_or_default();
     json!({ "data": data })
@@ -153,7 +203,7 @@ pub fn semantic_tokens_delta(
         .get("previousResultId")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let Some(data) = encode_tokens(compute_tokens(workspace, uri)) else {
+    let Some(revision) = workspace.semantic_revision(uri) else {
         return empty_full();
     };
     let previous = previous_id.and_then(|previous_id| {
@@ -163,7 +213,21 @@ pub fn semantic_tokens_delta(
             .filter(|stored| stored.result_id == previous_id)
             .map(|stored| stored.data.clone())
     });
-    let new_id = store.store(uri, data.clone());
+    if !store
+        .documents
+        .get(uri)
+        .is_some_and(|stored| stored.revision == revision)
+    {
+        let Some(raw) = compute_tokens(workspace, uri) else {
+            return empty_full();
+        };
+        store.store(uri, revision, raw);
+    }
+    let Some(current) = store.documents.get(uri) else {
+        return empty_full();
+    };
+    let new_id = current.result_id.clone();
+    let data = current.data.clone();
     match previous {
         Some(previous) => {
             let edits = diff_edits(&previous, &data);

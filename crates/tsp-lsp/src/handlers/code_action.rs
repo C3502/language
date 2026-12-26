@@ -14,9 +14,12 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 use tsp_diagnostics::{Diagnostic, SourceId, Span};
-use tsp_sema::{ExportTarget, SemanticModel};
+use tsp_sema::SemanticModel;
 use tsp_syntax::ast::{ImportDeclaration, ModuleItem, SourceFile};
 
+use crate::handlers::import_candidates::{
+    semantic_workspace_candidates, ExportFlags, WorkspaceCandidate,
+};
 use crate::handlers::rename::is_valid_identifier;
 use crate::handlers::uri_param;
 use crate::position::{LineIndex, Position, Range};
@@ -32,14 +35,6 @@ pub(crate) struct StdCandidate {
     pub(crate) specifier: &'static str,
     pub(crate) value: bool,
     pub(crate) ty: bool,
-}
-
-/// Per-name export flags: `(has_value, has_type)`.
-pub(crate) type ExportFlags = HashMap<String, (bool, bool)>;
-
-pub(crate) struct WorkspaceCandidate {
-    pub(crate) path: String,
-    pub(crate) exports: ExportFlags,
 }
 
 /// Handles `textDocument/codeAction`.
@@ -66,7 +61,8 @@ pub fn code_action(workspace: &mut Workspace, params: &Value) -> Value {
     if missing.is_empty() {
         return json!([]);
     }
-    let workspace_candidates = workspace_candidates(workspace, uri, &current_path);
+    let wanted: Vec<String> = missing.iter().map(|(name, _)| name.clone()).collect();
+    let workspace_candidates = workspace_candidates(workspace, uri, &current_path, &wanted);
     let Some(ast) = cached_ast(workspace, uri, &current_path) else {
         return json!([]);
     };
@@ -168,74 +164,41 @@ pub(crate) fn workspace_candidates(
     workspace: &mut Workspace,
     current_uri: &str,
     current_path: &str,
+    wanted: &[String],
 ) -> Vec<WorkspaceCandidate> {
-    let mut candidates = Vec::new();
-    let mut seen_paths = HashSet::new();
-
-    let dependency_exports: Vec<(String, ExportFlags)> = workspace
-        .analysis(current_uri)
-        .map(|model| {
-            model
-                .modules()
-                .iter()
-                .filter(|module| !module.is_stdlib && module.path != current_path)
-                .filter_map(|module| {
-                    let exports = model.symbols().module_exports(module.id)?;
-                    Some((module.path.clone(), export_flags(&exports.named)))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    for (path, exports) in dependency_exports {
-        if seen_paths.insert(path.clone()) {
-            candidates.push(WorkspaceCandidate { path, exports });
-        }
-    }
-
-    let open_docs: Vec<(String, String)> = workspace
-        .open_uris()
-        .into_iter()
-        .filter(|uri| uri != current_uri)
-        .filter_map(|uri| {
-            let path = workspace.path(&uri).map(str::to_string)?;
-            (path != current_path && !paths_under_stdlib(workspace, &path)).then_some((uri, path))
-        })
+    let mut candidates =
+        semantic_workspace_candidates(workspace, current_uri, current_path, |name| {
+            wanted.iter().any(|wanted| wanted == name)
+        });
+    let mut seen_paths: HashSet<String> = candidates
+        .iter()
+        .map(|candidate| candidate.path.clone())
         .collect();
-    for (uri, path) in open_docs {
-        if seen_paths.contains(&path) {
-            continue;
-        }
-        if let Some(model) = workspace.analysis(&uri) {
-            if let Some(exports) = entry_export_flags(model, &path) {
-                seen_paths.insert(path.clone());
-                candidates.push(WorkspaceCandidate { path, exports });
+
+    let mut lightweight: HashMap<String, ExportFlags> = HashMap::new();
+    for name in wanted {
+        for (path, exports) in
+            workspace.workspace_export_summaries(current_path, &name.to_lowercase())
+        {
+            let entry = lightweight.entry(path).or_default();
+            for export in exports {
+                if wanted.iter().any(|wanted| wanted == &export.name) {
+                    entry.insert(export.name, (export.has_value, export.has_type));
+                }
             }
         }
     }
-
-    for path in workspace.discover_workspace_files(current_path) {
+    for (path, exports) in lightweight {
         if path == current_path
             || seen_paths.contains(&path)
             || paths_under_stdlib(workspace, &path)
         {
             continue;
         }
-        let model = workspace.analyze_module(&path);
-        if let Some(exports) = entry_export_flags(&model, &path) {
-            seen_paths.insert(path.clone());
-            candidates.push(WorkspaceCandidate { path, exports });
-        }
+        seen_paths.insert(path.clone());
+        candidates.push(WorkspaceCandidate { path, exports });
     }
     candidates
-}
-
-fn entry_export_flags(model: &SemanticModel, path: &str) -> Option<ExportFlags> {
-    let module = model.modules().module(model.modules().entry);
-    if module.is_stdlib || module.path != path {
-        return None;
-    }
-    let exports = model.symbols().module_exports(module.id)?;
-    Some(export_flags(&exports.named))
 }
 
 fn paths_under_stdlib(workspace: &Workspace, path: &str) -> bool {
@@ -249,13 +212,6 @@ fn range_param(params: &Value) -> Option<Range> {
     let start = Position::from_json(range.get("start")?)?;
     let end = Position::from_json(range.get("end")?)?;
     Some(Range::new(start, end))
-}
-
-fn export_flags(named: &HashMap<String, ExportTarget>) -> ExportFlags {
-    named
-        .iter()
-        .map(|(name, target)| (name.clone(), (target.value.is_some(), target.ty.is_some())))
-        .collect()
 }
 
 fn missing_from_diagnostic(

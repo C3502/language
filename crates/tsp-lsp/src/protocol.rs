@@ -3,7 +3,7 @@
 //! The reader and writer are generic over `BufRead` and `Write` so the server
 //! can run over stdio or an in-memory pipe in tests.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 use serde_json::Value;
 
@@ -12,12 +12,20 @@ use serde_json::Value;
 /// Returns `Ok(None)` when the stream reaches a clean end of file before a
 /// header block starts.
 pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
+    const MAX_CONTENT_LENGTH: usize = 64 * 1024 * 1024;
+    const MAX_HEADERS: usize = 64;
+    const MAX_HEADER_LINE: usize = 8 * 1024;
+
     let mut content_length: Option<usize> = None;
     let mut saw_header = false;
+    let mut header_count = 0usize;
     loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
-        if read == 0 {
+        let mut raw = Vec::new();
+        reader
+            .by_ref()
+            .take(MAX_HEADER_LINE as u64 + 1)
+            .read_until(b'\n', &mut raw)?;
+        if raw.is_empty() {
             if saw_header {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -26,15 +34,49 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
             }
             return Ok(None);
         }
+        if raw.len() > MAX_HEADER_LINE || !raw.ends_with(b"\n") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "LSP header line exceeds 8 KiB",
+            ));
+        }
+        let line = std::str::from_utf8(&raw)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
         }
+        header_count += 1;
+        if header_count > MAX_HEADERS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many LSP headers",
+            ));
+        }
         saw_header = true;
-        if let Some((name, value)) = trimmed.split_once(':') {
-            if name.eq_ignore_ascii_case("Content-Length") {
-                content_length = value.trim().parse::<usize>().ok();
+        let Some((name, value)) = trimmed.split_once(':') else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "malformed LSP header",
+            ));
+        };
+        if name.eq_ignore_ascii_case("Content-Length") {
+            let length = value.trim().parse::<usize>().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid Content-Length")
+            })?;
+            if length > MAX_CONTENT_LENGTH {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Content-Length exceeds 64 MiB",
+                ));
             }
+            if content_length.is_some_and(|existing| existing != length) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "conflicting Content-Length headers",
+                ));
+            }
+            content_length = Some(length);
         }
     }
 
@@ -55,4 +97,46 @@ pub fn write_message<W: Write>(writer: &mut W, message: &Value) -> io::Result<()
     write!(writer, "Content-Length: {}\r\n\r\n", body.len())?;
     writer.write_all(&body)?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, ErrorKind};
+
+    use super::read_message;
+
+    #[test]
+    fn rejects_content_length_above_64_mib_before_allocation() {
+        let mut input = Cursor::new(b"Content-Length: 67108865\r\n\r\n".to_vec());
+        assert_eq!(
+            read_message(&mut input).expect_err("oversized body").kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn rejects_more_than_64_headers() {
+        let mut input = Vec::new();
+        for index in 0..65 {
+            input.extend_from_slice(format!("X-{index}: value\r\n").as_bytes());
+        }
+        input.extend_from_slice(b"\r\n");
+        assert_eq!(
+            read_message(&mut Cursor::new(input))
+                .expect_err("excessive headers")
+                .kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn rejects_header_lines_above_8_kib() {
+        let input = vec![b'x'; 8 * 1024 + 1];
+        assert_eq!(
+            read_message(&mut Cursor::new(input))
+                .expect_err("oversized header line")
+                .kind(),
+            ErrorKind::InvalidData
+        );
+    }
 }

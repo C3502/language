@@ -37,6 +37,12 @@ pub fn inlay_hint(workspace: &mut Workspace, params: &Value) -> Value {
         .line_index_arc(uri)
         .unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let requested_range = range_param(params);
+    let requested_bytes = requested_range.map(|range| {
+        (
+            line_index.offset(&text, range.start),
+            line_index.offset(&text, range.end),
+        )
+    });
     let cache = workspace.index_cache(uri);
 
     let mut hints: Vec<(Position, Value)> = Vec::new();
@@ -55,6 +61,7 @@ pub fn inlay_hint(workspace: &mut Workspace, params: &Value) -> Value {
             module.source_id,
             &text,
             &line_index,
+            requested_bytes,
             &mut hints,
         );
         collect_parameter_hints(ParameterHintRequest {
@@ -66,6 +73,7 @@ pub fn inlay_hint(workspace: &mut Workspace, params: &Value) -> Value {
             path: &path,
             text: &text,
             line_index: &line_index,
+            requested_bytes,
             hints: &mut hints,
         });
     }
@@ -93,6 +101,7 @@ fn collect_type_hints(
     source_id: tsp_diagnostics::SourceId,
     text: &str,
     line_index: &LineIndex,
+    requested_bytes: Option<(u32, u32)>,
     hints: &mut Vec<(Position, Value)>,
 ) {
     for entry in &index.decls {
@@ -105,6 +114,11 @@ fn collect_type_hints(
         if ty.is_some()
             || !matches!(*kind, VariableKind::Const | VariableKind::Let)
             || !matches!(pattern, BindingPattern::Ident { .. })
+        {
+            continue;
+        }
+        if requested_bytes
+            .is_some_and(|(start, end)| entry.name_span.end < start || entry.name_span.end > end)
         {
             continue;
         }
@@ -138,6 +152,7 @@ struct ParameterHintRequest<'a, 'index> {
     path: &'a str,
     text: &'a str,
     line_index: &'a LineIndex,
+    requested_bytes: Option<(u32, u32)>,
     hints: &'a mut Vec<(Position, Value)>,
 }
 
@@ -151,9 +166,15 @@ fn collect_parameter_hints(request: ParameterHintRequest<'_, '_>) {
         path,
         text,
         line_index,
+        requested_bytes,
         hints,
     } = request;
     for site in &index.calls {
+        if requested_bytes
+            .is_some_and(|(start, end)| site.call.span.end < start || site.call.span.start > end)
+        {
+            continue;
+        }
         let ExprKind::Call { args, .. } = &site.call.kind else {
             continue;
         };

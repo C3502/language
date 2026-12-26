@@ -522,6 +522,19 @@ fn candidate_paths(base_dir: &str, specifier: &str) -> Vec<String> {
     ]
 }
 
+/// Returns every filesystem candidate that a relative import from `from_path`
+/// may resolve to, including candidates that do not currently exist.
+///
+/// Language servers use this to remember missing dependencies so creating one
+/// later invalidates analyses that previously reported it as unresolved.
+pub fn relative_import_candidates(from_path: &str, raw_specifier: &str) -> Vec<String> {
+    let specifier = specifier_text(raw_specifier);
+    if !is_relative_specifier(specifier) {
+        return Vec::new();
+    }
+    candidate_paths(&directory_of(&canonicalize_path(from_path)), specifier)
+}
+
 fn normalize_path(base_dir: &str, specifier: &str) -> String {
     let normalized_base = normalize_separators(base_dir);
     let (root, remainder) = split_root(&normalized_base);

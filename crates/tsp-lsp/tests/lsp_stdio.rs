@@ -643,6 +643,37 @@ p.";
 }
 
 #[test]
+fn completion_auto_imports_exports_from_other_open_documents() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+
+    let helper_uri = "tsp://workspace/helper.tsp";
+    open(
+        &mut server,
+        helper_uri,
+        "export function helperValue(): Int { return 1; }\n",
+    );
+
+    let main_uri = "tsp://workspace/auto_import.tsp";
+    let main_source = "hel";
+    open(&mut server, main_uri, main_source);
+    let completion = completion_at(&mut server, main_uri, json!({ "line": 0, "character": 3 }));
+    let item = completion["items"]
+        .as_array()
+        .expect("completion items")
+        .iter()
+        .find(|item| item["label"] == "helperValue")
+        .unwrap_or_else(|| panic!("missing open-document auto-import: {completion}"));
+    let import = item["additionalTextEdits"][0]["newText"]
+        .as_str()
+        .expect("auto-import insertion text");
+    assert!(
+        import.contains("import { helperValue } from \"./helper\""),
+        "unexpected auto-import edit: {import:?}"
+    );
+}
+
+#[test]
 fn document_symbols_and_semantic_tokens_are_well_formed() {
     let mut server = LspServer::new();
     initialize(&mut server);
@@ -768,6 +799,30 @@ fn utf16_positions_after_chinese_and_emoji_stay_aligned() {
     assert_eq!(hover["contents"]["value"], "```tsp\nlet value: Int\n```");
     let hover = hover_at(&mut server, uri, position_of(source, "label", 0));
     assert_eq!(hover["contents"]["value"], "```tsp\nlet label: String\n```");
+}
+
+#[test]
+fn member_completion_handles_one_through_four_byte_utf8_receivers() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/unicode-member.tsp";
+    for (case, receiver) in [
+        ("one-byte", "a"),
+        ("two-byte", "é"),
+        ("three-byte", "用"),
+        ("four-byte", "😀"),
+    ] {
+        for suffix in ["", "to"] {
+            let source = format!("const {receiver} = 1\n{receiver}.{suffix}\n");
+            open(&mut server, uri, &source);
+            let position = LineIndex::new(&source).position(&source, source.len() as u32);
+            let completion = completion_at(&mut server, uri, position.to_json());
+            assert!(
+                completion["items"].is_array(),
+                "{case} receiver with suffix {suffix:?} did not return completion items"
+            );
+        }
+    }
 }
 
 #[test]

@@ -1,0 +1,448 @@
+//! In-memory document overlays, cached semantic models, and module loading.
+//!
+//! [`Workspace`] stores open editor documents and virtual files by canonical
+//! path. [`OverlayFs`] exposes those buffers to `tsp-sema` while falling back
+//! to [`DiskFs`] for files that are not open, so unsaved edits participate in
+//! analysis without duplicating any semantic logic.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use tsp_ir::ExpandedModel;
+use tsp_sema::{CompilationTarget, SemanticModel};
+
+use crate::handlers::ast_index::ModuleIndexCache;
+use crate::position::LineIndex;
+
+mod cache;
+mod discovery;
+mod documents;
+mod index;
+mod overlay;
+
+pub use cache::CacheStats;
+use cache::{model_dependencies, CachedExpanded, CachedModel};
+use discovery::{discover_tsp_files, relative_module_path};
+pub(super) use documents::Document;
+pub use index::{ExportedSymbolSummary, WorkspaceSymbolSummary};
+use overlay::OverlayFs;
+
+/// Owns open documents, URI mappings, and cached semantic snapshots.
+pub struct Workspace {
+    docs: HashMap<String, Document>,
+    path_by_uri: HashMap<String, String>,
+    uri_by_path: HashMap<String, String>,
+    models: HashMap<String, CachedModel>,
+    target_models: HashMap<(String, CompilationTarget), CachedModel>,
+    expanded: HashMap<String, CachedExpanded>,
+    index_caches: HashMap<String, Arc<ModuleIndexCache>>,
+    disk_line_indexes: HashMap<String, Arc<LineIndex>>,
+    file_index: index::WorkspaceIndex,
+    cancellation: Option<Arc<AtomicBool>>,
+    roots: Vec<PathBuf>,
+    next_revision: u64,
+    semantic_epoch: u64,
+    stdlib_dir: Option<PathBuf>,
+    target: CompilationTarget,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            docs: HashMap::new(),
+            path_by_uri: HashMap::new(),
+            uri_by_path: HashMap::new(),
+            models: HashMap::new(),
+            target_models: HashMap::new(),
+            expanded: HashMap::new(),
+            index_caches: HashMap::new(),
+            disk_line_indexes: HashMap::new(),
+            file_index: index::WorkspaceIndex::default(),
+            cancellation: None,
+            roots: Vec::new(),
+            next_revision: 0,
+            semantic_epoch: 0,
+            stdlib_dir: None,
+            target: CompilationTarget::host(),
+        }
+    }
+}
+
+impl Workspace {
+    /// Creates an empty workspace.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a workspace with a local standard-library directory.
+    pub fn with_stdlib_dir(stdlib_dir: Option<PathBuf>) -> Self {
+        let mut workspace = Self::default();
+        workspace.set_stdlib_dir(stdlib_dir);
+        workspace
+    }
+
+    /// Sets (or clears) the local standard-library directory.
+    pub fn set_stdlib_dir(&mut self, stdlib_dir: Option<PathBuf>) {
+        self.stdlib_dir = stdlib_dir.map(crate::stdlib::normalize_dir);
+    }
+
+    /// Returns the local standard-library directory, when known.
+    pub fn stdlib_dir(&self) -> Option<&Path> {
+        self.stdlib_dir.as_deref()
+    }
+
+    /// Records the workspace root folders reported during `initialize`.
+    ///
+    /// Roots are normalized (symlinks resolved when possible) and deduplicated
+    /// so disk discovery visits each project tree once.
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
+        let mut normalized: Vec<PathBuf> = Vec::with_capacity(roots.len());
+        for root in roots {
+            let canonical = std::fs::canonicalize(&root).unwrap_or(root);
+            if !normalized.contains(&canonical) {
+                normalized.push(canonical);
+            }
+        }
+        self.roots = normalized;
+        self.invalidate_all();
+    }
+
+    /// Returns the normalized workspace root folders.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// Discovers unopened `.tsp` files under the workspace roots.
+    ///
+    /// When no root was reported the directory containing `current_path` is
+    /// used. The walk is bounded in depth and file count, skips common build
+    /// and dependency directories, never follows directory symlinks, and
+    /// excludes the configured standard-library tree and open documents.
+    pub(crate) fn discover_workspace_files(&self, current_path: &str) -> Vec<String> {
+        let roots: Vec<PathBuf> = if self.roots.is_empty() {
+            Path::new(current_path)
+                .parent()
+                .filter(|parent| parent.parent().is_some())
+                .map(|parent| vec![parent.to_path_buf()])
+                .unwrap_or_default()
+        } else {
+            self.roots.clone()
+        };
+        let mut excluded: Vec<PathBuf> = Vec::new();
+        if let Some(stdlib) = &self.stdlib_dir {
+            excluded.push(stdlib.clone());
+        }
+        excluded.extend(self.docs.keys().map(PathBuf::from));
+        discover_tsp_files(&roots, &excluded, current_path, || self.is_cancelled())
+    }
+
+    /// Lists `.tsp` files reachable from `from_file` for module completion.
+    ///
+    /// Returns paths relative to `from_file`'s directory using forward slashes,
+    /// stripped of the `.tsp` extension, including `./name` for siblings and
+    /// `../dir/name` for parents. Bounded so completion stays responsive.
+    pub(crate) fn relative_module_paths(&self, from_file: &str) -> Vec<String> {
+        let Some(base_dir) = Path::new(from_file).parent() else {
+            return Vec::new();
+        };
+        if self.roots.is_empty() && base_dir.parent().is_none() {
+            return Vec::new();
+        }
+        let root = self
+            .roots
+            .iter()
+            .find(|root| base_dir.starts_with(root))
+            .cloned()
+            .unwrap_or_else(|| base_dir.to_path_buf());
+        let mut excluded = Vec::new();
+        if let Some(stdlib) = &self.stdlib_dir {
+            excluded.push(stdlib.clone());
+        }
+        if let Ok(current) = std::fs::canonicalize(from_file) {
+            excluded.push(current);
+        }
+        let mut files =
+            discover_tsp_files(std::slice::from_ref(&root), &excluded, from_file, || {
+                self.is_cancelled()
+            });
+        for open_uri in self.open_uris() {
+            let Some(path) = self.path(&open_uri) else {
+                continue;
+            };
+            if path != from_file
+                && Path::new(path).starts_with(&root)
+                && path.ends_with(".tsp")
+                && !excluded.iter().any(|skip| skip == Path::new(path))
+            {
+                files.push(path.to_string());
+            }
+        }
+        files.sort();
+        files.dedup();
+        let mut relative: Vec<String> = files
+            .iter()
+            .filter_map(|path| relative_module_path(base_dir, path))
+            .collect();
+        relative.sort_by_key(|right| (right.matches('/').count(), right.clone()));
+        relative.dedup();
+        relative
+    }
+
+    fn workspace_file_paths(&mut self, current_path: &str) -> Vec<String> {
+        if self.file_index.files().is_none() {
+            let files = self.discover_workspace_files(current_path);
+            self.file_index.replace_files(files);
+        }
+        self.file_index.files().unwrap_or_default().to_vec()
+    }
+
+    fn open_path_set(&self) -> std::collections::HashSet<String> {
+        self.docs.keys().cloned().collect()
+    }
+
+    /// Returns prefix-filtered exports from lightweight summaries of unopened
+    /// workspace modules. No semantic model is built by this query.
+    pub fn workspace_export_summaries(
+        &mut self,
+        current_path: &str,
+        prefix_lower: &str,
+    ) -> Vec<(String, Vec<ExportedSymbolSummary>)> {
+        let paths = self.workspace_file_paths(current_path);
+        let excluded = self.open_path_set();
+        let cancellation = self.cancellation.clone();
+        let cancelled = move || {
+            cancellation
+                .as_ref()
+                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        self.file_index
+            .exports(&paths, &excluded, prefix_lower, &cancelled)
+    }
+
+    /// Returns query-filtered symbols from lightweight workspace summaries.
+    pub fn workspace_symbol_summaries(
+        &mut self,
+        current_path: &str,
+        query_lower: &str,
+    ) -> Vec<(String, WorkspaceSymbolSummary)> {
+        let paths = self.workspace_file_paths(current_path);
+        let excluded = self.open_path_set();
+        let cancellation = self.cancellation.clone();
+        let cancelled = move || {
+            cancellation
+                .as_ref()
+                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        self.file_index
+            .symbols(&paths, &excluded, query_lower, &cancelled)
+    }
+
+    /// Installs the server request-cancellation flag consulted in bounded
+    /// workspace scans.
+    pub(crate) fn set_cancellation(&mut self, flag: Arc<AtomicBool>) {
+        self.cancellation = Some(flag);
+    }
+
+    /// Whether the active request has been cancelled.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Returns the compilation target used for conditional compilation.
+    pub fn target(&self) -> CompilationTarget {
+        self.target
+    }
+
+    /// Updates the compilation target, invalidating cached semantic models.
+    pub fn set_target(&mut self, target: CompilationTarget) {
+        if self.target != target {
+            self.target = target;
+            self.invalidate_all();
+        }
+    }
+
+    /// White-box access to the number of cached semantic models.
+    #[doc(hidden)]
+    pub fn cached_model_count(&self) -> usize {
+        self.models.len() + self.target_models.len()
+    }
+
+    /// White-box access to overall cache occupancy.
+    #[doc(hidden)]
+    pub fn cache_stats(&self) -> CacheStats {
+        CacheStats {
+            models: self.models.len(),
+            target_models: self.target_models.len(),
+            expanded: self.expanded.len(),
+            index_caches: self.index_caches.len(),
+            index_files: self.file_index.cached_file_count(),
+        }
+    }
+
+    /// Returns the cached semantic model for `uri`, rebuilding on demand.
+    pub fn analysis(&mut self, uri: &str) -> Option<&SemanticModel> {
+        let path = self.path_by_uri.get(uri)?.clone();
+        self.ensure_model(path.clone());
+        self.models.get(&path).map(|entry| &entry.model)
+    }
+
+    /// Returns a cached semantic model keyed by module path, including disk
+    /// files that have never been opened in the editor.
+    pub fn analysis_for_path(&mut self, path: &str) -> Option<&SemanticModel> {
+        let path = path.to_string();
+        self.ensure_model(path.clone());
+        self.models.get(&path).map(|entry| &entry.model)
+    }
+
+    fn ensure_model(&mut self, path: String) {
+        if !self.models.contains_key(&path) {
+            let model = {
+                let fs = OverlayFs { docs: &self.docs };
+                SemanticModel::analyze_project_with_target(&path, &fs, self.target)
+            };
+            let deps = model_dependencies(&model);
+            self.models.insert(path, CachedModel { model, deps });
+        }
+    }
+
+    /// Returns the shared syntax index for a module path.
+    pub fn index_cache_for_path(&mut self, path: &str) -> Arc<ModuleIndexCache> {
+        Arc::clone(
+            self.index_caches
+                .entry(path.to_string())
+                .or_insert_with(|| Arc::new(ModuleIndexCache::new())),
+        )
+    }
+
+    /// Whether `path` currently has an in-memory document overlay.
+    pub fn is_open_path(&self, path: &str) -> bool {
+        self.docs.contains_key(path)
+    }
+
+    /// Returns a semantic model for `uri` analyzed for `target`.
+    ///
+    /// The active target reuses [`Self::analysis`]; other targets are
+    /// analyzed lazily and cached separately so navigation inside
+    /// conditionally inactive code can resolve against that region's target.
+    pub fn analysis_for_target(
+        &mut self,
+        uri: &str,
+        target: CompilationTarget,
+    ) -> Option<&SemanticModel> {
+        if target == self.target {
+            return self.analysis(uri);
+        }
+        let path = self.path_by_uri.get(uri)?.clone();
+        let key = (path.clone(), target);
+        if !self.target_models.contains_key(&key) {
+            let model = {
+                let fs = OverlayFs { docs: &self.docs };
+                SemanticModel::analyze_project_with_target(&path, &fs, target)
+            };
+            let deps = model_dependencies(&model);
+            self.target_models
+                .insert(key.clone(), CachedModel { model, deps });
+        }
+        self.target_models.get(&key).map(|entry| &entry.model)
+    }
+
+    /// Analyzes `uri` and returns the raw model together with its expanded
+    /// model, when the module declares user macros.
+    ///
+    /// Both snapshots are cached and evicted together by dependency-closure
+    /// invalidation. Modules without user macros cache `None`, so expansion
+    /// costs nothing for ordinary code.
+    pub fn analysis_with_expanded(
+        &mut self,
+        uri: &str,
+    ) -> Option<(&SemanticModel, Option<&ExpandedModel>)> {
+        let path = self.path_by_uri.get(uri)?.clone();
+        if !self.models.contains_key(&path) {
+            self.ensure_model(path.clone());
+        }
+        if !self.expanded.contains_key(&path) {
+            let expanded = self.models.get(&path).and_then(|entry| {
+                tsp_ir::has_user_macros(&entry.model).then(|| tsp_ir::expand_model(&entry.model))
+            });
+            let deps = expanded
+                .as_ref()
+                .map(|expanded| model_dependencies(&expanded.model))
+                .unwrap_or_default();
+            self.expanded
+                .insert(path.clone(), CachedExpanded { expanded, deps });
+        }
+        let model = self.models.get(&path)?;
+        let expanded = self
+            .expanded
+            .get(&path)
+            .and_then(|entry| entry.expanded.as_ref());
+        Some((&model.model, expanded))
+    }
+
+    /// Returns the cached expanded model for `uri`, computing it on demand.
+    pub fn expanded_analysis(&mut self, uri: &str) -> Option<&ExpandedModel> {
+        self.analysis_with_expanded(uri)?.1
+    }
+
+    /// Evicts every cached snapshot that transitively depends on `path`.
+    fn invalidate_path(&mut self, path: &str) {
+        self.semantic_epoch = self.semantic_epoch.wrapping_add(1);
+        self.file_index.invalidate_path(path);
+        let stale_models: Vec<String> = self
+            .models
+            .iter()
+            .filter(|(key, entry)| key.as_str() == path || entry.deps.contains(path))
+            .map(|(key, _)| key.clone())
+            .collect();
+        let stale_targets: Vec<(String, CompilationTarget)> = self
+            .target_models
+            .iter()
+            .filter(|((key, _), entry)| key == path || entry.deps.contains(path))
+            .map(|(key, _)| key.clone())
+            .collect();
+        let stale_expanded: Vec<String> = self
+            .expanded
+            .iter()
+            .filter(|(key, entry)| key.as_str() == path || entry.deps.contains(path))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &stale_models {
+            self.models.remove(key);
+            self.index_caches.remove(key);
+            self.disk_line_indexes.remove(key);
+        }
+        for key in &stale_targets {
+            self.target_models.remove(key);
+            self.index_caches.remove(&key.0);
+        }
+        for key in &stale_expanded {
+            self.expanded.remove(key);
+        }
+        // An index cache may exist for a document whose model was not yet
+        // built; it still belongs to the changed path.
+        if !stale_models.iter().any(|key| key == path) {
+            self.index_caches.remove(path);
+        }
+        self.disk_line_indexes.remove(path);
+    }
+
+    /// Clears every cached model (used when the compilation target changes).
+    fn invalidate_all(&mut self) {
+        self.semantic_epoch = self.semantic_epoch.wrapping_add(1);
+        self.models.clear();
+        self.target_models.clear();
+        self.expanded.clear();
+        self.index_caches.clear();
+        self.disk_line_indexes.clear();
+        self.file_index.invalidate_all();
+    }
+
+    fn next_revision(&mut self) -> u64 {
+        self.next_revision = self.next_revision.wrapping_add(1);
+        self.next_revision
+    }
+}

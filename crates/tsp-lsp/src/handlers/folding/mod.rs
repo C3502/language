@@ -15,7 +15,10 @@ use tsp_syntax::ast::{
 
 use crate::handlers::uri_param;
 use crate::position::LineIndex;
+
+mod comments;
 use crate::workspace::Workspace;
+use comments::multi_line_comments;
 
 /// One fold candidate in source byte spans with an optional LSP kind.
 #[derive(Clone, Copy)]
@@ -497,62 +500,4 @@ fn collect_type_match(match_expr: &tsp_syntax::ast::TypeMatch, out: &mut Vec<Fol
             }
         }
     }
-}
-
-/// Scans raw source for multi-line `/* ... */` comments, skipping strings and
-/// line comments so markers inside them are ignored.
-fn multi_line_comments(text: &str) -> Vec<(u32, u32)> {
-    let bytes = text.as_bytes();
-    let mut comments = Vec::new();
-    let mut index = 0usize;
-    let mut string_quote: Option<u8> = None;
-    let mut block_start: Option<usize> = None;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if let Some(start) = block_start {
-            if byte == b'*' && bytes.get(index + 1) == Some(&b'/') {
-                let end = index + 2;
-                if text
-                    .get(start..end)
-                    .is_some_and(|comment| comment.contains('\n'))
-                {
-                    comments.push((start as u32, end as u32));
-                }
-                block_start = None;
-                index = end;
-                continue;
-            }
-            index += 1;
-            continue;
-        }
-        if let Some(quote) = string_quote {
-            if byte == b'\\' {
-                index += 2;
-                continue;
-            }
-            if byte == quote {
-                string_quote = None;
-            }
-            index += 1;
-            continue;
-        }
-        match byte {
-            b'"' | b'\'' | b'`' => string_quote = Some(byte),
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                index += 2;
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-                continue;
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                block_start = Some(index);
-                index += 2;
-                continue;
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    comments
 }

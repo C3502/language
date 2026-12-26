@@ -11,13 +11,30 @@ use super::{
 impl<'a> ModuleIndex<'a> {
     /// Builds an index for `ast`.
     pub fn build(ast: &'a SourceFile) -> Self {
-        walker::walk_module(ast)
+        let mut index = walker::walk_module(ast);
+        index.decls.sort_by_key(|entry| {
+            (
+                entry.name_span.source.0,
+                entry.name_span.start,
+                entry.name_span.len(),
+            )
+        });
+        index
+            .members
+            .sort_by_key(|site| (site.property.span.source.0, site.property.span.start));
+        index
+            .calls
+            .sort_by_key(|site| (site.call.span.source.0, site.call.span.start));
+        index
     }
 
     /// Returns the innermost declaration whose name span contains `offset`.
     pub fn decl_at(&self, offset: u32) -> Option<&DeclEntry<'a>> {
+        let upper = self
+            .decls
+            .partition_point(|entry| entry.name_span.start <= offset);
         let mut best: Option<&DeclEntry<'a>> = None;
-        for entry in &self.decls {
+        for entry in self.decls[..upper].iter().rev() {
             if !span_contains(entry.name_span, offset) {
                 continue;
             }
@@ -30,9 +47,12 @@ impl<'a> ModuleIndex<'a> {
 
     /// Finds the declaration entry matching a symbol's declaration span.
     pub fn decl_by_span(&self, span: Span) -> Option<&DeclEntry<'a>> {
-        if let Some(entry) = self
+        let upper = self
             .decls
+            .partition_point(|entry| entry.name_span.start <= span.start);
+        if let Some(entry) = self.decls[..upper]
             .iter()
+            .rev()
             .find(|entry| entry.name_span.source == span.source && entry.name_span == span)
         {
             return Some(entry);
@@ -51,8 +71,11 @@ impl<'a> ModuleIndex<'a> {
 
     /// Returns the innermost member access whose property name contains `offset`.
     pub fn member_at(&self, offset: u32) -> Option<&MemberSite<'a>> {
+        let upper = self
+            .members
+            .partition_point(|site| site.property.span.start <= offset);
         let mut best: Option<&MemberSite<'a>> = None;
-        for site in &self.members {
+        for site in self.members[..upper].iter().rev() {
             if !span_contains(site.property.span, offset) {
                 continue;
             }
@@ -114,8 +137,11 @@ impl<'a> ModuleIndex<'a> {
 
     /// Returns the innermost call whose callee name contains `offset`.
     pub fn call_at(&self, offset: u32) -> Option<&CallSite<'a>> {
+        let upper = self
+            .calls
+            .partition_point(|site| site.call.span.start <= offset);
         let mut best: Option<(&CallSite<'a>, u32)> = None;
-        for site in &self.calls {
+        for site in self.calls[..upper].iter().rev() {
             let target = callee_target_span(site.callee);
             if !span_contains(target, offset) {
                 continue;

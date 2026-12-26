@@ -131,6 +131,47 @@ fn incremental_did_change_handles_ranges_utf16_and_full_fallback() {
 }
 
 #[test]
+fn malformed_did_change_is_atomic_and_publishes_nothing() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/atomic-change.tsp";
+    let original = "let value = 1;\n";
+    open(&mut server, uri, original);
+
+    let messages = did_change(
+        &mut server,
+        uri,
+        2,
+        vec![
+            range_edit((0, 12), (0, 13), "2"),
+            json!({
+                "range": {
+                    "start": { "line": 99, "character": 0 },
+                    "end": { "line": 99, "character": 1 },
+                },
+                "text": "3",
+            }),
+        ],
+    );
+    assert!(
+        messages.is_empty(),
+        "malformed change must not publish: {messages:?}"
+    );
+    assert_eq!(server.workspace().text(uri), Some(original));
+    assert_eq!(server.workspace().version(uri), Some(1));
+
+    let messages = did_change(
+        &mut server,
+        uri,
+        3,
+        vec![json!({ "text": "let value = 9;\n" }), json!({})],
+    );
+    assert!(messages.is_empty());
+    assert_eq!(server.workspace().text(uri), Some(original));
+    assert_eq!(server.workspace().version(uri), Some(1));
+}
+
+#[test]
 fn dependency_closure_preserves_unrelated_cached_models() {
     let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
     initialize(&mut server);
@@ -277,6 +318,8 @@ import { helper } from \"./dep.tsp\"
 function main(): Int {
   return helper()
 }
+
+
 ";
     std::fs::write(&main_path, main_source).expect("write main");
 
@@ -319,4 +362,55 @@ function main(): Int {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn watched_dependency_delete_and_recreate_refreshes_diagnostics() {
+    let dir = unique_temp_dir("watched-recreate");
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let dep_path = dir.join("dep.tsp");
+    let main_path = dir.join("main.tsp");
+    let dep_source = "export function helper(): Int { return 1 }\n";
+    let main_source =
+        "import { helper } from \"./dep.tsp\"\nfunction main(): Int { return helper() }\n";
+    std::fs::write(&dep_path, dep_source).expect("write dep");
+    std::fs::write(&main_path, main_source).expect("write main");
+    let main_uri = path_to_uri(&main_path.to_string_lossy(), false);
+    let dep_uri = path_to_uri(&dep_path.to_string_lossy(), false);
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
+    initialize(&mut server);
+    assert!(open(&mut server, &main_uri, main_source).is_empty());
+
+    std::fs::remove_file(&dep_path).expect("delete dep");
+    let deleted = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "workspace/didChangeWatchedFiles",
+        "params": { "changes": [{ "uri": dep_uri, "type": 3 }] },
+    }));
+    assert!(!diagnostics_for(&deleted, &main_uri).is_empty());
+
+    std::fs::write(&dep_path, dep_source).expect("recreate dep");
+    let created = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "workspace/didChangeWatchedFiles",
+        "params": { "changes": [{ "uri": dep_uri, "type": 1 }] },
+    }));
+    assert!(
+        diagnostics_for(&created, &main_uri).is_empty(),
+        "recreated dependency must clear stale diagnostics: {created:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn diagnostics_for(messages: &[Value], uri: &str) -> Vec<Value> {
+    messages
+        .iter()
+        .find(|message| {
+            message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+                && message.pointer("/params/uri") == Some(&json!(uri))
+        })
+        .and_then(|message| message.pointer("/params/diagnostics"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
 }

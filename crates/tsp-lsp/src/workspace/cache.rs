@@ -1,0 +1,51 @@
+//! Semantic snapshot records and dependency metadata.
+
+use std::collections::HashSet;
+use tsp_ir::ExpandedModel;
+use tsp_sema::SemanticModel;
+
+use crate::handlers::ast_index::ModuleIndex;
+
+/// A cached semantic model together with the module paths it depends on.
+pub(super) struct CachedModel {
+    pub(super) model: SemanticModel,
+    pub(super) deps: HashSet<String>,
+}
+
+/// A cached expanded model together with its module dependency closure.
+pub(super) struct CachedExpanded {
+    pub(super) expanded: Option<ExpandedModel>,
+    pub(super) deps: HashSet<String>,
+}
+
+/// White-box cache statistics used by focused workspace tests.
+#[doc(hidden)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub models: usize,
+    pub target_models: usize,
+    pub expanded: usize,
+    pub index_caches: usize,
+    pub index_files: usize,
+}
+
+pub(super) fn model_dependencies(model: &SemanticModel) -> HashSet<String> {
+    let mut dependencies: HashSet<String> = model
+        .modules()
+        .iter()
+        .map(|module| module.path.clone())
+        .collect();
+    for module in model.modules().iter() {
+        if module.is_stdlib {
+            continue;
+        }
+        let index = ModuleIndex::build(&module.ast);
+        for (raw, _) in &index.module_specifiers {
+            dependencies.extend(tsp_sema::module_graph::relative_import_candidates(
+                &module.path,
+                raw,
+            ));
+        }
+    }
+    dependencies
+}

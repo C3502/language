@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tsp_sema::{ArchitectureTarget, EvaluationPhase, PlatformTarget};
@@ -17,6 +19,8 @@ use crate::protocol::{read_message, write_message};
 use crate::stdlib;
 use crate::workspace::Workspace;
 
+const MAX_PENDING_CANCELLATIONS: usize = 1024;
+
 /// Stateful LSP server that routes JSON-RPC messages to semantic handlers.
 pub struct LspServer {
     workspace: Workspace,
@@ -25,6 +29,7 @@ pub struct LspServer {
     shutdown_requested: bool,
     exit_requested: bool,
     cancelled_requests: HashSet<String>,
+    cancellation: Arc<AtomicBool>,
 }
 
 impl Default for LspServer {
@@ -48,6 +53,7 @@ impl LspServer {
             shutdown_requested: false,
             exit_requested: false,
             cancelled_requests: HashSet::new(),
+            cancellation: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -80,6 +86,7 @@ impl LspServer {
     /// Handles one JSON-RPC message and returns the messages to send back.
     pub fn handle_message(&mut self, message: Value) -> Vec<Value> {
         let id = message.get("id").cloned();
+        let request_key = id.as_ref().map(cancel_key);
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             return Vec::new();
         };
@@ -88,17 +95,23 @@ impl LspServer {
 
         if method == "$/cancelRequest" {
             if let Some(cancelled) = params.get("id") {
+                if self.cancelled_requests.len() >= MAX_PENDING_CANCELLATIONS {
+                    self.cancelled_requests.clear();
+                }
                 self.cancelled_requests.insert(cancel_key(cancelled));
+                self.cancellation.store(true, Ordering::Relaxed);
             }
             return Vec::new();
         }
-        if let Some(request_id) = &id {
-            if self.cancelled_requests.remove(&cancel_key(request_id)) {
+        if let Some(request_key) = &request_key {
+            if self.cancelled_requests.remove(request_key) {
                 return error_response(id, -32800, "request cancelled");
             }
+            self.cancellation.store(false, Ordering::Relaxed);
+            self.workspace.set_cancellation(self.cancellation.clone());
         }
 
-        match method.as_str() {
+        let responses = match method.as_str() {
             "initialize" => {
                 self.apply_initialize_roots(&params);
                 self.client_document_changes = params
@@ -163,7 +176,11 @@ impl LspServer {
             ),
             "textDocument/semanticTokens/range" => respond(
                 id,
-                semantic_tokens::semantic_tokens_range(&mut self.workspace, &params),
+                semantic_tokens::semantic_tokens_range(
+                    &mut self.workspace,
+                    &mut self.semantic_tokens,
+                    &params,
+                ),
             ),
             "textDocument/semanticTokens/full/delta" => respond(
                 id,
@@ -225,7 +242,11 @@ impl LspServer {
                     Vec::new()
                 }
             }
+        };
+        if let Some(request_key) = &request_key {
+            self.cancelled_requests.remove(request_key);
         }
+        responses
     }
 
     fn republish_open_diagnostics(&mut self) -> Vec<Value> {
@@ -290,35 +311,21 @@ impl LspServer {
         let version = params
             .pointer("/textDocument/version")
             .and_then(Value::as_i64);
-        let mut text = self.workspace.text(uri).unwrap_or_default().to_string();
-        let mut line_index = self
+        let Some(current) = self.workspace.text(uri) else {
+            return Vec::new();
+        };
+        let text = current.to_string();
+        let line_index = self
             .workspace
             .line_index(uri)
             .cloned()
             .unwrap_or_else(|| LineIndex::new(&text));
-        let mut changed = false;
-        for change in changes {
-            let Some(replacement) = change.get("text").and_then(Value::as_str) else {
-                continue;
-            };
-            if let Some(range) = change.get("range") {
-                let (Some(start), Some(end)) = (
-                    range.get("start").and_then(Position::from_json),
-                    range.get("end").and_then(Position::from_json),
-                ) else {
-                    continue;
-                };
-                line_index.apply_edit(&mut text, Range::new(start, end), replacement);
-            } else {
-                text = replacement.to_string();
-                line_index = LineIndex::new(&text);
-            }
-            changed = true;
-        }
-        if changed
-            && !self
-                .workspace
-                .change_with_line_index(uri, &text, line_index, version)
+        let Some((text, line_index)) = apply_content_changes(&text, &line_index, changes) else {
+            return Vec::new();
+        };
+        if !self
+            .workspace
+            .change_with_line_index(uri, &text, line_index, version)
         {
             self.workspace.open_with_version(uri, &text, version);
         }
@@ -363,6 +370,47 @@ fn cancel_key(id: &Value) -> String {
         Value::String(text) => format!("s:{text}"),
         other => format!("n:{other}"),
     }
+}
+
+fn apply_content_changes(
+    original: &str,
+    original_index: &LineIndex,
+    changes: &[Value],
+) -> Option<(String, LineIndex)> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut text = original.to_string();
+    let mut line_index = original_index.clone();
+    for change in changes {
+        if !change.is_object() {
+            return None;
+        }
+        let replacement = change.get("text")?.as_str()?;
+        if let Some(range) = change.get("range") {
+            if !range.is_object() {
+                return None;
+            }
+            let start = Position::from_json(range.get("start")?)?;
+            let end = Position::from_json(range.get("end")?)?;
+            if start > end
+                || !valid_position(&text, &line_index, start)
+                || !valid_position(&text, &line_index, end)
+            {
+                return None;
+            }
+            line_index.apply_edit(&mut text, Range::new(start, end), replacement);
+        } else {
+            text = replacement.to_string();
+            line_index = LineIndex::new(&text);
+        }
+    }
+    Some((text, line_index))
+}
+
+fn valid_position(text: &str, index: &LineIndex, position: Position) -> bool {
+    let offset = index.offset(text, position);
+    index.position(text, offset) == position
 }
 
 fn initialize_result() -> Value {

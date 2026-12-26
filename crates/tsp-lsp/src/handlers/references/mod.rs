@@ -161,20 +161,20 @@ pub(crate) fn collect_references(
     let mut entries = Vec::new();
     let mut paths: BTreeSet<String> = BTreeSet::new();
     let cache = workspace.index_cache(uri);
+    let line_index = workspace.line_index_arc(uri)?;
 
     {
         let model = workspace.analysis(uri)?;
         let module = model.modules().module(model.modules().entry);
         let index = cache.get(module.source_id, &module.ast);
-        collect_module(
+        ModuleCollector {
             model,
-            &cache,
-            module,
-            &index,
-            &target,
+            cache: &cache,
+            line_index: &line_index,
+            target: &target,
             include_declaration,
-            &mut entries,
-        );
+        }
+        .collect(module, &index, &mut entries);
         for module in model.modules().iter() {
             if !module.is_stdlib && module.path != current_path {
                 paths.insert(module.path.clone());
@@ -202,25 +202,38 @@ pub(crate) fn collect_references(
     }
 
     for path in paths {
+        if workspace.is_cancelled() {
+            break;
+        }
         if paths_under_stdlib(workspace, &path) {
             continue;
         }
-        let model = workspace.analyze_module(&path);
+        if !workspace.is_open_path(&path) {
+            let source = std::fs::read_to_string(&path).unwrap_or_default();
+            if !source.contains(&target.name) {
+                continue;
+            }
+        }
+        let Some(line_index) = workspace.line_index_for_path(&path) else {
+            continue;
+        };
+        let cache = workspace.index_cache_for_path(&path);
+        let Some(model) = workspace.analysis_for_path(&path) else {
+            continue;
+        };
         let module = model.modules().module(model.modules().entry);
         if module.is_stdlib || module.path != path {
             continue;
         }
-        let cache = ModuleIndexCache::new();
         let index = cache.get(module.source_id, &module.ast);
-        collect_module(
-            &model,
-            &cache,
-            module,
-            &index,
-            &target,
+        ModuleCollector {
+            model,
+            cache: &cache,
+            line_index: &line_index,
+            target: &target,
             include_declaration,
-            &mut entries,
-        );
+        }
+        .collect(module, &index, &mut entries);
     }
 
     entries.sort_by(|left, right| {
@@ -249,6 +262,7 @@ pub(crate) fn collect_references_in_file(
     let target = target_at_cursor(workspace, uri, position)?.group;
     let current_path = workspace.path(uri)?.to_string();
     let cache = workspace.index_cache(uri);
+    let line_index = workspace.line_index_arc(uri)?;
     let mut entries = Vec::new();
     {
         let model = workspace.analysis(uri)?;
@@ -257,15 +271,14 @@ pub(crate) fn collect_references_in_file(
             return None;
         }
         let index = cache.get(module.source_id, &module.ast);
-        collect_module(
+        ModuleCollector {
             model,
-            &cache,
-            module,
-            &index,
-            &target,
+            cache: &cache,
+            line_index: &line_index,
+            target: &target,
             include_declaration,
-            &mut entries,
-        );
+        }
+        .collect(module, &index, &mut entries);
     }
     entries.sort_by(|left, right| {
         (left.path.as_str(), left.start, left.end).cmp(&(
@@ -320,93 +333,108 @@ fn resolved_decl_matches(model: &SemanticModel, decl: &ResolvedDecl, target: &Ta
     source.path() == target.path && target.contains(decl.name_span)
 }
 
-fn collect_module<'a>(
+struct ModuleCollector<'a> {
     model: &'a SemanticModel,
-    cache: &ModuleIndexCache,
-    module: &LoadedModule,
-    index: &ModuleIndex<'a>,
-    target: &TargetGroup,
+    cache: &'a ModuleIndexCache,
+    line_index: &'a LineIndex,
+    target: &'a TargetGroup,
     include_declaration: bool,
-    out: &mut Vec<RefEntry>,
-) {
-    let Some(source) = model.sources().try_get(module.source_id).map(|s| s.text()) else {
-        return;
-    };
-    let line_index = LineIndex::new(source);
-    let mut push = |span: Span| {
-        if span.is_empty() || span.source != module.source_id {
+}
+
+impl ModuleCollector<'_> {
+    fn collect<'a>(&self, module: &LoadedModule, index: &ModuleIndex<'a>, out: &mut Vec<RefEntry>) {
+        let Some(source) = self
+            .model
+            .sources()
+            .try_get(module.source_id)
+            .map(|s| s.text())
+        else {
             return;
-        }
-        out.push(RefEntry {
-            path: module.path.clone(),
-            start: span.start,
-            end: span.end,
-            range: line_index.span_range(source, span),
-        });
-    };
+        };
+        let model = self.model;
+        let cache = self.cache;
+        let line_index = self.line_index;
+        let target = self.target;
+        let include_declaration = self.include_declaration;
+        let mut push = |span: Span| {
+            if span.is_empty() || span.source != module.source_id {
+                return;
+            }
+            out.push(RefEntry {
+                path: module.path.clone(),
+                start: span.start,
+                end: span.end,
+                range: line_index.span_range(source, span),
+            });
+        };
 
-    if include_declaration && !module.is_stdlib && module.path == target.path {
-        for entry in &index.decls {
-            if target.contains(entry.name_span) {
-                push(entry.name_span);
+        if include_declaration && !module.is_stdlib && module.path == target.path {
+            for entry in &index.decls {
+                if target.contains(entry.name_span) {
+                    push(entry.name_span);
+                }
             }
         }
-    }
 
-    for site in &index.ref_sites {
-        if span_text(source, site.span) != target.name {
-            continue;
-        }
-        let symbol = model
-            .analysis()
-            .value_refs
-            .get(&(module.id, site.node))
-            .or_else(|| model.analysis().type_refs.get(&(module.id, site.node)))
-            .copied();
-        if symbol.is_some_and(|symbol| symbol_matches(model, symbol, target)) {
-            push(site.span);
-        }
-    }
-
-    for site in &index.members {
-        if site.property.name != target.name {
-            continue;
-        }
-        if let Some(decl) =
-            members::resolve_member_target(model, cache, index, module.id, site.property.span.start)
-        {
-            if resolved_matches(model, &decl, target) {
-                push(site.property.span);
+        for site in &index.ref_sites {
+            if span_text(source, site.span) != target.name {
+                continue;
+            }
+            let symbol = model
+                .analysis()
+                .value_refs
+                .get(&(module.id, site.node))
+                .or_else(|| model.analysis().type_refs.get(&(module.id, site.node)))
+                .copied();
+            if symbol.is_some_and(|symbol| symbol_matches(model, symbol, target)) {
+                push(site.span);
             }
         }
-    }
 
-    for site in &index.imports {
-        if site.specifier.name.name != target.name {
-            continue;
-        }
-        if let Some(decl) = members::resolve_import_binding_cached(
-            model,
-            cache,
-            module.id,
-            unquote(site.source),
-            &site.specifier.name.name,
-        ) {
-            if resolved_decl_matches(model, &decl, target) {
-                push(site.specifier.name.span);
+        for site in &index.members {
+            if site.property.name != target.name {
+                continue;
+            }
+            if let Some(decl) = members::resolve_member_target(
+                model,
+                cache,
+                index,
+                module.id,
+                site.property.span.start,
+            ) {
+                if resolved_matches(model, &decl, target) {
+                    push(site.property.span);
+                }
             }
         }
-    }
 
-    for (span, symbol) in &model.analysis().span_refs {
-        if span.source != module.source_id || span_text(source, *span) != target.name {
-            continue;
+        for site in &index.imports {
+            if site.specifier.name.name != target.name {
+                continue;
+            }
+            if let Some(decl) = members::resolve_import_binding_cached(
+                model,
+                cache,
+                module.id,
+                unquote(site.source),
+                &site.specifier.name.name,
+            ) {
+                if resolved_decl_matches(model, &decl, target) {
+                    push(site.specifier.name.span);
+                }
+            }
         }
-        if index.decls.iter().any(|entry| entry.name_span == *span) {
-            continue;
-        }
-        if symbol_matches(model, *symbol, target) {
-            push(*span);
+
+        for (span, symbol) in &model.analysis().span_refs {
+            if span.source != module.source_id || span_text(source, *span) != target.name {
+                continue;
+            }
+            if index.decls.iter().any(|entry| entry.name_span == *span) {
+                continue;
+            }
+            if symbol_matches(model, *symbol, target) {
+                push(*span);
+            }
         }
     }
 }

@@ -302,22 +302,35 @@ fn push_candidate(out: &mut Vec<(SymbolId, bool)>, symbol: SymbolId, is_static: 
 
 /// Returns the identifier-like word around `offset` in `text`.
 pub fn cursor_word(text: &str, offset: u32) -> &str {
-    let bytes = text.as_bytes();
-    let mut start = (offset as usize).min(bytes.len());
-    while start > 0 && is_word_byte(bytes[start - 1]) {
-        start -= 1;
+    let cursor = (offset as usize).min(text.len());
+    if !text.is_char_boundary(cursor) {
+        return "";
     }
-    let mut end = (offset as usize).min(bytes.len());
-    while end < bytes.len() && is_word_byte(bytes[end]) {
-        end += 1;
+    let mut start = cursor;
+    let Some(before) = text.get(..cursor) else {
+        return "";
+    };
+    for (index, ch) in before.char_indices().rev() {
+        if !is_cursor_word_char(ch) {
+            break;
+        }
+        start = index;
     }
-    while start < bytes.len() && !text.is_char_boundary(start) {
-        start += 1;
+    let mut end = cursor;
+    let Some(after) = text.get(cursor..) else {
+        return "";
+    };
+    for (index, ch) in after.char_indices() {
+        if !is_cursor_word_char(ch) {
+            break;
+        }
+        end = cursor + index + ch.len_utf8();
     }
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[start..end]
+    text.get(start..end).unwrap_or("")
+}
+
+fn is_cursor_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '$')
 }
 
 pub(super) fn is_word_byte(byte: u8) -> bool {

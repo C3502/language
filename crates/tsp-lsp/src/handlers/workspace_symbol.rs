@@ -51,12 +51,27 @@ pub fn workspace_symbol(workspace: &mut Workspace, params: &Value) -> Value {
     }
 
     let fallback_path = open_paths.iter().next().cloned().unwrap_or_default();
-    for path in workspace.discover_workspace_files(&fallback_path) {
-        if open_paths.contains(&path) {
+    let mut lightweight_line_indexes: HashMap<String, (String, LineIndex)> = HashMap::new();
+    for (path, symbol) in workspace.workspace_symbol_summaries(&fallback_path, &query) {
+        let key = (path.clone(), symbol.full_span.start, symbol.full_span.end);
+        if !seen.insert(key) {
             continue;
         }
-        let model = workspace.analyze_module(&path);
-        collect_model_symbols(&model, &query, &mut entries, &mut seen);
+        let (source, line_index) =
+            lightweight_line_indexes
+                .entry(path.clone())
+                .or_insert_with(|| {
+                    let source = std::fs::read_to_string(&path).unwrap_or_default();
+                    let index = LineIndex::new(&source);
+                    (source, index)
+                });
+        entries.push(SymbolEntry {
+            name: symbol.name,
+            kind: symbol.kind,
+            path,
+            is_stdlib: false,
+            range: line_index.span_range(source, symbol.full_span),
+        });
     }
 
     entries.sort_by(|left, right| {

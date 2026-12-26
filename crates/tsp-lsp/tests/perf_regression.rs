@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use serde_json::{json, Value};
+use tsp_lsp::position::{path_to_uri, LineIndex};
 use tsp_lsp::LspServer;
 
 use common::{
@@ -512,4 +513,53 @@ fn multi_module_single_file_edit_scaling() {
     );
     assert_budget("[multi-module 4] didChange avg", small_ms, 2_000.0);
     assert_budget("[multi-module 24] didChange avg", large_ms, 2_000.0);
+}
+
+#[test]
+fn completion_with_500_disk_modules_uses_lightweight_index() {
+    let _guard = PERF_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    warmup_stdlib();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("tsp-lsp-perf-index-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create perf workspace");
+    for index in 0..500 {
+        std::fs::write(
+            dir.join(format!("module{index}.tsp")),
+            format!("export function fnValue{index}(): Int {{ return {index} }}\n"),
+        )
+        .expect("write perf module");
+    }
+    let main_path = dir.join("main.tsp");
+    let source = "fn";
+    std::fs::write(&main_path, source).expect("write main");
+    let root_uri = path_to_uri(&dir.to_string_lossy(), false);
+    let main_uri = path_to_uri(&main_path.to_string_lossy(), false);
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
+    request(
+        &mut server,
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": root_uri,
+            "capabilities": {},
+        }),
+    );
+    open(&mut server, &main_uri, source);
+    let position = LineIndex::new(source)
+        .position(source, source.len() as u32)
+        .to_json();
+    let (labels, elapsed) = timed("[500-module] completion \"fn\"", || {
+        completion_labels(&mut server, &main_uri, position)
+    });
+    assert!(
+        labels.iter().any(|label| label == "fnValue0"),
+        "lightweight export index missed disk symbols: {labels:?}"
+    );
+    assert_budget("[500-module] completion \"fn\"", elapsed, 250.0);
+    let _ = std::fs::remove_dir_all(&dir);
 }

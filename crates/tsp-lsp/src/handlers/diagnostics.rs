@@ -71,25 +71,24 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Vec<Value> {
         })
     });
 
-    let diagnostics: Vec<(Diagnostic, bool)> = match &expanded_source {
-        Some(_) => {
-            // `all_diagnostics` yields expansion diagnostics first, then the
-            // final model's diagnostics. Only the latter use expanded spans.
-            let expanded = expanded.expect("expanded mapping implies an expanded model");
-            let expansion_count = expanded.diagnostics.len();
-            expanded
-                .all_diagnostics()
-                .into_iter()
-                .enumerate()
-                .map(|(index, diagnostic)| (diagnostic, index >= expansion_count))
-                .collect()
-        }
-        None => model
+    let diagnostics: Vec<(Diagnostic, bool)> = if let Some(expanded) = expanded_source.as_ref() {
+        // `all_diagnostics` yields expansion diagnostics first, then the
+        // final model's diagnostics. Only the latter use expanded spans.
+        let expansion_count = expanded.expanded.diagnostics.len();
+        expanded
+            .expanded
+            .all_diagnostics()
+            .into_iter()
+            .enumerate()
+            .map(|(index, diagnostic)| (diagnostic, index >= expansion_count))
+            .collect()
+    } else {
+        model
             .diagnostics()
             .iter()
             .cloned()
             .map(|diagnostic| (diagnostic, false))
-            .collect(),
+            .collect()
     };
 
     let mapper = Mapper {
