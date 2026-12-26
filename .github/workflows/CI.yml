@@ -578,6 +578,8 @@ jobs:
       - name: Setup OpenHarmony SDK
         if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.ohos) }}
         uses: openharmony-rs/setup-ohos-sdk@v1.0
+        with:
+          cache: false
         env:
           # The action installs into $HOME/setup-ohos-sdk. The two OHOS
           # matrix targets can share a self-hosted runner host, so give each
