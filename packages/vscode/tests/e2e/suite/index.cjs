@@ -234,7 +234,7 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
     )
     assert.equal(
       quickFixDocument.lineAt(0).text,
-      'import { TypeNode } from "std/ast"',
+      'import type { TypeNode } from "std/ast"',
     )
 
     const astDeclaration = stdlibUri(extensionUri, 'ast.d.tsp')
