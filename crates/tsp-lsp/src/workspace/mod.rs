@@ -539,12 +539,12 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(true));
         workspace.replace_cancellation(Some(Arc::clone(&cancelled)));
         assert!(workspace
-            .workspace_symbol_summaries(&path.to_string_lossy(), "discovered")
+            .workspace_symbol_summaries("", "discovered")
             .is_empty());
         assert!(workspace.file_index.files().is_none());
         cancelled.store(false, Ordering::Relaxed);
         workspace.replace_cancellation(None);
-        let results = workspace.workspace_symbol_summaries(&path.to_string_lossy(), "discovered");
+        let results = workspace.workspace_symbol_summaries("", "discovered");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].1.name, "discovered");
         std::fs::remove_dir_all(dir).ok();
