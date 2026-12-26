@@ -376,7 +376,7 @@ class Verifier(ArchiveChecks, FormatChecks):
                     "main()\n",
                     encoding="utf-8",
                 )
-                output_name = "hello"
+                output_name = "hello.exe" if executable.endswith(".exe") else "hello"
                 output = clean_root / output_name
                 environment = {
                     **{
@@ -419,13 +419,8 @@ class Verifier(ArchiveChecks, FormatChecks):
                 if not executable_output.is_file():
                     self.error(f"native smoke: tsp build did not create {output_name}")
                     return
-                run_target = (
-                    f".\\{executable_output.name}"
-                    if executable_output.suffix == ".exe"
-                    else f"./{executable_output.name}"
-                )
                 run = subprocess.run(
-                    [run_target],
+                    [str(executable_output)],
                     cwd=clean_root,
                     env=environment,
                     capture_output=True,
@@ -439,6 +434,11 @@ class Verifier(ArchiveChecks, FormatChecks):
                     self.error(
                         f"native smoke: {output_name} exited {run.returncode}: "
                         f"{detail}"
+                    )
+                elif (run.stdout or "").strip() != "hello":
+                    self.error(
+                        f"native smoke: {output_name} produced unexpected output: "
+                        f"{(run.stdout or '').strip()!r}"
                     )
         except OSError as error:
             self.error(f"native smoke: cannot execute packaged CLI: {error}")

@@ -217,7 +217,7 @@ class ReleaseVerifierTest(unittest.TestCase):
                 output = Path(options["cwd"]) / command[-1]
                 output.write_bytes(b"native executable")
                 output.chmod(0o755)
-            return mock.Mock(returncode=0, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout="hello\n", stderr="")
 
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -253,7 +253,47 @@ class ReleaseVerifierTest(unittest.TestCase):
         self.assertEqual(build_options["env"]["RUSTC"], "/nonexistent")
         self.assertNotIn("TSP_RUNTIME_LIB", build_options["env"])
         self.assertEqual(runtime_was_copied, [True])
-        self.assertEqual(calls[1][0], ["./hello"])
+        self.assertEqual(calls[1][0], [str(clean_dir / "hello")])
+
+    def test_native_smoke_uses_exe_name_and_absolute_path_on_windows(self) -> None:
+        verifier = self.verifier()
+        calls = []
+
+        def run(command, **options):
+            calls.append((command, options))
+            if len(command) > 1 and command[1] == "build":
+                output = Path(options["cwd"]) / command[-1]
+                output.write_bytes(b"native executable")
+            return mock.Mock(returncode=0, stdout="hello\n", stderr="")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "lib").mkdir()
+            (directory / "tsp.exe").write_bytes(b"packaged cli")
+            (directory / "lib" / "tsp_runtime.lib").write_bytes(b"packaged runtime")
+
+            with mock.patch.object(
+                __import__("subprocess"), "run", side_effect=run
+            ):
+                verifier.verify_native_build(directory)
+
+        self.assertEqual(verifier.errors, [])
+        self.assertEqual(len(calls), 2)
+        build_command, build_options = calls[0]
+        clean_dir = Path(build_options["cwd"])
+        self.assertEqual(
+            build_command,
+            [
+                str(clean_dir / "tsp.exe"),
+                "build",
+                "hello.tsp",
+                "--target",
+                "native",
+                "-o",
+                "hello.exe",
+            ],
+        )
+        self.assertEqual(calls[1][0], [str(clean_dir / "hello.exe")])
 
     def test_native_smoke_requires_packaged_runtime(self) -> None:
         verifier = self.verifier()
