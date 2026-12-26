@@ -1,7 +1,7 @@
 //! Host C compiler driver for `tsp-backend-c`.
 //!
 //! Compiles a small user translation unit and links it against a precompiled
-//! runtime object cached under the system temporary directory.  The cache key
+//! runtime archive cached under the system temporary directory.  The cache key
 //! covers the compiler invocation, optimization/sanitizer/GC settings, and the
 //! embedded runtime sources, and entries are published atomically so parallel
 //! builds can share them safely.
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::emit::{runtime_bundle, runtime_header_bundle, RUNTIME_FFI_HEADER, RUNTIME_HEADER};
+use crate::emit::{runtime_header_bundle, RUNTIME_FFI_HEADER, RUNTIME_FILES, RUNTIME_HEADER};
 use crate::runtime_lib::locate_or_build_runtime_lib;
 use crate::NativeOptions;
 
@@ -103,33 +103,36 @@ fn pick_compiler() -> &'static Compiler {
     })
 }
 
-fn detect_boehm_gc() -> &'static Option<Vec<String>> {
-    static BOEHM: OnceLock<Option<Vec<String>>> = OnceLock::new();
+#[derive(Clone, Default)]
+struct BoehmFlags {
+    compile: Vec<String>,
+    link: Vec<String>,
+}
+
+fn detect_boehm_gc() -> &'static Option<BoehmFlags> {
+    static BOEHM: OnceLock<Option<BoehmFlags>> = OnceLock::new();
     BOEHM.get_or_init(|| {
-        let output = Command::new("pkg-config")
-            .args(["--cflags", "--libs", "bdw-gc"])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let flags = text
-            .split_whitespace()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-        if flags.is_empty() {
-            None
-        } else {
-            Some(flags)
-        }
+        let flags = |mode| {
+            let output = Command::new("pkg-config")
+                .args([mode, "bdw-gc"])
+                .output()
+                .ok()?;
+            output
+                .status
+                .success()
+                .then(|| split_command_spec(&String::from_utf8_lossy(&output.stdout)))
+        };
+        Some(BoehmFlags {
+            compile: flags("--cflags")?,
+            link: flags("--libs")?,
+        })
     })
 }
 
 struct Toolchain {
     compiler: &'static Compiler,
     use_boehm: bool,
-    boehm_flags: Vec<String>,
+    boehm_flags: BoehmFlags,
 }
 
 impl Toolchain {
@@ -138,7 +141,7 @@ impl Toolchain {
         let detected = detect_boehm_gc();
         let (use_boehm, boehm_flags) = match options.use_boehm_gc {
             Some(true) => (true, detected.clone().unwrap_or_default()),
-            Some(false) => (false, Vec::new()),
+            Some(false) => (false, BoehmFlags::default()),
             None => (detected.is_some(), detected.clone().unwrap_or_default()),
         };
         Self {
@@ -171,17 +174,19 @@ impl Toolchain {
         }
         if self.use_boehm {
             command.arg("-DTSP_USE_BOEHM_GC");
-            for flag in &self.boehm_flags {
-                command.arg(flag);
-            }
-            if self.boehm_flags.is_empty() {
-                command.arg("-lgc");
-            }
+            command.args(&self.boehm_flags.compile);
         }
     }
 
     fn link_runtime(&self, command: &mut Command, options: &NativeOptions, runtime_lib: &Path) {
         command.arg(runtime_lib);
+        if self.use_boehm {
+            if self.boehm_flags.link.is_empty() {
+                command.arg("-lgc");
+            } else {
+                command.args(&self.boehm_flags.link);
+            }
+        }
         if cfg!(target_os = "windows") {
             command
                 .arg("ws2_32.lib")
@@ -198,6 +203,9 @@ impl Toolchain {
                 // all symbols lets `-dead_strip` drop unused C and Rust
                 // runtime entry points.
                 command.args(["-Wl,-x", "-Wl,-exported_symbols_list,/dev/null"]);
+                if options.opt_level >= 3 {
+                    command.arg("-Wl,-S");
+                }
             }
         } else {
             command.args(["-lm", "-lpthread", "-ldl", "-Wl,--gc-sections"]);
@@ -214,13 +222,17 @@ struct TempDirGuard {
 
 impl TempDirGuard {
     fn create(label: &str) -> Result<Self, String> {
+        Self::create_in(&std::env::temp_dir(), label)
+    }
+
+    fn create_in(parent: &Path, label: &str) -> Result<Self, String> {
         for _ in 0..64 {
             let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let timestamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|duration| duration.as_nanos())
                 .unwrap_or(0);
-            let path = std::env::temp_dir().join(format!(
+            let path = parent.join(format!(
                 "tsp-{label}-{}-{timestamp}-{id}",
                 std::process::id()
             ));
@@ -300,17 +312,22 @@ fn runtime_cache_key(toolchain: &Toolchain, options: &NativeOptions) -> String {
     hash_bytes(&mut hash, std::env::consts::ARCH.as_bytes());
     hash_bytes(&mut hash, &[options.opt_level, u8::from(options.sanitize)]);
     hash_bytes(&mut hash, &[u8::from(toolchain.use_boehm)]);
-    for flag in &toolchain.boehm_flags {
+    for flag in &toolchain.boehm_flags.compile {
         hash_bytes(&mut hash, flag.as_bytes());
         hash_bytes(&mut hash, &[0]);
     }
     hash_bytes(&mut hash, RUNTIME_HEADER.as_bytes());
     hash_bytes(&mut hash, RUNTIME_FFI_HEADER.as_bytes());
-    hash_bytes(&mut hash, runtime_bundle().as_bytes());
+    for (name, source) in RUNTIME_FILES {
+        hash_bytes(&mut hash, name.as_bytes());
+        hash_bytes(&mut hash, &[0]);
+        hash_bytes(&mut hash, source.as_bytes());
+        hash_bytes(&mut hash, &[0]);
+    }
     format!("{hash:016x}")
 }
 
-fn compile_runtime_object(
+fn compile_runtime_archive(
     toolchain: &Toolchain,
     options: &NativeOptions,
 ) -> Result<PathBuf, String> {
@@ -318,50 +335,70 @@ fn compile_runtime_object(
     fs::create_dir_all(&cache_dir)
         .map_err(|error| format!("failed to create {}: {error}", cache_dir.display()))?;
     let key = runtime_cache_key(toolchain, options);
-    let cached = cache_dir.join(format!("runtime-{key}.o"));
-    if cached.exists() {
+    let cached = cache_dir.join(format!("libtsp_c_runtime-{key}.a"));
+    if cached.is_file() {
         return Ok(cached);
     }
 
-    let temp = TempDirGuard::create("runtime-build")?;
-    let header_path = temp.path.join("tsp_runtime.h");
-    fs::write(&header_path, runtime_header_bundle())
-        .map_err(|error| format!("failed to write {}: {error}", header_path.display()))?;
-    let source_path = temp.path.join("tsp_runtime.c");
-    fs::write(&source_path, runtime_bundle())
-        .map_err(|error| format!("failed to write {}: {error}", source_path.display()))?;
-
-    let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp_object = cache_dir.join(format!(".runtime-{key}-{}-{id}.o.tmp", std::process::id()));
-    let mut command = toolchain.compiler.command();
-    toolchain.apply_flags(&mut command, options);
-    command
-        .arg("-I")
-        .arg(&temp.path)
-        .arg("-c")
-        .arg(&source_path)
-        .arg("-o")
-        .arg(&temp_object);
-    let compiled = invoke_compiler(&mut command, toolchain.compiler, "compiling the C runtime");
-    if let Err(error) = compiled {
-        let _ = fs::remove_file(&temp_object);
-        return Err(error);
+    // Put the staging directory beside the cache entry so publishing is atomic
+    // even when multiple compiler processes populate the same cache key.
+    let temp = TempDirGuard::create_in(&cache_dir, "runtime-build")?;
+    write_source(&temp.path.join("tsp_runtime.h"), RUNTIME_HEADER)?;
+    write_source(&temp.path.join("tsp_runtime_ffi.h"), RUNTIME_FFI_HEADER)?;
+    let mut objects = Vec::with_capacity(RUNTIME_FILES.len());
+    for (name, source) in RUNTIME_FILES {
+        let source_path = temp.path.join(name);
+        let object_path = source_path.with_extension("o");
+        write_source(&source_path, source)?;
+        let mut command = toolchain.compiler.command();
+        toolchain.apply_flags(&mut command, options);
+        command
+            .arg("-c")
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&object_path);
+        invoke_compiler(
+            &mut command,
+            toolchain.compiler,
+            &format!("compiling {name}"),
+        )?;
+        objects.push(object_path);
     }
 
-    match fs::rename(&temp_object, &cached) {
+    let archive = temp.path.join("runtime.a");
+    let ar = std::env::var_os("AR").unwrap_or_else(|| {
+        if cfg!(target_env = "msvc") {
+            "llvm-ar".into()
+        } else {
+            "ar".into()
+        }
+    });
+    let output = Command::new(&ar)
+        .arg("rcs")
+        .arg(&archive)
+        .args(objects)
+        .output()
+        .map_err(|error| format!("failed to invoke archiver {ar:?}: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "archiver {ar:?} failed with status {}: {}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        ));
+    }
+    match fs::rename(&archive, &cached) {
         Ok(()) => Ok(cached),
-        Err(_) if cached.exists() => {
-            let _ = fs::remove_file(&temp_object);
-            Ok(cached)
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&temp_object);
-            Err(format!(
-                "failed to publish cached runtime object {}: {error}",
-                cached.display()
-            ))
-        }
+        Err(_) if cached.is_file() => Ok(cached),
+        Err(error) => Err(format!(
+            "failed to publish runtime archive {}: {error}",
+            cached.display()
+        )),
     }
+}
+
+fn write_source(path: &Path, source: &str) -> Result<(), String> {
+    fs::write(path, source).map_err(|error| format!("failed to write {}: {error}", path.display()))
 }
 
 /// Compiles a self-contained C11 translation unit to a native executable.
@@ -386,14 +423,14 @@ pub fn compile_c_to_binary(
 }
 
 /// Compiles a user-only translation unit (which includes `tsp_runtime.h`) and
-/// links it against the cached precompiled runtime object.
+/// links it against the cached precompiled runtime archive.
 pub fn compile_user_source_to_binary(
     user_source: &str,
     output_bin: &Path,
     options: &NativeOptions,
 ) -> Result<(), String> {
     let toolchain = Toolchain::resolve(options);
-    let runtime_object = compile_runtime_object(&toolchain, options)?;
+    let runtime_archive = compile_runtime_archive(&toolchain, options)?;
     let runtime_lib = locate_or_build_runtime_lib(options)?;
     let temp = TempDirGuard::create("native-user")?;
     let header_path = temp.path.join("tsp_runtime.h");
@@ -410,7 +447,7 @@ pub fn compile_user_source_to_binary(
         .arg("-I")
         .arg(&temp.path)
         .arg(&source_path)
-        .arg(&runtime_object)
+        .arg(&runtime_archive)
         .arg("-o")
         .arg(output_bin);
     toolchain.link_runtime(&mut command, options, &runtime_lib);

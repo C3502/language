@@ -2,20 +2,13 @@
 
 #include "tsp_runtime.h"
 
-static int tsp_process_argc = 0;
-static char **tsp_process_argv = NULL;
 static TspValue tsp_process_singleton;
 static bool tsp_process_singleton_ready = false;
-
-void tsp_process_set_arguments(int argc, char **argv) {
-  tsp_process_argc = argc;
-  tsp_process_argv = argv;
-}
 
 static TspValue tsp_process_arguments(void) {
   TspArray *array = (TspArray *)tsp_alloc(sizeof(TspArray));
   array->header.kind = TSP_OBJ_ARRAY;
-  array->length = (uint32_t)tsp_process_argc;
+  array->length = (uint32_t)tsp_program_argc;
   array->capacity = array->length;
   TspValue value = tsp_obj(&array->header);
   TspValue roots[2] = {value, tsp_undefined()};
@@ -26,7 +19,7 @@ static TspValue tsp_process_arguments(void) {
     if (array->items == NULL) tsp_trap("out of memory");
     tsp_gc_account_bytes(sizeof(TspValue) * (size_t)array->length);
     for (uint32_t i = 0; i < array->length; i++) {
-      roots[1] = tsp_str_from_cstr(tsp_process_argv[i]);
+      roots[1] = tsp_str_from_cstr(tsp_program_argv[i]);
       array->items[i] = roots[1];
     }
   }
@@ -36,7 +29,7 @@ static TspValue tsp_process_arguments(void) {
 
 static TspValue tsp_process_current(void) {
   if (!tsp_process_singleton_ready) {
-    tsp_process_singleton = tsp_std_builtin("process", "Process");
+    tsp_process_singleton = tsp_std_builtin("Process", tsp_process_call);
     tsp_gc_add_root(&tsp_process_singleton, 1u);
     tsp_process_singleton_ready = true;
   }
@@ -48,7 +41,7 @@ static TspValue tsp_process_value(TspRtBytes bytes, const char *operation) {
   return tsp_rt_string_result(TSP_RT_OK, bytes, operation);
 }
 
-bool tsp_process_builtin(const char *name, uint32_t argc, TspValue *args,
+static bool tsp_process_builtin(const char *name, uint32_t argc, TspValue *args,
                          TspValue *out) {
   if (strcmp(name, "Process.getCurrentProcess") == 0) {
     *out = tsp_process_current();
@@ -87,4 +80,10 @@ bool tsp_process_builtin(const char *name, uint32_t argc, TspValue *args,
     tsp_rt_process_exit(code);
   }
   return false;
+}
+
+TspValue tsp_process_call(const char *name, uint32_t argc, TspValue *args) {
+  TspValue result;
+  if (tsp_process_builtin(name, argc, args, &result)) return result;
+  tsp_trapf("unknown Process builtin: %s", name);
 }

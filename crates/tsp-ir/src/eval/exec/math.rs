@@ -3,6 +3,7 @@
 use super::helpers::*;
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tsp_runtime::core::math;
 
 impl Evaluator<'_> {
     pub(super) fn math_constant(
@@ -55,14 +56,11 @@ impl Evaluator<'_> {
                         ))
                     })
                 }
-                NumericArg::Float(value) => Ok(RuntimeValue::Float(value.abs())),
+                NumericArg::Float(value) => Ok(RuntimeValue::Float(math::absolute(value))),
             },
             "sign" => match arg(0)? {
                 NumericArg::Int(value) => Ok(RuntimeValue::Int(value.signum())),
-                NumericArg::Float(value) => {
-                    let result = if value == 0.0 { value } else { value.signum() };
-                    Ok(RuntimeValue::Float(result))
-                }
+                NumericArg::Float(value) => Ok(RuntimeValue::Float(math::sign(value))),
             },
             "minimum" | "min" => self.math_minimum(args),
             "maximum" | "max" => self.math_maximum(args),
@@ -81,55 +79,67 @@ impl Evaluator<'_> {
                     }
                     (value, min, max) => {
                         let (value, min, max) = (value.as_float(), min.as_float(), max.as_float());
-                        if min > max {
-                            return Err(Signal::Error(EvalError::Trap(
-                                "clamp minimum is greater than maximum".to_string(),
-                            )));
-                        }
-                        Ok(RuntimeValue::Float(float_maximum(
-                            min,
-                            float_minimum(max, value),
-                        )))
+                        math::clamp(value, min, max)
+                            .map(RuntimeValue::Float)
+                            .map_err(|_| {
+                                Signal::Error(EvalError::Trap(
+                                    "clamp minimum is greater than maximum".to_string(),
+                                ))
+                            })
                     }
                 }
             }
-            "ceiling" | "ceil" => Ok(RuntimeValue::Float(float_arg(0)?.ceil())),
-            "floor" => Ok(RuntimeValue::Float(float_arg(0)?.floor())),
-            "round" => Ok(RuntimeValue::Float(round_half_up(float_arg(0)?))),
-            "truncate" | "trunc" => Ok(RuntimeValue::Float(float_arg(0)?.trunc())),
-            "power" | "pow" => Ok(RuntimeValue::Float(float_arg(0)?.powf(float_arg(1)?))),
-            "squareRoot" | "sqrt" => Ok(RuntimeValue::Float(float_arg(0)?.sqrt())),
-            "cubeRoot" | "cbrt" => Ok(RuntimeValue::Float(float_arg(0)?.cbrt())),
+            "ceiling" | "ceil" => Ok(RuntimeValue::Float(math::ceiling(float_arg(0)?))),
+            "floor" => Ok(RuntimeValue::Float(math::floor(float_arg(0)?))),
+            "round" => Ok(RuntimeValue::Float(math::round(float_arg(0)?))),
+            "truncate" | "trunc" => Ok(RuntimeValue::Float(math::truncate(float_arg(0)?))),
+            "power" | "pow" => Ok(RuntimeValue::Float(math::pow(float_arg(0)?, float_arg(1)?))),
+            "squareRoot" | "sqrt" => Ok(RuntimeValue::Float(math::square_root(float_arg(0)?))),
+            "cubeRoot" | "cbrt" => Ok(RuntimeValue::Float(math::cube_root(float_arg(0)?))),
             "hypotenuse" => {
-                let mut total: f64 = 0.0;
-                for index in 0..args.len() {
-                    total = total.hypot(float_arg(index)?);
-                }
-                Ok(RuntimeValue::Float(total))
+                let numbers = (0..args.len())
+                    .map(float_arg)
+                    .collect::<EvalResult<Vec<_>>>()?;
+                Ok(RuntimeValue::Float(math::hypotenuse(&numbers)))
             }
             "sumPrecise" => {
                 let items = sum_precise_items(args.first())?;
-                Ok(RuntimeValue::Float(sum_precise(&items)))
+                Ok(RuntimeValue::Float(math::sum_precise(&items)))
             }
-            "exponential" | "exp" => Ok(RuntimeValue::Float(float_arg(0)?.exp())),
-            "exponentialMinusOne" => Ok(RuntimeValue::Float(float_arg(0)?.exp_m1())),
-            "naturalLogarithm" | "log" => Ok(RuntimeValue::Float(float_arg(0)?.ln())),
-            "naturalLogarithmOnePlus" => Ok(RuntimeValue::Float(float_arg(0)?.ln_1p())),
-            "logarithm2" | "log2" => Ok(RuntimeValue::Float(float_arg(0)?.log2())),
-            "logarithm10" | "log10" => Ok(RuntimeValue::Float(float_arg(0)?.log10())),
-            "sine" | "sin" => Ok(RuntimeValue::Float(float_arg(0)?.sin())),
-            "cosine" | "cos" => Ok(RuntimeValue::Float(float_arg(0)?.cos())),
-            "tangent" | "tan" => Ok(RuntimeValue::Float(float_arg(0)?.tan())),
-            "arcSine" | "asin" => Ok(RuntimeValue::Float(float_arg(0)?.asin())),
-            "arcCosine" | "acos" => Ok(RuntimeValue::Float(float_arg(0)?.acos())),
-            "arcTangent" | "atan" => Ok(RuntimeValue::Float(float_arg(0)?.atan())),
-            "arcTangent2" | "atan2" => Ok(RuntimeValue::Float(float_arg(0)?.atan2(float_arg(1)?))),
-            "hyperbolicSine" => Ok(RuntimeValue::Float(float_arg(0)?.sinh())),
-            "hyperbolicCosine" => Ok(RuntimeValue::Float(float_arg(0)?.cosh())),
-            "hyperbolicTangent" => Ok(RuntimeValue::Float(float_arg(0)?.tanh())),
-            "inverseHyperbolicSine" => Ok(RuntimeValue::Float(float_arg(0)?.asinh())),
-            "inverseHyperbolicCosine" => Ok(RuntimeValue::Float(float_arg(0)?.acosh())),
-            "inverseHyperbolicTangent" => Ok(RuntimeValue::Float(float_arg(0)?.atanh())),
+            "exponential" | "exp" => Ok(RuntimeValue::Float(math::exponential(float_arg(0)?))),
+            "exponentialMinusOne" => Ok(RuntimeValue::Float(math::exponential_minus_one(
+                float_arg(0)?,
+            ))),
+            "naturalLogarithm" | "log" => {
+                Ok(RuntimeValue::Float(math::natural_logarithm(float_arg(0)?)))
+            }
+            "naturalLogarithmOnePlus" => Ok(RuntimeValue::Float(math::natural_logarithm_one_plus(
+                float_arg(0)?,
+            ))),
+            "logarithm2" | "log2" => Ok(RuntimeValue::Float(math::logarithm2(float_arg(0)?))),
+            "logarithm10" | "log10" => Ok(RuntimeValue::Float(math::logarithm10(float_arg(0)?))),
+            "sine" | "sin" => Ok(RuntimeValue::Float(math::sine(float_arg(0)?))),
+            "cosine" | "cos" => Ok(RuntimeValue::Float(math::cosine(float_arg(0)?))),
+            "tangent" | "tan" => Ok(RuntimeValue::Float(math::tangent(float_arg(0)?))),
+            "arcSine" | "asin" => Ok(RuntimeValue::Float(math::arc_sine(float_arg(0)?))),
+            "arcCosine" | "acos" => Ok(RuntimeValue::Float(math::arc_cosine(float_arg(0)?))),
+            "arcTangent" | "atan" => Ok(RuntimeValue::Float(math::arc_tangent(float_arg(0)?))),
+            "arcTangent2" | "atan2" => Ok(RuntimeValue::Float(math::arc_tangent2(
+                float_arg(0)?,
+                float_arg(1)?,
+            ))),
+            "hyperbolicSine" => Ok(RuntimeValue::Float(math::hyperbolic_sine(float_arg(0)?))),
+            "hyperbolicCosine" => Ok(RuntimeValue::Float(math::hyperbolic_cosine(float_arg(0)?))),
+            "hyperbolicTangent" => Ok(RuntimeValue::Float(math::hyperbolic_tangent(float_arg(0)?))),
+            "inverseHyperbolicSine" => Ok(RuntimeValue::Float(math::inverse_hyperbolic_sine(
+                float_arg(0)?,
+            ))),
+            "inverseHyperbolicCosine" => Ok(RuntimeValue::Float(math::inverse_hyperbolic_cosine(
+                float_arg(0)?,
+            ))),
+            "inverseHyperbolicTangent" => Ok(RuntimeValue::Float(
+                math::inverse_hyperbolic_tangent(float_arg(0)?),
+            )),
             "random" => self.math_random(&args),
             _ => Err(Signal::Error(EvalError::Trap(format!(
                 "unknown Math function `{name}`"
@@ -163,7 +173,7 @@ impl Evaluator<'_> {
         let mut best = f64::INFINITY;
         for value in &args {
             let number = number_or_nan(value);
-            best = float_minimum(best, number);
+            best = math::minimum(best, number);
         }
         Ok(RuntimeValue::Float(best))
     }
@@ -185,7 +195,7 @@ impl Evaluator<'_> {
         let mut best = f64::NEG_INFINITY;
         for value in &args {
             let number = number_or_nan(value);
-            best = float_maximum(best, number);
+            best = math::maximum(best, number);
         }
         Ok(RuntimeValue::Float(best))
     }
@@ -239,57 +249,6 @@ fn number_or_nan(value: &RuntimeValue) -> f64 {
     value.as_number().unwrap_or(f64::NAN)
 }
 
-fn float_minimum(left: f64, right: f64) -> f64 {
-    if left.is_nan() || right.is_nan() {
-        return f64::NAN;
-    }
-    if left == 0.0 && right == 0.0 {
-        return if left.is_sign_negative() || right.is_sign_negative() {
-            -0.0
-        } else {
-            0.0
-        };
-    }
-    if left <= right {
-        left
-    } else {
-        right
-    }
-}
-
-fn float_maximum(left: f64, right: f64) -> f64 {
-    if left.is_nan() || right.is_nan() {
-        return f64::NAN;
-    }
-    if left == 0.0 && right == 0.0 {
-        return if left.is_sign_positive() || right.is_sign_positive() {
-            0.0
-        } else {
-            -0.0
-        };
-    }
-    if left >= right {
-        left
-    } else {
-        right
-    }
-}
-
-fn round_half_up(value: f64) -> f64 {
-    if !value.is_finite() || value == 0.0 {
-        return value;
-    }
-    if (-0.5..0.0).contains(&value) {
-        return -0.0;
-    }
-    let floor = value.floor();
-    if value - floor >= 0.5 {
-        floor + 1.0
-    } else {
-        floor
-    }
-}
-
 fn sum_precise_items(value: Option<&RuntimeValue>) -> EvalResult<Vec<f64>> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -322,54 +281,6 @@ fn sum_precise_items(value: Option<&RuntimeValue>) -> EvalResult<Vec<f64>> {
             })
         })
         .collect()
-}
-
-fn sum_precise(items: &[f64]) -> f64 {
-    let mut sum = 0.0;
-    let mut compensation = 0.0;
-    let mut positive_infinity = false;
-    let mut negative_infinity = false;
-    let mut all_negative_zero = true;
-    for &value in items {
-        if value.is_nan() {
-            return f64::NAN;
-        }
-        if value == f64::INFINITY {
-            positive_infinity = true;
-            all_negative_zero = false;
-            continue;
-        }
-        if value == f64::NEG_INFINITY {
-            negative_infinity = true;
-            all_negative_zero = false;
-            continue;
-        }
-        if value != 0.0 || value.is_sign_positive() {
-            all_negative_zero = false;
-        }
-        let next = sum + value;
-        if sum.abs() >= value.abs() {
-            compensation += (sum - next) + value;
-        } else {
-            compensation += (value - next) + sum;
-        }
-        sum = next;
-    }
-    if positive_infinity && negative_infinity {
-        return f64::NAN;
-    }
-    if positive_infinity {
-        return f64::INFINITY;
-    }
-    if negative_infinity {
-        return f64::NEG_INFINITY;
-    }
-    let result = sum + compensation;
-    if result == 0.0 && all_negative_zero {
-        -0.0
-    } else {
-        result
-    }
 }
 
 fn random_u128() -> u128 {

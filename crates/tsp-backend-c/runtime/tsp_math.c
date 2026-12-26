@@ -493,13 +493,8 @@ static TspValue tsp_math_dispatch(const char *name, uint32_t argc,
   }
   return tsp_math_unary(name, argc, args);
 }
-
-bool tsp_math_builtin(const char *name, uint32_t argc, TspValue *args,
-                      TspValue *out) {
+TspValue tsp_math_call(const char *name, uint32_t argc, TspValue *args) {
   const char *math_name = NULL;
-  if (!tsp_math_name(name, &math_name)) {
-    return false;
-  }
-  *out = tsp_math_dispatch(math_name, argc, args);
-  return true;
+  if (tsp_math_name(name, &math_name)) return tsp_math_dispatch(math_name, argc, args);
+  tsp_trapf("unknown Math builtin: %s", name);
 }

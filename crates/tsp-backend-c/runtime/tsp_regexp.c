@@ -49,7 +49,7 @@ static bool tsp_regexp_is_sticky(TspRegExp *regexp) {
   return tsp_regexp_flag_count(flags, "y") != 0;
 }
 
-static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
+TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
                                    bool advance_empty) {
   TspString *pattern = (TspString *)regexp->pattern.as.obj;
   TspString *flags = (TspString *)regexp->flags.as.obj;

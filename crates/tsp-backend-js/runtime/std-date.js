@@ -263,3 +263,30 @@ const __tsp_date_namespace = {
   },
 };
 
+
+__tsp_std.Date = __tsp_date_namespace;
+Object.assign(__tsp_std, {
+  Month: Object.freeze({
+    January: __tsp_enum(__TSP_MONTH_ENUM, 0),
+    February: __tsp_enum(__TSP_MONTH_ENUM, 1),
+    March: __tsp_enum(__TSP_MONTH_ENUM, 2),
+    April: __tsp_enum(__TSP_MONTH_ENUM, 3),
+    May: __tsp_enum(__TSP_MONTH_ENUM, 4),
+    June: __tsp_enum(__TSP_MONTH_ENUM, 5),
+    July: __tsp_enum(__TSP_MONTH_ENUM, 6),
+    August: __tsp_enum(__TSP_MONTH_ENUM, 7),
+    September: __tsp_enum(__TSP_MONTH_ENUM, 8),
+    October: __tsp_enum(__TSP_MONTH_ENUM, 9),
+    November: __tsp_enum(__TSP_MONTH_ENUM, 10),
+    December: __tsp_enum(__TSP_MONTH_ENUM, 11),
+  }),
+  Weekday: Object.freeze({
+    Monday: __tsp_enum(__TSP_WEEKDAY_ENUM, 0),
+    Tuesday: __tsp_enum(__TSP_WEEKDAY_ENUM, 1),
+    Wednesday: __tsp_enum(__TSP_WEEKDAY_ENUM, 2),
+    Thursday: __tsp_enum(__TSP_WEEKDAY_ENUM, 3),
+    Friday: __tsp_enum(__TSP_WEEKDAY_ENUM, 4),
+    Saturday: __tsp_enum(__TSP_WEEKDAY_ENUM, 5),
+    Sunday: __tsp_enum(__TSP_WEEKDAY_ENUM, 6),
+  }),
+});

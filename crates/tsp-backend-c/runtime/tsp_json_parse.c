@@ -1,9 +1,9 @@
 /*
  * JSON parse bridge: rebuilds a `JsonValue` tree from the flat token stream
- * produced by `tsp-runtime`'s `core::json` parser.  Concatenated after
- * `tsp_json.c` in the runtime translation unit and shares its token tags and
- * `tsp_std_json_value_meta`.
+ * produced by `tsp-runtime`'s `core::json` parser.
  */
+
+#include "tsp_runtime.h"
 
 // ---------------------------------------------------------------------
 // Parse: rebuild a JsonValue tree from the Rust-produced token stream
@@ -120,7 +120,7 @@ static TspValue tsp_json_build_value(TspJsonReader *reader) {
   }
 }
 
-static TspValue tsp_json_parse(uint32_t argc, TspValue *args) {
+TspValue tsp_json_parse(uint32_t argc, TspValue *args) {
   TspValue text = argc > 0 ? args[0] : tsp_undefined();
   if (!tsp_is_obj_kind(text, TSP_OBJ_STRING)) {
     return tsp_promise_rejected(

@@ -478,3 +478,14 @@ class __TspSet {
   }
 }
 
+
+function __tsp_map_constructor(iterable) {
+  return new __TspMap(iterable);
+}
+
+function __tsp_set_constructor(iterable) {
+  return new __TspSet(iterable);
+}
+
+__tsp_std.Map = __tsp_map_constructor;
+__tsp_std.Set = __tsp_set_constructor;

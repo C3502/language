@@ -3,6 +3,7 @@
 pub mod date;
 pub mod encoding;
 pub mod float_fmt;
+pub mod int_fmt;
 pub mod json;
 pub mod math;
 pub mod parse;

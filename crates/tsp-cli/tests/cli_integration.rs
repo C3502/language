@@ -403,19 +403,24 @@ fn build_native_emits_c_binaries_with_overwrite_protection_and_flags() {
     assert_eq!(text(&run_binary.stdout), "hello from tsp\n");
 
     let cache_dir = std::env::temp_dir().join("tsp-runtime-cache");
-    let cached_objects: Vec<_> = fs::read_dir(&cache_dir)
+    let contains_runtime_archive = fs::read_dir(&cache_dir)
         .expect("runtime cache directory exists")
         .filter_map(Result::ok)
         .filter(|entry| {
-            entry
-                .path()
-                .extension()
-                .is_some_and(|extension| extension == "o")
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("libtsp_c_runtime-") && name.ends_with(".a")
         })
-        .collect();
+        .any(|entry| {
+            let bytes = fs::read(entry.path()).expect("read runtime archive");
+            bytes.starts_with(b"!<arch>\n")
+                && [b"tsp_console.o".as_slice(), b"tsp_entry.o", b"tsp_date.o"]
+                    .iter()
+                    .all(|member| bytes.windows(member.len()).any(|window| window == *member))
+        });
     assert!(
-        !cached_objects.is_empty(),
-        "expected a precompiled runtime object in {}",
+        contains_runtime_archive,
+        "expected a modular runtime archive in {}",
         cache_dir.display()
     );
 

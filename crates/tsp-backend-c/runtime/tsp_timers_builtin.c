@@ -1,3 +1,4 @@
+#include "tsp_runtime.h"
 /* Abort/timer builtins and object methods. */
 static TspValue tsp_timer_sleep(uint32_t argc, TspValue *args) {
   uint64_t delay = tsp_delay_arg(argc, args, "Timer.sleep");

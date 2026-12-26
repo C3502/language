@@ -13,6 +13,7 @@ publish.workspace = true
 tsp-diagnostics = { workspace = true }
 tsp-syntax = { workspace = true }
 tsp-sema = { workspace = true }
+tsp-runtime = { path = "../tsp-runtime" }
 
 [lints]
 workspace = true

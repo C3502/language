@@ -11,9 +11,9 @@ use std::collections::HashSet;
 use tsp_ir::ir::{ClassId, CoreClass, CoreEnum, CoreExpr, CoreFunction, FuncId};
 use tsp_sema::SymbolId;
 
-use super::expr::constructor_calls_super;
 use super::names::{computed_member_key, const_to_js, is_identifier, js_string_literal};
 use super::stmt::LocalScope;
+use super::walk::constructor_calls_super;
 use super::JsEmitter;
 
 /// Emits registration metadata and constant/variant objects for every enum.

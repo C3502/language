@@ -355,3 +355,6 @@ const __tsp_json_value_namespace = {
     return __tsp_json_value(5, map);
   },
 };
+
+__tsp_std.Json = __tsp_json;
+__tsp_std.JsonValue = __tsp_json_value_namespace;

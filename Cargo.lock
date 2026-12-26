@@ -228,6 +228,7 @@ name = "tsp-ir"
 version = "0.2.0"
 dependencies = [
  "tsp-diagnostics",
+ "tsp-runtime",
  "tsp-sema",
  "tsp-syntax",
 ]

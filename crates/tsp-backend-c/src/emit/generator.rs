@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use tsp_ir::{CoreExpr, CoreFunction};
 
-use super::decl::{
+use super::facts::{
     collect_mutable_captures_in_expr, collect_mutable_captures_in_stmts, locals_of_function,
 };
 use super::{CEmitter, ControlFrame};

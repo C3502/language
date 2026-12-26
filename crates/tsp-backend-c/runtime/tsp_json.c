@@ -26,28 +26,6 @@ const TspEnumMeta tsp_std_json_value_meta = {
     .variant_count = 6u,
 };
 
-enum {
-  TSP_JSON_VARIANT_NULL = 0,
-  TSP_JSON_VARIANT_BOOLEAN = 1,
-  TSP_JSON_VARIANT_NUMBER = 2,
-  TSP_JSON_VARIANT_STRING = 3,
-  TSP_JSON_VARIANT_ARRAY = 4,
-  TSP_JSON_VARIANT_OBJECT = 5
-};
-
-/* Token tags; keep in sync with `crates/tsp-runtime/src/core/json.rs`. */
-enum {
-  TSP_JSON_TOKEN_NULL = 0,
-  TSP_JSON_TOKEN_FALSE = 1,
-  TSP_JSON_TOKEN_TRUE = 2,
-  TSP_JSON_TOKEN_NUMBER = 3,
-  TSP_JSON_TOKEN_STRING = 4,
-  TSP_JSON_TOKEN_ARRAY_START = 5,
-  TSP_JSON_TOKEN_ARRAY_END = 6,
-  TSP_JSON_TOKEN_OBJECT_START = 7,
-  TSP_JSON_TOKEN_OBJECT_END = 8
-};
-
 // ---------------------------------------------------------------------
 // Growable token buffer
 // ---------------------------------------------------------------------
@@ -337,7 +315,7 @@ static TspValue tsp_json_stringify(uint32_t argc, TspValue *args) {
 }
 
 
-static TspValue tsp_json_wrap(uint32_t variant, TspValue payload) {
+TspValue tsp_json_wrap(uint32_t variant, TspValue payload) {
   TspValue roots[2] = {payload, tsp_undefined()};
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 2);
@@ -346,7 +324,6 @@ static TspValue tsp_json_wrap(uint32_t variant, TspValue payload) {
   return roots[1];
 }
 
-static TspValue tsp_json_parse(uint32_t argc, TspValue *args);
 
 // ---------------------------------------------------------------------
 // JsonValue constructors used when a variant is invoked as a builtin

@@ -89,6 +89,7 @@ TspRtStatus tsp_rt_float_to_exponential(double value, int32_t fraction_digits,
                                         TspRtBytes *out);
 TspRtStatus tsp_rt_float_to_precision(double value, int32_t precision,
                                       TspRtBytes *out);
+TspRtStatus tsp_rt_int_to_radix(int64_t value, int64_t radix, TspRtBytes *out);
 TspRtStatus tsp_rt_int_parse(const uint8_t *text, size_t len, int64_t radix,
                              int64_t *out);
 TspRtStatus tsp_rt_float_parse(const uint8_t *text, size_t len, double *out);

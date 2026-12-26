@@ -4,8 +4,9 @@
 //! Output: runtime values or structured evaluator signals for this responsibility.
 
 use super::helpers::*;
-use super::json::json_stringify;
+use super::json::{json_parse, json_stringify};
 use super::*;
+use tsp_runtime::core::{date, parse};
 
 impl Evaluator<'_> {
     pub(super) fn builtin_constant(
@@ -82,9 +83,13 @@ impl Evaluator<'_> {
                     Some(RuntimeValue::Int(value)) => *value,
                     Some(RuntimeValue::Float(value)) => float_to_int(*value)?,
                     Some(RuntimeValue::Bool(value)) => i64::from(*value),
-                    Some(RuntimeValue::String(text)) => text.parse().map_err(|_| {
-                        Signal::Error(EvalError::Trap(format!("cannot parse Int from `{text}`")))
-                    })?,
+                    Some(RuntimeValue::String(text)) => {
+                        parse::int(text.as_bytes(), 10).map_err(|_| {
+                            Signal::Error(EvalError::Trap(format!(
+                                "cannot parse Int from `{text}`"
+                            )))
+                        })?
+                    }
                     Some(other) => {
                         return Err(Signal::Error(EvalError::Trap(format!(
                             "cannot convert {} to Int",
@@ -100,9 +105,13 @@ impl Evaluator<'_> {
                     Some(RuntimeValue::Int(value)) => *value as f64,
                     Some(RuntimeValue::Float(value)) => *value,
                     Some(RuntimeValue::Bool(value)) => f64::from(u8::from(*value)),
-                    Some(RuntimeValue::String(text)) => text.parse().map_err(|_| {
-                        Signal::Error(EvalError::Trap(format!("cannot parse Float from `{text}`")))
-                    })?,
+                    Some(RuntimeValue::String(text)) => {
+                        parse::float(text.as_bytes()).map_err(|_| {
+                            Signal::Error(EvalError::Trap(format!(
+                                "cannot parse Float from `{text}`"
+                            )))
+                        })?
+                    }
                     Some(other) => {
                         return Err(Signal::Error(EvalError::Trap(format!(
                             "cannot convert {} to Float",
@@ -229,11 +238,28 @@ impl Evaluator<'_> {
                 )))),
             },
             "Json" | "JSON" => match method {
-                "stringify" => Ok(RuntimeValue::String(
-                    args.first()
-                        .map(json_stringify)
-                        .unwrap_or_else(|| "null".to_string()),
-                )),
+                "stringify" => {
+                    let indent = int_arg(&args, 1, 0)?.clamp(0, 10) as usize;
+                    let value = args.first().unwrap_or(&RuntimeValue::Null);
+                    Ok(match json_stringify(value, indent) {
+                        Ok(text) => {
+                            RuntimeValue::PromiseResolved(Box::new(RuntimeValue::String(text)))
+                        }
+                        Err(message) => rejected_builtin(format!("Json.stringify: {message}")),
+                    })
+                }
+                "parse" => {
+                    let Some(RuntimeValue::String(text)) = args.first() else {
+                        return Ok(rejected_builtin("Json.parse expects a String".to_string()));
+                    };
+                    Ok(match json_parse(text) {
+                        Ok(value) => RuntimeValue::PromiseResolved(Box::new(value)),
+                        Err(error) => rejected_builtin(format!(
+                            "Json.parse: {} at byte {}",
+                            error.message, error.position
+                        )),
+                    })
+                }
                 _ => Err(Signal::Error(EvalError::Trap(format!(
                     "unknown Json method `{method}`"
                 )))),
@@ -251,7 +277,9 @@ impl Evaluator<'_> {
                             ))
                         })?
                         .as_millis();
-                    Ok(RuntimeValue::Int(i64::try_from(millis).unwrap_or(i64::MAX)))
+                    Ok(RuntimeValue::Int(
+                        date::checked_timestamp(millis as f64).unwrap_or(i64::MAX),
+                    ))
                 }
                 _ => Ok(RuntimeValue::Undefined),
             },
@@ -282,22 +310,37 @@ impl Evaluator<'_> {
             "getPositiveInfinity" if name == "Float" => Ok(RuntimeValue::Float(f64::INFINITY)),
             "getNegativeInfinity" if name == "Float" => Ok(RuntimeValue::Float(f64::NEG_INFINITY)),
             "parse" => {
-                let text = args
-                    .first()
-                    .cloned()
-                    .unwrap_or(RuntimeValue::Undefined)
-                    .stringify();
-                if name == "Int" {
-                    text.parse::<i64>().map(RuntimeValue::Int).map_err(|_| {
-                        Signal::Error(EvalError::Trap(format!("invalid Int `{text}`")))
-                    })
+                let radix = if name == "Int" {
+                    int_arg(&args, 1, 10)?
                 } else {
-                    text.parse::<f64>().map(RuntimeValue::Float).map_err(|_| {
-                        Signal::Error(EvalError::Trap(format!("invalid Float `{text}`")))
-                    })
+                    10
+                };
+                if !(2..=36).contains(&radix) {
+                    return Err(Signal::Error(EvalError::Trap(
+                        "radix out of range 2..36".to_string(),
+                    )));
                 }
+                let Some(RuntimeValue::String(text)) = args.first() else {
+                    return Ok(rejected_builtin(format!("{name}.parse expects a String")));
+                };
+                let parsed = if name == "Int" {
+                    parse::int(text.as_bytes(), radix).map(RuntimeValue::Int)
+                } else {
+                    parse::float(text.as_bytes()).map(RuntimeValue::Float)
+                };
+                Ok(match parsed {
+                    Ok(value) => RuntimeValue::PromiseResolved(Box::new(value)),
+                    Err(_) => rejected_builtin(format!("invalid {name} text")),
+                })
             }
             _ => self.call_builtin("std", name, args),
         }
     }
+}
+
+pub(super) fn rejected_builtin(message: String) -> RuntimeValue {
+    let error = RuntimeValue::builtin("std", "Error");
+    error.set_field("name", RuntimeValue::String("Error".to_string()));
+    error.set_field("message", RuntimeValue::String(message));
+    RuntimeValue::PromiseRejected(Box::new(error))
 }

@@ -76,12 +76,15 @@ void tsp_date_host_local_components(double milliseconds, int64_t *out) {
   out[7] = millis;
 }
 
+static void tsp_date_format_iso(double milliseconds, char *out, size_t capacity);
+
 static TspValue tsp_date_new(double milliseconds, bool utc) {
   TspDate *date = (TspDate *)tsp_alloc(sizeof(TspDate));
   date->header.kind = TSP_OBJ_DATE;
   date->header.type_id = 0;
   date->milliseconds = milliseconds;
   date->utc = utc;
+  tsp_install_date_formatter(tsp_date_format_iso);
   return tsp_obj(&date->header);
 }
 
@@ -206,7 +209,7 @@ TspValue tsp_date_builtin(const char *name, uint32_t argc, TspValue *args) {
   tsp_trapf("unknown Date builtin: %s", name);
 }
 
-void tsp_date_format_iso(double milliseconds, char *out, size_t capacity) {
+static void tsp_date_format_iso(double milliseconds, char *out, size_t capacity) {
   TspRtBytes bytes = {0};
   TspRtStatus status = tsp_rt_date_format_iso(milliseconds, &bytes);
   if (status != TSP_RT_OK) {

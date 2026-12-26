@@ -1,43 +1,82 @@
-//! Embedded JavaScript runtime helpers emitted at the top of every program.
-//!
-//! The runtime owns checked 64-bit integer arithmetic, trap propagation,
-//! operator protocols, stable method binding, runtime type checks, enum
-//! values, and a compact standard-library surface (`__tsp_std`).
-//!
-//! The emitted code is assembled from focused, syntax-highlighted sections
-//! under `crates/tsp-backend-js/runtime/` in dependency order.
+//! Embedded ESM runtime, assembled from the sections selected by Core IR.
 
-/// Self-contained ESM runtime code emitted before user declarations.
-pub(crate) const RUNTIME_JS: &str = concat!(
-    include_str!("../runtime/core.js"),
-    include_str!("../runtime/primitives.js"),
-    include_str!("../runtime/hashing.js"),
-    include_str!("../runtime/collections.js"),
-    include_str!("../runtime/ordering.js"),
-    include_str!("../runtime/enums.js"),
-    include_str!("../runtime/members.js"),
-    include_str!("../runtime/iterators.js"),
-    include_str!("../runtime/primitive-members.js"),
-    include_str!("../runtime/collection-members.js"),
-    include_str!("../runtime/classes.js"),
-    include_str!("../runtime/std.js"),
-    include_str!("../runtime/std-date.js"),
-    include_str!("../runtime/std-json.js"),
-    include_str!("../runtime/std-encoding.js"),
-    include_str!("../runtime/std-process.js"),
-    include_str!("../runtime/std-timers.js"),
-    include_str!("../runtime/std-namespaces.js"),
-);
+use crate::emit::features::RuntimeFeatures;
 
-#[cfg(test)]
-mod tests {
-    use super::RUNTIME_JS;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Section {
+    Hashing,
+    Collections,
+    Ordering,
+    Enums,
+    Iterators,
+    PrimitiveMembers,
+    CollectionMembers,
+    Classes,
+    Console,
+    Namespaces,
+    Arrays,
+    IteratorNamespace,
+    RegExp,
+    Promise,
+    Math,
+    Date,
+    Json,
+    Encoding,
+    Process,
+    Timers,
+}
 
-    #[test]
-    fn runtime_is_non_empty_and_balanced() {
-        assert!(RUNTIME_JS.starts_with("// ===== TSP runtime ====="));
-        assert!(RUNTIME_JS.contains("function __tsp_str("));
-        assert!(RUNTIME_JS.contains("const __tsp_std = {"));
-        assert!(RUNTIME_JS.trim_end().ends_with("]);"));
+/// Initialization order matters for sections that create namespaces or enums.
+pub(crate) const SECTIONS: &[(Section, &str)] = &[
+    (Section::Hashing, include_str!("../runtime/hashing.js")),
+    (Section::Ordering, include_str!("../runtime/ordering.js")),
+    (Section::Enums, include_str!("../runtime/enums.js")),
+    (Section::Iterators, include_str!("../runtime/iterators.js")),
+    (
+        Section::PrimitiveMembers,
+        include_str!("../runtime/primitive-members.js"),
+    ),
+    (
+        Section::CollectionMembers,
+        include_str!("../runtime/collection-members.js"),
+    ),
+    (
+        Section::Collections,
+        include_str!("../runtime/collections.js"),
+    ),
+    (Section::Classes, include_str!("../runtime/classes.js")),
+    (Section::Console, include_str!("../runtime/std.js")),
+    (
+        Section::Namespaces,
+        include_str!("../runtime/std-namespaces.js"),
+    ),
+    (Section::Arrays, include_str!("../runtime/std-arrays.js")),
+    (
+        Section::IteratorNamespace,
+        include_str!("../runtime/std-iterators.js"),
+    ),
+    (Section::RegExp, include_str!("../runtime/std-regexp.js")),
+    (Section::Promise, include_str!("../runtime/std-promise.js")),
+    (Section::Math, include_str!("../runtime/std-math.js")),
+    (Section::Date, include_str!("../runtime/std-date.js")),
+    (Section::Json, include_str!("../runtime/std-json.js")),
+    (
+        Section::Encoding,
+        include_str!("../runtime/std-encoding.js"),
+    ),
+    (Section::Process, include_str!("../runtime/std-process.js")),
+    (Section::Timers, include_str!("../runtime/std-timers.js")),
+];
+
+pub(crate) fn emit_runtime(out: &mut String, features: &RuntimeFeatures) {
+    out.push_str(concat!(
+        include_str!("../runtime/core.js"),
+        include_str!("../runtime/primitives.js"),
+        include_str!("../runtime/members.js"),
+    ));
+    for &(section, source) in SECTIONS {
+        if features.contains(section) {
+            out.push_str(source);
+        }
     }
 }

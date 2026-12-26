@@ -44,12 +44,6 @@ fn env_override() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn sibling_runtime_lib() -> Option<PathBuf> {
-    let executable = env::current_exe().ok()?;
-    let directory = executable.parent()?;
-    first_existing_in(&directory.join("lib")).or_else(|| first_existing_in(directory))
-}
-
 fn is_workspace_manifest(path: &Path) -> bool {
     fs::read_to_string(path)
         .map(|contents| contents.lines().any(|line| line.trim() == "[workspace]"))
@@ -92,16 +86,6 @@ fn target_root(workspace: &Path) -> PathBuf {
         }
         _ => workspace.join("target"),
     }
-}
-
-fn workspace_runtime_lib(workspace: &Path) -> Option<PathBuf> {
-    let target = target_root(workspace);
-    for profile in ["runtime-release", "release", "debug"] {
-        if let Some(path) = first_existing_in(&target.join(profile)) {
-            return Some(path);
-        }
-    }
-    None
 }
 
 fn isolated_target_dir() -> PathBuf {
@@ -176,18 +160,29 @@ fn resolve_runtime_lib() -> Result<PathBuf, String> {
     if let Some(path) = env_override() {
         return Ok(path);
     }
-    if let Some(path) = sibling_runtime_lib() {
-        return Ok(path);
+    let workspace = find_workspace_root();
+    if let Some(executable) = env::current_exe().ok().as_deref().and_then(Path::parent) {
+        if let Some(path) = first_existing_in(&executable.join("lib")) {
+            return Ok(path);
+        }
+        let in_workspace_target = workspace.as_ref().is_some_and(|root| {
+            let target = target_root(root);
+            executable.starts_with(fs::canonicalize(&target).unwrap_or(target))
+        });
+        if !in_workspace_target {
+            if let Some(path) = first_existing_in(executable) {
+                return Ok(path);
+            }
+        }
     }
-    let Some(workspace) = find_workspace_root() else {
+    let Some(workspace) = workspace else {
         return Err(format!(
             "could not locate {}: set TSP_RUNTIME_LIB or install the runtime library beside the executable under lib/",
             runtime_library_names().join(" or ")
         ));
     };
-    if let Some(path) = workspace_runtime_lib(&workspace) {
-        return Ok(path);
-    }
+    // Let Cargo validate source-workspace artifacts. A previous release build
+    // sitting under target/ may expose an older C ABI than the current CLI.
     build_runtime_lib(&workspace)
 }
 

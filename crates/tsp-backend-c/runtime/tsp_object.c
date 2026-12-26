@@ -193,26 +193,7 @@ TspValue tsp_call_value(TspValue callee, uint32_t argc, TspValue *args) {
     return tsp_call_method(bound->receiver, bound->name, argc, args);
   }
   if (tsp_is_obj_kind(callee, TSP_OBJ_BUILTIN)) {
-    TspBuiltin *builtin = (TspBuiltin *)callee.as.obj;
-    if (builtin->member == NULL) {
-      return tsp_call_builtin_name(builtin->name, argc, args);
-    }
-    size_t name_len = strlen(builtin->name);
-    size_t member_len = strlen(builtin->member);
-    if (name_len > SIZE_MAX - member_len - 2u) {
-      tsp_trap("builtin name is too long");
-    }
-    char *full = (char *)malloc(name_len + member_len + 2u);
-    if (full == NULL) {
-      tsp_trap("out of memory");
-    }
-    memcpy(full, builtin->name, name_len);
-    full[name_len] = '.';
-    memcpy(full + name_len + 1u, builtin->member, member_len);
-    full[name_len + member_len + 1u] = '\0';
-    TspValue result = tsp_call_builtin_name(full, argc, args);
-    free(full);
-    return result;
+    return tsp_call_builtin_value(callee, argc, args);
   }
   tsp_trap("value is not callable");
 }

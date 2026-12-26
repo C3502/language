@@ -6,7 +6,8 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::fmt;
+
+pub use super::error::EvalError;
 use std::rc::Rc;
 
 use crate::eval::collection::{MapState, SetState};
@@ -475,49 +476,10 @@ impl PartialEq for RuntimeValue {
 
 /// Formats a float in the shortest stable representation suitable for output.
 pub fn format_float(value: f64) -> String {
-    if value.is_nan() {
-        "NaN".to_string()
-    } else if value == f64::INFINITY {
-        "Infinity".to_string()
-    } else if value == f64::NEG_INFINITY {
-        "-Infinity".to_string()
-    } else if value.fract() == 0.0 && value.abs() < 1e16 {
+    // Keep the diagnostic distinction between an integral Float and an Int.
+    if value.fract() == 0.0 && value.abs() < 1e16 {
         format!("{value:.1}")
     } else {
-        value.to_string()
+        tsp_runtime::core::float_fmt::to_string(value)
     }
 }
-
-/// Errors reported by the unified Core IR evaluator.
-#[derive(Clone, Debug, PartialEq)]
-pub enum EvalError {
-    /// An explicit runtime trap (overflow, division by zero, checked cast
-    /// failure, non-exhaustive match, ...).
-    Trap(String),
-    /// The active capability profile denied a feature.
-    CapabilityDenied(&'static str),
-    /// The step budget was exhausted.
-    StepLimitExceeded,
-    /// The call-depth budget was exhausted.
-    DepthLimitExceeded,
-    /// A rejected promise escaped without a handler.
-    UnhandledRejection(RuntimeValue),
-}
-
-impl fmt::Display for EvalError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Trap(message) => write!(f, "trap: {message}"),
-            Self::CapabilityDenied(feature) => {
-                write!(f, "capability denied: {feature}")
-            }
-            Self::StepLimitExceeded => write!(f, "step limit exceeded"),
-            Self::DepthLimitExceeded => write!(f, "call depth limit exceeded"),
-            Self::UnhandledRejection(value) => {
-                write!(f, "unhandled promise rejection: {}", value.stringify())
-            }
-        }
-    }
-}
-
-impl std::error::Error for EvalError {}

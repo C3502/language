@@ -100,24 +100,6 @@ pub(super) fn required_arg<'a>(
     })
 }
 
-pub(super) fn format_int_radix(value: i64, radix: u32) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut magnitude = value.unsigned_abs();
-    let mut digits = Vec::new();
-    loop {
-        let digit = (magnitude % u64::from(radix)) as usize;
-        digits.push(DIGITS[digit] as char);
-        magnitude /= u64::from(radix);
-        if magnitude == 0 {
-            break;
-        }
-    }
-    if value < 0 {
-        digits.push('-');
-    }
-    digits.iter().rev().collect()
-}
-
 pub(super) fn shift_amount(value: i64) -> EvalResult<u32> {
     if !(0..64).contains(&value) {
         return Err(Signal::Error(EvalError::Trap(format!(

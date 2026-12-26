@@ -121,3 +121,67 @@ function __tsp_index_set(object, index, value) {
   __tsp_trap("value is not indexable");
 }
 
+
+function __tsp_member_get(object, key) {
+  if (object === null || object === undefined) {
+    __tsp_trap(`cannot read member "${String(key)}" of ${object}`);
+  }
+  if (typeof object === "string" && typeof __tsp_string_member === "function") return __tsp_string_member(object, key);
+  if (typeof object === "number" && typeof __tsp_number_member === "function") return __tsp_number_member(object, key);
+  if (typeof object === "bigint" && typeof __tsp_bigint_member === "function") return __tsp_bigint_member(object, key);
+  if (typeof object === "boolean" && typeof __tsp_boolean_member === "function") return __tsp_boolean_member(object, key);
+  if (Array.isArray(object) && typeof __tsp_array_member === "function") return __tsp_array_member(object, key);
+  if (typeof __tsp_map_member === "function" && __tsp_is_map(object)) return __tsp_map_member(object, key);
+  if (typeof __tsp_set_member === "function" && __tsp_is_set(object)) return __tsp_set_member(object, key);
+  if (object instanceof RegExp && typeof __tsp_regexp_member === "function") return __tsp_regexp_member(object, key);
+  if (typeof object === "object" || typeof object === "function") {
+    const hasOwn = Object.prototype.hasOwnProperty.call(object, key);
+    if (!hasOwn) {
+      const getter = object["get_" + String(key)];
+      if (typeof getter === "function") return getter.call(object);
+    }
+  }
+  const member = object[key];
+  if (typeof member === "function") return __tsp_bind(object, key);
+  return member;
+}
+
+function __tsp_member_get_optional(object, key) {
+  if (object === null || object === undefined) return undefined;
+  return __tsp_member_get(object, key);
+}
+
+function __tsp_call_method(object, key, args) {
+  if (object === null || object === undefined) {
+    __tsp_trap(`cannot call method "${String(key)}" of ${object}`);
+  }
+  if (key === "__tsp_for_in_keys") return __tsp_for_in_keys(object);
+  if (key === "__tsp_dispose_if_present") {
+    if (object && typeof object.dispose === "function") {
+      return object.dispose();
+    }
+    return undefined;
+  }
+  const member = __tsp_member_get(object, key);
+  if (typeof member !== "function") __tsp_trap(`member "${String(key)}" is not a method`);
+  return member.apply(object, args);
+}
+
+function __tsp_for_in_keys(value) {
+  if (value === null || value === undefined) return [];
+  if (typeof value === "object" || typeof value === "string") return Object.keys(value);
+  return [];
+}
+
+function __tsp_call_method_optional(object, key, args) {
+  if (object === null || object === undefined) return undefined;
+  return __tsp_call_method(object, key, args);
+}
+
+function __tsp_call(callee, args) {
+  if (typeof callee !== "function") {
+    __tsp_trap(`value is not callable: ${__tsp_str(callee)}`);
+  }
+  if (callee.__tsp_is_class === true) return __tsp_new(callee, null, args);
+  return callee(...args);
+}

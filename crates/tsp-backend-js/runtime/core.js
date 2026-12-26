@@ -1,4 +1,5 @@
 // ===== TSP runtime =====
+const __tsp_std = {};
 const __TSP_I64_MIN = -9223372036854775808n;
 const __TSP_I64_MAX = 9223372036854775807n;
 const __TSP_ITERATOR_RESULT_ENUM = 4294967295;
@@ -26,7 +27,7 @@ function __tsp_trap(message) {
 // ----- Value formatting -----
 
 function __tsp_enum_registry_lookup(id) {
-  return __tsp_enum_registry.get(id);
+  return typeof __tsp_enum_registry === "undefined" ? undefined : __tsp_enum_registry.get(id);
 }
 
 function __tsp_str(value) {
@@ -59,11 +60,11 @@ function __tsp_str(value) {
   if (typeof value === "function") {
     return `[Function ${value.name || "anonymous"}]`;
   }
-  if (value instanceof __TspMap || value instanceof Map) {
+  if (__tsp_is_map(value)) {
     const entries = [...value.entries()].map(([key, item]) => `${__tsp_str(key)} => ${__tsp_str(item)}`);
     return `Map(${entries.join(", ")})`;
   }
-  if (value instanceof __TspSet || value instanceof Set) {
+  if (__tsp_is_set(value)) {
     return `Set(${[...value].map(__tsp_str).join(", ")})`;
   }
   if (typeof value.toString === "function" && value.toString !== Object.prototype.toString) {
@@ -80,3 +81,11 @@ function __tsp_concat(left, right) {
   return __tsp_str(left) + __tsp_str(right);
 }
 
+
+function __tsp_is_map(value) {
+  return value instanceof Map || (typeof __TspMap !== "undefined" && value instanceof __TspMap);
+}
+
+function __tsp_is_set(value) {
+  return value instanceof Set || (typeof __TspSet !== "undefined" && value instanceof __TspSet);
+}

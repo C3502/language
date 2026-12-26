@@ -192,3 +192,7 @@ const __tsp_abort_signal_namespace = {
   },
 };
 
+
+__tsp_std.Timer = __tsp_timer_namespace;
+__tsp_std.AbortController = __tsp_abort_controller_constructor;
+__tsp_std.AbortSignal = __tsp_abort_signal_namespace;

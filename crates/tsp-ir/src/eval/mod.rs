@@ -8,6 +8,7 @@
 
 pub mod capabilities;
 pub mod collection;
+mod error;
 pub mod exec;
 pub mod host;
 pub mod utf16;

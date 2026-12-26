@@ -5,7 +5,8 @@
 
 use super::helpers::*;
 use super::*;
-use crate::eval::utf16::{utf16_index_of, utf16_slice, utf16_units};
+use crate::eval::utf16::{scalar_string, utf16_index_of, utf16_slice};
+use tsp_runtime::core::{string, unicode};
 
 impl Evaluator<'_> {
     // ------------------------------------------------------------------
@@ -246,9 +247,15 @@ impl Evaluator<'_> {
     ) -> EvalResult<RuntimeValue> {
         match method {
             "toString" => Ok(RuntimeValue::String(text.to_string())),
-            "toUpperCase" => Ok(RuntimeValue::String(text.to_uppercase())),
-            "toLowerCase" => Ok(RuntimeValue::String(text.to_lowercase())),
-            "trim" => Ok(RuntimeValue::String(text.trim().to_string())),
+            "toUpperCase" => Ok(RuntimeValue::String(scalar_string(unicode::to_uppercase(
+                text.as_bytes(),
+            )))),
+            "toLowerCase" => Ok(RuntimeValue::String(scalar_string(unicode::to_lowercase(
+                text.as_bytes(),
+            )))),
+            "trim" => Ok(RuntimeValue::String(scalar_string(unicode::trim(
+                text.as_bytes(),
+            )))),
             "includes" => Ok(RuntimeValue::Bool(
                 text.contains(
                     &args
@@ -303,20 +310,14 @@ impl Evaluator<'_> {
                     .cloned()
                     .unwrap_or(RuntimeValue::Undefined)
                     .stringify();
-                if separator.is_empty() {
-                    Ok(RuntimeValue::array(
-                        utf16_units(text)
-                            .into_iter()
-                            .map(RuntimeValue::String)
-                            .collect(),
-                    ))
-                } else {
-                    Ok(RuntimeValue::array(
-                        text.split(&separator)
-                            .map(|part| RuntimeValue::String(part.to_string()))
-                            .collect(),
-                    ))
-                }
+                let limit = int_arg(&args, 1, -1)?;
+                Ok(RuntimeValue::array(
+                    string::split(text.as_bytes(), Some(separator.as_bytes()), limit)
+                        .into_iter()
+                        .map(scalar_string)
+                        .map(RuntimeValue::String)
+                        .collect(),
+                ))
             }
             "repeat" => {
                 let count = int_arg(&args, 0, 0)?;
@@ -340,7 +341,12 @@ impl Evaluator<'_> {
                         "String.repeat result of {bytes} bytes exceeds the {MAX_EVAL_STRING_BYTES}-byte limit"
                     ))));
                 }
-                Ok(RuntimeValue::String(text.repeat(count)))
+                let result = string::repeat(text.as_bytes(), count as i64).map_err(|_| {
+                    Signal::Error(EvalError::Trap(
+                        "String.repeat result exceeds the maximum string size".to_string(),
+                    ))
+                })?;
+                Ok(RuntimeValue::String(scalar_string(result)))
             }
             "iterator" => Ok(iterator_object(RuntimeValue::array(
                 text.chars()
@@ -349,105 +355,6 @@ impl Evaluator<'_> {
             ))),
             _ => Err(Signal::Error(EvalError::Trap(format!(
                 "unknown String method `{method}`"
-            )))),
-        }
-    }
-
-    pub(super) fn int_method(
-        &mut self,
-        value: i64,
-        method: &str,
-        args: Vec<RuntimeValue>,
-    ) -> EvalResult<RuntimeValue> {
-        let receiver = RuntimeValue::Int(value);
-        match method {
-            "toString" => {
-                let radix = int_arg(&args, 0, 10)?;
-                if !(2..=36).contains(&radix) {
-                    return Err(Signal::Error(EvalError::Trap(format!(
-                        "radix {radix} is outside the range 2..=36"
-                    ))));
-                }
-                Ok(RuntimeValue::String(format_int_radix(value, radix as u32)))
-            }
-            "toFloat" => Ok(RuntimeValue::Float(value as f64)),
-            "add" => {
-                let rhs = required_arg(&args, 0, "Int.add")?;
-                int_binary(&receiver, rhs, |a, b| a.checked_add(b), "add")
-            }
-            "subtract" | "sub" => {
-                let rhs = required_arg(&args, 0, "Int.subtract")?;
-                int_binary(&receiver, rhs, |a, b| a.checked_sub(b), "subtract")
-            }
-            "multiply" | "mul" => {
-                let rhs = required_arg(&args, 0, "Int.multiply")?;
-                int_binary(&receiver, rhs, |a, b| a.checked_mul(b), "multiply")
-            }
-            "divide" | "div" => {
-                let rhs = expect_int(required_arg(&args, 0, "Int.divide")?)?;
-                if rhs == 0 {
-                    return Err(Signal::Error(EvalError::Trap(
-                        "division by zero".to_string(),
-                    )));
-                }
-                value
-                    .checked_div(rhs)
-                    .map(RuntimeValue::Int)
-                    .ok_or_else(|| {
-                        Signal::Error(EvalError::Trap("integer overflow in division".to_string()))
-                    })
-            }
-            "remainder" | "rem" => {
-                let rhs = expect_int(required_arg(&args, 0, "Int.remainder")?)?;
-                if rhs == 0 {
-                    return Err(Signal::Error(EvalError::Trap(
-                        "division by zero".to_string(),
-                    )));
-                }
-                value
-                    .checked_rem(rhs)
-                    .map(RuntimeValue::Int)
-                    .ok_or_else(|| {
-                        Signal::Error(EvalError::Trap("integer overflow in remainder".to_string()))
-                    })
-            }
-            _ => Err(Signal::Error(EvalError::Trap(format!(
-                "unknown Int method `{method}`"
-            )))),
-        }
-    }
-
-    pub(super) fn float_method(
-        &mut self,
-        value: f64,
-        method: &str,
-        args: Vec<RuntimeValue>,
-    ) -> EvalResult<RuntimeValue> {
-        let receiver = RuntimeValue::Float(value);
-        match method {
-            "toString" => Ok(RuntimeValue::String(format_float(value))),
-            "add" => {
-                let rhs = required_arg(&args, 0, "Float.add")?;
-                float_binary(&receiver, rhs, |a, b| a + b)
-            }
-            "subtract" | "sub" => {
-                let rhs = required_arg(&args, 0, "Float.subtract")?;
-                float_binary(&receiver, rhs, |a, b| a - b)
-            }
-            "multiply" | "mul" => {
-                let rhs = required_arg(&args, 0, "Float.multiply")?;
-                float_binary(&receiver, rhs, |a, b| a * b)
-            }
-            "divide" | "div" => {
-                let rhs = required_arg(&args, 0, "Float.divide")?;
-                float_binary(&receiver, rhs, |a, b| a / b)
-            }
-            "remainder" | "rem" => {
-                let rhs = required_arg(&args, 0, "Float.remainder")?;
-                float_binary(&receiver, rhs, |a, b| a % b)
-            }
-            _ => Err(Signal::Error(EvalError::Trap(format!(
-                "unknown Float method `{method}`"
             )))),
         }
     }

@@ -7,6 +7,9 @@
 use super::unicode_normalization_data as data;
 use super::wtf8::{self, CodeUnit};
 
+mod utf16;
+pub use utf16::{utf16_code_unit_at, utf16_index_of, utf16_len, utf16_slice, utf16_to_wtf8};
+
 pub const REPEAT_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 pub const NORMALIZE_NFC: u32 = 0;
 pub const NORMALIZE_NFD: u32 = 1;
@@ -24,7 +27,7 @@ fn units(bytes: &[u8]) -> Vec<u16> {
 }
 
 fn bytes(units: &[u16]) -> Vec<u8> {
-    wtf8::encode(&wtf8::from_utf16(units))
+    utf16_to_wtf8(units)
 }
 
 pub fn compare(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
@@ -38,6 +41,9 @@ pub fn repeat(value: &[u8], count: i64) -> Result<Vec<u8>, StringError> {
         .checked_mul(count)
         .filter(|total| *total <= REPEAT_BYTE_LIMIT)
         .ok_or(StringError::TooLarge)?;
+    if total == 0 {
+        return Ok(Vec::new());
+    }
     let mut output = Vec::with_capacity(total);
     for _ in 0..count {
         output.extend_from_slice(value);

@@ -1,0 +1,355 @@
+//! TSP front-end and build commands.
+
+use crate::cli::reject_native_flags_for_js;
+use crate::diagnostics::{finish_check, report_native_error, report_read_error};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+use tsp_backend_c::NativeOptions;
+use tsp_diagnostics::{render_all, SourceMap};
+
+pub(crate) fn lex_file(path: &Path) -> ExitCode {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("error: failed to read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut sources = SourceMap::new();
+    let source = sources.add_file(path.display().to_string(), text);
+    let tsp_syntax::LexResult {
+        tokens,
+        diagnostics,
+    } = tsp_syntax::lex(source, sources.get(source).text());
+
+    if diagnostics.has_errors() {
+        eprintln!("{}", render_all(&diagnostics.into_vec(), &sources));
+        return ExitCode::FAILURE;
+    }
+
+    let file = sources.get(source);
+    for token in tokens {
+        let position = file.line_col(token.span.start);
+        println!(
+            "{}:{}  {}  {:?}",
+            position.line,
+            position.column,
+            token.kind,
+            file.slice(token.span)
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+/// Parses `path`, printing diagnostics on failure or a concise AST summary.
+pub(crate) fn parse_file(path: &Path, debug_ast: bool) -> ExitCode {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("error: failed to read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut sources = SourceMap::new();
+    let source = sources.add_file(path.display().to_string(), text);
+    let source_text = sources.get(source).text();
+    let result = if path.to_string_lossy().ends_with(".d.tsp") {
+        tsp_syntax::parse_declaration(source, source_text)
+    } else {
+        tsp_syntax::parse(source, source_text)
+    };
+
+    if !result.diagnostics.is_empty() {
+        eprintln!("{}", render_all(&result.diagnostics.into_vec(), &sources));
+        return ExitCode::FAILURE;
+    }
+
+    println!(
+        "parsed {}: {} top-level item(s)",
+        path.display(),
+        result.file.items.len()
+    );
+    for item in &result.file.items {
+        println!("  - {}", describe_module_item(item));
+    }
+    if debug_ast {
+        println!("{:#?}", result.file);
+    }
+    ExitCode::SUCCESS
+}
+
+/// Runs every semantic pass and lowering over `path`, reporting diagnostics
+/// or a summary.
+pub(crate) fn check_file(path: &Path, target: tsp_sema::CompilationTarget, json: bool) -> ExitCode {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
+        Ok(model) => model,
+        Err(error) => return report_read_error(path, &error, json),
+    };
+
+    let expanded = tsp_ir::expand_model(&model);
+    let mut diagnostics = expanded.all_diagnostics();
+    let summary = format!(
+        "checked {}: {} module(s), {} symbol(s), {} expression(s)",
+        path.display(),
+        expanded.model.modules().len(),
+        expanded.model.symbols().symbol_count(),
+        expanded.model.checked().expr_types.len()
+    );
+    if expanded.has_errors() {
+        // Front-end errors prevent meaningful lowering, but still report them.
+        return finish_check(path, json, &diagnostics, expanded.model.sources(), &summary);
+    }
+
+    let program = tsp_ir::lower_program(&expanded.model);
+    for diagnostic in program.diagnostics.iter() {
+        if !diagnostics.contains(diagnostic) {
+            diagnostics.push(diagnostic.clone());
+        }
+    }
+    finish_check(path, json, &diagnostics, expanded.model.sources(), &summary)
+}
+
+/// Lowers `path` to Core IR and prints its human-readable dump.
+pub(crate) fn ir_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
+        Ok(model) => model,
+        Err(error) => {
+            eprintln!("error: failed to read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let expanded = tsp_ir::expand_model(&model);
+    let mut diagnostics = expanded.all_diagnostics();
+    if expanded.has_errors() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+        return ExitCode::FAILURE;
+    }
+
+    let program = tsp_ir::lower_program(&expanded.model);
+    for diagnostic in program.diagnostics.iter() {
+        if !diagnostics.contains(diagnostic) {
+            diagnostics.push(diagnostic.clone());
+        }
+    }
+    if !diagnostics.is_empty() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+    }
+    if program.diagnostics.has_errors() {
+        return ExitCode::FAILURE;
+    }
+    print!("{}", tsp_ir::format_program(&program));
+    ExitCode::SUCCESS
+}
+
+/// Runs analysis and JavaScript emission for `path`, printing diagnostics to
+/// stderr when any stage reports errors.
+pub(crate) fn compile_to_js(
+    path: &Path,
+    target: tsp_sema::CompilationTarget,
+) -> Result<tsp_backend_js::JsEmitOutput, ExitCode> {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
+        Ok(model) => model,
+        Err(error) => {
+            eprintln!("error: failed to read {}: {error}", path.display());
+            return Err(ExitCode::FAILURE);
+        }
+    };
+
+    let expanded = tsp_ir::expand_model(&model);
+    let diagnostics = expanded.all_diagnostics();
+    if expanded.has_errors() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+        return Err(ExitCode::FAILURE);
+    }
+    if !expanded.diagnostics.is_empty() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+    }
+    let model = expanded.model;
+
+    let output = tsp_backend_js::compile_model(&model);
+    if output.diagnostics.has_errors() {
+        let diagnostics = output.diagnostics.clone().into_vec();
+        eprintln!("{}", render_all(&diagnostics, model.sources()));
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(output)
+}
+
+/// Lowers and emits C11 for `path`, reporting diagnostics to stderr.
+fn compile_to_native_c(
+    path: &Path,
+    target: tsp_sema::CompilationTarget,
+) -> Result<tsp_backend_c::CEmitOutput, ExitCode> {
+    let model = analyze_for_native(path, target)?;
+    let output = tsp_backend_c::compile_model_to_c(&model);
+    if output.diagnostics.has_errors() {
+        let diagnostics = output.diagnostics.clone().into_vec();
+        eprintln!("{}", render_all(&diagnostics, model.sources()));
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(output)
+}
+
+/// Runs analysis, macro expansion, and semantic checks for the native
+/// backends, reporting diagnostics and returning the usable semantic model.
+pub(crate) fn analyze_for_native(
+    path: &Path,
+    target: tsp_sema::CompilationTarget,
+) -> Result<tsp_sema::SemanticModel, ExitCode> {
+    let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
+        Ok(model) => model,
+        Err(error) => {
+            eprintln!("error: failed to read {}: {error}", path.display());
+            return Err(ExitCode::FAILURE);
+        }
+    };
+
+    let expanded = tsp_ir::expand_model(&model);
+    let diagnostics = expanded.all_diagnostics();
+    if expanded.has_errors() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+        return Err(ExitCode::FAILURE);
+    }
+    if !expanded.diagnostics.is_empty() {
+        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+    }
+    Ok(expanded.model)
+}
+
+/// Compiles `path` to ESM JavaScript, C11 source, or a native executable.
+pub(crate) fn build_file(
+    path: &Path,
+    target: &str,
+    output_path: Option<&str>,
+    emit_c: bool,
+    force: bool,
+    options: NativeOptions,
+    compilation_target: tsp_sema::CompilationTarget,
+) -> ExitCode {
+    match target {
+        "js" => {
+            if emit_c {
+                eprintln!("error: --emit-c is only supported with --target native");
+                return ExitCode::FAILURE;
+            }
+            if let Err(code) = reject_native_flags_for_js(&options) {
+                return code;
+            }
+            let output = match compile_to_js(path, compilation_target) {
+                Ok(output) => output,
+                Err(code) => return code,
+            };
+            match output_path {
+                Some(file) => {
+                    if let Err(error) = fs::write(file, &output.code) {
+                        eprintln!("error: failed to write {file}: {error}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                None => print!("{}", output.code),
+            }
+            ExitCode::SUCCESS
+        }
+        "native" => {
+            if emit_c {
+                let output = match compile_to_native_c(path, compilation_target) {
+                    Ok(output) => output,
+                    Err(code) => return code,
+                };
+                match output_path {
+                    Some(file) => {
+                        if let Err(error) = fs::write(file, &output.code) {
+                            eprintln!("error: failed to write {file}: {error}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                    None => print!("{}", output.code),
+                }
+                return ExitCode::SUCCESS;
+            }
+
+            let binary_path = match output_path {
+                Some(file) => PathBuf::from(file),
+                None => {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .filter(|stem| !stem.is_empty())
+                        .unwrap_or("tsp-program");
+                    PathBuf::from(format!("./{stem}{}", std::env::consts::EXE_SUFFIX))
+                }
+            };
+            if output_path.is_none() && binary_path.exists() && !force {
+                eprintln!(
+                    "error: {} already exists; pass --force to overwrite it",
+                    binary_path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+            let model = match analyze_for_native(path, compilation_target) {
+                Ok(model) => model,
+                Err(code) => return code,
+            };
+            if let Err(error) =
+                tsp_backend_c::compile_model_to_binary(&model, &binary_path, &options)
+            {
+                report_native_error(error);
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("error: unsupported build target \"{other}\" (supported: js, native)");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Returns a one-line description of a top-level module item for CLI output.
+fn describe_module_item(item: &tsp_syntax::ast::ModuleItem) -> &'static str {
+    use tsp_syntax::ast::ModuleItem;
+    match item {
+        ModuleItem::Import(_) => "import declaration",
+        ModuleItem::Export(_) => "export declaration",
+        ModuleItem::ExportDefault(_) => "export default declaration",
+        ModuleItem::Statement(statement) => statement_summary(&statement.kind),
+    }
+}
+
+/// Returns a short label for a top-level statement.
+fn statement_summary(kind: &tsp_syntax::ast::StmtKind) -> &'static str {
+    use tsp_syntax::ast::{Declaration, StmtKind};
+    match kind {
+        StmtKind::Decl(declaration) => match declaration.as_ref() {
+            Declaration::Class(_) => "class declaration",
+            Declaration::Interface(_) => "interface declaration",
+            Declaration::Enum(_) => "enum declaration",
+            Declaration::TypeBlock(_) => "type declaration",
+            Declaration::Function(_) => "function declaration",
+            Declaration::Namespace(_) => "namespace declaration",
+            Declaration::Annotation(_) => "annotation declaration",
+            Declaration::Macro(_) => "macro declaration",
+            Declaration::DeclareGlobal(_) => "declare global declaration",
+        },
+        StmtKind::Block(_) => "block statement",
+        StmtKind::Variable(_) => "variable statement",
+        StmtKind::TypeAlias(_) => "type alias statement",
+        StmtKind::If(_) => "if statement",
+        StmtKind::While(_) => "while statement",
+        StmtKind::DoWhile(_) => "do-while statement",
+        StmtKind::For(_) => "for statement",
+        StmtKind::ForIn(_) => "for-in statement",
+        StmtKind::ForOf(_) => "for-of statement",
+        StmtKind::Return(_) => "return statement",
+        StmtKind::Break(_) => "break statement",
+        StmtKind::Continue(_) => "continue statement",
+        StmtKind::Try(_) => "try statement",
+        StmtKind::Expr { .. } => "expression statement",
+    }
+}

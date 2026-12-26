@@ -32,7 +32,9 @@ static TspPromiseReaction *tsp_prom_microtask_tail = NULL;
 
 static TspValue tsp_prom_obj(TspHeader *header) { return tsp_obj(header); }
 
-void tsp_promise_init(void) {
+static bool tsp_prom_report_pending_rejections(void);
+
+static void tsp_promise_init(void) {
   if (tsp_prom_ready) {
     return;
   }
@@ -43,6 +45,7 @@ void tsp_promise_init(void) {
   tsp_gc_add_root(&tsp_prom_pending_root, 1);
   tsp_gc_add_root(&tsp_prom_unhandled_root, 1);
   tsp_gc_add_root(&tsp_prom_microtask_root, 1);
+  tsp_enable_promise_jobs(tsp_drain_microtasks, tsp_prom_report_pending_rejections);
 }
 
 static TspPromise *tsp_prom_pending_head(void) {
@@ -565,7 +568,7 @@ TspValue tsp_await(TspValue value) {
    * mirrors `await`'s PerformPromiseThen and preserves FIFO job ordering. */
   tsp_prom_attach(roots[0], roots[1]);
   while (!marker->await_done) {
-    if (!tsp_prom_step_microtask() && !tsp_timers_step()) {
+    if (!tsp_prom_step_microtask() && !tsp_step_timer_jobs()) {
       tsp_gc_pop_roots(&frame);
       tsp_trap("await on an unresolved Promise");
     }
@@ -818,17 +821,7 @@ static void tsp_prom_report_unhandled(TspPromise *promise) {
   promise->reported = true;
 }
 
-int tsp_finish_program(void) {
-  for (;;) {
-    tsp_drain_microtasks();
-    if (!tsp_timers_step()) break;
-  }
-  if (tsp_error_pending()) {
-    TspResult taken = tsp_try_take();
-    fprintf(stderr, "Uncaught %s\n", tsp_value_to_cstr(taken.value));
-    fflush(stderr);
-    return 1;
-  }
+static bool tsp_prom_report_pending_rejections(void) {
   bool unhandled = false;
   TspPromise *promise = tsp_prom_unhandled_head();
   while (promise != NULL) {
@@ -839,5 +832,5 @@ int tsp_finish_program(void) {
     }
     promise = promise->unhandled_next;
   }
-  return unhandled ? 1 : 0;
+  return unhandled;
 }

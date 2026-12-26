@@ -106,3 +106,17 @@ const __tsp_text_encoding = Object.freeze({
   },
 });
 
+
+Object.assign(__tsp_std, {
+  Base64: Object.freeze({
+    ...__tsp_base64,
+    Alphabet: Object.freeze({
+      Standard: __tsp_enum(__TSP_BASE64_ALPHABET_ENUM, 0),
+      UrlSafe: __tsp_enum(__TSP_BASE64_ALPHABET_ENUM, 1),
+    }),
+  }),
+  TextEncoding: Object.freeze({
+    ...__tsp_text_encoding,
+    Utf8: __tsp_enum(__TSP_TEXT_ENCODING_ENUM, 0),
+  }),
+});

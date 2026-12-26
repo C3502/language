@@ -2,24 +2,18 @@
 
 #include "tsp_runtime.h"
 
-enum {
-  TSP_TIMER_SLEEP = 1,
-  TSP_TIMER_CALLBACK = 2,
-  TSP_TIMER_ABORT = 3
-};
-
 static bool tsp_timers_ready = false;
 static TspValue tsp_timers_active_root;
 static TspTimer *tsp_timers_active = NULL;
 static uint64_t tsp_timers_sequence = 0;
 
-static bool tsp_timers_callable(TspValue value) {
+bool tsp_timers_callable(TspValue value) {
   return tsp_is_obj_kind(value, TSP_OBJ_CLOSURE) ||
          tsp_is_obj_kind(value, TSP_OBJ_BOUND_METHOD) ||
          tsp_is_obj_kind(value, TSP_OBJ_BUILTIN);
 }
 
-static TspValue tsp_timers_error(void) {
+TspValue tsp_timers_error(void) {
   return tsp_std_error_new("Error", "timer aborted");
 }
 
@@ -28,9 +22,10 @@ void tsp_timers_init(void) {
   tsp_timers_ready = true;
   tsp_timers_active_root = tsp_undefined();
   tsp_gc_add_root(&tsp_timers_active_root, 1u);
+  tsp_enable_timer_jobs(tsp_timers_step);
 }
 
-static void tsp_timer_remove(TspTimer *timer) {
+void tsp_timer_remove(TspTimer *timer) {
   TspTimer **link = &tsp_timers_active;
   while (*link != NULL) {
     if (*link == timer) {
@@ -44,7 +39,7 @@ static void tsp_timer_remove(TspTimer *timer) {
   }
 }
 
-static void tsp_listener_detach(TspAbortListener *listener) {
+void tsp_listener_detach(TspAbortListener *listener) {
   if (listener == NULL || !listener->active) return;
   listener->active = false;
   TspAbortSignal *signal = listener->signal;
@@ -65,7 +60,7 @@ static void tsp_listener_detach(TspAbortListener *listener) {
   }
 }
 
-static void tsp_timer_stop(TspTimer *timer) {
+void tsp_timer_stop(TspTimer *timer) {
   if (timer->active) {
     tsp_timer_remove(timer);
     timer->active = false;
@@ -76,7 +71,7 @@ static void tsp_timer_stop(TspTimer *timer) {
   }
 }
 
-static void tsp_timer_activate(TspTimer *timer) {
+void tsp_timer_activate(TspTimer *timer) {
   tsp_timers_init();
   uint64_t now = tsp_rt_timer_now_ms();
   timer->deadline_ms = timer->delay_ms > UINT64_MAX - now
@@ -88,7 +83,7 @@ static void tsp_timer_activate(TspTimer *timer) {
   tsp_timers_active_root = tsp_obj(&timer->header);
 }
 
-static void tsp_abort_signal(TspAbortSignal *signal, TspValue reason) {
+void tsp_abort_signal(TspAbortSignal *signal, TspValue reason) {
   if (signal->aborted) return;
   signal->aborted = true;
   signal->reason = reason;
@@ -135,14 +130,14 @@ static void tsp_abort_signal(TspAbortSignal *signal, TspValue reason) {
   free(roots);
 }
 
-static TspValue tsp_signal_new(void) {
+TspValue tsp_signal_new(void) {
   TspAbortSignal *signal = (TspAbortSignal *)tsp_alloc(sizeof(TspAbortSignal));
   signal->header.kind = TSP_OBJ_ABORT_SIGNAL;
   signal->reason = tsp_undefined();
   return tsp_obj(&signal->header);
 }
 
-static TspAbortListener *tsp_listener_new(TspAbortSignal *signal,
+TspAbortListener *tsp_listener_new(TspAbortSignal *signal,
                                            TspValue callback, TspValue promise,
                                            TspTimer *timer, TspAbortSignal *target) {
   TspAbortListener *node = (TspAbortListener *)tsp_alloc(sizeof(TspAbortListener));
@@ -162,7 +157,7 @@ static TspAbortListener *tsp_listener_new(TspAbortSignal *signal,
   return node;
 }
 
-static TspValue tsp_make_controller(void) {
+TspValue tsp_make_controller(void) {
   TspAbortController *controller = (TspAbortController *)tsp_alloc(sizeof(TspAbortController));
   controller->header.kind = TSP_OBJ_ABORT_CONTROLLER;
   TspValue roots[2] = {tsp_obj(&controller->header), tsp_undefined()};
@@ -174,7 +169,7 @@ static TspValue tsp_make_controller(void) {
   return roots[0];
 }
 
-static TspTimer *tsp_timer_new(uint8_t kind, TspValue callback) {
+TspTimer *tsp_timer_new(uint8_t kind, TspValue callback) {
   tsp_timers_init();
   TspTimer *timer = (TspTimer *)tsp_alloc(sizeof(TspTimer));
   timer->header.kind = TSP_OBJ_TIMER;
@@ -185,7 +180,7 @@ static TspTimer *tsp_timer_new(uint8_t kind, TspValue callback) {
   return timer;
 }
 
-static uint64_t tsp_delay_arg(uint32_t argc, TspValue *args, const char *label) {
+uint64_t tsp_delay_arg(uint32_t argc, TspValue *args, const char *label) {
   if (argc == 0 || args[0].tag != TSP_VAL_INT || args[0].as.i < 0) {
     tsp_trapf("%s duration must be a non-negative Int", label);
   }

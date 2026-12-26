@@ -92,3 +92,26 @@ function __tsp_cast(value, desc) {
   return value;
 }
 
+
+__tsp_register_enum(__TSP_ITERATOR_RESULT_ENUM, "IteratorResult", true, ["Yield", "Done"]);
+__tsp_register_enum(__TSP_JSON_VALUE_ENUM, "JsonValue", true, ["Null", "Boolean", "Number", "String", "Array", "Object"]);
+__tsp_register_enum(__TSP_ORDERING_ENUM, "Ordering", false, ["Less", "Equal", "Greater", "Unordered"]);
+__tsp_register_enum(__TSP_MONTH_ENUM, "Month", false, ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]);
+__tsp_register_enum(__TSP_WEEKDAY_ENUM, "Weekday", false, ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]);
+__tsp_register_enum(__TSP_BASE64_ALPHABET_ENUM, "Alphabet", false, ["Standard", "UrlSafe"]);
+__tsp_register_enum(__TSP_TEXT_ENCODING_ENUM, "TextEncoding", false, ["Utf8"]);
+__tsp_register_enum(__TSP_PROMISE_SETTLED_RESULT_ENUM, "SettledResult", true, ["Fulfilled", "Rejected"]);
+__tsp_register_enum(__TSP_SETTLE_MODE_ENUM, "SettleMode", false, ["FailFast", "AllSettled"]);
+
+Object.assign(__tsp_std, {
+  SettleMode: Object.freeze({
+    FailFast: __tsp_enum(__TSP_SETTLE_MODE_ENUM, 0),
+    AllSettled: __tsp_enum(__TSP_SETTLE_MODE_ENUM, 1),
+  }),
+  Ordering: Object.freeze({
+    Less: __tsp_enum(__TSP_ORDERING_ENUM, 0),
+    Equal: __tsp_enum(__TSP_ORDERING_ENUM, 1),
+    Greater: __tsp_enum(__TSP_ORDERING_ENUM, 2),
+    Unordered: __tsp_enum(__TSP_ORDERING_ENUM, 3),
+  }),
+});

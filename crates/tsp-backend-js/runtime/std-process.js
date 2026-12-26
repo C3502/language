@@ -21,3 +21,5 @@ const __tsp_process = Object.freeze({
   },
 });
 
+
+__tsp_std.Process = __tsp_process;

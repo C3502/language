@@ -9,10 +9,14 @@ use std::collections::{HashMap, HashSet};
 use tsp_ir::ir::{ClassId, CoreProgram, CoreStmt, EnumId, FuncId, GlobalId, LocalId};
 use tsp_sema::SymbolId;
 
-use crate::runtime::RUNTIME_JS;
+use crate::runtime::emit_runtime;
 
+mod assignments;
 mod decl;
 mod expr;
+pub(crate) mod features;
+mod walk;
+
 mod names;
 mod stmt;
 
@@ -67,7 +71,7 @@ impl<'a> JsEmitter<'a> {
                 );
             }
         }
-        let closure_funcs = expr::collect_closures(program);
+        let closure_funcs = walk::collect_closures(program);
         let names = ProgramNames::build(program, &class_owned, &closure_funcs);
         let module_order = module_init_order(program);
 
@@ -101,7 +105,10 @@ impl<'a> JsEmitter<'a> {
     }
 
     fn run(&mut self) {
-        self.out.push_str(RUNTIME_JS);
+        emit_runtime(
+            &mut self.out,
+            &features::RuntimeFeatures::analyze(self.program),
+        );
         self.out.push('\n');
 
         decl::emit_enums(self);
@@ -125,7 +132,7 @@ impl<'a> JsEmitter<'a> {
     /// to the current body's assigned-local set.
     pub(crate) fn note_body(&mut self, stmts: &[CoreStmt]) {
         self.assigned_locals
-            .extend(stmt::collect_assigned_locals(self.program, stmts));
+            .extend(assignments::collect_assigned_locals(self.program, stmts));
     }
 
     /// Returns whether `local` is assigned anywhere in the current body.

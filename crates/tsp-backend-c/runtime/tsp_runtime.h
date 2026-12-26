@@ -231,9 +231,11 @@ typedef struct TspClass {
   const TspClassMeta *meta;
 } TspClass;
 
+typedef TspValue (*TspBuiltinCall)(const char *, uint32_t, TspValue *);
+
 typedef struct TspBuiltin {
   TspHeader header;
-  const char *module;
+  TspBuiltinCall call;
   const char *name;
   const char *member;
 } TspBuiltin;
@@ -548,13 +550,22 @@ void tsp_array_push(TspValue array, TspValue value);
 TspValue tsp_tuple_new(uint32_t count, TspValue *items, bool is_readonly);
 TspValue tsp_index_get(TspValue object, TspValue index);
 void tsp_index_set(TspValue object, TspValue index, TspValue value);
-TspValue tsp_std_builtin(const char *module, const char *name);
+TspValue tsp_std_builtin(const char *name, TspBuiltinCall call);
 TspValue tsp_builtin_member(TspValue object, const char *name);
 TspValue tsp_call_builtin_method(TspValue object, const char *name,
                                  uint32_t argc, TspValue *args);
 TspValue tsp_call_primitive_method(TspValue object, const char *name,
                                    uint32_t argc, TspValue *args);
-TspValue tsp_call_builtin_name(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_call_builtin_value(TspValue object, uint32_t argc, TspValue *args);
+TspValue tsp_console_info(uint32_t argc, TspValue *args);
+TspValue tsp_console_error(uint32_t argc, TspValue *args);
+TspValue tsp_console_call(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_std_int_to_string_radix(int64_t value, int64_t radix);
+TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input, bool update);
+TspValue tsp_regexp_match_all(TspRegExp *regexp, TspString *input);
+TspValue tsp_primitive_builtin(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_math_call(const char *name, uint32_t argc, TspValue *args);
+TspValue tsp_process_call(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_iterator_new(TspValue source);
 TspValue tsp_iterator_next(TspValue iterator);
 TspValue tsp_generator_new(TspGeneratorStep step_fn, uint32_t slot_count,
@@ -579,7 +590,6 @@ TspValue tsp_set_new(uint32_t argc, TspValue *args);
 TspValue tsp_iterable_to_array(TspValue value);
 
 /* Promises and microtasks. */
-void tsp_promise_init(void);
 TspValue tsp_regexp_literal(const char *pattern, size_t pattern_len, const char *flags);
 TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_call_regexp_builtin(const char *name, uint32_t argc, TspValue *args);
@@ -594,11 +604,14 @@ void tsp_promise_reject_with(TspValue promise, TspValue reason);
 TspValue tsp_async_return(TspValue value);
 void tsp_drain_microtasks(void);
 int tsp_finish_program(void);
+void tsp_enable_promise_jobs(void (*drain)(void), bool (*report)(void));
+void tsp_enable_timer_jobs(bool (*step)(void));
+bool tsp_step_timer_jobs(void);
 
 /* Process bridge. */
+extern int tsp_program_argc;
+extern char **tsp_program_argv;
 void tsp_process_set_arguments(int argc, char **argv);
-bool tsp_process_builtin(const char *name, uint32_t argc, TspValue *args,
-                         TspValue *out);
 
 /* Cooperative aborts and monotonic timers. */
 typedef struct TspAbortSignal TspAbortSignal;
@@ -640,6 +653,27 @@ typedef struct TspAbortController {
 } TspAbortController;
 
 void tsp_timers_init(void);
+enum {
+  TSP_TIMER_SLEEP = 1,
+  TSP_TIMER_CALLBACK = 2,
+  TSP_TIMER_ABORT = 3
+};
+
+/* Shared by the timer queue and its builtin bindings. */
+bool tsp_timers_callable(TspValue value);
+TspValue tsp_timers_error(void);
+void tsp_timer_remove(TspTimer *timer);
+void tsp_listener_detach(TspAbortListener *listener);
+void tsp_timer_stop(TspTimer *timer);
+void tsp_timer_activate(TspTimer *timer);
+void tsp_abort_signal(TspAbortSignal *signal, TspValue reason);
+TspValue tsp_signal_new(void);
+TspAbortListener *tsp_listener_new(TspAbortSignal *signal, TspValue callback,
+                                    TspValue promise, TspTimer *timer,
+                                    TspAbortSignal *target);
+TspValue tsp_make_controller(void);
+TspTimer *tsp_timer_new(uint8_t kind, TspValue callback);
+uint64_t tsp_delay_arg(uint32_t argc, TspValue *args, const char *label);
 TspValue tsp_timers_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_timers_method(TspValue receiver, const char *name, uint32_t argc,
                            TspValue *args);
@@ -648,13 +682,11 @@ bool tsp_timers_step(void);
 void tsp_timers_dispose(TspValue receiver);
 
 /* Math, encoding, and date standard library modules. */
-bool tsp_math_builtin(const char *name, uint32_t argc, TspValue *args,
-                      TspValue *out);
 TspValue tsp_encoding_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_date_builtin(const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_date_method(TspValue receiver, const char *name, uint32_t argc,
                          TspValue *args);
-void tsp_date_format_iso(double milliseconds, char *out, size_t capacity);
+void tsp_install_date_formatter(void (*format)(double, char *, size_t));
 
 /* Standard library error construction, string helpers, and JSON support. */
 TspValue tsp_std_error_new(const char *name, const char *message);
@@ -665,6 +697,30 @@ TspValue tsp_std_string_from_char_codes(uint32_t argc, TspValue *args);
 TspValue tsp_std_string_from_code_points(uint32_t argc, TspValue *args);
 TspValue tsp_std_string_method(TspValue object, const char *name,
                                uint32_t argc, TspValue *args);
+enum {
+  TSP_JSON_VARIANT_NULL = 0,
+  TSP_JSON_VARIANT_BOOLEAN = 1,
+  TSP_JSON_VARIANT_NUMBER = 2,
+  TSP_JSON_VARIANT_STRING = 3,
+  TSP_JSON_VARIANT_ARRAY = 4,
+  TSP_JSON_VARIANT_OBJECT = 5
+};
+
+/* Token tags; keep in sync with `crates/tsp-runtime/src/core/json.rs`. */
+enum {
+  TSP_JSON_TOKEN_NULL = 0,
+  TSP_JSON_TOKEN_FALSE = 1,
+  TSP_JSON_TOKEN_TRUE = 2,
+  TSP_JSON_TOKEN_NUMBER = 3,
+  TSP_JSON_TOKEN_STRING = 4,
+  TSP_JSON_TOKEN_ARRAY_START = 5,
+  TSP_JSON_TOKEN_ARRAY_END = 6,
+  TSP_JSON_TOKEN_OBJECT_START = 7,
+  TSP_JSON_TOKEN_OBJECT_END = 8
+};
+
+TspValue tsp_json_parse(uint32_t argc, TspValue *args);
+TspValue tsp_json_wrap(uint32_t variant, TspValue payload);
 TspValue tsp_call_json_builtin(const char *name, uint32_t argc, TspValue *args);
 void tsp_format_ecmascript_double(double value, char *buf, size_t capacity);
 

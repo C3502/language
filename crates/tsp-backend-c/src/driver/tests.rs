@@ -32,7 +32,7 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
     let toolchain = Toolchain {
         compiler,
         use_boehm: false,
-        boehm_flags: Vec::new(),
+        boehm_flags: BoehmFlags::default(),
     };
     let options = NativeOptions {
         opt_level: 0,
@@ -57,7 +57,10 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
     let with_gc = Toolchain {
         compiler,
         use_boehm: true,
-        boehm_flags: vec!["-I/gc".to_string()],
+        boehm_flags: BoehmFlags {
+            compile: vec!["-I/gc".to_string()],
+            ..BoehmFlags::default()
+        },
     };
     assert_ne!(key, runtime_cache_key(&with_gc, &options));
 
@@ -68,7 +71,7 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
     let other_toolchain = Toolchain {
         compiler: other_compiler,
         use_boehm: false,
-        boehm_flags: Vec::new(),
+        boehm_flags: BoehmFlags::default(),
     };
     assert_ne!(key, runtime_cache_key(&other_toolchain, &options));
 }

@@ -111,7 +111,9 @@ impl Evaluator<'_> {
             CoreBinaryOp::FloatMul => float_binary(&left_value, &right_value, |a, b| a * b),
             CoreBinaryOp::FloatDiv => float_binary(&left_value, &right_value, |a, b| a / b),
             CoreBinaryOp::FloatRem => float_binary(&left_value, &right_value, |a, b| a % b),
-            CoreBinaryOp::FloatPow => float_binary(&left_value, &right_value, f64::powf),
+            CoreBinaryOp::FloatPow => {
+                float_binary(&left_value, &right_value, tsp_runtime::core::math::pow)
+            }
             CoreBinaryOp::IntBitAnd => Ok(RuntimeValue::Int(
                 expect_int(&left_value)? & expect_int(&right_value)?,
             )),

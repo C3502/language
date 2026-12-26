@@ -1,94 +1,7 @@
-/*
- * Standard library top-level dispatch: Console output, builtin namespace
- * and member lookup (tsp_call_builtin_name), and primitive method routing.
- * Error helpers live in tsp_error.c, conversions and Int/Float parsing in
- * tsp_std_parse.c, and String prototype methods in tsp_std_string.c.
- */
-
+/* Primitive builtin functions and instance method routing. */
 #include "tsp_runtime.h"
 
-static TspValue tsp_std_console_write(FILE *stream, uint32_t argc,
-                                      TspValue *args) {
-  TspValue argument = argc > 0 ? args[0] : tsp_undefined();
-  TspValue text = tsp_to_string(argument);
-  tsp_str_write_utf8(text, stream);
-  fputc('\n', stream);
-  fflush(stream);
-  return tsp_undefined();
-}
-
-TspValue tsp_std_builtin(const char *module, const char *name) {
-  (void)module;
-  TspBuiltin *builtin = (TspBuiltin *)tsp_alloc(sizeof(TspBuiltin));
-  builtin->header.kind = TSP_OBJ_BUILTIN;
-  builtin->header.type_id = 0;
-  builtin->module = module;
-  builtin->name = name;
-  builtin->member = NULL;
-  return tsp_obj(&builtin->header);
-}
-
-TspValue tsp_builtin_member(TspValue object, const char *name) {
-  if (!tsp_is_obj_kind(object, TSP_OBJ_BUILTIN)) {
-    tsp_trap("expected a builtin namespace");
-  }
-  TspBuiltin *builtin = (TspBuiltin *)object.as.obj;
-  if (builtin->member != NULL) {
-    tsp_trapf("nested builtin member not supported: %s", name);
-  }
-  TspBuiltin *member = (TspBuiltin *)tsp_alloc(sizeof(TspBuiltin));
-  member->header.kind = TSP_OBJ_BUILTIN;
-  member->header.type_id = 0;
-  member->module = builtin->module;
-  member->name = builtin->name;
-  member->member = name;
-  return tsp_obj(&member->header);
-}
-
-TspValue tsp_call_builtin_method(TspValue object, const char *name,
-                                 uint32_t argc, TspValue *args) {
-  if (!tsp_is_obj_kind(object, TSP_OBJ_BUILTIN)) {
-    tsp_trap("expected a builtin namespace");
-  }
-  TspBuiltin *builtin = (TspBuiltin *)object.as.obj;
-  size_t name_len = strlen(builtin->name);
-  size_t member_len = builtin->member == NULL ? 0 : strlen(builtin->member);
-  size_t method_len = strlen(name);
-  if (name_len > SIZE_MAX - member_len - method_len - 3u) {
-    tsp_trap("builtin name is too long");
-  }
-  char *full = (char *)malloc(name_len + member_len + method_len + 3u);
-  if (full == NULL) {
-    tsp_trap("out of memory");
-  }
-  if (builtin->member != NULL) {
-    memcpy(full, builtin->name, name_len);
-    full[name_len] = '.';
-    memcpy(full + name_len + 1u, builtin->member, member_len);
-    full[name_len + 1u + member_len] = '.';
-    memcpy(full + name_len + member_len + 2u, name, method_len);
-    full[name_len + member_len + method_len + 2u] = '\0';
-  } else {
-    memcpy(full, builtin->name, name_len);
-    full[name_len] = '.';
-    memcpy(full + name_len + 1u, name, method_len);
-    full[name_len + method_len + 1u] = '\0';
-  }
-  TspValue result = tsp_call_builtin_name(full, argc, args);
-  free(full);
-  return result;
-}
-
-TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
-                               TspValue *args) {
-  if (strcmp(name, "Console.info") == 0 ||
-      strcmp(name, "Console.log") == 0) {
-    return tsp_std_console_write(stdout, argc, args);
-  }
-  if (strcmp(name, "Console.warn") == 0 ||
-      strcmp(name, "Console.error") == 0) {
-    return tsp_std_console_write(stderr, argc, args);
-  }
+TspValue tsp_primitive_builtin(const char *name, uint32_t argc, TspValue *args) {
   if (strcmp(name, "Int.getMinValue") == 0) {
     return tsp_int(INT64_MIN);
   }
@@ -156,28 +69,6 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
   if (strcmp(name, "Float.parse") == 0) {
     return tsp_std_float_parse(argc, args);
   }
-  if (strncmp(name, "JsonValue.", 10u) == 0 ||
-      strncmp(name, "Json.", 5u) == 0) {
-    return tsp_call_json_builtin(name, argc, args);
-  }
-  if (strncmp(name, "Process.", 8u) == 0) {
-    TspValue out = tsp_undefined();
-    if (tsp_process_builtin(name, argc, args, &out)) {
-      return out;
-    }
-  }
-  if (strncmp(name, "Timer", 5u) == 0 ||
-      strncmp(name, "AbortController", 15u) == 0 ||
-      strncmp(name, "AbortSignal", 11u) == 0) {
-    return tsp_timers_builtin(name, argc, args);
-  }
-  if (strncmp(name, "Base64.", 7u) == 0 ||
-      strncmp(name, "TextEncoding.", 13u) == 0) {
-    return tsp_encoding_builtin(name, argc, args);
-  }
-  if (strncmp(name, "Date.", 5u) == 0) {
-    return tsp_date_builtin(name, argc, args);
-  }
   if (strcmp(name, "String.fromCharCode") == 0) {
     return tsp_std_string_from_char_codes(argc, args);
   }
@@ -190,20 +81,6 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
     }
     return tsp_iterable_to_array(args[0]);
   }
-  if (strcmp(name, "Map") == 0 || strcmp(name, "Map.constructor") == 0 ||
-      strcmp(name, "Set") == 0 || strcmp(name, "Set.constructor") == 0) {
-    return tsp_collections_builtin(name, argc, args);
-  }
-  if (strncmp(name, "Promise", 7u) == 0) {
-    return tsp_promise_builtin(name, argc, args);
-  }
-  if (strncmp(name, "RegExp", 6u) == 0) {
-    return tsp_call_regexp_builtin(name, argc, args);
-  }
-  TspValue math_value = tsp_undefined();
-  if (tsp_math_builtin(name, argc, args, &math_value)) {
-    return math_value;
-  }
   tsp_trapf("unknown standard library builtin: %s", name);
 }
 
@@ -215,7 +92,7 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
     }
     if (strcmp(name, "toString") == 0) {
       if (argc > 0 && args[0].tag == TSP_VAL_INT && args[0].as.i != 10) {
-        return tsp_std_int_to_string_radix(object.as.i, (int)args[0].as.i);
+        return tsp_std_int_to_string_radix(object.as.i, args[0].as.i);
       }
       char buffer[64];
       snprintf(buffer, sizeof buffer, "%" PRId64, object.as.i);

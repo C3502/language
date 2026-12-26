@@ -359,3 +359,40 @@ async function asyncTrap(divisor: Int): Promise<Int> {
         other => panic!("expected an uncatchable trap, got {other:?}"),
     }
 }
+
+#[test]
+fn evaluator_reuses_strict_numeric_parsing_and_json_codec() {
+    let program = lower_ok(
+        r#"
+import { Json, JsonValue } from "std/encoding"
+import { Error, Int, Float } from "std"
+import { Promise } from "std/async"
+
+async function roundtrip(): Promise<String, Error> {
+  const integer = await Int.parse("\u00a0ff ", 16)
+  const decimal = await Float.parse(" 1.25e-7 ")
+  const source = await Json.parse("{\"items\":[null,true,\"\\n\"]}")
+  return integer.toString(16) + " " + (await Json.stringify(JsonValue.Number(decimal))) + " " + (await Json.stringify(source))
+}
+
+async function rejectsMalformedNumber(): Promise<Boolean, Error> {
+  try {
+    await Float.parse("inf")
+    return false
+  } catch (error) {
+    return true
+  }
+}
+"#,
+    );
+    assert_eq!(
+        eval_runtime(&program, "roundtrip", vec![]).unwrap(),
+        RuntimeValue::PromiseResolved(Box::new(RuntimeValue::String(
+            r#"ff 1.25e-7 {"items":[null,true,"\n"]}"#.to_string()
+        )))
+    );
+    assert_eq!(
+        eval_runtime(&program, "rejectsMalformedNumber", vec![]).unwrap(),
+        RuntimeValue::PromiseResolved(Box::new(RuntimeValue::Bool(true)))
+    );
+}

@@ -5,27 +5,10 @@
 
 #include "tsp_runtime.h"
 
-static TspValue tsp_std_int_to_string_radix(int64_t value, int radix) {
-  if (radix < 2 || radix > 36) {
-    tsp_trap("radix out of range");
-  }
-  static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-  char buffer[80];
-  size_t index = sizeof buffer;
-  bool negative = value < 0;
-  uint64_t magnitude =
-      negative ? (uint64_t)(-(value + 1)) + 1u : (uint64_t)value;
-  if (magnitude == 0) {
-    buffer[--index] = '0';
-  }
-  while (magnitude > 0) {
-    buffer[--index] = digits[magnitude % (uint64_t)radix];
-    magnitude /= (uint64_t)radix;
-  }
-  if (negative) {
-    buffer[--index] = '-';
-  }
-  return tsp_str_from_literal(buffer + index, sizeof buffer - index);
+TspValue tsp_std_int_to_string_radix(int64_t value, int64_t radix) {
+  TspRtBytes encoded = {0};
+  TspRtStatus status = tsp_rt_int_to_radix(value, radix, &encoded);
+  return tsp_rt_string_result(status, encoded, "Int.toString");
 }
 
 static TspValue tsp_std_string_slice(TspValue string_value, uint32_t argc,
