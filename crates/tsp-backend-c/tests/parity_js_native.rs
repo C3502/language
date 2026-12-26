@@ -2912,3 +2912,57 @@ await main()
     assert_eq!(lines[41], "with-rejected:Date: invalid calendar date");
     assert_eq!(lines[42], "with-rejected:Date: invalid calendar date");
 }
+
+#[test]
+fn rust_runtime_ffi_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+import { Array } from "std/collections"
+import { TextEncoding } from "std/encoding"
+
+async function main(): Promise<void, Error> {
+  const sharp: String = "ß"
+  const greek: String = "ΑΣ"
+  const dotted: String = "İ"
+  Console.info(sharp.toUpperCase())
+  Console.info(greek.toLowerCase())
+  Console.info(dotted.toLowerCase().length.toString())
+  const padded: String = " ﻿ hello ﻿ "
+  Console.info((padded.trim() == "hello").toString())
+  Console.info((padded.trimStart() == "hello ﻿ ").toString())
+  Console.info((padded.trimEnd() == " ﻿ hello").toString())
+  const lone: String = String.fromCharCode(0xD800)
+  Console.info((lone.toWellFormed() == String.fromCharCode(0xFFFD)).toString())
+  Console.info(lone.toWellFormed().length.toString())
+  const bom: Array<Int.UInt8> = [239, 187, 191, 104, 105]
+  Console.info(await TextEncoding.decode(bom))
+  const twice: Array<Int.UInt8> = [239, 187, 191, 239, 187, 191, 104, 105]
+  Console.info((await TextEncoding.decode(twice)).length.toString())
+  Console.info(Float.getMinValue().toString())
+  const f255: Float = 255.0
+  const f11: Float = 1.1
+  const f123: Float = 123.456
+  const f1005: Float = 1.005
+  const f999: Float = 999.9
+  Console.info(f255.toString(16))
+  Console.info(f11.toString(16))
+  Console.info(f123.toExponential())
+  Console.info(f1005.toExponential(2))
+  Console.info(f123.toPrecision())
+  Console.info(f999.toPrecision(3))
+  Console.info((Float.getNaN() ** 2.0).toString())
+  Console.info(((-1.0) ** Float.getPositiveInfinity()).toString())
+  Console.info((0.0 ** Float.getNegativeInfinity()).toString())
+  Console.info(((-0.0) ** -3.0).toString())
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "rust-runtime-ffi");
+    assert_eq!(
+        stdout,
+        "SS\nας\n2\ntrue\ntrue\ntrue\ntrue\n1\nhi\n3\n5e-324\nff\n1.199999999999a\n1.23456e+2\n1.00e+0\n123.456\n1.00e+3\nNaN\nNaN\nInfinity\n-Infinity\n"
+    );
+}

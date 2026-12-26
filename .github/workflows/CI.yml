@@ -387,6 +387,7 @@ jobs:
     timeout-minutes: 20
     env:
       CLI_BINARY_SUFFIX: ${{ contains(matrix.target, '-windows-') && '.exe' || startsWith(matrix.target, 'wasm32-wasi') && '.wasm' || '' }}
+      RUNTIME_LIBRARY_NAME: ${{ contains(matrix.target, 'windows') && 'tsp_runtime.lib' || 'libtsp_runtime.a' }}
     strategy:
       fail-fast: true
       matrix:
@@ -635,6 +636,45 @@ jobs:
           pnpm exec vp run rust:cli:build:zig
           --target ${{ matrix.zig_target || matrix.target }}
 
+      - name: Build Rust runtime
+        if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (!matrix.zig) }}
+        run: >-
+          cargo build --locked --profile runtime-release -p tsp-runtime
+          --target ${{ matrix.target }}
+
+      - name: Build Rust runtime with Zig
+        if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.zig) }}
+        run: >-
+          cargo zigbuild --locked --profile runtime-release -p tsp-runtime
+          --target ${{ matrix.zig_target || matrix.target }}
+
+      - name: Stage Rust runtime library
+        if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') }}
+        shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          runtime_dir="target/$CLI_TARGET/runtime-release"
+          staged_dir="target/$CLI_TARGET/release/lib"
+          mkdir -p "$staged_dir"
+          built_runtime=""
+          for candidate in \
+            "$runtime_dir/$RUNTIME_LIBRARY_NAME" \
+            "$runtime_dir/libtsp_runtime.a" \
+            "$runtime_dir/tsp_runtime.lib"; do
+            if [ -f "$candidate" ]; then
+              built_runtime="$candidate"
+              break
+            fi
+          done
+          if [ -z "$built_runtime" ]; then
+            echo "::error::No Rust runtime static library found in $runtime_dir."
+            exit 1
+          fi
+          cp "$built_runtime" "$staged_dir/$RUNTIME_LIBRARY_NAME"
+          test -s "$staged_dir/$RUNTIME_LIBRARY_NAME"
+
       - name: Verify CLI artifact paths
         if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') }}
         shell: bash
@@ -644,6 +684,7 @@ jobs:
           set -euo pipefail
           test -f "target/$CLI_TARGET/release/tsp$CLI_BINARY_SUFFIX"
           test -f "target/$CLI_TARGET/release/tsp-lsp$CLI_BINARY_SUFFIX"
+          test -f "target/$CLI_TARGET/release/lib/$RUNTIME_LIBRARY_NAME"
 
       - name: Test CLI
         if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.test) }}
@@ -750,6 +791,7 @@ jobs:
           path: |
             target/${{ matrix.target }}/release/tsp${{ env.CLI_BINARY_SUFFIX }}
             target/${{ matrix.target }}/release/tsp-lsp${{ env.CLI_BINARY_SUFFIX }}
+            target/${{ matrix.target }}/release/lib/${{ env.RUNTIME_LIBRARY_NAME }}
           if-no-files-found: error
 
   build-cli-universal:
@@ -784,7 +826,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist
-          mkdir -p dist
+          mkdir -p dist/lib
           lipo -create \
             target/aarch64-apple-darwin/release/tsp \
             target/x86_64-apple-darwin/release/tsp \
@@ -793,6 +835,10 @@ jobs:
             target/aarch64-apple-darwin/release/tsp-lsp \
             target/x86_64-apple-darwin/release/tsp-lsp \
             -output dist/tsp-lsp-universal-apple-darwin
+          lipo -create \
+            target/aarch64-apple-darwin/release/lib/libtsp_runtime.a \
+            target/x86_64-apple-darwin/release/lib/libtsp_runtime.a \
+            -output dist/lib/libtsp_runtime.a
           chmod +x dist/tsp-universal-apple-darwin dist/tsp-lsp-universal-apple-darwin
           for binary in dist/tsp-universal-apple-darwin dist/tsp-lsp-universal-apple-darwin; do
             lipo -info "$binary"
@@ -800,6 +846,10 @@ jobs:
             lipo "$binary" -verify_arch x86_64
             test "$(lipo -archs "$binary" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
           done
+          lipo -info dist/lib/libtsp_runtime.a
+          lipo dist/lib/libtsp_runtime.a -verify_arch arm64
+          lipo dist/lib/libtsp_runtime.a -verify_arch x86_64
+          test -s dist/lib/libtsp_runtime.a
           version="$(dist/tsp-universal-apple-darwin --version)"
           test -n "$version"
           printf '%s\n' "$version"
@@ -837,6 +887,7 @@ jobs:
           path: |
             dist/tsp-universal-apple-darwin
             dist/tsp-lsp-universal-apple-darwin
+            dist/lib/libtsp_runtime.a
           if-no-files-found: error
 
   vscode-e2e:

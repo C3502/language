@@ -397,7 +397,8 @@ if cli_upload
   cli_upload_path = upload_with['path'].to_s
   [
     'target/${{ matrix.target }}/release/tsp${{ env.CLI_BINARY_SUFFIX }}',
-    'target/${{ matrix.target }}/release/tsp-lsp${{ env.CLI_BINARY_SUFFIX }}'
+    'target/${{ matrix.target }}/release/tsp-lsp${{ env.CLI_BINARY_SUFFIX }}',
+    'target/${{ matrix.target }}/release/lib/${{ env.RUNTIME_LIBRARY_NAME }}'
   ].each do |expected_path|
     error("build-cli artifact path must upload #{expected_path}") unless
       cli_upload_path.include?(expected_path)
@@ -406,10 +407,39 @@ if cli_upload
                     "startsWith(matrix.target, 'wasm32-wasi') && '.wasm' || '' }}"
   error('CLI_BINARY_SUFFIX must select .exe on Windows and .wasm on WASI') unless
     cli_job.dig('env', 'CLI_BINARY_SUFFIX') == expected_suffix
+  runtime_name = cli_job.dig('env', 'RUNTIME_LIBRARY_NAME').to_s
+  %w[tsp_runtime.lib libtsp_runtime.a].each do |fragment|
+    error("CLI RUNTIME_LIBRARY_NAME must select #{fragment}") unless
+      runtime_name.include?(fragment)
+  end
   error('build-cli upload must fail when the artifact is missing') unless
     upload_with['if-no-files-found'] == 'error'
 else
   error('build-cli must contain an Upload CLI artifact step')
+end
+
+runtime_build = step_named(cli_job, 'Build Rust runtime')
+unless runtime_build &&
+       runtime_build['run'].to_s.include?(
+         'cargo build --locked --profile runtime-release -p tsp-runtime'
+       ) &&
+       runtime_build['run'].to_s.include?('--target')
+  error('build-cli must build tsp-runtime with the runtime-release profile')
+end
+runtime_build_zig = step_named(cli_job, 'Build Rust runtime with Zig')
+unless runtime_build_zig &&
+       runtime_build_zig['run'].to_s.include?(
+         'cargo zigbuild --locked --profile runtime-release -p tsp-runtime'
+       ) &&
+       runtime_build_zig['run'].to_s.include?('--target')
+  error('build-cli must build tsp-runtime with Zig for zig targets')
+end
+runtime_stage = step_named(cli_job, 'Stage Rust runtime library')
+unless runtime_stage &&
+       runtime_stage['run'].to_s.include?('target/$CLI_TARGET/runtime-release') &&
+       runtime_stage['run'].to_s.include?('target/$CLI_TARGET/release/lib') &&
+       runtime_stage['run'].to_s.include?('RUNTIME_LIBRARY_NAME')
+  error('build-cli must stage the runtime static library under release/lib')
 end
 
 universal_steps = Array(universal_cli_job['steps'])
@@ -422,6 +452,8 @@ else
     'lipo -create',
     'dist/tsp-universal-apple-darwin',
     'dist/tsp-lsp-universal-apple-darwin',
+    'dist/lib/libtsp_runtime.a',
+    'release/lib/libtsp_runtime.a',
     '--version',
     'parse',
     'check',
@@ -455,7 +487,8 @@ if universal_upload
   universal_path = upload_with['path'].to_s
   [
     'dist/tsp-universal-apple-darwin',
-    'dist/tsp-lsp-universal-apple-darwin'
+    'dist/tsp-lsp-universal-apple-darwin',
+    'dist/lib/libtsp_runtime.a'
   ].each do |expected_path|
     error("universal CLI artifact path must upload #{expected_path}") unless
       universal_path.include?(expected_path)
@@ -738,7 +771,11 @@ else
     'tsp-lsp-universal-apple-darwin',
     'tsp-lsp.exe',
     'tsp-lsp.wasm',
-    "'tsp-lsp'"
+    "'tsp-lsp'",
+    'libtsp_runtime.a',
+    'tsp_runtime.lib',
+    "f'lib/{name}'",
+    'runtime_member(target)'
   ].each do |fragment|
     error("release stage CLI packaging must include #{fragment}") unless
       package_cli_commands.include?(fragment)

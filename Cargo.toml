@@ -6,6 +6,7 @@ members = [
   "crates/tsp-ir",
   "crates/tsp-backend-js",
   "crates/tsp-backend-c",
+  "crates/tsp-runtime",
   "crates/tsp-lsp",
   "crates/tsp-cli",
 ]
@@ -16,6 +17,7 @@ version = "0.2.0"
 edition = "2021"
 rust-version = "1.95"
 publish = false
+license = "MIT"
 
 [workspace.dependencies]
 tsp-diagnostics = { path = "crates/tsp-diagnostics" }
@@ -29,3 +31,11 @@ clap = "=4.6.7"
 serde_json = "1.0"
 
 [workspace.lints]
+
+[profile.runtime-release]
+inherits = "release"
+opt-level = "z"
+panic = "abort"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

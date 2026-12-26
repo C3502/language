@@ -23,9 +23,17 @@ from release_artifacts import (  # noqa: E402
     Verifier,
     main,
     parse_args,
+    runtime_member,
 )
 
-__all__ = ["DEFAULT_MANIFEST", "TARGETS", "Verifier", "main", "parse_args"]
+__all__ = [
+    "DEFAULT_MANIFEST",
+    "TARGETS",
+    "Verifier",
+    "main",
+    "parse_args",
+    "runtime_member",
+]
 
 if __name__ == "__main__":
     sys.exit(main())

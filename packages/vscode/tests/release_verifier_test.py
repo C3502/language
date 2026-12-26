@@ -32,14 +32,19 @@ class ReleaseVerifierTest(unittest.TestCase):
     def test_universal_cli_tar_uses_archive_binary_name(self) -> None:
         verifier = self.verifier()
         payload = b"\xca\xfe\xba\xbe" + b"\0" * 16
+        library_payload = b"\xca\xfe\xba\xbe" + b"\0" * 16
         with tempfile.TemporaryDirectory() as temporary:
             archive_path = Path(temporary) / "tsp-cli-universal-apple-darwin.tar.gz"
             with tarfile.open(archive_path, "w:gz") as archive:
-                for name in ("tsp", "tsp-lsp"):
+                for name, data in (
+                    ("tsp", payload),
+                    ("tsp-lsp", payload),
+                    ("lib/libtsp_runtime.a", library_payload),
+                ):
                     info = tarfile.TarInfo(name)
-                    info.size = len(payload)
-                    info.mode = 0o755
-                    archive.addfile(info, io.BytesIO(payload))
+                    info.size = len(data)
+                    info.mode = 0o644 if name.startswith("lib/") else 0o755
+                    archive.addfile(info, io.BytesIO(data))
 
             with mock.patch.object(
                 verifier, "verify_macho_universal"
@@ -62,6 +67,65 @@ class ReleaseVerifierTest(unittest.TestCase):
             for call in verify_universal.call_args_list
         )
         self.assertEqual(labels, ["tsp", "tsp-lsp"])
+
+    def test_universal_cli_tar_requires_runtime_static_archive(self) -> None:
+        verifier = self.verifier()
+        payload = b"\xca\xfe\xba\xbe" + b"\0" * 16
+        with tempfile.TemporaryDirectory() as temporary:
+            archive_path = Path(temporary) / "tsp-cli-universal-apple-darwin.tar.gz"
+            with tarfile.open(archive_path, "w:gz") as archive:
+                for name in ("tsp", "tsp-lsp"):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(payload)
+                    info.mode = 0o755
+                    archive.addfile(info, io.BytesIO(payload))
+
+            with mock.patch.object(verifier, "verify_macho_universal"):
+                verifier.verify_cli_tar(
+                    archive_path,
+                    "universal-apple-darwin",
+                    "tsp-cli-universal-apple-darwin",
+                )
+
+        self.assertTrue(
+            any("unexpected tar contents" in error for error in verifier.errors),
+            verifier.errors,
+        )
+
+    def test_cli_tar_rejects_invalid_runtime_static_archive(self) -> None:
+        verifier = self.verifier()
+        payload = b"!<arch>\n" + b"\0" * 16
+        with tempfile.TemporaryDirectory() as temporary:
+            archive_path = Path(temporary) / "tsp-cli-x86_64-unknown-linux-gnu.tar.gz"
+            with tarfile.open(archive_path, "w:gz") as archive:
+                for name, mode, data in (
+                    ("tsp", 0o755, payload),
+                    ("tsp-lsp", 0o755, payload),
+                    ("lib/libtsp_runtime.a", 0o644, b"not an archive"),
+                ):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    info.mode = mode
+                    archive.addfile(info, io.BytesIO(data))
+
+            verifier.verify_cli_tar(
+                archive_path,
+                "x86_64-unknown-linux-gnu",
+                "tsp-cli-x86_64-unknown-linux-gnu",
+            )
+
+        self.assertTrue(
+            any("expected ar static archive" in error for error in verifier.errors),
+            verifier.errors,
+        )
+        self.assertEqual(
+            release_artifacts.runtime_member("x86_64-pc-windows-msvc"),
+            "lib/tsp_runtime.lib",
+        )
+        self.assertEqual(
+            release_artifacts.runtime_member("x86_64-pc-windows-gnu"),
+            "lib/tsp_runtime.lib",
+        )
 
     def test_checksum_manifest_requires_each_asset_exactly_once(self) -> None:
         expected = {"a.tar.gz", "b.vsix"}

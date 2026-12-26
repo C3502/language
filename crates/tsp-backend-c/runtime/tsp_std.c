@@ -99,7 +99,7 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
     return tsp_float(DBL_EPSILON);
   }
   if (strcmp(name, "Float.getMinValue") == 0) {
-    return tsp_float(DBL_MIN);
+    return tsp_float(tsp_rt_float_min_value());
   }
   if (strcmp(name, "Float.getMaxValue") == 0) {
     return tsp_float(DBL_MAX);
@@ -254,6 +254,16 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
       return tsp_int(tsp_float_hash_code(value));
     }
     if (strcmp(name, "toString") == 0) {
+      if (argc > 0 && args[0].tag == TSP_VAL_INT) {
+        int64_t radix = args[0].as.i;
+        if (radix < 2 || radix > 36) {
+          tsp_trap("toString radix out of range");
+        }
+        TspRtBytes encoded = {0};
+        TspRtStatus status =
+            tsp_rt_float_to_radix(value, (int32_t)radix, &encoded);
+        return tsp_rt_string_result(status, encoded, "Float.toString");
+      }
       return tsp_to_string(object);
     }
     if (strcmp(name, "isFinite") == 0) {
@@ -280,25 +290,36 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
       if (digits < 0 || digits > 100) {
         tsp_trap("toFixed digits out of range");
       }
-      if (!isfinite(value)) {
-        return tsp_str_from_cstr(isnan(value) ? "NaN"
-                                              : (value < 0 ? "-Infinity"
-                                                           : "Infinity"));
+      TspRtBytes encoded = {0};
+      TspRtStatus status =
+          tsp_rt_float_to_fixed(value, (int32_t)digits, &encoded);
+      return tsp_rt_string_result(status, encoded, "Float.toFixed");
+    }
+    if (strcmp(name, "toExponential") == 0) {
+      int64_t digits = -1;
+      if (argc > 0 && args[0].tag == TSP_VAL_INT) {
+        digits = args[0].as.i;
       }
-      if (value <= -1e21 || value >= 1e21) {
-        char formatted[64];
-        tsp_format_ecmascript_double(value, formatted, sizeof formatted);
-        return tsp_str_from_cstr(formatted);
+      if (digits < -1 || digits > 100) {
+        tsp_trap("toExponential digits out of range");
       }
-      char buffer[512];
-      snprintf(buffer, sizeof buffer, "%.*f", (int)digits,
-               value == 0.0 ? 0.0 : value);
-      for (char *cursor = buffer; *cursor != '\0'; cursor++) {
-        if (*cursor == ',') {
-          *cursor = '.';
-        }
+      TspRtBytes encoded = {0};
+      TspRtStatus status = tsp_rt_float_to_exponential(
+          value, (int32_t)digits, &encoded);
+      return tsp_rt_string_result(status, encoded, "Float.toExponential");
+    }
+    if (strcmp(name, "toPrecision") == 0) {
+      int64_t precision = -1;
+      if (argc > 0 && args[0].tag == TSP_VAL_INT) {
+        precision = args[0].as.i;
       }
-      return tsp_str_from_cstr(buffer);
+      if (precision == 0 || precision < -1 || precision > 100) {
+        tsp_trap("toPrecision precision out of range");
+      }
+      TspRtBytes encoded = {0};
+      TspRtStatus status =
+          tsp_rt_float_to_precision(value, (int32_t)precision, &encoded);
+      return tsp_rt_string_result(status, encoded, "Float.toPrecision");
     }
     if (strcmp(name, "equals") == 0 && argc > 0) {
       return tsp_bool(tsp_eq(object, args[0]));

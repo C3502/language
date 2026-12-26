@@ -275,7 +275,7 @@ TspValue tsp_frem(TspValue a, TspValue b) {
 }
 
 TspValue tsp_fpow(TspValue a, TspValue b) {
-  return tsp_float(pow(expect_double(a), expect_double(b)));
+  return tsp_float(tsp_rt_math_pow(expect_double(a), expect_double(b)));
 }
 
 TspValue tsp_fneg(TspValue a) {
@@ -322,111 +322,12 @@ bool tsp_truthy(TspValue value) {
   return false;
 }
 
-// Finds the shortest decimal representation that round-trips through
-// `strtod`, returning the significand digits and base-10 exponent.
-static bool tsp_shortest_digits(double value, char *digits,
-                                size_t digits_capacity, int *out_exponent) {
-  char buffer[64];
-  for (int precision = 1; precision <= 17; precision++) {
-    snprintf(buffer, sizeof buffer, "%.*e", precision - 1, value);
-    if (strtod(buffer, NULL) != value) {
-      continue;
-    }
-    size_t count = 0;
-    const char *cursor = buffer;
-    while (*cursor != '\0' && *cursor != 'e' && *cursor != 'E') {
-      if (*cursor >= '0' && *cursor <= '9' && count + 1u < digits_capacity) {
-        digits[count++] = *cursor;
-      }
-      cursor++;
-    }
-    while (count > 1u && digits[count - 1u] == '0') {
-      count--;
-    }
-    digits[count] = '\0';
-    int exponent = 0;
-    if (*cursor == 'e' || *cursor == 'E') {
-      exponent = (int)strtol(cursor + 1, NULL, 10);
-    }
-    *out_exponent = exponent;
-    return true;
-  }
-  return false;
-}
-
-// Formats a finite or non-finite double using ECMAScript `Number::toString`
-// semantics so JavaScript and native output stay byte-for-byte identical.
+// Formats a finite or non-finite double using the Rust runtime's ECMAScript
+// `Number::toString` implementation, keeping JS and native output identical.
 void tsp_format_ecmascript_double(double value, char *buf, size_t capacity) {
-  if (isnan(value)) {
-    snprintf(buf, capacity, "NaN");
-    return;
-  }
-  if (isinf(value)) {
-    snprintf(buf, capacity, value < 0 ? "-Infinity" : "Infinity");
-    return;
-  }
-  if (value == 0.0) {
-    snprintf(buf, capacity, "0");
-    return;
-  }
-  bool negative = value < 0.0;
-  char digits[32];
-  int exponent = 0;
-  if (!tsp_shortest_digits(negative ? -value : value, digits, sizeof digits,
-                           &exponent)) {
-    snprintf(buf, capacity, "NaN");
-    return;
-  }
-  char out[64];
-  size_t length = 0;
-  if (negative) {
-    out[length++] = '-';
-  }
-  int count = (int)strlen(digits);
-  int point = exponent + 1;
-  if (count <= point && point <= 21) {
-    memcpy(out + length, digits, (size_t)count);
-    length += (size_t)count;
-    for (int i = count; i < point; i++) {
-      out[length++] = '0';
-    }
-  } else if (0 < point && point <= 21) {
-    memcpy(out + length, digits, (size_t)point);
-    length += (size_t)point;
-    out[length++] = '.';
-    memcpy(out + length, digits + point, (size_t)(count - point));
-    length += (size_t)(count - point);
-  } else if (-6 < point && point <= 0) {
-    out[length++] = '0';
-    out[length++] = '.';
-    for (int i = 0; i < -point; i++) {
-      out[length++] = '0';
-    }
-    memcpy(out + length, digits, (size_t)count);
-    length += (size_t)count;
-  } else {
-    out[length++] = digits[0];
-    if (count > 1) {
-      out[length++] = '.';
-      memcpy(out + length, digits + 1, (size_t)(count - 1));
-      length += (size_t)(count - 1);
-    }
-    out[length++] = 'e';
-    int scientific = point - 1;
-    if (scientific < 0) {
-      out[length++] = '-';
-      scientific = -scientific;
-    } else {
-      out[length++] = '+';
-    }
-    char exponent_digits[16];
-    snprintf(exponent_digits, sizeof exponent_digits, "%d", scientific);
-    size_t exponent_length = strlen(exponent_digits);
-    memcpy(out + length, exponent_digits, exponent_length);
-    length += exponent_length;
-  }
-  out[length] = '\0';
-  snprintf(buf, capacity, "%s", out);
+  TspRtBytes encoded = {0};
+  TspRtStatus status = tsp_rt_float_to_string(value, &encoded);
+  tsp_rt_format_result(status, encoded, buf, capacity, "Float.toString");
 }
 
 static void format_double(double value, char *buf, size_t capacity) {

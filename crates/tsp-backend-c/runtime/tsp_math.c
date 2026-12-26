@@ -62,13 +62,7 @@ static TspValue tsp_math_minimum(uint32_t argc, TspValue *args) {
     if (!tsp_math_number(args[i], &number)) {
       tsp_trap("minimum expects numbers");
     }
-    if (isnan(number)) {
-      return tsp_float(NAN);
-    }
-    if (number < result || (number == 0.0 && result == 0.0 &&
-                            signbit(number))) {
-      result = number;
-    }
+    result = tsp_rt_math_minimum(result, number);
   }
   return tsp_float(result);
 }
@@ -92,13 +86,7 @@ static TspValue tsp_math_maximum(uint32_t argc, TspValue *args) {
     if (!tsp_math_number(args[i], &number)) {
       tsp_trap("maximum expects numbers");
     }
-    if (isnan(number)) {
-      return tsp_float(NAN);
-    }
-    if (number > result || (number == 0.0 && result == 0.0 &&
-                            !signbit(number))) {
-      result = number;
-    }
+    result = tsp_rt_math_maximum(result, number);
   }
   return tsp_float(result);
 }
@@ -131,16 +119,16 @@ static TspValue tsp_math_clamp(uint32_t argc, TspValue *args) {
   if (minimum > maximum) {
     tsp_trap("clamp minimum is greater than maximum");
   }
-  if (isnan(value) || isnan(minimum) || isnan(maximum)) {
-    return tsp_float(NAN);
+  double clamped = 0.0;
+  TspRtStatus status = tsp_rt_math_clamp_f64(value, minimum, maximum,
+                                             &clamped);
+  if (status == TSP_RT_OUT_OF_RANGE) {
+    tsp_trap("clamp minimum is greater than maximum");
   }
-  // Match the JavaScript runtime expression
-  // `maximum(minimum, minimum(maximum, value))`, including signed-zero
-  // ordering when a bound is zero.
-  TspValue inner_args[2] = {tsp_float(maximum), tsp_float(value)};
-  TspValue inner = tsp_math_minimum(2u, inner_args);
-  TspValue outer_args[2] = {tsp_float(minimum), inner};
-  return tsp_math_maximum(2u, outer_args);
+  if (status != TSP_RT_OK) {
+    tsp_trapf("clamp failed with status %d", (int)status);
+  }
+  return tsp_float(clamped);
 }
 
 static uint64_t tsp_math_random53(void) {
@@ -256,10 +244,7 @@ static TspValue tsp_math_unary(const char *name, uint32_t argc,
     if (argc > 0 && args[0].tag == TSP_VAL_INT) {
       return tsp_int(args[0].as.i < 0 ? -1 : (args[0].as.i > 0 ? 1 : 0));
     }
-    if (isnan(value) || value == 0.0) {
-      return tsp_float(value);
-    }
-    return tsp_float(value < 0.0 ? -1.0 : 1.0);
+    return tsp_float(tsp_rt_math_sign(value));
   }
   tsp_trap("unknown math function");
 }
@@ -398,18 +383,7 @@ static TspValue tsp_math_dispatch(const char *name, uint32_t argc,
         !tsp_math_number(args[1], &exponent)) {
       tsp_trap("power expects two numbers");
     }
-    // ECMAScript `Math.pow` differs from C `pow` for `±1` raised to an
-    // infinite or NaN exponent, and for a NaN base raised to zero.
-    if (isnan(base)) {
-      return tsp_float(exponent == 0.0 ? 1.0 : NAN);
-    }
-    if (isnan(exponent)) {
-      return tsp_float(NAN);
-    }
-    if ((base == 1.0 || base == -1.0) && isinf(exponent)) {
-      return tsp_float(NAN);
-    }
-    return tsp_float(pow(base, exponent));
+    return tsp_float(tsp_rt_math_pow(base, exponent));
   }
   if (strcmp(name, "hypotenuse") == 0 || strcmp(name, "hypot") == 0) {
     double sum = 0.0;
@@ -442,13 +416,25 @@ static TspValue tsp_math_dispatch(const char *name, uint32_t argc,
     }
     TspValue items = tsp_iterable_to_array(args[0]);
     TspArray *array = (TspArray *)items.as.obj;
-    double sum = 0.0;
+    double *numbers = NULL;
+    if (array->length > 0) {
+      numbers = (double *)malloc(sizeof(double) * array->length);
+      if (numbers == NULL) {
+        tsp_trap("out of memory");
+      }
+    }
     for (uint32_t i = 0; i < array->length; i++) {
-      double number = 0.0;
-      if (!tsp_math_number(array->items[i], &number)) {
+      if (!tsp_math_number(array->items[i], &numbers[i])) {
+        free(numbers);
         tsp_trap("sumPrecise expects numbers");
       }
-      sum += number;
+    }
+    double sum = 0.0;
+    TspRtStatus status =
+        tsp_rt_math_sum_precise(numbers, array->length, &sum);
+    free(numbers);
+    if (status != TSP_RT_OK) {
+      tsp_trapf("sumPrecise failed with status %d", (int)status);
     }
     return tsp_float(sum);
   }

@@ -34,6 +34,8 @@ typedef enum {
   TSP_VAL_OBJ
 } TspValTag;
 
+typedef TspValTag TspTag;
+
 typedef enum {
   TSP_OBJ_STRING = 0,
   TSP_OBJ_ARRAY,
@@ -601,5 +603,7 @@ extern const TspEnumMeta tsp_std_month_meta;
 extern const TspEnumMeta tsp_std_weekday_meta;
 extern const TspEnumMeta tsp_std_base64_alphabet_meta;
 extern const TspEnumMeta tsp_std_text_encoding_meta;
+
+#include "tsp_runtime_ffi.h"
 
 #endif

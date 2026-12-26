@@ -29,6 +29,8 @@ from .tools import (
     macho_arch_in_file_output,
     match_value,
     pe_arch_in_file_output,
+    runtime_filename,
+    runtime_member,
     staged_release_assets,
 )
 from .verifier import Verifier
@@ -53,5 +55,7 @@ __all__ = [
     "match_value",
     "parse_args",
     "pe_arch_in_file_output",
+    "runtime_filename",
+    "runtime_member",
     "staged_release_assets",
 ]

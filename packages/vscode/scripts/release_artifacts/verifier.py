@@ -20,6 +20,7 @@ from .tools import (
     cli_archive_suffix,
     cli_filename,
     lsp_filename,
+    runtime_member,
     staged_release_assets,
 )
 
@@ -153,9 +154,14 @@ class Verifier(ArchiveChecks, FormatChecks):
             directory = root / artifact
             filename = cli_filename(target)
             lsp_name = lsp_filename(target)
-            expected_entries = sorted([filename, lsp_name])
+            runtime = runtime_member(target)
+            expected_entries = sorted([filename, lsp_name, runtime])
             if directory.is_dir():
-                entries = sorted(entry.name for entry in directory.iterdir())
+                entries = sorted(
+                    entry.relative_to(directory).as_posix()
+                    for entry in directory.rglob("*")
+                    if entry.is_file() or entry.is_symlink()
+                )
                 if entries != expected_entries:
                     self.error(
                         f"{artifact}: expected only {expected_entries}, "
@@ -176,6 +182,12 @@ class Verifier(ArchiveChecks, FormatChecks):
                 f"{artifact}/{lsp_path.name}",
                 check_glibc=True,
                 expected_name=lsp_name,
+            )
+            library_path = directory / runtime
+            self.verify_runtime_archive(
+                library_path,
+                target,
+                f"{artifact}/{runtime}",
             )
 
         for artifact in manifest.get("vsix", []):

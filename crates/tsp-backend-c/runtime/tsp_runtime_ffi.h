@@ -1,0 +1,197 @@
+/*
+ * C ABI for the pure-Rust `tsp-runtime` static library.
+ *
+ * `tsp_runtime.h` includes this section for generated programs and runtime
+ * modules.  Keep the layout assertions in lock-step with
+ * `crates/tsp-runtime/src/abi.rs`.
+ */
+
+#ifndef TSP_RUNTIME_FFI_H
+#define TSP_RUNTIME_FFI_H
+
+typedef enum {
+  TSP_RT_OK = 0,
+  TSP_RT_INVALID_ARGUMENT = 1,
+  TSP_RT_ALLOCATION_FAILED = 2,
+  TSP_RT_INVALID_UTF8 = 3,
+  TSP_RT_INVALID_BASE64 = 4,
+  TSP_RT_OUT_OF_RANGE = 5
+} TspRtStatus;
+
+typedef struct {
+  uint8_t *data;
+  size_t len;
+} TspRtBytes;
+
+TspRtStatus tsp_rt_encoding_base64_encode(const uint8_t *bytes, size_t len,
+                                          uint32_t alphabet, TspRtBytes *out);
+TspRtStatus tsp_rt_encoding_base64_decode(const uint8_t *text, size_t len,
+                                          uint32_t alphabet, TspRtBytes *out);
+TspRtStatus tsp_rt_encoding_utf8_decode(const uint8_t *bytes, size_t len,
+                                        TspRtBytes *out);
+TspRtStatus tsp_rt_encoding_utf8_encode(const uint8_t *bytes, size_t len,
+                                        TspRtBytes *out);
+
+double tsp_rt_math_pow(double base, double exponent);
+TspRtStatus tsp_rt_math_clamp_f64(double value, double lower, double upper,
+                                  double *result);
+double tsp_rt_math_minimum(double left, double right);
+double tsp_rt_math_maximum(double left, double right);
+double tsp_rt_math_sign(double value);
+TspRtStatus tsp_rt_math_sum_precise(const double *values, size_t count,
+                                    double *result);
+
+TspRtStatus tsp_rt_unicode_to_upper(const uint8_t *bytes, size_t len,
+                                    TspRtBytes *out);
+TspRtStatus tsp_rt_unicode_to_lower(const uint8_t *bytes, size_t len,
+                                    TspRtBytes *out);
+TspRtStatus tsp_rt_unicode_trim(const uint8_t *bytes, size_t len,
+                                TspRtBytes *out);
+TspRtStatus tsp_rt_unicode_trim_start(const uint8_t *bytes, size_t len,
+                                      TspRtBytes *out);
+TspRtStatus tsp_rt_unicode_trim_end(const uint8_t *bytes, size_t len,
+                                    TspRtBytes *out);
+TspRtStatus tsp_rt_unicode_to_well_formed(const uint8_t *bytes, size_t len,
+                                          TspRtBytes *out);
+
+double tsp_rt_float_min_value(void);
+TspRtStatus tsp_rt_float_to_string(double value, TspRtBytes *out);
+TspRtStatus tsp_rt_float_to_radix(double value, int32_t radix,
+                                  TspRtBytes *out);
+TspRtStatus tsp_rt_float_to_fixed(double value, int32_t digits,
+                                  TspRtBytes *out);
+TspRtStatus tsp_rt_float_to_exponential(double value, int32_t fraction_digits,
+                                        TspRtBytes *out);
+TspRtStatus tsp_rt_float_to_precision(double value, int32_t precision,
+                                      TspRtBytes *out);
+void tsp_rt_free_bytes(uint8_t *data, size_t len);
+
+static inline TSP_MAYBE_UNUSED TspValue tsp_rt_string_result(
+    TspRtStatus status, TspRtBytes bytes, const char *operation) {
+  if (status != TSP_RT_OK) {
+    tsp_rt_free_bytes(bytes.data, bytes.len);
+    tsp_trapf("%s failed with status %d", operation, (int)status);
+  }
+  TspValue result = tsp_str_from_literal((const char *)bytes.data, bytes.len);
+  tsp_rt_free_bytes(bytes.data, bytes.len);
+  return result;
+}
+
+static inline TSP_MAYBE_UNUSED void tsp_rt_format_result(
+    TspRtStatus status, TspRtBytes bytes, char *buffer, size_t capacity,
+    const char *operation) {
+  if (status != TSP_RT_OK) {
+    tsp_rt_free_bytes(bytes.data, bytes.len);
+    tsp_trapf("%s failed with status %d", operation, (int)status);
+  }
+  if (bytes.len >= capacity) {
+    tsp_rt_free_bytes(bytes.data, bytes.len);
+    tsp_trapf("%s result buffer is too small", operation);
+  }
+  if (bytes.len > 0u) {
+    memcpy(buffer, bytes.data, bytes.len);
+  }
+  buffer[bytes.len] = '\0';
+  tsp_rt_free_bytes(bytes.data, bytes.len);
+}
+
+_Static_assert(TSP_OBJ_STRING == 0, "TspObjKind first discriminant");
+_Static_assert(TSP_OBJ_DATE == 17, "TspObjKind last discriminant");
+_Static_assert(TSP_ITERATOR_MODE_ENTRIES == 3, "TspIteratorMode discriminant");
+_Static_assert(TSP_GENERATOR_DISPOSED == 4, "TspGeneratorStatus discriminant");
+_Static_assert(TSP_PROMISE_REJECTED == 2, "TspPromiseState discriminant");
+_Static_assert(TSP_REACTION_AWAIT == 5, "TspReactionKind discriminant");
+_Static_assert(TSP_RT_OUT_OF_RANGE == 5, "TspRtStatus discriminant");
+_Static_assert(sizeof(TspValTag) == 4, "TspValTag size");
+_Static_assert(sizeof(TspTag) == 4, "TspTag size");
+_Static_assert(sizeof(TspObjKind) == 4, "TspObjKind size");
+_Static_assert(sizeof(TspRtStatus) == 4, "TspRtStatus size");
+_Static_assert(sizeof(TspIteratorMode) == 4, "TspIteratorMode size");
+_Static_assert(sizeof(TspGeneratorStatus) == 4, "TspGeneratorStatus size");
+_Static_assert(sizeof(TspPromiseState) == 4, "TspPromiseState size");
+_Static_assert(sizeof(TspReactionKind) == 4, "TspReactionKind size");
+
+#if UINTPTR_MAX == UINT64_MAX
+#define TSP_STATIC_ASSERT_LAYOUT(type, size, align)                           \
+  _Static_assert(sizeof(type) == (size), #type " size");                     \
+  _Static_assert(_Alignof(type) == (align), #type " alignment")
+
+TSP_STATIC_ASSERT_LAYOUT(TspHeader, 24, 8);
+_Static_assert(offsetof(TspHeader, kind) == 0, "TspHeader.kind");
+_Static_assert(offsetof(TspHeader, type_id) == 4, "TspHeader.type_id");
+_Static_assert(offsetof(TspHeader, gc_mark) == 8, "TspHeader.gc_mark");
+_Static_assert(offsetof(TspHeader, gc_next) == 16, "TspHeader.gc_next");
+TSP_STATIC_ASSERT_LAYOUT(TspValue, 16, 8);
+_Static_assert(offsetof(TspValue, tag) == 0, "TspValue.tag");
+_Static_assert(offsetof(TspValue, as) == 8, "TspValue.as");
+TSP_STATIC_ASSERT_LAYOUT(TspResult, 24, 8);
+_Static_assert(offsetof(TspResult, rejected) == 0, "TspResult.rejected");
+_Static_assert(offsetof(TspResult, value) == 8, "TspResult.value");
+TSP_STATIC_ASSERT_LAYOUT(TspRtBytes, 16, 8);
+_Static_assert(offsetof(TspRtBytes, data) == 0, "TspRtBytes.data");
+_Static_assert(offsetof(TspRtBytes, len) == 8, "TspRtBytes.len");
+_Static_assert(sizeof(TspFn) == sizeof(void *), "TspFn size");
+_Static_assert(_Alignof(TspFn) == _Alignof(void *), "TspFn alignment");
+TSP_STATIC_ASSERT_LAYOUT(TspMethodEntry, 24, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspFieldEntry, 16, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspClassMeta, 104, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspEnumMeta, 32, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspTypeDesc, 32, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspString, 40, 8);
+_Static_assert(offsetof(TspString, byte_len) == 24, "TspString.byte_len");
+_Static_assert(offsetof(TspString, length) == 32, "TspString.length");
+_Static_assert(offsetof(TspString, bytes) == 40, "TspString.bytes");
+TSP_STATIC_ASSERT_LAYOUT(TspArray, 40, 8);
+_Static_assert(offsetof(TspArray, items) == 24, "TspArray.items");
+_Static_assert(offsetof(TspArray, length) == 32, "TspArray.length");
+_Static_assert(offsetof(TspArray, capacity) == 36, "TspArray.capacity");
+TSP_STATIC_ASSERT_LAYOUT(TspTuple, 40, 8);
+_Static_assert(offsetof(TspTuple, is_readonly) == 36, "TspTuple.is_readonly");
+TSP_STATIC_ASSERT_LAYOUT(TspField, 24, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspBoundMethod, 56, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspObject, 64, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspEnum, 48, 8);
+_Static_assert(offsetof(TspEnum, payload) == 40, "TspEnum.payload");
+TSP_STATIC_ASSERT_LAYOUT(TspClosure, 48, 8);
+_Static_assert(offsetof(TspClosure, fn) == 24, "TspClosure.fn");
+_Static_assert(offsetof(TspClosure, captures) == 40, "TspClosure.captures");
+TSP_STATIC_ASSERT_LAYOUT(TspBox, 40, 8);
+_Static_assert(offsetof(TspBox, value) == 24, "TspBox.value");
+TSP_STATIC_ASSERT_LAYOUT(TspError, 88, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspClass, 32, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspBuiltin, 48, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspDate, 40, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspRootFrame, 24, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspIterator, 48, 8);
+_Static_assert(offsetof(TspIterator, source) == 24, "TspIterator.source");
+_Static_assert(offsetof(TspIterator, index) == 40, "TspIterator.index");
+_Static_assert(offsetof(TspIterator, mode) == 44, "TspIterator.mode");
+TSP_STATIC_ASSERT_LAYOUT(TspGenerator, 120, 8);
+_Static_assert(offsetof(TspGenerator, step_fn) == 24, "TspGenerator.step_fn");
+_Static_assert(offsetof(TspGenerator, status) == 36, "TspGenerator.status");
+_Static_assert(offsetof(TspGenerator, self) == 56, "TspGenerator.self");
+_Static_assert(offsetof(TspGenerator, dispose_requested) == 112,
+               "TspGenerator.dispose_requested");
+TSP_STATIC_ASSERT_LAYOUT(TspPromiseReaction, 160, 8);
+_Static_assert(offsetof(TspPromiseReaction, kind) == 24,
+               "TspPromiseReaction.kind");
+_Static_assert(offsetof(TspPromiseReaction, source_rejected) == 120,
+               "TspPromiseReaction.source_rejected");
+_Static_assert(offsetof(TspPromiseReaction, next) == 152,
+               "TspPromiseReaction.next");
+TSP_STATIC_ASSERT_LAYOUT(TspPromise, 112, 8);
+_Static_assert(offsetof(TspPromise, state) == 24, "TspPromise.state");
+_Static_assert(offsetof(TspPromise, value) == 32, "TspPromise.value");
+_Static_assert(offsetof(TspPromise, reactions_head) == 48,
+               "TspPromise.reactions_head");
+_Static_assert(offsetof(TspPromise, in_unhandled) == 104,
+               "TspPromise.in_unhandled");
+TSP_STATIC_ASSERT_LAYOUT(TspMapEntry, 72, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspSetEntry, 32, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspMap, 64, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspSet, 64, 8);
+
+#undef TSP_STATIC_ASSERT_LAYOUT
+#endif
+
+#endif

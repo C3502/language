@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::emit::{runtime_bundle, RUNTIME_HEADER};
+use crate::emit::{runtime_bundle, runtime_header_bundle, RUNTIME_FFI_HEADER, RUNTIME_HEADER};
+use crate::runtime_lib::locate_or_build_runtime_lib;
 use crate::NativeOptions;
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -162,6 +163,9 @@ impl Toolchain {
                 .arg("-fno-omit-frame-pointer")
                 .arg("-g");
         }
+        if !cfg!(target_os = "windows") {
+            command.arg("-ffunction-sections").arg("-fdata-sections");
+        }
         if options.opt_level > 0 {
             command.arg(format!("-O{}", options.opt_level));
         }
@@ -172,6 +176,33 @@ impl Toolchain {
             }
             if self.boehm_flags.is_empty() {
                 command.arg("-lgc");
+            }
+        }
+    }
+
+    fn link_runtime(&self, command: &mut Command, options: &NativeOptions, runtime_lib: &Path) {
+        command.arg(runtime_lib);
+        if cfg!(target_os = "windows") {
+            command
+                .arg("ws2_32.lib")
+                .arg("userenv.lib")
+                .arg("bcrypt.lib")
+                .arg("ntdll.lib")
+                .arg("advapi32.lib")
+                .args(["-Wl,/OPT:REF", "-Wl,/OPT:ICF"]);
+        } else if cfg!(target_os = "macos") {
+            command.args(["-lm", "-lpthread", "-liconv", "-Wl,-dead_strip"]);
+            if options.opt_level > 0 && !options.sanitize {
+                // Mach-O treats externally visible symbols as dead-strip
+                // roots.  Release executables export nothing, so localizing
+                // all symbols lets `-dead_strip` drop unused C and Rust
+                // runtime entry points.
+                command.args(["-Wl,-x", "-Wl,-exported_symbols_list,/dev/null"]);
+            }
+        } else {
+            command.args(["-lm", "-lpthread", "-ldl", "-Wl,--gc-sections"]);
+            if options.opt_level > 0 && !options.sanitize {
+                command.arg("-Wl,-s");
             }
         }
     }
@@ -274,6 +305,7 @@ fn runtime_cache_key(toolchain: &Toolchain, options: &NativeOptions) -> String {
         hash_bytes(&mut hash, &[0]);
     }
     hash_bytes(&mut hash, RUNTIME_HEADER.as_bytes());
+    hash_bytes(&mut hash, RUNTIME_FFI_HEADER.as_bytes());
     hash_bytes(&mut hash, runtime_bundle().as_bytes());
     format!("{hash:016x}")
 }
@@ -293,7 +325,7 @@ fn compile_runtime_object(
 
     let temp = TempDirGuard::create("runtime-build")?;
     let header_path = temp.path.join("tsp_runtime.h");
-    fs::write(&header_path, RUNTIME_HEADER)
+    fs::write(&header_path, runtime_header_bundle())
         .map_err(|error| format!("failed to write {}: {error}", header_path.display()))?;
     let source_path = temp.path.join("tsp_runtime.c");
     fs::write(&source_path, runtime_bundle())
@@ -348,9 +380,8 @@ pub fn compile_c_to_binary(
     let mut command = toolchain.compiler.command();
     toolchain.apply_flags(&mut command, options);
     command.arg(&source_path).arg("-o").arg(output_bin);
-    if !cfg!(target_os = "windows") {
-        command.arg("-lm");
-    }
+    let runtime_lib = locate_or_build_runtime_lib(options)?;
+    toolchain.link_runtime(&mut command, options, &runtime_lib);
     invoke_compiler(&mut command, toolchain.compiler, "compiling C source")
 }
 
@@ -363,9 +394,10 @@ pub fn compile_user_source_to_binary(
 ) -> Result<(), String> {
     let toolchain = Toolchain::resolve(options);
     let runtime_object = compile_runtime_object(&toolchain, options)?;
+    let runtime_lib = locate_or_build_runtime_lib(options)?;
     let temp = TempDirGuard::create("native-user")?;
     let header_path = temp.path.join("tsp_runtime.h");
-    fs::write(&header_path, RUNTIME_HEADER)
+    fs::write(&header_path, runtime_header_bundle())
         .map_err(|error| format!("failed to write {}: {error}", header_path.display()))?;
     let source_path = temp.path.join("program.c");
     fs::write(&source_path, user_source)
@@ -381,9 +413,7 @@ pub fn compile_user_source_to_binary(
         .arg(&runtime_object)
         .arg("-o")
         .arg(output_bin);
-    if !cfg!(target_os = "windows") {
-        command.arg("-lm");
-    }
+    toolchain.link_runtime(&mut command, options, &runtime_lib);
     invoke_compiler(
         &mut command,
         toolchain.compiler,
@@ -392,79 +422,4 @@ pub fn compile_user_source_to_binary(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn split_command_spec_handles_multiple_words_and_quotes() {
-        assert_eq!(split_command_spec("ccache clang"), ["ccache", "clang"]);
-        assert_eq!(
-            split_command_spec("  ccache   /usr/bin/clang  "),
-            ["ccache", "/usr/bin/clang"]
-        );
-        assert_eq!(
-            split_command_spec("\"/opt/My Tools/clang\" -target x86_64"),
-            ["/opt/My Tools/clang", "-target", "x86_64"]
-        );
-        assert_eq!(
-            split_command_spec("'ccache' \"clang -wrapper\""),
-            ["ccache", "clang -wrapper"]
-        );
-        assert!(split_command_spec("   ").is_empty());
-        assert_eq!(Compiler::from_spec("   "), None);
-        let compiler = Compiler::from_spec("ccache clang").expect("compiler spec");
-        assert_eq!(compiler.program, "ccache");
-        assert_eq!(compiler.leading_args, ["clang"]);
-        assert_eq!(compiler.display(), "ccache clang");
-    }
-
-    #[test]
-    fn runtime_cache_key_covers_compiler_and_build_flags() {
-        let compiler: &'static Compiler = Box::leak(Box::new(Compiler {
-            program: "ccache".to_string(),
-            leading_args: vec!["clang".to_string()],
-        }));
-        let toolchain = Toolchain {
-            compiler,
-            use_boehm: false,
-            boehm_flags: Vec::new(),
-        };
-        let options = NativeOptions {
-            opt_level: 0,
-            sanitize: false,
-            use_boehm_gc: Some(false),
-        };
-        let key = runtime_cache_key(&toolchain, &options);
-        assert_eq!(key.len(), 16);
-        assert_eq!(key, runtime_cache_key(&toolchain, &options));
-
-        let optimized = NativeOptions {
-            opt_level: 2,
-            ..options.clone()
-        };
-        let sanitized = NativeOptions {
-            sanitize: true,
-            ..options.clone()
-        };
-        assert_ne!(key, runtime_cache_key(&toolchain, &optimized));
-        assert_ne!(key, runtime_cache_key(&toolchain, &sanitized));
-
-        let with_gc = Toolchain {
-            compiler,
-            use_boehm: true,
-            boehm_flags: vec!["-I/gc".to_string()],
-        };
-        assert_ne!(key, runtime_cache_key(&with_gc, &options));
-
-        let other_compiler: &'static Compiler = Box::leak(Box::new(Compiler {
-            program: "clang".to_string(),
-            leading_args: Vec::new(),
-        }));
-        let other_toolchain = Toolchain {
-            compiler: other_compiler,
-            use_boehm: false,
-            boehm_flags: Vec::new(),
-        };
-        assert_ne!(key, runtime_cache_key(&other_toolchain, &options));
-    }
-}
+mod tests;

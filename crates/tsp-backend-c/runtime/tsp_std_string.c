@@ -173,26 +173,17 @@ static TspValue tsp_std_string_starts_with(TspValue object, uint32_t argc,
   return tsp_bool(matches);
 }
 
-static TspValue tsp_std_string_case(TspValue string_value, bool upper) {
+typedef TspRtStatus (*TspRtUnicodeOperation)(
+    const uint8_t *bytes, size_t len, TspRtBytes *out);
+
+static TspValue tsp_std_string_unicode(TspValue string_value,
+                                       TspRtUnicodeOperation operation,
+                                       const char *name) {
   TspString *string = (TspString *)string_value.as.obj;
-  TspString *result =
-      (TspString *)tsp_alloc(sizeof(TspString) + string->byte_len + 1);
-  tsp_gc_account_bytes(string->byte_len);
-  result->header.kind = TSP_OBJ_STRING;
-  result->header.type_id = 0;
-  result->byte_len = string->byte_len;
-  result->length = string->length;
-  for (size_t i = 0; i < string->byte_len; i++) {
-    char ch = string->bytes[i];
-    if (upper && ch >= 'a' && ch <= 'z') {
-      ch = (char)(ch - 'a' + 'A');
-    } else if (!upper && ch >= 'A' && ch <= 'Z') {
-      ch = (char)(ch - 'A' + 'a');
-    }
-    result->bytes[i] = ch;
-  }
-  result->bytes[string->byte_len] = '\0';
-  return tsp_obj(&result->header);
+  TspRtBytes output = {0};
+  TspRtStatus status =
+      operation((const uint8_t *)string->bytes, string->byte_len, &output);
+  return tsp_rt_string_result(status, output, name);
 }
 
 TspValue tsp_std_string_method(TspValue object, const char *name,
@@ -278,27 +269,28 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
     return tsp_std_string_substring(object, argc, args);
   }
   if (strcmp(name, "toUpperCase") == 0) {
-    return tsp_std_string_case(object, true);
+    return tsp_std_string_unicode(object, tsp_rt_unicode_to_upper,
+                                  "String.toUpperCase");
   }
   if (strcmp(name, "toLowerCase") == 0) {
-    return tsp_std_string_case(object, false);
+    return tsp_std_string_unicode(object, tsp_rt_unicode_to_lower,
+                                  "String.toLowerCase");
   }
   if (strcmp(name, "trim") == 0) {
-    size_t start = 0;
-    size_t end = string->byte_len;
-    while (start < end && (string->bytes[start] == ' ' ||
-                           string->bytes[start] == '\t' ||
-                           string->bytes[start] == '\n' ||
-                           string->bytes[start] == '\r')) {
-      start++;
-    }
-    while (end > start && (string->bytes[end - 1] == ' ' ||
-                           string->bytes[end - 1] == '\t' ||
-                           string->bytes[end - 1] == '\n' ||
-                           string->bytes[end - 1] == '\r')) {
-      end--;
-    }
-    return tsp_str_from_literal(string->bytes + start, end - start);
+    return tsp_std_string_unicode(object, tsp_rt_unicode_trim,
+                                  "String.trim");
+  }
+  if (strcmp(name, "trimStart") == 0) {
+    return tsp_std_string_unicode(object, tsp_rt_unicode_trim_start,
+                                  "String.trimStart");
+  }
+  if (strcmp(name, "trimEnd") == 0) {
+    return tsp_std_string_unicode(object, tsp_rt_unicode_trim_end,
+                                  "String.trimEnd");
+  }
+  if (strcmp(name, "toWellFormed") == 0) {
+    return tsp_std_string_unicode(object, tsp_rt_unicode_to_well_formed,
+                                  "String.toWellFormed");
   }
   if (strcmp(name, "includes") == 0 && argc > 0 &&
       tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {

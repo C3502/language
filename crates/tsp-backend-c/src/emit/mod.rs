@@ -23,6 +23,7 @@ use tsp_sema::SymbolId;
 pub(crate) use names::{c_float_literal, c_ident, c_int_literal, c_string_literal};
 
 pub(crate) const RUNTIME_HEADER: &str = include_str!("../../runtime/tsp_runtime.h");
+pub(crate) const RUNTIME_FFI_HEADER: &str = include_str!("../../runtime/tsp_runtime_ffi.h");
 const RUNTIME_FILES: &[(&str, &str)] = &[
     ("tsp_alloc.c", include_str!("../../runtime/tsp_alloc.c")),
     (
@@ -130,11 +131,16 @@ pub fn emit_program(program: &CoreProgram) -> String {
     CEmitter::new(program).run()
 }
 
+/// Inlines the Rust FFI declarations into `tsp_runtime.h` for compilation.
+pub(crate) fn runtime_header_bundle() -> String {
+    RUNTIME_HEADER.replace("#include \"tsp_runtime_ffi.h\"", RUNTIME_FFI_HEADER)
+}
+
 /// Renders the shared C11 runtime header followed by every runtime module with
 /// its local `#include "tsp_runtime.h"` removed.
 pub(crate) fn runtime_bundle() -> String {
     let mut code = String::new();
-    code.push_str(RUNTIME_HEADER);
+    code.push_str(&runtime_header_bundle());
     code.push('\n');
     for (name, source) in RUNTIME_FILES {
         code.push_str(&format!("\n/* ---- embedded runtime: {name} ---- */\n"));

@@ -334,24 +334,31 @@ jobs:
           release.mkdir()
           errors = []
 
+          def runtime_member(target):
+              name = 'tsp_runtime.lib' if 'windows' in target else 'libtsp_runtime.a'
+              return f'lib/{name}'
+
           def artifact_filenames(target):
+              runtime = runtime_member(target)
               if target == 'universal-apple-darwin':
                   return (
                       'tsp-universal-apple-darwin',
                       'tsp-lsp-universal-apple-darwin',
+                      runtime,
                   )
               if 'windows' in target:
-                  return ('tsp.exe', 'tsp-lsp.exe')
+                  return ('tsp.exe', 'tsp-lsp.exe', runtime)
               if target.startswith('wasm32-wasi'):
-                  return ('tsp.wasm', 'tsp-lsp.wasm')
-              return ('tsp', 'tsp-lsp')
+                  return ('tsp.wasm', 'tsp-lsp.wasm', runtime)
+              return ('tsp', 'tsp-lsp', runtime)
 
           def archive_filenames(target):
+              runtime = runtime_member(target)
               if 'windows' in target:
-                  return ('tsp.exe', 'tsp-lsp.exe')
+                  return ('tsp.exe', 'tsp-lsp.exe', runtime)
               if target.startswith('wasm32-wasi'):
-                  return ('tsp.wasm', 'tsp-lsp.wasm')
-              return ('tsp', 'tsp-lsp')
+                  return ('tsp.wasm', 'tsp-lsp.wasm', runtime)
+              return ('tsp', 'tsp-lsp', runtime)
 
           for artifact in manifest['cli']:
               target = artifact[len('tsp-cli-'):]
@@ -375,7 +382,8 @@ jobs:
                               member, date_time=(1980, 1, 1, 0, 0, 0)
                           )
                           info.compress_type = zipfile.ZIP_DEFLATED
-                          info.external_attr = (stat.S_IFREG | 0o755) << 16
+                          mode = 0o644 if member.startswith('lib/') else 0o755
+                          info.external_attr = (stat.S_IFREG | mode) << 16
                           archive.writestr(info, data)
                   with zipfile.ZipFile(destination) as archive:
                       if sorted(archive.namelist()) != sorted(members):
@@ -395,7 +403,11 @@ jobs:
                       for member, (_, data) in zip(members, entries):
                           info = tarfile.TarInfo(member)
                           info.size = len(data)
-                          info.mode = 0o644 if is_wasi else 0o755
+                          info.mode = (
+                              0o644
+                              if is_wasi or member.startswith('lib/')
+                              else 0o755
+                          )
                           info.mtime = 0
                           info.uid = info.gid = 0
                           info.uname = info.gname = ''
@@ -412,7 +424,11 @@ jobs:
                                   errors.append(
                                       f'{destination}: {member} is not a regular file'
                                   )
-                              elif not is_wasi and (item.mode & 0o111) == 0:
+                              elif (
+                                  not is_wasi
+                                  and not member.startswith('lib/')
+                                  and (item.mode & 0o111) == 0
+                              ):
                                   errors.append(
                                       f'{destination}: executable mode was not '
                                       f'preserved for {member}'

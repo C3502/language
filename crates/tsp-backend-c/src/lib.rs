@@ -5,6 +5,7 @@
 
 mod driver;
 mod emit;
+mod runtime_lib;
 
 use std::path::Path;
 

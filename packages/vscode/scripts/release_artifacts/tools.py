@@ -74,6 +74,12 @@ def lsp_filename(target: str) -> str:
         return "tsp-lsp.wasm"
     return "tsp-lsp"
 
+def runtime_filename(target: str) -> str:
+    return "tsp_runtime.lib" if "windows" in target else "libtsp_runtime.a"
+
+def runtime_member(target: str) -> str:
+    return f"lib/{runtime_filename(target)}"
+
 def cli_archive_suffix(target: str) -> str:
     return ".zip" if "windows" in target else ".tar.gz"
 

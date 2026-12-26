@@ -10,14 +10,34 @@ from pathlib import Path
 
 from .base import VerifierBase
 from .specs import TARGETS, VSIX_PLATFORMS
-from .tools import lsp_filename
+from .tools import lsp_filename, runtime_member
 
 
 class ArchiveChecks(VerifierBase):
     """Validate the contents of packaged CLI archives and VSIX artifacts."""
 
+    def verify_runtime_archive(self, path: Path, target: str, label: str) -> None:
+        if not self.verify_nonempty(path, label):
+            return
+        try:
+            magic = path.read_bytes()[:8]
+        except OSError as error:
+            self.error(f"{label}: cannot read: {error}")
+            return
+        if target == "universal-apple-darwin":
+            universal = magic[:4] in {b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
+            if not universal:
+                self.error(
+                    f"{label}: expected universal Mach-O static archive, "
+                    f"got {magic[:4]!r}"
+                )
+        elif not magic.startswith(b"!<arch>\n"):
+            self.error(f"{label}: expected ar static archive, got {magic[:8]!r}")
+
     def verify_cli_zip(self, path: Path, target: str, label: str) -> None:
-        filenames = ["tsp.exe", "tsp-lsp.exe"]
+        binaries = ["tsp.exe", "tsp-lsp.exe"]
+        runtime = runtime_member(target)
+        filenames = [*binaries, runtime]
         try:
             with zipfile.ZipFile(path) as archive:
                 names = archive.namelist()
@@ -28,7 +48,7 @@ class ArchiveChecks(VerifierBase):
                     self.error(f"{label}: corrupt ZIP payload")
                     return
                 with tempfile.TemporaryDirectory() as temporary:
-                    for filename in filenames:
+                    for filename in binaries:
                         binary = Path(temporary) / filename
                         binary.write_bytes(archive.read(filename))
                         self.verify_binary(
@@ -39,14 +59,22 @@ class ArchiveChecks(VerifierBase):
                             cli=filename == "tsp.exe",
                             expected_name=filename,
                         )
+                    library = Path(temporary) / runtime
+                    library.parent.mkdir(parents=True, exist_ok=True)
+                    library.write_bytes(archive.read(runtime))
+                    self.verify_runtime_archive(
+                        library, target, f"{label}/{runtime}"
+                    )
         except (OSError, zipfile.BadZipFile) as error:
             self.error(f"{label}: cannot read ZIP: {error}")
 
     def verify_cli_tar(self, path: Path, target: str, label: str) -> None:
         if target.startswith("wasm32-wasi"):
-            filenames = ["tsp.wasm", "tsp-lsp.wasm"]
+            binaries = ["tsp.wasm", "tsp-lsp.wasm"]
         else:
-            filenames = ["tsp", "tsp-lsp"]
+            binaries = ["tsp", "tsp-lsp"]
+        runtime = runtime_member(target)
+        filenames = [*binaries, runtime]
         try:
             with tarfile.open(path, "r:gz") as archive:
                 members = archive.getmembers()
@@ -63,23 +91,34 @@ class ArchiveChecks(VerifierBase):
                         if not member.isfile():
                             self.error(f"{label}: {filename} is not a regular file")
                             continue
-                        if not filename.endswith(".wasm") and (member.mode & 0o111) == 0:
+                        is_binary = filename in binaries
+                        if (
+                            is_binary
+                            and not filename.endswith(".wasm")
+                            and (member.mode & 0o111) == 0
+                        ):
                             self.error(f"{label}: {filename} is not executable")
                             continue
                         extracted = archive.extractfile(member)
                         if extracted is None:
                             self.error(f"{label}: cannot extract {filename}")
                             continue
-                        binary = Path(temporary) / filename
-                        binary.write_bytes(extracted.read())
-                        self.verify_binary(
-                            binary,
-                            target,
-                            f"{label}/{filename}",
-                            check_glibc=True,
-                            cli=filename in {"tsp", "tsp.exe", "tsp.wasm"},
-                            expected_name=filename,
-                        )
+                        destination = Path(temporary) / filename
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        destination.write_bytes(extracted.read())
+                        if is_binary:
+                            self.verify_binary(
+                                destination,
+                                target,
+                                f"{label}/{filename}",
+                                check_glibc=True,
+                                cli=filename in {"tsp", "tsp.exe", "tsp.wasm"},
+                                expected_name=filename,
+                            )
+                        else:
+                            self.verify_runtime_archive(
+                                destination, target, f"{label}/{filename}"
+                            )
         except (OSError, tarfile.TarError) as error:
             self.error(f"{label}: cannot read tar.gz: {error}")
 
