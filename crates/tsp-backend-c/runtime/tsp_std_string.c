@@ -121,8 +121,8 @@ static TspValue tsp_std_string_index_of(TspValue object, uint32_t argc,
       }
     }
   }
-  free(haystack);
-  free(needle);
+  tsp_buf_free_atomic(haystack);
+  tsp_buf_free_atomic(needle);
   return tsp_int(result);
 }
 
@@ -151,8 +151,8 @@ static TspValue tsp_std_string_starts_with(TspValue object, uint32_t argc,
         memcmp(haystack + ((size_t)position - needle_len), needle,
                needle_len * sizeof(uint16_t)) == 0;
   }
-  free(haystack);
-  free(needle);
+  tsp_buf_free_atomic(haystack);
+  tsp_buf_free_atomic(needle);
   return tsp_bool(matches);
 }
 
@@ -361,8 +361,8 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
     bool present =
         tsp_std_units_find(haystack, haystack_len, needle, needle_len,
                            (size_t)position, &found);
-    free(haystack);
-    free(needle);
+    tsp_buf_free_atomic(haystack);
+    tsp_buf_free_atomic(needle);
     return tsp_bool(present);
   }
   if (strcmp(name, "indexOf") == 0 && argc > 0 &&

@@ -31,7 +31,7 @@ _Noreturn void tsp_trapf(const char *format, ...) {
   size_t size = (size_t)needed + 1u;
   char *buffer = stack_buffer;
   if (size > sizeof stack_buffer) {
-    buffer = (char *)malloc(size);
+    buffer = (char *)tsp_buf_alloc_atomic(size);
     if (buffer == NULL) {
       va_end(copy);
       tsp_trap("out of memory");

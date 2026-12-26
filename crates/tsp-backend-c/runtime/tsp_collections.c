@@ -26,11 +26,10 @@ static TspValue tsp_col_array_capacity(uint32_t count) {
   array->capacity = count;
   array->items = NULL;
   if (count > 0) {
-    array->items = (TspValue *)malloc(sizeof(TspValue) * count);
+    array->items = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * count);
     if (array->items == NULL) {
       tsp_trap("out of memory");
     }
-    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)count);
     for (uint32_t i = 0; i < count; i++) {
       array->items[i] = tsp_col_undefined();
     }
@@ -55,11 +54,10 @@ TspValue tsp_tuple_new(uint32_t count, TspValue *items, bool is_readonly) {
   tuple->is_readonly = is_readonly;
   tuple->items = NULL;
   if (count > 0) {
-    tuple->items = (TspValue *)malloc(sizeof(TspValue) * count);
+    tuple->items = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * count);
     if (tuple->items == NULL) {
       tsp_trap("out of memory");
     }
-    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)count);
     memcpy(tuple->items, items, sizeof(TspValue) * count);
   }
   return tsp_obj(&tuple->header);
@@ -90,7 +88,7 @@ static void tsp_col_array_reserve(TspValue object, uint32_t needed) {
       next_capacity *= 2u;
     }
     TspValue *next =
-        (TspValue *)realloc(array->items, sizeof(TspValue) * next_capacity);
+        (TspValue *)tsp_buf_realloc_ptrs(array->items, sizeof(TspValue) * next_capacity);
     if (next == NULL) {
       tsp_trap("out of memory");
     }
@@ -582,7 +580,7 @@ static void tsp_col_buf_append(char **buffer, size_t *used, size_t *capacity,
     while (next < *used + byte_len + 1u) {
       next *= 2u;
     }
-    char *grown = (char *)realloc(*buffer, next);
+    char *grown = (char *)tsp_buf_realloc_atomic(*buffer, next);
     if (grown == NULL) {
       tsp_trap("out of memory");
     }
@@ -628,7 +626,7 @@ static TspValue tsp_col_array_join(TspValue object, uint32_t argc,
   }
   TspValue result = tsp_str_from_literal(buffer == NULL ? "" : buffer, used);
   tsp_gc_release_bytes(capacity);
-  free(buffer);
+  tsp_buf_free_atomic(buffer);
   tsp_gc_pop_roots(&frame);
   return result;
 }
@@ -742,7 +740,7 @@ static void tsp_col_map_index_rebuild(TspMap *map, uint32_t capacity) {
   }
   if (capacity != map->index_capacity) {
     uint32_t *grown =
-        (uint32_t *)realloc(map->index, sizeof(uint32_t) * capacity);
+        (uint32_t *)tsp_buf_realloc_atomic(map->index, sizeof(uint32_t) * capacity);
     if (grown == NULL) {
       tsp_trap("out of memory");
     }
@@ -798,12 +796,10 @@ static void tsp_col_map_reserve(TspMap *map, uint32_t needed) {
     next *= 2u;
   }
   TspMapEntry *grown =
-      (TspMapEntry *)realloc(map->entries, sizeof(TspMapEntry) * next);
+      (TspMapEntry *)tsp_buf_realloc_ptrs(map->entries, sizeof(TspMapEntry) * next);
   if (grown == NULL) {
     tsp_trap("out of memory");
   }
-  tsp_gc_account_bytes(sizeof(TspMapEntry) *
-                       (size_t)(next - map->capacity));
   map->entries = grown;
   map->capacity = next;
 }
@@ -1128,7 +1124,7 @@ static void tsp_col_set_index_rebuild(TspSet *set, uint32_t capacity) {
   }
   if (capacity != set->index_capacity) {
     uint32_t *grown =
-        (uint32_t *)realloc(set->index, sizeof(uint32_t) * capacity);
+        (uint32_t *)tsp_buf_realloc_atomic(set->index, sizeof(uint32_t) * capacity);
     if (grown == NULL) {
       tsp_trap("out of memory");
     }
@@ -1183,12 +1179,10 @@ static void tsp_col_set_reserve(TspSet *set, uint32_t needed) {
     next *= 2u;
   }
   TspSetEntry *grown =
-      (TspSetEntry *)realloc(set->items, sizeof(TspSetEntry) * next);
+      (TspSetEntry *)tsp_buf_realloc_ptrs(set->items, sizeof(TspSetEntry) * next);
   if (grown == NULL) {
     tsp_trap("out of memory");
   }
-  tsp_gc_account_bytes(sizeof(TspSetEntry) *
-                       (size_t)(next - set->capacity));
   set->items = grown;
   set->capacity = next;
 }

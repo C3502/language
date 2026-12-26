@@ -456,6 +456,13 @@ void tsp_gc_pop_roots(TspRootFrame *frame);
 void tsp_gc_add_root(TspValue *slots, size_t count);
 void tsp_gc_account_bytes(size_t bytes);
 void tsp_gc_release_bytes(size_t bytes);
+void *tsp_buf_alloc_ptrs(size_t bytes);
+void *tsp_buf_calloc_ptrs(size_t count, size_t elem_size);
+void *tsp_buf_realloc_ptrs(void *ptr, size_t bytes);
+void tsp_buf_free_ptrs(void *ptr);
+void *tsp_buf_alloc_atomic(size_t bytes);
+void *tsp_buf_realloc_atomic(void *ptr, size_t bytes);
+void tsp_buf_free_atomic(void *ptr);
 
 /* Checked Int, Float, traps, and conversion to string. */
 _Noreturn void tsp_trap(const char *msg);

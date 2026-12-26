@@ -42,7 +42,7 @@ static TspValue tsp_invoke_builtin(TspBuiltin *builtin, const char *method,
     if (part_len >= SIZE_MAX - len) tsp_trap("builtin name is too long");
     len += part_len + 1u;
   }
-  char *full = (char *)malloc(len);
+  char *full = (char *)tsp_buf_alloc_atomic(len);
   if (full == NULL) tsp_trap("out of memory");
   char *end = full;
   for (size_t i = 0; i < 3u; i++) {
@@ -54,7 +54,7 @@ static TspValue tsp_invoke_builtin(TspBuiltin *builtin, const char *method,
   }
   *end = '\0';
   TspValue result = builtin->call(full, argc, args);
-  free(full);
+  tsp_buf_free_atomic(full);
   return result;
 }
 

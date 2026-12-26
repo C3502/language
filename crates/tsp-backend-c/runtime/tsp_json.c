@@ -48,7 +48,7 @@ static void tsp_json_tokens_reserve(TspJsonTokens *tokens, size_t extra) {
     }
     next *= 2u;
   }
-  uint8_t *grown = (uint8_t *)realloc(tokens->data, next);
+  uint8_t *grown = (uint8_t *)tsp_buf_realloc_atomic(tokens->data, next);
   if (grown == NULL) {
     tsp_trap("out of memory");
   }
@@ -110,7 +110,7 @@ static bool tsp_json_cycle_push(TspJsonCycleStack *stack, TspHeader *header) {
   if (stack->length == stack->capacity) {
     size_t next = stack->capacity == 0 ? 16u : stack->capacity * 2u;
     TspHeader **grown =
-        (TspHeader **)realloc(stack->items, next * sizeof(TspHeader *));
+        (TspHeader **)tsp_buf_realloc_atomic(stack->items, next * sizeof(TspHeader *));
     if (grown == NULL) {
       tsp_trap("out of memory");
     }
@@ -132,137 +132,156 @@ static TspValue tsp_json_payload(TspEnum *enumeration) {
                                          : enumeration->payload[0];
 }
 
-static void tsp_json_flatten_value(TspJsonFlattener *flattener,
-                                   TspValue value);
-
-static void tsp_json_flatten_array(TspJsonFlattener *flattener, TspValue value,
-                                   TspArray *array) {
-  if (!tsp_json_cycle_push(&flattener->cycles, value.as.obj)) {
-    flattener->error = "Json.stringify: cyclic structure";
-    return;
-  }
-  tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_ARRAY_START);
-  tsp_json_tokens_u32(&flattener->tokens, array->length);
-  for (uint32_t i = 0; i < array->length && flattener->error == NULL; i++) {
-    tsp_json_flatten_value(flattener, array->items[i]);
-  }
-  flattener->cycles.length--;
-  if (flattener->error == NULL) {
-    tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_ARRAY_END);
-  }
-}
-
-static void tsp_json_flatten_object(TspJsonFlattener *flattener, TspValue value,
-                                    TspMap *map) {
-  if (!tsp_json_cycle_push(&flattener->cycles, value.as.obj)) {
-    flattener->error = "Json.stringify: cyclic structure";
-    return;
-  }
-  uint32_t live = 0;
-  for (uint32_t i = 0; i < map->count; i++) {
-    if (map->entries[i].alive) {
-      live++;
-    }
-  }
-  tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_OBJECT_START);
-  tsp_json_tokens_u32(&flattener->tokens, live);
-  for (uint32_t i = 0; i < map->count && flattener->error == NULL; i++) {
-    if (!map->entries[i].alive) {
-      continue;
-    }
-    TspValue key = map->entries[i].key;
-    if (!tsp_is_obj_kind(key, TSP_OBJ_STRING)) {
-      flattener->error = "JsonValue.Object keys must be Strings";
-      break;
-    }
-    tsp_json_tokens_string(&flattener->tokens, (TspString *)key.as.obj);
-    tsp_json_flatten_value(flattener, map->entries[i].value);
-  }
-  flattener->cycles.length--;
-  if (flattener->error == NULL) {
-    tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_OBJECT_END);
-  }
-}
+typedef struct {
+  TspValue value;
+  uint8_t phase;
+  uint32_t index;
+  uint32_t live;
+  TspHeader *cycle_header;
+} TspJsonTask;
 
 static void tsp_json_flatten_value(TspJsonFlattener *flattener,
                                    TspValue value) {
-  if (flattener->error != NULL) {
-    return;
+  size_t capacity = 64u;
+  size_t length = 0;
+  TspJsonTask *tasks = (TspJsonTask *)tsp_buf_alloc_atomic(
+      capacity * sizeof(TspJsonTask));
+  tasks[length++] = (TspJsonTask){value, 0u, 0u, 0u, NULL};
+  while (length > 0 && flattener->error == NULL) {
+    TspJsonTask *task = &tasks[length - 1u];
+    if (task->phase == 0u) {
+      if (!tsp_is_obj_kind(task->value, TSP_OBJ_ENUM)) {
+        flattener->error = "Json.stringify: value is not a JsonValue";
+        break;
+      }
+      TspEnum *enumeration = (TspEnum *)task->value.as.obj;
+      if (enumeration->meta != &tsp_std_json_value_meta) {
+        flattener->error = "Json.stringify: value is not a JsonValue";
+        break;
+      }
+      switch (enumeration->variant) {
+        case TSP_JSON_VARIANT_NULL:
+          tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_NULL);
+          length--;
+          continue;
+        case TSP_JSON_VARIANT_BOOLEAN: {
+          TspValue payload = tsp_json_payload(enumeration);
+          if (payload.tag != TSP_VAL_BOOL) {
+            flattener->error = "JsonValue.Boolean expects a Boolean payload";
+            break;
+          }
+          tsp_json_tokens_byte(&flattener->tokens,
+                               payload.as.b ? TSP_JSON_TOKEN_TRUE
+                                            : TSP_JSON_TOKEN_FALSE);
+          length--;
+          continue;
+        }
+        case TSP_JSON_VARIANT_NUMBER: {
+          TspValue payload = tsp_json_payload(enumeration);
+          double number = payload.tag == TSP_VAL_FLOAT
+                              ? payload.as.f
+                              : payload.tag == TSP_VAL_INT ? (double)payload.as.i
+                                                            : NAN;
+          if (!isfinite(number)) {
+            flattener->error = "Json.stringify: non-finite number";
+            break;
+          }
+          tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_NUMBER);
+          tsp_json_tokens_f64(&flattener->tokens, number);
+          length--;
+          continue;
+        }
+        case TSP_JSON_VARIANT_STRING: {
+          TspValue payload = tsp_json_payload(enumeration);
+          if (!tsp_is_obj_kind(payload, TSP_OBJ_STRING)) {
+            flattener->error = "JsonValue.String expects a String payload";
+            break;
+          }
+          tsp_json_tokens_string(&flattener->tokens, (TspString *)payload.as.obj);
+          length--;
+          continue;
+        }
+        case TSP_JSON_VARIANT_ARRAY:
+        case TSP_JSON_VARIANT_OBJECT: {
+          TspValue payload = tsp_json_payload(enumeration);
+          bool is_array = enumeration->variant == TSP_JSON_VARIANT_ARRAY;
+          if (is_array && !tsp_is_obj_kind(payload, TSP_OBJ_ARRAY)) {
+            flattener->error = "JsonValue.Array expects an Array payload";
+            break;
+          }
+          if (!is_array && !tsp_is_obj_kind(payload, TSP_OBJ_MAP)) {
+            flattener->error = "JsonValue.Object expects a Map payload";
+            break;
+          }
+          if (!tsp_json_cycle_push(&flattener->cycles, task->value.as.obj)) {
+            flattener->error = "Json.stringify: cyclic structure";
+            break;
+          }
+          task->cycle_header = task->value.as.obj;
+          task->phase = is_array ? 1u : 2u;
+          if (is_array) {
+            TspArray *array = (TspArray *)payload.as.obj;
+            task->live = array->length;
+            tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_ARRAY_START);
+            tsp_json_tokens_u32(&flattener->tokens, array->length);
+          } else {
+            TspMap *map = (TspMap *)payload.as.obj;
+            task->live = 0;
+            for (uint32_t i = 0; i < map->count; i++) {
+              if (map->entries[i].alive) task->live++;
+            }
+            tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_OBJECT_START);
+            tsp_json_tokens_u32(&flattener->tokens, task->live);
+          }
+          continue;
+        }
+        default:
+          flattener->error = "Json.stringify: value is not a JsonValue";
+          break;
+      }
+      continue;
+    }
+    TspEnum *enumeration = (TspEnum *)task->value.as.obj;
+    TspValue payload = tsp_json_payload(enumeration);
+    if (task->phase == 1u) {
+      TspArray *array = (TspArray *)payload.as.obj;
+      if (task->index >= array->length) {
+        tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_ARRAY_END);
+        flattener->cycles.length--;
+        length--;
+        continue;
+      }
+      TspValue child = array->items[task->index++];
+      if (length == capacity) {
+        capacity *= 2u;
+        tasks = (TspJsonTask *)tsp_buf_realloc_atomic(tasks,
+                                                      capacity * sizeof(TspJsonTask));
+      }
+      tasks[length++] = (TspJsonTask){child, 0u, 0u, 0u, NULL};
+      continue;
+    }
+    TspMap *map = (TspMap *)payload.as.obj;
+    while (task->index < map->count && !map->entries[task->index].alive) task->index++;
+    if (task->index >= map->count) {
+      tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_OBJECT_END);
+      flattener->cycles.length--;
+      length--;
+      continue;
+    }
+    TspMapEntry *entry = &map->entries[task->index++];
+    if (!tsp_is_obj_kind(entry->key, TSP_OBJ_STRING)) {
+      flattener->error = "JsonValue.Object keys must be Strings";
+      break;
+    }
+    tsp_json_tokens_string(&flattener->tokens, (TspString *)entry->key.as.obj);
+    if (length == capacity) {
+      capacity *= 2u;
+      tasks = (TspJsonTask *)tsp_buf_realloc_atomic(tasks,
+                                                    capacity * sizeof(TspJsonTask));
+    }
+    tasks[length++] = (TspJsonTask){entry->value, 0u, 0u, 0u, NULL};
   }
-  if (!tsp_is_obj_kind(value, TSP_OBJ_ENUM)) {
-    flattener->error = "Json.stringify: value is not a JsonValue";
-    return;
-  }
-  TspEnum *enumeration = (TspEnum *)value.as.obj;
-  if (enumeration->meta != &tsp_std_json_value_meta) {
-    flattener->error = "Json.stringify: value is not a JsonValue";
-    return;
-  }
-  switch (enumeration->variant) {
-    case TSP_JSON_VARIANT_NULL:
-      tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_NULL);
-      return;
-    case TSP_JSON_VARIANT_BOOLEAN: {
-      TspValue payload = tsp_json_payload(enumeration);
-      if (payload.tag != TSP_VAL_BOOL) {
-        flattener->error = "JsonValue.Boolean expects a Boolean payload";
-        return;
-      }
-      tsp_json_tokens_byte(&flattener->tokens, payload.as.b
-                                                    ? TSP_JSON_TOKEN_TRUE
-                                                    : TSP_JSON_TOKEN_FALSE);
-      return;
-    }
-    case TSP_JSON_VARIANT_NUMBER: {
-      TspValue payload = tsp_json_payload(enumeration);
-      double number = 0.0;
-      if (payload.tag == TSP_VAL_FLOAT) {
-        number = payload.as.f;
-      } else if (payload.tag == TSP_VAL_INT) {
-        number = (double)payload.as.i;
-      } else {
-        flattener->error = "JsonValue.Number expects a Float payload";
-        return;
-      }
-      if (!isfinite(number)) {
-        flattener->error = "Json.stringify: non-finite number";
-        return;
-      }
-      tsp_json_tokens_byte(&flattener->tokens, TSP_JSON_TOKEN_NUMBER);
-      tsp_json_tokens_f64(&flattener->tokens, number);
-      return;
-    }
-    case TSP_JSON_VARIANT_STRING: {
-      TspValue payload = tsp_json_payload(enumeration);
-      if (!tsp_is_obj_kind(payload, TSP_OBJ_STRING)) {
-        flattener->error = "JsonValue.String expects a String payload";
-        return;
-      }
-      tsp_json_tokens_string(&flattener->tokens, (TspString *)payload.as.obj);
-      return;
-    }
-    case TSP_JSON_VARIANT_ARRAY: {
-      TspValue payload = tsp_json_payload(enumeration);
-      if (!tsp_is_obj_kind(payload, TSP_OBJ_ARRAY)) {
-        flattener->error = "JsonValue.Array expects an Array payload";
-        return;
-      }
-      tsp_json_flatten_array(flattener, value, (TspArray *)payload.as.obj);
-      return;
-    }
-    case TSP_JSON_VARIANT_OBJECT: {
-      TspValue payload = tsp_json_payload(enumeration);
-      if (!tsp_is_obj_kind(payload, TSP_OBJ_MAP)) {
-        flattener->error = "JsonValue.Object expects a Map payload";
-        return;
-      }
-      tsp_json_flatten_object(flattener, value, (TspMap *)payload.as.obj);
-      return;
-    }
-    default:
-      flattener->error = "Json.stringify: value is not a JsonValue";
-      return;
-  }
+  tsp_buf_free_atomic(tasks);
 }
 
 static TspValue tsp_json_stringify(uint32_t argc, TspValue *args) {
@@ -308,8 +327,8 @@ static TspValue tsp_json_stringify(uint32_t argc, TspValue *args) {
     }
     tsp_rt_free_bytes(outcome.bytes.data, outcome.bytes.len);
   }
-  free(flattener.tokens.data);
-  free(flattener.cycles.items);
+  tsp_buf_free_atomic(flattener.tokens.data);
+  tsp_buf_free_atomic(flattener.cycles.items);
   tsp_gc_pop_roots(&frame);
   return result;
 }

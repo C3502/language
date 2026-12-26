@@ -41,13 +41,13 @@ static uint32_t tsp_encoding_alphabet(TspValue value) {
 static uint8_t *tsp_encoding_bytes(TspValue value, size_t *out_length) {
   TspValue items = tsp_iterable_to_array(value);
   TspArray *array = (TspArray *)items.as.obj;
-  uint8_t *bytes = (uint8_t *)malloc(array->length == 0 ? 1u : array->length);
+  uint8_t *bytes = (uint8_t *)tsp_buf_alloc_atomic(array->length == 0 ? 1u : array->length);
   if (bytes == NULL) {
     tsp_trap("out of memory");
   }
   for (uint32_t i = 0; i < array->length; i++) {
     if (array->items[i].tag != TSP_VAL_INT) {
-      free(bytes);
+      tsp_buf_free_atomic(bytes);
       tsp_trap("byte array elements must be Int");
     }
     bytes[i] = (uint8_t)((uint64_t)array->items[i].as.i & 0xFFu);
@@ -64,11 +64,10 @@ static TspValue tsp_encoding_byte_array(const uint8_t *bytes, size_t count) {
   array->capacity = array->length;
   array->items = NULL;
   if (count > 0) {
-    array->items = (TspValue *)malloc(sizeof(TspValue) * count);
+    array->items = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * count);
     if (array->items == NULL) {
       tsp_trap("out of memory");
     }
-    tsp_gc_account_bytes(sizeof(TspValue) * count);
     for (size_t i = 0; i < count; i++) {
       array->items[i] = tsp_int((int64_t)bytes[i]);
     }
@@ -97,7 +96,7 @@ static TspValue tsp_base64_encode(uint32_t argc, TspValue *args) {
   TspRtBytes encoded = {0};
   TspRtStatus status = tsp_rt_encoding_base64_encode(bytes, length, alphabet,
                                                      &encoded);
-  free(bytes);
+  tsp_buf_free_atomic(bytes);
   return tsp_rt_string_result(status, encoded, "Base64.encode");
 }
 
@@ -149,7 +148,7 @@ static TspValue tsp_text_encoding_decode(uint32_t argc, TspValue *args) {
   TspRtBytes decoded = {0};
   TspRtStatus status =
       tsp_rt_encoding_utf8_decode(bytes, length, &decoded);
-  free(bytes);
+  tsp_buf_free_atomic(bytes);
   if (status == TSP_RT_INVALID_UTF8) {
     return tsp_promise_rejected(
         tsp_std_error_new("Error", "TextEncoding.decode: invalid UTF-8"));

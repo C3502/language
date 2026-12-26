@@ -98,9 +98,9 @@ TspRtStatus tsp_rt_int_to_radix(int64_t value, int64_t radix, TspRtBytes *out);
 TspRtStatus tsp_rt_int_parse(const uint8_t *text, size_t len, int64_t radix,
                              int64_t *out);
 TspRtStatus tsp_rt_float_parse(const uint8_t *text, size_t len, double *out);
-TspRtStatus tsp_rt_date_from_parts(int64_t year, int32_t month_index,
-                                    int32_t day, int32_t hour, int32_t minute,
-                                    int32_t second, int32_t millisecond,
+TspRtStatus tsp_rt_date_from_parts(int64_t year, int64_t month_index,
+                                    int64_t day, int64_t hour, int64_t minute,
+                                    int64_t second, int64_t millisecond,
                                     bool has_offset, int64_t offset_minutes,
                                     TspRtLocalToUtcFn local_to_utc,
                                     double *out);

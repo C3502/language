@@ -33,7 +33,7 @@ static void tsp_u16_reserve(TspU16Buffer *buffer, size_t extra) {
     next *= 2u;
   }
   uint16_t *grown =
-      (uint16_t *)realloc(buffer->units, next * sizeof(uint16_t));
+      (uint16_t *)tsp_buf_realloc_atomic(buffer->units, next * sizeof(uint16_t));
   if (grown == NULL) {
     tsp_trap("out of memory");
   }
@@ -208,7 +208,7 @@ TspValue tsp_str_from_literal(const char *data, size_t byte_len) {
   TspU16Buffer units = {0};
   tsp_u16_decode(data, byte_len, &units);
   TspValue result = tsp_str_alloc_units(units.units, units.length);
-  free(units.units);
+  tsp_buf_free_atomic(units.units);
   return result;
 }
 
@@ -239,7 +239,7 @@ TspValue tsp_str_concat(TspValue a, TspValue b) {
   tsp_u16_decode(left->bytes, left->byte_len, &combined);
   tsp_u16_decode(right->bytes, right->byte_len, &combined);
   TspValue value = tsp_str_alloc_units(combined.units, combined.length);
-  free(combined.units);
+  tsp_buf_free_atomic(combined.units);
   tsp_gc_pop_roots(&frame);
   return value;
 }
@@ -309,8 +309,8 @@ int tsp_str_cmp(TspValue a, TspValue b) {
       result = 1;
     }
   }
-  free(left_units.units);
-  free(right_units.units);
+  tsp_buf_free_atomic(left_units.units);
+  tsp_buf_free_atomic(right_units.units);
   return result;
 }
 
@@ -443,7 +443,7 @@ TspValue tsp_str_slice_units(TspValue string_value, int64_t start,
   tsp_u16_decode(string->bytes, string->byte_len, &units);
   TspValue result = tsp_str_alloc_units(units.units + (size_t)start,
                                         (size_t)(end - start));
-  free(units.units);
+  tsp_buf_free_atomic(units.units);
   return result;
 }
 

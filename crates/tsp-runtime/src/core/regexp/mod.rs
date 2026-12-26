@@ -135,6 +135,8 @@ pub(crate) struct Parser {
     pub(crate) chars: Vec<char>,
     pub(crate) at: usize,
     pub(crate) captures: usize,
+    pub(crate) depth: usize,
+    pub(crate) nodes: usize,
 }
 
 pub(crate) fn literal(ch: char) -> Expr {

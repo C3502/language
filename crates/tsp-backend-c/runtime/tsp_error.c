@@ -54,7 +54,7 @@ TspValue tsp_std_error_new(const char *name, const char *message) {
   if (stack_len == 0) {
     roots[3] = tsp_str_from_cstr("Error");
   } else {
-    char *stack_text = (char *)malloc(stack_len + 1u);
+    char *stack_text = (char *)tsp_buf_alloc_atomic(stack_len + 1u);
     if (stack_text == NULL) {
       tsp_trap("out of memory");
     }
@@ -66,7 +66,7 @@ TspValue tsp_std_error_new(const char *name, const char *message) {
     }
     stack_text[stack_len] = '\0';
     roots[3] = tsp_str_from_cstr(stack_text);
-    free(stack_text);
+    tsp_buf_free_atomic(stack_text);
   }
   error->stack = roots[3];
   tsp_gc_pop_roots(&frame);
@@ -80,14 +80,14 @@ TspValue tsp_std_error_create(uint32_t argc, TspValue *args) {
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 2);
   TspString *text = (TspString *)roots[0].as.obj;
-  char *copy = (char *)malloc(text->byte_len + 1u);
+  char *copy = (char *)tsp_buf_alloc_atomic(text->byte_len + 1u);
   if (copy == NULL) {
     tsp_trap("out of memory");
   }
   memcpy(copy, text->bytes, text->byte_len);
   copy[text->byte_len] = '\0';
   roots[1] = tsp_std_error_new("Error", copy);
-  free(copy);
+  tsp_buf_free_atomic(copy);
   TspError *error = (TspError *)roots[1].as.obj;
   error->cause = argc > 1 ? args[1] : tsp_undefined();
   tsp_gc_pop_roots(&frame);

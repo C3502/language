@@ -45,8 +45,10 @@ void tsp_gc_pop_roots(TspRootFrame *frame) {
 }
 
 void tsp_gc_add_root(TspValue *slots, size_t count) {
-  (void)slots;
-  (void)count;
+  if (slots == NULL || count == 0) {
+    return;
+  }
+  GC_add_roots((void *)slots, (void *)(slots + count));
 }
 
 void tsp_gc_account_bytes(size_t bytes) {
@@ -56,6 +58,39 @@ void tsp_gc_account_bytes(size_t bytes) {
 void tsp_gc_release_bytes(size_t bytes) {
   (void)bytes;
 }
+
+void *tsp_buf_alloc_ptrs(size_t bytes) {
+  size_t actual = bytes == 0 ? 1 : bytes;
+  void *ptr = GC_MALLOC(actual);
+  if (ptr == NULL) tsp_trap("out of memory");
+  memset(ptr, 0, actual);
+  return ptr;
+}
+void *tsp_buf_calloc_ptrs(size_t count, size_t elem_size) {
+  if (elem_size != 0 && count > SIZE_MAX / elem_size) {
+    tsp_trap("allocation size overflow");
+  }
+  return tsp_buf_alloc_ptrs(count * elem_size);
+}
+void *tsp_buf_realloc_ptrs(void *ptr, size_t bytes) {
+  void *next = GC_REALLOC(ptr, bytes == 0 ? 1 : bytes);
+  if (next == NULL) tsp_trap("out of memory");
+  return next;
+}
+void tsp_buf_free_ptrs(void *ptr) { (void)ptr; }
+void *tsp_buf_alloc_atomic(size_t bytes) {
+  size_t actual = bytes == 0 ? 1 : bytes;
+  void *ptr = GC_MALLOC_ATOMIC(actual);
+  if (ptr == NULL) tsp_trap("out of memory");
+  memset(ptr, 0, actual);
+  return ptr;
+}
+void *tsp_buf_realloc_atomic(void *ptr, size_t bytes) {
+  void *next = GC_REALLOC(ptr, bytes == 0 ? 1 : bytes);
+  if (next == NULL) tsp_trap("out of memory");
+  return next;
+}
+void tsp_buf_free_atomic(void *ptr) { (void)ptr; }
 
 #else
 
@@ -344,63 +379,63 @@ static void tsp_gc_free_object(TspHeader *header) {
     case TSP_OBJ_ARRAY: {
       TspArray *array = (TspArray *)header;
       tsp_gc_release_bytes(sizeof(TspValue) * (size_t)array->capacity);
-      free(array->items);
+      tsp_buf_free_ptrs(array->items);
       break;
     }
     case TSP_OBJ_TUPLE: {
       TspTuple *tuple = (TspTuple *)header;
       tsp_gc_release_bytes(sizeof(TspValue) * (size_t)tuple->length);
-      free(tuple->items);
+      tsp_buf_free_ptrs(tuple->items);
       break;
     }
     case TSP_OBJ_OBJECT: {
       TspObject *object = (TspObject *)header;
       tsp_gc_release_bytes(sizeof(TspField) * (size_t)object->field_capacity);
-      free(object->fields);
+      tsp_buf_free_ptrs(object->fields);
       tsp_gc_release_bytes(sizeof(TspBoundMethod *) *
                            (size_t)object->bound_capacity);
-      free(object->bound_cache);
+      tsp_buf_free_ptrs(object->bound_cache);
       break;
     }
     case TSP_OBJ_ENUM: {
       TspEnum *enumeration = (TspEnum *)header;
       tsp_gc_release_bytes(sizeof(TspValue) *
                            (size_t)enumeration->payload_count);
-      free(enumeration->payload);
+      tsp_buf_free_ptrs(enumeration->payload);
       break;
     }
     case TSP_OBJ_CLOSURE: {
       TspClosure *closure = (TspClosure *)header;
       tsp_gc_release_bytes(sizeof(TspValue) * (size_t)closure->capture_count);
-      free(closure->captures);
+      tsp_buf_free_ptrs(closure->captures);
       break;
     }
     case TSP_OBJ_MAP: {
       TspMap *map = (TspMap *)header;
       tsp_gc_release_bytes(sizeof(TspMapEntry) * (size_t)map->capacity);
-      free(map->entries);
+      tsp_buf_free_ptrs(map->entries);
       tsp_gc_release_bytes(sizeof(uint32_t) * (size_t)map->index_capacity);
-      free(map->index);
+      tsp_buf_free_atomic(map->index);
       break;
     }
     case TSP_OBJ_SET: {
       TspSet *set = (TspSet *)header;
       tsp_gc_release_bytes(sizeof(TspSetEntry) * (size_t)set->capacity);
-      free(set->items);
+      tsp_buf_free_ptrs(set->items);
       tsp_gc_release_bytes(sizeof(uint32_t) * (size_t)set->index_capacity);
-      free(set->index);
+      tsp_buf_free_atomic(set->index);
       break;
     }
     case TSP_OBJ_PROMISE: {
       TspPromise *promise = (TspPromise *)header;
       tsp_gc_release_bytes(sizeof(TspValue) * (size_t)promise->all_count);
-      free(promise->all_values);
+      tsp_buf_free_ptrs(promise->all_values);
       break;
     }
     case TSP_OBJ_GENERATOR: {
       TspGenerator *generator = (TspGenerator *)header;
       tsp_gc_release_bytes(sizeof(TspValue) * (size_t)generator->slot_count);
-      free(generator->slots);
+      tsp_buf_free_ptrs(generator->slots);
       break;
     }
     default:
@@ -569,5 +604,31 @@ void tsp_gc_add_root(TspValue *slots, size_t count) {
   tsp_gc_global_roots[tsp_gc_global_root_count].count = count;
   tsp_gc_global_root_count++;
 }
+
+static void *tsp_buf_checked_alloc(size_t bytes, bool zero) {
+  size_t actual = bytes == 0 ? 1 : bytes;
+  void *ptr = zero ? calloc(1, actual) : malloc(actual);
+  if (ptr == NULL) tsp_trap("out of memory");
+  tsp_gc_account_bytes(bytes);
+  return ptr;
+}
+void *tsp_buf_alloc_ptrs(size_t bytes) { return tsp_buf_checked_alloc(bytes, false); }
+void *tsp_buf_calloc_ptrs(size_t count, size_t elem_size) {
+  if (elem_size != 0 && count > SIZE_MAX / elem_size) tsp_trap("allocation size overflow");
+  return tsp_buf_checked_alloc(count * elem_size, true);
+}
+void *tsp_buf_realloc_ptrs(void *ptr, size_t bytes) {
+  void *next = realloc(ptr, bytes == 0 ? 1 : bytes);
+  if (next == NULL) tsp_trap("out of memory");
+  return next;
+}
+void tsp_buf_free_ptrs(void *ptr) { free(ptr); }
+void *tsp_buf_alloc_atomic(size_t bytes) { return tsp_buf_checked_alloc(bytes, false); }
+void *tsp_buf_realloc_atomic(void *ptr, size_t bytes) {
+  void *next = realloc(ptr, bytes == 0 ? 1 : bytes);
+  if (next == NULL) tsp_trap("out of memory");
+  return next;
+}
+void tsp_buf_free_atomic(void *ptr) { free(ptr); }
 
 #endif

@@ -15,9 +15,8 @@ static TspValue tsp_process_arguments(void) {
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 2);
   if (array->length > 0) {
-    array->items = (TspValue *)malloc(sizeof(TspValue) * array->length);
+    array->items = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * array->length);
     if (array->items == NULL) tsp_trap("out of memory");
-    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)array->length);
     for (uint32_t i = 0; i < array->length; i++) {
       roots[1] = tsp_str_from_cstr(tsp_program_argv[i]);
       array->items[i] = roots[1];

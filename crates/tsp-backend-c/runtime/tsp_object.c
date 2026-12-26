@@ -36,7 +36,7 @@ static void tsp_class_registry_grow(void) {
     next_capacity *= 2u;
   }
   TspClassSlot *next =
-      (TspClassSlot *)calloc(next_capacity, sizeof(TspClassSlot));
+      (TspClassSlot *)tsp_buf_calloc_ptrs(next_capacity, sizeof(TspClassSlot));
   if (next == NULL) {
     tsp_trap("out of memory");
   }
@@ -52,7 +52,7 @@ static void tsp_class_registry_grow(void) {
       }
       next[slot] = tsp_class_slots[i];
     }
-    free(tsp_class_slots);
+    tsp_buf_free_ptrs(tsp_class_slots);
   }
   tsp_class_slots = next;
   tsp_class_capacity = next_capacity;
@@ -156,11 +156,10 @@ TspValue tsp_closure_new(TspFn fn, uint32_t capture_count, TspValue *captures) {
   closure->capture_count = capture_count;
   closure->captures = NULL;
   if (capture_count > 0) {
-    closure->captures = (TspValue *)malloc(sizeof(TspValue) * capture_count);
+    closure->captures = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * capture_count);
     if (closure->captures == NULL) {
       tsp_trap("out of memory");
     }
-    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)capture_count);
     memcpy(closure->captures, captures, sizeof(TspValue) * capture_count);
   }
   return tsp_obj(&closure->header);
@@ -215,7 +214,7 @@ TspValue tsp_get_bound_method(TspValue receiver, const char *name) {
     if (object->bound_count == object->bound_capacity) {
       uint32_t next_capacity =
           object->bound_capacity == 0 ? 4 : object->bound_capacity * 2;
-      TspBoundMethod **next = (TspBoundMethod **)realloc(
+      TspBoundMethod **next = (TspBoundMethod **)tsp_buf_realloc_ptrs(
           object->bound_cache, sizeof(TspBoundMethod *) * next_capacity);
       if (next == NULL) {
         tsp_trap("out of memory");
@@ -276,7 +275,7 @@ static const TspMethodEntry *tsp_find_static_method_in(const TspClassMeta *meta,
 static char *tsp_accessor_name(const char *prefix, const char *name) {
   size_t prefix_len = strlen(prefix);
   size_t name_len = strlen(name);
-  char *full = (char *)malloc(prefix_len + name_len + 1u);
+  char *full = (char *)tsp_buf_alloc_atomic(prefix_len + name_len + 1u);
   if (full == NULL) {
     tsp_trap("out of memory");
   }
@@ -291,7 +290,7 @@ static const TspMethodEntry *tsp_find_accessor_in(const TspClassMeta *meta,
                                                   uint32_t argc) {
   char *full = tsp_accessor_name(prefix, name);
   const TspMethodEntry *entry = tsp_find_method_in(meta, full, argc);
-  free(full);
+  tsp_buf_free_atomic(full);
   return entry;
 }
 
@@ -300,7 +299,7 @@ static const TspMethodEntry *tsp_find_static_accessor_in(
     uint32_t argc) {
   char *full = tsp_accessor_name(prefix, name);
   const TspMethodEntry *entry = tsp_find_static_method_in(meta, full, argc);
-  free(full);
+  tsp_buf_free_atomic(full);
   return entry;
 }
 
@@ -535,7 +534,7 @@ void tsp_member_set(TspValue object_value, const char *name, TspValue value) {
     if (object->field_count == object->field_capacity) {
       uint32_t next_capacity =
           object->field_capacity == 0 ? 4 : object->field_capacity * 2;
-      TspField *next = (TspField *)realloc(
+      TspField *next = (TspField *)tsp_buf_realloc_ptrs(
           object->fields, sizeof(TspField) * next_capacity);
       if (next == NULL) {
         tsp_trap("out of memory");
@@ -713,11 +712,10 @@ TspValue tsp_enum_new(const TspEnumMeta *meta, uint32_t variant,
   enumeration->payload_count = payload_count;
   enumeration->payload = NULL;
   if (payload_count > 0) {
-    enumeration->payload = (TspValue *)malloc(sizeof(TspValue) * payload_count);
+    enumeration->payload = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * payload_count);
     if (enumeration->payload == NULL) {
       tsp_trap("out of memory");
     }
-    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)payload_count);
     memcpy(enumeration->payload, payload, sizeof(TspValue) * payload_count);
   }
   return tsp_obj(&enumeration->header);

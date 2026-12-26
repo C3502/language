@@ -35,7 +35,7 @@ static void tsp_sbuf_reserve(TspStrBuf *buf, size_t extra) {
     }
     next *= 2u;
   }
-  char *grown = (char *)realloc(buf->data, next);
+  char *grown = (char *)tsp_buf_realloc_atomic(buf->data, next);
   if (grown == NULL) {
     tsp_trap("out of memory");
   }
@@ -324,7 +324,7 @@ TspValue tsp_to_string(TspValue value) {
   TspValue result = tsp_str_from_literal(
       buffer.data == NULL ? "" : buffer.data, buffer.length);
   tsp_gc_release_bytes(buffer.capacity);
-  free(buffer.data);
+  tsp_buf_free_atomic(buffer.data);
   return result;
 }
 

@@ -44,12 +44,24 @@ pub unsafe extern "C" fn tsp_rt_regexp_exec(
         Ok(bytes) => bytes,
         Err(status) => return status,
     };
-    let (Ok(pattern), Ok(flags), Ok(text)) = (
-        std::str::from_utf8(pattern),
-        std::str::from_utf8(flags),
-        std::str::from_utf8(text),
-    ) else {
+    let (Ok(pattern), Ok(flags)) = (std::str::from_utf8(pattern), std::str::from_utf8(flags))
+    else {
         return TspRtStatus::InvalidUtf8;
+    };
+    let text = String::from_utf8_lossy(text);
+    let text = text.as_ref();
+    let byte_start = text
+        .char_indices()
+        .scan(0usize, |units, (offset, ch)| {
+            let current = *units;
+            *units += ch.len_utf16();
+            Some((current, offset))
+        })
+        .find(|(units, _)| *units == start)
+        .map(|(_, offset)| offset)
+        .or_else(|| (start == text.encode_utf16().count()).then_some(text.len()));
+    let Some(byte_start) = byte_start else {
+        return TspRtStatus::InvalidArgument;
     };
     let mut regex = match regexp::Regex::compile(pattern, flags) {
         Ok(regex) => regex,
@@ -59,14 +71,15 @@ pub unsafe extern "C" fn tsp_rt_regexp_exec(
         regex.flags.sticky = true;
     }
     let mut bytes = Vec::with_capacity(40);
-    match regex.exec(text, start) {
+    match regex.exec(text, byte_start) {
         Some(matched) => {
+            let to_units = |byte: usize| text[..byte].encode_utf16().count() as i64;
             encode_word(&mut bytes, 1);
-            encode_word(&mut bytes, matched.start as i64);
-            encode_word(&mut bytes, matched.end as i64);
+            encode_word(&mut bytes, to_units(matched.start));
+            encode_word(&mut bytes, to_units(matched.end));
             encode_word(&mut bytes, matched.groups.len() as i64);
             for group in matched.groups {
-                let (a, b) = group.map_or((-1, -1), |(a, b)| (a as i64, b as i64));
+                let (a, b) = group.map_or((-1, -1), |(a, b)| (to_units(a), to_units(b)));
                 encode_word(&mut bytes, a);
                 encode_word(&mut bytes, b);
             }

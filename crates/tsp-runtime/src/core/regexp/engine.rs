@@ -1,5 +1,10 @@
 use super::{Anchor, Atom, ClassItem, ClassSet, Expr, Flags, Match, Parser, RegexError};
 
+pub(crate) const MAX_PATTERN_DEPTH: usize = 64;
+pub(crate) const MAX_AST_NODES: usize = 4096;
+const MAX_STEPS: usize = 1_000_000;
+const MAX_STATES: usize = 16_384;
+
 #[derive(Clone, Debug)]
 pub struct Regex {
     pub(crate) expr: Expr,
@@ -19,6 +24,8 @@ impl Regex {
             chars: pattern.chars().collect(),
             at: 0,
             captures: 0,
+            depth: 0,
+            nodes: 0,
         };
         let expr = parser.alternation()?;
         if parser.at != parser.chars.len() {
@@ -54,6 +61,7 @@ impl Regex {
             positions
         };
         let empty = vec![None; self.captures + 1];
+        let mut budget = MAX_STEPS;
         for position in starts {
             let states = self.match_expr(
                 &self.expr,
@@ -62,6 +70,7 @@ impl Regex {
                     groups: empty.clone(),
                 }],
                 input,
+                &mut budget,
             );
             if let Some(mut state) = states.into_iter().next() {
                 state.groups[0] = Some((position, state.pos));
@@ -74,11 +83,24 @@ impl Regex {
         }
         None
     }
-    fn match_expr(&self, expr: &Expr, mut states: Vec<State>, input: &str) -> Vec<State> {
+    fn match_expr(
+        &self,
+        expr: &Expr,
+        mut states: Vec<State>,
+        input: &str,
+        budget: &mut usize,
+    ) -> Vec<State> {
+        if *budget == 0 || states.len() > MAX_STATES {
+            return Vec::new();
+        }
         match expr {
             Expr::Empty => states,
             Expr::Atom(atom) => {
                 states.retain_mut(|state| {
+                    if *budget == 0 {
+                        return false;
+                    }
+                    *budget -= 1;
                     let Some(ch) = input[state.pos..].chars().next() else {
                         return false;
                     };
@@ -97,7 +119,7 @@ impl Regex {
             }
             Expr::Seq(items) => {
                 for item in items {
-                    states = self.match_expr(item, states, input);
+                    states = self.match_expr(item, states, input, budget);
                     if states.is_empty() {
                         break;
                     }
@@ -107,7 +129,14 @@ impl Regex {
             Expr::Alt(branches) => {
                 let mut result = Vec::new();
                 for branch in branches {
-                    result.extend(self.match_expr(branch, states.clone(), input));
+                    if *budget == 0 {
+                        break;
+                    }
+                    result.extend(self.match_expr(branch, states.clone(), input, budget));
+                    if result.len() > MAX_STATES {
+                        result.truncate(MAX_STATES);
+                        break;
+                    }
                 }
                 result
             }
@@ -115,13 +144,17 @@ impl Regex {
                 let starts: Vec<usize> = states.iter().map(|s| s.pos).collect();
                 let mut next = Vec::new();
                 for (state, start) in states.into_iter().zip(starts) {
-                    let mut matched = self.match_expr(node, vec![state], input);
+                    let mut matched = self.match_expr(node, vec![state], input, budget);
                     if let Some(slot) = index {
                         for item in &mut matched {
                             item.groups[*slot] = Some((start, item.pos));
                         }
                     }
                     next.extend(matched);
+                    if next.len() > MAX_STATES {
+                        next.truncate(MAX_STATES);
+                        break;
+                    }
                 }
                 next
             }
@@ -137,9 +170,13 @@ impl Regex {
                 while count < limit {
                     let mut next = Vec::new();
                     for state in &layers[count as usize] {
-                        let mut matched = self.match_expr(node, vec![state.clone()], input);
+                        let mut matched = self.match_expr(node, vec![state.clone()], input, budget);
                         matched.retain(|candidate| candidate.pos != state.pos);
                         next.extend(matched);
+                        if next.len() > MAX_STATES {
+                            next.truncate(MAX_STATES);
+                            break;
+                        }
                     }
                     if next.is_empty() {
                         break;
@@ -205,12 +242,31 @@ impl Regex {
     }
 }
 fn is_word(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    ch.is_ascii_alphanumeric() || ch == '_'
 }
 fn class_set_matches(set: ClassSet, ch: char) -> bool {
     match set {
         ClassSet::Digit(negated) => ch.is_ascii_digit() != negated,
-        ClassSet::Word(negated) => (ch.is_alphanumeric() || ch == '_') != negated,
-        ClassSet::Space(negated) => ch.is_whitespace() != negated,
+        ClassSet::Word(negated) => (ch.is_ascii_alphanumeric() || ch == '_') != negated,
+        ClassSet::Space(negated) => {
+            matches!(
+                ch,
+                '\t' | '\n'
+                    | '\u{000B}'
+                    | '\u{000C}'
+                    | '\r'
+                    | ' '
+                    | '\u{00A0}'
+                    | '\u{1680}'
+                    | '\u{2000}'
+                    ..='\u{200A}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{202F}'
+                        | '\u{205F}'
+                        | '\u{3000}'
+                        | '\u{FEFF}'
+            ) != negated
+        }
     }
 }

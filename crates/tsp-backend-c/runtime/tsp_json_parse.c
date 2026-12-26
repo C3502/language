@@ -55,68 +55,168 @@ static TspValue tsp_json_read_string(TspJsonReader *reader) {
   return tsp_str_from_literal(bytes, length);
 }
 
+typedef struct {
+  uint8_t kind;
+  uint32_t remaining;
+  TspValue container;
+  TspValue key;
+  bool have_key;
+} TspJsonBuildFrame;
+
 static TspValue tsp_json_build_value(TspJsonReader *reader) {
-  switch (tsp_json_reader_byte(reader)) {
-    case TSP_JSON_TOKEN_NULL:
-      return tsp_enum_new(&tsp_std_json_value_meta, TSP_JSON_VARIANT_NULL, 0u,
-                          NULL);
-    case TSP_JSON_TOKEN_FALSE:
-      return tsp_json_wrap(TSP_JSON_VARIANT_BOOLEAN, tsp_bool(false));
-    case TSP_JSON_TOKEN_TRUE:
-      return tsp_json_wrap(TSP_JSON_VARIANT_BOOLEAN, tsp_bool(true));
-    case TSP_JSON_TOKEN_NUMBER:
-      return tsp_json_wrap(TSP_JSON_VARIANT_NUMBER,
-                           tsp_float(tsp_json_reader_f64(reader)));
-    case TSP_JSON_TOKEN_STRING:
-      return tsp_json_wrap(TSP_JSON_VARIANT_STRING,
-                           tsp_json_read_string(reader));
-    case TSP_JSON_TOKEN_ARRAY_START: {
-      uint32_t count = tsp_json_reader_u32(reader);
-      TspValue roots[3] = {tsp_undefined(), tsp_undefined(), tsp_undefined()};
-      TspRootFrame frame;
-      tsp_gc_push_roots(&frame, roots, 3);
-      roots[0] = tsp_array_new(0u, NULL);
-      for (uint32_t i = 0; i < count; i++) {
-        roots[1] = tsp_json_build_value(reader);
-        tsp_array_push(roots[0], roots[1]);
-      }
-      if (tsp_json_reader_byte(reader) != TSP_JSON_TOKEN_ARRAY_END) {
+  enum { MAX_DEPTH = 1024 };
+  TspJsonBuildFrame *stack = (TspJsonBuildFrame *)tsp_buf_alloc_atomic(
+      sizeof(TspJsonBuildFrame) * MAX_DEPTH);
+  TspValue *roots = (TspValue *)tsp_buf_calloc_ptrs(MAX_DEPTH * 2u + 1u,
+                                                   sizeof(TspValue));
+  TspRootFrame root_frame;
+  tsp_gc_push_roots(&root_frame, roots, MAX_DEPTH * 2u + 1u);
+  size_t depth = 0;
+  TspValue current = tsp_undefined();
+  bool have_current = false;
+  for (;;) {
+    if (!have_current && depth > 0 && stack[depth - 1u].remaining == 0u &&
+        !stack[depth - 1u].have_key) {
+      uint8_t end_token = tsp_json_reader_byte(reader);
+      uint8_t expected = stack[depth - 1u].kind == TSP_JSON_TOKEN_ARRAY_START
+                             ? TSP_JSON_TOKEN_ARRAY_END
+                             : TSP_JSON_TOKEN_OBJECT_END;
+      if (end_token != expected) tsp_trap("corrupt JSON token stream");
+      current = tsp_enum_new(
+          &tsp_std_json_value_meta,
+          stack[depth - 1u].kind == TSP_JSON_TOKEN_ARRAY_START
+              ? TSP_JSON_VARIANT_ARRAY
+              : TSP_JSON_VARIANT_OBJECT,
+          1u, &stack[depth - 1u].container);
+      depth--;
+      have_current = true;
+      continue;
+    }
+    if (!have_current && depth > 0 &&
+        stack[depth - 1u].kind == TSP_JSON_TOKEN_OBJECT_START &&
+        !stack[depth - 1u].have_key) {
+      if (tsp_json_reader_byte(reader) != TSP_JSON_TOKEN_STRING) {
         tsp_trap("corrupt JSON token stream");
       }
-      roots[2] = tsp_enum_new(&tsp_std_json_value_meta,
-                              TSP_JSON_VARIANT_ARRAY, 1u, &roots[0]);
-      TspValue result = roots[2];
-      tsp_gc_pop_roots(&frame);
-      return result;
+      stack[depth - 1u].key = tsp_json_read_string(reader);
+      roots[(depth - 1u) * 2u + 1u] = stack[depth - 1u].key;
+      stack[depth - 1u].have_key = true;
+      continue;
     }
-    case TSP_JSON_TOKEN_OBJECT_START: {
-      uint32_t count = tsp_json_reader_u32(reader);
-      TspValue roots[4] = {tsp_undefined(), tsp_undefined(), tsp_undefined(),
-                           tsp_undefined()};
-      TspRootFrame frame;
-      tsp_gc_push_roots(&frame, roots, 4);
-      roots[0] = tsp_map_new(0u, NULL);
-      for (uint32_t i = 0; i < count; i++) {
-        if (tsp_json_reader_byte(reader) != TSP_JSON_TOKEN_STRING) {
-          tsp_trap("corrupt JSON token stream");
+    if (!have_current) {
+      uint8_t token = tsp_json_reader_byte(reader);
+      switch (token) {
+        case TSP_JSON_TOKEN_NULL:
+          current = tsp_enum_new(&tsp_std_json_value_meta, TSP_JSON_VARIANT_NULL,
+                                 0u, NULL);
+          have_current = true;
+          break;
+        case TSP_JSON_TOKEN_FALSE:
+          current = tsp_json_wrap(TSP_JSON_VARIANT_BOOLEAN, tsp_bool(false));
+          have_current = true;
+          break;
+        case TSP_JSON_TOKEN_TRUE:
+          current = tsp_json_wrap(TSP_JSON_VARIANT_BOOLEAN, tsp_bool(true));
+          have_current = true;
+          break;
+        case TSP_JSON_TOKEN_NUMBER:
+          current = tsp_json_wrap(TSP_JSON_VARIANT_NUMBER,
+                                  tsp_float(tsp_json_reader_f64(reader)));
+          have_current = true;
+          break;
+        case TSP_JSON_TOKEN_STRING:
+          current = tsp_json_wrap(TSP_JSON_VARIANT_STRING,
+                                  tsp_json_read_string(reader));
+          have_current = true;
+          break;
+        case TSP_JSON_TOKEN_ARRAY_START:
+        case TSP_JSON_TOKEN_OBJECT_START: {
+          if (depth >= MAX_DEPTH) tsp_trap("JSON nesting is too deep");
+          uint32_t count = tsp_json_reader_u32(reader);
+          TspValue container = token == TSP_JSON_TOKEN_ARRAY_START
+                                   ? tsp_array_new(0u, NULL)
+                                   : tsp_map_new(0u, NULL);
+          stack[depth].kind = token;
+          stack[depth].remaining = count;
+          stack[depth].container = container;
+          stack[depth].key = tsp_undefined();
+          stack[depth].have_key = false;
+          roots[depth * 2u] = container;
+          depth++;
+          break;
         }
-        roots[1] = tsp_json_read_string(reader);
-        roots[2] = tsp_json_build_value(reader);
-        TspValue entry[2] = {roots[1], roots[2]};
-        roots[3] = tsp_call_collection_method(roots[0], "set", 2u, entry);
+        default:
+          tsp_trap("corrupt JSON token stream");
       }
-      if (tsp_json_reader_byte(reader) != TSP_JSON_TOKEN_OBJECT_END) {
-        tsp_trap("corrupt JSON token stream");
-      }
-      roots[3] = tsp_enum_new(&tsp_std_json_value_meta,
-                              TSP_JSON_VARIANT_OBJECT, 1u, &roots[0]);
-      TspValue result = roots[3];
-      tsp_gc_pop_roots(&frame);
+    }
+    if (!have_current) continue;
+    if (depth == 0) {
+      TspValue result = current;
+      tsp_gc_pop_roots(&root_frame);
+      tsp_buf_free_atomic(stack);
+      tsp_buf_free_ptrs(roots);
       return result;
     }
-    default:
-      tsp_trap("corrupt JSON token stream");
-      return tsp_undefined();
+    TspJsonBuildFrame *parent = &stack[depth - 1u];
+    roots[depth * 2u] = current;
+    if (parent->kind == TSP_JSON_TOKEN_ARRAY_START) {
+      tsp_array_push(parent->container, current);
+      if (parent->remaining == 0) tsp_trap("corrupt JSON token stream");
+      parent->remaining--;
+      have_current = false;
+    } else {
+      if (!parent->have_key) {
+        if (!tsp_is_obj_kind(current, TSP_OBJ_ENUM)) tsp_trap("corrupt JSON token stream");
+        parent->key = current;
+        parent->have_key = true;
+        have_current = false;
+      } else {
+        TspValue entry[2] = {parent->key, current};
+        roots[depth * 2u + 1u] = current;
+        (void)tsp_call_collection_method(parent->container, "set", 2u, entry);
+        if (parent->remaining == 0) tsp_trap("corrupt JSON token stream");
+        parent->remaining--;
+        parent->have_key = false;
+        have_current = false;
+      }
+    }
+    while (depth > 0 && stack[depth - 1u].remaining == 0u &&
+           !stack[depth - 1u].have_key) {
+      uint8_t end_token = tsp_json_reader_byte(reader);
+      uint8_t expected = stack[depth - 1u].kind == TSP_JSON_TOKEN_ARRAY_START
+                             ? TSP_JSON_TOKEN_ARRAY_END
+                             : TSP_JSON_TOKEN_OBJECT_END;
+      if (end_token != expected) tsp_trap("corrupt JSON token stream");
+      TspValue wrapped = tsp_enum_new(
+          &tsp_std_json_value_meta,
+          stack[depth - 1u].kind == TSP_JSON_TOKEN_ARRAY_START
+              ? TSP_JSON_VARIANT_ARRAY
+              : TSP_JSON_VARIANT_OBJECT,
+          1u, &stack[depth - 1u].container);
+      depth--;
+      current = wrapped;
+      have_current = true;
+      if (depth == 0) break;
+      roots[depth * 2u] = current;
+      TspJsonBuildFrame *next = &stack[depth - 1u];
+      if (next->kind == TSP_JSON_TOKEN_ARRAY_START) {
+        tsp_array_push(next->container, current);
+        if (next->remaining == 0) tsp_trap("corrupt JSON token stream");
+        next->remaining--;
+        have_current = false;
+      } else if (!next->have_key) {
+        next->key = current;
+        next->have_key = true;
+        have_current = false;
+      } else {
+        TspValue entry[2] = {next->key, current};
+        (void)tsp_call_collection_method(next->container, "set", 2u, entry);
+        if (next->remaining == 0) tsp_trap("corrupt JSON token stream");
+        next->remaining--;
+        next->have_key = false;
+        have_current = false;
+      }
+    }
   }
 }
 

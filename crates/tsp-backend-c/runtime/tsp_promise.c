@@ -623,11 +623,10 @@ static TspValue tsp_prom_all(uint32_t argc, TspValue *args) {
   aggregate->all_remaining = items->length;
   if (items->length > 0) {
     aggregate->all_values =
-        (TspValue *)malloc(sizeof(TspValue) * items->length);
+        (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * items->length);
     if (aggregate->all_values == NULL) {
       tsp_trap("out of memory");
     }
-    tsp_gc_account_bytes(sizeof(TspValue) * (size_t)items->length);
     for (uint32_t i = 0; i < items->length; i++) {
       aggregate->all_values[i] = tsp_undefined();
     }

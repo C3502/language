@@ -44,12 +44,12 @@ fn input<'a>(data: *const u8, len: usize) -> Option<&'a [u8]> {
 #[no_mangle]
 pub unsafe extern "C" fn tsp_rt_date_from_parts(
     year: i64,
-    month_index: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: i32,
-    millisecond: i32,
+    month_index: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+    millisecond: i64,
     has_offset: bool,
     offset_minutes: i64,
     local_to_utc: TspRtLocalToUtcFn,
@@ -62,6 +62,16 @@ pub unsafe extern "C" fn tsp_rt_date_from_parts(
         Zone::Offset(offset_minutes)
     } else {
         Zone::Local
+    };
+    let (Some(month_index), Some(day), Some(hour), Some(minute), Some(second), Some(millisecond)) = (
+        i32::try_from(month_index).ok(),
+        i32::try_from(day).ok(),
+        i32::try_from(hour).ok(),
+        i32::try_from(minute).ok(),
+        i32::try_from(second).ok(),
+        i32::try_from(millisecond).ok(),
+    ) else {
+        return TspRtStatus::OutOfRange;
     };
     let components = date::Components {
         year,

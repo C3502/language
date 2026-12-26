@@ -1,6 +1,15 @@
 use super::{literal, Anchor, Atom, CharClass, ClassItem, ClassSet, Expr, Parser, RegexError};
 
 impl Parser {
+    fn node(&mut self) -> Result<(), RegexError> {
+        self.nodes += 1;
+        if self.nodes > super::engine::MAX_AST_NODES {
+            return Err(RegexError::Pattern(
+                "regular expression is too complex".into(),
+            ));
+        }
+        Ok(())
+    }
     pub(crate) fn peek(&self) -> Option<char> {
         self.chars.get(self.at).copied()
     }
@@ -110,11 +119,18 @@ impl Parser {
         (self.at != start).then_some(value)
     }
     fn atom(&mut self) -> Result<Expr, RegexError> {
+        self.node()?;
         let ch = self
             .take()
             .ok_or_else(|| RegexError::Pattern("unexpected end".into()))?;
         match ch {
             '(' => {
+                self.depth += 1;
+                if self.depth > super::engine::MAX_PATTERN_DEPTH {
+                    return Err(RegexError::Pattern(
+                        "regular expression nesting is too deep".into(),
+                    ));
+                }
                 let index = if self.peek() == Some('?') {
                     self.at += 1;
                     if self.take() != Some(':') {
@@ -129,6 +145,7 @@ impl Parser {
                 if self.take() != Some(')') {
                     return Err(RegexError::Pattern("missing ')'".into()));
                 }
+                self.depth -= 1;
                 Ok(Expr::Group {
                     index,
                     node: Box::new(node),

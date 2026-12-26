@@ -26,6 +26,9 @@ static bool tsp_date_host_local_to_utc(int64_t year, int32_t month_index,
                                        int64_t *out_seconds) {
   struct tm value;
   memset(&value, 0, sizeof value);
+  if (year < (int64_t)INT_MIN + 1900 || year > (int64_t)INT_MAX + 1900) {
+    return false;
+  }
   value.tm_year = (int)(year - 1900);
   value.tm_mon = month_index;
   value.tm_mday = day;
@@ -52,22 +55,39 @@ static bool tsp_date_host_local_to_utc(int64_t year, int32_t month_index,
 /* Passed by address to Rust's Date FFI after it has validated the instant. */
 static void tsp_date_host_local_components(double milliseconds, int64_t *out) {
   double floored = floor(milliseconds / 1000.0);
+  if (floored < (double)INT64_MIN || floored > (double)INT64_MAX) {
+    memset(out, 0, sizeof(int64_t) * 8u);
+    return;
+  }
+  if (sizeof(time_t) < sizeof(int64_t)) {
+    const unsigned bits = (unsigned)(sizeof(time_t) * CHAR_BIT);
+    const double minimum = -ldexp(1.0, (int)bits - 1);
+    const double maximum = ldexp(1.0, (int)bits - 1) - 1.0;
+    if (floored < minimum || floored > maximum) {
+      memset(out, 0, sizeof(int64_t) * 8u);
+      return;
+    }
+  }
   time_t seconds = (time_t)floored;
   int millis = (int)(milliseconds - floored * 1000.0);
   if (millis < 0) millis = 0;
   if (millis > 999) millis = 999;
-  struct tm *local = localtime(&seconds);
-  if (local == NULL) {
+  struct tm local_buf;
+#ifdef _WIN32
+  if (localtime_s(&local_buf, &seconds) != 0) {
+#else
+  if (localtime_r(&seconds, &local_buf) == NULL) {
+#endif
     memset(out, 0, sizeof(int64_t) * 8u);
     return;
   }
-  out[0] = (int64_t)local->tm_year + 1900;
-  out[1] = local->tm_mon;
-  out[2] = local->tm_mday;
-  out[3] = local->tm_wday;
-  out[4] = local->tm_hour;
-  out[5] = local->tm_min;
-  out[6] = local->tm_sec;
+  out[0] = (int64_t)local_buf.tm_year + 1900;
+  out[1] = local_buf.tm_mon;
+  out[2] = local_buf.tm_mday;
+  out[3] = local_buf.tm_wday;
+  out[4] = local_buf.tm_hour;
+  out[5] = local_buf.tm_min;
+  out[6] = local_buf.tm_sec;
   out[7] = millis;
 }
 
@@ -121,23 +141,24 @@ static int64_t tsp_date_int_arg(TspValue value, const char *label) {
   return value.as.i;
 }
 
-static int tsp_date_month_index(TspValue value, const char *label) {
+static int64_t tsp_date_month_index(TspValue value, const char *label) {
   if (tsp_is_obj_kind(value, TSP_OBJ_ENUM) &&
       ((TspEnum *)value.as.obj)->meta == &tsp_std_month_meta) {
-    return (int)((TspEnum *)value.as.obj)->variant;
+    return (int64_t)((TspEnum *)value.as.obj)->variant;
   }
-  if (value.tag == TSP_VAL_INT) return (int)(value.as.i - 1);
+  if (value.tag == TSP_VAL_INT) {
+    return value.as.i == INT64_MIN ? INT64_MIN : value.as.i - 1;
+  }
   tsp_trapf("%s must be a Month", label);
 }
 
-static double tsp_date_from_parts_ffi(int64_t year, int month_index, int64_t day,
+static double tsp_date_from_parts_ffi(int64_t year, int64_t month_index, int64_t day,
                                       int64_t hour, int64_t minute, int64_t second,
                                       int64_t millisecond, bool has_offset,
                                       int64_t offset_minutes, bool *valid) {
   double result = 0.0;
   TspRtStatus status = tsp_rt_date_from_parts(
-      year, month_index, (int32_t)day, (int32_t)hour, (int32_t)minute,
-      (int32_t)second, (int32_t)millisecond, has_offset, offset_minutes,
+      year, month_index, day, hour, minute, second, millisecond, has_offset, offset_minutes,
       tsp_date_host_local_to_utc, &result);
   if (status == TSP_RT_INVALID_ARGUMENT) {
     *valid = false;
@@ -159,14 +180,14 @@ static TspValue tsp_date_parse_call(uint32_t argc, TspValue *args) {
   if (status != TSP_RT_OK) {
     static const char prefix[] = "Date.parse: invalid date \"";
     size_t message_len = sizeof prefix - 1u + string->byte_len + 1u;
-    char *message = (char *)malloc(message_len + 1u);
+    char *message = (char *)tsp_buf_alloc_atomic(message_len + 1u);
     if (message == NULL) tsp_trap("out of memory");
     memcpy(message, prefix, sizeof prefix - 1u);
     memcpy(message + sizeof prefix - 1u, string->bytes, string->byte_len);
     message[sizeof prefix - 1u + string->byte_len] = '"';
     message[message_len] = '\0';
     TspValue rejected = tsp_date_rejected(message);
-    free(message);
+    tsp_buf_free_atomic(message);
     return rejected;
   }
   return tsp_date_resolved(tsp_date_new(millis, false));
@@ -175,7 +196,7 @@ static TspValue tsp_date_parse_call(uint32_t argc, TspValue *args) {
 static TspValue tsp_date_create_call(uint32_t argc, TspValue *args) {
   if (argc < 3) tsp_trap("Date.create expects year, month, and day");
   int64_t year = tsp_date_int_arg(args[0], "Date.create year");
-  int month_index = tsp_date_month_index(args[1], "Date.create month");
+  int64_t month_index = tsp_date_month_index(args[1], "Date.create month");
   int64_t day = tsp_date_int_arg(args[2], "Date.create day");
   int64_t hour = argc > 3 ? tsp_date_int_arg(args[3], "Date.create hour") : 0;
   int64_t minute = argc > 4 ? tsp_date_int_arg(args[4], "Date.create minute") : 0;
@@ -206,6 +227,7 @@ TspValue tsp_date_builtin(const char *name, uint32_t argc, TspValue *args) {
 }
 
 static void tsp_date_format_iso(double milliseconds, char *out, size_t capacity) {
+  if (capacity == 0) return;
   TspRtBytes bytes = {0};
   TspRtStatus status = tsp_rt_date_format_iso(milliseconds, &bytes);
   if (status != TSP_RT_OK) {
@@ -218,7 +240,7 @@ static void tsp_date_format_iso(double milliseconds, char *out, size_t capacity)
   tsp_rt_free_bytes(bytes.data, bytes.len);
 }
 
-static TspValue tsp_date_derive_promise(int64_t year, int month_index, int64_t day,
+static TspValue tsp_date_derive_promise(int64_t year, int64_t month_index, int64_t day,
                                         int64_t hour, int64_t minute, int64_t second,
                                         int64_t millisecond, bool utc) {
   bool valid = false;
@@ -319,7 +341,7 @@ static TspValue tsp_date_method(TspValue receiver, const char *name, uint32_t ar
       int target = replacement <= 2 ? replacement : replacement + 1;
       parts[target] = tsp_date_int_arg(args[0], replacements[replacement]);
     }
-    return tsp_date_derive_promise(parts[0], (int)parts[1], parts[2], parts[4],
+    return tsp_date_derive_promise(parts[0], parts[1], parts[2], parts[4],
                                    parts[5], parts[6], parts[7], utc);
   }
   tsp_trapf("Date method not found: %s", name);

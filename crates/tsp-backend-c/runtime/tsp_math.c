@@ -418,21 +418,21 @@ static TspValue tsp_math_dispatch(const char *name, uint32_t argc,
     TspArray *array = (TspArray *)items.as.obj;
     double *numbers = NULL;
     if (array->length > 0) {
-      numbers = (double *)malloc(sizeof(double) * array->length);
+      numbers = (double *)tsp_buf_alloc_atomic(sizeof(double) * array->length);
       if (numbers == NULL) {
         tsp_trap("out of memory");
       }
     }
     for (uint32_t i = 0; i < array->length; i++) {
       if (!tsp_math_number(array->items[i], &numbers[i])) {
-        free(numbers);
+        tsp_buf_free_atomic(numbers);
         tsp_trap("sumPrecise expects numbers");
       }
     }
     double sum = 0.0;
     TspRtStatus status =
         tsp_rt_math_sum_precise(numbers, array->length, &sum);
-    free(numbers);
+    tsp_buf_free_atomic(numbers);
     if (status != TSP_RT_OK) {
       tsp_trapf("sumPrecise failed with status %d", (int)status);
     }
