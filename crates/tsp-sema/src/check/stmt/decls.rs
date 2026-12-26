@@ -90,6 +90,8 @@ impl<'a> TypeChecker<'a> {
         };
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = false;
+        let saved_narrowed = self.narrowed_snapshot();
+        self.narrowed_types.clear();
 
         let scope = if spec.type_params.is_empty() {
             spec.base_scope
@@ -231,6 +233,7 @@ impl<'a> TypeChecker<'a> {
         self.pop_env();
         self.classes = saved_classes;
         self.in_trailing_closure = saved_trailing;
+        self.restore_narrowed(&saved_narrowed);
         if spec.is_generator {
             if let Some(span) = spec.declared_span {
                 self.generator_return_types

@@ -30,6 +30,8 @@ impl<'a> TypeChecker<'a> {
 
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = true;
+        let saved_narrowed = self.narrowed_snapshot();
+        self.narrowed_types.clear();
         self.push_locals();
         for param in &expected_params {
             if param.name.is_empty() {
@@ -60,6 +62,7 @@ impl<'a> TypeChecker<'a> {
         });
         self.pop_locals();
         self.in_trailing_closure = saved_trailing;
+        self.restore_narrowed(&saved_narrowed);
 
         let mut returned = context.inferred_returns;
         if let Some(tail) = tail {

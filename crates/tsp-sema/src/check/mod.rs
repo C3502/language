@@ -19,6 +19,7 @@
 mod calls;
 mod contracts;
 mod expr;
+mod narrowing;
 mod operators;
 mod stmt;
 
@@ -201,6 +202,11 @@ pub(crate) struct TypeChecker<'a> {
     pub(crate) in_trailing_closure: bool,
     pub(crate) match_arm_depth: usize,
     pub(crate) generator_return_types: HashMap<(ModuleId, Span), TypeId>,
+    /// Flow-sensitive overlays for local bindings.  The declared type remains
+    /// in `LocalBinding`; this map is only consulted for reads and is cleared
+    /// whenever a mutable binding is assigned.
+    pub(crate) narrowed_types: HashMap<SymbolId, TypeId>,
+    pub(crate) narrowing_mutations: HashSet<SymbolId>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -264,6 +270,25 @@ impl<'a> TypeChecker<'a> {
 
     pub(crate) fn pop_locals(&mut self) {
         self.locals.pop();
+    }
+
+    pub(crate) fn narrowed_snapshot(&self) -> HashMap<SymbolId, TypeId> {
+        self.narrowed_types.clone()
+    }
+
+    pub(crate) fn restore_narrowed(&mut self, snapshot: &HashMap<SymbolId, TypeId>) {
+        self.narrowed_types = snapshot.clone();
+    }
+
+    pub(crate) fn clear_narrowed(&mut self, symbol: SymbolId) {
+        self.narrowed_types.remove(&symbol);
+        self.narrowing_mutations.insert(symbol);
+    }
+
+    pub(crate) fn apply_narrowed(&mut self, facts: &HashMap<SymbolId, TypeId>) {
+        for (symbol, ty) in facts {
+            self.narrowed_types.insert(*symbol, *ty);
+        }
     }
 
     pub(crate) fn bind_local(&mut self, name: &str, binding: LocalBinding) {

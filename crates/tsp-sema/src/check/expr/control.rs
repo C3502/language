@@ -163,15 +163,31 @@ impl<'a> TypeChecker<'a> {
         else_branch: &Expr,
         expected: Option<TypeId>,
     ) -> TypeId {
-        let boolean = self.boolean_type();
-        self.check_expr(condition, Some(boolean));
+        let (then_facts, else_facts) = self.check_condition(condition);
+        let before = self.narrowed_snapshot();
+        let mutations_before = self.narrowing_mutations.clone();
+        self.apply_narrowed(&then_facts);
         let then_ty = self.check_expr(then_branch, expected);
+        self.restore_narrowed(&before);
+        self.apply_narrowed(&else_facts);
+        let else_ty = self.check_expr(else_branch, expected);
+        let mutated: Vec<_> = self
+            .narrowing_mutations
+            .difference(&mutations_before)
+            .copied()
+            .collect();
+        self.restore_narrowed(&before);
+        self.narrowing_mutations = mutations_before
+            .into_iter()
+            .chain(mutated.clone())
+            .collect();
+        for symbol in mutated {
+            self.narrowed_types.remove(&symbol);
+        }
         if let Some(expected) = expected {
-            let else_ty = self.check_expr(else_branch, Some(expected));
             let _ = else_ty;
             return expected;
         }
-        let else_ty = self.synth_expr(else_branch);
         let result = self.arena_mut().union(&[then_ty, else_ty]);
         self.widen_literal(result)
     }
@@ -356,13 +372,30 @@ impl<'a> TypeChecker<'a> {
         expected: Option<TypeId>,
     ) -> TypeId {
         let scrutinee_ty = self.synth_expr(&match_expr.scrutinee);
+        let scrutinee_symbol = self.narrowable_symbol(&match_expr.scrutinee);
+        let mut remaining = scrutinee_ty;
         let mut results = Vec::new();
         for arm in &match_expr.arms {
+            let before = self.narrowed_snapshot();
+            let mutations_before = self.narrowing_mutations.clone();
             self.push_locals();
             self.bind_pattern(&arm.pattern, scrutinee_ty);
+            let matched = if matches!(arm.pattern.kind, tsp_syntax::ast::PatternKind::Wildcard) {
+                remaining
+            } else {
+                self.pattern_facts(&arm.pattern, scrutinee_ty)
+                    .unwrap_or(scrutinee_ty)
+            };
+            if let Some(symbol) = scrutinee_symbol {
+                if matched != TypeId::NEVER {
+                    self.narrowed_types.insert(symbol, matched);
+                }
+            }
             if let Some(guard) = &arm.guard {
                 let boolean = self.boolean_type();
                 self.check_expr(guard, Some(boolean));
+                let (guard_then, _) = self.condition_facts(guard);
+                self.apply_narrowed(&guard_then);
             }
             self.match_arm_depth += 1;
             let arm_ty = match &arm.body {
@@ -382,6 +415,15 @@ impl<'a> TypeChecker<'a> {
             };
             self.match_arm_depth -= 1;
             self.pop_locals();
+            self.restore_narrowed(&before);
+            self.narrowing_mutations = mutations_before;
+            if arm.guard.is_none() {
+                remaining = if matches!(arm.pattern.kind, tsp_syntax::ast::PatternKind::Wildcard) {
+                    TypeId::NEVER
+                } else {
+                    self.subtract_pattern(remaining, matched)
+                };
+            }
             results.push(arm_ty);
         }
         if results.is_empty() {

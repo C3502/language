@@ -24,7 +24,9 @@ impl<'a> TypeChecker<'a> {
                 operand.span,
             );
         }
-        self.check_update_op(expr, op, lvalue.ty)
+        let result = self.check_update_op(expr, op, lvalue.ty);
+        self.invalidate_lvalue(operand);
+        result
     }
 
     pub(super) fn check_assign(
@@ -46,13 +48,22 @@ impl<'a> TypeChecker<'a> {
         if op == AssignOp::Assign {
             self.check_expr(right, Some(lvalue.ty));
             self.mark_initialized(left);
+            self.invalidate_lvalue(left);
             return lvalue.ty;
         }
         if lvalue.ty == TypeId::ERROR {
             self.synth_expr(right);
             return TypeId::ERROR;
         }
-        self.check_compound_assign(expr, op, lvalue.ty, right)
+        let result = self.check_compound_assign(expr, op, lvalue.ty, right);
+        self.invalidate_lvalue(left);
+        result
+    }
+
+    fn invalidate_lvalue(&mut self, expr: &Expr) {
+        if let Some(symbol) = self.narrowable_symbol(expr) {
+            self.clear_narrowed(symbol);
+        }
     }
 
     fn mark_initialized(&mut self, expr: &Expr) {

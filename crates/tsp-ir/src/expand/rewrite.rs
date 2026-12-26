@@ -25,6 +25,7 @@ use crate::RuntimeValue;
 /// One pending user-macro invocation attached to an AST target.
 pub(crate) struct MacroInvocation {
     pub module: ModuleId,
+    pub module_level: bool,
     pub annotation_span: Span,
     pub rewrite_start: u32,
     pub rewrite_end: u32,
@@ -291,8 +292,25 @@ impl Collector<'_> {
             String::new()
         };
         let target_value = build_target_value(source, text, target, text_start, rewrite_end);
+        let module_level = self
+            .model
+            .modules()
+            .module(module)
+            .ast
+            .items
+            .iter()
+            .any(|item| {
+                let span = match item {
+                    ModuleItem::Statement(statement) => statement.span,
+                    ModuleItem::Import(import) => import.span,
+                    ModuleItem::Export(export) => export.span,
+                    ModuleItem::ExportDefault(default) => default.span,
+                };
+                span.start >= annotation.span.start && span.end <= target.span.end
+            });
         self.invocations.push(MacroInvocation {
             module,
+            module_level,
             annotation_span: annotation.span,
             rewrite_start: annotation.span.start,
             rewrite_end,
@@ -389,6 +407,12 @@ pub(crate) fn evaluate_invocations(
     let target = model.modules().target;
 
     let mut edits = Vec::with_capacity(invocations.len());
+    let mut synthetic_imports: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut synthetic_exports: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut synthetic_locals: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     for (invocation, arg_exprs) in invocations.into_iter().zip(lowered_args) {
         let path = model.modules().module(invocation.module).path.clone();
         let Some(func_id) = program
@@ -467,8 +491,41 @@ pub(crate) fn evaluate_invocations(
                     );
                     edits.push(removal_edit(&invocation, path));
                 } else {
+                    let def_module = model.symbols().symbol(invocation.macro_symbol).module;
+                    let target_path = model.modules().module(invocation.module).path.clone();
+                    let def_path = model.modules().module(def_module).path.clone();
+                    let hygienized = super::hygiene::hygienize(
+                        model,
+                        def_module,
+                        invocation.module,
+                        invocation.annotation_span.start,
+                        invocation.module_level,
+                        &rendered.text,
+                    );
+                    if invocation.module != def_module {
+                        let specifier = super::hygiene::relative_specifier(&target_path, &def_path);
+                        for (symbol, alias) in &hygienized.free_refs {
+                            let name = &model.symbols().symbol(*symbol).name;
+                            synthetic_exports
+                                .entry(def_path.clone())
+                                .or_default()
+                                .push(format!("export {{ {name} as {alias} }};"));
+                            synthetic_imports
+                                .entry(target_path.clone())
+                                .or_default()
+                                .push(format!("import {{ {alias} }} from \"{specifier}\";"));
+                        }
+                    } else {
+                        for (symbol, alias) in &hygienized.free_refs {
+                            let name = &model.symbols().symbol(*symbol).name;
+                            synthetic_locals
+                                .entry(target_path.clone())
+                                .or_default()
+                                .push(format!("const {alias} = {name};"));
+                        }
+                    }
                     let replacement =
-                        with_remaining_prefix(rendered.text, &invocation.remaining_prefix);
+                        with_remaining_prefix(hygienized.text, &invocation.remaining_prefix);
                     edits.push(SourceEdit {
                         path,
                         start: invocation.rewrite_start,
@@ -487,7 +544,50 @@ pub(crate) fn evaluate_invocations(
             }
         }
     }
+    for (path, mut lines) in synthetic_locals {
+        lines.sort();
+        lines.dedup();
+        edits.push(SourceEdit {
+            path,
+            start: 0,
+            end: 0,
+            replacement: format!("{}\n", lines.join("\n")),
+        });
+    }
+    for (path, mut lines) in synthetic_imports {
+        lines.sort();
+        lines.dedup();
+        if let Some(text) = module_texts_for_edit(model, &path) {
+            edits.push(SourceEdit {
+                path,
+                start: 0,
+                end: 0,
+                replacement: format!("{}\n", lines.join("\n")),
+            });
+            let _ = text;
+        }
+    }
+    for (path, mut lines) in synthetic_exports {
+        lines.sort();
+        lines.dedup();
+        if let Some(text) = module_texts_for_edit(model, &path) {
+            edits.push(SourceEdit {
+                path,
+                start: text.len() as u32,
+                end: text.len() as u32,
+                replacement: format!("\n{}\n", lines.join("\n")),
+            });
+        }
+    }
     edits
+}
+
+fn module_texts_for_edit<'a>(model: &'a SemanticModel, path: &str) -> Option<&'a str> {
+    model
+        .modules()
+        .iter()
+        .find(|module| module.path == path)
+        .map(|module| model.sources().get(module.source_id).text())
 }
 
 fn removal_edit(invocation: &MacroInvocation, path: String) -> SourceEdit {

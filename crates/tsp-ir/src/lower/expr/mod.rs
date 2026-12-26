@@ -207,10 +207,14 @@ impl Lowerer<'_> {
         for part in &quote.parts {
             match part {
                 QuotePart::Raw(raw_span) => {
+                    let raw = self.source_text(raw_span);
                     args.push(CoreExpr {
-                        kind: CoreExprKind::Const(CoreConst::String(
-                            self.source_text(raw_span).to_string(),
-                        )),
+                        kind: CoreExprKind::Const(CoreConst::String(format!(
+                            "{}{}{}",
+                            crate::expand::hygiene::RAW_START,
+                            raw,
+                            crate::expand::hygiene::RAW_END
+                        ))),
                         ty: string_ty,
                         span: *raw_span,
                     });

@@ -18,7 +18,10 @@ impl Evaluator<'_> {
             "__tsp_quote_spread" => Ok(quote_spread(
                 args.into_iter().next().unwrap_or(RuntimeValue::Undefined),
             )),
-            "__tsp_quote" => Ok(quote_fragment(render_quote(&args))),
+            "__tsp_quote" => {
+                let rendered = render_quote(&args, self.macro_host.is_some());
+                Ok(quote_fragment(rendered))
+            }
             "useMacroContext" => self.use_macro_context(),
             other => Err(Signal::Error(EvalError::Trap(format!(
                 "unknown std/ast builtin `{other}`"
@@ -251,10 +254,26 @@ fn quote_fragment(text: String) -> RuntimeValue {
     object
 }
 
-fn render_quote(parts: &[RuntimeValue]) -> String {
+fn render_quote(parts: &[RuntimeValue], mark_parts: bool) -> String {
     let mut rendered = String::new();
     for part in parts {
-        rendered.push_str(&render_quote_part(part));
+        let text = render_quote_part(part);
+        if !mark_parts {
+            rendered.push_str(&text);
+            continue;
+        }
+        if let Some(raw) = text
+            .strip_prefix(crate::expand::hygiene::RAW_START)
+            .and_then(|text| text.strip_suffix(crate::expand::hygiene::RAW_END))
+        {
+            rendered.push_str(crate::expand::hygiene::RAW_START.encode_utf8(&mut [0; 4]));
+            rendered.push_str(raw);
+            rendered.push_str(crate::expand::hygiene::RAW_END.encode_utf8(&mut [0; 4]));
+        } else {
+            rendered.push_str(crate::expand::hygiene::SPLICE_START.encode_utf8(&mut [0; 4]));
+            rendered.push_str(&text);
+            rendered.push_str(crate::expand::hygiene::SPLICE_END.encode_utf8(&mut [0; 4]));
+        }
     }
     rendered
 }

@@ -8,7 +8,10 @@ use crate::target::CompilationTarget;
 use crate::ty::lower::TypeEnv;
 use crate::ty::{build_type_world, TypeWorld};
 use crate::NameAnalysis;
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 use tsp_syntax::ast::ModuleItem;
 
 /// Loads `entry` and every referenced module through `fs`, then type-checks
@@ -155,6 +158,8 @@ impl<'a> TypeChecker<'a> {
             in_trailing_closure: false,
             match_arm_depth: 0,
             generator_return_types: HashMap::new(),
+            narrowed_types: HashMap::new(),
+            narrowing_mutations: HashSet::new(),
         }
     }
 

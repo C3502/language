@@ -26,6 +26,8 @@ impl<'a> TypeChecker<'a> {
 
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = false;
+        let saved_narrowed = self.narrowed_snapshot();
+        self.narrowed_types.clear();
 
         let outer_env = self.current_env_cloned();
         let (type_params, params) = match &arrow.params {
@@ -237,6 +239,7 @@ impl<'a> TypeChecker<'a> {
         self.pop_locals();
         self.pop_env();
         self.in_trailing_closure = saved_trailing;
+        self.restore_narrowed(&saved_narrowed);
 
         let callable = CallableType {
             is_constructor: false,
@@ -263,6 +266,8 @@ impl<'a> TypeChecker<'a> {
     ) -> TypeId {
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = false;
+        let saved_narrowed = self.narrowed_snapshot();
+        self.narrowed_types.clear();
         let saved_classes = std::mem::take(&mut self.classes);
         let outer_env = self.current_env_cloned();
         let scope = if generator.type_params.is_empty() {
@@ -311,6 +316,7 @@ impl<'a> TypeChecker<'a> {
         self.pop_env();
         self.classes = saved_classes;
         self.in_trailing_closure = saved_trailing;
+        self.restore_narrowed(&saved_narrowed);
         let type_params = generator
             .type_params
             .iter()

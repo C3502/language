@@ -92,14 +92,30 @@ impl<'a> TypeChecker<'a> {
             StmtKind::TypeAlias(_) => {}
             StmtKind::If(if_stmt) => self.check_if_statement(if_stmt),
             StmtKind::While(while_stmt) => {
-                self.check_condition(&while_stmt.condition);
+                let (facts, _) = self.check_condition(&while_stmt.condition);
                 let before = self.initialized_snapshot();
+                let narrow_before = self.narrowed_snapshot();
+                let mutations_before = self.narrowing_mutations.clone();
+                self.apply_narrowed(&facts);
                 self.check_scoped_statement(&while_stmt.body);
                 self.restore_initialized(&before);
+                let mutated: Vec<_> = self
+                    .narrowing_mutations
+                    .difference(&mutations_before)
+                    .copied()
+                    .collect();
+                self.restore_narrowed(&narrow_before);
+                self.narrowing_mutations = mutations_before
+                    .into_iter()
+                    .chain(mutated.iter().copied())
+                    .collect();
+                for symbol in mutated {
+                    self.narrowed_types.remove(&symbol);
+                }
             }
             StmtKind::DoWhile(do_while) => {
                 self.check_scoped_statement(&do_while.body);
-                self.check_condition(&do_while.condition);
+                let _ = self.check_condition(&do_while.condition);
             }
             StmtKind::For(for_stmt) => self.check_for_statement(for_stmt),
             StmtKind::ForIn(for_in) => self.check_for_in_statement(for_in),

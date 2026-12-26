@@ -12,6 +12,7 @@ use tsp_sema::{CompilationTarget, MemoryFs, ModuleSource, SemanticModel, SymbolK
 use self::rewrite::{collect_invocations, evaluate_invocations, SourceEdit};
 
 mod ast_bridge;
+pub(crate) mod hygiene;
 mod rewrite;
 
 pub use ast_bridge::render_macro_result;

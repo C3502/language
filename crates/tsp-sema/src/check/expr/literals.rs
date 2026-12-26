@@ -130,7 +130,11 @@ impl<'a> TypeChecker<'a> {
                         ident.span,
                     );
                 }
-                return binding.ty;
+                return self
+                    .narrowed_types
+                    .get(&symbol)
+                    .copied()
+                    .unwrap_or(binding.ty);
             }
         }
         if let Some(binding) = self.lookup_local(&ident.name) {
@@ -141,7 +145,10 @@ impl<'a> TypeChecker<'a> {
                     ident.span,
                 );
             }
-            return binding.ty;
+            return binding
+                .symbol
+                .and_then(|symbol| self.narrowed_types.get(&symbol).copied())
+                .unwrap_or(binding.ty);
         }
         let Some(symbol) = symbol else {
             return TypeId::UNKNOWN;
