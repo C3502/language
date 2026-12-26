@@ -69,12 +69,22 @@ impl JsEmitter<'_> {
         self.scopes.push(scope);
     }
 
+    /// Pops the innermost scope, never removing the synthetic root scope.
     pub(crate) fn pop_scope(&mut self) {
-        self.scopes.pop();
+        if self.scopes.len() > 1 {
+            self.scopes.pop();
+        }
     }
 
+    /// Returns the innermost scope, reinstating a root scope if the stack was
+    /// emptied externally.
     pub(crate) fn current_scope_mut(&mut self) -> &mut LocalScope {
-        self.scopes.last_mut().expect("scope stack is never empty")
+        if self.scopes.is_empty() {
+            let scope = LocalScope::top_level(&self.names, None);
+            self.scopes.push(scope);
+        }
+        let index = self.scopes.len().saturating_sub(1);
+        &mut self.scopes[index]
     }
 
     /// The class that owns the innermost constructor, method, or static block.
@@ -101,7 +111,7 @@ impl JsEmitter<'_> {
 
     /// Declares `id` in the innermost scope and returns its unique JS name.
     pub(crate) fn declare_local(&mut self, id: LocalId, hint: &str) -> String {
-        let scope = self.scopes.last_mut().expect("scope stack is never empty");
+        let scope = self.current_scope_mut();
         if let Some(name) = scope.locals.get(&id) {
             return name.clone();
         }
@@ -330,7 +340,9 @@ impl JsEmitter<'_> {
 
     fn break_or_continue(&self, target: Option<LoopId>, is_break: bool) -> String {
         let keyword = if is_break { "break" } else { "continue" };
-        let scope = self.scopes.last().expect("scope stack is never empty");
+        let Some(scope) = self.scopes.last() else {
+            return format!("{keyword};");
+        };
         let loop_target = match target {
             Some(id) => scope
                 .loops
@@ -369,10 +381,7 @@ impl JsEmitter<'_> {
         if has_catch {
             let catch_name = match catch_local {
                 Some((local, name)) => self.declare_local(*local, name),
-                None => {
-                    let scope = self.scopes.last_mut().expect("scope stack is never empty");
-                    scope.allocator.allocate("error")
-                }
+                None => self.current_scope_mut().allocator.allocate("error"),
             };
             self.line(&format!("}} catch ({catch_name}) {{"));
             self.indent();

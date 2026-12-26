@@ -9,6 +9,8 @@ export default naily({
     '**/dist/**',
     '**/server/**',
     '**/target/**',
+    // Embedded JS runtime fragments (included via `include_str!`), not modules.
+    'crates/tsp-backend-js/runtime/**',
     '**/*.d.ts',
     '**/*.d.cts',
     '**/*.node',

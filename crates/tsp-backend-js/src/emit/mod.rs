@@ -80,6 +80,12 @@ impl<'a> JsEmitter<'a> {
             }
         }
 
+        // The root scope is never popped; every declaration body pushes its
+        // own scope on top of it. Keeping it present from the start makes
+        // scope lookups total for the lifetime of the emitter.
+        let mut scopes = Vec::with_capacity(8);
+        scopes.push(stmt::LocalScope::top_level(&names, None));
+
         Self {
             program,
             out: String::new(),
@@ -88,7 +94,7 @@ impl<'a> JsEmitter<'a> {
             interface_ids,
             method_owners,
             module_order,
-            scopes: Vec::new(),
+            scopes,
             assigned_locals: HashSet::new(),
             current_is_constructor: false,
         }

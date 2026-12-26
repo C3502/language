@@ -15,6 +15,8 @@ pub struct ImportDeclaration {
     pub is_type_only: bool,
     pub clause: Option<ImportClause>,
     pub source: String,
+    /// Exact span of the module specifier string literal token, when present.
+    pub source_span: Option<Span>,
     pub span: Span,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub struct ExportDeclaration {
     pub annotations: Vec<Annotation>,
     pub is_type_only: bool,
     pub kind: ExportKind,
+    /// Exact span of the `from` module specifier string literal token, when present.
+    pub source_span: Option<Span>,
     pub span: Span,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]

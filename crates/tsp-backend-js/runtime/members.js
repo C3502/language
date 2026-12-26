@@ -1,0 +1,123 @@
+// ----- Member access, method binding, and indexing -----
+
+const __tsp_member_cache = new WeakMap();
+const __tsp_field_state = new WeakMap();
+
+function __tsp_cache_table(object) {
+  let table = __tsp_member_cache.get(object);
+  if (!table) {
+    table = new Map();
+    __tsp_member_cache.set(object, table);
+  }
+  return table;
+}
+
+function __tsp_bind(object, key) {
+  if (object === null || object === undefined) {
+    __tsp_trap(`cannot read method "${String(key)}" of ${object}`);
+  }
+  if (typeof object !== "object" && typeof object !== "function") {
+    const method = object[key];
+    if (typeof method !== "function") __tsp_trap(`member "${String(key)}" is not a method`);
+    return method.bind(object);
+  }
+  const table = __tsp_cache_table(object);
+  if (!table.has(key)) {
+    const method = object[key];
+    if (typeof method !== "function") __tsp_trap(`member "${String(key)}" is not a method`);
+    table.set(key, method.bind(object));
+  }
+  return table.get(key);
+}
+
+function __tsp_cache_computed(object, key, factory) {
+  const table = __tsp_cache_table(object);
+  if (!table.has(key)) table.set(key, factory());
+  return table.get(key);
+}
+
+function __tsp_member_set(object, key, value) {
+  if (object === null || object === undefined) {
+    __tsp_trap(`cannot set member "${String(key)}" of ${object}`);
+  }
+  if (object instanceof RegExp && key === "lastIndex") {
+    object.lastIndex = __tsp_int_count(value, "lastIndex");
+    return value;
+  }
+  if (typeof object === "object" || typeof object === "function") {
+    const hasOwn = Object.prototype.hasOwnProperty.call(object, key);
+    if (!hasOwn) {
+      const setter = object["set_" + String(key)];
+      if (typeof setter === "function") {
+        setter.call(object, value);
+        const table = __tsp_member_cache.get(object);
+        if (table) table.delete(key);
+        return value;
+      }
+    }
+  }
+  object[key] = value;
+  if (typeof object === "object" || typeof object === "function") {
+    const table = __tsp_member_cache.get(object);
+    if (table) table.delete(key);
+  }
+  return value;
+}
+
+function __tsp_int_count(value, label) {
+  if (typeof value === "bigint") {
+    const number = Number(value);
+    if (!Number.isSafeInteger(number)) __tsp_trap(`${label} is out of range`);
+    return number;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return value;
+    return Math.trunc(value);
+  }
+  if (typeof value === "boolean") return value ? 1 : 0;
+  if (typeof value === "string") {
+    const parsed = Number(value);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  __tsp_trap(`${label} must be an Int`);
+}
+
+function __tsp_optional_int(value, label) {
+  return value === undefined ? undefined : __tsp_int_count(value, label);
+}
+
+function __tsp_index_get(object, index) {
+  if (object === null || object === undefined) __tsp_trap("cannot index null or undefined");
+  if (Array.isArray(object) || typeof object === "string") {
+    const position = __tsp_int_count(index, "index");
+    if (position < 0 || position >= object.length) {
+      __tsp_trap(`index out of bounds: ${position} (length ${object.length})`);
+    }
+    return object[position];
+  }
+  if (typeof object.get === "function") return object.get(index);
+  __tsp_trap("value is not indexable");
+}
+
+function __tsp_index_get_optional(object, index) {
+  if (object === null || object === undefined) return undefined;
+  return __tsp_index_get(object, index);
+}
+
+function __tsp_index_set(object, index, value) {
+  if (object === null || object === undefined) __tsp_trap("cannot index null or undefined");
+  if (Array.isArray(object)) {
+    const position = __tsp_int_count(index, "index");
+    if (position < 0 || position >= object.length) {
+      __tsp_trap(`index out of bounds: ${position} (length ${object.length})`);
+    }
+    object[position] = value;
+    return value;
+  }
+  if (typeof object.set === "function") {
+    object.set(index, value);
+    return value;
+  }
+  __tsp_trap("value is not indexable");
+}
+

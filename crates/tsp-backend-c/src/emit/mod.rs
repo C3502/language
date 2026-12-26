@@ -40,6 +40,15 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
         include_str!("../../runtime/tsp_generator.c"),
     ),
     ("tsp_promise.c", include_str!("../../runtime/tsp_promise.c")),
+    ("tsp_error.c", include_str!("../../runtime/tsp_error.c")),
+    (
+        "tsp_std_parse.c",
+        include_str!("../../runtime/tsp_std_parse.c"),
+    ),
+    (
+        "tsp_std_string.c",
+        include_str!("../../runtime/tsp_std_string.c"),
+    ),
     ("tsp_std.c", include_str!("../../runtime/tsp_std.c")),
     ("tsp_json.c", include_str!("../../runtime/tsp_json.c")),
     ("tsp_math.c", include_str!("../../runtime/tsp_math.c")),

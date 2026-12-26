@@ -582,8 +582,15 @@ TspValue tsp_date_method(TspValue receiver, const char *name, uint32_t argc,
                          TspValue *args);
 void tsp_date_format_iso(double milliseconds, char *out, size_t capacity);
 
-/* Standard library error construction and JSON support. */
+/* Standard library error construction, string helpers, and JSON support. */
 TspValue tsp_std_error_new(const char *name, const char *message);
+TspValue tsp_std_error_create(uint32_t argc, TspValue *args);
+TspValue tsp_std_int_parse(uint32_t argc, TspValue *args);
+TspValue tsp_std_float_parse(uint32_t argc, TspValue *args);
+TspValue tsp_std_string_from_char_codes(uint32_t argc, TspValue *args);
+TspValue tsp_std_string_from_code_points(uint32_t argc, TspValue *args);
+TspValue tsp_std_string_method(TspValue object, const char *name,
+                               uint32_t argc, TspValue *args);
 TspValue tsp_call_json_builtin(const char *name, uint32_t argc, TspValue *args);
 void tsp_format_ecmascript_double(double value, char *buf, size_t capacity);
 

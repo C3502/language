@@ -21,6 +21,7 @@ impl Parser<'_> {
             });
         self.bump();
         if self.at(TokenKind::StringLiteral) {
+            let source_span = self.current().span;
             let source = self.parse_string_literal_raw();
             let end = self.prev_end();
             self.expect_eos();
@@ -29,6 +30,7 @@ impl Parser<'_> {
                 is_type_only: false,
                 clause: None,
                 source,
+                source_span: Some(source_span),
                 span: Span::new(self.source, start, end),
             };
         }
@@ -38,6 +40,9 @@ impl Parser<'_> {
         }
         let clause = self.parse_import_clause();
         self.expect_keyword(Keyword::From, "`from`");
+        let source_span = self
+            .at(TokenKind::StringLiteral)
+            .then(|| self.current().span);
         let source = self.parse_string_literal_raw();
         let end = self.prev_end();
         self.expect_eos();
@@ -46,6 +51,7 @@ impl Parser<'_> {
             is_type_only,
             clause: Some(clause),
             source,
+            source_span,
             span: Span::new(self.source, start, end),
         }
     }
@@ -138,6 +144,7 @@ impl Parser<'_> {
         is_type_only: bool,
         start: u32,
     ) -> ExportDeclaration {
+        let mut source_span = None;
         let kind = if self.eat(TokenKind::Star) {
             let alias = if self.eat_keyword(Keyword::As) {
                 Some(self.expect_identifier("after `as`"))
@@ -145,6 +152,9 @@ impl Parser<'_> {
                 None
             };
             self.expect_keyword(Keyword::From, "`from`");
+            source_span = self
+                .at(TokenKind::StringLiteral)
+                .then(|| self.current().span);
             let source = self.parse_string_literal_raw();
             ExportKind::All(alias, source)
         } else if self.at(TokenKind::LeftBrace) {
@@ -155,6 +165,9 @@ impl Parser<'_> {
                 Parser::parse_import_specifier,
             );
             let source = if self.eat_keyword(Keyword::From) {
+                source_span = self
+                    .at(TokenKind::StringLiteral)
+                    .then(|| self.current().span);
                 Some(self.parse_string_literal_raw())
             } else {
                 None
@@ -173,6 +186,7 @@ impl Parser<'_> {
             annotations,
             is_type_only,
             kind,
+            source_span,
             span: Span::new(self.source, start, end),
         }
     }

@@ -82,7 +82,14 @@ impl LineIndex {
             .partition_point(|&start| start as usize <= offset)
             .saturating_sub(1);
         let line_start = self.line_starts[line] as usize;
-        let character = text[line_start..offset].encode_utf16().count() as u32;
+        let prefix = &text[line_start..offset];
+        // ASCII is a single UTF-16 code unit per byte, so the common case is a
+        // subtraction rather than a UTF-16 re-encoding pass over the prefix.
+        let character = if prefix.is_ascii() {
+            prefix.len() as u32
+        } else {
+            prefix.encode_utf16().count() as u32
+        };
         Position::new(line as u32, character)
     }
 
@@ -92,6 +99,15 @@ impl LineIndex {
             return text.len() as u32;
         };
         let line_start = line_start as usize;
+        let line_end = self
+            .line_starts
+            .get(position.line as usize + 1)
+            .map_or(text.len(), |&next| (next as usize).saturating_sub(1));
+        let line = &text[line_start..line_end];
+        if line.is_ascii() {
+            let character = (position.character as usize).min(line.len());
+            return (line_start + character) as u32;
+        }
         let mut utf16 = 0u32;
         for (index, ch) in text[line_start..].char_indices() {
             if ch == '\n' || utf16 >= position.character {
@@ -304,6 +320,21 @@ mod tests {
         assert_eq!(index.position(text, 2), Position::new(0, 1));
         assert_eq!(index.position(text, 3), Position::new(0, 1));
         assert_eq!(index.position(text, 4), Position::new(0, 2));
+    }
+
+    #[test]
+    fn ascii_fast_paths_match_utf16_conversion_on_ascii_lines() {
+        let text = "let a = 1;\nconst longAsciiLine = \"value\";\n";
+        let index = LineIndex::new(text);
+        for (offset, _) in text.char_indices().step_by(3) {
+            let position = index.position(text, offset as u32);
+            let line_start = text[..offset].rfind('\n').map_or(0, |index| index + 1);
+            assert_eq!(position.character as usize, offset - line_start);
+            assert_eq!(index.offset(text, position), offset as u32);
+        }
+        // Positions past the end of an ASCII line clamp to the line end.
+        assert_eq!(index.offset(text, Position::new(0, 999)), 10);
+        assert_eq!(index.offset(text, Position::new(99, 0)), text.len() as u32);
     }
 
     #[test]

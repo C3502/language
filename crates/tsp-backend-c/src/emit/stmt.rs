@@ -167,31 +167,28 @@ impl CEmitter<'_> {
                     _ => None,
                 });
         if let Some(try_index) = try_index {
-            let (label, in_catch) = match &mut self.frames[try_index] {
-                ControlFrame::Try {
-                    finally_label,
-                    check_label,
-                    ctrl_used,
-                    check_used,
-                    in_catch,
-                } => {
-                    if *in_catch {
-                        *ctrl_used = true;
-                        (finally_label.clone(), true)
-                    } else {
-                        *check_used = true;
-                        (check_label.clone(), false)
-                    }
-                }
-                _ => unreachable!(),
-            };
-            let _ = in_catch;
-            self.line("if (tsp_error_pending()) {");
-            self.indent += 1;
-            self.line(&format!("goto {label};"));
-            self.indent -= 1;
-            self.line("}");
-            return;
+            if let ControlFrame::Try {
+                finally_label,
+                check_label,
+                ctrl_used,
+                check_used,
+                in_catch,
+            } = &mut self.frames[try_index]
+            {
+                let label = if *in_catch {
+                    *ctrl_used = true;
+                    finally_label.clone()
+                } else {
+                    *check_used = true;
+                    check_label.clone()
+                };
+                self.line("if (tsp_error_pending()) {");
+                self.indent += 1;
+                self.line(&format!("goto {label};"));
+                self.indent -= 1;
+                self.line("}");
+                return;
+            }
         }
         self.line("if (tsp_error_pending()) {");
         self.indent += 1;
@@ -228,18 +225,18 @@ impl CEmitter<'_> {
                     ControlFrame::Try { .. } => Some(index),
                     _ => None,
                 });
-        if let Some(try_index) = try_index {
-            let finally_label = match &mut self.frames[try_index] {
-                ControlFrame::Try {
-                    finally_label,
-                    ctrl_used,
-                    ..
-                } => {
-                    *ctrl_used = true;
-                    finally_label.clone()
-                }
-                _ => unreachable!(),
-            };
+        let finally_label = try_index.and_then(|try_index| match &mut self.frames[try_index] {
+            ControlFrame::Try {
+                finally_label,
+                ctrl_used,
+                ..
+            } => {
+                *ctrl_used = true;
+                Some(finally_label.clone())
+            }
+            _ => None,
+        });
+        if let Some(finally_label) = finally_label {
             match value_temp {
                 Some(temp) => {
                     self.line(&format!("slots[{control_slot}] = slots[{temp}];"));
@@ -283,25 +280,23 @@ impl CEmitter<'_> {
     }
 
     fn emit_loop_control(&mut self, target: Option<LoopId>, is_break: bool) {
-        let loop_index =
+        let Some((loop_index, loop_uid)) =
             self.frames
                 .iter()
                 .enumerate()
                 .rev()
                 .find_map(|(index, frame)| match frame {
-                    ControlFrame::Loop { id, .. } if target.is_none() || target == Some(*id) => {
-                        Some(index)
+                    ControlFrame::Loop { id, uid, .. }
+                        if target.is_none() || target == Some(*id) =>
+                    {
+                        Some((index, *uid))
                     }
                     _ => None,
-                });
-        let Some(loop_index) = loop_index else {
+                })
+        else {
             let what = if is_break { "break" } else { "continue" };
             self.line(&format!("tsp_trap(\"{what} outside loop\");"));
             return;
-        };
-        let loop_uid = match &self.frames[loop_index] {
-            ControlFrame::Loop { uid, .. } => *uid,
-            _ => unreachable!(),
         };
         let try_index = self
             .frames
@@ -315,18 +310,18 @@ impl CEmitter<'_> {
                     None
                 }
             });
-        if let Some(try_index) = try_index {
-            let finally_label = match &mut self.frames[try_index] {
-                ControlFrame::Try {
-                    finally_label,
-                    ctrl_used,
-                    ..
-                } => {
-                    *ctrl_used = true;
-                    finally_label.clone()
-                }
-                _ => unreachable!(),
-            };
+        let finally_label = try_index.and_then(|try_index| match &mut self.frames[try_index] {
+            ControlFrame::Try {
+                finally_label,
+                ctrl_used,
+                ..
+            } => {
+                *ctrl_used = true;
+                Some(finally_label.clone())
+            }
+            _ => None,
+        });
+        if let Some(finally_label) = finally_label {
             let ctrl = if is_break { 2 } else { 3 };
             self.needs_ctrl = true;
             self.needs_ctrl_loop = true;
@@ -335,27 +330,31 @@ impl CEmitter<'_> {
             self.line(&format!("{ctrl_var} = {ctrl};"));
             self.line(&format!("{ctrl_loop_var} = {loop_uid}u;"));
             self.line(&format!("goto {finally_label};"));
-        } else {
-            let label = match &mut self.frames[loop_index] {
-                ControlFrame::Loop {
-                    break_label,
-                    continue_label,
-                    break_used,
-                    continue_used,
-                    ..
-                } => {
-                    if is_break {
-                        *break_used = true;
-                        break_label.clone()
-                    } else {
-                        *continue_used = true;
-                        continue_label.clone()
-                    }
-                }
-                _ => unreachable!(),
-            };
-            self.line(&format!("goto {label};"));
+            return;
         }
+        let label = match self.frames.get_mut(loop_index) {
+            Some(ControlFrame::Loop {
+                break_label,
+                continue_label,
+                break_used,
+                continue_used,
+                ..
+            }) => {
+                if is_break {
+                    *break_used = true;
+                    break_label.clone()
+                } else {
+                    *continue_used = true;
+                    continue_label.clone()
+                }
+            }
+            _ => {
+                let what = if is_break { "break" } else { "continue" };
+                self.line(&format!("tsp_trap(\"{what} outside loop\");"));
+                return;
+            }
+        };
+        self.line(&format!("goto {label};"));
     }
 
     fn emit_loop(
@@ -400,14 +399,13 @@ impl CEmitter<'_> {
             }
         });
 
-        let frame = self.frames.pop().expect("loop frame must be present");
-        let (break_used, continue_used) = match frame {
-            ControlFrame::Loop {
+        let (break_used, continue_used) = match self.frames.pop() {
+            Some(ControlFrame::Loop {
                 break_used,
                 continue_used,
                 ..
-            } => (break_used, continue_used),
-            _ => unreachable!(),
+            }) => (break_used, continue_used),
+            _ => (false, false),
         };
 
         self.line(&format!("{cond_label}: ;"));
@@ -498,10 +496,9 @@ impl CEmitter<'_> {
         self.indent -= 1;
         self.line("}");
 
-        let frame = self.frames.pop().expect("try frame must be present");
-        let ctrl_used = match frame {
-            ControlFrame::Try { ctrl_used, .. } => ctrl_used,
-            _ => unreachable!(),
+        let ctrl_used = match self.frames.pop() {
+            Some(ControlFrame::Try { ctrl_used, .. }) => ctrl_used,
+            _ => false,
         };
         if ctrl_used {
             self.line(&format!("{finally_label}: ;"));
@@ -632,25 +629,25 @@ impl CEmitter<'_> {
                     self.line(&format!("{ctrl_loop_var} = {uid}u;"));
                     self.line(&format!("goto {outer_label};"));
                 } else {
-                    let label = match &mut self.frames[*loop_index] {
-                        ControlFrame::Loop {
-                            break_label,
-                            continue_label,
-                            break_used,
-                            continue_used,
-                            ..
-                        } => {
-                            if is_break {
-                                *break_used = true;
-                                break_label.clone()
-                            } else {
-                                *continue_used = true;
-                                continue_label.clone()
-                            }
-                        }
-                        _ => unreachable!(),
-                    };
-                    self.line(&format!("goto {label};"));
+                    if let Some(ControlFrame::Loop {
+                        break_label,
+                        continue_label,
+                        break_used,
+                        continue_used,
+                        ..
+                    }) = self.frames.get_mut(*loop_index)
+                    {
+                        let label = if is_break {
+                            *break_used = true;
+                            break_label.clone()
+                        } else {
+                            *continue_used = true;
+                            continue_label.clone()
+                        };
+                        self.line(&format!("goto {label};"));
+                    } else {
+                        self.line("tsp_trap(\"unresolved loop control target\");");
+                    }
                 }
                 self.indent -= 1;
                 self.line("}");

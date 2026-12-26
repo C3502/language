@@ -300,7 +300,8 @@ impl CEmitter<'_> {
             CoreBinaryOp::Gt => format!("tsp_gt(slots[{left_temp}], slots[{right_temp}])"),
             CoreBinaryOp::Ge => format!("tsp_ge(slots[{left_temp}], slots[{right_temp}])"),
             CoreBinaryOp::LogicalAnd | CoreBinaryOp::LogicalOr | CoreBinaryOp::NullishCoalesce => {
-                unreachable!("handled above")
+                // The three short-circuiting operators return early above.
+                String::from("tsp_undefined()")
             }
         };
         self.line(&format!("slots[{dest}] = {expression};"));

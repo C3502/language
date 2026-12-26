@@ -3,24 +3,33 @@
 //! Hover and go-to-definition need AST context that the semantic model does
 //! not retain: parameter names, generic bounds, declaration spans for JSDoc
 //! extraction, module specifier strings, and the enclosing call/member site
-//! of a cursor. [`ModuleIndex`] walks a [`SourceFile`] once and records those
+//! of a cursor. [`ModuleIndex`] walks a parsed `SourceFile` once and records those
 //! facts as borrowed references, avoiding any duplicate parsing.
+//!
+//! The module is split by concern: [`cache`] owns the AST-lifetime wrapper
+//! and per-document cache, [`queries`] answers cursor-oriented lookups, and
+//! [`spans`] holds the shared span/display helpers. The compact submodules
+//! `decl`, `items`, `walker`, `types`, and `ref_sites` fill the index.
 
+mod cache;
 mod decl;
 mod items;
+mod queries;
 mod ref_sites;
+mod spans;
 mod types;
 mod walker;
 
-use std::collections::HashMap;
-use std::ops::Deref;
-use std::sync::{Arc, Mutex};
+pub use cache::{ModuleIndexCache, OwnedModuleIndex};
+pub use spans::span_contains;
 
-use tsp_diagnostics::{SourceId, Span};
+pub(super) use spans::{binding_idents, type_parameter_display};
+
+use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
     BindingPattern, ClassDeclaration, ClassMember, EnumDeclaration, Expr, FunctionDeclaration,
     Ident, ImportSpecifier, InterfaceDeclaration, InterfaceMember, MacroDeclaration,
-    NamespaceDeclaration, NodeId, Parameter, SourceFile, TypeDeclaration, TypeNode, TypeParameter,
+    NamespaceDeclaration, NodeId, Parameter, TypeDeclaration, TypeNode, TypeParameter,
     VariableKind,
 };
 
@@ -250,325 +259,13 @@ pub struct ModuleIndex<'a> {
     pub write_spans: Vec<Span>,
 }
 
-/// Owned wrapper around a [`ModuleIndex`] that keeps the parsed
-/// [`SourceFile`] it borrows from alive for as long as the index exists.
-pub struct OwnedModuleIndex {
-    // Drop order matters: `index` borrows from `_ast` and drops first.
-    index: ModuleIndex<'static>,
-    _ast: Arc<SourceFile>,
-}
-
-impl OwnedModuleIndex {
-    fn build(ast: Arc<SourceFile>) -> Self {
-        // SAFETY: `_ast` owns the `Arc<SourceFile>` allocation for the whole
-        // lifetime of the returned value. The allocation is immutable and
-        // address-stable, and the `index` field is dropped before `_ast`, so
-        // every reference stored in `index` stays valid while it is alive.
-        let source: &'static SourceFile = unsafe { &*Arc::as_ptr(&ast) };
-        Self {
-            index: ModuleIndex::build(source),
-            _ast: ast,
-        }
-    }
-}
-
-impl Deref for OwnedModuleIndex {
-    type Target = ModuleIndex<'static>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.index
-    }
-}
-
-/// Cache of syntax indexes keyed by the identity of the parsed AST.
-///
-/// A cache can be shared across requests (the workspace keeps one per open
-/// document) because entries are keyed by the `Arc<SourceFile>` allocation
-/// pointer and own a cloned `Arc` keep-alive. Rebuilding a semantic model
-/// produces fresh allocations, so stale entries are never reused by mistake.
-pub struct ModuleIndexCache {
-    entries: Mutex<HashMap<usize, Arc<OwnedModuleIndex>>>,
-}
-
-impl Default for ModuleIndexCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ModuleIndexCache {
-    /// Creates an empty index cache.
-    pub fn new() -> Self {
-        Self {
-            entries: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Returns the cached index for `ast`, building it once per AST.
-    pub fn get(&self, _source_id: SourceId, ast: &Arc<SourceFile>) -> Arc<OwnedModuleIndex> {
-        let key = Arc::as_ptr(ast) as usize;
-        {
-            let entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if let Some(index) = entries.get(&key) {
-                return Arc::clone(index);
-            }
-        }
-        let index = Arc::new(OwnedModuleIndex::build(Arc::clone(ast)));
-        self.entries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(key, Arc::clone(&index));
-        index
-    }
-
-    /// Returns the number of cached indexes.
-    pub fn len(&self) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .len()
-    }
-
-    /// Returns whether the cache contains no indexes.
-    pub fn is_empty(&self) -> bool {
-        self.entries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .is_empty()
-    }
-}
-
-impl<'a> ModuleIndex<'a> {
-    /// Builds an index for `ast`.
-    pub fn build(ast: &'a SourceFile) -> Self {
-        walker::walk_module(ast)
-    }
-
-    /// Returns the innermost declaration whose name span contains `offset`.
-    pub fn decl_at(&self, offset: u32) -> Option<&DeclEntry<'a>> {
-        let mut best: Option<&DeclEntry<'a>> = None;
-        for entry in &self.decls {
-            if !span_contains(entry.name_span, offset) {
-                continue;
-            }
-            if best.is_none_or(|current| entry.name_span.len() < current.name_span.len()) {
-                best = Some(entry);
-            }
-        }
-        best
-    }
-
-    /// Finds the declaration entry matching a symbol's declaration span.
-    pub fn decl_by_span(&self, span: Span) -> Option<&DeclEntry<'a>> {
-        if let Some(entry) = self
-            .decls
-            .iter()
-            .find(|entry| entry.name_span.source == span.source && entry.name_span == span)
-        {
-            return Some(entry);
-        }
-        self.decls.iter().find(|entry| {
-            entry.full_span.source == span.source
-                && span_contains(entry.full_span, span.start)
-                && matches!(
-                    entry.kind,
-                    DeclKind::Variable { .. }
-                        | DeclKind::Parameter { .. }
-                        | DeclKind::PatternBinding { .. }
-                )
-        })
-    }
-
-    /// Returns the innermost member access whose property name contains `offset`.
-    pub fn member_at(&self, offset: u32) -> Option<&MemberSite<'a>> {
-        let mut best: Option<&MemberSite<'a>> = None;
-        for site in &self.members {
-            if !span_contains(site.property.span, offset) {
-                continue;
-            }
-            if best.is_none_or(|current| site.property.span.len() < current.property.span.len()) {
-                best = Some(site);
-            }
-        }
-        best
-    }
-
-    /// Returns the precise `this` keyword span containing `offset`, if any.
-    ///
-    /// Only AST keyword nodes (type and expression positions) are recorded, so
-    /// comments and string literals containing the word `this` never match.
-    pub fn this_span_at(&self, offset: u32) -> Option<Span> {
-        self.this_spans
-            .iter()
-            .copied()
-            .find(|span| span_contains(*span, offset))
-    }
-
-    /// Returns the precise `super` keyword span containing `offset`, if any.
-    ///
-    /// Only AST expression nodes are recorded, so comments and string
-    /// literals containing the word `super` never match.
-    pub fn super_span_at(&self, offset: u32) -> Option<Span> {
-        self.super_spans
-            .iter()
-            .copied()
-            .find(|span| span_contains(*span, offset))
-    }
-
-    /// Returns the innermost class or interface declaration containing `offset`.
-    pub fn enclosing_owner_at(&self, offset: u32) -> Option<EnclosingOwner<'a>> {
-        let mut best: Option<&DeclEntry<'a>> = None;
-        for entry in &self.decls {
-            if !matches!(entry.kind, DeclKind::Class(_) | DeclKind::Interface(_)) {
-                continue;
-            }
-            if !span_contains(entry.full_span, offset) {
-                continue;
-            }
-            if best.is_none_or(|current| entry.full_span.len() < current.full_span.len()) {
-                best = Some(entry);
-            }
-        }
-        let entry = best?;
-        let declaration = match &entry.kind {
-            DeclKind::Class(class) => EnclosingDeclaration::Class(class),
-            DeclKind::Interface(interface) => EnclosingDeclaration::Interface(interface),
-            _ => return None,
-        };
-        Some(EnclosingOwner {
-            name_span: entry.name_span,
-            full_span: entry.full_span,
-            declaration,
-        })
-    }
-
-    /// Returns the innermost call whose callee name contains `offset`.
-    pub fn call_at(&self, offset: u32) -> Option<&CallSite<'a>> {
-        let mut best: Option<(&CallSite<'a>, u32)> = None;
-        for site in &self.calls {
-            let target = callee_target_span(site.callee);
-            if !span_contains(target, offset) {
-                continue;
-            }
-            if best.is_none_or(|(_, len)| target.len() < len) {
-                best = Some((site, target.len()));
-            }
-        }
-        best.map(|(site, _)| site)
-    }
-
-    /// Returns the import specifier binding whose name or alias contains `offset`.
-    pub fn import_specifier_at(&self, offset: u32) -> Option<&ImportSite<'a>> {
-        for site in &self.imports {
-            if span_contains(site.specifier.name.span, offset) {
-                return Some(site);
-            }
-            if let Some(alias) = &site.specifier.alias {
-                if span_contains(alias.span, offset) {
-                    return Some(site);
-                }
-            }
-        }
-        None
-    }
-
-    /// Returns the module specifier string literal containing `offset`.
-    pub fn module_specifier_at(&self, offset: u32) -> Option<(&'a str, Span)> {
-        self.module_specifiers
-            .iter()
-            .copied()
-            .find(|(_, span)| span_contains(*span, offset))
-    }
-
-    /// Counts function overload declarations sharing `entry`'s name and owner.
-    pub fn function_overload_count(&self, entry: &DeclEntry<'a>) -> usize {
-        let count = self
-            .decls
-            .iter()
-            .filter(|other| {
-                matches!(other.kind, DeclKind::Function(_))
-                    && other.name == entry.name
-                    && other.owner.kind == entry.owner.kind
-                    && other.owner.name == entry.owner.name
-            })
-            .count();
-        count.max(1)
-    }
-}
-
-fn callee_target_span(callee: &Expr) -> Span {
-    match &callee.kind {
-        tsp_syntax::ast::ExprKind::Member { property, .. } => property.span,
-        tsp_syntax::ast::ExprKind::Ident(ident) => ident.span,
-        _ => callee.span,
-    }
-}
-
-/// Returns whether `offset` lies inside `span` (inclusive for empty spans).
-pub fn span_contains(span: Span, offset: u32) -> bool {
-    if span.is_empty() {
-        return offset == span.start;
-    }
-    span.start <= offset && offset < span.end
-}
-
-pub(super) fn module_specifier_span(decl_span: Span, source: &str) -> Option<Span> {
-    let len = source.len() as u32;
-    if len < 2 || decl_span.len() < len {
-        return None;
-    }
-    Some(Span::new(
-        decl_span.source,
-        decl_span.end - len,
-        decl_span.end,
-    ))
-}
-
-pub(super) fn type_parameter_display(name: &str, params: &[TypeParameter]) -> String {
-    if params.is_empty() {
-        return name.to_string();
-    }
-    let names: Vec<&str> = params
-        .iter()
-        .map(|param| param.name.name.as_str())
-        .collect();
-    format!("{name}<{}>", names.join(", "))
-}
-
-/// Collects every identifier bound by a binding pattern in source order.
-pub(super) fn binding_idents(pattern: &BindingPattern) -> Vec<&Ident> {
-    fn collect<'a>(pattern: &'a BindingPattern, out: &mut Vec<&'a Ident>) {
-        match pattern {
-            BindingPattern::Ident { name, .. } => {
-                if !name.name.is_empty() {
-                    out.push(name);
-                }
-            }
-            BindingPattern::Array { elements, rest, .. } => {
-                for element in elements.iter().flatten() {
-                    collect(element, out);
-                }
-                if let Some(rest) = rest {
-                    collect(rest, out);
-                }
-            }
-        }
-    }
-    let mut out = Vec::new();
-    collect(pattern, &mut out);
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use tsp_diagnostics::SourceId;
     use tsp_syntax::ast::{ExportKind, ModuleItem};
 
     #[test]
-    fn module_specifier_span_covers_exact_literal_with_and_without_semicolon() {
+    fn module_specifier_source_span_covers_exact_literal_with_and_without_semicolon() {
         for source in [
             "import { X } from \"std/types\";",
             "import { X } from \"std/types\";   \n",
@@ -577,6 +274,7 @@ mod tests {
             "export { X } from \"./models\";",
             "export type * as Ns from \"std/types\";",
             "export * from \"./models\"",
+            "import \"side-effect\";",
         ] {
             let parsed = tsp_syntax::parse(SourceId(0), source);
             assert!(
@@ -584,8 +282,10 @@ mod tests {
                 "unexpected diagnostics for {source:?}: {:?}",
                 parsed.diagnostics
             );
-            let (decl_span, literal) = match &parsed.file.items[0] {
-                ModuleItem::Import(declaration) => (declaration.span, declaration.source.as_str()),
+            let (span, literal) = match &parsed.file.items[0] {
+                ModuleItem::Import(declaration) => {
+                    (declaration.source_span, declaration.source.as_str())
+                }
                 ModuleItem::Export(declaration) => {
                     let literal = match &declaration.kind {
                         ExportKind::Named(_, Some(literal)) | ExportKind::All(_, literal) => {
@@ -593,12 +293,12 @@ mod tests {
                         }
                         other => panic!("unexpected export kind for {source:?}: {other:?}"),
                     };
-                    (declaration.span, literal)
+                    (declaration.source_span, literal)
                 }
                 other => panic!("unexpected module item for {source:?}: {other:?}"),
             };
-            let span = module_specifier_span(decl_span, literal)
-                .unwrap_or_else(|| panic!("missing module specifier span for {source:?}"));
+            let span =
+                span.unwrap_or_else(|| panic!("missing module specifier span for {source:?}"));
             assert_eq!(
                 &source[span.start as usize..span.end as usize],
                 literal,
@@ -609,5 +309,15 @@ mod tests {
                 "module specifier span must exclude a trailing semicolon for {source:?}"
             );
         }
+    }
+
+    #[test]
+    fn export_without_from_has_no_source_span() {
+        let parsed = tsp_syntax::parse(SourceId(0), "export { X };");
+        assert!(!parsed.diagnostics.has_errors());
+        let ModuleItem::Export(declaration) = &parsed.file.items[0] else {
+            panic!("expected export declaration");
+        };
+        assert!(declaration.source_span.is_none());
     }
 }

@@ -1,0 +1,80 @@
+// ===== TSP runtime =====
+const __TSP_I64_MIN = -9223372036854775808n;
+const __TSP_I64_MAX = 9223372036854775807n;
+const __TSP_ITERATOR_RESULT_ENUM = 4294967295;
+const __TSP_JSON_VALUE_ENUM = 4294967294;
+const __TSP_ORDERING_ENUM = 4294967293;
+const __TSP_MONTH_ENUM = 4294967292;
+const __TSP_WEEKDAY_ENUM = 4294967291;
+const __TSP_BASE64_ALPHABET_ENUM = 4294967290;
+const __TSP_TEXT_ENCODING_ENUM = 4294967289;
+
+class __TspTrap extends Error {
+  constructor(message) {
+    super(String(message));
+    this.name = "Trap";
+    this.__tsp_trap = true;
+  }
+}
+
+function __tsp_trap(message) {
+  throw new __TspTrap(message);
+}
+
+// ----- Value formatting -----
+
+function __tsp_enum_registry_lookup(id) {
+  return __tsp_enum_registry.get(id);
+}
+
+function __tsp_str(value) {
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "string") return value;
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "NaN";
+    if (value === Infinity) return "Infinity";
+    if (value === -Infinity) return "-Infinity";
+    return String(value);
+  }
+  if (value && value.__tsp_enum === true) {
+    const meta = __tsp_enum_registry_lookup(value.enumId);
+    const variant =
+      meta && meta.variants[value.tag] !== undefined
+        ? `${meta.name}.${meta.variants[value.tag]}`
+        : `Enum#${value.enumId}.${value.tag}`;
+    if (value.payload.length === 0) return variant;
+    return `${variant}(${value.payload.map(__tsp_str).join(", ")})`;
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(__tsp_str).join(", ")}]`;
+  }
+  if (value instanceof Error) {
+    return `${value.name ?? "Error"}: ${value.message ?? ""}`;
+  }
+  if (typeof value === "function") {
+    return `[Function ${value.name || "anonymous"}]`;
+  }
+  if (value instanceof __TspMap || value instanceof Map) {
+    const entries = [...value.entries()].map(([key, item]) => `${__tsp_str(key)} => ${__tsp_str(item)}`);
+    return `Map(${entries.join(", ")})`;
+  }
+  if (value instanceof __TspSet || value instanceof Set) {
+    return `Set(${[...value].map(__tsp_str).join(", ")})`;
+  }
+  if (typeof value.toString === "function" && value.toString !== Object.prototype.toString) {
+    try {
+      return String(value);
+    } catch (error) {
+      // Fall through to the generic object representation.
+    }
+  }
+  return String(value);
+}
+
+function __tsp_concat(left, right) {
+  return __tsp_str(left) + __tsp_str(right);
+}
+

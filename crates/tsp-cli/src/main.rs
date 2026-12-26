@@ -125,12 +125,14 @@ fn main() -> ExitCode {
         ))
         .get_matches();
 
-    let (command, sub) = matches
-        .subcommand()
-        .expect("subcommand is required by clap");
-    let file = sub
-        .get_one::<String>("file")
-        .expect("file argument is required by clap");
+    let Some((command, sub)) = matches.subcommand() else {
+        eprintln!("tsp: a subcommand is required");
+        return ExitCode::FAILURE;
+    };
+    let Some(file) = sub.get_one::<String>("file") else {
+        eprintln!("tsp: the `{command}` subcommand requires a source file");
+        return ExitCode::FAILURE;
+    };
 
     match command {
         "lex" => lex_file(Path::new(file)),
@@ -180,7 +182,10 @@ fn main() -> ExitCode {
                 target,
             )
         }
-        _ => unreachable!("clap only accepts known subcommands"),
+        other => {
+            eprintln!("tsp: unknown subcommand `{other}`");
+            ExitCode::FAILURE
+        }
     }
 }
 

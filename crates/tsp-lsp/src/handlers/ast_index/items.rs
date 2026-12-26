@@ -141,7 +141,7 @@ impl<'a> Walker<'a> {
                 NamespaceItem::Import(declaration) => self.import_declaration(declaration),
                 NamespaceItem::Export(declaration) => match &declaration.kind {
                     ExportKind::Named(specifiers, Some(source)) => {
-                        self.push_module_specifier(declaration.span, source);
+                        self.push_module_specifier(declaration.source_span, source);
                         for specifier in specifiers {
                             self.imports.push(ImportSite {
                                 source,
@@ -152,7 +152,7 @@ impl<'a> Walker<'a> {
                     }
                     ExportKind::Named(_, None) => {}
                     ExportKind::All(_, source) => {
-                        self.push_module_specifier(declaration.span, source);
+                        self.push_module_specifier(declaration.source_span, source);
                     }
                 },
                 NamespaceItem::Statement(statement) => {

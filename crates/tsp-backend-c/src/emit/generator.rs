@@ -262,18 +262,18 @@ impl CEmitter<'_> {
                     ControlFrame::Try { .. } => Some(index),
                     _ => None,
                 });
-        if let Some(try_index) = try_index {
-            let finally_label = match &mut self.frames[try_index] {
-                ControlFrame::Try {
-                    finally_label,
-                    ctrl_used,
-                    ..
-                } => {
-                    *ctrl_used = true;
-                    finally_label.clone()
-                }
-                _ => unreachable!(),
-            };
+        let finally_label = try_index.and_then(|try_index| match &mut self.frames[try_index] {
+            ControlFrame::Try {
+                finally_label,
+                ctrl_used,
+                ..
+            } => {
+                *ctrl_used = true;
+                Some(finally_label.clone())
+            }
+            _ => None,
+        });
+        if let Some(finally_label) = finally_label {
             self.line("generator->ctrl = 4;");
             self.line(&format!("goto {finally_label};"));
         } else {

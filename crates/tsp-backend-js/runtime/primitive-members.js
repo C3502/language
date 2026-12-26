@@ -1,0 +1,173 @@
+// ----- Primitive members -----
+
+function __tsp_bigint_ordering(left, right) {
+  if (left < right) return 0n;
+  if (left > right) return 1n;
+  return 2n;
+}
+
+function __tsp_bigint_member(value, key) {
+  if (key === "toString") {
+    return (radix) => {
+      if (radix === undefined) return value.toString();
+      const base = __tsp_int_count(radix, "radix");
+      if (base < 2 || base > 36) __tsp_trap(`radix ${base} is out of range 2..36`);
+      return value.toString(base);
+    };
+  }
+  if (key === "toFloat") return () => Number(value);
+  if (key === "toInt8") return () => __tsp_conversion(value, -128n, 127n, "Int8");
+  if (key === "toInt16") return () => __tsp_conversion(value, -32768n, 32767n, "Int16");
+  if (key === "toInt32") return () => __tsp_conversion(value, -2147483648n, 2147483647n, "Int32");
+  if (key === "toUInt8") return () => __tsp_conversion(value, 0n, 255n, "UInt8");
+  if (key === "toUInt16") return () => __tsp_conversion(value, 0n, 65535n, "UInt16");
+  if (key === "toUInt32") return () => __tsp_conversion(value, 0n, 4294967295n, "UInt32");
+  if (key === "toUInt64") return () => __tsp_conversion(value, 0n, __TSP_I64_MAX, "UInt64");
+  if (key === "equals") return (other) => value === other;
+  if (key === "compareTo") return (other) => __tsp_bigint_ordering(value, other);
+  if (key === "hashCode") return () => value;
+  const member = value[key];
+  return typeof member === "function" ? member.bind(value) : member;
+}
+
+function __tsp_conversion(value, minimum, maximum, name) {
+  if (value < minimum || value > maximum) {
+    __tsp_trap(`integer overflow: ${value} is outside ${name} range`);
+  }
+  return value;
+}
+
+function __tsp_number_member(value, key) {
+  if (key === "toString") {
+    return (radix) => {
+      if (radix === undefined) return String(value);
+      const base = __tsp_int_count(radix, "radix");
+      if (base < 2 || base > 36) __tsp_trap(`radix ${base} is out of range 2..36`);
+      return value.toString(base);
+    };
+  }
+  if (key === "isFinite") return () => Number.isFinite(value);
+  if (key === "isNaN") return () => Number.isNaN(value);
+  if (key === "isInteger") return () => Number.isInteger(value);
+  if (key === "toFixed") {
+    return (digits) => {
+      const count = __tsp_optional_int(digits, "digits");
+      if (count !== undefined && (count < 0 || count > 100)) __tsp_trap("toFixed digits out of range");
+      return value.toFixed(count);
+    };
+  }
+  if (key === "toExponential") {
+    return (digits) => {
+      const count = __tsp_optional_int(digits, "digits");
+      if (count !== undefined && (count < 0 || count > 100)) __tsp_trap("toExponential digits out of range");
+      return value.toExponential(count);
+    };
+  }
+  if (key === "toPrecision") {
+    return (precision) => {
+      const count = __tsp_optional_int(precision, "precision");
+      if (count !== undefined && (count < 1 || count > 100)) __tsp_trap("toPrecision precision out of range");
+      return value.toPrecision(count);
+    };
+  }
+  if (key === "toInt") {
+    return () => {
+      if (!Number.isFinite(value)) __tsp_trap("cannot convert non-finite Float to Int");
+      return __tsp_i64(BigInt(Math.trunc(value)));
+    };
+  }
+  if (key === "equals") return (other) => value === other;
+  if (key === "compareTo") {
+    return (other) => {
+      if (Number.isNaN(value) || Number.isNaN(other)) return 3n;
+      if (value < other) return 0n;
+      if (value > other) return 1n;
+      return 2n;
+    };
+  }
+  if (key === "hashCode") return () => __tsp_float_hash_code(value);
+  const member = value[key];
+  return typeof member === "function" ? member.bind(value) : member;
+}
+
+function __tsp_string_member(value, key) {
+  if (key === "length") return BigInt(value.length);
+  if (key === "iterator") return () => __tsp_wrap_iterator(value[Symbol.iterator](), null);
+  if (key === "equals") return (other) => value === other;
+  if (key === "hashCode") return () => BigInt.asIntN(64, __tsp_string_hash_bytes(value));
+  if (key === "compareTo") {
+    return (other) => {
+      if (value < other) return 0n;
+      if (value > other) return 1n;
+      return 2n;
+    };
+  }
+  if (key === "at") {
+    return (index) => value.at(__tsp_optional_int(index, "index") ?? 0);
+  }
+  if (key === "charAt") {
+    return (index) => value.charAt(__tsp_optional_int(index, "index") ?? 0);
+  }
+  if (key === "charCodeAt") {
+    return (index) => {
+      const position = __tsp_optional_int(index, "index") ?? 0;
+      if (position < 0 || position >= value.length) return undefined;
+      return BigInt(value.charCodeAt(position));
+    };
+  }
+  if (key === "codePointAt") {
+    return (index) => {
+      const position = __tsp_optional_int(index, "index") ?? 0;
+      if (position < 0 || position >= value.length) return undefined;
+      return BigInt(value.codePointAt(position));
+    };
+  }
+  if (key === "startsWith" || key === "endsWith" || key === "includes") {
+    return (search, position) => value[key](search, __tsp_optional_int(position, "position"));
+  }
+  if (key === "indexOf" || key === "lastIndexOf") {
+    return (search, position) => BigInt(value[key](search, __tsp_optional_int(position, "position")));
+  }
+  if (key === "slice" || key === "substring") {
+    return (start, end) =>
+      value[key](__tsp_optional_int(start, "start"), __tsp_optional_int(end, "end"));
+  }
+  if (key === "repeat") {
+    return (count) => {
+      const times = __tsp_int_count(count, "count");
+      if (times < 0) __tsp_trap("repeat count must be non-negative");
+      return value.repeat(times);
+    };
+  }
+  if (key === "padStart" || key === "padEnd") {
+    return (length, fill) => value[key](__tsp_int_count(length, "length"), fill);
+  }
+  if (key === "concat") return (...items) => value + items.map(__tsp_str).join("");
+  if (key === "split") {
+    return (separator, limit) => value.split(separator, __tsp_optional_int(limit, "limit"));
+  }
+  if (key === "match") {
+    return (pattern) => {
+      const result = value.match(pattern);
+      return result === null ? undefined : result;
+    };
+  }
+  if (key === "matchAll") {
+    return (pattern) => __tsp_wrap_iterator(value.matchAll(pattern), null);
+  }
+  if (key === "search") return (pattern) => BigInt(value.search(pattern));
+  if (key === "normalize") return (form) => value.normalize(form);
+  if (key === "toString") return () => value;
+  if (key === "replace" || key === "replaceAll") return (search, replacement) => value[key](search, replacement);
+  const member = value[key];
+  return typeof member === "function" ? member.bind(value) : member;
+}
+
+function __tsp_boolean_member(value, key) {
+  if (key === "toString") return () => (value ? "true" : "false");
+  if (key === "equals") return (other) => value === other;
+  if (key === "hashCode") return () => (value ? 1n : 0n);
+  const member = value[key];
+  return typeof member === "function" ? member.bind(value) : member;
+}
+

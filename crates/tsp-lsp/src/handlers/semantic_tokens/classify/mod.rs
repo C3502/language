@@ -3,10 +3,13 @@
 //! Identifiers are resolved in priority order: annotation/macro calls,
 //! member accesses, explicit declarations, semantic symbol references,
 //! macro-expanded symbols, and finally an unclassified-variable fallback.
-//! Member-access resolution lives in [`member`] and shared syntax helpers in
-//! [`types`].
+//! Member-access resolution lives in [`member`], declaration classification in
+//! [`declarations`], symbol-table construction in [`tables`], and shared syntax
+//! helpers in [`types`].
 
+mod declarations;
 mod member;
+mod tables;
 mod types;
 
 use std::collections::HashMap;
@@ -145,8 +148,8 @@ impl<'a, 'c> Classifier<'a, 'c> {
                 stdlib_receiver_by_name.insert(symbol.name.as_str(), symbol.id);
             }
         }
-        let expanded_by_name = build_expanded_table(expanded, path);
-        let annotation_by_name = build_annotation_table(model, module_id);
+        let expanded_by_name = tables::build_expanded_table(expanded, path);
+        let annotation_by_name = tables::build_annotation_table(model, module_id);
         Self {
             model,
             expanded,
@@ -163,52 +166,6 @@ impl<'a, 'c> Classifier<'a, 'c> {
             annotation_by_name,
         }
     }
-}
-
-fn build_expanded_table<'a>(
-    expanded: Option<&'a ExpandedModel>,
-    path: &str,
-) -> HashMap<&'a str, SymbolId> {
-    let Some(expanded) = expanded else {
-        return HashMap::new();
-    };
-    let Some(module) = expanded
-        .model
-        .modules()
-        .iter()
-        .find(|module| module.path == path)
-    else {
-        return HashMap::new();
-    };
-    let Some(scope_id) = expanded
-        .model
-        .analysis()
-        .module_scopes
-        .get(&module.id)
-        .copied()
-    else {
-        return HashMap::new();
-    };
-    let scope = expanded.model.symbols().scope(scope_id);
-    let mut table = HashMap::new();
-    for (name, &symbol) in &scope.type_bindings {
-        table.insert(name.as_str(), symbol);
-    }
-    for (name, &symbol) in &scope.value_bindings {
-        table.insert(name.as_str(), symbol);
-    }
-    table
-}
-
-fn build_annotation_table(model: &SemanticModel, module_id: ModuleId) -> HashMap<&str, SymbolId> {
-    let mut table = HashMap::new();
-    for symbol_id in model.visible_symbols_in_module(module_id) {
-        let symbol = model.symbols().symbol(symbol_id);
-        if macro_symbols::is_annotation_kind(symbol.kind) {
-            table.entry(symbol.name.as_str()).or_insert(symbol.id);
-        }
-    }
-    table
 }
 
 impl Classifier<'_, '_> {
@@ -268,75 +225,6 @@ impl Classifier<'_, '_> {
             return Some(self.symbol_class(symbol));
         }
         Some(TokenClass::plain(VARIABLE))
-    }
-
-    /// Classifies the name of a declaration that the semantic model dropped
-    /// because its `@Platform` filter excluded it from the active target.
-    fn inactive_declaration_class(&self, position: usize) -> Option<TokenClass> {
-        let token = self.tokens.get(position)?;
-        let module = self.model.modules().module(self.module_id);
-        let in_inactive_region = module.inactive_regions.iter().any(|region| {
-            region.span.source == self.source_id && span_contains(region.span, token.span.start)
-        });
-        if !in_inactive_region {
-            return None;
-        }
-        let keyword_index = position.checked_sub(1)?;
-        let keyword = self.tokens.get(keyword_index)?;
-        if !matches!(keyword.kind, TokenKind::Keyword(_)) {
-            return None;
-        }
-        let mut modifiers = DECLARATION;
-        let token_type = match self.token_text(keyword) {
-            "function" => {
-                if self.preceded_by_async(keyword_index) {
-                    modifiers |= ASYNC;
-                }
-                FUNCTION
-            }
-            "macro" => MACRO,
-            "annotation" => DECORATOR,
-            "class" => CLASS,
-            "interface" => INTERFACE,
-            "enum" => ENUM,
-            "namespace" => NAMESPACE,
-            "type" => {
-                if !self.is_type_declaration_name(position) {
-                    return None;
-                }
-                TYPE
-            }
-            "const" => {
-                modifiers |= READONLY;
-                VARIABLE
-            }
-            "let" => VARIABLE,
-            _ => return None,
-        };
-        Some(TokenClass::with(token_type, modifiers))
-    }
-
-    /// A `type` keyword only introduces a declaration when its name is
-    /// followed by type parameters, a type block, an alias assignment, or an
-    /// explicit colon. Import/export type modifiers (`import { type Name }`,
-    /// `import type Name from`, `export { type Name }`) end with `}`/`,`/`as`/
-    /// `from` instead.
-    fn is_type_declaration_name(&self, position: usize) -> bool {
-        self.tokens.get(position + 1).is_some_and(|next| {
-            matches!(
-                next.kind,
-                TokenKind::Assign | TokenKind::Less | TokenKind::LeftBrace | TokenKind::Colon
-            )
-        })
-    }
-
-    fn preceded_by_async(&self, keyword_index: usize) -> bool {
-        keyword_index
-            .checked_sub(1)
-            .and_then(|index| self.tokens.get(index))
-            .is_some_and(|token| {
-                matches!(token.kind, TokenKind::Keyword(_)) && self.token_text(token) == "async"
-            })
     }
 
     fn annotation_kind(&self, token: &LexToken) -> Option<SymbolKind> {
@@ -406,67 +294,6 @@ impl Classifier<'_, '_> {
         };
         let token_type = kind_token_type(info.kind, &mut modifiers);
         TokenClass::with(token_type, modifiers)
-    }
-
-    fn declaration_class(&self, entry: &DeclEntry<'_>) -> Option<TokenClass> {
-        let mut modifiers = DECLARATION;
-        if self.is_stdlib_module(self.module_id) {
-            modifiers |= DEFAULT_LIBRARY;
-        }
-        let token_type = match &entry.kind {
-            DeclKind::Function(function) => {
-                if function.is_async {
-                    modifiers |= ASYNC;
-                }
-                Some(FUNCTION)
-            }
-            DeclKind::Class(_) => Some(CLASS),
-            DeclKind::Interface(_) => Some(INTERFACE),
-            DeclKind::Enum(_) => Some(ENUM),
-            DeclKind::EnumMember { .. } => Some(ENUM_MEMBER),
-            DeclKind::TypeAlias(_) | DeclKind::TypeBlock(_) => Some(TYPE),
-            DeclKind::Variable { kind, .. } => {
-                if matches!(kind, VariableKind::Const) {
-                    modifiers |= READONLY;
-                }
-                Some(VARIABLE)
-            }
-            DeclKind::Parameter { param } => {
-                if param.access.is_some() {
-                    if param.is_readonly {
-                        modifiers |= READONLY;
-                    }
-                    Some(PROPERTY)
-                } else {
-                    Some(PARAMETER)
-                }
-            }
-            DeclKind::PatternBinding { is_mutable, .. } => {
-                if !is_mutable {
-                    modifiers |= READONLY;
-                }
-                Some(VARIABLE)
-            }
-            DeclKind::TypeParameter { .. } => {
-                modifiers &= !DECLARATION;
-                Some(TYPE_PARAMETER)
-            }
-            DeclKind::Namespace(_) => Some(NAMESPACE),
-            DeclKind::Annotation(_) => Some(DECORATOR),
-            DeclKind::Macro(declaration) => {
-                if declaration.is_async {
-                    modifiers |= ASYNC;
-                }
-                Some(MACRO)
-            }
-            DeclKind::ClassMember { owner, member } => {
-                class_member_type(owner, member, &entry.name, &mut modifiers)
-            }
-            DeclKind::InterfaceMember { owner, member } => {
-                interface_member_type(owner, member, &entry.name, &mut modifiers)
-            }
-        }?;
-        Some(TokenClass::with(token_type, modifiers))
     }
 
     fn token_text(&self, token: &LexToken) -> &str {

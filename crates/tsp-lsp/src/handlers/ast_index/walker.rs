@@ -8,8 +8,8 @@ use tsp_syntax::ast::{
 };
 
 use super::{
-    binding_idents, module_specifier_span, CallSite, DeclEntry, DeclKind, ImportSite, MemberSite,
-    ModuleIndex, OwnerInfo, RefSite,
+    binding_idents, CallSite, DeclEntry, DeclKind, ImportSite, MemberSite, ModuleIndex, OwnerInfo,
+    RefSite,
 };
 
 /// One variable binding site, grouped to keep the walker signature compact.
@@ -42,7 +42,7 @@ impl<'a> Walker<'a> {
             ModuleItem::Import(declaration) => self.import_declaration(declaration),
             ModuleItem::Export(declaration) => match &declaration.kind {
                 ExportKind::Named(specifiers, Some(source)) => {
-                    self.push_module_specifier(declaration.span, source);
+                    self.push_module_specifier(declaration.source_span, source);
                     for specifier in specifiers {
                         self.imports.push(ImportSite {
                             source,
@@ -53,7 +53,7 @@ impl<'a> Walker<'a> {
                 }
                 ExportKind::Named(_, None) => {}
                 ExportKind::All(_, source) => {
-                    self.push_module_specifier(declaration.span, source);
+                    self.push_module_specifier(declaration.source_span, source);
                 }
             },
             ModuleItem::ExportDefault(declaration) => self.expr(&declaration.expr),
@@ -61,14 +61,14 @@ impl<'a> Walker<'a> {
         }
     }
 
-    pub(super) fn push_module_specifier(&mut self, decl_span: Span, source: &'a str) {
-        if let Some(span) = module_specifier_span(decl_span, source) {
+    pub(super) fn push_module_specifier(&mut self, source_span: Option<Span>, source: &'a str) {
+        if let Some(span) = source_span {
             self.module_specifiers.push((source, span));
         }
     }
 
     pub(super) fn import_declaration(&mut self, declaration: &'a ImportDeclaration) {
-        self.push_module_specifier(declaration.span, &declaration.source);
+        self.push_module_specifier(declaration.source_span, &declaration.source);
         let Some(clause) = &declaration.clause else {
             return;
         };

@@ -267,9 +267,9 @@ impl JsEmitter<'_> {
             return format!("undefined /* missing closure {} */", func_id.0);
         };
         let outer_names: Vec<String> = captures.iter().map(|id| self.local_name(*id)).collect();
-        let scope = {
-            let parent = self.scopes.last().expect("scope stack is never empty");
-            LocalScope::nested(&self.names, parent, parent.current_class)
+        let scope = match self.scopes.last() {
+            Some(parent) => LocalScope::nested(&self.names, parent, parent.current_class),
+            None => LocalScope::top_level(&self.names, None),
         };
         self.push_scope(scope);
         for (capture, outer_name) in function.captures.iter().zip(outer_names) {
