@@ -60,11 +60,13 @@ static TspValue tsp_encoding_byte_array(const uint8_t *bytes, size_t count) {
   TspArray *array = (TspArray *)tsp_alloc(sizeof(TspArray));
   array->header.kind = TSP_OBJ_ARRAY;
   array->header.type_id = 0;
+  if (count > UINT32_MAX) tsp_trap("byte array is too large");
   array->length = (uint32_t)count;
   array->capacity = array->length;
   array->items = NULL;
   if (count > 0) {
-    array->items = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * count);
+    array->items = (TspValue *)tsp_buf_alloc_ptrs(
+        tsp_size_mul(sizeof(TspValue), count));
     if (array->items == NULL) {
       tsp_trap("out of memory");
     }

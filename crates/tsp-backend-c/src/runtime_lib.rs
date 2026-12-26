@@ -9,12 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::driver::{hash_bytes, TempDirGuard};
+use crate::driver::{hash_bytes, run_command_interruptible, TempDirGuard, INTERRUPTED_MESSAGE};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
@@ -219,6 +219,7 @@ fn build_runtime_lib(
     cargo: &OsStr,
     target: Option<&OsStr>,
     target_dir: &Path,
+    interrupt: Option<&Arc<AtomicBool>>,
 ) -> Result<PathBuf, String> {
     let manifest = workspace.join("Cargo.toml");
     let mut command = Command::new(cargo);
@@ -236,12 +237,14 @@ fn build_runtime_lib(
     if let Some(target) = target {
         command.arg("--target").arg(target);
     }
-    let output = command.output().map_err(|error| {
-        format!(
-            "failed to invoke Cargo to build tsp-runtime with manifest {}: {error}",
+    let output = run_command_interruptible(
+        &mut command,
+        interrupt,
+        &format!(
+            "failed to invoke Cargo to build tsp-runtime with manifest {}",
             manifest.display()
-        )
-    })?;
+        ),
+    )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -272,6 +275,7 @@ fn cached_runtime_lib(
     key: &str,
     msvc: bool,
     build: impl FnOnce(&Path) -> Result<PathBuf, String>,
+    interrupt: Option<&Arc<AtomicBool>>,
 ) -> Result<PathBuf, String> {
     let name = if msvc {
         format!("tsp_runtime-{key}.lib")
@@ -300,6 +304,9 @@ fn cached_runtime_lib(
         return Ok(archive);
     }
     let staging = TempDirGuard::create_in(cache_dir, "rust-runtime-build")?;
+    if interrupt.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err(INTERRUPTED_MESSAGE.to_owned());
+    }
     let built = build(&staging.path.join("target"))?;
     let staged = staging.path.join(name);
     fs::copy(&built, &staged)
@@ -311,7 +318,10 @@ fn cached_runtime_lib(
     }
 }
 
-fn resolve_runtime_lib(rust_target: Option<&str>) -> Result<PathBuf, String> {
+fn resolve_runtime_lib(
+    rust_target: Option<&str>,
+    interrupt: Option<&Arc<AtomicBool>>,
+) -> Result<PathBuf, String> {
     if let Some(path) = env_override() {
         return Ok(path);
     }
@@ -341,14 +351,22 @@ fn resolve_runtime_lib(rust_target: Option<&str>) -> Result<PathBuf, String> {
         .filter(|target| !target.is_empty())
         .or_else(|| rust_target.map(OsString::from));
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
-    let version = Command::new(rustc)
-        .current_dir(&workspace)
-        .arg("-vV")
-        .output();
+    let version = {
+        let mut command = Command::new(rustc);
+        command.current_dir(&workspace).arg("-vV");
+        run_command_interruptible(
+            &mut command,
+            interrupt,
+            "failed to invoke Rust compiler for version detection",
+        )
+    };
     // A prebuilt workspace archive is useful if the Rust toolchain is absent.
     // When it is present, don't trust unversioned workspace artifacts: they
     // may expose an older ABI than the CLI.
-    if matches!(&version, Err(error) if error.kind() == ErrorKind::NotFound)
+    if matches!(&version, Err(error)
+        if error.contains("os error 2")
+            || error.contains("No such file")
+            || error.contains("not found"))
         || !workspace.join("crates/tsp-runtime/src").is_dir()
     {
         let root = target_root(&workspace);
@@ -378,7 +396,10 @@ fn resolve_runtime_lib(rust_target: Option<&str>) -> Result<PathBuf, String> {
         &env::temp_dir().join("tsp-runtime-cache"),
         &key,
         msvc,
-        |target_dir| build_runtime_lib(&workspace, &cargo, target.as_deref(), target_dir),
+        |target_dir| {
+            build_runtime_lib(&workspace, &cargo, target.as_deref(), target_dir, interrupt)
+        },
+        interrupt,
     )
 }
 
@@ -416,13 +437,16 @@ fn cache_key(rust_target: Option<&str>) -> CacheKey {
 /// Results are keyed by target/profile/environment/workspace fingerprint. A
 /// nested Cargo build always uses an isolated target directory so it cannot
 /// deadlock against a parent `cargo test` invocation holding the workspace lock.
-pub(crate) fn locate_or_build_runtime_lib(rust_target: Option<&str>) -> Result<PathBuf, String> {
+pub(crate) fn locate_or_build_runtime_lib(
+    rust_target: Option<&str>,
+    interrupt: Option<&Arc<AtomicBool>>,
+) -> Result<PathBuf, String> {
     let key = cache_key(rust_target);
     let cache = RUNTIME_LIB.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(path) = cache.lock().expect("runtime cache poisoned").get(&key) {
         return Ok(path.clone());
     }
-    let result = resolve_runtime_lib(rust_target)?;
+    let result = resolve_runtime_lib(rust_target, interrupt)?;
     cache
         .lock()
         .expect("runtime cache poisoned")
@@ -534,17 +558,23 @@ mod tests {
         let Some(root) = env::var_os("TSP_TEST_RUNTIME_CACHE_CHILD").map(PathBuf::from) else {
             return;
         };
-        let archive = cached_runtime_lib(&root, "test-key", cfg!(windows), |target| {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(root.join("only-one-builder"))
-                .expect("another process already ran the build");
-            fs::create_dir(target).unwrap();
-            let built = target.join("mutable-cargo-output");
-            fs::write(&built, "complete archive").unwrap();
-            Ok(built)
-        })
+        let archive = cached_runtime_lib(
+            &root,
+            "test-key",
+            cfg!(windows),
+            |target| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(root.join("only-one-builder"))
+                    .expect("another process already ran the build");
+                fs::create_dir(target).unwrap();
+                let built = target.join("mutable-cargo-output");
+                fs::write(&built, "complete archive").unwrap();
+                Ok(built)
+            },
+            None,
+        )
         .unwrap();
         assert_eq!(archive.parent(), Some(root.as_path()));
         assert_eq!(fs::read_to_string(archive).unwrap(), "complete archive");
@@ -580,9 +610,13 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
         // A cache hit shouldn't need either the build lock or a Cargo target.
-        let archive = cached_runtime_lib(&temp.path, "test-key", cfg!(windows), |_| {
-            panic!("immutable archive should be used without building")
-        })
+        let archive = cached_runtime_lib(
+            &temp.path,
+            "test-key",
+            cfg!(windows),
+            |_| panic!("immutable archive should be used without building"),
+            None,
+        )
         .unwrap();
         assert_eq!(fs::read_to_string(archive).unwrap(), "complete archive");
     }

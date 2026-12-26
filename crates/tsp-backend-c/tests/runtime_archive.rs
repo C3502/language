@@ -27,6 +27,7 @@ impl Binary {
                 opt_level: 3,
                 sanitize: false,
                 use_boehm_gc: Some(false),
+                interrupt: None,
             },
         )
         .expect("native compilation through the archived runtime");

@@ -172,6 +172,8 @@ typedef struct TspArray {
   bool regexp_match;
   int64_t regexp_index;
   TspValue regexp_input;
+  TspValue regexp_groups;
+  TspValue regexp_indices;
 } TspArray;
 
 typedef struct TspTuple {
@@ -266,6 +268,8 @@ typedef struct TspIterator {
   TspValue source;
   uint32_t index;
   uint8_t mode;
+  TspValue aux;
+  bool done;
 } TspIterator;
 
 typedef enum {

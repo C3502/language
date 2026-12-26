@@ -1,4 +1,5 @@
-use super::{Anchor, Atom, ClassItem, ClassSet, Expr, Flags, Match, Parser, RegexError};
+use super::parser::Parser;
+use super::{Anchor, Atom, ClassItem, ClassSet, Expr, Flags, Match, RegexError};
 
 pub(crate) const MAX_PATTERN_DEPTH: usize = 64;
 pub(crate) const MAX_AST_NODES: usize = 4096;
@@ -11,32 +12,61 @@ pub struct Regex {
     pub flags: Flags,
     pub(crate) captures: usize,
 }
+
 #[derive(Clone)]
 struct State {
     pos: usize,
     groups: Vec<Option<(usize, usize)>>,
 }
 
+fn is_high_surrogate(unit: u16) -> bool {
+    (0xD800..=0xDBFF).contains(&unit)
+}
+
+fn is_low_surrogate(unit: u16) -> bool {
+    (0xDC00..=0xDFFF).contains(&unit)
+}
+
+fn combine_pair(high: u16, low: u16) -> u32 {
+    0x10000 + (((u32::from(high) - 0xD800) << 10) | (u32::from(low) - 0xDC00))
+}
+
+fn simple_fold(value: u32) -> u32 {
+    char::from_u32(value)
+        .map(|ch| ch.to_lowercase().next().unwrap_or(ch) as u32)
+        .unwrap_or(value)
+}
+
+fn is_line_terminator(value: u32) -> bool {
+    matches!(value, 0x0A | 0x0D | 0x2028 | 0x2029)
+}
+
+fn is_word(value: u32) -> bool {
+    matches!(value, 0x30..=0x39 | 0x41..=0x5A | 0x61..=0x7A | 0x5F)
+}
+
 impl Regex {
     pub fn compile(pattern: &str, flags: &str) -> Result<Self, RegexError> {
-        let flags = Flags::parse(flags)?;
-        let mut parser = Parser {
-            chars: pattern.chars().collect(),
-            at: 0,
-            captures: 0,
-            depth: 0,
-            nodes: 0,
-        };
-        let expr = parser.alternation()?;
-        if parser.at != parser.chars.len() {
+        let pattern: Vec<u16> = pattern.encode_utf16().collect();
+        let flags: Vec<u16> = flags.encode_utf16().collect();
+        Self::compile_units(&pattern, &flags)
+    }
+
+    pub(crate) fn compile_units(pattern: &[u16], flags: &[u16]) -> Result<Self, RegexError> {
+        let flags = Flags::parse_units(flags)?;
+        let mut parser = Parser::new(pattern, flags.unicode_mode(), flags.unicode_sets);
+        let mut expr = parser.alternation()?;
+        if parser.at != parser.units.len() {
             return Err(RegexError::Pattern("unexpected ')'".into()));
         }
+        parser.finish(&mut expr)?;
         Ok(Self {
             expr,
             flags,
             captures: parser.captures,
         })
     }
+
     pub fn source(&self, original: &str) -> String {
         if original.is_empty() {
             "(?:)".into()
@@ -44,25 +74,77 @@ impl Regex {
             original.into()
         }
     }
+
+    pub fn advance_string_index(&self, input: &[u16], index: usize) -> usize {
+        if !self.flags.unicode_mode() {
+            return index.saturating_add(1);
+        }
+        let Some(&first) = input.get(index) else {
+            return index.saturating_add(1);
+        };
+        let Some(&second) = input.get(index + 1) else {
+            return index.saturating_add(1);
+        };
+        if is_high_surrogate(first) && is_low_surrogate(second) {
+            index + 2
+        } else {
+            index + 1
+        }
+    }
+
+    fn read_code(&self, input: &[u16], pos: usize) -> Option<(u32, usize)> {
+        let first = *input.get(pos)?;
+        if self.flags.unicode_mode() && is_high_surrogate(first) {
+            if let Some(&second) = input.get(pos + 1) {
+                if is_low_surrogate(second) {
+                    return Some((combine_pair(first, second), pos + 2));
+                }
+            }
+        }
+        Some((u32::from(first), pos + 1))
+    }
+
     pub fn exec(&self, input: &str, start: usize) -> Option<Match> {
-        if start > input.len() || !input.is_char_boundary(start) {
+        let units: Vec<u16> = input.encode_utf16().collect();
+        self.exec_utf16(&units, start)
+    }
+
+    pub fn exec_utf16(&self, input: &[u16], start: usize) -> Option<Match> {
+        if start > input.len() {
             return None;
         }
-        let starts: Vec<usize> = if self.flags.sticky {
-            vec![start]
+        /*
+         * ECMAScript's non-sticky Unicode RegExp execution starts searching
+         * from a code-point boundary.  A caller may still provide any
+         * UTF-16 code-unit index (including the low half of a surrogate
+         * pair); normalize that cursor back to the pair's lead unit rather
+         * than rejecting or trapping it.
+         */
+        let start = if !self.flags.sticky
+            && self.flags.unicode_mode()
+            && start > 0
+            && start < input.len()
+            && is_high_surrogate(input[start - 1])
+            && is_low_surrogate(input[start])
+        {
+            start - 1
         } else {
-            let mut positions = vec![start];
-            positions.extend(
-                input[start..]
-                    .char_indices()
-                    .map(|(offset, _)| start + offset)
-                    .filter(|&offset| offset > start),
-            );
-            positions
+            start
         };
+        let mut positions = vec![start];
+        if !self.flags.sticky {
+            let mut cursor = start;
+            while cursor < input.len() {
+                cursor = self.advance_string_index(input, cursor);
+                positions.push(cursor);
+            }
+        }
         let empty = vec![None; self.captures + 1];
         let mut budget = MAX_STEPS;
-        for position in starts {
+        for position in positions {
+            if budget == 0 {
+                break;
+            }
             let states = self.match_expr(
                 &self.expr,
                 vec![State {
@@ -74,44 +156,52 @@ impl Regex {
             );
             if let Some(mut state) = states.into_iter().next() {
                 state.groups[0] = Some((position, state.pos));
+                let end = state.pos;
+                let next_index = if end > position {
+                    end
+                } else {
+                    self.advance_string_index(input, end)
+                };
                 return Some(Match {
                     start: position,
-                    end: state.pos,
+                    end,
                     groups: state.groups,
+                    next_index,
                 });
             }
         }
         None
     }
+
     fn match_expr(
         &self,
         expr: &Expr,
         mut states: Vec<State>,
-        input: &str,
+        input: &[u16],
         budget: &mut usize,
     ) -> Vec<State> {
-        if *budget == 0 || states.len() > MAX_STATES {
+        if *budget == 0 || states.is_empty() || states.len() > MAX_STATES {
             return Vec::new();
         }
+        *budget -= 1;
         match expr {
             Expr::Empty => states,
             Expr::Atom(atom) => {
-                states.retain_mut(|state| {
+                let mut out = Vec::with_capacity(states.len());
+                for mut state in states.drain(..) {
                     if *budget == 0 {
-                        return false;
+                        break;
                     }
                     *budget -= 1;
-                    let Some(ch) = input[state.pos..].chars().next() else {
-                        return false;
+                    let Some((code, next)) = self.read_code(input, state.pos) else {
+                        continue;
                     };
-                    if self.atom_matches(atom, ch) {
-                        state.pos += ch.len_utf8();
-                        true
-                    } else {
-                        false
+                    if self.atom_matches(atom, code) {
+                        state.pos = next;
+                        out.push(state);
                     }
-                });
-                states
+                }
+                out
             }
             Expr::Anchor(anchor) => {
                 states.retain(|state| self.anchor_matches(*anchor, input, state.pos));
@@ -119,6 +209,9 @@ impl Regex {
             }
             Expr::Seq(items) => {
                 for item in items {
+                    if *budget == 0 {
+                        return Vec::new();
+                    }
                     states = self.match_expr(item, states, input, budget);
                     if states.is_empty() {
                         break;
@@ -141,9 +234,12 @@ impl Regex {
                 result
             }
             Expr::Group { index, node } => {
-                let starts: Vec<usize> = states.iter().map(|s| s.pos).collect();
                 let mut next = Vec::new();
-                for (state, start) in states.into_iter().zip(starts) {
+                for state in states {
+                    if *budget == 0 {
+                        break;
+                    }
+                    let start = state.pos;
                     let mut matched = self.match_expr(node, vec![state], input, budget);
                     if let Some(slot) = index {
                         for item in &mut matched {
@@ -158,6 +254,91 @@ impl Regex {
                 }
                 next
             }
+            Expr::Lookaround {
+                positive,
+                behind,
+                node,
+            } => {
+                let mut output = Vec::new();
+                for state in states {
+                    if *budget == 0 {
+                        break;
+                    }
+                    if !behind {
+                        let candidates = self.match_expr(node, vec![state.clone()], input, budget);
+                        if *positive {
+                            for candidate in candidates {
+                                output.push(State {
+                                    pos: state.pos,
+                                    groups: candidate.groups,
+                                });
+                            }
+                        } else if candidates.is_empty() {
+                            output.push(state);
+                        }
+                    } else {
+                        let mut matched_groups = Vec::new();
+                        for start in 0..=state.pos {
+                            if *budget == 0 {
+                                break;
+                            }
+                            if self.flags.unicode_mode()
+                                && start > 0
+                                && start < input.len()
+                                && is_low_surrogate(input[start])
+                                && is_high_surrogate(input[start - 1])
+                            {
+                                continue;
+                            }
+                            let candidates = self.match_expr(
+                                node,
+                                vec![State {
+                                    pos: start,
+                                    groups: state.groups.clone(),
+                                }],
+                                input,
+                                budget,
+                            );
+                            for candidate in candidates {
+                                if candidate.pos == state.pos {
+                                    matched_groups.push(candidate.groups);
+                                }
+                            }
+                        }
+                        if *positive {
+                            for groups in matched_groups {
+                                output.push(State {
+                                    pos: state.pos,
+                                    groups,
+                                });
+                            }
+                        } else if matched_groups.is_empty() {
+                            output.push(state);
+                        }
+                    }
+                    if output.len() > MAX_STATES {
+                        output.truncate(MAX_STATES);
+                        break;
+                    }
+                }
+                output
+            }
+            Expr::Backref(index) => {
+                let mut out = Vec::new();
+                for state in states {
+                    if *budget == 0 {
+                        break;
+                    }
+                    *budget -= 1;
+                    if let Some(pos) = self.match_backref(input, &state, *index) {
+                        let mut next = state;
+                        next.pos = pos;
+                        out.push(next);
+                    }
+                }
+                out
+            }
+            Expr::NamedRef(_) | Expr::NumericRef(_) => Vec::new(),
             Expr::Repeat {
                 node,
                 min,
@@ -166,10 +347,16 @@ impl Regex {
             } => {
                 let mut layers = vec![states];
                 let limit = max.unwrap_or(u32::MAX);
-                let mut count = 0;
+                let mut count = 0u32;
                 while count < limit {
+                    if *budget == 0 {
+                        return Vec::new();
+                    }
                     let mut next = Vec::new();
                     for state in &layers[count as usize] {
+                        if *budget == 0 {
+                            break;
+                        }
                         let mut matched = self.match_expr(node, vec![state.clone()], input, budget);
                         matched.retain(|candidate| candidate.pos != state.pos);
                         next.extend(matched);
@@ -183,6 +370,9 @@ impl Regex {
                     }
                     layers.push(next);
                     count += 1;
+                }
+                if *budget == 0 {
+                    return Vec::new();
                 }
                 let mut result = Vec::new();
                 if *greedy {
@@ -202,70 +392,113 @@ impl Regex {
             }
         }
     }
-    fn atom_matches(&self, atom: &Atom, ch: char) -> bool {
+
+    fn match_backref(&self, input: &[u16], state: &State, index: usize) -> Option<usize> {
+        let Some(Some((start, end))) = state.groups.get(index).copied() else {
+            // An unmatched or undefined group matches the empty string.
+            return Some(state.pos);
+        };
+        if start > end || end > input.len() {
+            return None;
+        }
+        let captured = &input[start..end];
+        if captured.is_empty() {
+            return Some(state.pos);
+        }
+        if !self.flags.ignore_case {
+            let end_pos = state.pos.checked_add(captured.len())?;
+            if end_pos <= input.len() && &input[state.pos..end_pos] == captured {
+                return Some(end_pos);
+            }
+            return None;
+        }
+        let mut left = start;
+        let mut right = state.pos;
+        while left < end {
+            let (left_code, next_left) = self.read_code(input, left)?;
+            let (right_code, next_right) = self.read_code(input, right)?;
+            if !self.eq_code(left_code, right_code) {
+                return None;
+            }
+            left = next_left;
+            right = next_right;
+        }
+        Some(right)
+    }
+
+    fn atom_matches(&self, atom: &Atom, code: u32) -> bool {
         match atom {
-            Atom::Literal(want) => self.eq_char(*want, ch),
-            Atom::Dot => self.flags.dot_all || ch != '\n',
+            Atom::Literal(want) => self.eq_code(*want, code),
+            Atom::Dot => self.flags.dot_all || !is_line_terminator(code),
             Atom::Class(class) => {
                 let found = class.items.iter().any(|item| match item {
                     ClassItem::Range(low, high) => {
                         if self.flags.ignore_case {
-                            let value = ch.to_lowercase().next().unwrap_or(ch);
-                            let lower = low.to_lowercase().next().unwrap_or(*low);
-                            let upper = high.to_lowercase().next().unwrap_or(*high);
-                            lower <= value && value <= upper
+                            let folded = simple_fold(code);
+                            let low_folded = simple_fold(*low);
+                            let high_folded = simple_fold(*high);
+                            (*low <= code && code <= *high)
+                                || (low_folded.min(high_folded) <= folded
+                                    && folded <= low_folded.max(high_folded))
                         } else {
-                            *low <= ch && ch <= *high
+                            *low <= code && code <= *high
                         }
                     }
-                    ClassItem::Set(set) => class_set_matches(*set, ch),
+                    ClassItem::Set(set) => class_set_matches(*set, code),
                 });
                 class.negated != found
             }
         }
     }
-    fn eq_char(&self, left: char, right: char) -> bool {
-        left == right || (self.flags.ignore_case && left.to_lowercase().eq(right.to_lowercase()))
+
+    fn eq_code(&self, left: u32, right: u32) -> bool {
+        left == right || (self.flags.ignore_case && simple_fold(left) == simple_fold(right))
     }
-    fn anchor_matches(&self, anchor: Anchor, input: &str, pos: usize) -> bool {
-        let prev = input[..pos].chars().next_back();
-        let next = input[pos..].chars().next();
+
+    fn anchor_matches(&self, anchor: Anchor, input: &[u16], pos: usize) -> bool {
+        let prev = pos
+            .checked_sub(1)
+            .and_then(|index| input.get(index))
+            .copied();
+        let next = input.get(pos).copied();
         match anchor {
-            Anchor::Start => pos == 0 || (self.flags.multiline && prev == Some('\n')),
-            Anchor::End => pos == input.len() || (self.flags.multiline && next == Some('\n')),
+            Anchor::Start => {
+                pos == 0
+                    || (self.flags.multiline
+                        && prev.is_some_and(|unit| is_line_terminator(u32::from(unit))))
+            }
+            Anchor::End => {
+                pos == input.len()
+                    || (self.flags.multiline
+                        && next.is_some_and(|unit| is_line_terminator(u32::from(unit))))
+            }
             Anchor::WordBoundary(positive) => {
-                let a = prev.is_some_and(is_word);
-                let b = next.is_some_and(is_word);
-                (a != b) == positive
+                let left = prev.is_some_and(|unit| is_word(u32::from(unit)));
+                let right = next.is_some_and(|unit| is_word(u32::from(unit)));
+                (left != right) == positive
             }
         }
     }
 }
-fn is_word(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
-}
-fn class_set_matches(set: ClassSet, ch: char) -> bool {
+
+fn class_set_matches(set: ClassSet, code: u32) -> bool {
     match set {
-        ClassSet::Digit(negated) => ch.is_ascii_digit() != negated,
-        ClassSet::Word(negated) => (ch.is_ascii_alphanumeric() || ch == '_') != negated,
+        ClassSet::Digit(negated) => matches!(code, 0x30..=0x39) != negated,
+        ClassSet::Word(negated) => is_word(code) != negated,
         ClassSet::Space(negated) => {
             matches!(
-                ch,
-                '\t' | '\n'
-                    | '\u{000B}'
-                    | '\u{000C}'
-                    | '\r'
-                    | ' '
-                    | '\u{00A0}'
-                    | '\u{1680}'
-                    | '\u{2000}'
-                    ..='\u{200A}'
-                        | '\u{2028}'
-                        | '\u{2029}'
-                        | '\u{202F}'
-                        | '\u{205F}'
-                        | '\u{3000}'
-                        | '\u{FEFF}'
+                code,
+                0x09..=0x0D
+                    | 0x20
+                    | 0xA0
+                    | 0x1680
+                    | 0x2000..=0x200A
+                    | 0x2028
+                    | 0x2029
+                    | 0x202F
+                    | 0x205F
+                    | 0x3000
+                    | 0xFEFF
             ) != negated
         }
     }

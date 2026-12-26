@@ -34,7 +34,7 @@ typedef struct {
 typedef bool (*TspRtLocalToUtcFn)(int64_t year, int32_t month_index,
                                   int32_t day, int32_t hour, int32_t minute,
                                   int32_t second, int64_t *out_seconds);
-typedef void (*TspRtLocalComponentsFn)(double milliseconds, int64_t *out);
+typedef bool (*TspRtLocalComponentsFn)(double milliseconds, int64_t *out);
 
 TspRtStatus tsp_rt_encoding_base64_encode(const uint8_t *bytes, size_t len,
                                           uint32_t alphabet, TspRtBytes *out);
@@ -213,7 +213,7 @@ TSP_STATIC_ASSERT_LAYOUT(TspString, 40, 8);
 _Static_assert(offsetof(TspString, byte_len) == 24, "TspString.byte_len");
 _Static_assert(offsetof(TspString, length) == 32, "TspString.length");
 _Static_assert(offsetof(TspString, bytes) == 40, "TspString.bytes");
-TSP_STATIC_ASSERT_LAYOUT(TspArray, 72, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspArray, 104, 8);
 _Static_assert(offsetof(TspArray, items) == 24, "TspArray.items");
 _Static_assert(offsetof(TspArray, length) == 32, "TspArray.length");
 _Static_assert(offsetof(TspArray, capacity) == 36, "TspArray.capacity");
@@ -234,10 +234,12 @@ TSP_STATIC_ASSERT_LAYOUT(TspClass, 32, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspBuiltin, 48, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspDate, 40, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspRootFrame, 24, 8);
-TSP_STATIC_ASSERT_LAYOUT(TspIterator, 48, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspIterator, 72, 8);
 _Static_assert(offsetof(TspIterator, source) == 24, "TspIterator.source");
 _Static_assert(offsetof(TspIterator, index) == 40, "TspIterator.index");
 _Static_assert(offsetof(TspIterator, mode) == 44, "TspIterator.mode");
+_Static_assert(offsetof(TspIterator, aux) == 48, "TspIterator.aux");
+_Static_assert(offsetof(TspIterator, done) == 64, "TspIterator.done");
 TSP_STATIC_ASSERT_LAYOUT(TspGenerator, 120, 8);
 _Static_assert(offsetof(TspGenerator, step_fn) == 24, "TspGenerator.step_fn");
 _Static_assert(offsetof(TspGenerator, status) == 36, "TspGenerator.status");

@@ -6,6 +6,9 @@ static TspValue tsp_process_singleton;
 static bool tsp_process_singleton_ready = false;
 
 static TspValue tsp_process_arguments(void) {
+  if (tsp_program_argc < 0 || (uint64_t)tsp_program_argc > UINT32_MAX) {
+    tsp_trap("process argument count overflow");
+  }
   TspArray *array = (TspArray *)tsp_alloc(sizeof(TspArray));
   array->header.kind = TSP_OBJ_ARRAY;
   array->length = (uint32_t)tsp_program_argc;
@@ -15,7 +18,8 @@ static TspValue tsp_process_arguments(void) {
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 2);
   if (array->length > 0) {
-    array->items = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * array->length);
+    array->items = (TspValue *)tsp_buf_alloc_ptrs(
+        tsp_size_mul(sizeof(TspValue), (size_t)array->length));
     if (array->items == NULL) tsp_trap("out of memory");
     for (uint32_t i = 0; i < array->length; i++) {
       roots[1] = tsp_str_from_cstr(tsp_program_argv[i]);

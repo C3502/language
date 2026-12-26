@@ -9,7 +9,7 @@ fn encode_word(bytes: &mut Vec<u8>, value: i64) {
 }
 
 /// Executes a compiled-on-demand expression. The result is a little-endian
-/// vector of `i64`: `[matched, start, end, group_count, start/end...]`.
+/// vector of `i64`: `[matched, start, end, group_count, start/end..., next_index]`.
 /// An unmatched group is encoded as `-1, -1`.
 ///
 /// # Safety
@@ -44,51 +44,36 @@ pub unsafe extern "C" fn tsp_rt_regexp_exec(
         Ok(bytes) => bytes,
         Err(status) => return status,
     };
-    let (Ok(pattern), Ok(flags)) = (std::str::from_utf8(pattern), std::str::from_utf8(flags))
-    else {
-        return TspRtStatus::InvalidUtf8;
-    };
-    let text = String::from_utf8_lossy(text);
-    let text = text.as_ref();
-    let byte_start = text
-        .char_indices()
-        .scan(0usize, |units, (offset, ch)| {
-            let current = *units;
-            *units += ch.len_utf16();
-            Some((current, offset))
-        })
-        .find(|(units, _)| *units == start)
-        .map(|(_, offset)| offset)
-        .or_else(|| (start == text.encode_utf16().count()).then_some(text.len()));
-    let Some(byte_start) = byte_start else {
-        return TspRtStatus::InvalidArgument;
-    };
-    let mut regex = match regexp::Regex::compile(pattern, flags) {
+    let pattern_units = regexp::wtf8::to_utf16(pattern);
+    let flags_units = regexp::wtf8::to_utf16(flags);
+    let text_units = regexp::wtf8::to_utf16(text);
+    let mut regex = match regexp::Regex::compile_units(&pattern_units, &flags_units) {
         Ok(regex) => regex,
         Err(_) => return TspRtStatus::InvalidArgument,
     };
     if sticky {
         regex.flags.sticky = true;
     }
-    let mut bytes = Vec::with_capacity(40);
-    match regex.exec(text, byte_start) {
+    let mut bytes = Vec::with_capacity(48);
+    match regex.exec_utf16(&text_units, start) {
         Some(matched) => {
-            let to_units = |byte: usize| text[..byte].encode_utf16().count() as i64;
             encode_word(&mut bytes, 1);
-            encode_word(&mut bytes, to_units(matched.start));
-            encode_word(&mut bytes, to_units(matched.end));
+            encode_word(&mut bytes, matched.start as i64);
+            encode_word(&mut bytes, matched.end as i64);
             encode_word(&mut bytes, matched.groups.len() as i64);
             for group in matched.groups {
-                let (a, b) = group.map_or((-1, -1), |(a, b)| (to_units(a), to_units(b)));
+                let (a, b) = group.map_or((-1, -1), |(a, b)| (a as i64, b as i64));
                 encode_word(&mut bytes, a);
                 encode_word(&mut bytes, b);
             }
+            encode_word(&mut bytes, matched.next_index as i64);
         }
         None => {
             encode_word(&mut bytes, 0);
             encode_word(&mut bytes, 0);
             encode_word(&mut bytes, 0);
             encode_word(&mut bytes, 0);
+            encode_word(&mut bytes, start as i64);
         }
     }
     *output = into_bytes(bytes);
@@ -114,9 +99,9 @@ pub unsafe extern "C" fn tsp_rt_regexp_escape(
         Ok(bytes) => bytes,
         Err(status) => return status,
     };
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return TspRtStatus::InvalidUtf8;
-    };
-    *output = into_bytes(regexp::escape(text).into_bytes());
+    let units = regexp::wtf8::to_utf16(bytes);
+    let escaped = regexp::escape_units(&units);
+    let encoded = crate::core::wtf8::encode(&crate::core::wtf8::from_utf16(&escaped));
+    *output = into_bytes(encoded);
     OK
 }

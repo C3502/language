@@ -198,7 +198,7 @@ static TspValue tsp_arr_mut_splice(TspValue receiver, uint32_t argc,
   if (tail > 0) {
     memmove(array->items + (size_t)start + insert,
             array->items + (size_t)start + (size_t)remove,
-            tail * sizeof(TspValue));
+            tsp_size_mul(tail, sizeof(TspValue)));
   }
   for (uint32_t i = 0; i < insert; i++) array->items[(size_t)start + i] = args[2u + i];
   array->length = new_count;
@@ -230,7 +230,7 @@ TspValue tsp_array_extra_mutation(TspValue receiver, const char *method,
     TspValue first = array->items[0];
     if (array->length > 1u) {
       memmove(array->items, array->items + 1u,
-              (array->length - 1u) * sizeof(TspValue));
+              tsp_size_mul(array->length - 1u, sizeof(TspValue)));
     }
     array->length--;
     return first;
@@ -241,7 +241,10 @@ TspValue tsp_array_extra_mutation(TspValue receiver, const char *method,
     if ((uint64_t)array->length + argc > UINT32_MAX) tsp_trap("array capacity overflow");
     uint32_t old = array->length;
     while (array->length < old + argc) tsp_array_push(receiver, tsp_undefined());
-    if (old > 0) memmove(array->items + argc, array->items, old * sizeof(TspValue));
+    if (old > 0) {
+      memmove(array->items + argc, array->items,
+              tsp_size_mul(old, sizeof(TspValue)));
+    }
     for (uint32_t i = 0; i < argc; i++) array->items[i] = args[i];
     array->length = old + argc;
     return tsp_int((int64_t)array->length);
@@ -284,7 +287,8 @@ TspValue tsp_array_extra_mutation(TspValue receiver, const char *method,
     if (end > start && target < (int64_t)array->length) {
       size_t amount = (size_t)(end - start);
       if (amount > array->length - (size_t)target) amount = array->length - (size_t)target;
-      memmove(array->items + target, array->items + start, amount * sizeof(TspValue));
+      memmove(array->items + target, array->items + start,
+              tsp_size_mul(amount, sizeof(TspValue)));
     }
     return receiver;
   }

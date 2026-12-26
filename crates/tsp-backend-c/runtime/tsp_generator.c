@@ -24,7 +24,8 @@ TspValue tsp_generator_new(TspGeneratorStep step_fn, uint32_t slot_count,
   generator->slot_count = slot_count;
   generator->slots = NULL;
   if (slot_count > 0) {
-    generator->slots = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * slot_count);
+    generator->slots = (TspValue *)tsp_buf_alloc_ptrs(
+        tsp_size_mul(sizeof(TspValue), (size_t)slot_count));
     if (generator->slots == NULL) {
       tsp_trap("out of memory");
     }

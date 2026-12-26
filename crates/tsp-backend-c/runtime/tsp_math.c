@@ -418,7 +418,8 @@ static TspValue tsp_math_dispatch(const char *name, uint32_t argc,
     TspArray *array = (TspArray *)items.as.obj;
     double *numbers = NULL;
     if (array->length > 0) {
-      numbers = (double *)tsp_buf_alloc_atomic(sizeof(double) * array->length);
+      numbers = (double *)tsp_buf_alloc_atomic(
+          tsp_size_mul(sizeof(double), (size_t)array->length));
       if (numbers == NULL) {
         tsp_trap("out of memory");
       }

@@ -14,6 +14,7 @@ extern TspValue tsp_col_array_index_of(TspValue, uint32_t, TspValue *);
 extern TspValue tsp_col_array_join(TspValue, uint32_t, TspValue *);
 extern TspValue tsp_col_map_method(TspValue, const char *, uint32_t, TspValue *);
 extern TspValue tsp_col_set_method(TspValue, const char *, uint32_t, TspValue *);
+extern TspValue tsp_regexp_iterator_next(TspIterator *);
 TspValue tsp_col_iterator_new_mode(TspValue source, uint8_t mode) {
   TspValue roots[1] = {source};
   TspRootFrame frame;
@@ -24,6 +25,8 @@ TspValue tsp_col_iterator_new_mode(TspValue source, uint8_t mode) {
   iterator->source = roots[0];
   iterator->index = 0;
   iterator->mode = mode;
+  iterator->aux = tsp_undefined();
+  iterator->done = false;
   TspValue result = tsp_obj(&iterator->header);
   tsp_gc_pop_roots(&frame);
   return result;
@@ -138,6 +141,22 @@ TspValue tsp_iterator_next(TspValue iterator_value) {
     tsp_trap("expected an iterator");
   }
   TspIterator *iterator = (TspIterator *)iterator_value.as.obj;
+  if (iterator->mode == 4u) {
+    TspValue roots[2] = {iterator_value, tsp_undefined()};
+    TspRootFrame frame;
+    tsp_gc_push_roots(&frame, roots, 2);
+    roots[1] = tsp_regexp_iterator_next(iterator);
+    if (roots[1].tag != TSP_VAL_UNDEFINED) {
+      TspValue payload[1] = {roots[1]};
+      TspValue result = tsp_enum_new(&tsp_iterator_result_meta, 0, 1, payload);
+      tsp_gc_pop_roots(&frame);
+      return result;
+    }
+    TspValue payload[1] = {tsp_undefined()};
+    TspValue result = tsp_enum_new(&tsp_iterator_result_meta, 1, 1, payload);
+    tsp_gc_pop_roots(&frame);
+    return result;
+  }
   TspValue roots[3] = {iterator_value, tsp_undefined(), tsp_undefined()};
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 3);
@@ -287,6 +306,9 @@ TspValue tsp_for_in_keys(TspValue value) {
   }
   if (tsp_is_obj_kind(value, TSP_OBJ_STRING)) {
     TspString *string = (TspString *)value.as.obj;
+    if (string->length > UINT32_MAX) {
+      tsp_trap("string index range overflow");
+    }
     return tsp_col_integer_keys((uint32_t)string->length);
   }
   if (tsp_is_obj_kind(value, TSP_OBJ_OBJECT)) {

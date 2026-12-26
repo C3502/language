@@ -215,6 +215,7 @@ fn native_options_from_args(sub: &clap::ArgMatches) -> NativeOptions {
         } else {
             None
         },
+        interrupt: None,
     }
 }
 

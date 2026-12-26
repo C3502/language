@@ -156,11 +156,13 @@ TspValue tsp_closure_new(TspFn fn, uint32_t capture_count, TspValue *captures) {
   closure->capture_count = capture_count;
   closure->captures = NULL;
   if (capture_count > 0) {
-    closure->captures = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * capture_count);
+    closure->captures = (TspValue *)tsp_buf_alloc_ptrs(
+        tsp_size_mul(sizeof(TspValue), (size_t)capture_count));
     if (closure->captures == NULL) {
       tsp_trap("out of memory");
     }
-    memcpy(closure->captures, captures, sizeof(TspValue) * capture_count);
+    memcpy(closure->captures, captures,
+           tsp_size_mul(sizeof(TspValue), (size_t)capture_count));
   }
   return tsp_obj(&closure->header);
 }
@@ -212,15 +214,20 @@ TspValue tsp_get_bound_method(TspValue receiver, const char *name) {
     bound->name = name;
     bound->start_meta = NULL;
     if (object->bound_count == object->bound_capacity) {
+      if (object->bound_capacity > UINT32_MAX / 2u) {
+        tsp_trap("bound method capacity overflow");
+      }
       uint32_t next_capacity =
-          object->bound_capacity == 0 ? 4 : object->bound_capacity * 2;
+          object->bound_capacity == 0 ? 4u : object->bound_capacity * 2u;
       TspBoundMethod **next = (TspBoundMethod **)tsp_buf_realloc_ptrs(
-          object->bound_cache, sizeof(TspBoundMethod *) * next_capacity);
+          object->bound_cache,
+          tsp_size_mul(sizeof(TspBoundMethod *), (size_t)next_capacity));
       if (next == NULL) {
         tsp_trap("out of memory");
       }
-      tsp_gc_account_bytes(sizeof(TspBoundMethod *) *
-                           (size_t)(next_capacity - object->bound_capacity));
+      tsp_gc_account_bytes(
+          tsp_size_mul(sizeof(TspBoundMethod *),
+                       (size_t)(next_capacity - object->bound_capacity)));
       object->bound_cache = next;
       object->bound_capacity = next_capacity;
     }
@@ -447,8 +454,18 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
       return tsp_int((int64_t)array->length);
     }
     if (array->regexp_match) {
-      if (strcmp(name, "index") == 0) return tsp_int(array->regexp_index);
-      if (strcmp(name, "input") == 0) return array->regexp_input;
+      if (array->regexp_index == INT64_MIN) {
+        if (strcmp(name, "groups") == 0) return array->regexp_groups;
+        if (strcmp(name, "index") == 0 || strcmp(name, "input") == 0 ||
+            strcmp(name, "indices") == 0) {
+          return tsp_undefined();
+        }
+      } else {
+        if (strcmp(name, "index") == 0) return tsp_int(array->regexp_index);
+        if (strcmp(name, "input") == 0) return array->regexp_input;
+        if (strcmp(name, "groups") == 0) return array->regexp_groups;
+        if (strcmp(name, "indices") == 0) return array->regexp_indices;
+      }
     }
     return tsp_get_bound_method(object_value, name);
   }
@@ -497,6 +514,10 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
     if (strcmp(name, "unicode") == 0) single = "u";
     if (strcmp(name, "sticky") == 0) single = "y";
     if (single != NULL) return tsp_bool(strchr(flags->bytes, single[0]) != NULL);
+    if (strcmp(name, "hasIndices") == 0)
+      return tsp_bool(strchr(flags->bytes, 'd') != NULL);
+    if (strcmp(name, "unicodeSets") == 0)
+      return tsp_bool(strchr(flags->bytes, 'v') != NULL);
     return tsp_get_bound_method(object_value, name);
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_ERROR)) {
@@ -537,15 +558,20 @@ void tsp_member_set(TspValue object_value, const char *name, TspValue value) {
       return;
     }
     if (object->field_count == object->field_capacity) {
+      if (object->field_capacity > UINT32_MAX / 2u) {
+        tsp_trap("field capacity overflow");
+      }
       uint32_t next_capacity =
-          object->field_capacity == 0 ? 4 : object->field_capacity * 2;
+          object->field_capacity == 0 ? 4u : object->field_capacity * 2u;
       TspField *next = (TspField *)tsp_buf_realloc_ptrs(
-          object->fields, sizeof(TspField) * next_capacity);
+          object->fields,
+          tsp_size_mul(sizeof(TspField), (size_t)next_capacity));
       if (next == NULL) {
         tsp_trap("out of memory");
       }
-      tsp_gc_account_bytes(sizeof(TspField) *
-                           (size_t)(next_capacity - object->field_capacity));
+      tsp_gc_account_bytes(
+          tsp_size_mul(sizeof(TspField),
+                       (size_t)(next_capacity - object->field_capacity)));
       object->fields = next;
       object->field_capacity = next_capacity;
     }
@@ -717,11 +743,13 @@ TspValue tsp_enum_new(const TspEnumMeta *meta, uint32_t variant,
   enumeration->payload_count = payload_count;
   enumeration->payload = NULL;
   if (payload_count > 0) {
-    enumeration->payload = (TspValue *)tsp_buf_alloc_ptrs(sizeof(TspValue) * payload_count);
+    enumeration->payload = (TspValue *)tsp_buf_alloc_ptrs(
+        tsp_size_mul(sizeof(TspValue), (size_t)payload_count));
     if (enumeration->payload == NULL) {
       tsp_trap("out of memory");
     }
-    memcpy(enumeration->payload, payload, sizeof(TspValue) * payload_count);
+    memcpy(enumeration->payload, payload,
+           tsp_size_mul(sizeof(TspValue), (size_t)payload_count));
   }
   return tsp_obj(&enumeration->header);
 }

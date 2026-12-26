@@ -15,4 +15,4 @@ pub mod unicode;
 
 mod bigint;
 mod unicode_normalization_data;
-mod wtf8;
+pub(crate) mod wtf8;

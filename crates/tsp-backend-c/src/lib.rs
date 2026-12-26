@@ -8,6 +8,8 @@ mod emit;
 mod runtime_lib;
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use tsp_diagnostics::{render_all, DiagnosticBag};
 use tsp_ir::CoreProgram;
@@ -24,6 +26,9 @@ pub struct NativeOptions {
     pub sanitize: bool,
     /// Forces Boehm GC on/off; `None` probes `pkg-config bdw-gc`.
     pub use_boehm_gc: Option<bool>,
+    /// Cooperative cancellation flag polled while external compiler or Cargo
+    /// subprocesses are running.
+    pub interrupt: Option<Arc<AtomicBool>>,
 }
 
 /// Result of lowering a semantic model or Core program to C11 source.
@@ -85,6 +90,13 @@ pub fn compile_model_to_binary(
     output_bin: &Path,
     options: &NativeOptions,
 ) -> Result<(), String> {
+    if options
+        .interrupt
+        .as_ref()
+        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+    {
+        return Err(driver::INTERRUPTED_MESSAGE.to_owned());
+    }
     let (program, diagnostics) = lower_model(model);
     let Some(program) = program.filter(|_| !diagnostics.has_errors()) else {
         return Err(render_all(&diagnostics.into_vec(), model.sources()));

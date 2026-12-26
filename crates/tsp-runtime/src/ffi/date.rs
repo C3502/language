@@ -14,7 +14,7 @@ pub type TspRtLocalToUtcFn =
     Option<unsafe extern "C" fn(i64, i32, i32, i32, i32, i32, *mut i64) -> bool>;
 
 /// Host callback used when decomposing an instant in the local time zone.
-pub type TspRtLocalComponentsFn = Option<unsafe extern "C" fn(f64, *mut i64)>;
+pub type TspRtLocalComponentsFn = Option<unsafe extern "C" fn(f64, *mut i64) -> bool>;
 
 fn local_seconds(
     callback: TspRtLocalToUtcFn,
@@ -203,7 +203,9 @@ pub unsafe extern "C" fn tsp_rt_date_components(
             return TspRtStatus::InvalidArgument;
         };
         let mut values = [0i64; 8];
-        unsafe { local_components(milliseconds, values.as_mut_ptr()) };
+        if !unsafe { local_components(milliseconds, values.as_mut_ptr()) } {
+            return TspRtStatus::InvalidArgument;
+        }
         for (index, value) in values.into_iter().enumerate() {
             unsafe { *out.add(index) = value };
         }

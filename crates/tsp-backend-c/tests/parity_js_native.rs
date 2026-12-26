@@ -6,6 +6,7 @@
 //! then both programs are executed and compared byte-for-byte on stdout and
 //! exit-code success/failure.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -80,6 +81,7 @@ fn native_options() -> NativeOptions {
         opt_level: 0,
         sanitize: true,
         use_boehm_gc: Some(false),
+        interrupt: None,
     }
 }
 
@@ -90,6 +92,14 @@ fn render_model_errors(model: &SemanticModel) -> String {
 /// Compiles and runs `model` through both backends, then asserts that stdout
 /// and exit codes match exactly.
 fn run_js_native_parity(model: &SemanticModel, label: &str) -> ProgramOutput {
+    run_js_native_parity_with_tz(model, label, None)
+}
+
+fn run_js_native_parity_with_tz(
+    model: &SemanticModel,
+    label: &str,
+    timezone: Option<&OsStr>,
+) -> ProgramOutput {
     if !tsp_ir::has_user_macros(model) {
         assert!(
             !model.has_errors(),
@@ -110,9 +120,13 @@ fn run_js_native_parity(model: &SemanticModel, label: &str) -> ProgramOutput {
     }
     let js_path = dir.path().join("program.mjs");
     fs::write(&js_path, &js.code).expect("write JavaScript output");
+    let mut js_command = Command::new("node");
+    js_command.arg(&js_path);
+    if let Some(tz) = timezone {
+        js_command.env("TZ", tz);
+    }
     let js_output = capture(
-        Command::new("node")
-            .arg(&js_path)
+        js_command
             .output()
             .expect("execute node for JavaScript output"),
     );
@@ -134,8 +148,12 @@ fn run_js_native_parity(model: &SemanticModel, label: &str) -> ProgramOutput {
             native.code
         )
     });
+    let mut native_command = Command::new(&native_path);
+    if let Some(tz) = timezone {
+        native_command.env("TZ", tz);
+    }
     let native_output = capture(
-        Command::new(&native_path)
+        native_command
             .output()
             .expect("execute compiled native binary"),
     );
@@ -178,6 +196,19 @@ fn assert_js_native_parity(source: &str) {
 fn parity_stdout(source: &str, label: &str) -> String {
     let model = SemanticModel::analyze_file("main.tsp", source);
     let output = run_js_native_parity(&model, label);
+    assert_eq!(
+        output.code,
+        Some(0),
+        "program failed for {label}\nstdout:\n{}\nstderr:\n{}",
+        output.stdout,
+        output.stderr
+    );
+    output.stdout
+}
+
+fn parity_stdout_with_tz(source: &str, label: &str, timezone: &str) -> String {
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    let output = run_js_native_parity_with_tz(&model, label, Some(OsStr::new(timezone)));
     assert_eq!(
         output.code,
         Some(0),
@@ -3044,6 +3075,31 @@ await main()
     assert_eq!(lines[42], "with-rejected:Date: invalid calendar date");
 }
 
+#[cfg(unix)]
+#[test]
+fn date_local_dst_gap_and_overlap_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+import { Date, Month } from "std/time"
+
+async function main(): Promise<void, Error> {
+  const spring: Date = await Date.create(2024, Month.March, 10, 2, 30)
+  const fall: Date = await Date.create(2024, Month.November, 3, 1, 30)
+  Console.info(spring.getTimestamp().toString())
+  Console.info(fall.getTimestamp().toString())
+}
+
+await main()
+"#;
+    let stdout = parity_stdout_with_tz(source, "date-local-dst", "America/New_York");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "unexpected DST output:\n{stdout}");
+    assert_eq!(lines[0].parse::<i64>().unwrap(), 1_710_055_800_000);
+    assert_eq!(lines[1].parse::<i64>().unwrap(), 1_730_611_800_000);
+}
+
 #[test]
 fn rust_runtime_ffi_parity() {
     let source = r#"
@@ -3716,6 +3772,79 @@ await main()
     assert_eq!(
         stdout,
         "index=2\nsticky-zero=true\nsticky-reset=0\nsticky-hit=2:3\nsticky-end=true\nsticky-final=0\nempty-exec=false:0\nempty-all=0\nempty-all=1\nempty-all=2\nempty-count=3\nempty-saved=0\n"
+    );
+}
+
+#[test]
+fn regexp_round4_surface_and_lazy_match_all_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { Promise } from "std/async"
+import { IteratorResult } from "std/collections"
+
+async function main(): Promise<void, Error> {
+  const plain = await RegExp.parse("a")
+  plain.lastIndex = 1
+  const plainHit = plain.exec("ab")
+  Console.info(plainHit == undefined ? "none" : plainHit.index.toString() + ":" + plain.lastIndex.toString())
+  const ordered = await RegExp.parse("a", "ig")
+  Console.info(ordered.flags)
+
+  const named = await RegExp.parse("(?<word>[a-z]+)", "di")
+  const namedHit = named.exec("AbC")
+  Console.info((namedHit?.groups?.get("word")?.toString() ?? "none") + ":" +
+    (namedHit?.indices?.length?.toString() ?? "none"))
+  Console.info(namedHit?.indices?.groups == undefined ? "no-index-groups" : "index-groups")
+  const namedRange = namedHit?.indices?.groups?.get("word")
+  if (namedRange == undefined) {
+    Console.info("no-index-range")
+  } else {
+    Console.info(namedRange[0].toString() + "," + namedRange[1].toString())
+  }
+
+  const lone = String.fromCharCode(0xD83D)
+  const loneRe = await RegExp.parse(lone)
+  Console.info((loneRe.exec(lone) == undefined ? "lone:no" : "lone:yes"))
+
+  const empty = await RegExp.parse("", "gu")
+  empty.lastIndex = 1
+  const emoji = String.fromCharCode(0xD83D, 0xDE00)
+  const first = empty.exec(emoji)
+  Console.info(first == undefined ? "empty:none" : first.index.toString() + ":" + empty.lastIndex.toString())
+
+  const global = await RegExp.parse("a", "g")
+  global.lastIndex = 1
+  const text: String = "aba"
+  const all = text.matchAll(global)
+  let step = all.next()
+  match (step) {
+    IteratorResult.Yield(value) => Console.info("all:yield:" + value.index.toString()),
+    IteratorResult.Done(_) => Console.info("all:done")
+  }
+  Console.info("saved:" + global.lastIndex.toString())
+  step = all.next()
+  match (step) {
+    IteratorResult.Yield(_) => Console.info("all:yield"),
+    IteratorResult.Done(_) => Console.info("all:done")
+  }
+
+  for (const flags of ["u", "v", "z", "uv"]) {
+    try {
+      const bad = await RegExp.parse("a", flags)
+      Console.info("accepted:" + bad.flags)
+    } catch (_) {
+      Console.info("rejected:" + flags)
+    }
+  }
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "regexp-round4-surface");
+    assert_eq!(
+        stdout,
+        "0:1\ngi\nAbC:2\nindex-groups\n0,3\nlone:yes\n0:0\nall:yield:2\nsaved:1\nall:done\naccepted:u\naccepted:v\nrejected:z\nrejected:uv\n"
     );
 }
 

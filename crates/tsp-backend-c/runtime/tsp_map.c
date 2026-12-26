@@ -171,6 +171,8 @@ static void tsp_col_map_reserve(TspMap *map, uint32_t needed) {
   if (grown == NULL) {
     tsp_trap("out of memory");
   }
+  tsp_gc_account_bytes(tsp_size_mul(
+      sizeof(TspMapEntry), (size_t)(next - map->capacity)));
   map->entries = grown;
   map->capacity = next;
 }

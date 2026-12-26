@@ -44,13 +44,17 @@ pub(crate) fn run_file(
 #[cfg(unix)]
 mod interrupts {
     use std::os::raw::c_int;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicI32, Ordering},
+        Arc, OnceLock,
+    };
 
     const SIGINT: c_int = 2;
     const SIGTERM: c_int = 15;
     const SIG_ERR: usize = usize::MAX;
 
     static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
+    static FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
     extern "C" {
         fn signal(signum: c_int, handler: usize) -> usize;
@@ -58,6 +62,9 @@ mod interrupts {
 
     extern "C" fn record_signal(signum: c_int) {
         INTERRUPTED.store(signum, Ordering::SeqCst);
+        if let Some(flag) = FLAG.get() {
+            flag.store(true, Ordering::SeqCst);
+        }
     }
 
     pub(super) struct SignalGuard {
@@ -68,6 +75,8 @@ mod interrupts {
     impl SignalGuard {
         pub(super) fn install() -> Self {
             INTERRUPTED.store(0, Ordering::SeqCst);
+            FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))
+                .store(false, Ordering::SeqCst);
             let handler = record_signal as *const () as usize;
             // SAFETY: `record_signal` only performs a lock-free atomic store,
             // which is async-signal-safe. Drop restores the handlers returned
@@ -85,6 +94,10 @@ mod interrupts {
                 0 => None,
                 signum => Some(signum),
             }
+        }
+
+        pub(super) fn flag(&self) -> Option<Arc<AtomicBool>> {
+            FLAG.get().cloned()
         }
     }
 
@@ -106,7 +119,10 @@ mod interrupts {
 
 #[cfg(windows)]
 mod interrupts {
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicI32, Ordering},
+        Arc, OnceLock,
+    };
 
     const CTRL_C_EVENT: u32 = 0;
     const CTRL_BREAK_EVENT: u32 = 1;
@@ -114,6 +130,7 @@ mod interrupts {
     const SIGTERM: i32 = 15;
 
     static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
+    static FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -127,10 +144,16 @@ mod interrupts {
         match event {
             CTRL_C_EVENT => {
                 INTERRUPTED.store(SIGINT, Ordering::SeqCst);
+                if let Some(flag) = FLAG.get() {
+                    flag.store(true, Ordering::SeqCst);
+                }
                 1
             }
             CTRL_BREAK_EVENT => {
                 INTERRUPTED.store(SIGTERM, Ordering::SeqCst);
+                if let Some(flag) = FLAG.get() {
+                    flag.store(true, Ordering::SeqCst);
+                }
                 1
             }
             _ => 0,
@@ -144,6 +167,8 @@ mod interrupts {
     impl SignalGuard {
         pub(super) fn install() -> Self {
             INTERRUPTED.store(0, Ordering::SeqCst);
+            FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))
+                .store(false, Ordering::SeqCst);
             // SAFETY: the handler only performs an atomic store, and is a
             // valid `PHANDLER_ROUTINE` with the matching calling convention.
             let installed = unsafe { SetConsoleCtrlHandler(Some(record_console_event), 1) } != 0;
@@ -155,6 +180,10 @@ mod interrupts {
                 0 => None,
                 signum => Some(signum),
             }
+        }
+
+        pub(super) fn flag(&self) -> Option<Arc<AtomicBool>> {
+            FLAG.get().cloned()
         }
     }
 
@@ -180,6 +209,10 @@ mod interrupts {
         }
 
         pub(super) fn pending(&self) -> Option<i32> {
+            None
+        }
+
+        pub(super) fn flag(&self) -> Option<Arc<AtomicBool>> {
             None
         }
     }
@@ -352,7 +385,7 @@ fn run_js_file(
 /// stdio, and forwards its exit status.
 fn run_native_file(
     path: &Path,
-    options: NativeOptions,
+    mut options: NativeOptions,
     target: tsp_sema::CompilationTarget,
     signal_guard: &interrupts::SignalGuard,
 ) -> ExitCode {
@@ -376,11 +409,17 @@ fn run_native_file(
     if let Some(code) = interrupted_exit_code(signal_guard) {
         return code;
     }
+    if options.interrupt.is_none() {
+        options.interrupt = signal_guard.flag();
+    }
     let compile_result = tsp_backend_c::compile_model_to_binary(&model, &temp_path, &options);
     if let Some(code) = interrupted_exit_code(signal_guard) {
         return code;
     }
     if let Err(error) = compile_result {
+        if error == "native compilation interrupted" {
+            return interrupted_exit_code(signal_guard).unwrap_or(ExitCode::from(130));
+        }
         report_native_error(error);
         return ExitCode::FAILURE;
     }

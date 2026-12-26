@@ -48,6 +48,7 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
         opt_level: 0,
         sanitize: false,
         use_boehm_gc: Some(false),
+        interrupt: None,
     };
     let key = runtime_cache_key(&toolchain, &options);
     assert_eq!(key.len(), 16);

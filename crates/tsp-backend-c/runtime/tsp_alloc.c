@@ -169,6 +169,8 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
       }
       if (array->regexp_match) {
         tsp_gc_worklist_value(work, array->regexp_input);
+        tsp_gc_worklist_value(work, array->regexp_groups);
+        tsp_gc_worklist_value(work, array->regexp_indices);
       }
       break;
     }
@@ -224,6 +226,7 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
     case TSP_OBJ_ITERATOR: {
       TspIterator *iterator = (TspIterator *)header;
       tsp_gc_worklist_value(work, iterator->source);
+      tsp_gc_worklist_value(work, iterator->aux);
       break;
     }
     case TSP_OBJ_GENERATOR: {

@@ -33,7 +33,27 @@ extern "C" {
         local_to_utc: *const std::ffi::c_void,
         out: *mut f64,
     ) -> TspRtStatus;
+    fn tsp_rt_date_components(
+        milliseconds: f64,
+        utc: bool,
+        local_components: Option<unsafe extern "C" fn(f64, *mut i64) -> bool>,
+        out: *mut i64,
+    ) -> TspRtStatus;
     fn tsp_rt_free_bytes(data: *mut u8, len: usize);
+}
+
+unsafe extern "C" fn failing_local_components(_: f64, _: *mut i64) -> bool {
+    false
+}
+
+#[test]
+fn date_components_propagates_localtime_failure() {
+    let mut out = [123_i64; 8];
+    let status = unsafe {
+        tsp_rt_date_components(0.0, false, Some(failing_local_components), out.as_mut_ptr())
+    };
+    assert_ne!(status, TspRtStatus::Ok);
+    assert_eq!(out, [123_i64; 8]);
 }
 
 #[test]
@@ -110,6 +130,59 @@ fn regexp_ffi_positions_are_utf16_code_units() {
     let (status, result) = unsafe { exec("😀a".as_bytes(), 0, true) };
     assert_eq!(status, TspRtStatus::Ok);
     assert_eq!(&result[..4], &[0, 0, 0, 0]);
+}
+
+#[test]
+fn regexp_unicode_units_and_empty_advance_are_lossless() {
+    let emoji = [0xD83D_u16, 0xDE00];
+    let regex = Regex::compile("", "gu").expect("compile empty unicode regexp");
+    let matched = regex
+        .exec_utf16(&emoji, 1)
+        .expect("empty match at low surrogate");
+    assert_eq!((matched.start, matched.end), (0, 0));
+    assert_eq!(matched.next_index, 2);
+
+    let lone = [0xD83D_u16];
+    let literal = Regex::compile("\\uD83D", "").expect("compile lone surrogate");
+    let matched = literal.exec_utf16(&lone, 0).expect("match lone surrogate");
+    assert_eq!((matched.start, matched.end), (0, 1));
+}
+
+#[test]
+fn regexp_surface_features_and_rejection_are_deterministic() {
+    let regex =
+        Regex::compile("(?<word>[a-z]+)-\\k<word>", "di").expect("named groups and backreferences");
+    let matched = regex.exec("AbC-AbC", 0).expect("backreference match");
+    assert_eq!((matched.start, matched.end), (0, 7));
+    assert_eq!(matched.groups[1], Some((0, 3)));
+
+    assert!(Regex::compile("(?=a)a", "").unwrap().exec("a", 0).is_some());
+    assert!(Regex::compile("(?<=a)b", "")
+        .unwrap()
+        .exec("ab", 0)
+        .is_some());
+    assert!(Regex::compile("\\x41\\u0042", "")
+        .unwrap()
+        .exec("AB", 0)
+        .is_some());
+    assert!(Regex::compile("\\u{1F600}", "u")
+        .unwrap()
+        .exec("😀", 0)
+        .is_some());
+
+    for (pattern, flags) in [
+        ("a", "uu"),
+        ("a", "uv"),
+        ("\\x4", ""),
+        ("\\u12", ""),
+        ("(?q:a)", ""),
+        ("\\q", ""),
+    ] {
+        assert!(
+            Regex::compile(pattern, flags).is_err(),
+            "expected deterministic rejection for /{pattern}/{flags}"
+        );
+    }
 }
 
 #[test]

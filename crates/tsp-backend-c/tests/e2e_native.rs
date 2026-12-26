@@ -47,6 +47,7 @@ fn native_options() -> NativeOptions {
         opt_level: 0,
         sanitize: true,
         use_boehm_gc: Some(false),
+        interrupt: None,
     }
 }
 
@@ -1241,6 +1242,48 @@ main()
 }
 
 #[test]
+fn map_and_set_backing_growth_counts_toward_gc_threshold() {
+    let source = r#"
+import { Console } from "std/process"
+import { Map, Set } from "std/collections"
+
+class Tiny {
+  public id: Int
+
+  constructor(id: Int) {
+    this.id = id
+  }
+}
+
+function main(): void {
+  const map: Map<Int, Int> = new Map<Int, Int>()
+  const set: Set<Int> = new Set<Int>()
+  for (let i = 0; i < 50000; i = i + 1) {
+    map.set(i, i)
+    set.add(i)
+  }
+  let kept = 0
+  for (let j = 0; j < 64; j = j + 1) {
+    const tiny = new Tiny(j)
+    if (tiny.id >= 0) {
+      kept = kept + 1
+    }
+  }
+  Console.info(map.size.toString())
+  Console.info(set.size.toString())
+  Console.info((map.get(49999) ?? -1).toString())
+  Console.info(set.has(49999).toString())
+  Console.info(kept.toString())
+}
+
+main()
+"#;
+    let output = run_source(source, "gc-map-set-growth");
+    assert_success(&output);
+    assert_eq!(output.stdout, "50000\n50000\n49999\ntrue\n64\n");
+}
+
+#[test]
 fn long_to_string_and_simultaneous_cstr_formatting() {
     let source = r#"
 import { Console } from "std/process"
@@ -1437,6 +1480,7 @@ main()
         opt_level: 0,
         sanitize: false,
         use_boehm_gc: Some(true),
+        interrupt: None,
     };
     compile_c_to_binary(&output.code, &binary, &options).expect("compile with Boehm GC enabled");
     let run = capture(

@@ -1,9 +1,13 @@
 //! End-to-end integration tests for the `tsp` command-line interface.
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
+use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -85,6 +89,80 @@ fn assert_same_path(actual: &serde_json::Value, expected: &Path) {
             .expect("expected path string in JSON output")
             .replace('\\', "/"),
         as_str(expected).replace('\\', "/")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn native_compile_sigint_interrupts_external_compiler_promptly() {
+    let dir = TempDir::new("sigint-compile");
+    let temp_path = dir.path().to_path_buf();
+    let source = dir.write("slow.tsp", HELLO_SOURCE);
+    let marker = dir.path().join("cc-started");
+    let pid_file = dir.path().join("cc-pid");
+    let cc = dir.path().join("fake-cc.sh");
+    fs::write(
+        &cc,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo fake-cc; exit 0; fi\necho $$ > \"{}\"\necho started > \"{}\"\nexec sleep 30\n",
+            pid_file.display(),
+            marker.display()
+        ),
+    )
+    .expect("write fake compiler");
+    let mut permissions = fs::metadata(&cc).expect("stat fake compiler").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&cc, permissions).expect("chmod fake compiler");
+
+    let started = Instant::now();
+    let child = Command::new(env!("CARGO_BIN_EXE_tsp"))
+        .args(["run", as_str(&source), "--target", "native"])
+        .env("CC", as_str(&cc))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn tsp");
+    for _ in 0..100 {
+        if marker.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(marker.is_file(), "fake compiler never started");
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    let sent = unsafe { kill(child.id() as i32, 2) };
+    assert_eq!(sent, 0, "failed to send SIGINT");
+    let output = child.wait_with_output().expect("wait for tsp");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "compile interruption took {:?}\nstderr:\n{}",
+        started.elapsed(),
+        text(&output.stderr)
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(130),
+        "stderr:\n{}",
+        text(&output.stderr)
+    );
+    let compiler_pid = fs::read_to_string(&pid_file)
+        .expect("fake compiler pid marker")
+        .trim()
+        .parse::<i32>()
+        .expect("fake compiler pid");
+    let still_running = unsafe {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        kill(compiler_pid, 0) == 0
+    };
+    assert!(!still_running, "fake compiler survived interruption");
+    drop(dir);
+    assert!(
+        !temp_path.exists(),
+        "temporary compile directory was not removed"
     );
 }
 

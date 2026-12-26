@@ -9,17 +9,119 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+fn kill_process_tree(child: &std::process::Child) {
+    unsafe {
+        unsafe extern "C" {
+            fn killpg(pgid: i32, sig: i32) -> i32;
+        }
+        let _ = killpg(child.id() as i32, 9);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_process_tree(_child: &std::process::Child) {}
 
 use crate::emit::{runtime_header_bundle, RUNTIME_FFI_HEADER, RUNTIME_FILES, RUNTIME_HEADER};
 use crate::runtime_lib::locate_or_build_runtime_lib;
 use crate::NativeOptions;
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+pub(crate) const INTERRUPTED_MESSAGE: &str = "native compilation interrupted";
+
+fn is_interrupted(interrupt: Option<&Arc<AtomicBool>>) -> bool {
+    interrupt.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+/// Runs a child command while polling a cooperative cancellation flag.
+///
+/// stdout and stderr are drained on helper threads so a verbose compiler
+/// cannot block on a full pipe. When interrupted, the child is killed and
+/// reaped before returning `Err(INTERRUPTED_MESSAGE)`.
+pub(crate) fn run_command_interruptible(
+    command: &mut Command,
+    interrupt: Option<&Arc<AtomicBool>>,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    if is_interrupted(interrupt) {
+        return Err(INTERRUPTED_MESSAGE.to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(|| {
+                unsafe extern "C" {
+                    fn setpgid(pid: i32, pgid: i32) -> i32;
+                }
+                if setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("{label}: {error}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut stream) = stdout {
+            let _ = stream.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut stream) = stderr {
+            let _ = stream.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let status = loop {
+        if is_interrupted(interrupt) {
+            kill_process_tree(&child);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            return Err(INTERRUPTED_MESSAGE.to_owned());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(error) => {
+                kill_process_tree(&child);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(format!("{label}: {error}"));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Compiler {
@@ -92,47 +194,74 @@ fn split_command_spec(spec: &str) -> Vec<String> {
     words
 }
 
-fn pick_compiler() -> &'static Compiler {
+fn pick_compiler(interrupt: Option<&Arc<AtomicBool>>) -> Result<&'static Compiler, String> {
     static COMPILER: OnceLock<Compiler> = OnceLock::new();
-    COMPILER.get_or_init(|| {
-        if let Ok(spec) = std::env::var("CC") {
-            if let Some(compiler) = Compiler::from_spec(&spec) {
-                return compiler;
+    if let Some(compiler) = COMPILER.get() {
+        return Ok(compiler);
+    }
+    let compiler = if let Ok(spec) = std::env::var("CC") {
+        if let Some(compiler) = Compiler::from_spec(&spec) {
+            compiler
+        } else {
+            Compiler {
+                program: "cc".to_string(),
+                leading_args: Vec::new(),
             }
         }
+    } else {
+        let mut selected = None;
         for candidate in ["clang", "gcc", "cc"] {
-            let available = Command::new(candidate)
-                .arg("--version")
-                .output()
-                .map(|output| output.status.success())
-                .unwrap_or(false);
+            let mut command = Command::new(candidate);
+            command.arg("--version");
+            let available = match run_command_interruptible(
+                &mut command,
+                interrupt,
+                &format!("probing C compiler `{candidate}`"),
+            ) {
+                Ok(output) => output.status.success(),
+                Err(error) if error == INTERRUPTED_MESSAGE => return Err(error),
+                Err(_) => false,
+            };
             if available {
-                return Compiler {
+                selected = Some(Compiler {
                     program: candidate.to_string(),
                     leading_args: Vec::new(),
-                };
+                });
+                break;
             }
         }
-        Compiler {
+        selected.unwrap_or_else(|| Compiler {
             program: "cc".to_string(),
             leading_args: Vec::new(),
-        }
-    })
+        })
+    };
+    Ok(COMPILER.get_or_init(|| compiler))
 }
 
-fn compiler_target(compiler: &Compiler) -> &'static str {
+fn compiler_target(
+    compiler: &Compiler,
+    interrupt: Option<&Arc<AtomicBool>>,
+) -> Result<&'static str, String> {
     static TARGET: OnceLock<String> = OnceLock::new();
-    TARGET.get_or_init(|| {
-        compiler
-            .command()
-            .arg("-dumpmachine")
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .filter(|triple| !triple.is_empty())
-            .unwrap_or_default()
-    })
+    if std::env::var_os("CC").is_some() {
+        // User-supplied compiler commands may be wrappers; probing them with
+        // `-dumpmachine` would bypass the interruptible command path.
+        return Ok(TARGET.get_or_init(String::new).as_str());
+    }
+    if let Some(target) = TARGET.get() {
+        return Ok(target.as_str());
+    }
+    let mut command = compiler.command();
+    command.arg("-dumpmachine");
+    let target =
+        match run_command_interruptible(&mut command, interrupt, "probing C compiler target") {
+            Ok(output) if output.status.success() => {
+                String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            }
+            Ok(_) => String::new(),
+            Err(error) => return Err(error),
+        };
+    Ok(TARGET.get_or_init(|| target).as_str())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,22 +370,30 @@ struct BoehmFlags {
     link: Vec<String>,
 }
 
-fn detect_boehm_gc() -> &'static Option<BoehmFlags> {
+fn detect_boehm_gc(
+    interrupt: Option<&Arc<AtomicBool>>,
+) -> Result<&'static Option<BoehmFlags>, String> {
     static BOEHM: OnceLock<Option<BoehmFlags>> = OnceLock::new();
-    BOEHM.get_or_init(|| {
-        let flags = |mode| {
-            let output = Command::new("pkg-config")
-                .args([mode, "bdw-gc"])
-                .output()
-                .ok()?;
-            output
-                .status
-                .success()
-                .then(|| split_command_spec(&String::from_utf8_lossy(&output.stdout)))
+    if let Some(detected) = BOEHM.get() {
+        return Ok(detected);
+    }
+    let flags = |mode| -> Result<Option<Vec<String>>, String> {
+        let mut command = Command::new("pkg-config");
+        command.args([mode, "bdw-gc"]);
+        let output = match run_command_interruptible(&mut command, interrupt, "probing Boehm GC") {
+            Ok(output) => output,
+            Err(error) if error == INTERRUPTED_MESSAGE => return Err(error),
+            Err(_) => return Ok(None),
         };
-        if let (Some(compile), Some(link)) = (flags("--cflags"), flags("--libs")) {
-            return Some(BoehmFlags { compile, link });
-        }
+        Ok(output
+            .status
+            .success()
+            .then(|| split_command_spec(&String::from_utf8_lossy(&output.stdout))))
+    };
+    let detected = if let (Some(compile), Some(link)) = (flags("--cflags")?, flags("--libs")?) {
+        Some(BoehmFlags { compile, link })
+    } else {
+        let mut found = None;
         for prefix in ["/usr", "/usr/local", "/opt/homebrew", "/opt/local"] {
             let include = Path::new(prefix).join("include");
             let header = include.join("gc/gc.h");
@@ -265,17 +402,19 @@ fn detect_boehm_gc() -> &'static Option<BoehmFlags> {
                 || Path::new(prefix).join("lib/libgc.a").exists()
                 || Path::new(prefix).join("lib/libgc.dylib").exists();
             if header.is_file() && library {
-                return Some(BoehmFlags {
+                found = Some(BoehmFlags {
                     compile: vec![format!("-I{}", include.display())],
                     link: vec![
                         format!("-L{}", Path::new(prefix).join("lib").display()),
                         "-lgc".to_owned(),
                     ],
                 });
+                break;
             }
         }
-        None
-    })
+        found
+    };
+    Ok(BOEHM.get_or_init(|| detected))
 }
 
 struct Toolchain {
@@ -288,9 +427,9 @@ struct Toolchain {
 
 impl Toolchain {
     fn resolve(options: &NativeOptions) -> Result<Self, String> {
-        let compiler = pick_compiler();
-        let target = compiler_target(compiler);
-        let detected = detect_boehm_gc();
+        let compiler = pick_compiler(options.interrupt.as_ref())?;
+        let target = compiler_target(compiler, options.interrupt.as_ref())?;
+        let detected = detect_boehm_gc(options.interrupt.as_ref())?;
         let (use_boehm, boehm_flags) = match options.use_boehm_gc {
             Some(true) => (
                 true,
@@ -411,13 +550,13 @@ fn invoke_compiler(
     command: &mut Command,
     compiler: &Compiler,
     context: &str,
+    interrupt: Option<&Arc<AtomicBool>>,
 ) -> Result<(), String> {
-    let output = command.output().map_err(|error| {
-        format!(
-            "failed to invoke C compiler `{}`: {error}",
-            compiler.display()
-        )
-    })?;
+    let output = run_command_interruptible(
+        command,
+        interrupt,
+        &format!("failed to invoke C compiler `{}`", compiler.display()),
+    )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -505,6 +644,7 @@ fn create_runtime_archive(
     linker: LinkerFlavor,
     archive: &Path,
     objects: &[PathBuf],
+    interrupt: Option<&Arc<AtomicBool>>,
 ) -> Result<bool, String> {
     let configured = std::env::var_os("AR").filter(|ar| !ar.is_empty());
     let mut candidates = vec![PathBuf::from("llvm-ar"), PathBuf::from("ar")];
@@ -522,10 +662,13 @@ fn create_runtime_archive(
             .is_some_and(|name| {
                 name.eq_ignore_ascii_case("lib") || name.eq_ignore_ascii_case("llvm-lib")
             });
-        let failure = match archiver_command(&candidate, archive, msvc)
-            .args(objects)
-            .output()
-        {
+        let mut command = archiver_command(&candidate, archive, msvc);
+        command.args(objects);
+        let failure = match run_command_interruptible(
+            &mut command,
+            interrupt,
+            &format!("failed to invoke archiver {candidate:?}"),
+        ) {
             Ok(output) if output.status.success() => return Ok(true),
             // Some toolchain shims report command-not-found as exit 127.
             Ok(output) if output.status.code() == Some(127) => continue,
@@ -535,8 +678,15 @@ fn create_runtime_archive(
                 String::from_utf8_lossy(&output.stderr),
                 String::from_utf8_lossy(&output.stdout)
             ),
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => format!("failed to invoke archiver {candidate:?}: {error}"),
+            Err(error)
+                if error.contains("os error 2")
+                    || error.contains("No such file")
+                    || error.contains("not found")
+                    || error.contains("cannot find") =>
+            {
+                continue;
+            }
+            Err(error) => error,
         };
         first_failure.get_or_insert(failure);
         // A failed archiver may have left a partial archive that the next
@@ -589,12 +739,18 @@ fn compile_runtime_archive(
             &mut command,
             toolchain.compiler,
             &format!("compiling {name}"),
+            options.interrupt.as_ref(),
         )?;
         objects.push(object_path);
     }
 
     let archive = temp.path.join(format!("runtime.{suffix}"));
-    if !create_runtime_archive(toolchain.linker, &archive, &objects)? {
+    if !create_runtime_archive(
+        toolchain.linker,
+        &archive,
+        &objects,
+        options.interrupt.as_ref(),
+    )? {
         if toolchain.linker.is_windows() {
             return Ok(RuntimeObjects::Loose {
                 objects,
@@ -634,9 +790,15 @@ pub fn compile_c_to_binary(
     toolchain.apply_flags(&mut command, options);
     command.arg(&source_path).arg("-o").arg(output_bin);
     let runtime_target = toolchain.linker.rust_target(toolchain.target);
-    let runtime_lib = locate_or_build_runtime_lib(runtime_target.as_deref())?;
+    let runtime_lib =
+        locate_or_build_runtime_lib(runtime_target.as_deref(), options.interrupt.as_ref())?;
     toolchain.link_runtime(&mut command, options, &runtime_lib);
-    invoke_compiler(&mut command, toolchain.compiler, "compiling C source")
+    invoke_compiler(
+        &mut command,
+        toolchain.compiler,
+        "compiling C source",
+        options.interrupt.as_ref(),
+    )
 }
 
 /// Compiles a user-only translation unit (which includes `tsp_runtime.h`) and
@@ -649,7 +811,8 @@ pub fn compile_user_source_to_binary(
     let toolchain = Toolchain::resolve(options)?;
     let runtime_archive = compile_runtime_archive(&toolchain, options)?;
     let runtime_target = toolchain.linker.rust_target(toolchain.target);
-    let runtime_lib = locate_or_build_runtime_lib(runtime_target.as_deref())?;
+    let runtime_lib =
+        locate_or_build_runtime_lib(runtime_target.as_deref(), options.interrupt.as_ref())?;
     let temp = TempDirGuard::create("native-user")?;
     let header_path = temp.path.join("tsp_runtime.h");
     fs::write(&header_path, runtime_header_bundle())
@@ -669,6 +832,7 @@ pub fn compile_user_source_to_binary(
         &mut command,
         toolchain.compiler,
         "linking the native program",
+        options.interrupt.as_ref(),
     )
 }
 

@@ -1,6 +1,10 @@
 /* Thin object wrapper over tsp-runtime's dependency-free regexp engine. */
 #include "tsp_runtime.h"
 
+extern TspValue tsp_map_new(uint32_t argc, TspValue *args);
+extern TspValue tsp_col_map_method(TspValue receiver, const char *method,
+                                   uint32_t argc, TspValue *args);
+
 static uint32_t tsp_regexp_flag_count(TspString *flags, const char *flag) {
   return strchr(flags->bytes, flag[0]) != NULL ? 1u : 0u;
 }
@@ -13,7 +17,8 @@ static TspValue tsp_regexp_make(const char *pattern, size_t pattern_len,
   TspValue roots[3] = {tsp_undefined(), tsp_undefined(), tsp_undefined()};
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 3);
-  roots[0] = tsp_str_from_literal(pattern, pattern_len);
+  roots[0] = pattern_len == 0 ? tsp_str_from_cstr("(?:)")
+                              : tsp_str_from_literal(pattern, pattern_len);
   roots[1] = tsp_str_from_literal(flags ? flags : "", flags_len);
   TspRegExp *regexp = (TspRegExp *)tsp_alloc(sizeof(TspRegExp));
   regexp->header.kind = TSP_OBJ_REGEXP;
@@ -32,6 +37,23 @@ static TspValue tsp_regexp_make(const char *pattern, size_t pattern_len,
   if (status != TSP_RT_OK) {
     tsp_gc_pop_roots(&frame);
     tsp_trap("invalid regular expression");
+  }
+  /*
+   * ECMAScript exposes flags in canonical `dgimsuvy` order regardless of the
+   * order supplied to the constructor.  Keep the validated pattern but
+   * replace the caller's spelling with that canonical representation.
+   */
+  {
+    static const char order[] = "dgimsuvy";
+    char canonical[sizeof order];
+    size_t length = 0;
+    for (size_t i = 0; i + 1u < sizeof order; i++) {
+      if (strchr(f->bytes, order[i]) != NULL) {
+        canonical[length++] = order[i];
+      }
+    }
+    roots[1] = tsp_str_from_literal(canonical, length);
+    regexp->flags = roots[1];
   }
   tsp_gc_pop_roots(&frame);
   tsp_install_regexp_method(tsp_regexp_method);
@@ -53,30 +75,112 @@ static bool tsp_regexp_is_sticky(TspRegExp *regexp) {
   return tsp_regexp_flag_count(flags, "y") != 0;
 }
 
+static TspValue tsp_regexp_named_groups(TspRegExp *regexp, TspValue input,
+                                        const int64_t *offsets, int64_t group_count,
+                                        bool indices) {
+  /*
+   * Keep the map and input rooted while constructing keys and sliced values.
+   * The shadow collector may run from any allocation below (including map
+   * growth), so returning an unrooted map here is not safe.
+   */
+  TspValue roots[4] = {input, tsp_undefined(), tsp_undefined(),
+                       tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 3);
+  TspString *pattern = (TspString *)regexp->pattern.as.obj;
+  roots[1] = tsp_map_new(0u, NULL);
+  uint32_t capture = 0;
+  bool escaped = false;
+  bool in_class = false;
+  for (size_t i = 0; i < pattern->byte_len; i++) {
+    unsigned char ch = (unsigned char)pattern->bytes[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch == '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch == '[') {
+      in_class = true;
+      continue;
+    }
+    if (ch == ']' && in_class) {
+      in_class = false;
+      continue;
+    }
+    if (in_class || ch != '(') continue;
+
+    bool capturing = true;
+    bool named = false;
+    size_t name_start = 0;
+    size_t name_end = 0;
+    if (i + 1u < pattern->byte_len && pattern->bytes[i + 1u] == '?') {
+      capturing = false;
+      if (i + 3u < pattern->byte_len && pattern->bytes[i + 2u] == '<' &&
+          pattern->bytes[i + 3u] != '=' && pattern->bytes[i + 3u] != '!') {
+        capturing = true;
+        named = true;
+        name_start = i + 3u;
+        name_end = name_start;
+        while (name_end < pattern->byte_len && pattern->bytes[name_end] != '>') {
+          name_end++;
+        }
+      }
+    }
+    if (!capturing) continue;
+
+    capture++;
+    if (named && name_end < pattern->byte_len &&
+        capture < (uint32_t)group_count) {
+      roots[2] = tsp_str_from_literal(pattern->bytes + name_start,
+                                      name_end - name_start);
+      int64_t begin = offsets[capture * 2];
+      int64_t finish = offsets[capture * 2 + 1];
+      if (begin < 0 || finish < begin) {
+        roots[3] = tsp_undefined();
+      } else if (indices) {
+        TspValue range_items[2] = {tsp_int(begin), tsp_int(finish)};
+        roots[3] = tsp_array_new(2u, range_items);
+      } else {
+        roots[3] = tsp_str_slice_units(roots[0], begin, finish);
+      }
+      TspValue args[2] = {roots[2], roots[3]};
+      (void)tsp_col_map_method(roots[1], "set", 2u, args);
+    }
+  }
+  TspValue result = roots[1];
+  tsp_gc_pop_roots(&frame);
+  return result;
+}
+
 static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
                                    bool advance_empty) {
   TspValue input_value = tsp_obj(&input->header);
   TspValue regexp_value = tsp_obj(&regexp->header);
-  TspValue roots[4] = {input_value, regexp_value, tsp_undefined(),
-                       tsp_undefined()};
+  TspValue roots[6] = {input_value, regexp_value, tsp_undefined(),
+                       tsp_undefined(), tsp_undefined(), tsp_undefined()};
   TspRootFrame frame;
-  tsp_gc_push_roots(&frame, roots, 4);
+  tsp_gc_push_roots(&frame, roots, 6);
   TspString *pattern = (TspString *)regexp->pattern.as.obj;
   TspString *flags = (TspString *)regexp->flags.as.obj;
-  size_t start = (size_t)regexp->last_index;
+  bool stateful = tsp_regexp_is_global(regexp) || tsp_regexp_is_sticky(regexp);
+  if (stateful &&
+      (regexp->last_index < 0 ||
+       (uint64_t)regexp->last_index > (uint64_t)input->length)) {
+    regexp->last_index = 0;
+    tsp_gc_pop_roots(&frame);
+    return tsp_undefined();
+  }
+  size_t start =
+      stateful && regexp->last_index > 0 ? (size_t)regexp->last_index : 0;
   /*
    * The Rust ABI accepts a cursor at the end of the string, but not beyond
    * it.  `matchAll` advances an empty match by one code unit, so its final
    * probe necessarily lands just past the end and must terminate as a normal
    * failed match rather than trap.
    */
-  if (regexp->last_index < 0 || start > input->length) {
-    if (tsp_regexp_is_global(regexp) || tsp_regexp_is_sticky(regexp)) {
-      regexp->last_index = 0;
-    }
-    tsp_gc_pop_roots(&frame);
-    return tsp_undefined();
-  }
   TspRtBytes out = {NULL, 0};
   TspRtStatus status = tsp_rt_regexp_exec(
       (const uint8_t *)pattern->bytes, pattern->byte_len,
@@ -88,7 +192,7 @@ static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
     tsp_gc_pop_roots(&frame);
     tsp_trap("regular expression execution failed");
   }
-  if (out.len < 32u) {
+  if (out.len < 40u) {
     tsp_rt_free_bytes(out.data, out.len);
     tsp_gc_pop_roots(&frame);
     tsp_trap("regular expression returned a truncated result");
@@ -96,7 +200,7 @@ static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
   int64_t header[4];
   memcpy(header, out.data, sizeof(header));
   if (header[3] < 0 || header[3] > 65536 ||
-      out.len < 32u + (size_t)header[3] * 16u) {
+      out.len < 40u + (size_t)header[3] * 16u) {
     tsp_rt_free_bytes(out.data, out.len);
     tsp_gc_pop_roots(&frame);
     tsp_trap("regular expression returned an invalid result");
@@ -114,6 +218,8 @@ static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
   match->regexp_match = true;
   match->regexp_index = header[1];
   match->regexp_input = roots[0];
+  match->regexp_groups = tsp_undefined();
+  match->regexp_indices = tsp_undefined();
   const int64_t *offsets = (const int64_t *)(out.data + 32u);
   for (int64_t i = 0; i < header[3]; i++) {
     int64_t begin = offsets[i * 2];
@@ -124,12 +230,48 @@ static TspValue tsp_regexp_exec_at(TspRegExp *regexp, TspString *input,
       tsp_array_push(roots[2], tsp_str_slice_units(roots[0], begin, end));
     }
   }
-  tsp_rt_free_bytes(out.data, out.len);
-  if (tsp_regexp_is_global(regexp) || tsp_regexp_is_sticky(regexp)) {
-    regexp->last_index = advance_empty && header[1] == header[2]
-                             ? header[2] + 1
-                             : header[2];
+  if (tsp_regexp_flag_count(flags, "d") != 0) {
+    roots[3] = tsp_array_new(0u, NULL);
+    TspArray *indices = (TspArray *)roots[3].as.obj;
+    /*
+     * `indices` is itself an array, but carries the named-group table as
+     * metadata (`match.indices.groups`).  Use a sentinel index to distinguish
+     * it from the outer Match array without growing the public ABI layout.
+     */
+    indices->regexp_match = true;
+    indices->regexp_index = INT64_MIN;
+    indices->regexp_input = tsp_undefined();
+    indices->regexp_groups = tsp_undefined();
+    indices->regexp_indices = tsp_undefined();
+    for (int64_t i = 0; i < header[3]; i++) {
+      int64_t begin = offsets[i * 2];
+      int64_t finish = offsets[i * 2 + 1];
+      if (begin < 0 || finish < begin) {
+        tsp_array_push(roots[3], tsp_undefined());
+      } else {
+        TspValue range_items[2] = {tsp_int(begin), tsp_int(finish)};
+        TspValue range = tsp_array_new(2u, range_items);
+        tsp_array_push(roots[3], range);
+      }
+    }
+    match->regexp_indices = roots[3];
   }
+  roots[4] =
+      tsp_regexp_named_groups(regexp, roots[0], offsets, header[3], false);
+  if (((TspMap *)roots[4].as.obj)->size > 0) {
+    match->regexp_groups = roots[4];
+    if (match->regexp_indices.tag == TSP_VAL_OBJ) {
+      roots[5] =
+          tsp_regexp_named_groups(regexp, roots[0], offsets, header[3], true);
+      ((TspArray *)match->regexp_indices.as.obj)->regexp_groups = roots[5];
+    }
+  }
+  const int64_t *tail = (const int64_t *)(out.data + 32u + (size_t)header[3] * 16u);
+  if (stateful) {
+    regexp->last_index = (advance_empty && header[1] == header[2])
+                             ? tail[0] : header[2];
+  }
+  tsp_rt_free_bytes(out.data, out.len);
   TspValue result = roots[2];
   tsp_gc_pop_roots(&frame);
   return result;
@@ -139,22 +281,39 @@ static TspValue tsp_regexp_match_all(TspRegExp *regexp, TspString *input) {
   if (!tsp_regexp_is_global(regexp)) {
     tsp_trap("String.matchAll expects a global RegExp");
   }
-  TspValue roots[2] = {tsp_obj(&input->header), tsp_undefined()};
+  TspValue roots[3] = {tsp_obj(&input->header), tsp_undefined(),
+                       tsp_undefined()};
   TspRootFrame frame;
-  tsp_gc_push_roots(&frame, roots, 2);
-  roots[1] = tsp_array_new(0u, NULL);
-  int64_t saved_index = regexp->last_index;
-  regexp->last_index = 0;
-  for (;;) {
-    TspValue match = tsp_regexp_exec_at(regexp, input, true);
-    if (match.tag == TSP_VAL_UNDEFINED) break;
-    tsp_array_push(roots[1], match);
-  }
-  regexp->last_index = saved_index;
-  roots[0] = tsp_iterator_new(roots[1]);
+  tsp_gc_push_roots(&frame, roots, 3);
+  TspRegExp *clone = (TspRegExp *)tsp_alloc(sizeof(TspRegExp));
+  clone->header.kind = TSP_OBJ_REGEXP;
+  clone->header.type_id = 0;
+  clone->pattern = regexp->pattern;
+  clone->flags = regexp->flags;
+  clone->last_index = regexp->last_index;
+  roots[1] = tsp_obj(&clone->header);
+  TspIterator *iterator = (TspIterator *)tsp_alloc(sizeof(TspIterator));
+  iterator->header.kind = TSP_OBJ_ITERATOR;
+  iterator->header.type_id = 0;
+  iterator->source = roots[0];
+  iterator->index = 0;
+  iterator->mode = 4u;
+  iterator->aux = roots[1];
+  iterator->done = false;
+  roots[2] = tsp_obj(&iterator->header);
+  roots[0] = roots[2];
   TspValue result = roots[0];
   tsp_gc_pop_roots(&frame);
   return result;
+}
+
+TspValue tsp_regexp_iterator_next(TspIterator *iterator) {
+  if (iterator->done) return tsp_undefined();
+  TspRegExp *regexp = (TspRegExp *)iterator->aux.as.obj;
+  TspString *input = (TspString *)iterator->source.as.obj;
+  TspValue match = tsp_regexp_exec_at(regexp, input, true);
+  if (match.tag == TSP_VAL_UNDEFINED) iterator->done = true;
+  return match;
 }
 
 static TspValue tsp_regexp_method(TspValue receiver, const char *name, uint32_t argc,

@@ -86,6 +86,9 @@ static void tsp_json_tokens_f64(TspJsonTokens *tokens, double value) {
 }
 
 static void tsp_json_tokens_string(TspJsonTokens *tokens, TspString *string) {
+  if (string->byte_len > UINT32_MAX) {
+    tsp_trap("JSON string is too large");
+  }
   tsp_json_tokens_byte(tokens, TSP_JSON_TOKEN_STRING);
   tsp_json_tokens_u32(tokens, (uint32_t)string->byte_len);
   tsp_json_tokens_append(tokens, string->bytes, string->byte_len);
@@ -108,9 +111,11 @@ static bool tsp_json_cycle_push(TspJsonCycleStack *stack, TspHeader *header) {
     }
   }
   if (stack->length == stack->capacity) {
-    size_t next = stack->capacity == 0 ? 16u : stack->capacity * 2u;
+    size_t next = stack->capacity == 0 ? 16u
+                                       : tsp_size_mul(stack->capacity, 2u);
     TspHeader **grown =
-        (TspHeader **)tsp_buf_realloc_atomic(stack->items, next * sizeof(TspHeader *));
+        (TspHeader **)tsp_buf_realloc_atomic(
+            stack->items, tsp_size_mul(next, sizeof(TspHeader *)));
     if (grown == NULL) {
       tsp_trap("out of memory");
     }
@@ -145,7 +150,7 @@ static void tsp_json_flatten_value(TspJsonFlattener *flattener,
   size_t capacity = 64u;
   size_t length = 0;
   TspJsonTask *tasks = (TspJsonTask *)tsp_buf_alloc_atomic(
-      capacity * sizeof(TspJsonTask));
+      tsp_size_mul(capacity, sizeof(TspJsonTask)));
   tasks[length++] = (TspJsonTask){value, 0u, 0u, 0u, NULL};
   while (length > 0 && flattener->error == NULL) {
     TspJsonTask *task = &tasks[length - 1u];
@@ -253,9 +258,9 @@ static void tsp_json_flatten_value(TspJsonFlattener *flattener,
       }
       TspValue child = array->items[task->index++];
       if (length == capacity) {
-        capacity *= 2u;
+        capacity = tsp_size_mul(capacity, 2u);
         tasks = (TspJsonTask *)tsp_buf_realloc_atomic(tasks,
-                                                      capacity * sizeof(TspJsonTask));
+            tsp_size_mul(capacity, sizeof(TspJsonTask)));
       }
       tasks[length++] = (TspJsonTask){child, 0u, 0u, 0u, NULL};
       continue;
@@ -275,9 +280,9 @@ static void tsp_json_flatten_value(TspJsonFlattener *flattener,
     }
     tsp_json_tokens_string(&flattener->tokens, (TspString *)entry->key.as.obj);
     if (length == capacity) {
-      capacity *= 2u;
+      capacity = tsp_size_mul(capacity, 2u);
       tasks = (TspJsonTask *)tsp_buf_realloc_atomic(tasks,
-                                                    capacity * sizeof(TspJsonTask));
+          tsp_size_mul(capacity, sizeof(TspJsonTask)));
     }
     tasks[length++] = (TspJsonTask){entry->value, 0u, 0u, 0u, NULL};
   }

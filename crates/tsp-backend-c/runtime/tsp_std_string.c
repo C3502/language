@@ -210,6 +210,10 @@ static TspValue tsp_std_string_split(TspValue object, uint32_t argc,
     count++;
     offset += part_len;
   }
+  if (count > UINT32_MAX) {
+    tsp_rt_free_bytes(packed.data, packed.len);
+    tsp_trap("String.split result is too large");
+  }
   TspValue roots[2] = {tsp_array_new(0u, NULL), tsp_undefined()};
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 2);

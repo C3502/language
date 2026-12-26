@@ -88,8 +88,9 @@ TspValue tsp_primitive_builtin(const char *name, uint32_t argc, TspValue *args) 
 static void tsp_std_units_push(uint16_t **units, size_t *length,
                                size_t *capacity, uint16_t unit) {
   if (*length == *capacity) {
-    size_t next = *capacity == 0 ? 16u : *capacity * 2u;
-    uint16_t *grown = (uint16_t *)tsp_buf_realloc_atomic(*units, next * sizeof(uint16_t));
+    size_t next = *capacity == 0 ? 16u : tsp_size_mul(*capacity, 2u);
+    uint16_t *grown = (uint16_t *)tsp_buf_realloc_atomic(
+        *units, tsp_size_mul(next, sizeof(uint16_t)));
     if (grown == NULL) {
       tsp_trap("out of memory");
     }
