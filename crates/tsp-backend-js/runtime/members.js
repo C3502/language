@@ -3,14 +3,19 @@
 const __tsp_member_cache = new WeakMap();
 const __tsp_field_state = new WeakMap();
 const __tsp_regexp_metadata = new WeakMap();
+const __tsp_regexp_cursors = new WeakMap();
 
 function __tsp_regexp_last_index(regexp) {
-  if (regexp.__tsp_last_index === undefined) regexp.__tsp_last_index = 0n;
-  return regexp.__tsp_last_index;
+  const stored = __tsp_regexp_cursors.get(regexp);
+  return stored === undefined ? BigInt(regexp.lastIndex) : stored;
+}
+
+function __tsp_regexp_set_last_index(regexp, value) {
+  __tsp_regexp_cursors.set(regexp, value);
 }
 
 function __tsp_regexp_sync_last_index(regexp) {
-  regexp.__tsp_last_index = BigInt(regexp.lastIndex);
+  __tsp_regexp_cursors.set(regexp, BigInt(regexp.lastIndex));
 }
 
 function __tsp_regexp_groups(groups, convertRange) {
@@ -90,7 +95,7 @@ function __tsp_member_set(object, key, value) {
     __tsp_trap(`cannot set member "${String(key)}" of ${object}`);
   }
   if (object instanceof RegExp && key === "lastIndex") {
-    object.__tsp_last_index = __tsp_i64(value);
+    __tsp_regexp_set_last_index(object, __tsp_i64(value));
     return value;
   }
   if (typeof object === "object" || typeof object === "function") {

@@ -189,7 +189,7 @@ function __tsp_regexp_read_cursor(regexp, source) {
   const length = BigInt(String(source).length);
   if (raw < 0n) return { proceed: true, host: 0 };
   if (raw > length) {
-    regexp.__tsp_last_index = 0n;
+    __tsp_regexp_set_last_index(regexp, 0n);
     return { proceed: false, host: 0 };
   }
   return { proceed: true, host: Number(raw) };
@@ -236,7 +236,7 @@ function __tsp_regexp_member(regexp, key) {
       if (!regexp.global) {
         return __tsp_wrap_iterator(source.matchAll(regexp), __tsp_regexp_match);
       }
-      const raw = regexp.__tsp_last_index === undefined ? BigInt(regexp.lastIndex) : regexp.__tsp_last_index;
+      const raw = __tsp_regexp_last_index(regexp);
       const length = BigInt(source.length);
       const start = raw < 0n ? 0n : raw;
       if (start > length) {

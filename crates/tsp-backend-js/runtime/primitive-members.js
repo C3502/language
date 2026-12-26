@@ -151,7 +151,7 @@ function __tsp_string_member(value, key) {
   if (key === "matchAll") {
     return (pattern) => {
       if (pattern instanceof RegExp && pattern.global) {
-        const logical = pattern.__tsp_last_index === undefined ? BigInt(pattern.lastIndex) : pattern.__tsp_last_index;
+        const logical = __tsp_regexp_last_index(pattern);
         const start = logical < 0n ? 0n : logical;
         if (start > BigInt(value.length)) {
           return {
@@ -179,7 +179,7 @@ function __tsp_string_member(value, key) {
       const global = search.global;
       const sticky = search.sticky;
       if (global) {
-        search.__tsp_last_index = 0n;
+        __tsp_regexp_set_last_index(search, 0n);
       } else if (sticky) {
         search.lastIndex = Number(__tsp_regexp_last_index(search));
       }
@@ -198,7 +198,7 @@ function __tsp_string_member(value, key) {
         return value[key](search, replacer);
       } finally {
         if (global) {
-          search.__tsp_last_index = 0n;
+          __tsp_regexp_set_last_index(search, 0n);
         } else if (sticky && !called && key === "replace") {
           __tsp_regexp_sync_last_index(search);
         }
