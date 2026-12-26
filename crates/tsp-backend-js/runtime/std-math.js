@@ -92,13 +92,7 @@ const __tsp_math = {
   hypotenuse(...values) {
     return Math.hypot(...values);
   },
-  sumPrecise(items) {
-    let sum = 0;
-    __tsp_iterate(items, (value) => {
-      sum += Number(value);
-    });
-    return sum;
-  },
+  sumPrecise: __tsp_sum_precise,
   exponential(value) {
     return Math.exp(value);
   },
@@ -170,3 +164,88 @@ const __tsp_math = {
 
 Object.assign(__tsp_std, __tsp_math);
 __tsp_std.Math = __tsp_math;
+
+function __tsp_sum_precise_add(accumulator, value) {
+  if (!Number.isFinite(value) || value === 0) return;
+  const buffer = new ArrayBuffer(8);
+  const view = new DataView(buffer);
+  view.setFloat64(0, value, false);
+  const high = view.getUint32(0);
+  const low = view.getUint32(4);
+  const negative = (high >>> 31) !== 0;
+  const exponent = (high >>> 20) & 0x7ff;
+  const fraction = (BigInt(high & 0xfffff) << 32n) | BigInt(low);
+  const mantissa = exponent === 0 ? fraction : fraction | (1n << 52n);
+  const shift = exponent === 0 ? 0 : exponent - 1;
+  const magnitude = mantissa << BigInt(shift);
+  accumulator.value = negative
+    ? accumulator.value - magnitude
+    : accumulator.value + magnitude;
+}
+
+function __tsp_sum_precise_from_bigint(value) {
+  if (value === 0n) return 0;
+  const negative = value < 0n;
+  const magnitude = negative ? -value : value;
+  const bit_length = magnitude.toString(2).length;
+  const sign_bit = negative ? 1n << 63n : 0n;
+  let shift = Math.max(bit_length - 53, 0);
+  let significand = magnitude >> BigInt(shift);
+  if (shift > 0) {
+    const round_bit = (magnitude >> BigInt(shift - 1)) & 1n;
+    const sticky = (magnitude & ((1n << BigInt(shift - 1)) - 1n)) !== 0n;
+    if (round_bit === 1n && (sticky || (significand & 1n) === 1n)) significand += 1n;
+  }
+  if (significand === 1n << 53n) {
+    significand >>= 1n;
+    shift += 1;
+  }
+  const exponent = shift - 1022;
+  if (exponent > 1023) return negative ? -Infinity : Infinity;
+  if (exponent < -1022) {
+    const bits = sign_bit | magnitude;
+    const bytes = new Uint8Array(8);
+    for (let index = 0; index < 8; index += 1) {
+      bytes[7 - index] = Number((bits >> BigInt(index * 8)) & 0xffn);
+    }
+    return new DataView(bytes.buffer).getFloat64(0, false);
+  }
+  const exponent_bits = BigInt(exponent + 1023);
+  const bits =
+    sign_bit | (exponent_bits << 52n) | (significand & ((1n << 52n) - 1n));
+  const bytes = new Uint8Array(8);
+  for (let index = 0; index < 8; index += 1) {
+    bytes[7 - index] = Number((bits >> BigInt(index * 8)) & 0xffn);
+  }
+  return new DataView(bytes.buffer).getFloat64(0, false);
+}
+
+function __tsp_sum_precise(items) {
+  let state = "minus-zero";
+  const accumulator = { value: 0n };
+  __tsp_iterate(items, (value) => {
+    if (state === "nan") return;
+    const number = Number(value);
+    if (Number.isNaN(number)) {
+      state = "nan";
+      return;
+    }
+    if (number === Infinity) {
+      state = state === "minus-infinity" ? "nan" : "plus-infinity";
+      return;
+    }
+    if (number === -Infinity) {
+      state = state === "plus-infinity" ? "nan" : "minus-infinity";
+      return;
+    }
+    if (state === "minus-zero" && !(number === 0 && Object.is(number, -0))) {
+      state = "finite";
+    }
+    __tsp_sum_precise_add(accumulator, number);
+  });
+  if (state === "nan") return NaN;
+  if (state === "plus-infinity") return Infinity;
+  if (state === "minus-infinity") return -Infinity;
+  if (state === "minus-zero") return -0;
+  return __tsp_sum_precise_from_bigint(accumulator.value);
+}

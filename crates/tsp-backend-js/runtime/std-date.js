@@ -242,8 +242,15 @@ const __tsp_date_namespace = {
     return new Promise((resolve, reject) => {
       const source = String(text);
       const value = __tsp_parse_iso(source);
-      if (value === null) reject(new Error(`Date.parse: invalid date "${source}"`));
-      else resolve(new __TspDate(value));
+      if (
+        value === null ||
+        !Number.isFinite(value) ||
+        Math.abs(value) > 8640000000000000
+      ) {
+        reject(new Error(`Date.parse: invalid date "${source}"`));
+      } else {
+        resolve(new __TspDate(value));
+      }
     });
   },
   create(year, month, day, hour, minute, second, millisecond, offsetMinutes) {

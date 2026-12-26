@@ -246,12 +246,20 @@ impl JsEmitter<'_> {
                 self.line(&format!("{target_name} = {value_text};"));
             }
             CoreTarget::Member { object, member } => {
-                let object_text = self.emit_expr(object);
                 let value_text = self.emit_expr(value);
-                self.line(&format!(
-                    "__tsp_member_set({object_text}, {}, {value_text});",
-                    js_string_literal(member)
-                ));
+                if matches!(object.kind, CoreExprKind::Super) {
+                    let class_name = self.current_class_name();
+                    self.line(&format!(
+                        "__tsp_super_set(this, {class_name}, {}, {value_text});",
+                        js_string_literal(member)
+                    ));
+                } else {
+                    let object_text = self.emit_expr(object);
+                    self.line(&format!(
+                        "__tsp_member_set({object_text}, {}, {value_text});",
+                        js_string_literal(member)
+                    ));
+                }
             }
             CoreTarget::Index { object, index } => {
                 let object_text = self.emit_expr(object);

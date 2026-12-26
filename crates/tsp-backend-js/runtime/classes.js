@@ -19,7 +19,12 @@ function __tsp_init_fields(Class, self) {
   }
   if (done.has(Class)) return;
   done.add(Class);
-  if (typeof Class.__tsp_init_fields === "function") Class.__tsp_init_fields.call(self);
+  if (
+    Object.prototype.hasOwnProperty.call(Class, "__tsp_init_fields") &&
+    typeof Class.__tsp_init_fields === "function"
+  ) {
+    Class.__tsp_init_fields.call(self);
+  }
 }
 
 function __tsp_construct_base(Class, self, args) {
@@ -69,20 +74,74 @@ function __tsp_super_construct(self, DerivedClass, args) {
   __tsp_init_fields(DerivedClass, self);
 }
 
-function __tsp_super_method(self, DerivedClass, key, args) {
+function __tsp_super_holder(self, DerivedClass) {
   const Base = Object.getPrototypeOf(DerivedClass);
-  if (!Base) __tsp_trap(`member "${String(key)}" not found on super`);
-  const holder = typeof self === "function" ? Base : Base.prototype;
-  const method = holder[key];
+  if (!Base) return null;
+  return typeof self === "function" ? Base : Base.prototype;
+}
+
+function __tsp_super_set(self, DerivedClass, key, value) {
+  const holder = __tsp_super_holder(self, DerivedClass);
+  if (!holder) __tsp_trap(`member "${String(key)}" not found on super`);
+  let cursor = holder;
+  while (cursor !== null) {
+    if (Object.prototype.hasOwnProperty.call(cursor, "set_" + String(key))) {
+      const setter = cursor["set_" + String(key)];
+      if (typeof setter === "function") {
+        setter.call(self, value);
+        return value;
+      }
+      break;
+    }
+    cursor = Object.getPrototypeOf(cursor);
+  }
+  cursor = holder;
+  while (cursor !== null) {
+    const descriptor = Object.getOwnPropertyDescriptor(cursor, key);
+    if (descriptor) {
+      if (typeof descriptor.set === "function") {
+        descriptor.set.call(self, value);
+        return value;
+      }
+      break;
+    }
+    cursor = Object.getPrototypeOf(cursor);
+  }
+  __tsp_member_set(self, key, value);
+  return value;
+}
+
+function __tsp_super_method(self, DerivedClass, key, args) {
+  const holder = __tsp_super_holder(self, DerivedClass);
+  if (!holder) __tsp_trap(`member "${String(key)}" not found on super`);
+  const getter = holder["get_" + String(key)];
+  const method = typeof getter === "function" ? getter.call(self) : holder[key];
   if (typeof method !== "function") __tsp_trap(`super member "${String(key)}" is not a method`);
   return method.apply(self, args);
 }
 
 function __tsp_super_get(self, DerivedClass, key) {
-  const Base = Object.getPrototypeOf(DerivedClass);
-  if (!Base) __tsp_trap(`member "${String(key)}" not found on super`);
-  const holder = typeof self === "function" ? Base : Base.prototype;
-  const member = holder[key];
-  return typeof member === "function" ? member.bind(self) : member;
+  const holder = __tsp_super_holder(self, DerivedClass);
+  if (!holder) __tsp_trap(`member "${String(key)}" not found on super`);
+  let cursor = holder;
+  while (cursor !== null) {
+    if (Object.prototype.hasOwnProperty.call(cursor, "get_" + String(key))) {
+      const getter = cursor["get_" + String(key)];
+      if (typeof getter === "function") return getter.call(self);
+      break;
+    }
+    cursor = Object.getPrototypeOf(cursor);
+  }
+  cursor = holder;
+  while (cursor !== null) {
+    const descriptor = Object.getOwnPropertyDescriptor(cursor, key);
+    if (descriptor) {
+      if (typeof descriptor.get === "function") return descriptor.get.call(self);
+      const member = descriptor.value;
+      if (typeof member === "function") return member.bind(self);
+      return __tsp_member_get(self, key);
+    }
+    cursor = Object.getPrototypeOf(cursor);
+  }
+  return __tsp_member_get(self, key);
 }
-

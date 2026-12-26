@@ -1217,12 +1217,28 @@ fn tsp_promise_combinators_consume_custom_tsp_iterables() {
         r#"
 import { Console } from "std/process"
 import { Promise, SettleMode } from "std/async"
-import { Generator, Iterable, Iterator } from "std/collections"
+import { Iterable, Iterator, IteratorResult } from "std/collections"
 import { Error } from "std"
 
-class One implements Iterable<Int> {
-  iterator(): Iterator<Int> {
-    return [1, 2].iterator()
+class ManualIterator implements Iterator<Int, undefined> {
+  index: Int = 0
+
+  next(): IteratorResult<Int, undefined> {
+    if (this.index < 2) {
+      this.index = this.index + 1
+      return IteratorResult.Yield(this.index)
+    }
+    return IteratorResult.Done(undefined)
+  }
+
+  iterator(): Iterator<Int, undefined> {
+    return this
+  }
+}
+
+class Manual implements Iterable<Int, undefined> {
+  iterator(): Iterator<Int, undefined> {
+    return new ManualIterator()
   }
 }
 
@@ -1233,19 +1249,14 @@ class Empty implements Iterable<Int> {
   }
 }
 
-function* generated(): Generator<Int> {
-  yield 3
-  yield 4
-}
-
 async function main(): Promise<void, Error> {
-  const all = await Promise.all(One())
+  const all = await Promise.all(new Manual())
   Console.info("all=" + all.join(","))
-  const settled = await Promise.all(generated(), SettleMode.AllSettled)
+  const settled = await Promise.all(new Manual(), SettleMode.AllSettled)
   Console.info("settled=" + settled.length.toString())
-  const race = await Promise.race(One())
+  const race = await Promise.race(new Manual())
   Console.info("race=" + race.toString())
-  const any = await Promise.any(generated())
+  const any = await Promise.any(new Manual())
   Console.info("any=" + any.toString())
   const emptyAll = await Promise.all(Empty())
   Console.info("empty-all=" + emptyAll.length.toString())
@@ -1270,7 +1281,7 @@ await main()
             "all=1,2",
             "settled=2",
             "race=1",
-            "any=3",
+            "any=1",
             "empty-all=0",
             "empty-settled=0",
             "empty=rejected"
@@ -1480,4 +1491,281 @@ console.log("valid=" + __tsp_int_count(3n, "value") + "," + __tsp_int_count(4, "
             "valid=3,4"
         ]
     );
+}
+
+#[test]
+fn super_member_reads_writes_and_compound_assignments_run() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+class A {
+  x: Int = 0
+  constructor(value: Int) { this.x = value }
+}
+class B extends A {
+  constructor() { super(2); super.x = 4; super.x += 2 }
+  value(): Int { return super.x }
+}
+const b = B()
+Console.info(b.value().toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["6"]);
+}
+
+#[test]
+fn async_static_block_emits_valid_javascript() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Timer, Promise } from "std/async"
+class A {
+  static {
+    await Timer.sleep(1)
+    Console.info("static")
+  }
+}
+Console.info("done")
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["static", "done"]);
+}
+
+#[test]
+fn inherited_fields_are_not_reset_after_super_constructor() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+class A {
+  x: Int = 0
+  constructor(value: Int) { this.x = value }
+}
+class B extends A {
+  constructor() { super(10) }
+}
+Console.info(B().x.toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["10"]);
+}
+
+#[test]
+fn top_level_using_preserves_initializer_order() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+class R { dispose(): void { Console.info("disposed") } }
+Console.info("first")
+using r = new R()
+const x: Int = 42
+Console.info(x.toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["first", "42", "disposed"]);
+}
+
+#[test]
+fn regexp_last_index_keeps_exact_int64_and_resets_out_of_range() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Int, RegExp } from "std"
+const re = /a/g
+re.lastIndex = Int.getMaxValue()
+Console.info(re.lastIndex.toString())
+Console.info(re.test("a").toString())
+Console.info(re.lastIndex.toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec!["9223372036854775807", "false", "0"]
+    );
+}
+
+#[test]
+fn regexp_match_all_clones_cursor_and_keeps_done_state() {
+    let mut code = compile_source(
+        r#"
+import { Int, RegExp } from "std"
+const re = await RegExp.parse("a", "g")
+re.lastIndex = 1
+const empty = await RegExp.parse("", "g")
+const huge = await RegExp.parse("a", "g")
+huge.lastIndex = Int.getMaxValue()
+"#,
+    );
+    code.push_str(
+        r#"
+function describe(step) {
+  return step.tag === 0 ? "yield:" + step.payload[0][0] : "done";
+}
+
+RegExp.prototype.matchAll = function(source) {
+  return __tsp_regexp_member(this, "matchAll")(source);
+};
+const all = re.matchAll("abaa");
+console.log(describe(all.next()));
+console.log("saved=" + String(__tsp_regexp_member(re, "lastIndex")));
+console.log(describe(all.next()));
+console.log(describe(all.next()));
+
+const emptyAll = empty.matchAll("😀");
+let emptyCount = 0;
+while (emptyAll.next().tag === 0) emptyCount++;
+console.log("empty=" + emptyCount);
+console.log("empty-saved=" + String(__tsp_regexp_member(empty, "lastIndex")));
+
+const none = huge.matchAll("aaa");
+console.log(describe(none.next()));
+console.log("huge-saved=" + String(__tsp_regexp_member(huge, "lastIndex")));
+"#,
+    );
+    let run = run_js(&code);
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec![
+            "yield:a",
+            "saved=1",
+            "yield:a",
+            "done",
+            "empty=3",
+            "empty-saved=0",
+            "done",
+            "huge-saved=9223372036854775807"
+        ]
+    );
+}
+
+#[test]
+fn oversized_timer_is_chunked_and_cancellable() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Timer, Promise } from "std/async"
+import { Error } from "std"
+async function main(): Promise<void, Error> {
+  let fired = false
+  const timer = Timer.timeout(2147483648, (): void => { fired = true; return })
+  await Timer.sleep(30)
+  Console.info(fired.toString())
+  Console.info(timer.active.toString())
+  Timer.cancel(timer)
+  Console.info(timer.active.toString())
+}
+await main()
+"#,
+    );
+    assert!(run.success, "node failed: {}\n{}", run.stderr, run.stdout);
+    assert_eq!(run.stdout_lines(), vec!["false", "true", "false"]);
+    assert!(
+        !run.stderr.contains("TimeoutOverflowWarning"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn date_parse_rejects_timeclip_overflow() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Date } from "std/time"
+import { Error } from "std"
+try {
+  await Date.parse("+275760-09-14T00:00:00Z")
+  Console.info("unexpected")
+} catch {
+  Console.info("rejected")
+}
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["rejected"]);
+}
+
+#[test]
+fn math_sum_precise_matches_exact_native_rules() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { sumPrecise } from "std/math"
+const a: Float[] = [1e20, 1.0, -1e20]
+const b: Float[] = [1e308, 1e308, -1e308]
+const c: Float[] = [-0.0, -0.0]
+Console.info(sumPrecise(a).toString())
+Console.info(sumPrecise(b).toString())
+Console.info((1.0 / sumPrecise(c)).toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["1", "1e+308", "-Infinity"]);
+}
+
+#[test]
+fn default_imports_named_reexports_and_entry_exports_bind_values() {
+    let mut fs = MemoryFs::new();
+    fs.add(
+        "/project/dep.tsp",
+        r#"
+export const x: Int = 7
+export default 21
+"#,
+    );
+    fs.add(
+        "/project/reexport.tsp",
+        r#"
+export { x as alias } from "./dep"
+"#,
+    );
+    fs.add(
+        "/project/main.tsp",
+        r#"
+import { Console } from "std/process"
+import value from "./dep"
+import { alias } from "./reexport"
+export default value
+export { alias }
+Console.info((value + alias).toString())
+"#,
+    );
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert_model_clean(&model);
+    let output = tsp_backend_js::compile_model(&model);
+    assert!(
+        !output.diagnostics.has_errors(),
+        "{:#?}",
+        output.diagnostics
+    );
+    assert!(output.code.contains("export {"), "{}", output.code);
+    assert!(output.code.contains("as alias"), "{}", output.code);
+    let run = run_js(&output.code);
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["28"]);
+}
+
+#[test]
+fn static_super_member_access_uses_constructor_prototype_chain() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+class A {
+  static x: Int = 1
+}
+class B extends A {
+  static read(): Int { return super.x }
+  static write(): Int { super.x = 4; return super.x }
+}
+Console.info(B.read().toString())
+Console.info(B.write().toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["1", "4"]);
 }

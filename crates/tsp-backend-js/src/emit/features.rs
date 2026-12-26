@@ -111,7 +111,8 @@ impl RuntimeFeatures {
             return;
         }
         let dependencies: &[Section] = match section {
-            Iterators | Classes | Date | Promise => &[Enums],
+            Classes | Date | Iterators => &[Enums],
+            Promise => &[Enums, Iterators],
             PrimitiveMembers => &[Hashing, Iterators],
             CollectionMembers => &[Iterators, Ordering],
             Collections => &[Hashing, Iterators],

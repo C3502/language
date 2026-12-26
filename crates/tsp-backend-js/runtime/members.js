@@ -81,7 +81,7 @@ function __tsp_member_set(object, key, value) {
     __tsp_trap(`cannot set member "${String(key)}" of ${object}`);
   }
   if (object instanceof RegExp && key === "lastIndex") {
-    object.lastIndex = __tsp_int_count(value, "lastIndex");
+    object.__tsp_last_index = __tsp_i64(value);
     return value;
   }
   if (typeof object === "object" || typeof object === "function") {

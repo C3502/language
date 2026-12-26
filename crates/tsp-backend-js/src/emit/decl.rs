@@ -269,15 +269,14 @@ fn emit_class_static_initializer(
             if !block.is_empty() {
                 let is_async = stmts_contain_await(block);
                 if is_async {
-                    emitter.line("(async function () {");
+                    emitter.line("await (async function () {");
                 } else {
                     emitter.line("(function () {");
                 }
                 emitter.indent();
                 emitter.emit_stmts(block);
                 emitter.dedent();
-                let await_prefix = if is_async { "await " } else { "" };
-                emitter.line(&format!("{await_prefix}}}).call({class_name});"));
+                emitter.line(&format!("}}).call({class_name});"));
             }
         }
     }
@@ -641,9 +640,7 @@ pub(crate) fn emit_entry_exports(emitter: &mut JsEmitter<'_>) {
     };
     let mut bindings: Vec<(SymbolId, String)> = Vec::new();
     for global in &program.globals {
-        if global.module == program.entry {
-            bindings.push((global.symbol, emitter.global_name(global.id)));
-        }
+        bindings.push((global.symbol, emitter.global_name(global.id)));
     }
     for class in &program.classes {
         bindings.push((class.symbol, emitter.class_name(class.id)));

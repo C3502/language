@@ -182,8 +182,44 @@ function __tsp_set_member(set, key) {
   return __tsp_bind(set, key);
 }
 
+function __tsp_regexp_last_index(regexp) {
+  if (regexp.__tsp_last_index === undefined) regexp.__tsp_last_index = 0n;
+  return regexp.__tsp_last_index;
+}
+
+function __tsp_regexp_sync_last_index(regexp) {
+  regexp.__tsp_last_index = BigInt(regexp.lastIndex);
+}
+
+function __tsp_regexp_read_cursor(regexp, source) {
+  const has_cursor = regexp.global || regexp.sticky;
+  if (!has_cursor) return { proceed: true, host: 0 };
+  const raw = __tsp_regexp_last_index(regexp);
+  const length = BigInt(String(source).length);
+  if (raw < 0n) return { proceed: true, host: 0 };
+  if (raw > length) {
+    regexp.__tsp_last_index = 0n;
+    return { proceed: false, host: 0 };
+  }
+  return { proceed: true, host: Number(raw) };
+}
+
+function __tsp_regexp_exec_with_cursor(regexp, source, return_match) {
+  const cursor = __tsp_regexp_read_cursor(regexp, source);
+  if (!cursor.proceed) return { miss: true };
+  regexp.lastIndex = cursor.host;
+  if (return_match) {
+    const result = regexp.exec(source);
+    if (regexp.global || regexp.sticky) __tsp_regexp_sync_last_index(regexp);
+    return result === null ? { miss: true } : { value: __tsp_regexp_match(result) };
+  }
+  const matched = regexp.test(source);
+  if (regexp.global || regexp.sticky) __tsp_regexp_sync_last_index(regexp);
+  return { matched };
+}
+
 function __tsp_regexp_member(regexp, key) {
-  if (key === "lastIndex") return BigInt(regexp.lastIndex);
+  if (key === "lastIndex") return __tsp_regexp_last_index(regexp);
   if (key === "source") return regexp.source;
   if (key === "flags") return regexp.flags;
   if (key === "global") return regexp.global;
@@ -195,12 +231,36 @@ function __tsp_regexp_member(regexp, key) {
   if (key === "hasIndices") return Boolean(regexp.hasIndices);
   if (key === "unicodeSets") return Boolean(regexp.unicodeSets);
   if (key === "test") {
-    return (text) => regexp.test(text);
+    return (text) => __tsp_regexp_exec_with_cursor(regexp, String(text), false).matched === true;
   }
   if (key === "exec") {
     return (text) => {
-      const result = regexp.exec(text);
-      return result === null ? undefined : __tsp_regexp_match(result);
+      const outcome = __tsp_regexp_exec_with_cursor(regexp, String(text), true);
+      return outcome.miss ? undefined : outcome.value;
+    };
+  }
+  if (key === "matchAll") {
+    return (text) => {
+      const source = String(text);
+      if (!regexp.global) {
+        return __tsp_wrap_iterator(source.matchAll(regexp), __tsp_regexp_match);
+      }
+      const raw = regexp.__tsp_last_index === undefined ? BigInt(regexp.lastIndex) : regexp.__tsp_last_index;
+      const length = BigInt(source.length);
+      const start = raw < 0n ? 0n : raw;
+      if (start > length) {
+        return {
+          next() {
+            return __tsp_iterator_result(false, undefined);
+          },
+          iterator() {
+            return this;
+          },
+        };
+      }
+      const clone = new RegExp(regexp.source, regexp.flags);
+      clone.lastIndex = Number(start);
+      return __tsp_wrap_iterator(source.matchAll(clone), __tsp_regexp_match);
     };
   }
   return __tsp_bind(regexp, key);

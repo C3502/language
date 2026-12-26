@@ -149,7 +149,26 @@ function __tsp_string_member(value, key) {
     };
   }
   if (key === "matchAll") {
-    return (pattern) => __tsp_wrap_iterator(value.matchAll(pattern), __tsp_regexp_match);
+    return (pattern) => {
+      if (pattern instanceof RegExp && pattern.global) {
+        const logical = pattern.__tsp_last_index === undefined ? BigInt(pattern.lastIndex) : pattern.__tsp_last_index;
+        const start = logical < 0n ? 0n : logical;
+        if (start > BigInt(value.length)) {
+          return {
+            next() {
+              return __tsp_iterator_result(false, undefined);
+            },
+            iterator() {
+              return this;
+            },
+          };
+        }
+        const matcher = new RegExp(pattern.source, pattern.flags);
+        matcher.lastIndex = Number(start);
+        return __tsp_wrap_iterator(value.matchAll(matcher), __tsp_regexp_match);
+      }
+      return __tsp_wrap_iterator(value.matchAll(pattern), __tsp_regexp_match);
+    };
   }
   if (key === "search") return (pattern) => BigInt(value.search(pattern));
   if (key === "normalize") return (form) => value.normalize(form);
