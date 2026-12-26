@@ -707,8 +707,15 @@ jobs:
           "$binary" check "$smoke_dir/main.tsp" >/dev/null
           "$binary" ir "$smoke_dir/main.tsp" >/dev/null
           (cd "$smoke_dir" && "$binary" parse main.tsp >/dev/null && "$binary" check main.tsp >/dev/null && "$binary" ir main.tsp >/dev/null)
-          python3 packages/vscode/scripts/verify-release-artifacts.py \
-            --smoke-native-dir "$(pwd)/target/$CLI_TARGET/release"
+          case "$(uname -m):$CLI_TARGET" in
+            x86_64:x86_64-*|arm64:aarch64-*|aarch64:aarch64-*)
+              python3 packages/vscode/scripts/verify-release-artifacts.py \
+                --smoke-native-dir "$(pwd)/target/$CLI_TARGET/release"
+              ;;
+            *)
+              echo "Skipping packaged native build smoke for cross-arch target $CLI_TARGET on $(uname -m)"
+              ;;
+          esac
 
       - name: Smoke CLI on Windows drive paths
         if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.test && runner.os == 'Windows') }}
@@ -755,10 +762,14 @@ jobs:
           } finally {
             Pop-Location
           }
-          python packages/vscode/scripts/verify-release-artifacts.py `
-            --smoke-native-dir (Join-Path $env:GITHUB_WORKSPACE "target/$env:CLI_TARGET/release")
-          if ($LASTEXITCODE -ne 0) {
-            throw "Packaged native smoke failed with exit code $LASTEXITCODE"
+          if ($env:RUNNER_ARCH -eq 'X64' -and $env:CLI_TARGET -eq 'x86_64-pc-windows-msvc') {
+            python packages/vscode/scripts/verify-release-artifacts.py `
+              --smoke-native-dir (Join-Path $env:GITHUB_WORKSPACE "target/$env:CLI_TARGET/release")
+            if ($LASTEXITCODE -ne 0) {
+              throw "Packaged native smoke failed with exit code $LASTEXITCODE"
+            }
+          } else {
+            Write-Output "Skipping packaged native build smoke for non-host-native target $env:CLI_TARGET on runner arch $env:RUNNER_ARCH"
           }
 
       - name: Report skipped CLI execution
