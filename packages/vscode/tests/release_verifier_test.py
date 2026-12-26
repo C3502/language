@@ -203,6 +203,74 @@ class ReleaseVerifierTest(unittest.TestCase):
             verifier.errors,
         )
 
+    def test_native_smoke_builds_with_packaged_runtime_and_no_rust(self) -> None:
+        verifier = self.verifier()
+        calls = []
+        runtime_was_copied = []
+
+        def run(command, **options):
+            calls.append((command, options))
+            if len(command) > 1 and command[1] == "build":
+                runtime_was_copied.append(
+                    (Path(options["cwd"]) / "lib" / "libtsp_runtime.a").is_file()
+                )
+                output = Path(options["cwd"]) / command[-1]
+                output.write_bytes(b"native executable")
+                output.chmod(0o755)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "lib").mkdir()
+            (directory / "tsp").write_bytes(b"packaged cli")
+            (directory / "tsp").chmod(0o755)
+            runtime = directory / "lib" / "libtsp_runtime.a"
+            runtime.write_bytes(b"packaged runtime")
+
+            with mock.patch.object(
+                __import__("subprocess"), "run", side_effect=run
+            ):
+                verifier.verify_native_build(directory)
+
+        self.assertEqual(verifier.errors, [])
+        self.assertEqual(len(calls), 2)
+        build_command, build_options = calls[0]
+        clean_dir = Path(build_options["cwd"])
+        self.assertNotEqual(clean_dir, directory)
+        self.assertEqual(
+            build_command,
+            [
+                str(clean_dir / "tsp"),
+                "build",
+                "hello.tsp",
+                "--target",
+                "native",
+                "-o",
+                "hello",
+            ],
+        )
+        self.assertEqual(build_options["env"]["CARGO"], "/nonexistent")
+        self.assertEqual(build_options["env"]["RUSTC"], "/nonexistent")
+        self.assertNotIn("TSP_RUNTIME_LIB", build_options["env"])
+        self.assertEqual(runtime_was_copied, [True])
+        self.assertEqual(calls[1][0], ["./hello"])
+
+    def test_native_smoke_requires_packaged_runtime(self) -> None:
+        verifier = self.verifier()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "tsp").write_bytes(b"packaged cli")
+            (directory / "tsp").chmod(0o755)
+            verifier.verify_native_build(directory)
+
+        self.assertTrue(
+            any(
+                "missing packaged lib/libtsp_runtime.a" in error
+                for error in verifier.errors
+            ),
+            verifier.errors,
+        )
+
     @staticmethod
     def digest(value: bytes) -> str:
         return hashlib.sha256(value).hexdigest()

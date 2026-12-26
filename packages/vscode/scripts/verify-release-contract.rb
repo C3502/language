@@ -2,13 +2,14 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'open3'
 require 'yaml'
 
 ROOT = File.expand_path('../../..', __dir__)
 CI_PATH = File.join(ROOT, '.github', 'workflows', 'CI.yml')
 RELEASE_PATH = File.join(ROOT, '.github', 'workflows', 'release.yml')
 MANIFEST_PATH = File.join(ROOT, '.github', 'release-artifacts.json')
-PLATFORM_PATH = File.join(ROOT, 'packages', 'vscode', 'scripts', 'platform.mjs')
+VERSION_SCRIPT_PATH = File.join(ROOT, 'packages', 'vscode', 'scripts', 'verify-versions.py')
 
 $errors = []
 
@@ -150,6 +151,8 @@ error('workflow-contract must run verify-release-contract.rb') unless
   contract_commands.include?('verify-release-contract.rb')
 error('workflow-contract must run verify-release-artifacts.py --validate-manifest') unless
   contract_commands.include?('verify-release-artifacts.py --validate-manifest')
+error('workflow-contract must run verify-versions.py') unless
+  contract_commands.include?('verify-versions.py')
 
 check_commands = job_commands(check_job)
 [
@@ -518,10 +521,33 @@ vsix_needs = Array(vsix_job['needs'])
 error('package-vscode must need build-cli') unless vsix_needs.include?('build-cli')
 error('package-vscode must need check') unless vsix_needs.include?('check')
 
-platform_source = File.read(PLATFORM_PATH)
-platform_mapping = {}
-platform_source.scan(/^\s*'([^']+)':\s*'([^']+)',$/).each do |target, rust_target|
-  platform_mapping[target] = rust_target
+platform_mapping = begin
+  source = <<~'JS'
+    import { VSCODE_TARGET_RUST_TARGETS } from './packages/vscode/scripts/platform.mjs'
+    console.log(JSON.stringify(VSCODE_TARGET_RUST_TARGETS))
+  JS
+  stdout, stderr, status = Open3.capture3(
+    'node',
+    '--input-type=module',
+    '-e',
+    source,
+    chdir: ROOT
+  )
+  unless status.success?
+    error("platform.mjs export could not be loaded: #{stderr.strip}")
+    {}
+  else
+    begin
+      parsed = JSON.parse(stdout)
+      parsed.is_a?(Hash) ? parsed : {}
+    rescue JSON::ParserError => e
+      error("platform.mjs export is not valid JSON: #{e.message}")
+      {}
+    end
+  end
+rescue SystemCallError => e
+  error("platform.mjs export could not be loaded: #{e.message}")
+  {}
 end
 error('platform.mjs must define 9 VS Code targets') unless platform_mapping.length == 9
 
@@ -695,15 +721,20 @@ unless release_metadata
   error('release validate must validate tag and package versions')
 else
   metadata_commands = release_metadata['run'].to_s
+  error('release metadata must run verify-versions.py --tag') unless
+    metadata_commands.include?('verify-versions.py') &&
+    metadata_commands.include?('--tag')
+  version_script = File.read(VERSION_SCRIPT_PATH)
   [
+    'Cargo.toml',
     'package.json',
     'packages/language-server/package.json',
     'packages/vscode/package.json'
   ].each do |manifest_path|
-    error("release metadata must validate #{manifest_path}") unless
-      metadata_commands.include?(manifest_path)
+    error("version verifier must validate #{manifest_path}") unless
+      version_script.include?(manifest_path)
   end
-  unless metadata_commands.include?("version.split('+', 1)[0]")
+  unless metadata_commands.include?('${version%%+*}')
     error('prerelease detection must ignore SemVer build metadata')
   end
 end

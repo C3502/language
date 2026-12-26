@@ -17,7 +17,7 @@ import {
 } from './config'
 import { findCompilationTarget } from './config-node'
 
-const LANGUAGE_SERVER_ENVIRONMENT_VARIABLES = [
+export const LANGUAGE_SERVER_ENVIRONMENT_VARIABLES = [
   'TSP_LANGUAGE_SERVER_PATH',
   'TSP_LSP_PATH',
   'TSP_RUST_LSP_PATH',
@@ -164,19 +164,21 @@ export function resolveServer(
     )
   }
 
-  for (const variable of LANGUAGE_SERVER_ENVIRONMENT_VARIABLES) {
-    const environmentPath = process.env[variable]?.trim()
-    if (!environmentPath) {
-      continue
-    }
-    const configured = resolveConfiguredServer(
-      environmentPath,
-      cwd,
-      context.extensionPath,
-      [...extraArgs, ...stdlibArgs(context)],
-    )
-    if (configured) {
-      return configured
+  if (trusted) {
+    for (const variable of LANGUAGE_SERVER_ENVIRONMENT_VARIABLES) {
+      const environmentPath = process.env[variable]?.trim()
+      if (!environmentPath) {
+        continue
+      }
+      const configured = resolveConfiguredServer(
+        environmentPath,
+        cwd,
+        context.extensionPath,
+        [...extraArgs, ...stdlibArgs(context)],
+      )
+      if (configured) {
+        return configured
+      }
     }
   }
 

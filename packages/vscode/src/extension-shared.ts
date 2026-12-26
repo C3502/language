@@ -68,10 +68,10 @@ export function crashRestartDelay(
   now = Date.now(),
 ): number | undefined {
   const recent = timestamps.filter(time => now - time < CRASH_RESTART_WINDOW_MS)
-  timestamps.splice(0, timestamps.length, ...recent)
   if (recent.length >= MAX_CRASH_RESTARTS) return undefined
   const attempt = recent.length
   recent.push(now)
+  timestamps.splice(0, timestamps.length, ...recent)
   return CRASH_RESTART_BASE_DELAY_MS * (2 ** attempt)
 }
 
@@ -154,6 +154,9 @@ export async function activateExtension(
   extensionPlatform: ExtensionPlatform,
 ): Promise<TspExtensionApi> {
   deactivated = false
+  crashRestartTimestamps = []
+  if (crashRestartTimer) clearTimeout(crashRestartTimer)
+  crashRestartTimer = undefined
   platform = extensionPlatform
   outputChannel = vscode.window.createOutputChannel('TSP Language Server', {
     log: true,

@@ -32,6 +32,7 @@ export default defineConfig({
           'python3 tests/release_verifier_test.py',
           'vp test run tests/platform.test.mjs',
           'vp test run tests/config.test.ts',
+          'vp test run tests/extension.test.ts',
           'node tests/server-smoke.mjs',
         ],
         dependsOn: ['build', 'bundle'],

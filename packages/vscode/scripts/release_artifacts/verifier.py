@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 from .archives import ArchiveChecks
@@ -326,6 +330,118 @@ class Verifier(ArchiveChecks, FormatChecks):
                 continue
             if actual_digest != expected_digest:
                 self.error(f"{label}: checksum mismatch for {filename}")
+
+    def verify_native_build(self, directory: Path) -> None:
+        """Build and run a native binary without a Rust toolchain available.
+
+        Copy the unpacked CLI into a clean temporary directory so the build
+        must discover the packaged runtime archive next to the copied
+        executable, rather than accidentally finding a Cargo workspace.
+        """
+        executable = "tsp.exe" if (directory / "tsp.exe").is_file() else "tsp"
+        cli = directory / executable
+        runtime_names = ("libtsp_runtime.a", "tsp_runtime.lib")
+        runtime = next(
+            (
+                directory / "lib" / name
+                for name in runtime_names
+                if (directory / "lib" / name).is_file()
+            ),
+            None,
+        )
+        if not cli.is_file():
+            self.error(f"native smoke: missing CLI executable {cli}")
+            return
+        if runtime is None:
+            self.error(
+                "native smoke: missing packaged lib/libtsp_runtime.a "
+                "or lib/tsp_runtime.lib"
+            )
+            return
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="tsp-native-smoke-") as tmp:
+                clean_root = Path(tmp)
+                clean_cli = clean_root / executable
+                clean_runtime = clean_root / "lib" / runtime.name
+                clean_runtime.parent.mkdir()
+                shutil.copy2(cli, clean_cli)
+                shutil.copy2(runtime, clean_runtime)
+                clean_cli.chmod(clean_cli.stat().st_mode | 0o111)
+
+                source = clean_root / "hello.tsp"
+                source.write_text(
+                    'import { Console } from "std/process"\n\n'
+                    'function main(): void { Console.info("hello") }\n\n'
+                    "main()\n",
+                    encoding="utf-8",
+                )
+                output_name = "hello"
+                output = clean_root / output_name
+                environment = {
+                    **{
+                        key: value
+                        for key, value in os.environ.items()
+                        if key not in {"CARGO", "RUSTC", "TSP_RUNTIME_LIB"}
+                    },
+                    "CARGO": "/nonexistent",
+                    "RUSTC": "/nonexistent",
+                }
+
+                build = subprocess.run(
+                    [
+                        str(clean_cli),
+                        "build",
+                        "hello.tsp",
+                        "--target",
+                        "native",
+                        "-o",
+                        output_name,
+                    ],
+                    cwd=clean_root,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                if build.returncode != 0:
+                    detail = (build.stderr or build.stdout).strip()
+                    self.error(
+                        "native smoke: tsp build --target native failed "
+                        f"with exit {build.returncode}: {detail}"
+                    )
+                    return
+                executable_output = output
+                if not executable_output.is_file() and executable.endswith(".exe"):
+                    executable_output = clean_root / "hello.exe"
+                if not executable_output.is_file():
+                    self.error(f"native smoke: tsp build did not create {output_name}")
+                    return
+                run_target = (
+                    f".\\{executable_output.name}"
+                    if executable_output.suffix == ".exe"
+                    else f"./{executable_output.name}"
+                )
+                run = subprocess.run(
+                    [run_target],
+                    cwd=clean_root,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                if run.returncode != 0:
+                    detail = (run.stderr or run.stdout).strip()
+                    self.error(
+                        f"native smoke: {output_name} exited {run.returncode}: "
+                        f"{detail}"
+                    )
+        except OSError as error:
+            self.error(f"native smoke: cannot execute packaged CLI: {error}")
 
     def verify_binary(
         self,

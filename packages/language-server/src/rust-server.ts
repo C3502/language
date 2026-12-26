@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 
-const RUST_SERVER_ENVIRONMENT_VARIABLES = [
+export const RUST_SERVER_ENVIRONMENT_VARIABLES = [
   'TSP_LANGUAGE_SERVER_PATH',
   'TSP_LSP_PATH',
   'TSP_RUST_LSP_PATH',

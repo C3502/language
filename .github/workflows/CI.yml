@@ -146,38 +146,7 @@ jobs:
         run: python3 packages/vscode/scripts/verify-release-artifacts.py --validate-manifest
 
       - name: Verify manifest versions
-        run: |
-          python3 - <<'PY'
-          import json
-          import pathlib
-          import sys
-          import tomllib
-
-          root = pathlib.Path('.')
-          cargo = tomllib.loads((root / 'Cargo.toml').read_text())
-          version = cargo.get('workspace', {}).get('package', {}).get('version')
-          if not version:
-              sys.exit('Cargo.toml must declare [workspace.package].version')
-
-          manifests = [
-              'package.json',
-              'packages/language-server/package.json',
-              'packages/vscode/package.json',
-          ]
-          errors = []
-          for relative_path in manifests:
-              manifest = json.loads((root / relative_path).read_text())
-              if manifest.get('version') != version:
-                  errors.append(f'{relative_path}: {manifest.get("version")!r}')
-
-          if errors:
-              sys.exit(
-                  f'Every manifest must match Cargo workspace version {version!r}:\n  '
-                  + '\n  '.join(errors)
-              )
-
-          print(f'All manifests match Cargo workspace version {version}.')
-          PY
+        run: python3 packages/vscode/scripts/verify-versions.py
 
   check:
     name: Check
@@ -736,6 +705,8 @@ jobs:
           "$binary" check "$smoke_dir/main.tsp" >/dev/null
           "$binary" ir "$smoke_dir/main.tsp" >/dev/null
           (cd "$smoke_dir" && "$binary" parse main.tsp >/dev/null && "$binary" check main.tsp >/dev/null && "$binary" ir main.tsp >/dev/null)
+          python3 packages/vscode/scripts/verify-release-artifacts.py \
+            --smoke-native-dir "$(pwd)/target/$CLI_TARGET/release"
 
       - name: Smoke CLI on Windows drive paths
         if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.test && runner.os == 'Windows') }}
@@ -781,6 +752,11 @@ jobs:
             }
           } finally {
             Pop-Location
+          }
+          python packages/vscode/scripts/verify-release-artifacts.py `
+            --smoke-native-dir (Join-Path $env:GITHUB_WORKSPACE "target/$env:CLI_TARGET/release")
+          if ($LASTEXITCODE -ne 0) {
+            throw "Packaged native smoke failed with exit code $LASTEXITCODE"
           }
 
       - name: Report skipped CLI execution

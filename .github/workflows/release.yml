@@ -92,64 +92,32 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import pathlib
-          import re
-          import sys
-          import tomllib
-
-          root = pathlib.Path('.')
-          tag = os.environ['RELEASE_TAG'].strip()
-          input_tag = os.environ.get('INPUT_TAG', '').strip()
-          ref_type = os.environ['REF_TYPE']
-
-          if ref_type != 'tag' and not input_tag:
-              sys.exit(
-                  'workflow_dispatch requires a tag via the "tag" input '
-                  'or by selecting a tag ref.'
-              )
-
-          match = re.fullmatch(
-              r'v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)',
-              tag,
-          )
-          if not match:
-              sys.exit(f'Release tag must look like v<semver>, got: {tag!r}')
-          version = match.group(1)
-
-          errors = []
-          cargo = tomllib.loads((root / 'Cargo.toml').read_text())
-          cargo_version = cargo.get('workspace', {}).get('package', {}).get('version')
-          if cargo_version != version:
-              errors.append(f'Cargo workspace: {cargo_version!r}')
-
-          manifests = [
-              'package.json',
-              'packages/language-server/package.json',
-              'packages/vscode/package.json',
-          ]
-          for relative_path in manifests:
-              manifest = json.loads((root / relative_path).read_text())
-              if manifest.get('version') != version:
-                  errors.append(f'{relative_path}: {manifest.get("version")!r}')
-
-          if errors:
-              sys.exit(
-                  f'Tag {tag} requires version {version} in every manifest:\n  '
-                  + '\n  '.join(errors)
-              )
-
-          prerelease = 'true' if '-' in version.split('+', 1)[0] else 'false'
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'tag={tag}\n')
-              output.write(f'version={version}\n')
-              output.write(f'prerelease={prerelease}\n')
-              output.write(f'dry_run={os.environ["DRY_RUN"]}\n')
-
-          print(f'Validated {tag} across Cargo and npm manifests.')
-          PY
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          tag="${tag#"${tag%%[![:space:]]*}"}"
+          tag="${tag%"${tag##*[![:space:]]}"}"
+          input_tag="${INPUT_TAG:-}"
+          input_tag="${input_tag#"${input_tag%%[![:space:]]*}"}"
+          input_tag="${input_tag%"${input_tag##*[![:space:]]}"}"
+          if [ "$REF_TYPE" != 'tag' ] && [ -z "$input_tag" ]; then
+            echo "workflow_dispatch requires a tag via the \"tag\" input or by selecting a tag ref." >&2
+            exit 1
+          fi
+          version="$(python3 packages/vscode/scripts/verify-versions.py \
+            --tag "$tag" --print-version)"
+          core_version="${version%%+*}"
+          if [[ "$core_version" == *-* ]]; then
+            prerelease=true
+          else
+            prerelease=false
+          fi
+          {
+            printf 'tag=%s\n' "$tag"
+            printf 'version=%s\n' "$version"
+            printf 'prerelease=%s\n' "$prerelease"
+            printf 'dry_run=%s\n' "$DRY_RUN"
+          } >> "$GITHUB_OUTPUT"
+          echo "Validated $tag across Cargo and npm manifests."
 
       - name: Wait for successful CI run
         id: ci

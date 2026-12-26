@@ -1,0 +1,325 @@
+import type * as vscode from 'vscode'
+import type {
+  CreatedLanguageClient,
+  ExtensionPlatform,
+  LanguageClientLike,
+} from '../src/extension-shared'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import process from 'node:process'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { RUST_SERVER_ENVIRONMENT_VARIABLES } from '../../language-server/src/rust-server'
+import {
+  activateExtension,
+  crashRestartDelay,
+  createWatchedFileBatcher,
+  deactivateExtension,
+} from '../src/extension-shared'
+import {
+  LANGUAGE_SERVER_ENVIRONMENT_VARIABLES,
+  resolveServer,
+} from '../src/node-platform'
+
+const mocks = vi.hoisted(() => {
+  const disposable = () => ({ dispose: vi.fn() })
+  return {
+    createOutputChannel: vi.fn(() => ({
+      appendLine: vi.fn(),
+      show: vi.fn(),
+      dispose: vi.fn(),
+    })),
+    createStatusBarItem: vi.fn(() => ({
+      text: '',
+      tooltip: '',
+      command: '',
+      show: vi.fn(),
+      dispose: vi.fn(),
+    })),
+    showErrorMessage: vi.fn(),
+    registerCommand: vi.fn(disposable),
+    executeCommand: vi.fn(),
+    onDidChangeConfiguration: vi.fn(disposable),
+    onDidChangeWorkspaceFolders: vi.fn(disposable),
+    createFileSystemWatcher: vi.fn(() => ({
+      onDidCreate: vi.fn(disposable),
+      onDidChange: vi.fn(disposable),
+      onDidDelete: vi.fn(disposable),
+      dispose: vi.fn(),
+    })),
+    workspace: {
+      isTrusted: true,
+      workspaceFolders: [] as Array<{ uri: { fsPath: string } }> | undefined,
+      getConfiguration: vi.fn(),
+    },
+  }
+})
+
+vi.mock('vscode', () => ({
+  commands: {
+    executeCommand: mocks.executeCommand,
+    registerCommand: mocks.registerCommand,
+  },
+  FileChangeType: {
+    Changed: 2,
+    Created: 1,
+    Deleted: 3,
+  },
+  StatusBarAlignment: { Right: 2 },
+  window: {
+    createOutputChannel: mocks.createOutputChannel,
+    createStatusBarItem: mocks.createStatusBarItem,
+    showErrorMessage: mocks.showErrorMessage,
+  },
+  workspace: {
+    createFileSystemWatcher: mocks.createFileSystemWatcher,
+    getConfiguration: mocks.workspace.getConfiguration,
+    get isTrusted() {
+      return mocks.workspace.isTrusted
+    },
+    onDidChangeConfiguration: mocks.onDidChangeConfiguration,
+    onDidChangeWorkspaceFolders: mocks.onDidChangeWorkspaceFolders,
+    get workspaceFolders() {
+      return mocks.workspace.workspaceFolders
+    },
+  },
+}))
+
+vi.mock('vscode-languageclient/node', () => ({
+  LanguageClient: class {},
+  TransportKind: { stdio: 0 },
+}))
+
+const SERVER_ENVIRONMENT_VARIABLES = [
+  'TSP_LANGUAGE_SERVER_PATH',
+  'TSP_LSP_PATH',
+  'TSP_RUST_LSP_PATH',
+] as const
+
+describe('server resolution security', () => {
+  let root: string
+  let extensionPath: string
+  let workspacePath: string
+  let bundled: string
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubEnv('TSP_LANGUAGE_SERVER_PATH', '')
+    vi.stubEnv('TSP_LSP_PATH', '')
+    vi.stubEnv('TSP_RUST_LSP_PATH', '')
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-vscode-security-'))
+    extensionPath = path.join(root, 'extension')
+    workspacePath = path.join(root, 'workspace')
+    bundled = path.join(
+      extensionPath,
+      'server',
+      'language-server',
+      'bin.cjs',
+    )
+    fs.mkdirSync(path.dirname(bundled), { recursive: true })
+    fs.mkdirSync(workspacePath, { recursive: true })
+    fs.writeFileSync(bundled, '')
+    mocks.workspace.workspaceFolders = [{ uri: { fsPath: workspacePath } }]
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  function context(): vscode.ExtensionContext {
+    return { extensionPath } as unknown as vscode.ExtensionContext
+  }
+
+  function configure(settings: Record<string, unknown>): void {
+    mocks.workspace.getConfiguration.mockReturnValue({
+      get: (key: string, fallback: unknown) =>
+        Object.hasOwn(settings, key) ? settings[key] : fallback,
+    })
+  }
+
+  it('ignores configured server path and args in an untrusted workspace', () => {
+    const configured = path.join(workspacePath, 'untrusted-server.mjs')
+    const environmentServer = path.join(workspacePath, 'environment-server.mjs')
+    fs.writeFileSync(configured, '')
+    fs.writeFileSync(environmentServer, '')
+    vi.stubEnv('TSP_LANGUAGE_SERVER_PATH', environmentServer)
+    mocks.workspace.isTrusted = false
+    configure({
+      'server.args': ['--untrusted-workspace-argument'],
+      'server.path': configured,
+    })
+
+    const server = resolveServer(context(), false, {
+      appendLine: vi.fn(),
+    } as unknown as vscode.LogOutputChannel)
+
+    expect(server).toEqual({
+      args: [bundled],
+      command: process.execPath,
+      cwd: workspacePath,
+    })
+  })
+
+  it('throws for an explicitly configured invalid server path in a trusted workspace', () => {
+    const configured = path.join(workspacePath, 'missing-server.mjs')
+    mocks.workspace.isTrusted = true
+    configure({ 'server.args': [], 'server.path': configured })
+
+    expect(() => resolveServer(context(), true))
+      .toThrow(`Configured tsp.server.path could not be resolved: ${configured}`)
+  })
+})
+
+describe('language server lifecycle', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.workspace.isTrusted = true
+    mocks.workspace.workspaceFolders = []
+    mocks.workspace.getConfiguration.mockReturnValue({
+      get: (_key: string, fallback: unknown) => fallback,
+    })
+    mocks.showErrorMessage.mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('restarts unexpected stops with exponential backoff, then notifies after three retries', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+
+    const clients: LanguageClientLike[] = []
+    const stateListeners: Array<(event: { newState: number }) => void> = []
+    const createClient = vi.fn(async (): Promise<CreatedLanguageClient> => {
+      const client: LanguageClientLike = {
+        sendNotification: vi.fn(async () => {}),
+        setTrace: vi.fn(async () => {}),
+        start: vi.fn(async () => {}),
+        stop: vi.fn(async () => {}),
+        onDidChangeState: vi.fn((listener) => {
+          stateListeners.push(listener)
+          return { dispose: vi.fn() }
+        }),
+      }
+      clients.push(client)
+      return { client, description: `test server ${clients.length}` }
+    })
+    const platform: ExtensionPlatform = {
+      createClient,
+      isTspConfig: () => false,
+      notifyWatchedFile: vi.fn(async uri => ({ uri: uri.toString() })),
+      readCompilationTarget: vi.fn(async () => ({
+        architecture: '',
+        evaluation: '',
+        platform: '',
+      })),
+      shouldRestartForConfiguration: () => false,
+    }
+    const context = {
+      extensionPath: os.tmpdir(),
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext
+
+    const api = await activateExtension(context, platform)
+    expect(api.getLanguageServerStatus().state).toBe('running')
+    expect(createClient).toHaveBeenCalledTimes(1)
+
+    stateListeners[0]!({ newState: 1 })
+    await vi.advanceTimersByTimeAsync(249)
+    expect(createClient).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(createClient).toHaveBeenCalledTimes(2)
+    expect(clients[0]!.stop).toHaveBeenCalledTimes(1)
+
+    stateListeners[1]!({ newState: 1 })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(createClient).toHaveBeenCalledTimes(3)
+
+    stateListeners[2]!({ newState: 1 })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(createClient).toHaveBeenCalledTimes(4)
+
+    stateListeners[3]!({ newState: 1 })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(createClient).toHaveBeenCalledTimes(4)
+    expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.showErrorMessage.mock.calls[0]?.[0]).toContain(
+      'exited repeatedly (3 crashes within 60 seconds)',
+    )
+    expect(api.getLanguageServerStatus()).toEqual({
+      error: 'TSP language server exited repeatedly (3 crashes within 60 seconds).',
+      state: 'failed',
+    })
+
+    await deactivateExtension()
+  })
+
+  it('computes capped exponential crash restart delays', () => {
+    const timestamps: number[] = []
+    const now = 1_000
+
+    expect(crashRestartDelay(timestamps, now)).toBe(250)
+    expect(crashRestartDelay(timestamps, now + 1)).toBe(500)
+    expect(crashRestartDelay(timestamps, now + 2)).toBe(1_000)
+    expect(crashRestartDelay(timestamps, now + 3)).toBeUndefined()
+  })
+})
+
+describe('watched file notifications', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('debounces and coalesces a burst into one notification', async () => {
+    vi.useFakeTimers()
+    const notify = vi.fn(async (uri: vscode.Uri) => ({
+      uri: uri.toString(),
+    }))
+    const send = vi.fn(async () => {})
+    const refresh = vi.fn(async () => {})
+    const batcher = createWatchedFileBatcher({
+      delay: 75,
+      isConfig: () => false,
+      log: vi.fn(),
+      notify,
+      refresh,
+      send,
+    })
+    const uri = (value: string): vscode.Uri =>
+      ({ toString: () => value }) as unknown as vscode.Uri
+    const first = uri('file:///workspace/first.tsp')
+    const second = uri('file:///workspace/second.tsp')
+    const Created = 1 as vscode.FileChangeType
+    const Changed = 2 as vscode.FileChangeType
+
+    batcher.add(first, Created)
+    await vi.advanceTimersByTimeAsync(40)
+    batcher.add(first, Changed)
+    batcher.add(second, Created)
+    await vi.advanceTimersByTimeAsync(74)
+    expect(send).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(notify).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith([
+      { type: Changed, uri: 'file:///workspace/first.tsp' },
+      { type: Created, uri: 'file:///workspace/second.tsp' },
+    ])
+    expect(refresh).not.toHaveBeenCalled()
+    batcher.dispose()
+  })
+})
+
+describe('server environment contract', () => {
+  it('keeps the VS Code and Rust launcher override priority aligned', () => {
+    expect(LANGUAGE_SERVER_ENVIRONMENT_VARIABLES).toEqual(
+      SERVER_ENVIRONMENT_VARIABLES,
+    )
+    expect(RUST_SERVER_ENVIRONMENT_VARIABLES).toEqual(
+      LANGUAGE_SERVER_ENVIRONMENT_VARIABLES,
+    )
+  })
+})

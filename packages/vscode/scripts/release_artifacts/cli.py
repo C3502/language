@@ -26,6 +26,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="validate only the release artifact manifest",
     )
+    parser.add_argument(
+        "--smoke-native-dir",
+        type=Path,
+        help="build and run a native program with an unpacked host CLI directory",
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("manifest", help="validate only the manifest")
@@ -65,7 +70,7 @@ def main() -> int:
     verifier = Verifier(args.manifest.resolve())
     if args.validate_manifest:
         verifier.verify_manifest()
-    elif args.command is None:
+    elif args.command is None and args.smoke_native_dir is None:
         verifier.error("a subcommand or --validate-manifest is required")
     elif args.command == "manifest":
         verifier.verify_manifest()
@@ -103,8 +108,15 @@ def main() -> int:
         )
     elif args.command == "vsix":
         verifier.verify_vsix(args.path.resolve(), args.target)
-    else:
+    elif args.command is not None:
         verifier.error(f"unknown subcommand: {args.command}")
+
+    if args.smoke_native_dir is not None:
+        directory = args.smoke_native_dir.resolve()
+        if not directory.is_dir():
+            verifier.error(f"native smoke directory is missing: {directory}")
+        else:
+            verifier.verify_native_build(directory)
 
     if verifier.errors:
         for error in verifier.errors:
