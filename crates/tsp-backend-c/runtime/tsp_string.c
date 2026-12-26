@@ -507,3 +507,25 @@ void tsp_str_write_utf8(TspValue string_value, FILE *stream) {
     index += advance;
   }
 }
+
+bool tsp_str_next_code_point(TspValue string_value, size_t *cursor,
+                             TspValue *out) {
+  TspString *string = expect_string(string_value);
+  if (*cursor >= string->byte_len) {
+    return false;
+  }
+  uint32_t codepoint = 0;
+  size_t advance = tsp_wtf8_decode_one(string->bytes, string->byte_len,
+                                       *cursor, &codepoint);
+  *cursor += advance;
+  if (codepoint >= 0x10000u) {
+    uint32_t value = codepoint - 0x10000u;
+    uint16_t pair[2] = {(uint16_t)(0xD800u + (value >> 10)),
+                        (uint16_t)(0xDC00u + (value & 0x3FFu))};
+    *out = tsp_str_alloc_units(pair, 2u);
+  } else {
+    uint16_t unit = (uint16_t)codepoint;
+    *out = tsp_str_alloc_units(&unit, 1u);
+  }
+  return true;
+}

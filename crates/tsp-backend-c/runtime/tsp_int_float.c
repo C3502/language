@@ -385,6 +385,29 @@ static void tsp_sbuf_append_char(TspStrBuf *buf, char ch) {
   buf->data[buf->length] = '\0';
 }
 
+#define TSP_FORMAT_ACTIVE_MAX 64
+static TspHeader *tsp_format_active[TSP_FORMAT_ACTIVE_MAX];
+static size_t tsp_format_active_count = 0;
+
+static bool tsp_format_enter(TspHeader *header) {
+  for (size_t i = 0; i < tsp_format_active_count; i++) {
+    if (tsp_format_active[i] == header) {
+      return false;
+    }
+  }
+  if (tsp_format_active_count >= TSP_FORMAT_ACTIVE_MAX) {
+    return false;
+  }
+  tsp_format_active[tsp_format_active_count++] = header;
+  return true;
+}
+
+static void tsp_format_leave(void) {
+  if (tsp_format_active_count > 0) {
+    tsp_format_active_count--;
+  }
+}
+
 static void format_value_into(TspValue value, TspStrBuf *buf) {
   char scratch[64];
   switch (value.tag) {
@@ -441,6 +464,10 @@ static void format_value_into(TspValue value, TspStrBuf *buf) {
     }
     case TSP_OBJ_ARRAY: {
       TspArray *array = (TspArray *)header;
+      if (!tsp_format_enter(header)) {
+        tsp_sbuf_append_cstr(buf, "[Circular]");
+        return;
+      }
       tsp_sbuf_append_char(buf, '[');
       for (uint32_t i = 0; i < array->length; i++) {
         if (i > 0) {
@@ -449,10 +476,15 @@ static void format_value_into(TspValue value, TspStrBuf *buf) {
         format_value_into(array->items[i], buf);
       }
       tsp_sbuf_append_char(buf, ']');
+      tsp_format_leave();
       return;
     }
     case TSP_OBJ_TUPLE: {
       TspTuple *tuple = (TspTuple *)header;
+      if (!tsp_format_enter(header)) {
+        tsp_sbuf_append_cstr(buf, "[Circular]");
+        return;
+      }
       tsp_sbuf_append_char(buf, '[');
       for (uint32_t i = 0; i < tuple->length; i++) {
         if (i > 0) {
@@ -461,11 +493,26 @@ static void format_value_into(TspValue value, TspStrBuf *buf) {
         format_value_into(tuple->items[i], buf);
       }
       tsp_sbuf_append_char(buf, ']');
+      tsp_format_leave();
       return;
     }
     case TSP_OBJ_OBJECT: {
-      TspObject *object = (TspObject *)header;
-      tsp_sbuf_append_cstr(buf, object->meta->name);
+      if (tsp_has_instance_method(value, "toString") && tsp_format_enter(header)) {
+        TspValue text = tsp_call_method(value, "toString", 0u, NULL);
+        TspValue roots[1] = {text};
+        TspRootFrame frame;
+        tsp_gc_push_roots(&frame, roots, 1);
+        if (tsp_is_obj_kind(roots[0], TSP_OBJ_STRING)) {
+          TspString *string = (TspString *)roots[0].as.obj;
+          tsp_sbuf_append(buf, string->bytes, string->byte_len);
+        } else {
+          format_value_into(roots[0], buf);
+        }
+        tsp_gc_pop_roots(&frame);
+        tsp_format_leave();
+        return;
+      }
+      tsp_sbuf_append_cstr(buf, "[object Object]");
       return;
     }
     case TSP_OBJ_ERROR: {
@@ -507,12 +554,52 @@ static void format_value_into(TspValue value, TspStrBuf *buf) {
     case TSP_OBJ_PROMISE:
       tsp_sbuf_append_cstr(buf, "[Promise]");
       return;
-    case TSP_OBJ_MAP:
-      tsp_sbuf_append_cstr(buf, "[Map]");
+    case TSP_OBJ_MAP: {
+      TspMap *map = (TspMap *)header;
+      if (!tsp_format_enter(header)) {
+        tsp_sbuf_append_cstr(buf, "[Circular]");
+        return;
+      }
+      tsp_sbuf_append_cstr(buf, "Map(");
+      bool first = true;
+      for (uint32_t i = 0; i < map->count; i++) {
+        if (!map->entries[i].alive) {
+          continue;
+        }
+        if (!first) {
+          tsp_sbuf_append_cstr(buf, ", ");
+        }
+        first = false;
+        format_value_into(map->entries[i].key, buf);
+        tsp_sbuf_append_cstr(buf, " => ");
+        format_value_into(map->entries[i].value, buf);
+      }
+      tsp_sbuf_append_cstr(buf, ")");
+      tsp_format_leave();
       return;
-    case TSP_OBJ_SET:
-      tsp_sbuf_append_cstr(buf, "[Set]");
+    }
+    case TSP_OBJ_SET: {
+      TspSet *set = (TspSet *)header;
+      if (!tsp_format_enter(header)) {
+        tsp_sbuf_append_cstr(buf, "[Circular]");
+        return;
+      }
+      tsp_sbuf_append_cstr(buf, "Set(");
+      bool first = true;
+      for (uint32_t i = 0; i < set->count; i++) {
+        if (!set->items[i].alive) {
+          continue;
+        }
+        if (!first) {
+          tsp_sbuf_append_cstr(buf, ", ");
+        }
+        first = false;
+        format_value_into(set->items[i].value, buf);
+      }
+      tsp_sbuf_append_cstr(buf, ")");
+      tsp_format_leave();
       return;
+    }
     case TSP_OBJ_REACTION:
       tsp_sbuf_append_cstr(buf, "[Reaction]");
       return;

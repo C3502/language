@@ -86,13 +86,24 @@ function __tsp_parse_iso(text) {
   return __tsp_local_millis(year, monthIndex, day, hour, minute, second, millisecond);
 }
 
+// Mirrors `date::checked_timestamp` in the Rust runtime: truncate toward zero
+// and reject non-finite or out-of-Int64 values before converting to BigInt.
+function __tsp_date_checked_timestamp(milliseconds) {
+  if (!Number.isFinite(milliseconds)) __tsp_trap("Date timestamp is outside the Int range");
+  const truncated = Math.trunc(milliseconds);
+  if (truncated < Number(__TSP_I64_MIN) || truncated >= Number(__TSP_I64_MAX)) {
+    __tsp_trap("Date timestamp is outside the Int range");
+  }
+  return BigInt(truncated);
+}
+
 class __TspDate {
   constructor(milliseconds, utc) {
     this._milliseconds = milliseconds;
     this._utc = utc === true;
   }
   getTimestamp() {
-    return BigInt(Math.trunc(this._milliseconds));
+    return __tsp_date_checked_timestamp(this._milliseconds);
   }
   _local() {
     return new Date(this._milliseconds);
@@ -207,7 +218,7 @@ class __TspDate {
     return __tsp_enum(__TSP_ORDERING_ENUM, tag);
   }
   hashCode() {
-    return BigInt(Math.trunc(this._milliseconds));
+    return __tsp_date_checked_timestamp(this._milliseconds);
   }
   toString() {
     return this.toIsoString();

@@ -186,6 +186,68 @@ static TspValue tsp_std_string_unicode(TspValue string_value,
   return tsp_rt_string_result(status, output, name);
 }
 
+static TspValue tsp_std_string_split(TspValue object, uint32_t argc,
+                                     TspValue *args) {
+  TspString *string = (TspString *)object.as.obj;
+  bool has_separator = argc > 0 && args[0].tag == TSP_VAL_OBJ &&
+                       args[0].as.obj != NULL &&
+                       args[0].as.obj->kind == TSP_OBJ_STRING;
+  const char *separator = "";
+  size_t separator_len = 0;
+  if (has_separator) {
+    TspString *part = (TspString *)args[0].as.obj;
+    separator = part->bytes;
+    separator_len = part->byte_len;
+  }
+  int64_t limit = -1;
+  if (argc > 1 && args[1].tag == TSP_VAL_INT) {
+    limit = args[1].as.i;
+  }
+  TspRtBytes packed = {0};
+  TspRtStatus status =
+      tsp_rt_str_split((const uint8_t *)string->bytes, string->byte_len,
+                       (const uint8_t *)separator, separator_len,
+                       has_separator, limit, &packed);
+  if (status != TSP_RT_OK) {
+    tsp_rt_free_bytes(packed.data, packed.len);
+    tsp_trap("String.split failed");
+  }
+  size_t count = 0;
+  size_t offset = 0;
+  while (offset + 4u <= packed.len) {
+    uint32_t part_len = (uint32_t)packed.data[offset] |
+                        ((uint32_t)packed.data[offset + 1u] << 8) |
+                        ((uint32_t)packed.data[offset + 2u] << 16) |
+                        ((uint32_t)packed.data[offset + 3u] << 24);
+    offset += 4u;
+    if (part_len > packed.len - offset) {
+      tsp_rt_free_bytes(packed.data, packed.len);
+      tsp_trap("corrupt String.split result");
+    }
+    count++;
+    offset += part_len;
+  }
+  TspValue roots[2] = {tsp_array_new(0u, NULL), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  offset = 0;
+  for (uint32_t i = 0; i < (uint32_t)count; i++) {
+    uint32_t part_len = (uint32_t)packed.data[offset] |
+                        ((uint32_t)packed.data[offset + 1u] << 8) |
+                        ((uint32_t)packed.data[offset + 2u] << 16) |
+                        ((uint32_t)packed.data[offset + 3u] << 24);
+    offset += 4u;
+    roots[1] =
+        tsp_str_from_literal((const char *)packed.data + offset, part_len);
+    tsp_array_push(roots[0], roots[1]);
+    offset += part_len;
+  }
+  TspValue result = roots[0];
+  tsp_gc_pop_roots(&frame);
+  tsp_rt_free_bytes(packed.data, packed.len);
+  return result;
+}
+
 TspValue tsp_std_string_method(TspValue object, const char *name,
                                       uint32_t argc, TspValue *args) {
   TspString *string = (TspString *)object.as.obj;
@@ -194,6 +256,16 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
   }
   if (strcmp(name, "equals") == 0 && argc > 0) {
     return tsp_bool(tsp_str_eq(object, args[0]));
+  }
+  if (strcmp(name, "compareTo") == 0 && argc > 0 &&
+      tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
+    TspString *right = (TspString *)args[0].as.obj;
+    int32_t order = tsp_rt_str_compare((const uint8_t *)string->bytes,
+                                       string->byte_len,
+                                       (const uint8_t *)right->bytes,
+                                       right->byte_len);
+    uint32_t tag = order < 0 ? 0u : order > 0 ? 2u : 1u;
+    return tsp_enum_new(&tsp_std_ordering_meta, tag, 0u, NULL);
   }
   if (strcmp(name, "hashCode") == 0) {
     uint64_t hash = tsp_string_hash_bytes(string->bytes, string->byte_len);
@@ -326,30 +398,63 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
       tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
     return tsp_std_string_starts_with(object, argc, args, true);
   }
+  if (strcmp(name, "padStart") == 0 || strcmp(name, "padEnd") == 0) {
+    TspString *string = (TspString *)object.as.obj;
+    int64_t target = argc > 0 && args[0].tag == TSP_VAL_INT ? args[0].as.i : 0;
+    TspString *fill = NULL;
+    if (argc > 1 && tsp_is_obj_kind(args[1], TSP_OBJ_STRING)) {
+      fill = (TspString *)args[1].as.obj;
+    }
+    static const char space[] = " ";
+    TspRtBytes output = {0};
+    TspRtStatus status = tsp_rt_str_pad(
+        (const uint8_t *)string->bytes, string->byte_len,
+        fill == NULL ? (const uint8_t *)space : (const uint8_t *)fill->bytes,
+        fill == NULL ? 1u : fill->byte_len, target,
+        strcmp(name, "padStart") == 0, &output);
+    return tsp_rt_string_result(status, output, name);
+  }
+  if (strcmp(name, "split") == 0) {
+    return tsp_std_string_split(object, argc, args);
+  }
+  if ((strcmp(name, "replace") == 0 || strcmp(name, "replaceAll") == 0) &&
+      argc >= 2 && tsp_is_obj_kind(args[0], TSP_OBJ_STRING) &&
+      tsp_is_obj_kind(args[1], TSP_OBJ_STRING)) {
+    TspString *string = (TspString *)object.as.obj;
+    TspString *search = (TspString *)args[0].as.obj;
+    TspString *replacement = (TspString *)args[1].as.obj;
+    TspRtBytes output = {0};
+    TspRtStatus status = tsp_rt_str_replace(
+        (const uint8_t *)string->bytes, string->byte_len,
+        (const uint8_t *)search->bytes, search->byte_len,
+        (const uint8_t *)replacement->bytes, replacement->byte_len,
+        strcmp(name, "replaceAll") == 0, &output);
+    return tsp_rt_string_result(status, output, name);
+  }
+  if (strcmp(name, "normalize") == 0) {
+    TspString *string = (TspString *)object.as.obj;
+    uint32_t form = 0;
+    if (argc > 0 && tsp_is_obj_kind(args[0], TSP_OBJ_STRING)) {
+      TspString *form_value = (TspString *)args[0].as.obj;
+      if (form_value->byte_len == 3 && memcmp(form_value->bytes, "NFD", 3) == 0) form = 1;
+      else if (form_value->byte_len == 4 && memcmp(form_value->bytes, "NFKC", 4) == 0) form = 2;
+      else if (form_value->byte_len == 4 && memcmp(form_value->bytes, "NFKD", 4) == 0) form = 3;
+      else if (form_value->byte_len != 3 || memcmp(form_value->bytes, "NFC", 3) != 0)
+        tsp_trap("invalid normalization form");
+    }
+    TspRtBytes output = {0};
+    TspRtStatus status = tsp_rt_str_normalize(
+        (const uint8_t *)string->bytes, string->byte_len, form, &output);
+    return tsp_rt_string_result(status, output, name);
+  }
   if (strcmp(name, "repeat") == 0 && argc > 0 &&
       args[0].tag == TSP_VAL_INT) {
-    if (args[0].as.i < 0) {
-      tsp_trap("repeat count must be non-negative");
-    }
-    uint64_t count = (uint64_t)args[0].as.i;
-    if (count == 0 || string->byte_len == 0) {
-      return tsp_str_from_cstr("");
-    }
-    if (count > 1000000u / (string->byte_len + 1u)) {
-      tsp_trap("repeat result is too large");
-    }
-    size_t total = string->byte_len * (size_t)count;
-    char *buffer = (char *)malloc(total + 1);
-    if (buffer == NULL) {
-      tsp_trap("out of memory");
-    }
-    for (size_t i = 0; i < (size_t)count; i++) {
-      memcpy(buffer + i * string->byte_len, string->bytes, string->byte_len);
-    }
-    buffer[total] = '\0';
-    TspValue result = tsp_str_from_literal(buffer, total);
-    free(buffer);
-    return result;
+    TspString *string = (TspString *)object.as.obj;
+    TspRtBytes output = {0};
+    TspRtStatus status = tsp_rt_str_repeat(
+        (const uint8_t *)string->bytes, string->byte_len, args[0].as.i,
+        &output);
+    return tsp_rt_string_result(status, output, name);
   }
   tsp_trapf("method not found: %s", name);
 }

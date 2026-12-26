@@ -45,6 +45,28 @@ function __tsp_array_member(array, key) {
       return Array.prototype.splice.apply(array, converted);
     });
   }
+  if (key === "toSpliced") {
+    return __tsp_cache_computed(array, "toSpliced", () => (...args) => {
+      const converted = args.slice();
+      if (converted.length > 0) converted[0] = __tsp_optional_int(converted[0], "start");
+      if (converted.length > 1) converted[1] = __tsp_optional_int(converted[1], "skipCount");
+      return Array.prototype.toSpliced.apply(array, converted);
+    });
+  }
+  if (key === "with") {
+    return __tsp_cache_computed(array, "with", () => (index, value) => {
+      const position = __tsp_int_count(index, "index");
+      let normalized = position;
+      if (normalized < 0) normalized += array.length;
+      if (normalized < 0 || normalized >= array.length) {
+        __tsp_trap(`array index out of bounds: ${position} (length ${array.length})`);
+      }
+      return Array.prototype.with.call(array, normalized, value);
+    });
+  }
+  if (key === "clone") {
+    return __tsp_cache_computed(array, "clone", () => () => Array.prototype.slice.call(array));
+  }
   if (key === "indexOf" || key === "lastIndexOf") {
     return __tsp_cache_computed(array, key, () => (value, fromIndex) =>
       BigInt(Array.prototype[key].call(array, value, __tsp_optional_int(fromIndex, "fromIndex")))
@@ -113,11 +135,17 @@ function __tsp_array_member(array, key) {
       return Array.prototype[key].call(array, callback);
     });
   }
-  if (key === "findIndex" || key === "findLastIndex") {
+  if (key === "findIndex" || key === "findLastIndex" || key === "findFirstIndex") {
     return __tsp_cache_computed(array, key, () => (callback) => {
-      const index = Array.prototype[key].call(array, __tsp_index_callback(callback));
+      const native = key === "findFirstIndex" ? "findIndex" : key;
+      const index = Array.prototype[native].call(array, __tsp_index_callback(callback));
       return index === -1 ? -1n : BigInt(index);
     });
+  }
+  if (key === "findFirst") {
+    return __tsp_cache_computed(array, "findFirst", () => (callback) =>
+      Array.prototype.find.call(array, __tsp_index_callback(callback))
+    );
   }
   if (key === "map" || key === "filter" || key === "forEach" || key === "find" || key === "findLast" || key === "some" || key === "every" || key === "flatMap") {
     return __tsp_cache_computed(array, key, () => (callback, thisArg) =>

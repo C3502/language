@@ -23,6 +23,13 @@ typedef struct {
   size_t len;
 } TspRtBytes;
 
+typedef struct {
+  TspRtBytes bytes;
+  const uint8_t *error;
+  size_t error_len;
+  size_t error_position;
+} TspRtJsonOutcome;
+
 TspRtStatus tsp_rt_encoding_base64_encode(const uint8_t *bytes, size_t len,
                                           uint32_t alphabet, TspRtBytes *out);
 TspRtStatus tsp_rt_encoding_base64_decode(const uint8_t *text, size_t len,
@@ -53,6 +60,24 @@ TspRtStatus tsp_rt_unicode_trim_end(const uint8_t *bytes, size_t len,
                                     TspRtBytes *out);
 TspRtStatus tsp_rt_unicode_to_well_formed(const uint8_t *bytes, size_t len,
                                           TspRtBytes *out);
+int32_t tsp_rt_str_compare(const uint8_t *left, size_t left_len,
+                           const uint8_t *right, size_t right_len);
+TspRtStatus tsp_rt_str_repeat(const uint8_t *value, size_t len, int64_t count,
+                               TspRtBytes *out);
+TspRtStatus tsp_rt_str_pad(const uint8_t *value, size_t len,
+                            const uint8_t *fill, size_t fill_len, int64_t target,
+                            bool at_start, TspRtBytes *out);
+TspRtStatus tsp_rt_str_replace(const uint8_t *value, size_t len,
+                                const uint8_t *search, size_t search_len,
+                                const uint8_t *replacement,
+                                size_t replacement_len, bool all,
+                                TspRtBytes *out);
+TspRtStatus tsp_rt_str_normalize(const uint8_t *value, size_t len, uint32_t form,
+                                  TspRtBytes *out);
+TspRtStatus tsp_rt_str_split(const uint8_t *value, size_t len,
+                              const uint8_t *separator, size_t separator_len,
+                              bool has_separator, int64_t limit,
+                              TspRtBytes *out);
 
 double tsp_rt_float_min_value(void);
 TspRtStatus tsp_rt_float_to_string(double value, TspRtBytes *out);
@@ -64,6 +89,24 @@ TspRtStatus tsp_rt_float_to_exponential(double value, int32_t fraction_digits,
                                         TspRtBytes *out);
 TspRtStatus tsp_rt_float_to_precision(double value, int32_t precision,
                                       TspRtBytes *out);
+TspRtStatus tsp_rt_int_parse(const uint8_t *text, size_t len, int64_t radix,
+                             int64_t *out);
+TspRtStatus tsp_rt_float_parse(const uint8_t *text, size_t len, double *out);
+TspRtStatus tsp_rt_date_from_parts(int64_t year, int32_t month_index,
+                                    int32_t day, int32_t hour, int32_t minute,
+                                    int32_t second, int32_t millisecond,
+                                    bool has_offset, int64_t offset_minutes,
+                                    double *out);
+TspRtStatus tsp_rt_date_parse_iso(const uint8_t *text, size_t len, double *out);
+TspRtStatus tsp_rt_date_format_iso(double milliseconds, TspRtBytes *out);
+TspRtStatus tsp_rt_date_components(double milliseconds, bool utc, int64_t *out);
+TspRtStatus tsp_rt_date_timestamp(double milliseconds, int64_t *out);
+TspRtStatus tsp_rt_json_parse(const uint8_t *text, size_t len,
+                              TspRtJsonOutcome *out);
+TspRtStatus tsp_rt_json_stringify(const uint8_t *tokens, size_t len,
+                                  uint32_t indent, TspRtJsonOutcome *out);
+
+
 void tsp_rt_free_bytes(uint8_t *data, size_t len);
 
 static inline TSP_MAYBE_UNUSED TspValue tsp_rt_string_result(

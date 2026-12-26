@@ -179,6 +179,12 @@ TspValue tsp_call_builtin_name(const char *name, uint32_t argc,
   if (strcmp(name, "String.fromCodePoint") == 0) {
     return tsp_std_string_from_code_points(argc, args);
   }
+  if (strcmp(name, "Array.from") == 0) {
+    if (argc == 0) {
+      return tsp_array_new(0u, NULL);
+    }
+    return tsp_iterable_to_array(args[0]);
+  }
   if (strcmp(name, "Map") == 0 || strcmp(name, "Map.constructor") == 0 ||
       strcmp(name, "Set") == 0 || strcmp(name, "Set.constructor") == 0) {
     return tsp_collections_builtin(name, argc, args);
@@ -246,6 +252,12 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
     }
     if (strcmp(name, "equals") == 0 && argc > 0) {
       return tsp_bool(tsp_eq(object, args[0]));
+    }
+    if (strcmp(name, "compareTo") == 0 && argc > 0 &&
+        args[0].tag == TSP_VAL_INT) {
+      uint32_t tag = object.as.i < args[0].as.i ? 0u
+                     : object.as.i > args[0].as.i ? 2u : 1u;
+      return tsp_enum_new(&tsp_std_ordering_meta, tag, 0u, NULL);
     }
   }
   if (object.tag == TSP_VAL_FLOAT) {
@@ -323,6 +335,13 @@ TspValue tsp_call_primitive_method(TspValue object, const char *name,
     }
     if (strcmp(name, "equals") == 0 && argc > 0) {
       return tsp_bool(tsp_eq(object, args[0]));
+    }
+    if (strcmp(name, "compareTo") == 0 && argc > 0 &&
+        args[0].tag == TSP_VAL_FLOAT) {
+      double other = args[0].as.f;
+      uint32_t tag = isnan(value) || isnan(other) ? 3u
+                     : value < other ? 0u : value > other ? 2u : 1u;
+      return tsp_enum_new(&tsp_std_ordering_meta, tag, 0u, NULL);
     }
   }
   if (object.tag == TSP_VAL_BOOL) {

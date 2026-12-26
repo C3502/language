@@ -67,81 +67,61 @@ TspValue tsp_std_string_from_code_points(uint32_t argc,
   return result;
 }
 
-static bool tsp_std_parse_int_text(TspValue value, char **out) {
-  if (!tsp_is_obj_kind(value, TSP_OBJ_STRING)) {
-    return false;
-  }
-  TspString *string = (TspString *)value.as.obj;
-  char *copy = (char *)malloc(string->byte_len + 1u);
-  if (copy == NULL) {
-    tsp_trap("out of memory");
-  }
-  memcpy(copy, string->bytes, string->byte_len);
-  copy[string->byte_len] = '\0';
-  *out = copy;
-  return true;
+static TspValue tsp_std_parse_resolved(TspValue value) {
+  TspValue roots[2] = {value, tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  roots[1] = tsp_promise_resolved(roots[0]);
+  tsp_gc_pop_roots(&frame);
+  return roots[1];
+}
+
+static TspValue tsp_std_parse_rejected(const char *message) {
+  TspValue roots[2] = {tsp_undefined(), tsp_undefined()};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2);
+  roots[0] = tsp_std_error_new("Error", message);
+  roots[1] = tsp_promise_rejected(roots[0]);
+  tsp_gc_pop_roots(&frame);
+  return roots[1];
 }
 
 TspValue tsp_std_int_parse(uint32_t argc, TspValue *args) {
-  TspValue text_value = argc > 0 ? args[0] : tsp_undefined();
+  TspValue text = argc > 0 ? args[0] : tsp_undefined();
   int64_t radix = 10;
-  if (argc > 1 && args[1].tag == TSP_VAL_INT) {
+  if (argc > 1) {
+    if (args[1].tag != TSP_VAL_INT) {
+      tsp_trap("radix must be an Int");
+    }
     radix = args[1].as.i;
   }
   if (radix < 2 || radix > 36) {
-    return tsp_promise_rejected(tsp_std_error_new("Error", "invalid radix"));
+    tsp_trap("radix out of range 2..36");
   }
-  char *copy = NULL;
-  if (!tsp_std_parse_int_text(text_value, &copy)) {
-    return tsp_promise_rejected(
-        tsp_std_error_new("Error", "Int.parse expects a String"));
+  if (!tsp_is_obj_kind(text, TSP_OBJ_STRING)) {
+    return tsp_std_parse_rejected("Int.parse expects a String");
   }
-  char *start = copy;
-  while (*start == ' ' || *start == '\t' || *start == '\n' ||
-         *start == '\r') {
-    start++;
+  TspString *string = (TspString *)text.as.obj;
+  int64_t parsed = 0;
+  TspRtStatus status = tsp_rt_int_parse(
+      (const uint8_t *)string->bytes, string->byte_len, radix, &parsed);
+  if (status != TSP_RT_OK) {
+    return tsp_std_parse_rejected("invalid Int text");
   }
-  errno = 0;
-  char *end = NULL;
-  long long parsed = strtoll(start, &end, (int)radix);
-  while (end != NULL && (*end == ' ' || *end == '\t' || *end == '\n' ||
-                         *end == '\r')) {
-    end++;
-  }
-  bool valid = end != start && end != NULL && *end == '\0' &&
-               errno != ERANGE;
-  free(copy);
-  if (!valid) {
-    return tsp_promise_rejected(
-        tsp_std_error_new("Error", "invalid Int text"));
-  }
-  return tsp_promise_resolved(tsp_int((int64_t)parsed));
+  return tsp_std_parse_resolved(tsp_int(parsed));
 }
 
 TspValue tsp_std_float_parse(uint32_t argc, TspValue *args) {
-  TspValue text_value = argc > 0 ? args[0] : tsp_undefined();
-  char *copy = NULL;
-  if (!tsp_std_parse_int_text(text_value, &copy)) {
-    return tsp_promise_rejected(
-        tsp_std_error_new("Error", "Float.parse expects a String"));
+  TspValue text = argc > 0 ? args[0] : tsp_undefined();
+  if (!tsp_is_obj_kind(text, TSP_OBJ_STRING)) {
+    return tsp_std_parse_rejected("Float.parse expects a String");
   }
-  char *start = copy;
-  while (*start == ' ' || *start == '\t' || *start == '\n' ||
-         *start == '\r') {
-    start++;
+  TspString *string = (TspString *)text.as.obj;
+  double parsed = 0.0;
+  TspRtStatus status = tsp_rt_float_parse(
+      (const uint8_t *)string->bytes, string->byte_len, &parsed);
+  if (status != TSP_RT_OK) {
+    return tsp_std_parse_rejected("invalid Float text");
   }
-  errno = 0;
-  char *end = NULL;
-  double parsed = strtod(start, &end);
-  while (end != NULL && (*end == ' ' || *end == '\t' || *end == '\n' ||
-                         *end == '\r')) {
-    end++;
-  }
-  bool valid = end != start && end != NULL && *end == '\0' && errno != ERANGE;
-  free(copy);
-  if (!valid) {
-    return tsp_promise_rejected(
-        tsp_std_error_new("Error", "invalid Float text"));
-  }
-  return tsp_promise_resolved(tsp_float(parsed));
+  return tsp_std_parse_resolved(tsp_float(parsed));
 }

@@ -486,6 +486,7 @@ bool tsp_str_code_point_at(TspValue string, int64_t index,
 uint16_t *tsp_str_to_utf16_units(TspValue string, size_t *out_length);
 size_t tsp_str_code_point_count(TspValue string);
 TspValue tsp_str_code_point_at_ordinal(TspValue string, size_t ordinal);
+bool tsp_str_next_code_point(TspValue string, size_t *cursor, TspValue *out);
 void tsp_str_write_utf8(TspValue string, FILE *stream);
 
 /* Objects, enums, closures, methods, equality, RTTI. */
@@ -516,6 +517,9 @@ TspValue tsp_enum_field(TspValue value, uint32_t index);
 bool tsp_eq(TspValue a, TspValue b);
 bool tsp_has_instance_method(TspValue value, const char *name);
 int tsp_cmp(TspValue a, TspValue b, bool *unordered);
+int tsp_ordering_comparison(TspValue value, bool *unordered);
+bool tsp_array_extra_method(TspValue receiver, const char *method, uint32_t argc,
+                            TspValue *args, TspValue *out);
 TspValue tsp_lt(TspValue a, TspValue b);
 TspValue tsp_le(TspValue a, TspValue b);
 TspValue tsp_gt(TspValue a, TspValue b);

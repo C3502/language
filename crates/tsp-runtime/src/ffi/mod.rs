@@ -12,6 +12,11 @@ use crate::core::float_fmt::{self, FloatFormatError};
 use crate::core::math;
 use crate::core::unicode;
 
+mod date;
+mod json;
+mod parse;
+mod string;
+
 type Bytes = TspRtBytes;
 const OK: TspRtStatus = TspRtStatus::Ok;
 

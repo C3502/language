@@ -193,7 +193,15 @@ static bool tsp_col_iterator_item(TspValue source, uint32_t *cursor,
   if (tsp_is_obj_kind(source, TSP_OBJ_ARRAY)) {
     TspArray *array = (TspArray *)source.as.obj;
     if (index < array->length) {
-      *out = array->items[index];
+      TspValue value = array->items[index];
+      if (mode == TSP_ITERATOR_MODE_KEYS) {
+        *out = tsp_int((int64_t)index);
+      } else if (mode == TSP_ITERATOR_MODE_ENTRIES) {
+        TspValue pair[2] = {tsp_int((int64_t)index), value};
+        *out = tsp_array_new(2u, pair);
+      } else {
+        *out = value;
+      }
       *cursor = index + 1u;
       return true;
     }
@@ -203,7 +211,15 @@ static bool tsp_col_iterator_item(TspValue source, uint32_t *cursor,
   if (tsp_is_obj_kind(source, TSP_OBJ_TUPLE)) {
     TspTuple *tuple = (TspTuple *)source.as.obj;
     if (index < tuple->length) {
-      *out = tuple->items[index];
+      TspValue value = tuple->items[index];
+      if (mode == TSP_ITERATOR_MODE_KEYS) {
+        *out = tsp_int((int64_t)index);
+      } else if (mode == TSP_ITERATOR_MODE_ENTRIES) {
+        TspValue pair[2] = {tsp_int((int64_t)index), value};
+        *out = tsp_array_new(2u, pair);
+      } else {
+        *out = value;
+      }
       *cursor = index + 1u;
       return true;
     }
@@ -211,15 +227,18 @@ static bool tsp_col_iterator_item(TspValue source, uint32_t *cursor,
     return false;
   }
   if (tsp_is_obj_kind(source, TSP_OBJ_STRING)) {
-    // String iteration yields one item per Unicode code point, matching
-    // `String.prototype[Symbol.iterator]`.
-    if ((size_t)index < tsp_str_code_point_count(source)) {
-      *out = tsp_str_code_point_at_ordinal(source, (size_t)index);
-      *cursor = index + 1u;
-      return true;
+    // `index` is a WTF-8 byte cursor. Advancing it directly makes iteration
+    // linear rather than rescanning the string for every yielded code point.
+    size_t offset = (size_t)index;
+    if (!tsp_str_next_code_point(source, &offset, out)) {
+      *cursor = index;
+      return false;
     }
-    *cursor = index;
-    return false;
+    if (offset > UINT32_MAX) {
+      tsp_trap("string iterator offset overflow");
+    }
+    *cursor = (uint32_t)offset;
+    return true;
   }
   if (tsp_is_obj_kind(source, TSP_OBJ_MAP)) {
     TspMap *map = (TspMap *)source.as.obj;
@@ -297,15 +316,12 @@ TspValue tsp_iterable_to_array(TspValue value) {
     return tsp_array_new(tuple->length, tuple->items);
   }
   if (tsp_is_obj_kind(value, TSP_OBJ_STRING)) {
-    size_t count = tsp_str_code_point_count(value);
-    TspValue roots[3] = {value, tsp_col_array_capacity((uint32_t)count),
-                         tsp_undefined()};
+    TspValue roots[3] = {value, tsp_col_array_capacity(0u), tsp_undefined()};
     TspRootFrame frame;
     tsp_gc_push_roots(&frame, roots, 3);
-    TspArray *result = (TspArray *)roots[1].as.obj;
-    for (uint32_t i = 0; i < result->length; i++) {
-      roots[2] = tsp_str_code_point_at_ordinal(value, (size_t)i);
-      result->items[i] = roots[2];
+    size_t cursor = 0;
+    while (tsp_str_next_code_point(roots[0], &cursor, &roots[2])) {
+      tsp_array_push(roots[1], roots[2]);
     }
     tsp_gc_pop_roots(&frame);
     return roots[1];
@@ -1747,8 +1763,19 @@ TspValue tsp_call_collection_method(TspValue receiver, const char *method,
     if (strcmp(method, "slice") == 0) {
       return tsp_col_array_slice(receiver, argc, args);
     }
-    if (strcmp(method, "iterator") == 0) {
-      return tsp_col_iterator_new(receiver);
+    TspValue extra = tsp_undefined();
+    if (tsp_array_extra_method(receiver, method, argc, args, &extra)) {
+      return extra;
+    }
+    if (strcmp(method, "keys") == 0) {
+      return tsp_col_iterator_new_mode(receiver, TSP_ITERATOR_MODE_KEYS);
+    }
+    if (strcmp(method, "values") == 0 ||
+        strcmp(method, "iterator") == 0) {
+      return tsp_col_iterator_new_mode(receiver, TSP_ITERATOR_MODE_VALUES);
+    }
+    if (strcmp(method, "entries") == 0) {
+      return tsp_col_iterator_new_mode(receiver, TSP_ITERATOR_MODE_ENTRIES);
     }
   }
   if (tsp_is_obj_kind(receiver, TSP_OBJ_MAP)) {

@@ -765,7 +765,7 @@ bool tsp_eq(TspValue a, TspValue b) {
   return false;
 }
 
-static int tsp_ordering_from_enum(TspValue value, bool *unordered) {
+int tsp_ordering_comparison(TspValue value, bool *unordered) {
   if (!tsp_is_obj_kind(value, TSP_OBJ_ENUM)) {
     tsp_trap("compareTo must return an Ordering value");
   }
@@ -856,7 +856,7 @@ int tsp_cmp(TspValue a, TspValue b, bool *unordered) {
         }
         return 0;
       }
-      return tsp_ordering_from_enum(result, unordered);
+      return tsp_ordering_comparison(result, unordered);
     }
   }
   tsp_trap("values are not comparable");

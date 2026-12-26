@@ -171,6 +171,10 @@ class __TspMap {
     return this.entries();
   }
 
+  [Symbol.iterator]() {
+    return this.entries();
+  }
+
   clone() {
     const copy = new __TspMap();
     for (let index = 0; index < this._entries.length; index += 1) {
@@ -370,6 +374,10 @@ class __TspSet {
   }
 
   iterator() {
+    return this.values();
+  }
+
+  [Symbol.iterator]() {
     return this.values();
   }
 

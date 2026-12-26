@@ -92,12 +92,11 @@ const __tsp_float_namespace = {
         reject(new Error("Float.parse: empty string"));
         return;
       }
-      const value = Number(trimmed);
-      if (Number.isNaN(value)) {
+      if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(trimmed)) {
         reject(new Error(`Float.parse: invalid float "${text}"`));
         return;
       }
-      resolve(value);
+      resolve(Number(trimmed));
     });
   },
 };

@@ -37,6 +37,22 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
         include_str!("../../runtime/tsp_collections.c"),
     ),
     (
+        "tsp_array_callbacks.c",
+        include_str!("../../runtime/tsp_array_callbacks.c"),
+    ),
+    (
+        "tsp_array_mutation.c",
+        include_str!("../../runtime/tsp_array_mutation.c"),
+    ),
+    (
+        "tsp_array_transform.c",
+        include_str!("../../runtime/tsp_array_transform.c"),
+    ),
+    (
+        "tsp_array_methods.c",
+        include_str!("../../runtime/tsp_array_methods.c"),
+    ),
+    (
         "tsp_generator.c",
         include_str!("../../runtime/tsp_generator.c"),
     ),
@@ -52,6 +68,10 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ),
     ("tsp_std.c", include_str!("../../runtime/tsp_std.c")),
     ("tsp_json.c", include_str!("../../runtime/tsp_json.c")),
+    (
+        "tsp_json_parse.c",
+        include_str!("../../runtime/tsp_json_parse.c"),
+    ),
     ("tsp_math.c", include_str!("../../runtime/tsp_math.c")),
     ("tsp_process.c", include_str!("../../runtime/tsp_process.c")),
     (

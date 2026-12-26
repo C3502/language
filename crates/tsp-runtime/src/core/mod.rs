@@ -1,9 +1,14 @@
 //! Dependency-free implementations of dynamic runtime operations.
 
+pub mod date;
 pub mod encoding;
 pub mod float_fmt;
+pub mod json;
 pub mod math;
+pub mod parse;
+pub mod string;
 pub mod unicode;
 
 mod bigint;
+mod unicode_normalization_data;
 mod wtf8;

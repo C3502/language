@@ -2966,3 +2966,567 @@ await main()
         "SS\nας\n2\ntrue\ntrue\ntrue\ntrue\n1\nhi\n3\n5e-324\nff\n1.199999999999a\n1.23456e+2\n1.00e+0\n123.456\n1.00e+3\nNaN\nNaN\nInfinity\n-Infinity\n"
     );
 }
+
+#[test]
+fn array_full_method_surface_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Array } from "std/collections"
+import { Ordering } from "std/operator"
+
+function main(): void {
+  const values: Array<Int> = [4, 1, 3, 2, 4]
+
+  let visited = 0
+  const visit: Array.ForEachCallback<Int, Array<Int>> =
+    (value: Int, index: Int, source: Array<Int>): void => {
+      visited = visited + value * (index + 1)
+      return
+    }
+  values.forEach(visit)
+  Console.info("forEach:" + visited.toString())
+
+  const positive: Array.Predicate<Int, Array<Int>> =
+    (value: Int, index: Int, source: Array<Int>): Boolean => value > 0
+  const atLeastFour: Array.Predicate<Int, Array<Int>> =
+    (value: Int, index: Int, source: Array<Int>): Boolean => value >= 4
+  const lastPosition: Array.Predicate<Int, Array<Int>> =
+    (value: Int, index: Int, source: Array<Int>): Boolean => index >= 3
+  Console.info("every:" + values.every(positive).toString())
+  Console.info("some:" + values.some(atLeastFour).toString())
+  Console.info("none:" + values.some(lastPosition).toString())
+  Console.info("findFirst:" + (values.findFirst(atLeastFour) ?? -1).toString())
+  Console.info("findFirstIndex:" + values.findFirstIndex(atLeastFour).toString())
+  Console.info("findLast:" + (values.findLast(atLeastFour) ?? -1).toString())
+  Console.info("findLastIndex:" + values.findLastIndex(atLeastFour).toString())
+  Console.info("missing:" + (values.findFirst((value: Int): Boolean => value > 99) ?? -1).toString())
+  Console.info("missingIndex:" + values.findLastIndex((value: Int): Boolean => value > 99).toString())
+
+  const add: Array.Reducer<Int, Int, Array<Int>> =
+    (accumulator: Int, value: Int, index: Int, source: Array<Int>): Int =>
+      accumulator + value
+  const append: Array.Reducer<Int, String, Array<Int>> =
+    (accumulator: String, value: Int, index: Int, source: Array<Int>): String =>
+      accumulator + value.toString()
+  Console.info("reduce:" + values.reduce(add, 0).toString())
+  Console.info("reduceSeedless:" + values.reduce(add).toString())
+  Console.info("reduceRight:" + values.reduceRight(add, 0).toString())
+  Console.info("left:" + values.reduce(append, "L"))
+  Console.info("right:" + values.reduceRight(append, "R"))
+
+  const ascending: Array.Comparator<Int> =
+    (left: Int, right: Int): Ordering => left.compareTo(right)
+  const descending: Array.Comparator<Int> =
+    (left: Int, right: Int): Ordering => right.compareTo(left)
+  consoleSorted(values.toSorted(ascending), "toSorted")
+  consoleSorted(values.toSorted(descending), "toSortedDesc")
+  consoleSorted(values, "sourceUnchanged")
+  const inPlace: Array<Int> = [3, 1, 2]
+  consoleSorted(inPlace.sort(ascending), "sort")
+  consoleSorted(inPlace, "sortReturnedSelf")
+  const mutableReverse: Array<Int> = [1, 2, 3, 4]
+  Console.info((mutableReverse.reverse() === mutableReverse).toString())
+  Console.info("reverse:" + mutableReverse.join(","))
+  Console.info("toReversed:" + mutableReverse.toReversed().join(","))
+  Console.info("toReversedSource:" + mutableReverse.join(","))
+
+  const spliced: Array<Int> = [1, 2, 3, 4]
+  const removed = spliced.splice(1, 2, 8, 9)
+  Console.info("removed:" + removed.join(","))
+  Console.info("spliced:" + spliced.join(","))
+  const untouched: Array<Int> = [1, 2, 3, 4]
+  const copied = untouched.toSpliced(-2, 1, 7, 8)
+  Console.info("toSpliced:" + copied.join(","))
+  Console.info("toSplicedSource:" + untouched.join(","))
+  Console.info("toSplicedCopy:" + untouched.toSpliced().join(","))
+  const noopSplice: Array<Int> = [5, 6]
+  const noopRemoved = noopSplice.splice()
+  Console.info("spliceNoArgs:" + noopSplice.join(",") + "/" + noopRemoved.join(","))
+
+  const replaced = untouched.with(-1, 99)
+  Console.info("with:" + replaced.join(","))
+  Console.info("withSource:" + untouched.join(","))
+  const shifted: Array<Int> = [10, 20, 30]
+  Console.info("shift:" + (shifted.shift() ?? -1).toString())
+  Console.info("afterShift:" + shifted.join(","))
+  Console.info("unshift:" + shifted.unshift(1, 2).toString())
+  Console.info("afterUnshift:" + shifted.join(","))
+  Console.info("concatArrays:" + [1, 2].concat([3, 4]).join(","))
+  Console.info("concatValue:" + [1, 2].concat(3).join(","))
+
+  const nested: Array<Array<Int>> = [[1, 2], [], [3]]
+  Console.info("flat:" + nested.flat().join(","))
+  const deep: Array<Array<Array<Int>>> = [[[1], [2, 3]], [[4]]]
+  Console.info("flat1:" + deep.flat(1).flat().join(","))
+  const flatMapMapper: Array.Mapper<Int, Array<Int>, Array<Int>> =
+    (value: Int, index: Int, source: Array<Int>): Array<Int> => [value, index]
+  Console.info("flatMap:" + [7, 8].flatMap(flatMapMapper).join(","))
+
+  const filled: Array<Int> = [1, 2, 3, 4]
+  Console.info((filled.fill(9, 1, 3) === filled).toString())
+  Console.info("fill:" + filled.join(","))
+  const copiedWithin: Array<Int> = [1, 2, 3, 4, 5]
+  Console.info((copiedWithin.copyWithin(0, 3, 5) === copiedWithin).toString())
+  Console.info("copyWithin:" + copiedWithin.join(","))
+
+  let keys = 0
+  for (const key of values.keys()) {
+    keys = keys + key
+  }
+  let total = 0
+  for (const value of values.values()) {
+    total = total + value
+  }
+  let paired = 0
+  for (const entry of values.entries()) {
+    paired = paired + entry[0] * 10 + entry[1]
+  }
+  Console.info("keys:" + keys.toString())
+  Console.info("values:" + total.toString())
+  Console.info("entries:" + paired.toString())
+
+  const original: Array<Int> = [1, 2, 3]
+  const cloned = original.clone()
+  cloned.push(4)
+  Console.info("clone:" + original.join(",") + "/" + cloned.join(","))
+}
+
+function consoleSorted(values: Array<Int>, label: String): void {
+  Console.info(label + ":" + values.join(","))
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "array-full-methods");
+    assert_eq!(
+        stdout,
+        "forEach:43\nevery:true\nsome:true\nnone:true\nfindFirst:4\nfindFirstIndex:0\nfindLast:4\nfindLastIndex:4\nmissing:-1\nmissingIndex:-1\nreduce:14\nreduceSeedless:14\nreduceRight:14\nleft:L41324\nright:R42314\ntoSorted:1,2,3,4,4\ntoSortedDesc:4,4,3,2,1\nsourceUnchanged:4,1,3,2,4\nsort:1,2,3\nsortReturnedSelf:1,2,3\ntrue\nreverse:4,3,2,1\ntoReversed:1,2,3,4\ntoReversedSource:4,3,2,1\nremoved:2,3\nspliced:1,8,9,4\ntoSpliced:1,2,7,8,4\ntoSplicedSource:1,2,3,4\ntoSplicedCopy:1,2,3,4\nspliceNoArgs:5,6/\nwith:1,2,3,99\nwithSource:1,2,3,4\nshift:10\nafterShift:20,30\nunshift:4\nafterUnshift:1,2,20,30\nconcatArrays:1,2,3,4\nconcatValue:1,2,3\nflat:1,2,3\nflat1:1,2,3,4\nflatMap:7,0,8,1\ntrue\nfill:1,9,9,4\ntrue\ncopyWithin:4,5,3,4,5\nkeys:10\nvalues:14\nentries:114\nclone:1,2,3/1,2,3,4\n"
+    );
+}
+
+#[test]
+fn string_extras_and_linear_iteration_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Array } from "std/collections"
+
+function main(): void {
+  const seven: String = "7"
+  const x: String = "x"
+  const csv: String = "a,b,,c"
+  const commas: String = ",a,"
+  const abc: String = "abc"
+  const limitedCsv: String = "a,b,c"
+  const empty: String = ""
+  const dash: String = "a-b-c"
+  const doubled: String = "aa"
+  Console.info(seven.padStart(4, "ab"))
+  Console.info(seven.padEnd(4, "ab"))
+  Console.info("[" + x.padStart(5) + "]")
+  Console.info(x.padEnd(4, "😀").length.toString())
+  Console.info(seven.padStart(2, "ab"))
+  Console.info(seven.padStart(5, ""))
+
+  Console.info(csv.split(",").join("|"))
+  Console.info(commas.split(",").join("|"))
+  Console.info(abc.split("", 2).join("|"))
+  Console.info(limitedCsv.split(",", 2).join("|"))
+  Console.info(empty.split("").length.toString())
+  Console.info(abc.split("b").join("|"))
+  Console.info(abc.split("x").join("|"))
+
+  Console.info(dash.replace("-", ":"))
+  Console.info(dash.replaceAll("-", ":"))
+  Console.info(abc.replace("b", "[$&]"))
+  Console.info(abc.replace("b", "[$`][$'][$$]"))
+  Console.info(abc.replaceAll("", "-"))
+  Console.info(doubled.replaceAll("a", "$&$&"))
+
+  const padded = String.fromCharCode(0x00A0, 0xFEFF, 0x20) + "hi" +
+    String.fromCharCode(0x09, 0x2003)
+  Console.info(padded.length.toString())
+  Console.info(padded.trimStart().length.toString())
+  Console.info(padded.trimEnd().length.toString())
+  Console.info(padded.trimStart().charAt(0))
+  Console.info((padded.trimStart() == "hi" + String.fromCharCode(0x09, 0x2003)).toString())
+  Console.info((padded.trimEnd() == String.fromCharCode(0x00A0, 0xFEFF, 0x20) + "hi").toString())
+
+  const combining = "e" + String.fromCharCode(0x0301)
+  const nfc = combining.normalize()
+  Console.info((nfc == "é").toString())
+  Console.info(nfc.length.toString())
+  const eacute: String = "é"
+  const nfd = eacute.normalize("NFD")
+  Console.info((nfd == combining).toString())
+  Console.info(nfd.length.toString())
+  Console.info((nfd.charCodeAt(1) ?? -1).toString())
+  Console.info(String.fromCharCode(0x2460).normalize("NFKC"))
+  Console.info(String.fromCharCode(0xFB01).normalize("NFKD"))
+  Console.info((nfc.normalize("NFKC") == "é").toString())
+
+  const ab: String = "ab"
+  const big = ab.repeat(600000)
+  Console.info(big.length.toString())
+  Console.info(big.substring(0, 2) + big.substring(big.length - 2))
+  const long = x.repeat(40000)
+  let count = 0
+  let units = 0
+  for (const ch of long) {
+    count = count + 1
+    units = units + ch.length
+  }
+  Console.info(count.toString() + ":" + units.toString())
+  const chars = Array.from(long)
+  Console.info(chars.length.toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "string-extras-linear");
+    assert_eq!(
+        stdout,
+        "aba7\n7aba\n[    x]\n4\na7\n7\na|b||c\n|a|\na|b\na|b\n0\na|c\nabc\na:b-c\na:b:c\na[b]c\na[a][c][$]c\n-a-b-c-\naaaa\n7\n4\n5\nh\ntrue\ntrue\ntrue\n1\ntrue\n2\n769\n1\nfi\ntrue\n1200000\nabab\n40000:40000\n40000\n"
+    );
+}
+
+#[test]
+fn primitive_compare_to_ordering_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Ordering } from "std/operator"
+import { Date } from "std/time"
+
+function main(): void {
+  const one: Int = 1
+  const two: Int = 2
+  Console.info((one.compareTo(two) == Ordering.Less).toString())
+  Console.info((two.compareTo(two) == Ordering.Equal).toString())
+  Console.info((two.compareTo(one) == Ordering.Greater).toString())
+
+  const low: Float = 1.5
+  const high: Float = 2.5
+  const nan: Float = Float.getNaN()
+  Console.info((low.compareTo(high) == Ordering.Less).toString())
+  Console.info((high.compareTo(high) == Ordering.Equal).toString())
+  Console.info((high.compareTo(low) == Ordering.Greater).toString())
+  Console.info((nan.compareTo(low) == Ordering.Unordered).toString())
+  Console.info((low.compareTo(nan) == Ordering.Unordered).toString())
+  Console.info((nan.compareTo(nan) == Ordering.Unordered).toString())
+
+  const a: String = "alpha"
+  const b: String = "beta"
+  Console.info((a.compareTo(b) == Ordering.Less).toString())
+  Console.info((a.compareTo(a) == Ordering.Equal).toString())
+  Console.info((b.compareTo(a) == Ordering.Greater).toString())
+  Console.info((a.compareTo("alpha!") == Ordering.Less).toString())
+
+  const d1: Date = Date.fromTimestamp(1000)
+  const d2: Date = Date.fromTimestamp(2000)
+  Console.info((d1.compareTo(d2) == Ordering.Less).toString())
+  Console.info((d2.compareTo(d1) == Ordering.Greater).toString())
+  Console.info((d1.compareTo(Date.fromTimestamp(1000)) == Ordering.Equal).toString())
+}
+
+main()
+"#;
+    assert_eq!(
+        parity_stdout(source, "compare-to-ordering"),
+        "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn date_extreme_timestamp_ubsan_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Date } from "std/time"
+
+function main(): void {
+  const extreme: Date = Date.fromTimestamp(Int.getMaxValue())
+  Console.info("constructed")
+  const timestamp: Int = extreme.getTimestamp()
+  Console.info(timestamp.toString())
+}
+
+main()
+"#;
+    let output = assert_js_native_parity_failure(source, "date-extreme-timestamp");
+    assert_eq!(output.stdout, "constructed\n");
+    assert!(
+        !output.stderr.contains("AddressSanitizer"),
+        "AddressSanitizer reported an error:\n{}",
+        output.stderr
+    );
+    assert!(
+        !output.stderr.contains("runtime error:"),
+        "UBSan reported an error:\n{}",
+        output.stderr
+    );
+
+    let hash_source = r#"
+import { Console } from "std/process"
+import { Date } from "std/time"
+
+function main(): void {
+  const extreme: Date = Date.fromTimestamp(Int.getMaxValue())
+  Console.info("constructed")
+  const hash: Int = extreme.hashCode()
+  Console.info(hash.toString())
+}
+
+main()
+"#;
+    let hash_output = assert_js_native_parity_failure(hash_source, "date-extreme-hash");
+    assert_eq!(hash_output.stdout, "constructed\n");
+    assert!(
+        !hash_output.stderr.contains("AddressSanitizer"),
+        "AddressSanitizer reported an error:\n{}",
+        hash_output.stderr
+    );
+    assert!(
+        !hash_output.stderr.contains("runtime error:"),
+        "UBSan reported an error:\n{}",
+        hash_output.stderr
+    );
+}
+
+#[test]
+fn int_float_parse_edge_cases_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void, Error> {
+  Console.info((await Int.parse("42")).toString())
+  Console.info((await Int.parse("-ff", 16)).toString())
+  Console.info((await Int.parse("101", 2)).toString())
+  Console.info((await Int.parse("+7")).toString())
+  const padded = String.fromCharCode(0x00A0, 0xFEFF, 0x20) + "13" +
+    String.fromCharCode(0x09, 0x2003)
+  Console.info((await Int.parse(padded)).toString())
+  try {
+    const value: Int = await Int.parse("0x10", 16)
+    Console.info("unexpected:" + value.toString())
+  } catch (e) {
+    Console.info("hex-rejected")
+  }
+  try {
+    const value: Int = await Int.parse("12z", 16)
+    Console.info("unexpected:" + value.toString())
+  } catch (e) {
+    Console.info("digit-rejected")
+  }
+  try {
+    const value: Int = await Int.parse("   ")
+    Console.info("unexpected:" + value.toString())
+  } catch (e) {
+    Console.info("empty-rejected")
+  }
+  try {
+    const value: Int = await Int.parse("9223372036854775808")
+    Console.info("unexpected:" + value.toString())
+  } catch (e) {
+    Console.info("overflow-rejected")
+  }
+  Console.info((await Int.parse("-9223372036854775808")).toString())
+
+  Console.info((await Float.parse("1.25")).toString())
+  Console.info((await Float.parse("-2e3")).toString())
+  const fpadded = String.fromCharCode(0x00A0) + ".5" + String.fromCharCode(0x2003)
+  Console.info((await Float.parse(fpadded)).toString())
+  Console.info((await Float.parse("1e400")).toString())
+  Console.info((await Float.parse("1e-400")).toString())
+  Console.info((await Float.parse("-1e400")).toString())
+  try {
+    Console.info((await Float.parse("inf")).toString())
+  } catch (e) {
+    Console.info("inf-rejected")
+  }
+  try {
+    Console.info((await Float.parse("nan")).toString())
+  } catch (e) {
+    Console.info("nan-rejected")
+  }
+  try {
+    Console.info((await Float.parse("Infinity")).toString())
+  } catch (e) {
+    Console.info("infinity-rejected")
+  }
+  try {
+    Console.info((await Float.parse("1.2.3")).toString())
+  } catch (e) {
+    Console.info("syntax-rejected")
+  }
+  try {
+    Console.info((await Float.parse("1e")).toString())
+  } catch (e) {
+    Console.info("exponent-rejected")
+  }
+}
+
+main()
+"#;
+    assert_eq!(
+        parity_stdout(source, "int-float-parse-edges"),
+        "42\n-255\n5\n7\n13\nhex-rejected\ndigit-rejected\nempty-rejected\noverflow-rejected\n-9223372036854775808\n1.25\n-2000\n0.5\nInfinity\n0\n-Infinity\ninf-rejected\nnan-rejected\ninfinity-rejected\nsyntax-rejected\nexponent-rejected\n"
+    );
+
+    let low_radix = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void, Error> {
+  Console.info("before")
+  const value: Int = await Int.parse("10", 1)
+  Console.info(value.toString())
+}
+
+main()
+"#;
+    let output = assert_js_native_parity_failure(low_radix, "int-parse-radix-low");
+    assert_eq!(output.stdout, "before\n");
+
+    let high_radix = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void, Error> {
+  Console.info("before")
+  const value: Int = await Int.parse("10", 37)
+  Console.info(value.toString())
+}
+
+main()
+"#;
+    let output = assert_js_native_parity_failure(high_radix, "int-parse-radix-high");
+    assert_eq!(output.stdout, "before\n");
+}
+
+#[test]
+fn json_object_insertion_order_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+import { Json, JsonValue } from "std/encoding"
+
+async function main(): Promise<void, Error> {
+  const parsed: JsonValue = await Json.parse("{\"2\":1,\"1\":2,\"a\":3,\"0\":4}")
+  Console.info(await Json.stringify(parsed))
+  const nested: JsonValue = await Json.parse(
+    "{\"z\":{\"2\":1,\"1\":2},\"a\":true,\"10\":null,\"2\":[1,2]}"
+  )
+  Console.info(await Json.stringify(nested))
+  match (parsed) {
+    JsonValue.Object(entries) => {
+      let trace: String = ""
+      for (const entry of entries.entries()) {
+        trace = trace + entry[0] + "=" + (await Json.stringify(entry[1])) + ";"
+      }
+      Console.info(trace)
+    },
+    _ => Console.info("not-object")
+  }
+}
+
+main()
+"#;
+    assert_eq!(
+        parity_stdout(source, "json-insertion-order"),
+        "{\"2\":1,\"1\":2,\"a\":3,\"0\":4}\n{\"z\":{\"2\":1,\"1\":2},\"a\":true,\"10\":null,\"2\":[1,2]}\n2=1;1=2;a=3;0=4;\n"
+    );
+}
+
+#[test]
+fn iteration_and_tostring_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Array, Map, Set } from "std/collections"
+import { Hashable } from "std/types"
+
+class Label {
+  public name: String
+
+  constructor(name: String) {
+    this.name = name
+  }
+
+  toString(): String {
+    return "Label(" + this.name + ")"
+  }
+}
+
+class Plain {
+  public value: Int
+
+  constructor(value: Int) {
+    this.value = value
+  }
+}
+
+class Keyed implements Hashable {
+  public id: Int
+
+  constructor(id: Int) {
+    this.id = id
+  }
+
+  equals(operand: Keyed): Boolean {
+    return this.id == operand.id
+  }
+
+  hashCode(): Int {
+    return this.id
+  }
+
+  toString(): String {
+    return "Keyed#" + this.id.toString()
+  }
+}
+
+function main(): void {
+  const label = new Label("x")
+  Console.info(label.toString())
+  Console.info(`${label}`)
+  const plain = new Plain(3)
+  Console.info(`${plain}`)
+
+  const map = new Map<String, Int>()
+  map.set("a", 1).set("b", 2)
+  Console.info(`${map}`)
+  const set = new Set<Int>()
+  set.add(1).add(2).add(1)
+  Console.info(`${set}`)
+
+  const values: Array<Int> = Array.from(set)
+  Console.info(values.join(","))
+  const keyValues: Array<String> = Array.from(map.keys())
+  Console.info(keyValues.join(","))
+  let seen: String = ""
+  for (const value of set) {
+    seen = seen + value.toString()
+  }
+  Console.info(seen)
+  let keys: String = ""
+  for (const entry of map.entries()) {
+    keys = keys + entry[0] + entry[1].toString()
+  }
+  Console.info(keys)
+
+  const keyed = new Keyed(9)
+  const keyedSet = new Set<Keyed>()
+  keyedSet.add(keyed)
+  Console.info(`${keyedSet}`)
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "iteration-tostring");
+    assert_eq!(
+        stdout,
+        "Label(x)\nLabel(x)\n[object Object]\nMap(a => 1, b => 2)\nSet(1, 2)\n1,2\na,b\n12\na1b2\nSet(Keyed#9)\n"
+    );
+}

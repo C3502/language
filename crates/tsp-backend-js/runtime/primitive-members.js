@@ -1,9 +1,8 @@
 // ----- Primitive members -----
 
 function __tsp_bigint_ordering(left, right) {
-  if (left < right) return 0n;
-  if (left > right) return 1n;
-  return 2n;
+  const tag = left < right ? 0 : left > right ? 2 : 1;
+  return __tsp_enum(__TSP_ORDERING_ENUM, tag);
 }
 
 function __tsp_bigint_member(value, key) {
@@ -79,10 +78,8 @@ function __tsp_number_member(value, key) {
   if (key === "equals") return (other) => value === other;
   if (key === "compareTo") {
     return (other) => {
-      if (Number.isNaN(value) || Number.isNaN(other)) return 3n;
-      if (value < other) return 0n;
-      if (value > other) return 1n;
-      return 2n;
+      const tag = Number.isNaN(value) || Number.isNaN(other) ? 3 : value < other ? 0 : value > other ? 2 : 1;
+      return __tsp_enum(__TSP_ORDERING_ENUM, tag);
     };
   }
   if (key === "hashCode") return () => __tsp_float_hash_code(value);
@@ -97,9 +94,8 @@ function __tsp_string_member(value, key) {
   if (key === "hashCode") return () => BigInt.asIntN(64, __tsp_string_hash_bytes(value));
   if (key === "compareTo") {
     return (other) => {
-      if (value < other) return 0n;
-      if (value > other) return 1n;
-      return 2n;
+      const tag = value < other ? 0 : value > other ? 2 : 1;
+      return __tsp_enum(__TSP_ORDERING_ENUM, tag);
     };
   }
   if (key === "at") {
