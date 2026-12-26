@@ -3,11 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::Span;
-use tsp_syntax::ast::{
-    ClassMember, Expr, ExprKind, InterfaceMember, LiteralKind, Parameter, TypeNode, TypeParameter,
-};
+use tsp_syntax::ast::{Expr, ExprKind, LiteralKind, Parameter, TypeNode, TypeParameter};
 
-use super::super::{DeclRef, TypeChecker};
+use super::super::TypeChecker;
 use crate::symbol::SymbolId;
 use crate::ty::arena::TypeId;
 use crate::ty::lower::TypeEnv;
@@ -125,37 +123,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(super) fn find_type_param_decl(&self, symbol: SymbolId) -> Option<TypeParameter> {
-        let find = |params: &[TypeParameter]| -> Option<TypeParameter> {
-            params
-                .iter()
-                .find(|param| self.world.span_symbols.get(&param.name.span) == Some(&symbol))
-                .cloned()
-        };
-        for decl in self.decls.values() {
-            let found = match decl {
-                DeclRef::Function(function) => find(&function.type_params),
-                DeclRef::Class(class) => find(&class.type_params).or_else(|| {
-                    class.members.iter().find_map(|member| match member {
-                        ClassMember::Method { type_params, .. } => find(type_params),
-                        _ => None,
-                    })
-                }),
-                DeclRef::Interface(interface) => find(&interface.type_params).or_else(|| {
-                    interface.members.iter().find_map(|member| match member {
-                        InterfaceMember::Method { type_params, .. }
-                        | InterfaceMember::CallSignature { type_params, .. }
-                        | InterfaceMember::ConstructSignature { type_params, .. } => {
-                            find(type_params)
-                        }
-                        _ => None,
-                    })
-                }),
-            };
-            if found.is_some() {
-                return found;
-            }
-        }
-        None
+        self.type_param_decls.get(&symbol).cloned()
     }
 
     pub(super) fn lower_type_arguments(&mut self, type_args: &[TypeNode]) -> Vec<TypeId> {

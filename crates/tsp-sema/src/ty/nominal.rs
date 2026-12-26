@@ -54,6 +54,7 @@ struct MemberSpec {
     access: AccessModifier,
     is_abstract: bool,
     has_default: bool,
+    is_generator: bool,
 }
 
 /// Signature of one class or interface member.
@@ -66,6 +67,7 @@ pub struct MemberSig {
     pub access: AccessModifier,
     pub is_abstract: bool,
     pub has_default: bool,
+    pub is_generator: bool,
 }
 
 impl From<MemberSpec> for MemberSig {
@@ -78,6 +80,7 @@ impl From<MemberSpec> for MemberSig {
             access: spec.access,
             is_abstract: spec.is_abstract,
             has_default: spec.has_default,
+            is_generator: spec.is_generator,
         }
     }
 }
@@ -403,6 +406,7 @@ impl<'a> TypeLowerer<'a> {
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
+                            is_generator: false,
                         },
                     );
                 }
@@ -411,6 +415,7 @@ impl<'a> TypeLowerer<'a> {
                     is_static,
                     is_abstract,
                     is_async,
+                    is_generator,
                     name,
                     is_optional,
                     type_params,
@@ -437,6 +442,7 @@ impl<'a> TypeLowerer<'a> {
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
+                            is_generator: *is_generator,
                         },
                     );
                 }
@@ -460,6 +466,7 @@ impl<'a> TypeLowerer<'a> {
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
+                            is_generator: false,
                         },
                     );
                 }
@@ -483,6 +490,7 @@ impl<'a> TypeLowerer<'a> {
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
+                            is_generator: false,
                         },
                     );
                 }
@@ -514,6 +522,7 @@ impl<'a> TypeLowerer<'a> {
                                 access: param.access.unwrap_or(AccessModifier::Public),
                                 is_abstract: false,
                                 has_default: false,
+                                is_generator: false,
                             },
                         );
                     }
@@ -557,6 +566,7 @@ impl<'a> TypeLowerer<'a> {
                             access: AccessModifier::Public,
                             is_abstract: true,
                             has_default: false,
+                            is_generator: false,
                         },
                     );
                 }
@@ -588,6 +598,7 @@ impl<'a> TypeLowerer<'a> {
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
+                            is_generator: false,
                         },
                     );
                 }
@@ -609,6 +620,7 @@ impl<'a> TypeLowerer<'a> {
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
+                            is_generator: false,
                         },
                     );
                 }
@@ -630,6 +642,7 @@ impl<'a> TypeLowerer<'a> {
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
+                            is_generator: false,
                         },
                     );
                 }

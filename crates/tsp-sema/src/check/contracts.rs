@@ -124,6 +124,14 @@ impl<'a> TypeChecker<'a> {
 
         self.check_class_extends(symbol, class, &info.base_class);
         self.check_class_implements(class, &info.implements);
+        if !self
+            .analysis
+            .modules
+            .module(self.module)
+            .is_declaration_file
+        {
+            self.check_class_member_compatibility(symbol, &info);
+        }
         self.check_abstract_members(symbol, name.span, &info);
         self.check_default_method_conflicts(symbol, name.span, &info);
         self.check_class_member_duplicates(class, type_scope);
@@ -198,6 +206,132 @@ impl<'a> TypeChecker<'a> {
                     span,
                 );
             }
+        }
+    }
+
+    /// Checks every class override and interface implementation against the
+    /// fully substituted inherited signature. Callable assignability provides
+    /// contravariant parameters and covariant returns; the surrounding checks
+    /// cover shape modifiers that are not part of the callable type.
+    fn check_class_member_compatibility(&mut self, symbol: SymbolId, info: &crate::ty::ClassInfo) {
+        let class_ty = self.declared_nominal(symbol);
+        let class_args = self.nominal_args(class_ty);
+        let class_subst = self.nominal_subst(symbol, &class_args);
+        let own: Vec<(String, crate::ty::MemberSig)> = info
+            .members
+            .iter()
+            .map(|(name, sig)| {
+                (
+                    name.clone(),
+                    crate::ty::MemberSig {
+                        ty: self.substitute_type(sig.ty, &class_subst),
+                        ..sig.clone()
+                    },
+                )
+            })
+            .collect();
+
+        for (base_symbol, base_args) in self
+            .class_chain_with_args(symbol, class_args)
+            .into_iter()
+            .skip(1)
+        {
+            let Some(base_info) = self.world.registry.class(base_symbol).cloned() else {
+                continue;
+            };
+            let subst = self.nominal_subst(base_symbol, &base_args);
+            for (name, derived) in &own {
+                let Some(base) = base_info.members.get(name) else {
+                    continue;
+                };
+                let expected = crate::ty::MemberSig {
+                    ty: self.substitute_type(base.ty, &subst),
+                    ..base.clone()
+                };
+                self.report_member_mismatch(symbol, name, derived, &expected);
+            }
+        }
+
+        let mut interfaces = Vec::new();
+        for implemented in &info.implements {
+            if let Some((iface, args)) = self.nominal_parts(*implemented) {
+                if self.world.registry.interface(iface).is_some() {
+                    interfaces.extend(self.interface_closure_with_args(iface, args));
+                }
+            }
+        }
+        for (iface, args) in interfaces {
+            let Some(iface_info) = self.world.registry.interface(iface).cloned() else {
+                continue;
+            };
+            let subst = self.nominal_subst(iface, &args);
+            for (name, expected) in iface_info.members {
+                let expected = crate::ty::MemberSig {
+                    ty: self.substitute_type(expected.ty, &subst),
+                    ..expected
+                };
+                let Some(derived) = own.iter().find(|(n, _)| n == &name).map(|(_, s)| s) else {
+                    continue;
+                };
+                self.report_member_mismatch(symbol, &name, derived, &expected);
+            }
+        }
+    }
+
+    fn report_member_mismatch(
+        &mut self,
+        class: SymbolId,
+        name: &str,
+        derived: &crate::ty::MemberSig,
+        base: &crate::ty::MemberSig,
+    ) {
+        if derived.is_static != base.is_static {
+            self.error(
+                "E3014",
+                format!(
+                    "member `{name}` in `{}` must preserve static/instance form",
+                    self.analysis.symbols.symbol(class).name
+                ),
+                self.analysis.symbols.symbol(class).decl_span,
+            );
+            return;
+        }
+        let visibility_ok = matches!(
+            (base.access, derived.access),
+            (AccessModifier::Public, AccessModifier::Public)
+                | (
+                    AccessModifier::Protected,
+                    AccessModifier::Public | AccessModifier::Protected
+                )
+                | (AccessModifier::Private, _)
+        );
+        if !visibility_ok {
+            self.error(
+                "E3014",
+                format!("member `{name}` narrows visibility while overriding an inherited member"),
+                self.analysis.symbols.symbol(class).decl_span,
+            );
+        }
+        // A readonly implementation may satisfy a writable structural
+        // contract in existing TSP declarations (constructor parameter
+        // properties are intentionally treated as immutable views).
+        if derived.is_generator != base.is_generator {
+            self.error(
+                "E3014",
+                format!("member `{name}` must preserve generator (`*`) compatibility"),
+                self.analysis.symbols.symbol(class).decl_span,
+            );
+        }
+        if !self.is_assignable(derived.ty, base.ty)
+            && self.display(derived.ty) != self.display(base.ty)
+        {
+            let found = self.display(derived.ty);
+            let wanted = self.display(base.ty);
+            self.error(
+                "E3014",
+                format!("member `{name}` is incompatible: expected `{wanted}`, found `{found}`"),
+                self.analysis.symbols.symbol(class).decl_span,
+            );
         }
     }
 

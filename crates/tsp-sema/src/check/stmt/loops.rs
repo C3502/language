@@ -33,9 +33,16 @@ impl<'a> TypeChecker<'a> {
 
     pub(super) fn check_if_statement(&mut self, if_stmt: &IfStmt) {
         self.check_condition(&if_stmt.condition);
+        let before = self.initialized_snapshot();
         self.check_scoped_statement(&if_stmt.then_branch);
+        let then_state = self.initialized_snapshot();
+        self.restore_initialized(&before);
         if let Some(else_branch) = &if_stmt.else_branch {
             self.check_scoped_statement(else_branch);
+            let else_state = self.initialized_snapshot();
+            self.merge_initialized(&then_state, &else_state);
+        } else {
+            self.merge_initialized(&then_state, &before);
         }
     }
 
@@ -47,10 +54,12 @@ impl<'a> TypeChecker<'a> {
         if let Some(condition) = &for_stmt.condition {
             self.check_condition(condition);
         }
+        let before_body = self.initialized_snapshot();
         if let Some(update) = &for_stmt.update {
             self.synth_expr(update);
         }
         self.check_scoped_statement(&for_stmt.body);
+        self.restore_initialized(&before_body);
         self.pop_locals();
     }
 
@@ -59,7 +68,9 @@ impl<'a> TypeChecker<'a> {
         let key_ty = self.string_type();
         self.push_locals();
         self.bind_loop_target(&for_in.target, key_ty, for_in.span);
+        let before_body = self.initialized_snapshot();
         self.check_scoped_statement(&for_in.body);
+        self.restore_initialized(&before_body);
         self.pop_locals();
     }
 
@@ -68,7 +79,9 @@ impl<'a> TypeChecker<'a> {
         let element_ty = self.for_of_element_type(iterable_ty, for_of.is_await, for_of.span);
         self.push_locals();
         self.bind_loop_target(&for_of.target, element_ty, for_of.span);
+        let before_body = self.initialized_snapshot();
         self.check_scoped_statement(&for_of.body);
+        self.restore_initialized(&before_body);
         self.pop_locals();
     }
 
@@ -281,8 +294,11 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(super) fn check_try_statement(&mut self, try_stmt: &TryStmt) {
+        let before = self.initialized_snapshot();
         self.check_block(&try_stmt.body);
+        let mut merged = self.initialized_snapshot();
         for catch in &try_stmt.catches {
+            self.restore_initialized(&before);
             self.push_locals();
             if let Some(pattern) = &catch.pattern {
                 let error_ty = self.catch_error_type();
@@ -293,7 +309,11 @@ impl<'a> TypeChecker<'a> {
             }
             self.check_block(&catch.body);
             self.pop_locals();
+            let catch_state = self.initialized_snapshot();
+            self.merge_initialized(&merged, &catch_state);
+            merged = self.initialized_snapshot();
         }
+        self.restore_initialized(&merged);
         if let Some(finally) = &try_stmt.finally {
             self.check_block(finally);
         }

@@ -388,12 +388,13 @@ impl TypeChecker<'_> {
                 access: tsp_syntax::ast::AccessModifier::Public,
                 is_abstract: false,
                 has_default: false,
+                is_generator: false,
             },
             ty,
         })
     }
 
-    fn nominal_args(&self, ty: TypeId) -> Vec<TypeId> {
+    pub(crate) fn nominal_args(&self, ty: TypeId) -> Vec<TypeId> {
         match self.arena().get(ty) {
             Type::Nominal { args, .. } => args.clone(),
             _ => Vec::new(),

@@ -452,6 +452,9 @@ impl<'a> Checker<'a> {
         if source.is_constructor != target.is_constructor {
             return false;
         }
+        if source.is_async != target.is_async {
+            return false;
+        }
         let source_slots = param_slots(self.world, &source.params);
         let target_slots = param_slots(self.world, &target.params);
         let mut index = 0usize;

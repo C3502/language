@@ -40,7 +40,10 @@ impl<'a> TypeChecker<'a> {
             if object_ty == TypeId::ERROR || object_ty == TypeId::UNKNOWN {
                 return object_ty;
             }
-            let member_ty = self.member_type(object_ty, property, expr.span);
+            let access_receiver = matches!(object.kind, ExprKind::Super)
+                .then(|| self.classes.last().map(|c| c.this_type))
+                .flatten();
+            let member_ty = self.member_type(object_ty, property, expr.span, access_receiver);
             return if nullable {
                 self.arena_mut().optional(member_ty)
             } else {
@@ -61,7 +64,10 @@ impl<'a> TypeChecker<'a> {
             );
             return TypeId::ERROR;
         }
-        self.member_type(object_ty, property, expr.span)
+        let access_receiver = matches!(object.kind, ExprKind::Super)
+            .then(|| self.classes.last().map(|c| c.this_type))
+            .flatten();
+        self.member_type(object_ty, property, expr.span, access_receiver)
     }
 
     pub(crate) fn resolve_namespace_member(
@@ -108,13 +114,19 @@ impl<'a> TypeChecker<'a> {
         object_ty: TypeId,
         property: &Ident,
         span: Span,
+        access_receiver: Option<TypeId>,
     ) -> TypeId {
         let static_access = matches!(
             self.arena().get(object_ty),
             Type::ConstructorOf(_) | Type::Namespace(_)
         );
         if let Some(found) = self.lookup_member(object_ty, &property.name, static_access) {
-            if !self.check_member_access(found.owner, found.sig.access, span) {
+            if !self.check_member_access(
+                found.owner,
+                found.sig.access,
+                span,
+                access_receiver.or(Some(object_ty)),
+            ) {
                 return TypeId::ERROR;
             }
             return found.ty;
@@ -133,7 +145,12 @@ impl<'a> TypeChecker<'a> {
                     .array_element(rest.ty)
                     .unwrap_or(TypeId::UNKNOWN);
                 if let Some(member) = self.lookup_member(inner, &property.name, false) {
-                    if !self.check_member_access(member.owner, member.sig.access, span) {
+                    if !self.check_member_access(
+                        member.owner,
+                        member.sig.access,
+                        span,
+                        access_receiver.or(Some(inner)),
+                    ) {
                         return TypeId::ERROR;
                     }
                     return member.ty;
@@ -157,6 +174,7 @@ impl<'a> TypeChecker<'a> {
         owner: SymbolId,
         access: AccessModifier,
         span: Span,
+        receiver: Option<TypeId>,
     ) -> bool {
         match access {
             AccessModifier::Public => true,
@@ -187,9 +205,7 @@ impl<'a> TypeChecker<'a> {
                     );
                     return false;
                 };
-                if current == owner || self.class_is_subclass(current, owner) {
-                    true
-                } else {
+                if current != owner && !self.class_is_subclass(current, owner) {
                     let owner_name = self.analysis.symbols.symbol(owner).name.clone();
                     self.error(
                         "E3044",
@@ -197,6 +213,34 @@ impl<'a> TypeChecker<'a> {
                         span,
                     );
                     false
+                } else if let Some(receiver) = receiver {
+                    // Static and `super` access do not carry an instance
+                    // receiver restriction. For instance members, protected
+                    // access is only valid through the current lexical class
+                    // (or a subtype), not an arbitrary base-typed value.
+                    if matches!(
+                        self.arena().get(receiver),
+                        Type::ConstructorOf(_) | Type::Namespace(_)
+                    ) {
+                        true
+                    } else {
+                        let current_ty = self.classes.last().map(|c| c.this_type);
+                        if current_ty.is_some_and(|ty| self.is_assignable(receiver, ty)) {
+                            true
+                        } else {
+                            let owner_name = self.analysis.symbols.symbol(owner).name.clone();
+                            self.error(
+                                "E3044",
+                                format!(
+                                    "`protected` member of `{owner_name}` requires a receiver of the current class type"
+                                ),
+                                span,
+                            );
+                            false
+                        }
+                    }
+                } else {
+                    true
                 }
             }
         }

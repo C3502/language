@@ -82,6 +82,7 @@ impl<'a> TypeChecker<'a> {
                             symbol,
                             ty,
                             mutable: true,
+                            initialized: true,
                         },
                     );
                     callable_params.push(CallableParam {

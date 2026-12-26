@@ -92,7 +92,9 @@ impl<'a> TypeChecker<'a> {
             StmtKind::If(if_stmt) => self.check_if_statement(if_stmt),
             StmtKind::While(while_stmt) => {
                 self.check_condition(&while_stmt.condition);
+                let before = self.initialized_snapshot();
                 self.check_scoped_statement(&while_stmt.body);
+                self.restore_initialized(&before);
             }
             StmtKind::DoWhile(do_while) => {
                 self.check_scoped_statement(&do_while.body);

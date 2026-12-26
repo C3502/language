@@ -146,6 +146,8 @@ pub enum RuntimeValue {
     Null,
     /// `undefined`.
     Undefined,
+    /// Sentinel for a binding that has been declared but not assigned yet.
+    Uninitialized,
     /// Ordered array value with reference semantics.
     Array(RuntimeArray),
     /// Fixed tuple value with reference semantics.
@@ -352,6 +354,7 @@ impl RuntimeValue {
             Self::Bool(_) => "Bool",
             Self::Null => "Null",
             Self::Undefined => "Undefined",
+            Self::Uninitialized => "Uninitialized",
             Self::Array(_) => "Array",
             Self::Tuple(_) => "Tuple",
             Self::Enum { .. } => "Enum",
@@ -371,6 +374,7 @@ impl RuntimeValue {
             Self::Bool(value) => value.to_string(),
             Self::Null => "null".to_string(),
             Self::Undefined => "undefined".to_string(),
+            Self::Uninitialized => "<uninitialized>".to_string(),
             Self::Array(values) | Self::Tuple(values) => {
                 let items = values
                     .borrow()

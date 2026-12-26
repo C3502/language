@@ -29,7 +29,7 @@ mod setup;
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
-use tsp_syntax::ast::{Expr, TypeNode};
+use tsp_syntax::ast::{Expr, TypeNode, TypeParameter};
 
 use crate::module_graph::ModuleId;
 use crate::symbol::{ScopeId, SymbolId};
@@ -119,6 +119,7 @@ pub(crate) struct LocalBinding {
     pub(crate) symbol: Option<SymbolId>,
     pub(crate) ty: TypeId,
     pub(crate) mutable: bool,
+    pub(crate) initialized: bool,
 }
 
 /// Return-checking context for the innermost function, method, or arrow body.
@@ -169,6 +170,7 @@ pub(crate) struct TypeChecker<'a> {
     pub(crate) world: &'a mut TypeWorld,
     pub(crate) result: TypeCheckResult,
     pub(crate) decls: HashMap<(ModuleId, tsp_syntax::ast::NodeId), DeclRef<'a>>,
+    pub(crate) type_param_decls: HashMap<SymbolId, TypeParameter>,
     pub(crate) span_symbols: HashMap<Span, SymbolId>,
     pub(crate) protocols: Protocols,
     pub(crate) module: ModuleId,
@@ -256,6 +258,50 @@ impl<'a> TypeChecker<'a> {
             .iter()
             .rev()
             .find_map(|frame| frame.get(name).cloned())
+    }
+
+    pub(crate) fn set_local_initialized(&mut self, name: &str, initialized: bool) {
+        for frame in self.locals.iter_mut().rev() {
+            if let Some(binding) = frame.get_mut(name) {
+                binding.initialized = initialized;
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn initialized_snapshot(&self) -> HashMap<SymbolId, bool> {
+        self.locals
+            .iter()
+            .flat_map(|frame| frame.values())
+            .filter_map(|binding| binding.symbol.map(|s| (s, binding.initialized)))
+            .collect()
+    }
+
+    pub(crate) fn restore_initialized(&mut self, snapshot: &HashMap<SymbolId, bool>) {
+        for frame in &mut self.locals {
+            for binding in frame.values_mut() {
+                if let Some(symbol) = binding.symbol {
+                    if let Some(value) = snapshot.get(&symbol) {
+                        binding.initialized = *value;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn merge_initialized(
+        &mut self,
+        left: &HashMap<SymbolId, bool>,
+        right: &HashMap<SymbolId, bool>,
+    ) {
+        for frame in &mut self.locals {
+            for binding in frame.values_mut() {
+                if let Some(symbol) = binding.symbol {
+                    binding.initialized = left.get(&symbol).copied().unwrap_or(false)
+                        && right.get(&symbol).copied().unwrap_or(false);
+                }
+            }
+        }
     }
 
     pub(crate) fn symbol_at(&self, span: Span) -> Option<SymbolId> {

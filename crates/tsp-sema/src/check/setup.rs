@@ -90,6 +90,47 @@ impl Protocols {
 impl<'a> TypeChecker<'a> {
     pub(crate) fn new(analysis: &'a NameAnalysis, world: &'a mut TypeWorld) -> Self {
         let decls = build_decl_index(analysis);
+        let mut type_param_decls = HashMap::new();
+        for decl in decls.values() {
+            let mut add = |params: &[tsp_syntax::ast::TypeParameter]| {
+                for param in params {
+                    if let Some(symbol) = world.span_symbols.get(&param.name.span).copied() {
+                        type_param_decls.insert(symbol, param.clone());
+                    }
+                }
+            };
+            match decl {
+                super::DeclRef::Function(function) => add(&function.type_params),
+                super::DeclRef::Class(class) => {
+                    add(&class.type_params);
+                    for member in &class.members {
+                        match member {
+                            tsp_syntax::ast::ClassMember::Method { type_params, .. }
+                            | tsp_syntax::ast::ClassMember::Constructor { type_params, .. } => {
+                                add(type_params)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                super::DeclRef::Interface(interface) => {
+                    add(&interface.type_params);
+                    for member in &interface.members {
+                        match member {
+                            tsp_syntax::ast::InterfaceMember::Method { type_params, .. }
+                            | tsp_syntax::ast::InterfaceMember::CallSignature {
+                                type_params, ..
+                            }
+                            | tsp_syntax::ast::InterfaceMember::ConstructSignature {
+                                type_params,
+                                ..
+                            } => add(type_params),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
         let mut span_symbols = HashMap::new();
         for symbol in analysis.symbols.iter_symbols() {
             span_symbols.entry(symbol.decl_span).or_insert(symbol.id);
@@ -102,6 +143,7 @@ impl<'a> TypeChecker<'a> {
             world,
             result: TypeCheckResult::default(),
             decls,
+            type_param_decls,
             span_symbols,
             protocols,
             module: entry,

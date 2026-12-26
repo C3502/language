@@ -19,7 +19,7 @@ impl Evaluator<'_> {
         self.tick()?;
         match &expr.kind {
             CoreExprKind::Const(value) => Ok(eval_const(value)),
-            CoreExprKind::Local(local) => Ok(frame.get_local(*local)),
+            CoreExprKind::Local(local) => frame.get_local(*local).map_err(Signal::Error),
             CoreExprKind::Global(global) => self.ensure_global(*global, true),
             CoreExprKind::FuncRef(func) => Ok(RuntimeValue::Closure {
                 func: *func,
@@ -67,7 +67,7 @@ impl Evaluator<'_> {
             CoreExprKind::MakeClosure { func, captures } => {
                 let mut values = Vec::with_capacity(captures.len());
                 for capture in captures {
-                    values.push(frame.get_local(*capture));
+                    values.push(frame.get_local(*capture).map_err(Signal::Error)?);
                 }
                 Ok(RuntimeValue::Closure {
                     func: *func,

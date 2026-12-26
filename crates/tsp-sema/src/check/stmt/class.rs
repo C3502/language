@@ -1,6 +1,9 @@
 //! Class and interface declaration checking.
 
-use tsp_syntax::ast::{ClassDeclaration, ClassMember, InterfaceDeclaration, InterfaceMember};
+use tsp_syntax::ast::{
+    AssignOp, ClassDeclaration, ClassMember, Expr, ExprKind, InterfaceDeclaration, InterfaceMember,
+    Statement, StmtKind,
+};
 
 use super::super::{ClassContext, TypeChecker};
 use super::BodySpec;
@@ -26,6 +29,8 @@ impl<'a> TypeChecker<'a> {
             let (base_symbol, _) = self.nominal_parts(base)?;
             Some(self.arena_mut().intern(Type::ConstructorOf(base_symbol)))
         });
+
+        self.check_uninitialized_instance_fields(class);
 
         for member in &class.members {
             match member {
@@ -252,6 +257,64 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    fn check_uninitialized_instance_fields(&mut self, class: &ClassDeclaration) {
+        let required: Vec<_> = class
+            .members
+            .iter()
+            .filter_map(|member| match member {
+                ClassMember::Field {
+                    is_static: false,
+                    is_optional: false,
+                    default: None,
+                    name,
+                    ..
+                } => Some(name),
+                _ => None,
+            })
+            .collect();
+        if required.is_empty() {
+            return;
+        }
+        let constructors: Vec<_> = class
+            .members
+            .iter()
+            .filter_map(|member| match member {
+                ClassMember::Constructor {
+                    body: Some(body), ..
+                } => Some(body),
+                _ => None,
+            })
+            .collect();
+        for field in required {
+            let assigned = !constructors.is_empty()
+                && constructors.iter().all(|body| {
+                    body.statements
+                        .iter()
+                        .any(|stmt| statement_assigns_field(stmt, &field.name))
+                });
+            let parameter_bound = class.members.iter().any(|member| {
+                matches!(
+                    member,
+                    ClassMember::Constructor { params, .. }
+                        if params.iter().any(|param| match &param.pattern {
+                            tsp_syntax::ast::BindingPattern::Ident { name, .. } => name.name == field.name,
+                            _ => false,
+                        })
+                )
+            });
+            if !assigned && !parameter_bound {
+                self.error(
+                    "E3071",
+                    format!(
+                        "instance field `{}` is not definitely assigned in a constructor",
+                        field.name
+                    ),
+                    field.span,
+                );
+            }
+        }
+    }
+
     pub(super) fn check_interface_declaration(&mut self, interface: &InterfaceDeclaration) {
         let Some(symbol) = self.declaration_symbol(&interface.name) else {
             return;
@@ -327,5 +390,62 @@ impl<'a> TypeChecker<'a> {
                 _ => {}
             }
         }
+    }
+}
+
+fn statement_assigns_field(statement: &Statement, name: &str) -> bool {
+    match &statement.kind {
+        StmtKind::Expr { expr, .. } => expr_assigns_field(expr, name),
+        StmtKind::Block(block) => block
+            .statements
+            .iter()
+            .any(|statement| statement_assigns_field(statement, name)),
+        StmtKind::If(if_stmt) => {
+            statement_assigns_field(&if_stmt.then_branch, name)
+                && if_stmt
+                    .else_branch
+                    .as_deref()
+                    .is_some_and(|branch| statement_assigns_field(branch, name))
+        }
+        StmtKind::While(_) => false,
+        StmtKind::DoWhile(stmt) => statement_assigns_field(&stmt.body, name),
+        StmtKind::For(_) | StmtKind::ForIn(_) | StmtKind::ForOf(_) => false,
+        StmtKind::Try(stmt) => {
+            let body = stmt
+                .body
+                .statements
+                .iter()
+                .any(|statement| statement_assigns_field(statement, name));
+            let catches = stmt.catches.iter().all(|catch| {
+                catch
+                    .body
+                    .statements
+                    .iter()
+                    .any(|statement| statement_assigns_field(statement, name))
+            });
+            let finally = stmt.finally.as_ref().is_some_and(|body| {
+                body.statements
+                    .iter()
+                    .any(|statement| statement_assigns_field(statement, name))
+            });
+            finally || (body && catches)
+        }
+        _ => false,
+    }
+}
+
+fn expr_assigns_field(expr: &Expr, name: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Assign {
+            op: AssignOp::Assign,
+            left,
+            ..
+        } => matches!(
+            &left.kind,
+            ExprKind::Member { object, property, .. }
+                if matches!(object.kind, ExprKind::This) && property.name == name
+        ),
+        ExprKind::Paren(inner) => expr_assigns_field(inner, name),
+        _ => false,
     }
 }

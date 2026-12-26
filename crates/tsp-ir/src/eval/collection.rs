@@ -239,6 +239,7 @@ fn hash_value(value: &RuntimeValue, hasher: &mut DefaultHasher) {
         }
         RuntimeValue::Null => 4u8.hash(hasher),
         RuntimeValue::Undefined => 5u8.hash(hasher),
+        RuntimeValue::Uninitialized => 13u8.hash(hasher),
         RuntimeValue::Array(items) => {
             6u8.hash(hasher);
             (Rc::as_ptr(items) as usize).hash(hasher);

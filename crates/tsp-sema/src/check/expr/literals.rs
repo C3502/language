@@ -123,10 +123,24 @@ impl<'a> TypeChecker<'a> {
         let symbol = self.resolve_ident_symbol(node, ident);
         if let Some(symbol) = symbol {
             if let Some(binding) = self.local_by_symbol(symbol) {
+                if !binding.initialized {
+                    self.error(
+                        "E3070",
+                        format!("use of uninitialized local `{}`", ident.name),
+                        ident.span,
+                    );
+                }
                 return binding.ty;
             }
         }
         if let Some(binding) = self.lookup_local(&ident.name) {
+            if !binding.initialized {
+                self.error(
+                    "E3070",
+                    format!("use of uninitialized local `{}`", ident.name),
+                    ident.span,
+                );
+            }
             return binding.ty;
         }
         let Some(symbol) = symbol else {

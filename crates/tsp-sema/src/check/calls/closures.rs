@@ -41,6 +41,7 @@ impl<'a> TypeChecker<'a> {
                     symbol: None,
                     ty: param.ty,
                     mutable: true,
+                    initialized: true,
                 },
             );
         }

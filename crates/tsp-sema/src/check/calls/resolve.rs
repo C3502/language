@@ -303,7 +303,12 @@ impl<'a> TypeChecker<'a> {
                 label,
             };
         };
-        if !self.check_member_access(found.owner, found.sig.access, property.span) {
+        if !self.check_member_access(
+            found.owner,
+            found.sig.access,
+            property.span,
+            (!is_super).then_some(receiver_ty),
+        ) {
             return CalleeResolution {
                 lookup: CalleeLookup::Rejected,
                 optional_result,
@@ -345,7 +350,7 @@ impl<'a> TypeChecker<'a> {
     ) -> Option<CalleeLookup> {
         let static_receiver = self.arena_mut().intern(Type::ConstructorOf(class_symbol));
         let found = self.lookup_member(static_receiver, &property.name, true)?;
-        if !self.check_member_access(found.owner, found.sig.access, property.span) {
+        if !self.check_member_access(found.owner, found.sig.access, property.span, None) {
             return Some(CalleeLookup::Rejected);
         }
         let owner_args = self.owner_args_for_receiver(static_receiver, found.owner);

@@ -23,6 +23,9 @@ impl<'a> TypeChecker<'a> {
             variable.is_await,
         );
         self.bind_binding_pattern(&variable.pattern, ty, mutable);
+        if variable.default.is_none() {
+            self.set_pattern_initialized(&variable.pattern, false);
+        }
     }
 
     pub(super) fn check_variable_declaration(&mut self, declaration: &VariableDeclaration) {
@@ -35,6 +38,25 @@ impl<'a> TypeChecker<'a> {
             declaration.is_await,
         );
         self.bind_binding_pattern(&declaration.pattern, ty, mutable);
+        if declaration.default.is_none() {
+            self.set_pattern_initialized(&declaration.pattern, false);
+        }
+    }
+
+    fn set_pattern_initialized(&mut self, pattern: &BindingPattern, initialized: bool) {
+        match pattern {
+            BindingPattern::Ident { name, .. } => {
+                self.set_local_initialized(&name.name, initialized);
+            }
+            BindingPattern::Array { elements, rest, .. } => {
+                for element in elements.iter().flatten() {
+                    self.set_pattern_initialized(element, initialized);
+                }
+                if let Some(rest) = rest {
+                    self.set_pattern_initialized(rest, initialized);
+                }
+            }
+        }
     }
 
     /// Computes the type bound by a variable declaration from an annotation,
@@ -106,6 +128,7 @@ impl<'a> TypeChecker<'a> {
                         symbol,
                         ty,
                         mutable,
+                        initialized: true,
                     },
                 );
             }
@@ -142,6 +165,7 @@ impl<'a> TypeChecker<'a> {
                         symbol,
                         ty,
                         mutable: *is_mutable,
+                        initialized: true,
                     },
                 );
             }
@@ -160,6 +184,7 @@ impl<'a> TypeChecker<'a> {
                         symbol,
                         ty: bound,
                         mutable: *is_mutable,
+                        initialized: true,
                     },
                 );
             }

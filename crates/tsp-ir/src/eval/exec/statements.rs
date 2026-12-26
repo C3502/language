@@ -30,7 +30,7 @@ impl Evaluator<'_> {
                 let value = if let Some(init) = init {
                     self.eval_expr(frame, init)?
                 } else {
-                    RuntimeValue::Undefined
+                    RuntimeValue::Uninitialized
                 };
                 frame.set_local(*local, value);
                 Ok(())

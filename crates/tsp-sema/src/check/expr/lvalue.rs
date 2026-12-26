@@ -45,6 +45,7 @@ impl<'a> TypeChecker<'a> {
         }
         if op == AssignOp::Assign {
             self.check_expr(right, Some(lvalue.ty));
+            self.mark_initialized(left);
             return lvalue.ty;
         }
         if lvalue.ty == TypeId::ERROR {
@@ -52,6 +53,14 @@ impl<'a> TypeChecker<'a> {
             return TypeId::ERROR;
         }
         self.check_compound_assign(expr, op, lvalue.ty, right)
+    }
+
+    fn mark_initialized(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.mark_initialized(inner),
+            ExprKind::Ident(ident) => self.set_local_initialized(&ident.name, true),
+            _ => {}
+        }
     }
 
     /// Checks an assignment target and returns its type and writability.
@@ -136,7 +145,12 @@ impl<'a> TypeChecker<'a> {
                         mutable: false,
                     };
                 };
-                let _ = self.check_member_access(found.owner, found.sig.access, property.span);
+                let _ = self.check_member_access(
+                    found.owner,
+                    found.sig.access,
+                    property.span,
+                    Some(object_ty),
+                );
                 let ty = found.ty;
                 self.record_expr(expr, ty);
                 Lvalue {

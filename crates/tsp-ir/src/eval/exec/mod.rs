@@ -45,11 +45,14 @@ impl Frame {
         }
     }
 
-    fn get_local(&self, local: LocalId) -> RuntimeValue {
-        self.locals
-            .get(local.0 as usize)
-            .and_then(Clone::clone)
-            .unwrap_or(RuntimeValue::Undefined)
+    fn get_local(&self, local: LocalId) -> Result<RuntimeValue, EvalError> {
+        match self.locals.get(local.0 as usize).and_then(Clone::clone) {
+            Some(RuntimeValue::Uninitialized) | None => Err(EvalError::Trap(format!(
+                "read of uninitialized local #{}",
+                local.0
+            ))),
+            Some(value) => Ok(value),
+        }
     }
 
     fn set_local(&mut self, local: LocalId, value: RuntimeValue) {

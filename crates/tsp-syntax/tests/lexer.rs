@@ -996,3 +996,38 @@ fn unexpected_characters_are_reported_and_skipped() {
         ]
     );
 }
+
+#[test]
+fn template_escapes_are_strict() {
+    for source in ["`\\q`", "`\\x1`", "`\\u123`", "`\\u{110000}`"] {
+        let result = lex(SOURCE, source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E1012")),
+            "{source:?}"
+        );
+    }
+    for source in ["`\\$`", "`\\``", "`ok\\\nnext`"] {
+        assert!(lex(SOURCE, source).diagnostics.is_empty(), "{source:?}");
+    }
+}
+
+#[test]
+fn unicode_id_start_delta_is_accepted() {
+    for source in [
+        "let \u{037A} = 1;",
+        "let \u{0E33} = 1;",
+        "let \u{0EB3} = 1;",
+        "let \u{309B} = 1;",
+        "let \u{309C} = 1;",
+    ] {
+        let result = lex(SOURCE, source);
+        assert!(
+            result.diagnostics.is_empty(),
+            "{source:?}: {:?}",
+            result.diagnostics
+        );
+    }
+}

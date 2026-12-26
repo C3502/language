@@ -312,17 +312,26 @@ impl<'a> Lexer<'a> {
         TokenKind::StringLiteral
     }
 
-    /// Validates and consumes a backslash escape inside a quoted string literal
-    /// against the `EscapeSequence` grammar rule.
+    /// Validates and consumes a backslash escape inside a quoted string literal.
     fn scan_string_escape(&mut self) {
         let start = self.position;
         self.advance();
+        self.scan_escape_after_slash(start, false);
+    }
+
+    fn scan_escape_after_slash(&mut self, start: usize, template: bool) {
         let Some(escaped) = self.peek_at(0) else {
             return;
         };
         match escaped {
             'b' | 'f' | 'n' | 'r' | 't' | 'v' | '0' | '\'' | '"' | '\\' => {
                 self.advance();
+            }
+            '`' | '$' if template => {
+                self.advance();
+            }
+            c if template && is_line_terminator(c) => {
+                self.consume_line_terminator();
             }
             'x' => {
                 self.advance();
@@ -351,15 +360,25 @@ impl<'a> Lexer<'a> {
                         start,
                         "invalid Unicode escape sequence: expected four hex digits",
                     );
+                } else if u32::from_str_radix(&self.text[start + 2..self.position], 16)
+                    .is_ok_and(|value| (0xD800..=0xDFFF).contains(&value))
+                {
+                    self.error(
+                        "E1012",
+                        start,
+                        "invalid Unicode escape sequence: lone surrogate",
+                    );
                 }
             }
             c if is_line_terminator(c) => {
                 self.consume_line_terminator();
-                self.error(
-                    "E1012",
-                    start,
-                    "line continuations are not allowed in string literals",
-                );
+                if !template {
+                    self.error(
+                        "E1012",
+                        start,
+                        "line continuations are not allowed in string literals",
+                    );
+                }
             }
             other => {
                 self.advance();
@@ -425,15 +444,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Skips a backslash escape inside a template literal. Templates keep
-    /// permissive escapes (`\\``, `\$`) and allow raw line terminators.
+    /// Validates a template escape; templates add escaped backticks, dollar
+    /// signs, and line continuations to the string-literal escape rules.
     fn scan_escape(&mut self) {
+        let start = self.position;
         self.advance();
-        if self.peek_at(0) == Some('\r') && self.peek_at(1) == Some('\n') {
-            self.position += 2;
-        } else {
-            self.advance();
-        }
+        self.scan_escape_after_slash(start, true);
     }
 
     /// Scans template characters after `` ` `` or a closing `}` of an interpolation.
@@ -633,9 +649,54 @@ fn is_line_terminator(ch: char) -> bool {
 }
 
 fn is_ident_start(ch: char) -> bool {
-    ch == '$' || ch == '_' || is_xid_start(ch)
+    ch == '$' || ch == '_' || is_xid_start(ch) || is_id_start_extra(ch)
 }
 
 fn is_ident_part(ch: char) -> bool {
-    ch == '$' || ch == '_' || ch == '\u{200C}' || ch == '\u{200D}' || is_xid_continue(ch)
+    ch == '$'
+        || ch == '_'
+        || ch == '\u{200C}'
+        || ch == '\u{200D}'
+        || is_xid_continue(ch)
+        || is_id_continue_extra(ch)
+}
+
+/// Unicode `ID_Start \ XID_Start` (Unicode 16 DerivedCoreProperties).
+fn is_id_start_extra(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{037A}' | '\u{0E33}' | '\u{0EB3}' | '\u{309B}' | '\u{309C}' | '\u{FC5E}'
+            ..='\u{FC63}'
+                | '\u{FDFA}'
+                | '\u{FDFB}'
+                | '\u{FE70}'
+                | '\u{FE72}'
+                | '\u{FE74}'
+                | '\u{FE76}'
+                | '\u{FE78}'
+                | '\u{FE7A}'
+                | '\u{FE7C}'
+                | '\u{FE7E}'
+                | '\u{FF9E}'
+                | '\u{FF9F}'
+    )
+}
+
+/// Unicode `ID_Continue \ XID_Continue` (Unicode 16 DerivedCoreProperties).
+fn is_id_continue_extra(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{037A}' | '\u{309B}' | '\u{309C}' | '\u{FC5E}'
+            ..='\u{FC63}'
+                | '\u{FDFA}'
+                | '\u{FDFB}'
+                | '\u{FE70}'
+                | '\u{FE72}'
+                | '\u{FE74}'
+                | '\u{FE76}'
+                | '\u{FE78}'
+                | '\u{FE7A}'
+                | '\u{FE7C}'
+                | '\u{FE7E}'
+    )
 }
