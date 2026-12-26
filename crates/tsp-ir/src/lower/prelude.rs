@@ -6,6 +6,7 @@
 pub(crate) use std::collections::{HashMap, HashSet};
 
 pub(crate) use tsp_diagnostics::Span;
+pub(crate) use tsp_sema::model::MethodKey;
 pub(crate) use tsp_sema::module_graph::{LoadedModule, ModuleGraph};
 pub(crate) use tsp_sema::symbol::{SymbolId, SymbolKind};
 pub(crate) use tsp_sema::ty::{LiteralTypeValue, Type, TypeId};
@@ -24,6 +25,6 @@ pub(crate) use tsp_syntax::ast::{
 pub(crate) use crate::ir::{
     ClassId, CoreBinaryOp, CoreCapture, CoreClass, CoreConst, CoreEnum, CoreEnumVariant,
     CoreExport, CoreExpr, CoreExprKind, CoreField, CoreFunction, CoreGlobal, CoreImport,
-    CoreMethod, CoreModule, CoreParam, CoreProgram, CoreStmt, CoreTarget, CoreUnaryOp,
-    DispatchType, EnumId, FuncId, GlobalId, LocalId, LoopId, RuntimeTypeDesc,
+    CoreMethod, CoreMethodAlias, CoreModule, CoreParam, CoreProgram, CoreStmt, CoreTarget,
+    CoreUnaryOp, DispatchType, EnumId, FuncId, GlobalId, LocalId, LoopId, RuntimeTypeDesc,
 };

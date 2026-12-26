@@ -26,6 +26,7 @@ use crate::RuntimeValue;
 pub(crate) struct MacroInvocation {
     pub module: ModuleId,
     pub module_level: bool,
+    pub member_container: Option<&'static str>,
     pub annotation_span: Span,
     pub rewrite_start: u32,
     pub rewrite_end: u32,
@@ -311,6 +312,20 @@ impl Collector<'_> {
         self.invocations.push(MacroInvocation {
             module,
             module_level,
+            member_container: match target.kind {
+                "FieldDeclaration"
+                | "MethodDeclaration"
+                | "GetterDeclaration"
+                | "SetterDeclaration"
+                | "ConstructorDeclaration" => Some("class"),
+                "InterfaceFieldDeclaration"
+                | "InterfaceMethodDeclaration"
+                | "InterfaceGetterDeclaration"
+                | "InterfaceSetterDeclaration"
+                | "InterfaceCallSignature"
+                | "InterfaceConstructSignature" => Some("interface"),
+                _ => None,
+            },
             annotation_span: annotation.span,
             rewrite_start: annotation.span.start,
             rewrite_end,
@@ -498,31 +513,31 @@ pub(crate) fn evaluate_invocations(
                         invocation.module,
                         invocation.annotation_span.start,
                         invocation.module_level,
+                        invocation.member_container,
                         &rendered.text,
                     );
                     let specifier = super::hygiene::relative_specifier(&target_path, &def_path);
                     for reference in &hygienized.free_refs {
                         let type_prefix = if reference.type_only { "type " } else { "" };
-                        let from = reference
-                            .source
-                            .as_ref()
-                            .map_or_else(String::new, |source| format!(" from {source}"));
                         let name = &reference.name;
                         let alias = &reference.alias;
                         // Even within one module, use a linked alias rather than
                         // an eager initializer: this preserves live values, dual
                         // type/value names, and generic aliases without copying them.
-                        synthetic_exports
-                            .entry(def_path.clone())
-                            .or_default()
-                            .push(format!(
-                                "export {type_prefix}{{ {name} as {alias} }}{from};"
-                            ));
+                        let import = if reference.already_exported {
+                            format!("{name} as {alias}")
+                        } else {
+                            synthetic_exports
+                                .entry(def_path.clone())
+                                .or_default()
+                                .push(format!("export {type_prefix}{{ {name} as {alias} }};"));
+                            alias.clone()
+                        };
                         synthetic_imports
                             .entry(target_path.clone())
                             .or_default()
                             .push(format!(
-                                "import {type_prefix}{{ {alias} }} from {specifier:?};"
+                                "import {type_prefix}{{ {import} }} from {specifier:?};"
                             ));
                     }
                     let replacement =

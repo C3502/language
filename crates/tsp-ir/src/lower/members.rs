@@ -198,77 +198,112 @@ impl Lowerer<'_> {
         }
     }
 
-    pub(crate) fn materialize_default_methods(&mut self) {
-        let class_ids: Vec<ClassId> = self.program.classes.iter().map(|class| class.id).collect();
+    /// Materialize each semantically selected interface default once on the
+    /// class chain, and expose base/interface slot keys on their receiver class.
+    pub(crate) fn link_virtual_methods(&mut self) {
         let mut done = HashSet::new();
-        for class in class_ids {
-            self.materialize_class_defaults(class, &mut done);
+        for index in 0..self.program.classes.len() {
+            self.link_class_methods(self.program.classes[index].id, &mut done);
         }
     }
 
-    fn materialize_class_defaults(&mut self, class_id: ClassId, done: &mut HashSet<ClassId>) {
-        if !done.insert(class_id) {
+    fn link_class_methods(&mut self, id: ClassId, done: &mut HashSet<ClassId>) {
+        if !done.insert(id) {
             return;
         }
-        let Some(core) = self.program.class(class_id).cloned() else {
-            return;
-        };
+        let core = self.program.classes[id.0 as usize].clone();
         if let Some(base) = core.base {
-            self.materialize_class_defaults(base, done);
+            self.link_class_methods(base, done);
         }
-        let method_key = |method: &CoreMethod| {
-            let shape: Vec<_> = self
-                .program
-                .function(method.func)
-                .into_iter()
-                .flat_map(|func| &func.params)
-                .map(|param| {
-                    (
-                        self.param_dispatch(param),
-                        param.is_optional || param.default.is_some(),
-                        param.is_rest,
-                    )
-                })
-                .collect();
-            (method.name.clone(), shape)
-        };
-        let mut supplied = HashSet::new();
-        let mut ancestor = Some(class_id);
-        let mut visited_classes = HashSet::new();
-        while let Some(id) = ancestor.filter(|id| visited_classes.insert(*id)) {
-            let Some(class) = self.program.class(id) else {
-                break;
-            };
-            supplied.extend(
-                class
-                    .methods
-                    .iter()
-                    .chain(&class.default_methods)
-                    .filter(|method| !method.is_static && !method.is_abstract)
-                    .map(method_key),
-            );
-            ancestor = class.base;
+        let mut ancestors = Vec::new();
+        let mut visited = HashSet::from([id]);
+        let mut base = core.base;
+        while let Some(class) = base.filter(|class| visited.insert(*class)) {
+            let class = &self.program.classes[class.0 as usize];
+            ancestors.push(class);
+            base = class.base;
         }
-
         let mut defaults = Vec::new();
-        for interface in &core.interfaces {
-            if let Some(entries) = self.interface_defaults.get(interface) {
-                for (name, _, func) in entries {
-                    let mut method = CoreMethod {
-                        func: *func,
-                        name: name.clone(),
+        let mut default_owners: HashMap<_, _> = ancestors
+            .iter()
+            .rev()
+            .flat_map(|class| {
+                class
+                    .default_methods
+                    .iter()
+                    .map(|method| (method.func, class.id))
+            })
+            .collect();
+        let mut aliases = Vec::new();
+        let mut linked = HashSet::new();
+        for alias in self.model.method_aliases(core.symbol) {
+            let implementation = &alias.implementation;
+            let Some(&func) = self.method_funcs.get(implementation) else {
+                continue;
+            };
+            let dispatch_name = self
+                .dispatch_slot_for(implementation)
+                .unwrap_or_else(|| implementation.name.clone());
+            let owner = if let Some(&class) = self.class_ids.get(&implementation.owner) {
+                class
+            } else {
+                *default_owners.entry(func).or_insert_with(|| {
+                    let dispatch = self.program.functions[func.0 as usize]
+                        .params
+                        .iter()
+                        .map(|param| self.param_dispatch(param))
+                        .collect();
+                    defaults.push(CoreMethod {
+                        func,
+                        name: implementation.name.clone(),
+                        dispatch_name: dispatch_name.clone(),
                         is_static: false,
                         is_abstract: false,
-                        dispatch: Vec::new(),
-                    };
-                    let key = method_key(&method);
-                    if supplied.insert(key.clone()) {
-                        method.dispatch = key.1.into_iter().map(|(ty, _, _)| ty).collect();
-                        defaults.push(method);
-                    }
-                }
+                        dispatch,
+                    });
+                    id
+                })
+            };
+            let slot = self
+                .dispatch_slot_for(&alias.slot)
+                .unwrap_or_else(|| alias.slot.name.clone());
+            if slot != dispatch_name && linked.insert((slot.clone(), implementation.is_static)) {
+                aliases.push(CoreMethodAlias {
+                    slot,
+                    owner,
+                    implementation: dispatch_name,
+                    func,
+                    is_static: implementation.is_static,
+                });
             }
         }
-        self.program.classes[class_id.0 as usize].default_methods = defaults;
+
+        // Accessors are not method overloads: retain the plain runtime keys.
+        let mut supplied: HashSet<_> = std::iter::once(&core)
+            .chain(ancestors.iter().copied())
+            .flat_map(|class| class.methods.iter().chain(&class.default_methods))
+            .filter(|method| !method.is_static && !method.is_abstract)
+            .map(|method| method.name.as_str())
+            .collect();
+        for (name, func) in core
+            .interfaces
+            .iter()
+            .filter_map(|interface| self.interface_accessors.get(interface))
+            .flatten()
+        {
+            if supplied.insert(name) {
+                defaults.push(CoreMethod {
+                    func: *func,
+                    name: name.clone(),
+                    dispatch_name: name.clone(),
+                    is_static: false,
+                    is_abstract: false,
+                    dispatch: Vec::new(),
+                });
+            }
+        }
+        let core = &mut self.program.classes[id.0 as usize];
+        core.default_methods = defaults;
+        core.method_aliases = aliases;
     }
 }

@@ -178,6 +178,11 @@ impl<'a> TypeChecker<'a> {
             return_type = self.arena_mut().optional(return_type);
         }
         self.record_call(expr, candidate.kind.clone().into_resolved());
+        if let super::CallKind::Method(key) = &candidate.kind {
+            self.result
+                .resolved_methods
+                .insert((self.module, expr.id), key.clone());
+        }
         return_type
     }
 

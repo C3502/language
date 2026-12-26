@@ -112,15 +112,18 @@ impl Lowerer<'_> {
         for member in &interface.members {
             match member {
                 InterfaceMember::Method {
-                    is_default: true,
+                    is_default,
                     name,
-                    body: Some(body),
+                    body,
                     params,
                     span,
                     ..
                 } => {
                     let ordinal = *ordinals.get(&name.name).unwrap_or(&0);
                     ordinals.insert(name.name.clone(), ordinal + 1);
+                    let Some(body) = body.as_ref().filter(|_| *is_default) else {
+                        continue;
+                    };
                     let Some(func_id) = self
                         .default_methods
                         .get(&(symbol, name.name.clone(), ordinal))

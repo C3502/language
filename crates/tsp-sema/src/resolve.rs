@@ -6,7 +6,7 @@
 //! tracks loop labels. Type, expression, and pattern references are resolved
 //! by [`crate::references`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use tsp_syntax::ast::{
@@ -29,6 +29,7 @@ pub(crate) struct LoopContext {
 /// Reference maps produced by Pass 2, including the carried-over `span_refs`.
 pub(crate) struct ResolveOutput {
     pub(crate) value_refs: HashMap<ModuleNodeId, SymbolId>,
+    pub(crate) written_bindings: HashSet<SymbolId>,
     pub(crate) type_refs: HashMap<ModuleNodeId, SymbolId>,
     pub(crate) loop_targets: HashMap<ModuleNodeId, NodeId>,
     pub(crate) span_refs: HashMap<Span, SymbolId>,
@@ -40,6 +41,7 @@ pub(crate) struct Resolver<'a> {
     pub(crate) diagnostics: &'a mut DiagnosticBag,
     pub(crate) module: ModuleId,
     pub(crate) value_refs: HashMap<ModuleNodeId, SymbolId>,
+    pub(crate) written_bindings: HashSet<SymbolId>,
     pub(crate) type_refs: HashMap<ModuleNodeId, SymbolId>,
     pub(crate) span_refs: HashMap<Span, SymbolId>,
     pub(crate) loop_targets: HashMap<ModuleNodeId, NodeId>,
@@ -60,6 +62,7 @@ pub(crate) fn resolve_modules(
         diagnostics,
         module: ModuleId(0),
         value_refs: HashMap::new(),
+        written_bindings: HashSet::new(),
         type_refs: HashMap::new(),
         span_refs,
         loop_targets: HashMap::new(),
@@ -71,6 +74,7 @@ pub(crate) fn resolve_modules(
     }
     ResolveOutput {
         value_refs: resolver.value_refs,
+        written_bindings: resolver.written_bindings,
         type_refs: resolver.type_refs,
         loop_targets: resolver.loop_targets,
         span_refs: resolver.span_refs,
@@ -256,7 +260,12 @@ impl Resolver<'_> {
         scope: ScopeId,
     ) {
         self.with_loop(scope, label, statement, |this, loop_scope| {
-            this.resolve_for_target(target, loop_scope);
+            match target {
+                ForTarget::Variable(declaration) => {
+                    this.resolve_variable_declaration(declaration, loop_scope)
+                }
+                ForTarget::Expr(expr) => this.resolve_write_target(expr, loop_scope),
+            }
             this.resolve_expr(iterable, loop_scope);
             this.resolve_branch(body, loop_scope);
         });

@@ -2,16 +2,19 @@
 //!
 //! Quote interpolation is wrapped by the evaluator with private-use markers so
 //! this pass can distinguish quote-authored syntax from caller syntax.  We
-//! replace splices with parseable placeholder identifiers, lex the combined
-//! fragment, then rename only tokens that came from the quote itself.
+//! parse the combined fragment, then rename only tokens that came entirely
+//! from the quote itself.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
-use tsp_diagnostics::SourceId;
+use tsp_diagnostics::{SourceId, Span};
 use tsp_sema::{ModuleId, SemanticModel};
-use tsp_syntax::ast::{ExportKind, ModuleItem};
-use tsp_syntax::{lex, Keyword, TokenKind};
+use tsp_syntax::ast::{
+    BindingPattern, ClassMember, Declaration, EnumBody, ExportKind, ExportModifier, ExprKind,
+    Ident, InterfaceMember, ModuleItem, Pattern, PatternKind, Statement, StmtKind,
+};
+use tsp_syntax::{lex, parse, Keyword, TokenKind};
 
 pub(crate) const RAW_START: char = '\u{E000}';
 pub(crate) const RAW_END: char = '\u{E001}';
@@ -37,7 +40,7 @@ pub(crate) struct FreeReference {
     pub name: String,
     pub alias: String,
     pub type_only: bool,
-    pub source: Option<String>,
+    pub already_exported: bool,
 }
 
 /// Renames quote-introduced locals and quote-origin free module references.
@@ -47,11 +50,17 @@ pub(crate) fn hygienize(
     target_module: ModuleId,
     site_id: u32,
     module_level: bool,
+    member_container: Option<&str>,
     rendered: &str,
 ) -> Hygienized {
     let parts = split_parts(rendered);
-    let mut analysis = String::new();
-    let mut placeholders = Vec::new();
+    let prefix = member_container.map_or_else(String::new, |kind| format!("{kind} __Quote {{\n"));
+    let suffix = if member_container.is_some() {
+        "\n}"
+    } else {
+        ""
+    };
+    let mut analysis = prefix.clone();
     let mut raw_ranges = Vec::new();
     for part in &parts {
         match part {
@@ -60,32 +69,72 @@ pub(crate) fn hygienize(
                 analysis.push_str(text);
                 raw_ranges.push((start, analysis.len() as u32));
             }
-            Part::Splice(text) => {
-                let name = format!("__tsp_splice_{}__", placeholders.len());
-                let start = analysis.len() as u32;
-                analysis.push_str(&name);
-                let end = analysis.len() as u32;
-                placeholders.push((start, end, text.clone()));
-                raw_ranges.push((start, start));
-            }
+            Part::Splice(text) => analysis.push_str(text),
         }
     }
+    analysis.push_str(suffix);
 
     let tokens: Vec<_> = lex(SourceId(0), &analysis).tokens;
     let mut edits: HashMap<(u32, u32), String> = HashMap::new();
+    let syntax = parse(SourceId(0), &analysis);
+    let mut literal_names = HashSet::new();
+    let mut named_exports = HashSet::new();
+    for item in &syntax.file.items {
+        let ModuleItem::Export(export) = item else {
+            continue;
+        };
+        if let ExportKind::Named(specifiers, source) = &export.kind {
+            for specifier in specifiers {
+                if let Some(alias) = &specifier.alias {
+                    literal_names.insert(span_key(alias.span));
+                } else if source.is_none() {
+                    named_exports.insert(specifier.name.name.as_str());
+                }
+                if source.is_some() {
+                    literal_names.insert(span_key(specifier.name.span));
+                }
+            }
+        }
+    }
     let mut free_refs = Vec::new();
     let mut free_aliases: HashMap<String, String> = HashMap::new();
     let module_scope = model.analysis().module_scopes.get(&def_module).copied();
     let tokens_len = tokens.len();
     let mut i = 0usize;
     let mut scopes: Vec<HashMap<String, Binding>> = vec![HashMap::new()];
+    // All sibling nodes in an invocation have already been joined. Prebind
+    // their module declarations before visiting references, including forward
+    // references in other returned nodes.
+    for item in &syntax.file.items {
+        if let ModuleItem::Statement(statement) = item {
+            collect_member_names(statement, &mut literal_names);
+            if module_level {
+                for (name, exported) in module_bindings(statement) {
+                    let binding = if is_raw(name.span, &raw_ranges) {
+                        register_binding(
+                            name,
+                            site_id,
+                            exported || named_exports.contains(name.name.as_str()),
+                            &mut edits,
+                        )
+                    } else {
+                        Binding { rename: None }
+                    };
+                    scopes[0].insert(name.name.clone(), binding);
+                }
+            }
+        }
+    }
     let mut pending: Vec<(String, Binding)> = Vec::new();
-    let mut brace_kinds: Vec<bool> = Vec::new();
-    let mut match_depth = 0usize;
+    let MatchBindings {
+        scopes: mut match_scopes,
+        arrows: match_arrows,
+        pattern_tokens,
+    } = match_bindings(&tokens, &analysis, &raw_ranges, site_id, &mut edits);
     let mut arrow_bindings = HashMap::new();
     let mut scope_ends = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
-        if token.kind != TokenKind::Arrow || index == 0 {
+        if token.kind != TokenKind::Arrow || index == 0 || match_arrows.contains(&index) {
             continue;
         }
         let range = if is_ident(tokens[index - 1].kind) {
@@ -105,7 +154,7 @@ pub(crate) fn hygienize(
             let mut bindings = Vec::new();
             for binding in binding_list(&tokens[range]) {
                 if let Some(binding) =
-                    rename_binding(binding, &analysis, site_id, false, &mut edits)
+                    rename_binding(binding, &analysis, &raw_ranges, site_id, &mut edits)
                 {
                     bindings.push(binding);
                 }
@@ -117,12 +166,14 @@ pub(crate) fn hygienize(
     while i < tokens_len {
         let token = tokens[i];
         let kind = token.kind;
-        let in_raw = raw_ranges
-            .iter()
-            .any(|(start, end)| token.span.start >= *start && token.span.end <= *end);
+        let in_raw = is_raw(token.span, &raw_ranges);
         while scope_ends.last() == Some(&i) {
             scope_ends.pop();
             scopes.pop();
+        }
+        if let Some((end, bindings)) = match_scopes.remove(&i) {
+            scopes.push(bindings);
+            scope_ends.push(end);
         }
         if kind == TokenKind::Keyword(Keyword::For) {
             let open = i
@@ -158,20 +209,12 @@ pub(crate) fn hygienize(
             }
         }
         if kind == TokenKind::LeftBrace {
-            let is_class = i > 0
-                && matches!(
-                    tokens[i - 1].kind,
-                    TokenKind::Keyword(
-                        Keyword::Class | Keyword::Interface | Keyword::Enum | Keyword::Namespace
-                    )
-                );
             let bindings = std::mem::take(&mut pending);
             let mut scope = HashMap::new();
             for (name, binding) in bindings {
                 scope.insert(name, binding);
             }
             scopes.push(scope);
-            brace_kinds.push(is_class);
             i += 1;
             continue;
         }
@@ -179,7 +222,6 @@ pub(crate) fn hygienize(
             if scopes.len() > 1 {
                 scopes.pop();
             }
-            brace_kinds.pop();
             i += 1;
             continue;
         }
@@ -188,20 +230,14 @@ pub(crate) fn hygienize(
             continue;
         }
         let text = &analysis[token.span.start as usize..token.span.end as usize];
-        if text.starts_with("__tsp_splice_") {
-            i += 1;
-            continue;
-        }
-        if matches!(kind, TokenKind::Keyword(Keyword::Match)) {
-            match_depth += 1;
-        }
         if let TokenKind::Keyword(keyword) = kind {
-            if matches!(keyword, Keyword::Const | Keyword::Let | Keyword::Using) {
-                let preserve = module_level && scopes.len() == 1;
+            if matches!(keyword, Keyword::Const | Keyword::Let | Keyword::Using)
+                && !pattern_tokens.contains(&i)
+            {
                 let end = fragment_end(&tokens, i + 1, false);
                 for token in binding_list(&tokens[i + 1..end]) {
                     if let Some((name, binding)) =
-                        rename_binding(token, &analysis, site_id, preserve, &mut edits)
+                        rename_binding(token, &analysis, &raw_ranges, site_id, &mut edits)
                     {
                         scopes.last_mut().unwrap().insert(name, binding);
                     }
@@ -214,22 +250,12 @@ pub(crate) fn hygienize(
                 if name_index < tokens_len && tokens[name_index].kind == TokenKind::Star {
                     name_index += 1;
                 }
-                if name_index < tokens_len
-                    && is_ident(tokens[name_index].kind)
-                    && tokens[name_index].kind != TokenKind::Keyword(Keyword::Function)
-                {
-                    let name = token_text(&tokens[name_index], &analysis).to_string();
-                    let preserve = module_level && scopes.len() == 1;
-                    let binding = Binding {
-                        rename: (!preserve).then(|| format!("__tsp_hyg_{site_id}_{name}")),
-                    };
-                    if let Some(rename) = &binding.rename {
-                        edits.insert(
-                            (tokens[name_index].span.start, tokens[name_index].span.end),
-                            rename.clone(),
-                        );
+                if let Some(token) = tokens.get(name_index).filter(|token| is_ident(token.kind)) {
+                    if let Some((name, binding)) =
+                        rename_binding(token, &analysis, &raw_ranges, site_id, &mut edits)
+                    {
+                        scopes.last_mut().unwrap().insert(name, binding);
                     }
-                    scopes.last_mut().unwrap().insert(name.clone(), binding);
                 }
                 if let Some(open) =
                     (name_index..tokens_len).find(|idx| tokens[*idx].kind == TokenKind::LeftParen)
@@ -239,7 +265,11 @@ pub(crate) fn hygienize(
                     {
                         for token in binding_list(&tokens[open + 1..close]) {
                             pending.extend(rename_binding(
-                                token, &analysis, site_id, false, &mut edits,
+                                token,
+                                &analysis,
+                                &raw_ranges,
+                                site_id,
+                                &mut edits,
                             ));
                         }
                     }
@@ -251,8 +281,13 @@ pub(crate) fn hygienize(
                     matching_close(&tokens, open, TokenKind::LeftParen, TokenKind::RightParen)
                 {
                     for token in binding_pattern(&tokens[open + 1..close], &mut 0) {
-                        pending
-                            .extend(rename_binding(token, &analysis, site_id, false, &mut edits));
+                        pending.extend(rename_binding(
+                            token,
+                            &analysis,
+                            &raw_ranges,
+                            site_id,
+                            &mut edits,
+                        ));
                     }
                 }
             }
@@ -272,53 +307,25 @@ pub(crate) fn hygienize(
             i += 1;
             continue;
         }
-        // Match-arm typed bindings: `(n: Int) => ...`.
-        if match_depth > 0
-            && tokens
-                .get(i + 1)
-                .is_some_and(|t| t.kind == TokenKind::Colon)
+        // Tuple element labels are not references (including in match
+        // patterns' type annotations).
+        if tokens
+            .get(i + 1)
+            .is_some_and(|t| t.kind == TokenKind::Colon)
             && i > 0
             && matches!(
                 tokens[i - 1].kind,
-                TokenKind::LeftParen | TokenKind::Comma | TokenKind::Pipe
+                TokenKind::LeftBracket | TokenKind::Comma
             )
-            && scopes
-                .last()
-                .is_some_and(|scope| !scope.contains_key(text) && !is_member_body(&brace_kinds))
-        {
-            let binding = Binding {
-                rename: Some(format!("__tsp_hyg_{site_id}_{text}")),
-            };
-            edits.insert(
-                (token.span.start, token.span.end),
-                binding.rename.clone().unwrap(),
-            );
-            pending.push((text.to_string(), binding));
-            i += 1;
-            continue;
-        }
-        if is_member_body(&brace_kinds)
-            && (tokens.get(i + 1).is_some_and(|t| {
-                matches!(
-                    t.kind,
-                    TokenKind::LeftParen | TokenKind::Colon | TokenKind::Question
-                )
-            }) || i > 0 && tokens[i - 1].kind == TokenKind::Comma)
         {
             i += 1;
             continue;
         }
-        if scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(text))
-            .is_some()
-        {
-            let binding = scopes
-                .iter()
-                .rev()
-                .find_map(|scope| scope.get(text))
-                .unwrap();
+        if literal_names.contains(&span_key(token.span)) {
+            i += 1;
+            continue;
+        }
+        if let Some(binding) = scopes.iter().rev().find_map(|scope| scope.get(text)) {
             if let Some(rename) = &binding.rename {
                 edits.insert((token.span.start, token.span.end), rename.clone());
             }
@@ -330,21 +337,23 @@ pub(crate) fn hygienize(
             let alias = if let Some(alias) = free_aliases.get(text) {
                 Some(alias.clone())
             } else {
-                free_reference(model, def_module, scope, text).map(|(name, type_only, source)| {
-                    let alias = format!(
-                        "__tsp_hyg_ref_{}_{site_id}_{}",
-                        target_module.0,
-                        free_refs.len()
-                    );
-                    free_refs.push(FreeReference {
-                        name,
-                        alias: alias.clone(),
-                        type_only,
-                        source,
-                    });
-                    free_aliases.insert(text.to_string(), alias.clone());
-                    alias
-                })
+                free_reference(model, def_module, scope, text).map(
+                    |(type_only, already_exported)| {
+                        let alias = format!(
+                            "__tsp_hyg_ref_{}_{site_id}_{}",
+                            target_module.0,
+                            free_refs.len()
+                        );
+                        free_refs.push(FreeReference {
+                            name: text.to_string(),
+                            alias: alias.clone(),
+                            type_only,
+                            already_exported,
+                        });
+                        free_aliases.insert(text.to_string(), alias.clone());
+                        alias
+                    },
+                )
             };
             if let Some(alias) = alias {
                 edits.insert((token.span.start, token.span.end), alias);
@@ -367,19 +376,8 @@ pub(crate) fn hygienize(
     }
     edited.push_str(&analysis[cursor as usize..]);
 
-    let mut out = String::with_capacity(edited.len());
-    let mut rest = edited.as_str();
-    for (index, (_, _, original)) in placeholders.iter().enumerate() {
-        let placeholder = format!("__tsp_splice_{index}__");
-        if let Some(position) = rest.find(&placeholder) {
-            out.push_str(&rest[..position]);
-            out.push_str(original);
-            rest = &rest[position + placeholder.len()..];
-        }
-    }
-    out.push_str(rest);
     Hygienized {
-        text: out,
+        text: edited[prefix.len()..edited.len() - suffix.len()].to_owned(),
         free_refs,
     }
 }
@@ -387,7 +385,6 @@ pub(crate) fn hygienize(
 fn split_parts(input: &str) -> Vec<Part> {
     let mut out = Vec::new();
     let mut index = 0usize;
-    let bytes = input.as_bytes();
     while index < input.len() {
         let ch = input[index..].chars().next().unwrap();
         if ch == RAW_START {
@@ -424,11 +421,8 @@ fn split_parts(input: &str) -> Vec<Part> {
                 }
                 index += next.len_utf8();
             }
-            out.push(Part::Raw(input[start..index].to_string()));
+            out.push(Part::Splice(input[start..index].to_string()));
         }
-    }
-    if out.is_empty() && !bytes.is_empty() {
-        out.push(Part::Raw(input.to_string()));
     }
     out
 }
@@ -437,8 +431,224 @@ fn is_ident(kind: TokenKind) -> bool {
     kind == TokenKind::Ident
 }
 
-fn is_member_body(kinds: &[bool]) -> bool {
-    kinds.last().copied().unwrap_or(false)
+fn span_key(span: Span) -> (u32, u32) {
+    (span.start, span.end)
+}
+
+fn is_raw(span: Span, ranges: &[(u32, u32)]) -> bool {
+    ranges
+        .iter()
+        .any(|(start, end)| span.start >= *start && span.end <= *end)
+}
+
+fn binding_names<'a>(pattern: &'a BindingPattern, names: &mut Vec<&'a Ident>) {
+    match pattern {
+        BindingPattern::Ident { name, .. } => names.push(name),
+        BindingPattern::Array { elements, rest, .. } => {
+            for element in elements.iter().flatten().chain(rest.as_deref()) {
+                binding_names(element, names);
+            }
+        }
+    }
+}
+
+fn module_bindings(statement: &Statement) -> Vec<(&Ident, bool)> {
+    let named = match &statement.kind {
+        StmtKind::Variable(variable) => {
+            let mut names = Vec::new();
+            binding_names(&variable.pattern, &mut names);
+            return names
+                .into_iter()
+                .map(|name| (name, variable.is_export))
+                .collect();
+        }
+        StmtKind::TypeAlias(alias) => Some((&alias.name, alias.is_export)),
+        StmtKind::Decl(declaration) => match declaration.as_ref() {
+            Declaration::Function(decl) => decl
+                .name
+                .as_ref()
+                .map(|name| (name, decl.export != ExportModifier::None)),
+            Declaration::Class(decl) => decl
+                .name
+                .as_ref()
+                .map(|name| (name, decl.export != ExportModifier::None)),
+            Declaration::Interface(decl) => Some((&decl.name, decl.is_export)),
+            Declaration::Enum(decl) => Some((&decl.name, decl.is_export)),
+            Declaration::TypeBlock(decl) => Some((&decl.name, decl.is_export)),
+            _ => None,
+        },
+        _ => None,
+    };
+    named.into_iter().collect()
+}
+
+fn collect_member_names(statement: &Statement, names: &mut HashSet<(u32, u32)>) {
+    let mut add = |name: &Ident| {
+        names.insert(span_key(name.span));
+    };
+    if let StmtKind::Decl(declaration) = &statement.kind {
+        match declaration.as_ref() {
+            Declaration::Class(decl) => {
+                for member in &decl.members {
+                    match member {
+                        ClassMember::Field { name, .. }
+                        | ClassMember::Method { name, .. }
+                        | ClassMember::Getter { name, .. }
+                        | ClassMember::Setter { name, .. } => add(name),
+                        _ => {}
+                    }
+                }
+            }
+            Declaration::Interface(decl) => {
+                for member in &decl.members {
+                    match member {
+                        InterfaceMember::Field { name, .. }
+                        | InterfaceMember::Method { name, .. }
+                        | InterfaceMember::Getter { name, .. }
+                        | InterfaceMember::Setter { name, .. } => add(name),
+                        _ => {}
+                    }
+                }
+            }
+            Declaration::Enum(decl) => match &decl.body {
+                EnumBody::Constant(members) => members.iter().for_each(|member| add(&member.name)),
+                EnumBody::Tagged(members) => members.iter().for_each(|member| add(&member.name)),
+            },
+            Declaration::Namespace(decl) => {
+                for item in &decl.items {
+                    if let tsp_syntax::ast::NamespaceItem::Statement(statement) = item {
+                        collect_member_names(statement, names);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn register_binding(
+    name: &Ident,
+    site_id: u32,
+    preserve: bool,
+    edits: &mut HashMap<(u32, u32), String>,
+) -> Binding {
+    let rename = (!preserve).then(|| format!("__tsp_hyg_{site_id}_{}", name.name));
+    edits.insert(
+        span_key(name.span),
+        rename.clone().unwrap_or_else(|| name.name.clone()),
+    );
+    Binding { rename }
+}
+
+fn pattern_names<'a>(pattern: &'a Pattern, names: &mut Vec<&'a Ident>) {
+    match &pattern.kind {
+        PatternKind::Ident { name, .. } | PatternKind::Type { name, .. } => names.push(name),
+        PatternKind::Or(patterns)
+        | PatternKind::Enum {
+            args: Some(patterns),
+            ..
+        } => {
+            for pattern in patterns {
+                pattern_names(pattern, names);
+            }
+        }
+        PatternKind::Array { elements, rest } => {
+            for element in elements.iter().flatten().chain(rest.as_deref()) {
+                pattern_names(element, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Default)]
+struct MatchBindings {
+    scopes: HashMap<usize, (usize, HashMap<String, Binding>)>,
+    arrows: HashSet<usize>,
+    pattern_tokens: HashSet<usize>,
+}
+
+/// Parse just the balanced `match (...) { ... }` fragment. This also handles
+/// matches inside a quoted statement or member fragment, without treating
+/// arbitrary colons in arm bodies or type annotations as pattern bindings.
+fn match_bindings(
+    tokens: &[tsp_syntax::Token],
+    analysis: &str,
+    raw_ranges: &[(u32, u32)],
+    site_id: u32,
+    edits: &mut HashMap<(u32, u32), String>,
+) -> MatchBindings {
+    let mut result = MatchBindings::default();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind != TokenKind::Keyword(Keyword::Match) {
+            continue;
+        }
+        let Some(close) = matching_close(
+            tokens,
+            index + 1,
+            TokenKind::LeftParen,
+            TokenKind::RightParen,
+        ) else {
+            continue;
+        };
+        let Some(end) = matching_close(
+            tokens,
+            close + 1,
+            TokenKind::LeftBrace,
+            TokenKind::RightBrace,
+        ) else {
+            continue;
+        };
+        let start = token.span.start;
+        let parsed = parse(
+            SourceId(0),
+            &analysis[start as usize..tokens[end].span.end as usize],
+        );
+        let Some(ModuleItem::Statement(Statement {
+            kind: StmtKind::Expr { expr, .. },
+            ..
+        })) = parsed.file.items.first()
+        else {
+            continue;
+        };
+        let ExprKind::Match(matched) = &expr.kind else {
+            continue;
+        };
+        let at = |offset| tokens.partition_point(|token| token.span.start < start + offset);
+        for arm in &matched.arms {
+            let after_pattern = at(arm.pattern.span.end);
+            let end = at(arm.span.end);
+            let arrow = arm
+                .guard
+                .as_ref()
+                .map_or(after_pattern, |guard| at(guard.span.end) + 1);
+            if arrow >= end || tokens[arrow].kind != TokenKind::Arrow {
+                continue;
+            }
+            result.arrows.insert(arrow);
+            result
+                .pattern_tokens
+                .extend(at(arm.pattern.span.start)..after_pattern);
+            let mut bindings = Vec::new();
+            pattern_names(&arm.pattern, &mut bindings);
+            let bindings: HashMap<_, _> = bindings
+                .into_iter()
+                .filter_map(|name| {
+                    let mut name = name.clone();
+                    name.span.start += start;
+                    name.span.end += start;
+                    is_raw(name.span, raw_ranges).then(|| {
+                        let binding = register_binding(&name, site_id, false, edits);
+                        (name.name, binding)
+                    })
+                })
+                .collect();
+            if !bindings.is_empty() {
+                result.scopes.insert(after_pattern, (end, bindings));
+            }
+        }
+    }
+    result
 }
 
 fn token_text<'a>(token: &tsp_syntax::Token, text: &'a str) -> &'a str {
@@ -470,37 +680,22 @@ fn matching_open(
     }
 }
 
-/// Keep the spelling in the definition module: linked imports use the
-/// originating symbol ID, whose declaration spelling need not be in scope.
+/// Use existing exports directly (including local aliases and re-exports).
+/// Definition-scope names that aren't exported need a synthetic export.
 fn free_reference(
     model: &SemanticModel,
     module: ModuleId,
     scope: tsp_sema::ScopeId,
     name: &str,
-) -> Option<(String, bool, Option<String>)> {
+) -> Option<(bool, bool)> {
     let symbols = model.symbols();
     let value = symbols.lookup_value_in_scope(scope, name);
     let ty = symbols.lookup_type_in_scope(scope, name);
     if value.is_some() || ty.is_some() {
-        return Some((name.to_string(), value.is_none(), None));
+        return Some((value.is_none(), false));
     }
     let exported = symbols.module_exports(module)?.named.get(name)?;
-    for item in &model.modules().module(module).ast.items {
-        if let ModuleItem::Export(decl) = item {
-            if let ExportKind::Named(specifiers, Some(source)) = &decl.kind {
-                if let Some(specifier) = specifiers.iter().find(|specifier| {
-                    specifier.alias.as_ref().unwrap_or(&specifier.name).name == name
-                }) {
-                    return Some((
-                        specifier.name.name.clone(),
-                        exported.value.is_none(),
-                        Some(source.clone()),
-                    ));
-                }
-            }
-        }
-    }
-    None
+    Some((exported.value.is_none(), true))
 }
 
 fn matching_close(
@@ -651,20 +846,22 @@ fn binding_pattern<'a>(
 fn rename_binding(
     token: &tsp_syntax::Token,
     text: &str,
+    raw_ranges: &[(u32, u32)],
     site_id: u32,
-    preserve: bool,
     edits: &mut HashMap<(u32, u32), String>,
 ) -> Option<(String, Binding)> {
     let name = token_text(token, text);
-    if name.starts_with("__tsp_splice_") {
+    if !is_raw(token.span, raw_ranges) || edits.contains_key(&span_key(token.span)) {
         return None;
     }
-    let rename = (!preserve).then(|| format!("__tsp_hyg_{site_id}_{name}"));
-    edits.insert(
-        (token.span.start, token.span.end),
-        rename.clone().unwrap_or_else(|| name.to_owned()),
-    );
-    Some((name.to_owned(), Binding { rename }))
+    let rename = format!("__tsp_hyg_{site_id}_{name}");
+    edits.insert((token.span.start, token.span.end), rename.clone());
+    Some((
+        name.to_owned(),
+        Binding {
+            rename: Some(rename),
+        },
+    ))
 }
 
 /// Computes a relative module specifier without relying on the process cwd.

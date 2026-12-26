@@ -150,7 +150,8 @@ impl Evaluator<'_> {
     ) -> Option<FuncId> {
         self.lookup_method_entry(class, name, is_static, |method| {
             self.arity_matches(method.func, args.len())
-                && self.method_dispatch_matches(method, args)
+                && (method.dispatch_name == name && method.name != name
+                    || self.method_dispatch_matches(method, args))
         })
     }
 
@@ -171,12 +172,20 @@ impl Evaluator<'_> {
         is_static: bool,
         matches: impl Fn(&crate::ir::CoreMethod) -> bool,
     ) -> Option<FuncId> {
+        // The receiver's alias table already has the effective implementation.
+        if let Some(alias) = self.program.class(class).and_then(|core| {
+            core.method_aliases
+                .iter()
+                .find(|alias| alias.slot == name && alias.is_static == is_static)
+        }) {
+            return Some(alias.func);
+        }
         let chain = self.class_chain(class);
         // Concrete implementations take priority over interface defaults;
         // each search includes all ancestors, starting at the lexical base for super.
         let classes = || chain.iter().filter_map(|id| self.program.class(*id));
         let suitable = |method: &&crate::ir::CoreMethod| {
-            method.name == name
+            (method.dispatch_name == name || method.name == name)
                 && method.is_static == is_static
                 && !method.is_abstract
                 && matches(method)

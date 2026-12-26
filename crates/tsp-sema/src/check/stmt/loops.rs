@@ -362,6 +362,7 @@ impl<'a> TypeChecker<'a> {
                     );
                 }
                 self.check_loop_assignable(element_ty, lvalue.ty, expr.span);
+                self.invalidate_lvalue(expr);
             }
         }
     }

@@ -241,3 +241,91 @@ async function settle(): Promise<void, Error> {
 "#,
     );
 }
+
+#[test]
+fn captured_closure_writes_but_not_reads_invalidate_outer_narrowing() {
+    let source = |statement: &str| {
+        format!(
+            r#"
+interface Action {{ (): void; }}
+function run(action: Action): void {{ action(); }}
+function f(input: String | null): Int {{
+    let x = input;
+    if (x != null) {{
+        {statement}
+        return x.length;
+    }}
+    return 0;
+}}
+"#
+        )
+    };
+    for (writes, reads) in [
+        (
+            "const g = () => { x = null; }; g();",
+            "const g = () => x.length; g();",
+        ),
+        ("run() { x = null; };", "run() { const n = x.length; };"),
+        (
+            "const g = function* () { x = null; yield 0; };",
+            "const g = function* () { yield x.length; };",
+        ),
+        (
+            "function g(): void { x = null; } g();",
+            "function g(): Int { return x.length; } g();",
+        ),
+        (
+            "const g = () => { const nested = () => { x = null; }; nested(); }; g();",
+            "const g = () => { let x: Int = 0; x = 1; }; g();",
+        ),
+    ] {
+        rejects(&source(writes), "E3043");
+        clean(&source(reads));
+    }
+    rejects(&source("const g = () => x.length; x = null; g();"), "E3043");
+    rejects(
+        &source("while (input != null) { const g = () => { x = null; }; g(); break; }"),
+        "E3043",
+    );
+    rejects(
+        &source("const g = () => { for (x of [null]) {} }; g();"),
+        "E3043",
+    );
+}
+
+#[test]
+fn readonly_constructor_field_may_be_initialized_only_once_per_path() {
+    for body in [
+        "if (flag) this.x = 1; else this.x = 2;",
+        "if (flag) { this.x = 1; return; } this.x = 2;",
+        "while (true) { this.x = 1; break; }",
+        "do { this.x = 1; } while (false);",
+    ] {
+        clean(&format!(
+            "class C {{ readonly x: Int; constructor(flag: Boolean) {{ {body} }} }}"
+        ));
+    }
+    for body in [
+        "this.x = 1; this.x = 2;",
+        "if (flag) this.x = 1; this.x = 2;",
+        "while (flag) { this.x = 1; }",
+        "for (; flag;) { this.x = 1; }",
+        "do { this.x = 1; } while (flag);",
+        "while (flag) { this.x = 1; break; } this.x = 2;",
+        "this.x = 1; this.x += 2;",
+        "this.x = 1; this.x++;",
+    ] {
+        rejects(
+            &format!("class C {{ readonly x: Int; constructor(flag: Boolean) {{ {body} }} }}"),
+            "E3046",
+        );
+    }
+    rejects(
+        "class C { readonly x: Int = 1; constructor() { this.x = 2; } }",
+        "E3046",
+    );
+    rejects(
+        "class C { constructor(public readonly x: Int) { this.x = 2; } }",
+        "E3046",
+    );
+}

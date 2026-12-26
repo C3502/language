@@ -148,7 +148,33 @@ impl Scan<'_, '_> {
                 };
             }
             StmtKind::Expr { expr, .. } => self.expr(expr),
-            StmtKind::Decl(_) | StmtKind::TypeAlias(_) | StmtKind::Continue(_) => {}
+            StmtKind::Decl(decl) => {
+                if let Declaration::Function(function) = decl.as_ref() {
+                    self.callable(|scan| {
+                        scan.params(&function.params);
+                        if let Some(body) = &function.body {
+                            scan.block(body);
+                        }
+                    });
+                }
+            }
+            StmtKind::TypeAlias(_) | StmtKind::Continue(_) => {}
+        }
+    }
+
+    /// Include captured writes in back-edge effects, without treating jumps
+    /// inside a callable as exits from the surrounding loop.
+    fn callable(&mut self, body: impl FnOnce(&mut Self)) {
+        let old_break = self.effects.has_break;
+        self.nested_loops += 1;
+        body(self);
+        self.nested_loops -= 1;
+        self.effects.has_break = old_break;
+    }
+
+    fn params(&mut self, params: &[Parameter]) {
+        for param in params {
+            self.maybe_expr(param.default.as_ref());
         }
     }
 
@@ -208,11 +234,22 @@ impl Scan<'_, '_> {
                     self.expr(&arg.expr);
                 }
                 if let Some(block) = trailing_closure {
-                    self.nested_loops += 1;
-                    self.block(block);
-                    self.nested_loops -= 1;
+                    self.callable(|scan| scan.block(block));
                 }
             }
+            ExprKind::ArrowFunction(arrow) => self.callable(|scan| {
+                if let ArrowFnParams::List { params, .. } = &arrow.params {
+                    scan.params(params);
+                }
+                match &arrow.body {
+                    ArrowBody::Block(body) => scan.block(body),
+                    ArrowBody::Expr(expr) => scan.expr(expr),
+                }
+            }),
+            ExprKind::GeneratorFunction(generator) => self.callable(|scan| {
+                scan.params(&generator.params);
+                scan.block(&generator.body);
+            }),
             ExprKind::Array(items) => {
                 for item in items.iter().flatten() {
                     self.expr(&item.expr);

@@ -67,7 +67,7 @@ impl<'a> JsEmitter<'a> {
                     method.func,
                     MethodOwner {
                         class: class.id,
-                        name: method.name.clone(),
+                        name: method.dispatch_name.clone(),
                         is_static: method.is_static,
                     },
                 );

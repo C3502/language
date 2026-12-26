@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{Argument, BlockStmt, Expr, Parameter, TypeNode, TypeParameter};
 
-use super::{ResolvedCall, TypeChecker};
+use super::{MethodKey, ResolvedCall, TypeChecker};
 use crate::symbol::SymbolId;
 use crate::ty::arena::TypeId;
 use crate::ScopeId;
@@ -35,11 +35,7 @@ enum CallKind {
         symbol: SymbolId,
         overload_index: usize,
     },
-    Method {
-        owner: SymbolId,
-        name: String,
-        overload_index: usize,
-    },
+    Method(MethodKey),
     Constructor {
         class_symbol: SymbolId,
         overload_index: usize,
@@ -57,11 +53,12 @@ impl CallKind {
                 symbol,
                 overload_index,
             },
-            CallKind::Method {
+            CallKind::Method(MethodKey {
                 owner,
                 name,
                 overload_index,
-            } => ResolvedCall::Method {
+                ..
+            }) => ResolvedCall::Method {
                 owner,
                 name,
                 overload_index,

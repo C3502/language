@@ -169,7 +169,7 @@ fn macro_on_import_replaces_the_import() {
 import { Node } from "std/ast"
 
 macro replaceImport(node: Node): Node {
-  return quote { function importedValue(): Int { return 9 } }
+  return quote { export function importedValue(): Int { return 9 } }
 }
 
 @replaceImport
@@ -302,7 +302,7 @@ macro warnThenRewrite(fn: Node): Node {
 }
 
 macro second(fn: Node): Node {
-  return quote { function fromSecond(): Int { return 2 } }
+  return quote { export function fromSecond(): Int { return 2 } }
 }
 
 @warnThenRewrite

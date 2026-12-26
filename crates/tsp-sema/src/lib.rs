@@ -62,6 +62,7 @@ pub struct NameAnalysis {
     pub symbols: SymbolTable,
     pub module_scopes: HashMap<ModuleId, ScopeId>,
     pub value_refs: HashMap<ModuleNodeId, SymbolId>,
+    pub(crate) written_bindings: std::collections::HashSet<SymbolId>,
     pub type_refs: HashMap<ModuleNodeId, SymbolId>,
     /// Declaration and reference spans mapped to the symbol they denote.
     pub span_refs: HashMap<Span, SymbolId>,
@@ -176,6 +177,7 @@ fn analyze_graph(graph: ModuleGraph) -> NameAnalysis {
     );
     let resolve::ResolveOutput {
         value_refs,
+        written_bindings,
         type_refs,
         loop_targets,
         span_refs,
@@ -193,6 +195,7 @@ fn analyze_graph(graph: ModuleGraph) -> NameAnalysis {
         symbols,
         module_scopes,
         value_refs,
+        written_bindings,
         type_refs,
         span_refs,
         loop_targets,

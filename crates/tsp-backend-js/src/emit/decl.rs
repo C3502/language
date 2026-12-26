@@ -11,7 +11,9 @@ use std::collections::HashSet;
 use tsp_ir::ir::{ClassId, CoreClass, CoreEnum, CoreExpr, CoreFunction, CoreStmt, FuncId};
 use tsp_sema::SymbolId;
 
-use super::names::{computed_member_key, const_to_js, is_identifier, js_string_literal};
+use super::names::{
+    computed_member_key, const_to_js, is_identifier, js_string_literal, property_access,
+};
 use super::stmt::LocalScope;
 use super::walk::{constructor_calls_super, expr_contains_await, stmts_contain_await};
 use super::JsEmitter;
@@ -210,29 +212,86 @@ fn emit_class(emitter: &mut JsEmitter<'_>, class: &CoreClass) {
         if method.is_abstract {
             continue;
         }
-        emit_method(emitter, class, method.func, &method.name, method.is_static);
+        emit_method(
+            emitter,
+            class,
+            method.func,
+            &method.dispatch_name,
+            method.is_static,
+        );
     }
 
     let mut declared: HashSet<&str> = class
         .methods
         .iter()
         .filter(|method| !method.is_static)
-        .map(|method| method.name.as_str())
+        .map(|method| method.dispatch_name.as_str())
         .collect();
     for method in &class.default_methods {
         if method.is_abstract || method.is_static {
             continue;
         }
-        if !declared.insert(method.name.as_str()) {
+        if !declared.insert(method.dispatch_name.as_str()) {
             continue;
         }
-        emit_method(emitter, class, method.func, &method.name, false);
+        emit_method(emitter, class, method.func, &method.dispatch_name, false);
     }
 
     emitter.dedent();
     emitter.line("}");
 
+    // Preserve the source-name property for reads of a method as a value.
+    let defaults = class.default_methods.iter().filter(|default| {
+        !class
+            .methods
+            .iter()
+            .any(|method| !method.is_static && method.name == default.name)
+    });
+    for method in class.methods.iter().chain(defaults) {
+        if !method.is_abstract && method.name != method.dispatch_name {
+            emit_method_alias(
+                emitter,
+                class.id,
+                &method.name,
+                class.id,
+                &method.dispatch_name,
+                method.is_static,
+            );
+        }
+    }
+    for alias in &class.method_aliases {
+        emit_method_alias(
+            emitter,
+            class.id,
+            &alias.slot,
+            alias.owner,
+            &alias.implementation,
+            alias.is_static,
+        );
+    }
     emit_instance_field_initializers(emitter, class, &class_name);
+}
+
+fn emit_method_alias(
+    emitter: &mut JsEmitter<'_>,
+    receiver: ClassId,
+    slot: &str,
+    owner: ClassId,
+    implementation: &str,
+    is_static: bool,
+) {
+    let target = |class| {
+        let name = emitter.class_name(class);
+        if is_static {
+            name
+        } else {
+            format!("{name}.prototype")
+        }
+    };
+    // Copy the implementation, not its body, retaining the lexical home of `super`.
+    let left = property_access(&target(receiver), slot);
+    let right = property_access(&target(owner), implementation);
+    emitter.line(&format!("{left} = {right};"));
 }
 
 /// Emits user static field initializers and static blocks from the owning

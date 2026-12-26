@@ -201,16 +201,27 @@ impl Lowerer<'_> {
                         format!("{}.{}", name.name, member_name.name)
                     };
                     let func = self.alloc_function(member_name.name.clone(), mangled, *span);
-                    let symbol = self.symbol_at_span(module, member_name.span);
+                    let method_symbol = self.symbol_at_span(module, member_name.span);
                     {
                         let core = &mut self.program.functions[func.0 as usize];
-                        core.symbol = symbol;
+                        core.symbol = method_symbol;
                         core.is_async = *is_async;
                         core.is_generator = *is_generator;
                     }
+                    let key = MethodKey {
+                        owner: symbol,
+                        name: member_name.name.clone(),
+                        is_static: *is_static,
+                        overload_index: ordinal,
+                    };
+                    let dispatch_name = self
+                        .dispatch_slot_for(&key)
+                        .unwrap_or_else(|| member_name.name.clone());
+                    self.method_funcs.insert(key, func);
                     methods.push(CoreMethod {
                         func,
                         name: member_name.name.clone(),
+                        dispatch_name,
                         is_static: *is_static,
                         is_abstract: *is_abstract || body.is_none(),
                         dispatch: Vec::new(),
@@ -231,6 +242,7 @@ impl Lowerer<'_> {
                     methods.push(CoreMethod {
                         func,
                         name: format!("get_{}", getter_name.name),
+                        dispatch_name: format!("get_{}", getter_name.name),
                         is_static: *is_static,
                         is_abstract: *is_abstract || body.is_none(),
                         dispatch: Vec::new(),
@@ -251,6 +263,7 @@ impl Lowerer<'_> {
                     methods.push(CoreMethod {
                         func,
                         name: format!("set_{}", setter_name.name),
+                        dispatch_name: format!("set_{}", setter_name.name),
                         is_static: *is_static,
                         is_abstract: *is_abstract || body.is_none(),
                         dispatch: Vec::new(),
@@ -282,6 +295,7 @@ impl Lowerer<'_> {
             constructors,
             methods,
             default_methods: Vec::new(),
+            method_aliases: Vec::new(),
             static_blocks: vec![Vec::new(); static_blocks_count],
         });
         if let Some(index) = self.module_index(module) {
@@ -338,12 +352,7 @@ impl Lowerer<'_> {
 
         let mut counts: HashMap<String, usize> = HashMap::new();
         for member in &interface.members {
-            if let InterfaceMember::Method {
-                is_default: true,
-                name,
-                ..
-            } = member
-            {
+            if let InterfaceMember::Method { name, .. } = member {
                 *counts.entry(name.name.clone()).or_insert(0) += 1;
             }
         }
@@ -351,14 +360,17 @@ impl Lowerer<'_> {
         for member in &interface.members {
             match member {
                 InterfaceMember::Method {
-                    is_default: true,
+                    is_default,
                     name,
-                    body: Some(_),
+                    body,
                     span,
                     ..
                 } => {
                     let ordinal = *ordinals.get(&name.name).unwrap_or(&0);
                     ordinals.insert(name.name.clone(), ordinal + 1);
+                    if !is_default || body.is_none() {
+                        continue;
+                    }
                     let total = counts.get(&name.name).copied().unwrap_or(1);
                     let mangled = if total > 1 {
                         format!("{}.{}${}", interface.name.name, name.name, ordinal)
@@ -370,11 +382,15 @@ impl Lowerer<'_> {
                         self.symbol_at_span(module, name.span);
                     self.default_methods
                         .insert((symbol, name.name.clone(), ordinal), func);
-                    self.interface_defaults.entry(symbol).or_default().push((
-                        name.name.clone(),
-                        ordinal,
+                    self.method_funcs.insert(
+                        MethodKey {
+                            owner: symbol,
+                            name: name.name.clone(),
+                            is_static: false,
+                            overload_index: ordinal,
+                        },
                         func,
-                    ));
+                    );
                     if let Some(index) = self.module_index(module) {
                         self.program.modules[index].functions.push(func);
                     }
@@ -390,11 +406,11 @@ impl Lowerer<'_> {
                     let func = self.alloc_function(name.name.clone(), mangled, *span);
                     self.default_methods
                         .insert((symbol, format!("get_{}", name.name), 0), func);
-                    self.interface_defaults.entry(symbol).or_default().push((
-                        format!("get_{}", name.name),
-                        0,
-                        func,
-                    ));
+                    self.interface_accessors
+                        .entry(symbol)
+                        .or_default()
+                        .push((format!("get_{}", name.name), func));
+
                     if let Some(index) = self.module_index(module) {
                         self.program.modules[index].functions.push(func);
                     }
@@ -410,11 +426,11 @@ impl Lowerer<'_> {
                     let func = self.alloc_function(name.name.clone(), mangled, *span);
                     self.default_methods
                         .insert((symbol, format!("set_{}", name.name), 0), func);
-                    self.interface_defaults.entry(symbol).or_default().push((
-                        format!("set_{}", name.name),
-                        0,
-                        func,
-                    ));
+                    self.interface_accessors
+                        .entry(symbol)
+                        .or_default()
+                        .push((format!("set_{}", name.name), func));
+
                     if let Some(index) = self.module_index(module) {
                         self.program.modules[index].functions.push(func);
                     }

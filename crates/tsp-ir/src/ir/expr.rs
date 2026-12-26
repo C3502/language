@@ -211,7 +211,7 @@ pub enum CoreExprKind {
     CallMethod {
         /// Receiver expression.
         object: Box<CoreExpr>,
-        /// Method name.
+        /// Runtime method key: a plain name or a statically selected overload slot.
         method: String,
         /// Whether the receiver is optional (`?.`).
         optional: bool,

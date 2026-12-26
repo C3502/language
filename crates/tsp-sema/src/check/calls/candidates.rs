@@ -288,11 +288,7 @@ impl<'a> TypeChecker<'a> {
                 })
             };
             candidates.push(Candidate {
-                kind: CallKind::Method {
-                    owner: decl_owner,
-                    name: name.to_string(),
-                    overload_index,
-                },
+                kind: CallKind::Method(method.key),
                 params,
                 return_type,
                 return_template,

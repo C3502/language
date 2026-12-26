@@ -102,6 +102,7 @@ pub struct TypeCheckResult {
     pub binding_types: HashMap<SymbolId, TypeId>,
     /// How each call expression was resolved.
     pub resolved_calls: HashMap<ModuleNodeId, ResolvedCall>,
+    pub(crate) resolved_methods: HashMap<ModuleNodeId, MethodKey>,
     pub(crate) method_aliases: HashMap<SymbolId, Vec<MethodAlias>>,
     pub(crate) overloaded_slots: HashSet<MethodKey>,
     /// Diagnostics produced during type checking.
@@ -293,6 +294,34 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Isolates flow changes in a nested callable. Facts about bindings that
+    /// are never reassigned can be read in the body. Other captures may have
+    /// changed by the time the closure executes.
+    pub(crate) fn begin_nested_narrowing(
+        &mut self,
+    ) -> (HashMap<SymbolId, TypeId>, HashSet<SymbolId>) {
+        let narrowed = self.narrowed_snapshot();
+        self.narrowed_types
+            .retain(|symbol, _| !self.analysis.written_bindings.contains(symbol));
+        (narrowed, std::mem::take(&mut self.narrowing_mutations))
+    }
+
+    /// Restore the enclosing flow, invalidating only symbols written by the
+    /// body that are still in scope after its local bindings have been popped.
+    pub(crate) fn finish_nested_narrowing(
+        &mut self,
+        narrowed: HashMap<SymbolId, TypeId>,
+        outer_mutations: HashSet<SymbolId>,
+    ) {
+        let inner_mutations = std::mem::replace(&mut self.narrowing_mutations, outer_mutations);
+        self.narrowed_types = narrowed;
+        for symbol in inner_mutations {
+            if self.local_by_symbol(symbol).is_some() {
+                self.clear_narrowed(symbol);
+            }
+        }
+    }
+
     pub(crate) fn bind_local(&mut self, name: &str, binding: LocalBinding) {
         if let Some(frame) = self.locals.last_mut() {
             frame.insert(name.to_string(), binding);
@@ -365,6 +394,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(crate) fn record_call(&mut self, expr: &Expr, call: ResolvedCall) {
+        self.result.resolved_methods.remove(&(self.module, expr.id));
         self.result
             .resolved_calls
             .insert((self.module, expr.id), call);

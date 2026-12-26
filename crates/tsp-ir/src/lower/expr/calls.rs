@@ -147,15 +147,24 @@ impl Lowerer<'_> {
                     }
                 }
                 ResolvedCall::Method { name, .. } => {
+                    let mut member = callee;
+                    while let ExprKind::Paren(inner) = &member.kind {
+                        member = inner;
+                    }
                     if let ExprKind::Member {
                         object, optional, ..
-                    } = &callee.kind
+                    } = &member.kind
                     {
+                        let dispatch_name = self
+                            .model
+                            .resolved_method(ctx.module, expr.id)
+                            .and_then(|key| self.dispatch_slot_for(key))
+                            .unwrap_or(name);
                         let object_expr = self.lower_expr(ctx, object);
                         return CoreExpr {
                             kind: CoreExprKind::CallMethod {
                                 object: Box::new(object_expr),
-                                method: name,
+                                method: dispatch_name,
                                 optional: *optional || is_optional,
                                 args: core_args,
                             },

@@ -26,6 +26,18 @@ impl Resolver<'_> {
         let _ = self.resolve_expr_symbol(expr, scope);
     }
 
+    /// Tracks direct binding writes, independent of flow. A closure can
+    /// escape, so these bindings cannot inherit a fact from its creation site.
+    pub(crate) fn resolve_write_target(&mut self, mut expr: &Expr, scope: ScopeId) {
+        while let ExprKind::Paren(inner) = &expr.kind {
+            expr = inner;
+        }
+        let symbol = self.resolve_expr_symbol(expr, scope);
+        if matches!(expr.kind, ExprKind::Ident(_)) {
+            self.written_bindings.extend(symbol);
+        }
+    }
+
     /// Resolves an expression and returns the symbol it directly denotes.
     fn resolve_expr_symbol(&mut self, expr: &Expr, scope: ScopeId) -> Option<SymbolId> {
         match &expr.kind {
@@ -52,11 +64,20 @@ impl Resolver<'_> {
                 }
                 None
             }
-            ExprKind::Unary { operand, .. } | ExprKind::Update { operand, .. } => {
+            ExprKind::Unary { operand, .. } => {
                 self.resolve_expr(operand, scope);
                 None
             }
-            ExprKind::Binary { left, right, .. } | ExprKind::Assign { left, right, .. } => {
+            ExprKind::Update { operand, .. } => {
+                self.resolve_write_target(operand, scope);
+                None
+            }
+            ExprKind::Assign { left, right, .. } => {
+                self.resolve_write_target(left, scope);
+                self.resolve_expr(right, scope);
+                None
+            }
+            ExprKind::Binary { left, right, .. } => {
                 self.resolve_expr(left, scope);
                 self.resolve_expr(right, scope);
                 None

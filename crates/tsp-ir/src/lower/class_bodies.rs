@@ -41,19 +41,6 @@ impl Lowerer<'_> {
         let Some(class_id) = self.class_ids.get(&symbol).copied() else {
             return;
         };
-        let mut method_counts: HashMap<(String, bool), usize> = HashMap::new();
-        for member in &class.members {
-            if let ClassMember::Method {
-                is_static,
-                name: member_name,
-                ..
-            } = member
-            {
-                *method_counts
-                    .entry((member_name.name.clone(), *is_static))
-                    .or_insert(0) += 1;
-            }
-        }
         let mut method_ordinals: HashMap<(String, bool), usize> = HashMap::new();
         let mut ctor_ordinal = 0usize;
         let mut static_block_index = 0usize;
@@ -97,17 +84,15 @@ impl Lowerer<'_> {
                     let key = (member_name.name.clone(), *is_static);
                     let ordinal = *method_ordinals.get(&key).unwrap_or(&0);
                     method_ordinals.insert(key.clone(), ordinal + 1);
-                    let mangled = if method_counts.get(&key).copied().unwrap_or(1) > 1 {
-                        format!("{}.{}${}", name.name, member_name.name, ordinal)
-                    } else {
-                        format!("{}.{}", name.name, member_name.name)
-                    };
                     let Some(func_id) = self
-                        .program
-                        .functions
-                        .iter()
-                        .find(|func| func.mangled_name == mangled)
-                        .map(|func| func.id)
+                        .method_funcs
+                        .get(&MethodKey {
+                            owner: symbol,
+                            name: member_name.name.clone(),
+                            is_static: *is_static,
+                            overload_index: ordinal,
+                        })
+                        .copied()
                     else {
                         continue;
                     };

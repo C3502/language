@@ -1,5 +1,5 @@
-//! Forward must-analysis for instance fields. Each exit kind keeps its own
-//! intersection of assigned fields so abrupt paths do not pollute fallthrough.
+//! Forward must/may analysis for constructor field initialization.
+//! Each exit kind has its own state so abrupt paths do not pollute fallthrough.
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,7 +8,23 @@ use tsp_syntax::ast::*;
 
 use super::TypeChecker;
 
-type Assigned<'a> = HashSet<&'a str>;
+#[derive(Clone, Default, PartialEq, Eq)]
+struct FieldState<'a> {
+    assigned: HashSet<&'a str>,
+    maybe_assigned: HashSet<&'a str>,
+}
+
+impl<'a> FieldState<'a> {
+    fn join(&mut self, other: &Self) {
+        self.assigned.retain(|field| other.assigned.contains(field));
+        self.maybe_assigned.extend(&other.maybe_assigned);
+    }
+
+    fn write(&mut self, field: &'a str) {
+        self.assigned.insert(field);
+        self.maybe_assigned.insert(field);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Exit<'a> {
@@ -21,19 +37,17 @@ enum Exit<'a> {
 }
 
 #[derive(Default)]
-struct Flow<'a>(HashMap<Exit<'a>, Assigned<'a>>);
+struct Flow<'a>(HashMap<Exit<'a>, FieldState<'a>>);
 
 impl<'a> Flow<'a> {
-    fn next(assigned: Assigned<'a>) -> Self {
+    fn next(assigned: FieldState<'a>) -> Self {
         Self(HashMap::from([(Exit::Next, assigned)]))
     }
 
-    fn add(&mut self, exit: Exit<'a>, assigned: Assigned<'a>) {
+    fn add(&mut self, exit: Exit<'a>, assigned: FieldState<'a>) {
         self.0
             .entry(exit)
-            .and_modify(|current| {
-                current.retain(|field| assigned.contains(field));
-            })
+            .and_modify(|current| current.join(&assigned))
             .or_insert(assigned);
     }
 
@@ -43,7 +57,7 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn then(mut self, run: impl FnOnce(Assigned<'a>) -> Self) -> Self {
+    fn then(mut self, run: impl FnOnce(FieldState<'a>) -> Self) -> Self {
         if let Some(fields) = self.0.remove(&Exit::Next) {
             self.merge(run(fields));
         }
@@ -66,6 +80,8 @@ impl<'a> Flow<'a> {
 struct ConstructorFlow<'a> {
     required: HashSet<&'a str>,
     early_reads: HashSet<(&'a str, Span)>,
+    readonly: HashSet<&'a str>,
+    repeated_writes: HashSet<(&'a str, Span)>,
     methods: HashMap<&'a str, Vec<Option<&'a BlockStmt>>>,
     accessors: HashSet<&'a str>,
     active_methods: HashSet<&'a str>,
@@ -89,7 +105,29 @@ impl TypeChecker<'_> {
                 _ => None,
             })
             .collect();
-        if required.is_empty() {
+        let readonly: HashSet<_> = class
+            .members
+            .iter()
+            .flat_map(|member| match member {
+                ClassMember::Field {
+                    is_static: false,
+                    is_readonly: true,
+                    name,
+                    ..
+                } => vec![name.name.as_str()],
+                ClassMember::Constructor { params, .. } => params
+                    .iter()
+                    .filter_map(|param| match &param.pattern {
+                        BindingPattern::Ident { name, .. } if param.is_readonly => {
+                            Some(name.name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        if required.is_empty() && readonly.is_empty() {
             return;
         }
         let mut methods: HashMap<_, Vec<_>> = HashMap::new();
@@ -156,6 +194,8 @@ impl TypeChecker<'_> {
         let mut checker = ConstructorFlow {
             required: required.iter().map(|name| name.name.as_str()).collect(),
             early_reads: HashSet::new(),
+            readonly,
+            repeated_writes: HashSet::new(),
             methods,
             accessors,
             active_methods: HashSet::new(),
@@ -173,31 +213,49 @@ impl TypeChecker<'_> {
                 _ => None,
             })
             .peekable();
+        let mut initialized = FieldState::default();
+        for member in &class.members {
+            if let ClassMember::Field {
+                is_static: false,
+                default: Some(_),
+                name,
+                ..
+            } = member
+            {
+                initialized.write(name.name.as_str());
+            }
+        }
         let mut exits = Flow::default();
         if constructors.peek().is_none() {
-            exits = Flow::next(Assigned::new());
+            exits = Flow::next(initialized.clone());
         }
         for (params, body) in constructors {
-            let assigned = params
-                .iter()
-                .filter_map(|param| match &param.pattern {
-                    BindingPattern::Ident { name, .. }
-                        if param.access.is_some() || param.is_readonly =>
-                    {
-                        checker.required.get(name.name.as_str()).copied()
+            let mut fields = initialized.clone();
+            for param in params {
+                if let BindingPattern::Ident { name, .. } = &param.pattern {
+                    if param.access.is_some() || param.is_readonly {
+                        fields.write(name.name.as_str());
                     }
-                    _ => None,
-                })
-                .collect();
-            exits.merge(checker.block(body, assigned));
+                }
+            }
+            exits.merge(checker.block(body, fields));
         }
         exits.redirect(Exit::Return, Exit::Next);
         if let Some(assigned) = exits.0.get(&Exit::Next) {
             for field in required {
-                if !assigned.contains(field.name.as_str()) {
+                if !assigned.assigned.contains(field.name.as_str()) {
                     self.error("E3071", format!("instance field `{}` is not definitely assigned on every constructor exit", field.name), field.span);
                 }
             }
+        }
+        let mut repeated_writes: Vec<_> = checker.repeated_writes.into_iter().collect();
+        repeated_writes.sort_unstable_by_key(|(_, span)| span.start);
+        for (name, span) in repeated_writes {
+            self.error(
+                "E3046",
+                format!("cannot reassign readonly field `{name}`"),
+                span,
+            );
         }
         let mut reads: Vec<_> = checker.early_reads.into_iter().collect();
         reads.sort_unstable_by_key(|(_, span)| span.start);
@@ -212,7 +270,7 @@ impl TypeChecker<'_> {
 }
 
 impl<'a> ConstructorFlow<'a> {
-    fn block(&mut self, block: &'a BlockStmt, fields: Assigned<'a>) -> Flow<'a> {
+    fn block(&mut self, block: &'a BlockStmt, fields: FieldState<'a>) -> Flow<'a> {
         block
             .statements
             .iter()
@@ -221,7 +279,7 @@ impl<'a> ConstructorFlow<'a> {
             })
     }
 
-    fn stmt(&mut self, stmt: &'a Statement, fields: Assigned<'a>) -> Flow<'a> {
+    fn stmt(&mut self, stmt: &'a Statement, fields: FieldState<'a>) -> Flow<'a> {
         match &stmt.kind {
             StmtKind::Block(block) => self.block(block, fields),
             StmtKind::Expr { expr, .. } => self.expr(expr, fields),
@@ -282,13 +340,21 @@ impl<'a> ConstructorFlow<'a> {
                 })
             }
             StmtKind::DoWhile(stmt) => {
-                let body = self.loop_body(&stmt.body, stmt.label.as_ref(), fields);
-                let mut out = body.then(|fields| self.expr(&stmt.condition, fields));
-                if boolean(&stmt.condition) == Some(true) {
-                    out.0.remove(&Exit::Next);
-                }
-                finish_loop(&mut out, stmt.label.as_ref());
-                out
+                let known = boolean(&stmt.condition);
+                self.repeat(fields, stmt.label.as_ref(), |checker, fields| {
+                    let mut out = checker
+                        .loop_body(&stmt.body, stmt.label.as_ref(), fields)
+                        .then(|fields| checker.expr(&stmt.condition, fields));
+                    let back = out
+                        .0
+                        .get(&Exit::Next)
+                        .cloned()
+                        .filter(|_| known != Some(false));
+                    if known == Some(true) {
+                        out.0.remove(&Exit::Next);
+                    }
+                    (out, back)
+                })
             }
             StmtKind::ForIn(stmt) => self.iterating_loop(
                 &stmt.iterable,
@@ -312,7 +378,7 @@ impl<'a> ConstructorFlow<'a> {
         &mut self,
         body: &'a Statement,
         label: Option<&'a Ident>,
-        fields: Assigned<'a>,
+        fields: FieldState<'a>,
     ) -> Flow<'a> {
         let mut out = self.stmt(body, fields);
         out.redirect(Exit::Continue(None), Exit::Next);
@@ -328,25 +394,27 @@ impl<'a> ConstructorFlow<'a> {
         label: Option<&'a Ident>,
         condition: Option<&'a Expr>,
         update: Option<&'a Expr>,
-        fields: Assigned<'a>,
+        fields: FieldState<'a>,
     ) -> Flow<'a> {
-        self.maybe_expr(condition, fields).then(|fields| {
+        self.repeat(fields, label, |checker, fields| {
             let known = condition.map_or(Some(true), boolean);
+            let mut condition_flow = checker.maybe_expr(condition, fields);
             let mut out = Flow::default();
-            if known != Some(false) {
-                // Assignments only add facts. The first trip through the body
-                // and update therefore has the weakest assignment state.
-                out.merge(
-                    self.loop_body(body, label, fields.clone())
-                        .then(|fields| self.maybe_expr(update, fields)),
-                );
-                out.0.remove(&Exit::Next);
-                finish_loop(&mut out, label);
+            let mut back = None;
+            if let Some(fields) = condition_flow.0.remove(&Exit::Next) {
+                if known != Some(false) {
+                    let mut trip = checker
+                        .loop_body(body, label, fields.clone())
+                        .then(|fields| checker.maybe_expr(update, fields));
+                    back = trip.0.remove(&Exit::Next);
+                    out.merge(trip);
+                }
+                if known != Some(true) {
+                    out.add(Exit::Next, fields);
+                }
             }
-            if known != Some(true) {
-                out.add(Exit::Next, fields);
-            }
-            out
+            out.merge(condition_flow);
+            (out, back)
         })
     }
 
@@ -356,21 +424,47 @@ impl<'a> ConstructorFlow<'a> {
         target: &'a ForTarget,
         body: &'a Statement,
         label: Option<&'a Ident>,
-        fields: Assigned<'a>,
+        fields: FieldState<'a>,
     ) -> Flow<'a> {
         self.expr(iterable, fields).then(|fields| {
-            let start = match target {
-                ForTarget::Variable(_) => Flow::next(fields.clone()),
-                ForTarget::Expr(target) => self.write(target, fields.clone()),
-            };
-            let mut out = start.then(|fields| self.loop_body(body, label, fields));
-            finish_loop(&mut out, label);
-            out.add(Exit::Next, fields); // The iterable can be empty.
-            out
+            self.repeat(fields, label, |checker, fields| {
+                let start = match target {
+                    ForTarget::Variable(_) => Flow::next(fields.clone()),
+                    ForTarget::Expr(target) => checker.write(target, fields.clone()),
+                };
+                let mut out = start.then(|fields| checker.loop_body(body, label, fields));
+                let back = out.0.remove(&Exit::Next);
+                out.add(Exit::Next, fields); // The iterable can be exhausted.
+                (out, back)
+            })
         })
     }
 
-    fn try_stmt(&mut self, stmt: &'a TryStmt, fields: Assigned<'a>) -> Flow<'a> {
+    /// Join the first entry with reachable back edges. A write on a path
+    /// that always breaks or returns cannot make another iteration's write
+    /// a reassignment.
+    fn repeat(
+        &mut self,
+        entry: FieldState<'a>,
+        label: Option<&'a Ident>,
+        mut trip: impl FnMut(&mut Self, FieldState<'a>) -> (Flow<'a>, Option<FieldState<'a>>),
+    ) -> Flow<'a> {
+        let mut head = entry.clone();
+        loop {
+            let (mut exits, back) = trip(self, head.clone());
+            let mut next = entry.clone();
+            if let Some(back) = back {
+                next.join(&back);
+            }
+            if next == head {
+                finish_loop(&mut exits, label);
+                return exits;
+            }
+            head = next;
+        }
+    }
+
+    fn try_stmt(&mut self, stmt: &'a TryStmt, fields: FieldState<'a>) -> Flow<'a> {
         let mut out = self.block(&stmt.body, fields);
         // TSP has no throw statement. Rejected awaits produce the catchable
         // Throw exit; runtime traps and returns still execute `finally`.
@@ -418,16 +512,22 @@ impl<'a> ConstructorFlow<'a> {
         result
     }
 
-    fn maybe_expr(&mut self, expr: Option<&'a Expr>, fields: Assigned<'a>) -> Flow<'a> {
+    fn maybe_expr(&mut self, expr: Option<&'a Expr>, fields: FieldState<'a>) -> Flow<'a> {
         match expr {
             Some(expr) => self.expr(expr, fields),
             None => Flow::next(fields),
         }
     }
 
-    fn write(&mut self, target: &'a Expr, mut fields: Assigned<'a>) -> Flow<'a> {
+    fn write(&mut self, target: &'a Expr, mut fields: FieldState<'a>) -> Flow<'a> {
         if let Some(field) = self.field(target) {
-            fields.insert(field);
+            if self.call_span.is_none()
+                && self.readonly.contains(field)
+                && fields.maybe_assigned.contains(field)
+            {
+                self.repeated_writes.insert((field, target.span));
+            }
+            fields.write(field);
             Flow::next(fields)
         } else {
             self.expr(target, fields)
@@ -453,26 +553,30 @@ impl<'a> ConstructorFlow<'a> {
                 else {
                     return None;
                 };
-                return self
-                    .required
-                    .get(tsp_syntax::decode_string_literal(raw).as_str())
-                    .copied();
+                return self.tracked_field(&tsp_syntax::decode_string_literal(raw));
             }
             _ => return None,
         };
-        self.required.get(name).copied()
+        self.tracked_field(name)
     }
 
-    fn escape(&mut self, fields: &Assigned<'a>, span: Span) {
+    fn tracked_field(&self, name: &str) -> Option<&'a str> {
+        self.required
+            .get(name)
+            .or_else(|| self.readonly.get(name))
+            .copied()
+    }
+
+    fn escape(&mut self, fields: &FieldState<'a>, span: Span) {
         self.early_reads.extend(
             self.required
-                .difference(fields)
+                .difference(&fields.assigned)
                 .map(|field| (*field, self.call_span.unwrap_or(span))),
         );
     }
 
-    fn call_this(&mut self, member: &'a str, fields: Assigned<'a>, span: Span) -> Flow<'a> {
-        if fields.len() == self.required.len() {
+    fn call_this(&mut self, member: &'a str, fields: FieldState<'a>, span: Span) -> Flow<'a> {
+        if self.required.is_subset(&fields.assigned) {
             return Flow::next(fields);
         }
         let Some(bodies) = self.methods.get(member).cloned() else {
@@ -500,7 +604,7 @@ impl<'a> ConstructorFlow<'a> {
         out
     }
 
-    fn expr(&mut self, expr: &'a Expr, fields: Assigned<'a>) -> Flow<'a> {
+    fn expr(&mut self, expr: &'a Expr, fields: FieldState<'a>) -> Flow<'a> {
         match &expr.kind {
             ExprKind::Assign {
                 op: AssignOp::Assign,
@@ -531,7 +635,7 @@ impl<'a> ConstructorFlow<'a> {
             }),
             ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
                 if let Some(field) = self.field(expr) {
-                    if !fields.contains(field) {
+                    if self.required.contains(field) && !fields.assigned.contains(field) {
                         self.early_reads
                             .insert((field, self.call_span.unwrap_or(expr.span)));
                     }

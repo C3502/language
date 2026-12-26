@@ -214,14 +214,18 @@ impl SemanticModel {
         self.checked.resolved_calls.get(&(module, node))
     }
 
-    /// Returns the virtual overload aliases for a class.
+    /// Method identity selected by overload resolution, including staticness.
+    pub fn resolved_method(&self, module: ModuleId, node: NodeId) -> Option<&MethodKey> {
+        self.checked.resolved_methods.get(&(module, node))
+    }
+
+    /// Returns the method slots and their effective implementations for a class.
     pub fn method_aliases(&self, class: SymbolId) -> impl Iterator<Item = &MethodAlias> {
         self.checked
             .method_aliases
             .get(&class)
             .into_iter()
             .flatten()
-            .filter(|alias| self.is_overloaded_slot(&alias.slot))
     }
 
     /// Whether callers must preserve this overload's declaration identity.

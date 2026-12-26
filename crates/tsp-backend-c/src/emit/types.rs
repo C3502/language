@@ -19,7 +19,7 @@ fn arity_bounds(func: &CoreFunction) -> (u32, u32) {
     for param in &func.params {
         if param.is_rest {
             variadic = true;
-        } else if param.default.is_none() {
+        } else if !param.is_optional && param.default.is_none() {
             min_args += 1;
         }
     }
@@ -137,6 +137,40 @@ fn emit_field_table(out: &mut String, symbol: &str, rows: &[(String, u32)]) {
     push(out, "");
 }
 
+fn method_rows(emitter: &CEmitter, class: &CoreClass, is_static: bool) -> Vec<MethodRow> {
+    // Slot aliases select the same implementation as virtual calls through
+    // the base class/interface. Keep source names for bound method values and
+    // runtime operations that still dispatch by name.
+    let mut rows: Vec<_> = class
+        .method_aliases
+        .iter()
+        .filter(|alias| alias.is_static == is_static)
+        .filter_map(|alias| method_row(emitter, alias.func, &alias.slot))
+        .collect();
+    let concrete =
+        |method: &&tsp_ir::CoreMethod| method.is_static == is_static && !method.is_abstract;
+    for method in class.methods.iter().filter(concrete) {
+        rows.extend(method_row(emitter, method.func, &method.dispatch_name));
+        if method.dispatch_name != method.name {
+            rows.extend(method_row(emitter, method.func, &method.name));
+        }
+    }
+    for method in class.default_methods.iter().filter(concrete) {
+        for name in [&method.dispatch_name, &method.name] {
+            if let Some(row) = method_row(emitter, method.func, name) {
+                if !rows.iter().any(|existing| {
+                    existing.name == row.name
+                        && existing.min_args == row.min_args
+                        && existing.max_args == row.max_args
+                }) {
+                    rows.push(row);
+                }
+            }
+        }
+    }
+    rows
+}
+
 fn emit_class(emitter: &CEmitter, class: &CoreClass, out: &mut String) {
     let id = class.id.0;
 
@@ -160,71 +194,11 @@ fn emit_class(emitter: &CEmitter, class: &CoreClass, out: &mut String) {
         push(out, "");
     }
 
-    let mut instance_methods: Vec<MethodRow> = Vec::new();
-    for method in &class.methods {
-        if method.is_static || method.is_abstract {
-            continue;
-        }
-        if let Some(row) = method_row(emitter, method.func, &method.name) {
-            instance_methods.push(row);
-        }
-    }
-    for method in &class.default_methods {
-        if method.is_static || method.is_abstract {
-            continue;
-        }
-        if class
-            .methods
-            .iter()
-            .any(|explicit| !explicit.is_static && explicit.name == method.name)
-        {
-            continue;
-        }
-        if let Some(row) = method_row(emitter, method.func, &method.name) {
-            if instance_methods.iter().any(|existing| {
-                existing.name == row.name
-                    && existing.min_args == row.min_args
-                    && existing.max_args == row.max_args
-            }) {
-                continue;
-            }
-            instance_methods.push(row);
-        }
-    }
+    let instance_methods = method_rows(emitter, class, false);
     let methods_symbol = format!("tsp_class_{id}_methods");
     emit_method_table(out, &methods_symbol, &instance_methods);
 
-    let mut static_methods: Vec<MethodRow> = Vec::new();
-    for method in &class.methods {
-        if !method.is_static || method.is_abstract {
-            continue;
-        }
-        if let Some(row) = method_row(emitter, method.func, &method.name) {
-            static_methods.push(row);
-        }
-    }
-    for method in &class.default_methods {
-        if !method.is_static || method.is_abstract {
-            continue;
-        }
-        if class
-            .methods
-            .iter()
-            .any(|explicit| explicit.is_static && explicit.name == method.name)
-        {
-            continue;
-        }
-        if let Some(row) = method_row(emitter, method.func, &method.name) {
-            if static_methods.iter().any(|existing| {
-                existing.name == row.name
-                    && existing.min_args == row.min_args
-                    && existing.max_args == row.max_args
-            }) {
-                continue;
-            }
-            static_methods.push(row);
-        }
-    }
+    let static_methods = method_rows(emitter, class, true);
     let static_methods_symbol = format!("tsp_class_{id}_static_methods");
     emit_method_table(out, &static_methods_symbol, &static_methods);
 
@@ -396,4 +370,55 @@ pub(crate) fn emit_metadata(emitter: &mut CEmitter) -> String {
     emit_value_arrays(emitter, &mut out);
     emit_type_descs(emitter, &mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::driver::TempDirGuard;
+    use std::fs;
+    use std::process::Command;
+
+    #[test]
+    fn overloaded_virtual_slots_run_identically_in_native_and_js() {
+        let model = tsp_sema::SemanticModel::analyze_file(
+            "<overloaded-methods>",
+            include_str!("../../../tsp-ir/tests/fixtures/method_overload_slots.tsp"),
+        );
+        assert!(
+            !model.has_errors(),
+            "{}",
+            tsp_diagnostics::render_all(&model.diagnostics(), model.sources())
+        );
+        let program = tsp_ir::lower_program(&model);
+        let scratch = TempDirGuard::create_in(&std::env::temp_dir(), "method-slots").unwrap();
+        let native = scratch
+            .path
+            .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+        let js = scratch.path.join("program.mjs");
+        crate::driver::compile_user_source_to_binary(
+            &super::super::emit_user_program(&program),
+            &native,
+            &crate::NativeOptions {
+                use_boehm_gc: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(&js, tsp_backend_js::emit_program(&program).code).unwrap();
+        for (backend, output) in [
+            ("native", Command::new(&native).output().unwrap()),
+            ("JS", Command::new("node").arg(&js).output().unwrap()),
+        ] {
+            assert!(
+                output.status.success(),
+                "{backend}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                "2\n1\n1\n20\n1\n5\n4\n6\n7\n8\n9\n10\n11\n",
+                "{backend}"
+            );
+        }
+    }
 }

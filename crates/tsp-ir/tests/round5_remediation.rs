@@ -381,7 +381,7 @@ let value: Int = 38;
 function helper(): Int { return value; }
 type Private<T> = T;
 macro declare(n: Node): Node {
-  return quote { const exportedValue: Int = 1; }
+  return quote { export const exportedValue: Int = 1; }
 }
 macro bind(n: Node): Node {
   return quote {
@@ -403,4 +403,189 @@ function main(): Int {
 "#,
     );
     main_returns(&expanded(&fs), RuntimeValue::Int(45));
+}
+
+#[test]
+fn evaluator_uses_static_method_slots_with_virtual_overrides() {
+    let program = single(include_str!("fixtures/method_overload_slots.tsp"));
+    let mut eval = Evaluator::new(&program);
+    eval.run_module_init(program.entry).unwrap();
+    assert_eq!(
+        eval.output(),
+        ["2", "1", "1", "20", "1", "5", "4", "6", "7", "8", "9", "10", "11"]
+    );
+}
+
+#[test]
+fn quoted_members_stay_literal_but_initializers_and_bodies_resolve_free_references() {
+    let fs = MemoryFs::new()
+        .with(
+            "/project/macros.tsp",
+            r#"
+import { Node } from "std/ast";
+const x: Int = 99;
+const y: Int = 98;
+const z: Int = 97;
+const read: Int = 96;
+function helper(): Int { return 12; }
+export macro add(node: Node): Node {
+  return quote {
+    export class Box {
+      x = 10;
+      y = helper()
+      z: Int = 20;
+      read<T>(value: T): Int { return helper(); }
+    }
+  }
+}
+"#,
+        )
+        .with(
+            "/project/main.tsp",
+            r#"
+import { add } from "./macros";
+function helper(): Int { return 99; }
+@add
+class Placeholder {}
+function main(): Int {
+  const b = new Box();
+  return b.x + b.y + b.z + b.read<Int>(0);
+}
+"#,
+        );
+    main_returns(&expanded(&fs), RuntimeValue::Int(54));
+}
+
+#[test]
+fn quote_resolves_local_named_export_aliases_in_both_namespaces() {
+    let fs = MemoryFs::new()
+        .with(
+            "/project/macros.tsp",
+            r#"
+import { Node } from "std/ast";
+const Secret: Int = 7;
+export { Secret as Ex };
+type Boxed<T> = T;
+export { Boxed as Wrap };
+export macro gen(f: Node): Node {
+  return quote {
+    function ${f.name}(): Int {
+      const n: Wrap<Int> = Ex;
+      return n;
+    }
+  }
+}
+"#,
+        )
+        .with(
+            "/project/main.tsp",
+            r#"
+import { gen } from "./macros";
+const Ex: Int = 99;
+type Wrap<T> = String;
+@gen
+function generated(): Int { return 0; }
+function main(): Int { return generated(); }
+"#,
+        );
+    main_returns(&expanded(&fs), RuntimeValue::Int(7));
+}
+
+#[test]
+fn match_pattern_scope_does_not_capture_tuple_labels_or_later_references() {
+    let fs = MemoryFs::new().with(
+        "/project/main.tsp",
+        r#"
+import { Node } from "std/ast";
+const b: Int = 5;
+const first: Int = 99;
+macro gen(f: Node): Node {
+  return quote {
+    function ${f.name}(): Int {
+      const flag: Boolean = true;
+      const v = match (flag) {
+        b if (b) => match (3) { (n: Int) => n + 1 },
+        _ => 0
+      };
+      const t: [first: Int, b: Int] = [1, 2];
+      return v + t[1] + b;
+    }
+  }
+}
+@gen
+function main(): Int { return 0; }
+"#,
+    );
+    let initial = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    let expanded = expand_model(&initial);
+    assert!(
+        !expanded.has_errors(),
+        "{}",
+        render_all(&expanded.all_diagnostics(), expanded.model.sources())
+    );
+    let entry = expanded
+        .model
+        .modules()
+        .module(expanded.model.modules().entry);
+    assert!(expanded
+        .model
+        .sources()
+        .get(entry.source_id)
+        .text()
+        .contains("[first: Int, b: Int]"));
+    main_returns(&lower(&expanded.model), RuntimeValue::Int(11));
+}
+
+#[test]
+fn sibling_quotes_share_private_module_bindings_without_capturing_the_caller() {
+    let fs = MemoryFs::new().with(
+        "/project/main.tsp",
+        r#"
+import { Node } from "std/ast";
+macro gen(fn: Node): Node[] {
+  return [quote { const x: Int = 7; },
+          quote { function ${fn.name}(): Int { return x; } }];
+}
+const x: Int = 5;
+@gen
+function foo(): Int { return 0; }
+function main(): Int { return foo() + x; }
+"#,
+    );
+    main_returns(&expanded(&fs), RuntimeValue::Int(12));
+}
+
+#[test]
+fn sibling_quotes_isolate_private_types_and_declarations_and_preserve_spliced_names() {
+    let fs = MemoryFs::new().with(
+        "/project/main.tsp",
+        r#"
+import { Identifier, Node } from "std/ast";
+const value: Int = 99;
+const Item: Int = 99;
+class Box {}
+interface Shape {}
+type NumberAlias = String;
+enum Tag { Unrelated() }
+function read(): Int { return 99; }
+let offset: Int = 99;
+macro gen(f: Node): Node[] {
+  const prefix = Identifier.create("compute", false);
+  return [
+    quote { function ${prefix}${f.name}Value(): Int {
+      const value = Tag.Item(read(new Box()));
+      return match (value) { Tag.Item(n) => n + offset };
+    } },
+    quote { type NumberAlias = Int; interface Shape { value: Int; } },
+    quote { class Box implements Shape { value: NumberAlias = 7; } },
+    quote { enum Tag { Item(Int) } function read(b: Shape): Int { return b.value; } },
+    quote { let offset: Int = 3; }
+  ];
+}
+@gen
+function Boxed(): Int { return 0; }
+function main(): Int { return computeBoxedValue() + offset; }
+"#,
+    );
+    main_returns(&expanded(&fs), RuntimeValue::Int(109));
 }

@@ -275,6 +275,9 @@ pub struct CoreMethod {
     pub func: FuncId,
     /// Source-level method name.
     pub name: String,
+    /// Canonical runtime dispatch name. This differs from `name` only for
+    /// overloaded virtual slots.
+    pub dispatch_name: String,
     /// Whether the method is static.
     pub is_static: bool,
     /// Whether the method is abstract (has no executable body).
@@ -282,6 +285,21 @@ pub struct CoreMethod {
     /// Coarse runtime argument categories used by the evaluator to select
     /// among source-level overloads. Empty means legacy arity-only dispatch.
     pub dispatch: Vec<DispatchType>,
+}
+
+/// An inherited or interface slot exposed by a concrete implementation.
+#[derive(Clone, Debug)]
+pub struct CoreMethodAlias {
+    /// Runtime key used by calls through the base class or interface.
+    pub slot: String,
+    /// Class that owns the lowered implementation.
+    pub owner: ClassId,
+    /// Runtime key of the implementation on its declaring class.
+    pub implementation: String,
+    /// Lowered body of the implementation.
+    pub func: FuncId,
+    /// Whether the method is on the constructor object.
+    pub is_static: bool,
 }
 
 /// Runtime categories sufficient to distinguish ordinary source overloads.
@@ -322,6 +340,8 @@ pub struct CoreClass {
     /// Default methods inherited from interfaces and materialized onto this
     /// concrete class so backends never need to traverse the interface graph.
     pub default_methods: Vec<CoreMethod>,
+    /// Additional dispatch slots satisfied by the methods of this class.
+    pub method_aliases: Vec<CoreMethodAlias>,
     /// Static initialization blocks in declaration order.
     pub static_blocks: Vec<Vec<CoreStmt>>,
 }

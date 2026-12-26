@@ -72,7 +72,7 @@ impl<'a> TypeChecker<'a> {
         result
     }
 
-    fn invalidate_lvalue(&mut self, expr: &Expr) {
+    pub(crate) fn invalidate_lvalue(&mut self, expr: &Expr) {
         if let Some(symbol) = self.narrowable_symbol(expr) {
             self.clear_narrowed(symbol);
         }
@@ -167,6 +167,8 @@ impl<'a> TypeChecker<'a> {
                 } else {
                     Some(object_ty)
                 };
+                // Simple initialization is legal here; constructor flow rejects
+                // it if the field may already have been written on this path.
                 let readonly_constructor_write = !needs_read
                     && !static_access
                     && !found.sig.is_accessor

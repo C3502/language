@@ -185,8 +185,9 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) func_overloads: HashMap<(SymbolId, usize), FuncId>,
     pub(crate) node_funcs: HashMap<(ModuleId, NodeId), FuncId>,
     pub(crate) ctor_funcs: HashMap<(SymbolId, usize), FuncId>,
+    pub(crate) method_funcs: HashMap<MethodKey, FuncId>,
     pub(crate) default_methods: HashMap<(SymbolId, String, usize), FuncId>,
-    pub(crate) interface_defaults: HashMap<SymbolId, Vec<(String, usize, FuncId)>>,
+    pub(crate) interface_accessors: HashMap<SymbolId, Vec<(String, FuncId)>>,
     pub(crate) interface_extends: HashMap<SymbolId, Vec<SymbolId>>,
     for_expansion: bool,
     pub(crate) span_symbols: HashMap<Span, SymbolId>,
@@ -231,8 +232,9 @@ impl<'a> Lowerer<'a> {
             func_overloads: HashMap::new(),
             node_funcs: HashMap::new(),
             ctor_funcs: HashMap::new(),
+            method_funcs: HashMap::new(),
             default_methods: HashMap::new(),
-            interface_defaults: HashMap::new(),
+            interface_accessors: HashMap::new(),
             interface_extends: HashMap::new(),
             for_expansion: false,
             span_symbols: HashMap::new(),
@@ -275,6 +277,16 @@ impl<'a> Lowerer<'a> {
         self.program
     }
 
+    /// Looks up the canonical runtime dispatch name for an overloaded method
+    /// declaration key. Non-overloaded declarations intentionally return `None`.
+    pub(crate) fn dispatch_slot_for(&self, key: &MethodKey) -> Option<String> {
+        self.model.is_overloaded_slot(key).then(|| {
+            let kind = if key.is_static { 's' } else { 'i' };
+            // ':' cannot occur in a source method name.
+            format!("{}:{kind}:{}:{}", key.name, key.owner.0, key.overload_index)
+        })
+    }
+
     pub(crate) fn run(&mut self) {
         self.index_symbols();
         self.create_modules();
@@ -296,7 +308,7 @@ impl<'a> Lowerer<'a> {
             self.lower_class_bodies(module);
             self.lower_module_globals_and_init(module);
         }
-        self.materialize_default_methods();
+        self.link_virtual_methods();
         self.fill_module_metadata(&modules);
     }
 }
