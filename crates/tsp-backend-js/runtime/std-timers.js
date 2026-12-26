@@ -28,12 +28,14 @@ const __tsp_timer_namespace = {
     if (signal !== undefined && signal !== null) {
       if (signal.aborted) return Promise.reject(signal.reason ?? new Error("timer aborted"));
       return new Promise((resolve, reject) => {
+        const cleanup = () => signal._listeners.delete(onAbort);
         const handle = globalThis.setTimeout(() => {
-          signal._listeners.delete(onAbort);
+          cleanup();
           resolve(undefined);
         }, delay);
         const onAbort = () => {
           globalThis.clearTimeout(handle);
+          cleanup();
           reject(signal.reason ?? new Error("timer aborted"));
         };
         signal._listeners.add(onAbort);
@@ -77,15 +79,24 @@ const __tsp_timer_namespace = {
     let pending = null;
     let disposed = false;
     let handle = null;
+    let abortListener = null;
     const dispose = () => {
       if (disposed) return;
       disposed = true;
       if (handle !== null) globalThis.clearTimeout(handle);
-      if (pending) pending = null;
+      if (abortListener !== null && signal !== undefined && signal !== null) {
+        signal._listeners.delete(abortListener);
+        abortListener = null;
+      }
+      if (pending) {
+        pending.resolve(__tsp_iterator_result(false, undefined));
+        pending = null;
+      }
     };
     if (signal !== undefined && signal !== null) {
+      abortListener = dispose;
       if (signal.aborted) dispose();
-      else signal._listeners.add(dispose);
+      else signal._listeners.add(abortListener);
     }
     const nextTick = () =>
       new Promise((resolve) => {
@@ -93,8 +104,10 @@ const __tsp_timer_namespace = {
           resolve(__tsp_iterator_result(false, undefined));
           return;
         }
+        pending = { resolve };
         handle = globalThis.setTimeout(() => {
           handle = null;
+          pending = null;
           const value = counter;
           counter += 1n;
           resolve(__tsp_iterator_result(true, value));

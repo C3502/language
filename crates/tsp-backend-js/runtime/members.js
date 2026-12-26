@@ -70,15 +70,7 @@ function __tsp_int_count(value, label) {
     if (!Number.isSafeInteger(number)) __tsp_trap(`${label} is out of range`);
     return number;
   }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return value;
-    return Math.trunc(value);
-  }
-  if (typeof value === "boolean") return value ? 1 : 0;
-  if (typeof value === "string") {
-    const parsed = Number(value);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
   __tsp_trap(`${label} must be an Int`);
 }
 

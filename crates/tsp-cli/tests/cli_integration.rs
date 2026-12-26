@@ -544,6 +544,96 @@ main()
     assert_eq!(missing_run.status.code(), Some(1));
 }
 
+#[cfg(unix)]
+#[test]
+fn sigint_kills_child_and_removes_temp_run_directory() {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+
+    const SIGINT: i32 = 2;
+
+    let dir = TempDir::new("sigint-source");
+    let source = dir.write(
+        "forever.tsp",
+        r#"
+function main(): void {
+  let running: Boolean = true
+  while (running) {}
+}
+
+main()
+"#,
+    );
+    let run_tmp = TempDir::new("sigint-tmp");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tsp"))
+        .args(["run", as_str(&source), "--target", "js"])
+        .env("TMPDIR", run_tmp.path())
+        .spawn()
+        .expect("spawn tsp run");
+
+    let wait_deadline = Instant::now() + Duration::from_secs(10);
+    let run_dir = loop {
+        let found = fs::read_dir(run_tmp.path())
+            .expect("read isolated temp directory")
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("tsp-run-"))
+            .map(|entry| entry.path());
+        if let Some(path) = found {
+            break path;
+        }
+        if let Some(status) = child.try_wait().expect("poll tsp run") {
+            panic!("tsp run exited before SIGINT: {status}");
+        }
+        assert!(
+            Instant::now() < wait_deadline,
+            "tsp run did not create a temporary directory"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        run_dir.is_dir(),
+        "temporary run directory disappeared early"
+    );
+
+    let sent = unsafe { kill(child.id() as i32, SIGINT) };
+    assert_eq!(sent, 0, "failed to send SIGINT to tsp run");
+
+    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll tsp run after SIGINT") {
+            break status;
+        }
+        if Instant::now() >= exit_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("tsp run did not exit after SIGINT");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        status.code(),
+        Some(130),
+        "tsp run should exit with 128 + SIGINT"
+    );
+    assert!(
+        !run_dir.exists(),
+        "temporary run directory leaked after SIGINT: {}",
+        run_dir.display()
+    );
+    assert_eq!(
+        fs::read_dir(run_tmp.path())
+            .expect("read isolated temp directory")
+            .count(),
+        0,
+        "isolated temp directory should be empty after SIGINT"
+    );
+}
+
 #[test]
 fn platform_and_arch_flags_select_conditional_compilation() {
     let dir = TempDir::new("target-flags");

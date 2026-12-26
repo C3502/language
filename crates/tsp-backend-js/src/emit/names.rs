@@ -239,7 +239,10 @@ pub(crate) fn js_string_literal(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\u{0}' => out.push_str("\\0"),
+            // Never emit a bare `\0`: when followed by a decimal digit it
+            // becomes a legacy octal escape, which is a SyntaxError in
+            // strict-mode ESM.  The fixed-width form is unambiguous.
+            '\u{0}' => out.push_str("\\u0000"),
             character if (character as u32) < 0x20 => {
                 out.push_str(&format!("\\u{:04x}", character as u32));
             }

@@ -23,7 +23,7 @@ pub struct JsEmitOutput {
 /// Emits ESM JavaScript for an already lowered [`CoreProgram`].
 pub fn emit_program(program: &CoreProgram) -> JsEmitOutput {
     JsEmitOutput {
-        code: emit::emit_program(program),
+        code: emit::emit_program(program, None),
         diagnostics: program.diagnostics.clone(),
     }
 }
@@ -44,7 +44,10 @@ pub fn compile_model(model: &SemanticModel) -> JsEmitOutput {
             };
         }
         let program = tsp_ir::lower_program(&expanded.model);
-        let mut output = emit_program(&program);
+        let mut output = JsEmitOutput {
+            code: emit::emit_program(&program, Some(&expanded.model)),
+            diagnostics: program.diagnostics.clone(),
+        };
         let mut diagnostics = DiagnosticBag::new();
         diagnostics.extend(expanded.diagnostics);
         diagnostics.extend(output.diagnostics.into_vec());
@@ -52,5 +55,8 @@ pub fn compile_model(model: &SemanticModel) -> JsEmitOutput {
         return output;
     }
     let program = tsp_ir::lower_program(model);
-    emit_program(&program)
+    JsEmitOutput {
+        code: emit::emit_program(&program, Some(model)),
+        diagnostics: program.diagnostics.clone(),
+    }
 }

@@ -994,3 +994,299 @@ await main()
         "{\"count\":2.5,\"items\":[true,null]}\n{\n  \"count\": 2.5,\n  \"items\": [\n    true,\n    null\n  ]\n}\nobj:2\nsame\nrejected:Error:true\n"
     );
 }
+
+// ----------------------------------------------------------------------
+// Class static initialization, escaping, promises, and timers
+// ----------------------------------------------------------------------
+
+#[test]
+fn class_static_fields_initialize_after_module_globals() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+
+const x: Int = 7
+
+class C {
+  public static y: Int = x
+  public static a: Int = 1
+  public static readonly b: Int = C.a + 1
+  private static hidden: Int = 10
+  protected static guarded: Int = 20
+  static {
+    C.a = C.a + C.hidden + C.guarded
+  }
+}
+
+Console.info("y=" + C.y.toString())
+Console.info("a=" + C.a.toString())
+Console.info("b=" + C.b.toString())
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["y=7", "a=31", "b=2"]);
+}
+
+#[test]
+fn class_static_fields_and_blocks_keep_source_order() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+
+class C {
+  public static value: Int = 1
+  static {
+    this.value = this.value + 1
+  }
+  public static other: Int = this.value + 1
+}
+
+Console.info(C.value.toString())
+Console.info(C.other.toString())
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["2", "3"]);
+}
+
+#[test]
+fn class_static_field_can_read_an_imported_constant() {
+    let run = run_memory_project(
+        "/project/main.tsp",
+        &[
+            (
+                "/project/dep.tsp",
+                r#"
+export const importedBase: Int = 41
+"#,
+            ),
+            (
+                "/project/main.tsp",
+                r#"
+import { Console } from "std/process"
+import { importedBase } from "./dep"
+
+class Imported {
+  public static value: Int = importedBase + 1
+}
+
+Console.info(Imported.value.toString())
+"#,
+            ),
+        ],
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["42"]);
+}
+
+#[test]
+fn nul_escape_never_emits_a_legacy_octal_sequence() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+
+function describe(text: String): String {
+  return text.length.toString() + ":" + (text.charCodeAt(0) ?? -1).toString() + (text.length > 1 ? "," + (text.charCodeAt(1) ?? -1).toString() : "")
+}
+
+Console.info(describe("\u{0}"))
+Console.info(describe("\u0000"))
+Console.info(describe("\u00000"))
+Console.info(describe("\u00001"))
+Console.info(describe("\u00009"))
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec!["1:0", "1:0", "2:0,48", "2:0,49", "2:0,57"]
+    );
+}
+
+#[test]
+fn tsp_promise_combinators_do_not_mutate_the_host_promise() {
+    let code = compile_source(
+        r#"
+import { Console } from "std/process"
+import { Promise, SettleMode } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void, Error> {
+  const values: Int[] = await Promise.all([Promise.resolve(1), 2])
+  Console.info("all=" + values.join(","))
+  const first: Int = await Promise.race([Promise.resolve(7), Promise.resolve(9)])
+  Console.info("race=" + first.toString())
+  const anyValue: Int = await Promise.any([Promise.reject(new Error("nope")), Promise.resolve(5)])
+  Console.info("any=" + anyValue.toString())
+  const pending = Promise.withResolvers<Int>()
+  pending.resolve(11)
+  const resolved: Int = await pending.promise
+  Console.info("resolvers=" + resolved.toString())
+  const settled = await Promise.all([Promise.resolve(1), Promise.resolve(2)], SettleMode.AllSettled)
+  Console.info("settled=" + settled.length.toString())
+}
+
+await main()
+"#,
+    );
+    let module_path = unique_temp_path("promise-program", "mjs");
+    let driver_path = unique_temp_path("promise-driver", "mjs");
+    let module_name = module_path
+        .file_name()
+        .expect("module file name")
+        .to_string_lossy()
+        .into_owned();
+    fs::write(&module_path, code).expect("write generated promise module");
+    fs::write(
+        &driver_path,
+        format!(
+            "const originalAll = globalThis.Promise.all;\n\
+             const originalAny = globalThis.Promise.any;\n\
+             const originalWithResolvers = globalThis.Promise.withResolvers;\n\
+             await import(\"./{module_name}\");\n\
+             console.log(\"identity=\" + String(originalAll === globalThis.Promise.all && originalAny === globalThis.Promise.any && originalWithResolvers === globalThis.Promise.withResolvers));\n"
+        ),
+    )
+    .expect("write promise driver module");
+    let output = Command::new("node")
+        .arg(&driver_path)
+        .output()
+        .expect("execute node promise driver");
+    let _ = fs::remove_file(&module_path);
+    let _ = fs::remove_file(&driver_path);
+
+    let run = NodeRun {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec![
+            "all=1,2",
+            "race=7",
+            "any=5",
+            "resolvers=11",
+            "settled=2",
+            "identity=true"
+        ]
+    );
+}
+
+#[test]
+fn timer_interval_settles_pending_next_when_aborted() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Timer, AbortController, Promise } from "std/async"
+import { IteratorResult } from "std/collections"
+import { Error } from "std"
+
+function isDone(result: IteratorResult<Int, void>): Boolean {
+  return match (result) {
+    IteratorResult.Done(_) => true,
+    IteratorResult.Yield(_) => false
+  }
+}
+
+async function main(): Promise<void, Error> {
+  const active = new AbortController()
+  const iterator = Timer.interval(10000, active.signal).iterator()
+  const pending = iterator.next()
+  const watchdog = Timer.timeout(500, () => Console.info("watchdog"))
+  active.abort()
+  const result = await pending
+  watchdog.dispose()
+  Console.info("pending=" + isDone(result).toString())
+
+  const early = new AbortController()
+  early.abort()
+  const earlyResult = await Timer.interval(10000, early.signal).iterator().next()
+  Console.info("early=" + isDone(earlyResult).toString())
+}
+
+await main()
+"#,
+    );
+
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["pending=true", "early=true"]);
+}
+
+#[test]
+fn timer_sleep_removes_abort_listeners_after_completion_and_abort() {
+    let mut code = compile_source(
+        r#"
+import { Timer, AbortController, Promise, AbortSignal } from "std/async"
+import { Error } from "std"
+
+function wait(signal: AbortSignal): Promise<void, Error> {
+  return Timer.sleep(1, signal)
+}
+
+const placeholder = new AbortController()
+"#,
+    );
+    code.push_str(
+        r#"
+const listenerController = __tsp_abort_controller_constructor();
+for (let i = 0; i < 32; i++) {
+  await __tsp_std.Timer.sleep(0, listenerController.signal);
+}
+console.log("listeners=" + listenerController.signal._listeners.size);
+const abortController = __tsp_abort_controller_constructor();
+const aborted = __tsp_std.Timer.sleep(10000, abortController.signal).catch(() => "aborted");
+abortController.abort();
+console.log("abortListeners=" + abortController.signal._listeners.size);
+console.log("abort=" + (await aborted));
+"#,
+    );
+
+    let run = run_js(&code);
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec!["listeners=0", "abortListeners=0", "abort=aborted"]
+    );
+}
+
+#[test]
+fn int_count_rejects_non_integer_and_non_finite_values() {
+    let mut code = compile_source("const marker: Int = 1\n");
+    code.push_str(
+        r#"
+const invalid = [1.5, NaN, Infinity, -Infinity, "1.5", "1", true, 9007199254740992];
+for (const value of invalid) {
+  try {
+    __tsp_int_count(value, "value");
+    console.log("accepted:" + String(value));
+  } catch {
+    console.log("rejected:" + String(value));
+  }
+}
+console.log("valid=" + __tsp_int_count(3n, "value") + "," + __tsp_int_count(4, "value"));
+"#,
+    );
+
+    let run = run_js(&code);
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(
+        run.stdout_lines(),
+        vec![
+            "rejected:1.5",
+            "rejected:NaN",
+            "rejected:Infinity",
+            "rejected:-Infinity",
+            "rejected:1.5",
+            "rejected:1",
+            "rejected:true",
+            "rejected:9007199254740992",
+            "valid=3,4"
+        ]
+    );
+}

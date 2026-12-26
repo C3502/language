@@ -609,6 +609,11 @@ jobs:
       - name: Setup OpenHarmony SDK
         if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.ohos) }}
         uses: openharmony-rs/setup-ohos-sdk@v1.0
+        env:
+          # The action installs into $HOME/setup-ohos-sdk. The two OHOS
+          # matrix targets can share a self-hosted runner host, so give each
+          # target and run its own home instead of clobbering /home/runner.
+          HOME: ${{ runner.temp }}/ohos-sdk-home-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Configure OpenHarmony CLI linker
         if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.ohos) }}
@@ -793,6 +798,11 @@ jobs:
             target/${{ matrix.target }}/release/tsp-lsp${{ env.CLI_BINARY_SUFFIX }}
             target/${{ matrix.target }}/release/lib/${{ env.RUNTIME_LIBRARY_NAME }}
           if-no-files-found: error
+
+      - name: Clean up isolated OpenHarmony SDK home
+        if: ${{ always() && (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.ohos) }}
+        shell: bash
+        run: rm -rf "${{ runner.temp }}/ohos-sdk-home-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
   build-cli-universal:
     name: CLI universal-apple-darwin

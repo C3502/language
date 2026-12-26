@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use tsp_ir::ir::{ClassId, CoreProgram, CoreStmt, EnumId, FuncId, GlobalId, LocalId};
+use tsp_sema::SemanticModel;
 use tsp_sema::SymbolId;
 
 use crate::runtime::emit_runtime;
@@ -23,8 +24,8 @@ mod stmt;
 pub(crate) use self::names::{property_access, ProgramNames};
 
 /// Emits the complete ES module source for `program`.
-pub(crate) fn emit_program(program: &CoreProgram) -> String {
-    let mut emitter = JsEmitter::new(program);
+pub(crate) fn emit_program(program: &CoreProgram, model: Option<&SemanticModel>) -> String {
+    let mut emitter = JsEmitter::new(program, model);
     emitter.run();
     emitter.out
 }
@@ -40,6 +41,7 @@ pub(crate) struct MethodOwner {
 /// Mutable emission state shared by every emitter submodule.
 pub(crate) struct JsEmitter<'a> {
     pub(crate) program: &'a CoreProgram,
+    pub(crate) semantic: Option<&'a SemanticModel>,
     pub(crate) out: String,
     pub(crate) indent: usize,
     pub(crate) names: ProgramNames,
@@ -52,7 +54,7 @@ pub(crate) struct JsEmitter<'a> {
 }
 
 impl<'a> JsEmitter<'a> {
-    fn new(program: &'a CoreProgram) -> Self {
+    fn new(program: &'a CoreProgram, semantic: Option<&'a SemanticModel>) -> Self {
         let mut class_owned = HashSet::new();
         let mut method_owners = HashMap::new();
         for class in &program.classes {
@@ -92,6 +94,7 @@ impl<'a> JsEmitter<'a> {
 
         Self {
             program,
+            semantic,
             out: String::new(),
             indent: 0,
             names,
@@ -107,7 +110,7 @@ impl<'a> JsEmitter<'a> {
     fn run(&mut self) {
         emit_runtime(
             &mut self.out,
-            &features::RuntimeFeatures::analyze(self.program),
+            &features::RuntimeFeatures::analyze(self.program, self.semantic),
         );
         self.out.push('\n');
 

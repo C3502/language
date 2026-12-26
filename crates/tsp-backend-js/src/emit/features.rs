@@ -4,7 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use tsp_ir::{CoreBinaryOp, CoreExprKind, CoreProgram};
+use tsp_ir::{CoreBinaryOp, CoreExpr, CoreExprKind, CoreProgram};
+use tsp_sema::ty::{Type, TypeId};
+use tsp_sema::SemanticModel;
 
 use super::walk::visit_program_exprs;
 use crate::runtime::{Section, SECTIONS};
@@ -13,7 +15,7 @@ use crate::runtime::{Section, SECTIONS};
 pub(crate) struct RuntimeFeatures(BTreeSet<Section>);
 
 impl RuntimeFeatures {
-    pub(super) fn analyze(program: &CoreProgram) -> Self {
+    pub(super) fn analyze(program: &CoreProgram, model: Option<&SemanticModel>) -> Self {
         use Section::*;
 
         let mut features = Self::default();
@@ -48,10 +50,17 @@ impl RuntimeFeatures {
                 | CoreExprKind::MemberGet { object, .. }
                     if !matches!(object.kind, CoreExprKind::StdBuiltin { .. }) =>
                 {
-                    // The receiver may have flowed through an alias, an
-                    // interface, or an exported function called from JS.
-                    features.require(PrimitiveMembers);
-                    features.require(CollectionMembers);
+                    match receiver_category(model, object) {
+                        ReceiverKind::Class => features.require(Classes),
+                        ReceiverKind::Collection => features.require(CollectionMembers),
+                        ReceiverKind::Primitive => features.require(PrimitiveMembers),
+                        ReceiverKind::Dynamic => {
+                            // Aliases, interfaces, and exported values remain
+                            // dynamic; retain the conservative fallback.
+                            features.require(PrimitiveMembers);
+                            features.require(CollectionMembers);
+                        }
+                    }
                 }
                 CoreExprKind::Call { callee, .. }
                     if !matches!(
@@ -118,5 +127,62 @@ impl RuntimeFeatures {
 
     pub(crate) fn contains(&self, section: Section) -> bool {
         self.0.contains(&section)
+    }
+}
+
+enum ReceiverKind {
+    Class,
+    Collection,
+    Primitive,
+    Dynamic,
+}
+
+fn receiver_category(model: Option<&SemanticModel>, expr: &CoreExpr) -> ReceiverKind {
+    match &expr.kind {
+        CoreExprKind::ClassRef(_)
+        | CoreExprKind::New { .. }
+        | CoreExprKind::This
+        | CoreExprKind::Super => ReceiverKind::Class,
+        CoreExprKind::MakeArray(_) | CoreExprKind::MakeTuple { .. } => ReceiverKind::Collection,
+        CoreExprKind::Const(_) => ReceiverKind::Primitive,
+        _ => model.map_or(ReceiverKind::Dynamic, |model| classify_type(model, expr.ty)),
+    }
+}
+
+fn classify_type(model: &SemanticModel, ty: TypeId) -> ReceiverKind {
+    match model.types().get(ty) {
+        Type::Literal(_) => ReceiverKind::Primitive,
+        Type::Tuple { .. } => ReceiverKind::Collection,
+        Type::Nominal { symbol, .. } => {
+            let well_known = model.types().well_known();
+            if well_known.is_int(*symbol)
+                || well_known.is_float(*symbol)
+                || well_known.is_string(*symbol)
+                || well_known.is_boolean(*symbol)
+                || well_known.int_range(*symbol).is_some()
+                || well_known.float32 == Some(*symbol)
+            {
+                return ReceiverKind::Primitive;
+            }
+            if well_known.is_array(*symbol)
+                || well_known.is_readonly_array(*symbol)
+                || well_known.is_readonly_map(*symbol)
+                || well_known.is_readonly_set(*symbol)
+                || well_known.map == Some(*symbol)
+                || well_known.set == Some(*symbol)
+                || well_known.regexp == Some(*symbol)
+            {
+                return ReceiverKind::Collection;
+            }
+            let registry = model.registry();
+            if registry.class(*symbol).is_some()
+                || registry.interface(*symbol).is_some()
+                || registry.enumeration(*symbol).is_some()
+            {
+                return ReceiverKind::Class;
+            }
+            ReceiverKind::Dynamic
+        }
+        _ => ReceiverKind::Dynamic,
     }
 }

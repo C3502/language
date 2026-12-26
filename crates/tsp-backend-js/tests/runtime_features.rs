@@ -48,3 +48,31 @@ export const timestamp = (value: Int = Date.timestamp()): Int => value
     assert!(code.contains("function __tsp_enum("));
     assert!(!code.contains("__tsp_std.Json ="));
 }
+
+#[test]
+fn user_class_method_calls_do_not_pull_member_fallback_sections() {
+    let code = emit(
+        r#"
+import { Console } from "std/process"
+
+class Greeter {
+  greet(): String { return "hello" }
+}
+
+const greeter: Greeter = Greeter()
+Console.info(greeter.greet())
+"#,
+    );
+    assert!(code.contains("class Greeter"));
+    assert!(code.contains("__tsp_register_class("));
+    for absent in [
+        "function __tsp_bigint_member(",
+        "function __tsp_array_member(",
+        "function __tsp_mix64(",
+    ] {
+        assert!(
+            !code.contains(absent),
+            "class method call pulled unused runtime: {absent}"
+        );
+    }
+}

@@ -8,12 +8,12 @@
 
 use std::collections::HashSet;
 
-use tsp_ir::ir::{ClassId, CoreClass, CoreEnum, CoreExpr, CoreFunction, FuncId};
+use tsp_ir::ir::{ClassId, CoreClass, CoreEnum, CoreExpr, CoreFunction, CoreStmt, FuncId};
 use tsp_sema::SymbolId;
 
 use super::names::{computed_member_key, const_to_js, is_identifier, js_string_literal};
 use super::stmt::LocalScope;
-use super::walk::constructor_calls_super;
+use super::walk::{constructor_calls_super, expr_contains_await, stmts_contain_await};
 use super::JsEmitter;
 
 /// Emits registration metadata and constant/variant objects for every enum.
@@ -206,26 +206,6 @@ fn emit_class(emitter: &mut JsEmitter<'_>, class: &CoreClass) {
 
     emit_class_metadata(emitter, class);
 
-    for field in class.fields.iter().filter(|field| field.is_static) {
-        if let Some(default) = &field.default {
-            let key = computed_member_key(&field.name, false);
-            let default_text = emitter.emit_expr(default);
-            emitter.line(&format!("static {key} = {default_text};"));
-        }
-    }
-
-    for block in &class.static_blocks {
-        emitter.line("static {");
-        emitter.indent();
-        let scope = LocalScope::top_level(&emitter.names, Some(class.id));
-        emitter.push_scope(scope);
-        emitter.begin_body(block);
-        emitter.emit_stmts(block);
-        emitter.pop_scope();
-        emitter.dedent();
-        emitter.line("}");
-    }
-
     for method in &class.methods {
         if method.is_abstract {
             continue;
@@ -253,6 +233,138 @@ fn emit_class(emitter: &mut JsEmitter<'_>, class: &CoreClass) {
     emitter.line("}");
 
     emit_instance_field_initializers(emitter, class, &class_name);
+}
+
+/// Emits user static field initializers and static blocks from the owning
+/// module initializer.  Keeping these out of the class body avoids evaluating
+/// them while module globals are still in their temporal dead zone.
+fn emit_class_static_initializers(emitter: &mut JsEmitter<'_>, class: &CoreClass) {
+    let class_name = emitter.class_name(class.id);
+    let scope = LocalScope::top_level(&emitter.names, Some(class.id));
+    emitter.push_scope(scope);
+    let ordered = ordered_static_initializers(class);
+    for initializer in ordered {
+        match initializer {
+            StaticInitializer::Field { name, default } => {
+                let key = computed_member_key(&name, false);
+                let default_text = emitter.emit_expr(&default);
+                let function = if expr_contains_await(&default) {
+                    "async function"
+                } else {
+                    "function"
+                };
+                let await_prefix = if expr_contains_await(&default) {
+                    "await "
+                } else {
+                    ""
+                };
+                emitter.line(&format!(
+                    "{class_name}.{key} = {await_prefix}({function} () {{ return {default_text}; }}).call({class_name});"
+                ));
+            }
+            StaticInitializer::Block(block) => {
+                emitter.begin_body(&block);
+                if block.is_empty() {
+                    continue;
+                }
+                let is_async = stmts_contain_await(&block);
+                if is_async {
+                    emitter.line("(async function () {");
+                } else {
+                    emitter.line("(function () {");
+                }
+                emitter.indent();
+                emitter.emit_stmts(&block);
+                emitter.dedent();
+                let await_prefix = if is_async { "await " } else { "" };
+                emitter.line(&format!("{await_prefix}}}).call({class_name});"));
+            }
+        }
+    }
+    emitter.pop_scope();
+}
+
+#[derive(Clone)]
+enum StaticInitializer {
+    Field { name: String, default: CoreExpr },
+    Block(Vec<tsp_ir::ir::CoreStmt>),
+}
+
+/// Reconstructs source order for static fields and blocks from the spans
+/// carried by their lowered initializers. Core IR stores the two categories
+/// separately, but every non-empty initializer still retains its source start.
+fn ordered_static_initializers(class: &CoreClass) -> Vec<StaticInitializer> {
+    let mut result = Vec::new();
+    for field in class.fields.iter().filter(|field| field.is_static) {
+        if let Some(default) = &field.default {
+            result.push((
+                default.span.start,
+                StaticInitializer::Field {
+                    name: field.name.clone(),
+                    default: default.clone(),
+                },
+            ));
+        }
+    }
+    for block in &class.static_blocks {
+        if let Some(start) = block_start(block) {
+            result.push((start, StaticInitializer::Block(block.clone())));
+        }
+    }
+    result.sort_by_key(|(start, _)| *start);
+    result
+        .into_iter()
+        .map(|(_, initializer)| initializer)
+        .collect()
+}
+
+fn block_start(block: &[CoreStmt]) -> Option<u32> {
+    block.iter().filter_map(stmt_start).min()
+}
+
+fn stmt_start(stmt: &CoreStmt) -> Option<u32> {
+    match stmt {
+        CoreStmt::Let { init, .. } => init.as_ref().map(|expr| expr.span.start),
+        CoreStmt::Assign { value, .. } | CoreStmt::Expr(value) => Some(value.span.start),
+        CoreStmt::Block(stmts) => block_start(stmts),
+        CoreStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => [
+            Some(cond.span.start),
+            block_start(then_branch),
+            block_start(else_branch),
+        ]
+        .into_iter()
+        .flatten()
+        .min(),
+        CoreStmt::Loop {
+            cond, body, step, ..
+        } => cond
+            .as_ref()
+            .map(|expr| expr.span.start)
+            .into_iter()
+            .chain(block_start(body))
+            .chain(block_start(step))
+            .min(),
+        CoreStmt::Break(_) | CoreStmt::Continue(_) => None,
+        CoreStmt::Try {
+            body,
+            catch_body,
+            finally_body,
+            ..
+        } => [
+            block_start(body),
+            block_start(catch_body),
+            block_start(finally_body),
+        ]
+        .into_iter()
+        .flatten()
+        .min(),
+        CoreStmt::Return(value) => value.as_ref().map(|expr| expr.span.start),
+        CoreStmt::Trap { span, .. } => Some(span.start),
+    }
 }
 
 fn emit_class_metadata(emitter: &mut JsEmitter<'_>, class: &CoreClass) {
@@ -403,7 +515,16 @@ pub(crate) fn emit_modules(emitter: &mut JsEmitter<'_>) {
                 .global(*global_id)
                 .is_some_and(|global| global.init.is_some())
         });
-        if !has_global_initializers && module.init_stmts.is_empty() {
+        let has_class_initializers = module.classes.iter().any(|class_id| {
+            program.class(*class_id).is_some_and(|class| {
+                class
+                    .fields
+                    .iter()
+                    .any(|field| field.is_static && field.default.is_some())
+                    || !class.static_blocks.is_empty()
+            })
+        });
+        if !has_global_initializers && !has_class_initializers && module.init_stmts.is_empty() {
             continue;
         }
         let function_name = module_init_function_name(index);
@@ -420,6 +541,11 @@ pub(crate) fn emit_modules(emitter: &mut JsEmitter<'_>) {
                 let value = emitter.emit_expr(init);
                 let global_name = emitter.global_name(global.id);
                 emitter.line(&format!("{global_name} = {value};"));
+            }
+        }
+        for class_id in &module.classes {
+            if let Some(class) = program.class(*class_id) {
+                emit_class_static_initializers(emitter, class);
             }
         }
         emitter.emit_stmts(&module.init_stmts);

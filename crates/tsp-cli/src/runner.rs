@@ -6,9 +6,9 @@ use crate::diagnostics::report_native_error;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{ExitCode, ExitStatus, Stdio},
+    process::{Child, ExitCode, ExitStatus, Stdio},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tsp_backend_c::NativeOptions;
 
@@ -20,6 +20,7 @@ pub(crate) fn run_file(
     options: NativeOptions,
     compilation_target: tsp_sema::CompilationTarget,
 ) -> ExitCode {
+    interrupts::install();
     match target {
         "js" => {
             if let Err(code) = reject_native_flags_for_js(&options) {
@@ -30,6 +31,93 @@ pub(crate) fn run_file(
         "native" => run_native_file(path, options, compilation_target),
         other => {
             eprintln!("error: unsupported run target \"{other}\" (supported: js, native)");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Installs a minimal Unix interrupt handler which only records the signal.
+///
+/// Everything except an atomic store runs on the main thread, so temporary
+/// directory cleanup can use the normal RAII `Drop` implementation.
+#[cfg(unix)]
+mod interrupts {
+    use std::os::raw::c_int;
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::Once;
+
+    const SIGINT: c_int = 2;
+    const SIGTERM: c_int = 15;
+
+    static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
+    static INSTALL: Once = Once::new();
+
+    extern "C" {
+        fn signal(signum: c_int, handler: usize) -> usize;
+    }
+
+    extern "C" fn record_signal(signum: c_int) {
+        INTERRUPTED.store(signum, Ordering::SeqCst);
+    }
+
+    pub(super) fn install() {
+        INSTALL.call_once(|| {
+            let handler = record_signal as *const () as usize;
+            // SAFETY: `record_signal` only performs a lock-free atomic store,
+            // which is async-signal-safe, and the process runs one CLI command
+            // per invocation.
+            unsafe {
+                signal(SIGINT, handler);
+                signal(SIGTERM, handler);
+            }
+        });
+    }
+
+    pub(super) fn pending() -> Option<i32> {
+        match INTERRUPTED.load(Ordering::SeqCst) {
+            0 => None,
+            signum => Some(signum),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod interrupts {
+    pub(super) fn install() {}
+
+    pub(super) fn pending() -> Option<i32> {
+        None
+    }
+}
+
+enum ChildOutcome {
+    Exited(ExitStatus),
+    Interrupted(i32),
+}
+
+/// Waits for `child` while noticing a pending terminal signal. On Unix the
+/// signal only sets a flag; killing and reaping the child happens here on the
+/// main thread so the caller can drop [`TempRunDir`] normally.
+fn wait_for_child(child: &mut Child) -> std::io::Result<ChildOutcome> {
+    loop {
+        if let Some(signum) = interrupts::pending() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(ChildOutcome::Interrupted(signum));
+        }
+        match child.try_wait()? {
+            Some(status) => return Ok(ChildOutcome::Exited(status)),
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+fn outcome_to_exit_code(outcome: Result<ChildOutcome, std::io::Error>, label: &str) -> ExitCode {
+    match outcome {
+        Ok(ChildOutcome::Exited(status)) => exit_code_from_status(status),
+        Ok(ChildOutcome::Interrupted(signum)) => ExitCode::from(((128 + signum) & 0xff) as u8),
+        Err(error) => {
+            eprintln!("error: {label}: {error}");
             ExitCode::FAILURE
         }
     }
@@ -127,21 +215,23 @@ fn run_js_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitCode {
     }
 
     let node = node_command();
-    let status = std::process::Command::new(&node)
+    let mut child = match std::process::Command::new(&node)
         .arg(&temp_path)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status();
-    drop(temp_dir);
-
-    match status {
-        Ok(status) => exit_code_from_status(status),
+        .spawn()
+    {
+        Ok(child) => child,
         Err(error) => {
+            drop(temp_dir);
             eprintln!("error: failed to execute node (`{node}`): {error}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
-    }
+    };
+    let outcome = wait_for_child(&mut child);
+    drop(temp_dir);
+    outcome_to_exit_code(outcome, &format!("failed to execute node (`{node}`)"))
 }
 
 /// Compiles `path` to a temporary native executable, runs it with inherited
@@ -170,18 +260,20 @@ fn run_native_file(
         return ExitCode::FAILURE;
     }
 
-    let status = std::process::Command::new(&temp_path)
+    let mut child = match std::process::Command::new(&temp_path)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status();
-    drop(temp_dir);
-
-    match status {
-        Ok(status) => exit_code_from_status(status),
+        .spawn()
+    {
+        Ok(child) => child,
         Err(error) => {
+            drop(temp_dir);
             eprintln!("error: failed to execute native binary: {error}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
-    }
+    };
+    let outcome = wait_for_child(&mut child);
+    drop(temp_dir);
+    outcome_to_exit_code(outcome, "failed to execute native binary")
 }
