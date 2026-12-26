@@ -271,11 +271,16 @@ impl<'a> TypeChecker<'a> {
         &mut self,
         expr: &Expr,
         op: AssignOp,
-        left_ty: TypeId,
+        read_ty: TypeId,
+        write_ty: TypeId,
         right: &Expr,
     ) -> TypeId {
+        if read_ty == TypeId::ERROR || write_ty == TypeId::ERROR {
+            self.synth_expr(right);
+            return TypeId::ERROR;
+        }
         let binary = match op {
-            AssignOp::Assign => return left_ty,
+            AssignOp::Assign => return write_ty,
             AssignOp::AddAssign => BinaryOp::Add,
             AssignOp::SubtractAssign => BinaryOp::Subtract,
             AssignOp::MultiplyAssign => BinaryOp::Multiply,
@@ -295,18 +300,18 @@ impl<'a> TypeChecker<'a> {
         let right_expected = if matches!(binary, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) {
             Some(self.boolean_type())
         } else if matches!(binary, BinaryOp::NullishCoalescing) {
-            Some(self.strip_nullish(left_ty))
+            Some(self.strip_nullish(read_ty))
         } else {
-            Some(left_ty)
+            Some(read_ty)
         };
         let right_ty = self.check_expr(right, right_expected);
-        let result = self.eval_binary(expr, binary, left_ty, right_ty, Some(left_ty));
+        let result = self.eval_binary(expr, binary, read_ty, right_ty, Some(write_ty));
         if result != TypeId::ERROR
             && result != TypeId::UNKNOWN
-            && !self.is_assignable(result, left_ty)
+            && !self.is_assignable(result, write_ty)
         {
             let result_display = self.display(result);
-            let left_display = self.display(left_ty);
+            let left_display = self.display(write_ty);
             self.error(
                 "E3022",
                 format!(
@@ -316,7 +321,7 @@ impl<'a> TypeChecker<'a> {
             );
             return TypeId::ERROR;
         }
-        left_ty
+        write_ty
     }
 
     fn eval_binary(

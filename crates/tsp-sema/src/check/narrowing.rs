@@ -8,6 +8,8 @@
 
 use std::collections::HashMap;
 
+mod loop_effects;
+
 use tsp_syntax::ast::{
     BinaryOp, Expr, ExprKind, Literal, LiteralKind, Pattern, PatternKind, UnaryOp,
 };
@@ -15,7 +17,10 @@ use tsp_syntax::ast::{BlockStmt, Statement, StmtKind};
 
 use super::TypeChecker;
 use crate::symbol::SymbolId;
-use crate::ty::arena::{Type, TypeId};
+use crate::ty::arena::{LiteralTypeValue, Type, TypeId};
+use crate::ty::lower::{parse_float, parse_int, unescape_string};
+
+pub(crate) type Facts = HashMap<SymbolId, TypeId>;
 
 impl<'a> TypeChecker<'a> {
     /// Computes the facts that hold after a condition evaluates to true and
@@ -99,44 +104,11 @@ impl<'a> TypeChecker<'a> {
                 }
                 (then_facts, else_facts)
             }
-            ExprKind::Binary {
-                op: BinaryOp::LogicalAnd,
-                left,
-                right,
-            } => {
-                let (a_then, a_else) = self.condition_facts(left);
-                let before = self.narrowed_snapshot();
-                self.apply_narrowed(&a_then);
-                let (b_then, b_else) = self.condition_facts(right);
-                self.restore_narrowed(&before);
-                let mut then_facts = self.merge_guaranteed(&a_then, &b_then);
-                let first_false = a_else;
-                let second_false = self.merge_guaranteed(&a_then, &b_else);
-                let else_facts = self.merge_alternatives(&first_false, &second_false);
-                then_facts.retain(|_, ty| *ty != TypeId::NEVER);
-                (then_facts, else_facts)
-            }
-            ExprKind::Binary {
-                op: BinaryOp::LogicalOr,
-                left,
-                right,
-            } => {
-                let (a_then, a_else) = self.condition_facts(left);
-                let before = self.narrowed_snapshot();
-                self.apply_narrowed(&a_else);
-                let (b_then, b_else) = self.condition_facts(right);
-                self.restore_narrowed(&before);
-                let else_facts = self.merge_guaranteed(&a_else, &b_else);
-                let first_true = a_then;
-                let second_true = self.merge_guaranteed(&a_else, &b_then);
-                let then_facts = self.merge_alternatives(&first_true, &second_true);
-                (then_facts, else_facts)
-            }
             _ => (HashMap::new(), HashMap::new()),
         }
     }
 
-    fn merge_guaranteed(
+    pub(crate) fn merge_guaranteed(
         &mut self,
         first: &HashMap<SymbolId, TypeId>,
         second: &HashMap<SymbolId, TypeId>,
@@ -158,7 +130,7 @@ impl<'a> TypeChecker<'a> {
         result
     }
 
-    fn merge_alternatives(
+    pub(crate) fn merge_alternatives(
         &mut self,
         first: &HashMap<SymbolId, TypeId>,
         second: &HashMap<SymbolId, TypeId>,
@@ -327,34 +299,109 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    /// Removes a pattern's matched portion from the remaining union used by a
-    /// later `_` arm.  Only a pattern that definitely matches the arm without a
-    /// guard is subtracted.
-    pub(crate) fn subtract_pattern(&mut self, remaining: TypeId, pattern_ty: TypeId) -> TypeId {
+    /// Remove only union members covered in their entirety by unguarded
+    /// patterns. A literal matches one value, not its widened primitive type.
+    pub(crate) fn subtract_patterns(&mut self, remaining: TypeId, patterns: &[&Pattern]) -> TypeId {
         if remaining == TypeId::NEVER {
-            return TypeId::NEVER;
+            return remaining;
         }
-        let matched_ty = match self.arena().get(remaining).clone() {
-            Type::Union(members) => {
-                let original_count = members.len();
-                let kept: Vec<_> = members
-                    .into_iter()
-                    .filter(|member| !self.is_assignable(*member, pattern_ty))
-                    .collect();
-                if kept.len() == original_count {
-                    return remaining;
-                }
-                self.arena_mut().union(&kept)
-            }
-            _ => {
-                if self.is_assignable(remaining, pattern_ty) {
-                    TypeId::NEVER
-                } else {
-                    remaining
-                }
-            }
+        let members = match self.arena().get(remaining) {
+            Type::Union(members) => members.clone(),
+            _ => vec![remaining],
         };
-        matched_ty
+        let flat: Vec<_> = patterns
+            .iter()
+            .flat_map(|pattern| pattern_alternatives(pattern))
+            .collect();
+        let mut kept = Vec::new();
+        for ty in members {
+            if flat
+                .iter()
+                .any(|pattern| self.pattern_covers_type(pattern, ty))
+            {
+                continue;
+            }
+            if let Type::Nominal { symbol, .. } = self.arena().get(ty) {
+                if self.well_known().is_boolean(*symbol) {
+                    let mut remaining_bools = [false, true].into_iter().filter(|value| {
+                        !flat.iter().any(|pattern| matches!(&pattern.kind,
+                            PatternKind::Literal(Literal { kind: LiteralKind::Boolean(matched), .. }) if matched == value))
+                    });
+                    match (remaining_bools.next(), remaining_bools.next()) {
+                        (None, _) => continue,
+                        (Some(value), None) => {
+                            kept.push(
+                                self.arena_mut()
+                                    .intern(Type::Literal(LiteralTypeValue::Bool(value))),
+                            );
+                            continue;
+                        }
+                        _ => {}
+                    }
+                } else if let Some(info) = self.world.registry.enumeration(*symbol) {
+                    if info.is_tagged
+                        && !info.variants.is_empty()
+                        && info.variants.iter().all(|variant| {
+                            flat.iter().any(|pattern| {
+                                let PatternKind::Enum { args, .. } = &pattern.kind else {
+                                    return false;
+                                };
+                                self.analysis.value_refs.get(&(self.module, pattern.id))
+                                    == Some(&variant.symbol)
+                                    && args.as_ref().map_or(variant.payload.is_empty(), |args| {
+                                        args.len() == variant.payload.len()
+                                            && args.iter().all(|arg| {
+                                                pattern_alternatives(arg).iter().any(|p| {
+                                                    matches!(
+                                                        p.kind,
+                                                        PatternKind::Wildcard
+                                                            | PatternKind::Ident { .. }
+                                                    )
+                                                })
+                                            })
+                                    })
+                            })
+                        })
+                    {
+                        continue;
+                    }
+                }
+            }
+            kept.push(ty);
+        }
+        self.arena_mut().union(&kept)
+    }
+
+    fn pattern_covers_type(&mut self, pattern: &Pattern, ty: TypeId) -> bool {
+        match &pattern.kind {
+            PatternKind::Wildcard | PatternKind::Ident { .. } => true,
+            PatternKind::Type { ty: target, .. } => {
+                let target = self.lower_type(target);
+                !matches!(target, TypeId::ERROR | TypeId::UNKNOWN) && self.is_assignable(ty, target)
+            }
+            PatternKind::Literal(literal) => match (&literal.kind, self.arena().get(ty)) {
+                (LiteralKind::Null, Type::Null) | (LiteralKind::Undefined, Type::Undefined) => true,
+                (LiteralKind::Boolean(x), Type::Literal(LiteralTypeValue::Bool(y))) => x == y,
+                (LiteralKind::String(x), Type::Literal(LiteralTypeValue::String(y))) => {
+                    unescape_string(x) == *y
+                }
+                (LiteralKind::Int(x), Type::Literal(LiteralTypeValue::Int(y))) => {
+                    parse_int(false, x) == Some(*y)
+                }
+                (LiteralKind::Float(x), Type::Literal(value @ LiteralTypeValue::FloatBits(_))) => {
+                    parse_float(false, x).is_some_and(|x| LiteralTypeValue::float(x) == *value)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+fn pattern_alternatives(pattern: &Pattern) -> Vec<&Pattern> {
+    match &pattern.kind {
+        PatternKind::Or(patterns) => patterns.iter().flat_map(pattern_alternatives).collect(),
+        _ => vec![pattern],
     }
 }
 

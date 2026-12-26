@@ -62,25 +62,32 @@ impl Lowerer<'_> {
         node: NodeId,
         function: &FunctionDeclaration,
     ) {
-        let Some(name) = &function.name else {
-            return;
-        };
+        let name = function
+            .name
+            .as_ref()
+            .map_or("default", |name| name.name.as_str());
         let (overload_symbol, overload_index) =
             if let Some(found) = self.node_overloads.get(&(module, node)).copied() {
                 found
             } else {
-                let Some(symbol) = self.symbol_at_span(module, name.span) else {
+                let Some(symbol) = self.symbol_at_span(
+                    module,
+                    function
+                        .name
+                        .as_ref()
+                        .map_or(function.span, |name| name.span),
+                ) else {
                     return;
                 };
                 (symbol, 0)
             };
         let total = self.model.symbols().symbol(overload_symbol).overloads.len();
         let mangled = if total > 1 {
-            format!("{}${}", name.name, overload_index)
+            format!("{name}${overload_index}")
         } else {
-            name.name.clone()
+            name.to_string()
         };
-        let func = self.alloc_function(name.name.clone(), mangled, function.span);
+        let func = self.alloc_function(name.to_string(), mangled, function.span);
         {
             let core = &mut self.program.functions[func.0 as usize];
             core.symbol = Some(overload_symbol);
@@ -105,8 +112,16 @@ impl Lowerer<'_> {
             .collect();
         for module in &modules {
             for item in &module.ast.items {
-                if let ModuleItem::Statement(statement) = item {
-                    self.collect_global_statement(module.id, statement);
+                match item {
+                    ModuleItem::Statement(statement) => {
+                        self.collect_global_statement(module.id, statement)
+                    }
+                    ModuleItem::ExportDefault(default) => {
+                        if let Some(symbol) = self.symbol_at_span(module.id, default.span) {
+                            self.collect_global(module.id, symbol, "default", VariableKind::Const);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -141,26 +156,7 @@ impl Lowerer<'_> {
                 let Some(symbol) = self.symbol_at_span(module, name.span) else {
                     return;
                 };
-                if self.global_ids.contains_key(&symbol) {
-                    return;
-                }
-                let id = GlobalId(self.next_global);
-                self.next_global += 1;
-                let ty = self.model.type_of_symbol(symbol).unwrap_or(TypeId::UNKNOWN);
-                self.global_ids.insert(symbol, id);
-                self.global_by_name.insert(name.name.clone(), id);
-                self.program.globals.push(CoreGlobal {
-                    id,
-                    symbol,
-                    module,
-                    name: name.name.clone(),
-                    mutable: matches!(kind, VariableKind::Let),
-                    ty,
-                    init: None,
-                });
-                if let Some(index) = self.module_index(module) {
-                    self.program.modules[index].globals.push(id);
-                }
+                self.collect_global(module, symbol, &name.name, kind);
             }
             BindingPattern::Array { elements, rest, .. } => {
                 for element in elements.iter().flatten() {
@@ -173,68 +169,106 @@ impl Lowerer<'_> {
         }
     }
 
-    pub(crate) fn materialize_default_methods(&mut self) {
-        let class_ids: Vec<ClassId> = self.program.classes.iter().map(|class| class.id).collect();
-        for class_id in class_ids {
-            let Some(core) = self.program.class(class_id).cloned() else {
-                continue;
-            };
-            let own_methods: HashSet<String> = core
-                .methods
-                .iter()
-                .filter(|method| !method.is_static)
-                .map(|method| method.name.clone())
-                .collect();
-            let base_methods: HashSet<String> = core
-                .base
-                .and_then(|base| self.program.class(base))
-                .map(|base| {
-                    base.methods
-                        .iter()
-                        .chain(base.default_methods.iter())
-                        .map(|method| method.name.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let mut visited_interfaces = HashSet::new();
-            let mut queue: Vec<SymbolId> = core.interfaces.clone();
-            let mut defaults = Vec::new();
-            let mut seen_names = HashSet::new();
-            while let Some(interface) = queue.pop() {
-                if !visited_interfaces.insert(interface) {
-                    continue;
-                }
-                if let Some(entries) = self.interface_defaults.get(&interface).cloned() {
-                    for (name, _ordinal, func) in entries {
-                        if own_methods.contains(&name)
-                            || base_methods.contains(&name)
-                            || !seen_names.insert(name.clone())
-                        {
-                            continue;
-                        }
-                        defaults.push(CoreMethod {
-                            func,
-                            name,
-                            is_static: false,
-                            is_abstract: false,
-                            dispatch: Vec::new(),
-                        });
-                    }
-                }
-                if let Some(extends) = self.interface_extends.get(&interface) {
-                    queue.extend(extends.iter().copied());
-                }
-            }
-            if !defaults.is_empty() {
-                if let Some(class) = self.program.classes.get_mut(class_id.0 as usize) {
-                    class.default_methods = defaults;
-                }
-            }
+    fn collect_global(
+        &mut self,
+        module: ModuleId,
+        symbol: SymbolId,
+        name: &str,
+        kind: VariableKind,
+    ) {
+        if self.global_ids.contains_key(&symbol) {
+            return;
+        }
+        let id = GlobalId(self.next_global);
+        self.next_global += 1;
+        let ty = self.model.type_of_symbol(symbol).unwrap_or(TypeId::UNKNOWN);
+        self.global_ids.insert(symbol, id);
+        self.global_by_name.insert(name.to_string(), id);
+        self.program.globals.push(CoreGlobal {
+            id,
+            symbol,
+            module,
+            name: name.to_string(),
+            mutable: matches!(kind, VariableKind::Let),
+            ty,
+            init: None,
+        });
+        if let Some(index) = self.module_index(module) {
+            self.program.modules[index].globals.push(id);
         }
     }
 
-    // ------------------------------------------------------------------
-    // Body lowering
-    // ------------------------------------------------------------------
+    pub(crate) fn materialize_default_methods(&mut self) {
+        let class_ids: Vec<ClassId> = self.program.classes.iter().map(|class| class.id).collect();
+        let mut done = HashSet::new();
+        for class in class_ids {
+            self.materialize_class_defaults(class, &mut done);
+        }
+    }
+
+    fn materialize_class_defaults(&mut self, class_id: ClassId, done: &mut HashSet<ClassId>) {
+        if !done.insert(class_id) {
+            return;
+        }
+        let Some(core) = self.program.class(class_id).cloned() else {
+            return;
+        };
+        if let Some(base) = core.base {
+            self.materialize_class_defaults(base, done);
+        }
+        let method_key = |method: &CoreMethod| {
+            let shape: Vec<_> = self
+                .program
+                .function(method.func)
+                .into_iter()
+                .flat_map(|func| &func.params)
+                .map(|param| {
+                    (
+                        self.param_dispatch(param),
+                        param.is_optional || param.default.is_some(),
+                        param.is_rest,
+                    )
+                })
+                .collect();
+            (method.name.clone(), shape)
+        };
+        let mut supplied = HashSet::new();
+        let mut ancestor = Some(class_id);
+        let mut visited_classes = HashSet::new();
+        while let Some(id) = ancestor.filter(|id| visited_classes.insert(*id)) {
+            let Some(class) = self.program.class(id) else {
+                break;
+            };
+            supplied.extend(
+                class
+                    .methods
+                    .iter()
+                    .chain(&class.default_methods)
+                    .filter(|method| !method.is_static && !method.is_abstract)
+                    .map(method_key),
+            );
+            ancestor = class.base;
+        }
+
+        let mut defaults = Vec::new();
+        for interface in &core.interfaces {
+            if let Some(entries) = self.interface_defaults.get(interface) {
+                for (name, _, func) in entries {
+                    let mut method = CoreMethod {
+                        func: *func,
+                        name: name.clone(),
+                        is_static: false,
+                        is_abstract: false,
+                        dispatch: Vec::new(),
+                    };
+                    let key = method_key(&method);
+                    if supplied.insert(key.clone()) {
+                        method.dispatch = key.1.into_iter().map(|(ty, _, _)| ty).collect();
+                        defaults.push(method);
+                    }
+                }
+            }
+        }
+        self.program.classes[class_id.0 as usize].default_methods = defaults;
+    }
 }

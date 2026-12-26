@@ -12,16 +12,21 @@ use super::{
 };
 
 impl<'a> TypeChecker<'a> {
-    pub(super) fn resolve_callee(&mut self, callee: &Expr, is_new: bool) -> CalleeResolution {
+    pub(super) fn resolve_callee(
+        &mut self,
+        callee: &Expr,
+        is_new: bool,
+        optional_call: bool,
+    ) -> CalleeResolution {
         match &callee.kind {
-            ExprKind::Paren(inner) => self.resolve_callee(inner, is_new),
+            ExprKind::Paren(inner) => self.resolve_callee(inner, is_new, optional_call),
             ExprKind::Ident(ident) => {
                 let label = ident.name.clone();
-                let lookup = self.resolve_ident_callee(callee, ident, is_new);
+                let lookup = self.resolve_ident_callee(callee, ident, is_new, optional_call);
                 CalleeResolution {
                     lookup,
                     optional_result: false,
-                    is_super: false,
+                    is_super_constructor: false,
                     label,
                 }
             }
@@ -30,7 +35,7 @@ impl<'a> TypeChecker<'a> {
                 CalleeResolution {
                     lookup,
                     optional_result: false,
-                    is_super: true,
+                    is_super_constructor: true,
                     label: "super".to_string(),
                 }
             }
@@ -38,9 +43,21 @@ impl<'a> TypeChecker<'a> {
                 object,
                 property,
                 optional,
-            } => self.resolve_member_callee(callee, object, property, *optional, is_new),
+            } => self.resolve_member_callee(
+                callee,
+                object,
+                property,
+                *optional,
+                is_new,
+                optional_call,
+            ),
             _ => {
                 let ty = self.synth_expr(callee);
+                let ty = if optional_call {
+                    self.strip_nullish(ty)
+                } else {
+                    ty
+                };
                 let lookup = self.candidates_from_value_type(ty, is_new, callee.span);
                 let label = if ty == TypeId::UNKNOWN {
                     "expression".to_string()
@@ -50,29 +67,45 @@ impl<'a> TypeChecker<'a> {
                 CalleeResolution {
                     lookup,
                     optional_result: false,
-                    is_super: false,
+                    is_super_constructor: false,
                     label,
                 }
             }
         }
     }
 
-    pub(super) fn resolve_ident_callee(
+    fn resolve_ident_callee(
         &mut self,
         callee: &Expr,
         ident: &Ident,
         is_new: bool,
+        optional_call: bool,
     ) -> CalleeLookup {
-        if let Some(symbol) = self.resolve_ident_symbol(callee.id, ident) {
-            if let Some(binding) = self.local_by_symbol(symbol) {
-                return self.candidates_from_value_type(binding.ty, is_new, callee.span);
-            }
-            return self.callee_from_symbol(symbol, is_new, callee.span);
+        let symbol = self.resolve_ident_symbol(callee.id, ident);
+        let local = if let Some(symbol) = symbol {
+            self.local_by_symbol(symbol)
+        } else {
+            self.lookup_local(&ident.name)
+        };
+        if local.is_some()
+            || symbol.is_some_and(|symbol| {
+                matches!(
+                    self.analysis.symbols.symbol(symbol).kind,
+                    SymbolKind::Variable(_) | SymbolKind::Parameter
+                )
+            })
+        {
+            let ty = self.synth_expr(callee);
+            let ty = if optional_call {
+                self.strip_nullish(ty)
+            } else {
+                ty
+            };
+            return self.candidates_from_value_type(ty, is_new, callee.span);
         }
-        if let Some(binding) = self.lookup_local(&ident.name) {
-            return self.candidates_from_value_type(binding.ty, is_new, callee.span);
-        }
-        CalleeLookup::Unknown
+        symbol.map_or(CalleeLookup::Unknown, |symbol| {
+            self.callee_from_symbol(symbol, is_new, callee.span)
+        })
     }
 
     pub(super) fn callee_from_symbol(
@@ -134,13 +167,14 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    pub(super) fn resolve_member_callee(
+    fn resolve_member_callee(
         &mut self,
         callee: &Expr,
         object: &Expr,
         property: &Ident,
         optional: bool,
         is_new: bool,
+        optional_call: bool,
     ) -> CalleeResolution {
         let label = property.name.clone();
         let namespace_symbol = self.resolve_namespace_member(callee, object, property);
@@ -151,7 +185,7 @@ impl<'a> TypeChecker<'a> {
                         return CalleeResolution {
                             lookup,
                             optional_result: false,
-                            is_super: false,
+                            is_super_constructor: false,
                             label,
                         };
                     }
@@ -202,7 +236,7 @@ impl<'a> TypeChecker<'a> {
                             return CalleeResolution {
                                 lookup: CalleeLookup::Candidates(vec![candidate]),
                                 optional_result: false,
-                                is_super: false,
+                                is_super_constructor: false,
                                 label,
                             };
                         }
@@ -213,74 +247,75 @@ impl<'a> TypeChecker<'a> {
                     return CalleeResolution {
                         lookup,
                         optional_result: false,
-                        is_super: false,
+                        is_super_constructor: false,
                         label,
                     };
                 }
             }
         }
 
-        let (receiver_ty, optional_result, is_super) = if matches!(object.kind, ExprKind::Super) {
-            let Some(context) = self.classes.last().cloned() else {
-                self.error(
-                    "E3051",
-                    "`super` is only available inside a derived class member",
-                    object.span,
-                );
-                return CalleeResolution {
-                    lookup: CalleeLookup::Rejected,
-                    optional_result: false,
-                    is_super: false,
-                    label,
+        let (receiver_ty, optional_result, is_super_member) =
+            if matches!(object.kind, ExprKind::Super) {
+                let Some(context) = self.classes.last().cloned() else {
+                    self.error(
+                        "E3051",
+                        "`super` is only available inside a derived class member",
+                        object.span,
+                    );
+                    return CalleeResolution {
+                        lookup: CalleeLookup::Rejected,
+                        optional_result: false,
+                        is_super_constructor: false,
+                        label,
+                    };
                 };
-            };
-            let Some(super_type) = context.super_type else {
-                self.error(
-                    "E3051",
-                    "`super` is only available inside a derived class member",
-                    object.span,
-                );
-                return CalleeResolution {
-                    lookup: CalleeLookup::Rejected,
-                    optional_result: false,
-                    is_super: false,
-                    label,
+                let Some(super_type) = context.super_type else {
+                    self.error(
+                        "E3051",
+                        "`super` is only available inside a derived class member",
+                        object.span,
+                    );
+                    return CalleeResolution {
+                        lookup: CalleeLookup::Rejected,
+                        optional_result: false,
+                        is_super_constructor: false,
+                        label,
+                    };
                 };
-            };
-            (super_type, false, true)
-        } else {
-            let mut object_ty = self.synth_expr(object);
-            let mut nullable_result = false;
-            if optional {
-                let stripped = self.strip_nullish(object_ty);
-                nullable_result = stripped != object_ty;
-                object_ty = stripped;
-            } else if self.is_nullish_union(object_ty) {
-                let display = self.display(object_ty);
-                self.error(
-                    "E3043",
-                    format!(
+                (super_type, false, true)
+            } else {
+                let mut object_ty = self.synth_expr(object);
+                let mut nullable_result = false;
+                if optional {
+                    let stripped = self.strip_nullish(object_ty);
+                    nullable_result = stripped != object_ty;
+                    object_ty = stripped;
+                } else if self.is_nullish_union(object_ty) {
+                    let display = self.display(object_ty);
+                    self.error(
+                        "E3043",
+                        format!(
                         "object of type `{display}` may be null or undefined; use optional chaining"
                     ),
-                    object.span,
-                );
-                return CalleeResolution {
-                    lookup: CalleeLookup::Rejected,
-                    optional_result: false,
-                    is_super: false,
-                    label,
-                };
-            }
-            if object_ty == TypeId::ERROR || object_ty == TypeId::UNKNOWN {
-                return CalleeResolution {
-                    lookup: CalleeLookup::Unknown,
-                    optional_result: nullable_result,
-                    is_super: false,
-                    label,
-                };
-            }
-            (object_ty, nullable_result, false)
-        };
+                        object.span,
+                    );
+                    return CalleeResolution {
+                        lookup: CalleeLookup::Rejected,
+                        optional_result: false,
+                        is_super_constructor: false,
+                        label,
+                    };
+                }
+                if object_ty == TypeId::ERROR || object_ty == TypeId::UNKNOWN {
+                    return CalleeResolution {
+                        lookup: CalleeLookup::Unknown,
+                        optional_result: nullable_result,
+                        is_super_constructor: false,
+                        label,
+                    };
+                }
+                (object_ty, nullable_result, false)
+            };
 
         let static_access = matches!(
             self.arena().get(receiver_ty),
@@ -299,7 +334,7 @@ impl<'a> TypeChecker<'a> {
             return CalleeResolution {
                 lookup: CalleeLookup::Rejected,
                 optional_result,
-                is_super,
+                is_super_constructor: false,
                 label,
             };
         };
@@ -307,12 +342,12 @@ impl<'a> TypeChecker<'a> {
             found.owner,
             found.sig.access,
             property.span,
-            (!is_super).then_some(receiver_ty),
+            (!is_super_member).then_some(receiver_ty),
         ) {
             return CalleeResolution {
                 lookup: CalleeLookup::Rejected,
                 optional_result,
-                is_super,
+                is_super_constructor: false,
                 label,
             };
         }
@@ -325,11 +360,17 @@ impl<'a> TypeChecker<'a> {
             static_access,
         );
         if candidates.is_empty() {
-            let lookup = self.candidates_from_value_type(found.ty, is_new, callee.span);
+            let ty = found.sig.read_ty.unwrap_or(TypeId::ERROR);
+            let ty = if optional_call {
+                self.strip_nullish(ty)
+            } else {
+                ty
+            };
+            let lookup = self.candidates_from_value_type(ty, is_new, callee.span);
             return CalleeResolution {
                 lookup,
                 optional_result,
-                is_super,
+                is_super_constructor: false,
                 label,
             };
         }
@@ -337,7 +378,7 @@ impl<'a> TypeChecker<'a> {
         CalleeResolution {
             lookup: CalleeLookup::Candidates(candidates),
             optional_result,
-            is_super,
+            is_super_constructor: false,
             label,
         }
     }

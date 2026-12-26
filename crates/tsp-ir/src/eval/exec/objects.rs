@@ -5,7 +5,7 @@
 
 use super::helpers::*;
 use super::*;
-use crate::ir::{CoreClass, DispatchType};
+use crate::ir::DispatchType;
 
 impl Evaluator<'_> {
     // ------------------------------------------------------------------
@@ -105,7 +105,7 @@ impl Evaluator<'_> {
         let required = core
             .params
             .iter()
-            .filter(|param| !param.is_rest && param.default.is_none())
+            .filter(|param| !param.is_rest && !param.is_optional && param.default.is_none())
             .count();
         let total = core.params.len();
         arg_count >= required && (has_rest || arg_count <= total)
@@ -136,12 +136,9 @@ impl Evaluator<'_> {
         is_static: bool,
         arg_count: usize,
     ) -> Option<FuncId> {
-        self.find_method_with_args(
-            class,
-            name,
-            is_static,
-            &vec![RuntimeValue::Undefined; arg_count],
-        )
+        self.lookup_method(class, name, is_static, |func| {
+            self.arity_matches(func, arg_count)
+        })
     }
 
     pub(super) fn find_method_with_args(
@@ -151,71 +148,122 @@ impl Evaluator<'_> {
         is_static: bool,
         args: &[RuntimeValue],
     ) -> Option<FuncId> {
-        // Start at `class`; the caller passes a base class for `super` calls.
-        for id in self.class_chain(class) {
-            let Some(core) = self.program.class(id) else {
-                continue;
-            };
-            if let Some(func) = core
-                .methods
-                .iter()
-                .filter(|method| method.name == name && method.is_static == is_static)
-                .map(|method| method.func)
-                .find(|func| {
-                    self.arity_matches(*func, args.len())
-                        && self.method_dispatch_matches(core, *func, args)
-                })
-            {
-                return Some(func);
-            }
-            if !is_static {
-                if let Some(func) = core
-                    .default_methods
-                    .iter()
-                    .filter(|method| method.name == name)
-                    .map(|method| method.func)
-                    .find(|func| {
-                        self.arity_matches(*func, args.len())
-                            && self.method_dispatch_matches(core, *func, args)
-                    })
-                {
-                    return Some(func);
-                }
-            }
-        }
-        None
+        self.lookup_method_entry(class, name, is_static, |method| {
+            self.arity_matches(method.func, args.len())
+                && self.method_dispatch_matches(method, args)
+        })
+    }
+
+    fn lookup_method(
+        &self,
+        class: ClassId,
+        name: &str,
+        is_static: bool,
+        matches: impl Fn(FuncId) -> bool,
+    ) -> Option<FuncId> {
+        self.lookup_method_entry(class, name, is_static, |method| matches(method.func))
+    }
+
+    fn lookup_method_entry(
+        &self,
+        class: ClassId,
+        name: &str,
+        is_static: bool,
+        matches: impl Fn(&crate::ir::CoreMethod) -> bool,
+    ) -> Option<FuncId> {
+        let chain = self.class_chain(class);
+        // Concrete implementations take priority over interface defaults;
+        // each search includes all ancestors, starting at the lexical base for super.
+        let classes = || chain.iter().filter_map(|id| self.program.class(*id));
+        let suitable = |method: &&crate::ir::CoreMethod| {
+            method.name == name
+                && method.is_static == is_static
+                && !method.is_abstract
+                && matches(method)
+        };
+        classes()
+            .flat_map(|core| &core.methods)
+            .find(suitable)
+            .or_else(|| {
+                classes()
+                    .flat_map(|core| &core.default_methods)
+                    .find(suitable)
+            })
+            .map(|method| method.func)
     }
 
     fn method_dispatch_matches(
         &self,
-        class: &CoreClass,
-        func: FuncId,
+        method: &crate::ir::CoreMethod,
         args: &[RuntimeValue],
     ) -> bool {
-        let Some(method) = class
-            .methods
-            .iter()
-            .chain(&class.default_methods)
-            .find(|method| method.func == func)
-        else {
+        let Some(function) = self.program.function(method.func) else {
             return true;
         };
-        method.dispatch.is_empty()
-            || method.dispatch.len() != args.len()
-            || method.dispatch.iter().zip(args).all(|(expected, actual)| {
-                matches!(expected, DispatchType::Any)
-                    || matches!(
-                        (expected, actual),
-                        (DispatchType::Int, RuntimeValue::Int(_))
-                            | (DispatchType::Float, RuntimeValue::Float(_))
-                            | (DispatchType::String, RuntimeValue::String(_))
-                            | (DispatchType::Boolean, RuntimeValue::Bool(_))
-                            | (
-                                DispatchType::Nullish,
-                                RuntimeValue::Null | RuntimeValue::Undefined
-                            )
-                    )
-            })
+        if method.dispatch.is_empty() {
+            return true;
+        }
+        for (index, (param, descriptor)) in function.params.iter().zip(&method.dispatch).enumerate()
+        {
+            if param.is_rest {
+                return args[index.min(args.len())..]
+                    .iter()
+                    .all(|arg| self.dispatch_matches(arg, descriptor));
+            }
+            if let Some(arg) = args.get(index) {
+                if matches!(arg, RuntimeValue::Undefined)
+                    && (param.is_optional || param.default.is_some())
+                {
+                    continue;
+                }
+                if !self.dispatch_matches(arg, descriptor) {
+                    return false;
+                }
+            } else if !param.is_optional && param.default.is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn dispatch_matches(&self, value: &RuntimeValue, descriptor: &DispatchType) -> bool {
+        match descriptor {
+            DispatchType::Any => true,
+            DispatchType::Int => matches!(value, RuntimeValue::Int(_)),
+            DispatchType::Float => matches!(value, RuntimeValue::Float(_)),
+            DispatchType::String => matches!(value, RuntimeValue::String(_)),
+            DispatchType::Boolean => matches!(value, RuntimeValue::Bool(_)),
+            DispatchType::Nullish => value.is_nullish(),
+            DispatchType::Class(expected) => {
+                !value.is_class_ref()
+                    && value
+                        .as_object()
+                        .and_then(|handle| handle.borrow().class)
+                        .is_some_and(|actual| self.class_chain(actual).contains(expected))
+            }
+            DispatchType::Interface(symbol) => {
+                !value.is_class_ref()
+                    && value
+                        .as_object()
+                        .and_then(|handle| handle.borrow().class)
+                        .is_some_and(|actual| {
+                            self.class_chain(actual).into_iter().any(|id| {
+                                self.program
+                                    .class(id)
+                                    .is_some_and(|core| core.interfaces.contains(symbol))
+                            })
+                        })
+            }
+            DispatchType::Enum(expected) => {
+                matches!(value, RuntimeValue::Enum { enum_id, .. } if enum_id == expected)
+            }
+            DispatchType::Union(members) => members
+                .iter()
+                .any(|member| self.dispatch_matches(value, member)),
+            DispatchType::Intersection(members) => members
+                .iter()
+                .all(|member| self.dispatch_matches(value, member)),
+        }
     }
 
     pub(super) fn call_instance_method(
@@ -274,11 +322,14 @@ impl Evaluator<'_> {
         Some(value)
     }
 
-    pub(super) fn super_value(&self, this: &RuntimeValue) -> RuntimeValue {
+    pub(super) fn super_value(&self, this: &RuntimeValue, owner: Option<ClassId>) -> RuntimeValue {
         let Some(class) = this.as_object().and_then(|handle| handle.borrow().class) else {
             return this.clone();
         };
-        let base = self.program.class(class).and_then(|core| core.base);
+        let base = self
+            .program
+            .class(owner.unwrap_or(class))
+            .and_then(|core| core.base);
         RuntimeValue::with_internal(
             None,
             InternalState::Super {

@@ -228,7 +228,18 @@ impl Evaluator<'_> {
         if optional && receiver.is_nullish() {
             return Ok(RuntimeValue::Undefined);
         }
-        if let Some(InternalState::Super { receiver, .. }) = receiver.internal_state() {
+        if let Some(InternalState::Super { receiver, class }) = receiver.internal_state() {
+            if let Some(class) = class {
+                let getter = format!("get_{member}");
+                if let Some(func) = self.find_method(class, &getter, receiver.is_class_ref(), 0) {
+                    return self.invoke_closure(func, Vec::new(), Vec::new(), receiver);
+                }
+                if receiver.is_class_ref() {
+                    return Ok(self
+                        .static_field(class, member)
+                        .unwrap_or(RuntimeValue::Undefined));
+                }
+            }
             return Ok(receiver
                 .get_field(member)
                 .unwrap_or(RuntimeValue::Undefined));

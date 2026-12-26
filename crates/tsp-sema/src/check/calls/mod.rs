@@ -162,6 +162,8 @@ enum CalleeLookup {
     Rejected,
     NotCallable(TypeId),
     Candidates(Vec<Candidate>),
+    /// Every group must accept the call; overloads within a group are alternatives.
+    Union(Vec<Vec<Candidate>>),
 }
 
 /// The full result of callee resolution.
@@ -169,7 +171,7 @@ enum CalleeLookup {
 struct CalleeResolution {
     lookup: CalleeLookup,
     optional_result: bool,
-    is_super: bool,
+    is_super_constructor: bool,
     label: String,
 }
 
@@ -222,7 +224,20 @@ struct CallCompletion<'a> {
     subst: HashMap<SymbolId, TypeId>,
     optional_result: bool,
     is_optional: bool,
-    is_super: bool,
+    is_super_constructor: bool,
+}
+
+struct SelectedCall<'a> {
+    expr: &'a Expr,
+    candidate: Candidate,
+    outcome: MatchOutcome,
+    args: &'a [Argument],
+    trailing_closure: Option<&'a BlockStmt>,
+    infos: &'a [ArgInfo],
+    prepared: &'a [bool],
+    optional_result: bool,
+    is_optional: bool,
+    is_super_constructor: bool,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -238,12 +253,11 @@ impl<'a> TypeChecker<'a> {
             trailing_closure,
             expected,
         } = site;
-        let resolution = self.resolve_callee(callee, is_new);
-        let infos = self.prepare_arguments(args, trailing_closure);
+        let resolution = self.resolve_callee(callee, is_new, is_optional);
         let CalleeResolution {
             lookup,
             optional_result,
-            is_super,
+            is_super_constructor,
             label,
         } = resolution;
         let candidates = match lookup {
@@ -260,7 +274,8 @@ impl<'a> TypeChecker<'a> {
                 self.check_arguments_untyped(args, trailing_closure);
                 return TypeId::ERROR;
             }
-            CalleeLookup::Candidates(candidates) => candidates,
+            CalleeLookup::Candidates(candidates) => vec![candidates],
+            CalleeLookup::Union(groups) => groups,
         };
         if candidates.is_empty() {
             self.report_not_callable(TypeId::UNKNOWN, is_new, expr.span);
@@ -269,29 +284,102 @@ impl<'a> TypeChecker<'a> {
         }
 
         let explicit = self.lower_type_arguments(type_args);
-        let Some((candidate, outcome)) = self.select_candidate(CandidateSelection {
-            candidates: &candidates,
-            infos: &infos,
-            explicit_type_args: &explicit,
-            args,
-            expected,
-            span: expr.span,
-            label: &label,
-        }) else {
-            self.check_arguments_untyped(args, trailing_closure);
-            return TypeId::ERROR;
-        };
-
-        if is_new && !candidate.is_constructor {
-            self.error(
-                "E3047",
-                format!("`{label}` is not a constructor"),
-                expr.span,
-            );
-            self.check_arguments_untyped(args, trailing_closure);
-            return TypeId::ERROR;
+        let single = (candidates.len() == 1 && candidates[0].len() == 1).then(|| &candidates[0][0]);
+        let (infos, prepared) = self.prepare_arguments(args, trailing_closure, single);
+        let mut selected = Vec::new();
+        for group in &candidates {
+            let Some((candidate, outcome)) = self.select_candidate(CandidateSelection {
+                candidates: group,
+                infos: &infos,
+                explicit_type_args: &explicit,
+                args,
+                expected,
+                span: expr.span,
+                label: &label,
+            }) else {
+                self.finish_untyped_arguments(args, &prepared, trailing_closure);
+                return TypeId::ERROR;
+            };
+            if is_new && !candidate.is_constructor {
+                self.error(
+                    "E3047",
+                    format!("`{label}` is not a constructor"),
+                    expr.span,
+                );
+                self.finish_untyped_arguments(args, &prepared, trailing_closure);
+                return TypeId::ERROR;
+            }
+            selected.push((candidate, outcome));
         }
+        let mut results = Vec::new();
+        let mut argument_checks = HashMap::new();
+        let initialized = self.initialized_snapshot();
+        let narrowed = self.narrowed_snapshot();
+        for (index, (candidate, outcome)) in selected.into_iter().enumerate() {
+            if index != 0 {
+                // Alternatives are possible callees, not consecutive executions.
+                self.restore_initialized(&initialized);
+                self.restore_narrowed(&narrowed);
+            }
+            results.push(self.check_selected_call(
+                SelectedCall {
+                    expr,
+                    candidate,
+                    outcome,
+                    args,
+                    trailing_closure,
+                    infos: &infos,
+                    prepared: &prepared,
+                    optional_result,
+                    is_optional,
+                    is_super_constructor,
+                },
+                &mut argument_checks,
+            ));
+        }
+        if results.len() > 1 {
+            // A union call does not have one statically selected declaration.
+            self.record_call(expr, ResolvedCall::CallableValue);
+            self.restore_initialized(&initialized);
+            self.narrowed_types
+                .retain(|symbol, _| !self.narrowing_mutations.contains(symbol));
+        }
+        self.arena_mut().union(&results)
+    }
 
+    fn finish_untyped_arguments(
+        &mut self,
+        args: &[Argument],
+        prepared: &[bool],
+        trailing: Option<&BlockStmt>,
+    ) {
+        for (arg, prepared) in args.iter().zip(prepared) {
+            if !prepared {
+                self.synth_expr(&arg.expr);
+            }
+        }
+        if let Some(block) = trailing {
+            self.check_closure_value(block, None);
+        }
+    }
+
+    fn check_selected_call(
+        &mut self,
+        call: SelectedCall<'_>,
+        checks: &mut HashMap<(usize, Option<TypeId>), TypeId>,
+    ) -> TypeId {
+        let SelectedCall {
+            expr,
+            candidate,
+            outcome,
+            args,
+            trailing_closure,
+            infos,
+            prepared,
+            optional_result,
+            is_optional,
+            is_super_constructor,
+        } = call;
         let generic_symbols: HashSet<SymbolId> = candidate
             .generics
             .iter()
@@ -321,7 +409,7 @@ impl<'a> TypeChecker<'a> {
             trailing_checked = true;
         }
 
-        let mut checked = vec![false; args.len()];
+        let mut checked = prepared.to_vec();
         for (position, info) in infos.iter().enumerate() {
             if info.is_trailing {
                 continue;
@@ -350,7 +438,9 @@ impl<'a> TypeChecker<'a> {
                     &arg.expr,
                 )
             });
-            let checked_ty = self.check_expr(&arg.expr, expected_ty);
+            let checked_ty = *checks
+                .entry((expr_index, expected_ty))
+                .or_insert_with(|| self.check_expr(&arg.expr, expected_ty));
             if let Some(raw) = raw {
                 let mut trial = subst.clone();
                 if self.unify_inner(raw, checked_ty, &generic_symbols, &mut trial, 0) {
@@ -369,7 +459,6 @@ impl<'a> TypeChecker<'a> {
         }
         for (index, arg) in args.iter().enumerate() {
             if !checked[index] {
-                checked[index] = true;
                 self.check_expr(&arg.expr, None);
             }
         }
@@ -385,7 +474,7 @@ impl<'a> TypeChecker<'a> {
             subst,
             optional_result,
             is_optional,
-            is_super,
+            is_super_constructor,
         })
     }
 

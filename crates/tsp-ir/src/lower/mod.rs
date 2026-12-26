@@ -188,6 +188,7 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) default_methods: HashMap<(SymbolId, String, usize), FuncId>,
     pub(crate) interface_defaults: HashMap<SymbolId, Vec<(String, usize, FuncId)>>,
     pub(crate) interface_extends: HashMap<SymbolId, Vec<SymbolId>>,
+    for_expansion: bool,
     pub(crate) span_symbols: HashMap<Span, SymbolId>,
     pub(crate) node_overloads: HashMap<(ModuleId, NodeId), (SymbolId, usize)>,
     pub(crate) next_func: u32,
@@ -233,6 +234,7 @@ impl<'a> Lowerer<'a> {
             default_methods: HashMap::new(),
             interface_defaults: HashMap::new(),
             interface_extends: HashMap::new(),
+            for_expansion: false,
             span_symbols: HashMap::new(),
             node_overloads: HashMap::new(),
             next_func: 0,
@@ -251,6 +253,7 @@ impl<'a> Lowerer<'a> {
     /// evaluation from running top-level program code.
     pub(crate) fn for_expansion(model: &'a SemanticModel) -> Self {
         let mut lowerer = Self::new(model);
+        lowerer.for_expansion = true;
         lowerer.run();
         for module in &mut lowerer.program.modules {
             module.init_stmts.clear();
@@ -280,7 +283,7 @@ impl<'a> Lowerer<'a> {
         self.collect_interfaces();
         self.collect_functions();
         self.collect_globals();
-        self.materialize_default_methods();
+        self.link_classes();
 
         let model = self.model;
         let modules: Vec<&LoadedModule> = model
@@ -293,6 +296,7 @@ impl<'a> Lowerer<'a> {
             self.lower_class_bodies(module);
             self.lower_module_globals_and_init(module);
         }
+        self.materialize_default_methods();
         self.fill_module_metadata(&modules);
     }
 }

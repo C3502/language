@@ -100,6 +100,7 @@ impl Lowerer<'_> {
                         local,
                         name: name.name.clone(),
                         ty,
+                        is_optional: param.is_optional,
                         is_rest: param.is_rest,
                         default,
                     });
@@ -118,6 +119,7 @@ impl Lowerer<'_> {
                         local: temp,
                         name: format!("$param{index}"),
                         ty,
+                        is_optional: param.is_optional,
                         is_rest: param.is_rest,
                         default,
                     });

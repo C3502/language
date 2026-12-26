@@ -5,7 +5,7 @@ use tsp_syntax::ast::{
     ArrowBody, ArrowFnExpr, ArrowFnParams, BindingPattern, ExprKind, Ident, StmtKind,
 };
 
-use super::super::{LocalBinding, ReturnContext, TypeChecker};
+use super::super::{GeneratorContext, LocalBinding, ReturnContext, TypeChecker};
 use crate::symbol::SymbolId;
 use crate::ty::arena::{CallableParam, CallableType, TupleElementType, Type, TypeId};
 
@@ -27,6 +27,8 @@ impl<'a> TypeChecker<'a> {
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = false;
         let saved_narrowed = self.narrowed_snapshot();
+        let saved_yields = std::mem::take(&mut self.match_yields);
+        let saved_initialized = self.initialized_snapshot();
         self.narrowed_types.clear();
 
         let outer_env = self.current_env_cloned();
@@ -165,7 +167,14 @@ impl<'a> TypeChecker<'a> {
         };
         let declared_return = match &arrow.body {
             ArrowBody::Expr(inner) => {
+                self.returns.push(ReturnContext {
+                    body_return: TypeId::UNKNOWN,
+                    is_constructor: false,
+                    inferred_returns: Vec::new(),
+                    generator: None,
+                });
                 let result = self.check_expr(inner, body_expected);
+                self.returns.pop();
                 if annotation_return.is_none() && expected_return.is_none() {
                     if arrow.is_async {
                         self.wrap_promise(result)
@@ -240,6 +249,8 @@ impl<'a> TypeChecker<'a> {
         self.pop_env();
         self.in_trailing_closure = saved_trailing;
         self.restore_narrowed(&saved_narrowed);
+        self.restore_initialized(&saved_initialized);
+        self.match_yields = saved_yields;
 
         let callable = CallableType {
             is_constructor: false,
@@ -267,6 +278,8 @@ impl<'a> TypeChecker<'a> {
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = false;
         let saved_narrowed = self.narrowed_snapshot();
+        let saved_yields = std::mem::take(&mut self.match_yields);
+        let saved_initialized = self.initialized_snapshot();
         self.narrowed_types.clear();
         let saved_classes = std::mem::take(&mut self.classes);
         let outer_env = self.current_env_cloned();
@@ -299,24 +312,45 @@ impl<'a> TypeChecker<'a> {
                 is_rest: param.is_rest,
             });
         }
-        let return_type = generator
+        let annotation = generator
             .return_type
             .as_ref()
-            .map(|ty| self.lower_type_in(ty, &env))
-            .unwrap_or(TypeId::UNKNOWN);
+            .map(|ty| self.lower_type_in(ty, &env));
+        let parts = annotation.and_then(|ty| self.generator_parts(ty));
+        let (yield_type, body_return) = parts.unwrap_or((TypeId::UNKNOWN, TypeId::UNKNOWN));
         self.returns.push(ReturnContext {
-            body_return: return_type,
+            body_return,
             is_constructor: false,
             inferred_returns: Vec::new(),
-            generator: None,
+            generator: Some(GeneratorContext {
+                yield_type,
+                infer_yield: parts.is_none(),
+                inferred_yields: Vec::new(),
+            }),
         });
         self.check_block(&generator.body);
-        self.returns.pop();
+        let context = self.returns.pop().expect("active generator");
+        let generator_context = context.generator.expect("generator context");
+        let yielded = if generator_context.inferred_yields.is_empty() {
+            yield_type
+        } else {
+            self.arena_mut().union(&generator_context.inferred_yields)
+        };
+        let returned = if !context.inferred_returns.is_empty() {
+            self.arena_mut().union(&context.inferred_returns)
+        } else if body_return == TypeId::UNKNOWN {
+            TypeId::VOID
+        } else {
+            body_return
+        };
+        let return_type = self.generator_type(yielded, returned);
         self.pop_locals();
         self.pop_env();
         self.classes = saved_classes;
         self.in_trailing_closure = saved_trailing;
         self.restore_narrowed(&saved_narrowed);
+        self.restore_initialized(&saved_initialized);
+        self.match_yields = saved_yields;
         let type_params = generator
             .type_params
             .iter()
@@ -445,15 +479,31 @@ fn statement_returns_block(block: &tsp_syntax::ast::BlockStmt) -> bool {
 
 /// Returns whether `block` ends with a `yield` statement delivering to the
 /// enclosing match arm.
-pub(super) fn block_ends_with_match_yield(block: &tsp_syntax::ast::BlockStmt) -> bool {
-    block
-        .statements
-        .last()
-        .is_some_and(|statement| match &statement.kind {
-            StmtKind::Expr { expr, .. } => matches!(expr.kind, ExprKind::Yield { .. }),
-            StmtKind::Block(inner) => block_ends_with_match_yield(inner),
-            _ => false,
-        })
+pub(super) fn block_definitely_yields(block: &tsp_syntax::ast::BlockStmt) -> bool {
+    for statement in &block.statements {
+        if statement_definitely_yields(statement) {
+            return true;
+        }
+        if crate::check::narrowing::terminates(statement) {
+            break;
+        }
+    }
+    false
+}
+
+fn statement_definitely_yields(statement: &tsp_syntax::ast::Statement) -> bool {
+    match &statement.kind {
+        StmtKind::Expr { expr, .. } => matches!(expr.kind, ExprKind::Yield { .. }),
+        StmtKind::Block(inner) => block_definitely_yields(inner),
+        StmtKind::If(branch) => {
+            statement_definitely_yields(&branch.then_branch)
+                && branch
+                    .else_branch
+                    .as_deref()
+                    .is_some_and(statement_definitely_yields)
+        }
+        _ => false,
+    }
 }
 
 fn return_types_satisfy(types: &[TypeId], expected: TypeId) -> bool {

@@ -374,14 +374,17 @@ impl TypeChecker<'_> {
         let mut iter = chain_members.iter();
         let (owner, first) = iter.next()?;
         let mut sig = first.clone();
+        let (mut read_owner, mut write_owner) = (*owner, *owner);
         if sig.is_accessor {
-            for (_, ancestor) in iter {
+            for (declaring, ancestor) in iter {
                 if sig.read_ty.is_none() && ancestor.read_ty.is_some() {
+                    read_owner = *declaring;
                     sig.read_ty = ancestor.read_ty;
                     sig.read_access = ancestor.read_access;
                     sig.read_is_abstract = ancestor.read_is_abstract;
                 }
                 if sig.write_ty.is_none() && ancestor.write_ty.is_some() {
+                    write_owner = *declaring;
                     sig.write_ty = ancestor.write_ty;
                     sig.write_access = ancestor.write_access;
                     sig.write_is_abstract = ancestor.write_is_abstract;
@@ -396,6 +399,8 @@ impl TypeChecker<'_> {
         }
         Some(MemberLookup {
             owner: *owner,
+            read_owner,
+            write_owner,
             ty: sig.ty,
             sig,
         })
@@ -413,6 +418,8 @@ impl TypeChecker<'_> {
         }
         Some(MemberLookup {
             owner: symbol,
+            read_owner: symbol,
+            write_owner: symbol,
             sig: MemberSig {
                 ty,
                 read_ty: Some(ty),
@@ -449,9 +456,25 @@ impl TypeChecker<'_> {
     ) -> Option<MemberLookup> {
         for (interface_symbol, interface_args) in self.interface_closure_with_args(symbol, args) {
             let info = self.world.registry.interface(interface_symbol)?.clone();
-            if let Some(sig) = info.members.get(name) {
+            if let Some(mut sig) = info.members.get(name).cloned() {
                 if !sig.is_static {
-                    let ty = self.specialize_member_type(
+                    sig.read_ty = sig.read_ty.map(|read_ty| {
+                        self.specialize_member_type(
+                            read_ty,
+                            interface_symbol,
+                            &interface_args,
+                            receiver,
+                        )
+                    });
+                    sig.write_ty = sig.write_ty.map(|write_ty| {
+                        self.specialize_member_type(
+                            write_ty,
+                            interface_symbol,
+                            &interface_args,
+                            receiver,
+                        )
+                    });
+                    sig.ty = self.specialize_member_type(
                         sig.ty,
                         interface_symbol,
                         &interface_args,
@@ -459,8 +482,10 @@ impl TypeChecker<'_> {
                     );
                     return Some(MemberLookup {
                         owner: interface_symbol,
-                        sig: sig.clone(),
-                        ty,
+                        read_owner: interface_symbol,
+                        write_owner: interface_symbol,
+                        ty: sig.ty,
+                        sig,
                     });
                 }
             }

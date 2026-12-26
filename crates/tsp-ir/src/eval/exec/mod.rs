@@ -33,6 +33,7 @@ type EvalResult<T> = Result<T, Signal>;
 struct Frame {
     locals: Vec<Option<RuntimeValue>>,
     this: RuntimeValue,
+    owner: Option<ClassId>,
     yields: Option<Vec<RuntimeValue>>,
 }
 
@@ -41,6 +42,7 @@ impl Frame {
         Self {
             locals: Vec::new(),
             this,
+            owner: None,
             yields: None,
         }
     }
@@ -71,6 +73,9 @@ pub struct Evaluator<'a> {
     steps: u64,
     depth: u32,
     globals: HashMap<GlobalId, RuntimeValue>,
+    failed_modules: HashMap<ModuleId, EvalError>,
+    failed_globals: HashMap<GlobalId, EvalError>,
+    function_classes: HashMap<FuncId, ClassId>,
     initializing_globals: HashSet<GlobalId>,
     initializing_modules: HashSet<ModuleId>,
     initialized_modules: HashSet<ModuleId>,
@@ -95,6 +100,18 @@ impl<'a> Evaluator<'a> {
             .iter()
             .flat_map(|module| module.functions.iter().map(move |func| (*func, module.id)))
             .collect();
+        let function_classes = program
+            .classes
+            .iter()
+            .flat_map(|class| {
+                class
+                    .constructors
+                    .iter()
+                    .copied()
+                    .chain(class.methods.iter().map(|method| method.func))
+                    .map(move |func| (func, class.id))
+            })
+            .collect();
         let mut globals_by_name = HashMap::new();
         for global in &program.globals {
             globals_by_name
@@ -107,6 +124,9 @@ impl<'a> Evaluator<'a> {
             steps: 0,
             depth: 0,
             globals: HashMap::new(),
+            failed_modules: HashMap::new(),
+            failed_globals: HashMap::new(),
+            function_classes,
             initializing_globals: HashSet::new(),
             initializing_modules: HashSet::new(),
             initialized_modules: HashSet::new(),

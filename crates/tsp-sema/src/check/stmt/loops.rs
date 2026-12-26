@@ -14,119 +14,193 @@ impl<'a> TypeChecker<'a> {
     // Conditions and loops
     // ------------------------------------------------------------------
 
-    /// Checks that a condition expression is `Boolean`.
+    /// Checks that a condition expression is `Boolean` and returns its path facts.
     pub(crate) fn check_condition(
         &mut self,
         condition: &Expr,
     ) -> (
-        std::collections::HashMap<crate::symbol::SymbolId, TypeId>,
-        std::collections::HashMap<crate::symbol::SymbolId, TypeId>,
+        crate::check::narrowing::Facts,
+        crate::check::narrowing::Facts,
     ) {
-        let ty = match &condition.kind {
-            ExprKind::Binary {
-                op: tsp_syntax::ast::BinaryOp::LogicalAnd,
-                left,
-                right,
-            } => {
+        self.check_boolean_path(condition, false)
+    }
+
+    fn check_boolean_path(
+        &mut self,
+        condition: &Expr,
+        logical_operand: bool,
+    ) -> (
+        crate::check::narrowing::Facts,
+        crate::check::narrowing::Facts,
+    ) {
+        use tsp_syntax::ast::{BinaryOp, UnaryOp};
+        match &condition.kind {
+            ExprKind::Paren(inner) => {
+                let facts = self.check_boolean_path(inner, logical_operand);
                 let boolean = self.boolean_type();
-                self.check_expr(left, Some(boolean));
-                let (left_then, _) = self.condition_facts(left);
-                let before = self.narrowed_snapshot();
-                self.apply_narrowed(&left_then);
-                self.check_expr(right, Some(boolean));
-                self.restore_narrowed(&before);
-                boolean
-            }
-            ExprKind::Binary {
-                op: tsp_syntax::ast::BinaryOp::LogicalOr,
-                left,
-                right,
-            } => {
-                let boolean = self.boolean_type();
-                self.check_expr(left, Some(boolean));
-                let (_, left_else) = self.condition_facts(left);
-                let before = self.narrowed_snapshot();
-                self.apply_narrowed(&left_else);
-                self.check_expr(right, Some(boolean));
-                self.restore_narrowed(&before);
-                boolean
+                self.record_expr(condition, boolean);
+                return facts;
             }
             ExprKind::Unary {
-                op: tsp_syntax::ast::UnaryOp::Not,
+                op: UnaryOp::Not,
                 operand,
             } => {
+                let (yes, no) = self.check_boolean_path(operand, logical_operand);
                 let boolean = self.boolean_type();
-                self.check_expr(operand, Some(boolean));
-                boolean
+                self.record_expr(condition, boolean);
+                return (no, yes);
             }
-            _ => self.check_expr(condition, None),
-        };
-        if ty == TypeId::ERROR || ty == TypeId::UNKNOWN || ty == TypeId::NEVER {
+            ExprKind::Binary {
+                op: op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr),
+                left,
+                right,
+            } => {
+                let facts = self.check_short_circuit(*op, left, right);
+                let boolean = self.boolean_type();
+                self.record_expr(condition, boolean);
+                return facts;
+            }
+            _ => {}
+        }
+        let ty = self.synth_expr(condition);
+        if matches!(ty, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER) {
             return Default::default();
         }
         let boolean = self.boolean_type();
         if !self.is_assignable(ty, boolean) {
             let found = self.display(ty);
-            self.error(
-                "E3060",
-                format!("condition must be `Boolean`, found `{found}`"),
-                condition.span,
-            );
+            let (code, message) = if logical_operand {
+                (
+                    "E3025",
+                    format!("logical operator requires `Boolean` operands, found `{found}`"),
+                )
+            } else {
+                (
+                    "E3060",
+                    format!("condition must be `Boolean`, found `{found}`"),
+                )
+            };
+            self.error(code, message, condition.span);
         }
         self.condition_facts(condition)
     }
 
+    pub(crate) fn check_short_circuit(
+        &mut self,
+        op: tsp_syntax::ast::BinaryOp,
+        left: &Expr,
+        right: &Expr,
+    ) -> (
+        crate::check::narrowing::Facts,
+        crate::check::narrowing::Facts,
+    ) {
+        use tsp_syntax::ast::BinaryOp;
+        let (a_then, a_else) = self.check_boolean_path(left, true);
+        let (mut path, skipped) = if op == BinaryOp::LogicalAnd {
+            (a_then, a_else)
+        } else {
+            (a_else, a_then)
+        };
+        let before = self.narrowed_snapshot();
+        let initialized = self.initialized_snapshot();
+        let outer_writes = std::mem::take(&mut self.narrowing_mutations);
+        self.apply_narrowed(&path);
+        let (b_then, b_else) = self.check_boolean_path(right, true);
+        let writes = std::mem::replace(&mut self.narrowing_mutations, outer_writes);
+        self.restore_initialized(&initialized);
+        self.restore_narrowed(&before);
+        for symbol in writes {
+            path.remove(&symbol);
+            self.clear_narrowed(symbol);
+        }
+        let right_true = self.merge_guaranteed(&path, &b_then);
+        let right_false = self.merge_guaranteed(&path, &b_else);
+        if op == BinaryOp::LogicalAnd {
+            (right_true, self.merge_alternatives(&skipped, &right_false))
+        } else {
+            (self.merge_alternatives(&skipped, &right_true), right_false)
+        }
+    }
+
     pub(super) fn check_if_statement(&mut self, if_stmt: &IfStmt) {
+        use crate::check::narrowing::terminates;
         let (then_facts, else_facts) = self.check_condition(&if_stmt.condition);
         let before = self.initialized_snapshot();
         let narrow_before = self.narrowed_snapshot();
-        let mutations_before = self.narrowing_mutations.clone();
         self.apply_narrowed(&then_facts);
         self.check_scoped_statement(&if_stmt.then_branch);
         let then_state = self.initialized_snapshot();
-        let then_mutations = self.narrowing_mutations.clone();
-        let then_terminates = crate::check::narrowing::terminates(&if_stmt.then_branch);
+        let then_narrow = self.narrowed_snapshot();
         self.restore_initialized(&before);
         self.restore_narrowed(&narrow_before);
-        self.narrowing_mutations = mutations_before.clone();
         self.apply_narrowed(&else_facts);
-        if let Some(else_branch) = &if_stmt.else_branch {
-            self.check_scoped_statement(else_branch);
-            let else_state = self.initialized_snapshot();
-            let else_mutations = self.narrowing_mutations.clone();
-            self.merge_initialized(&then_state, &else_state);
-            self.restore_narrowed(&narrow_before);
-            self.narrowing_mutations = then_mutations.union(&else_mutations).copied().collect();
-            let mutated: Vec<_> = self
-                .narrowing_mutations
-                .difference(&mutations_before)
-                .copied()
-                .collect();
-            let else_terminates = crate::check::narrowing::terminates(else_branch);
-            if then_terminates && !else_terminates {
-                self.apply_narrowed(&else_facts);
-            } else if else_terminates && !then_terminates {
-                self.apply_narrowed(&then_facts);
+        if let Some(branch) = &if_stmt.else_branch {
+            self.check_scoped_statement(branch);
+        }
+        let else_terminates = if_stmt
+            .else_branch
+            .as_ref()
+            .is_some_and(|branch| terminates(branch));
+        match (terminates(&if_stmt.then_branch), else_terminates) {
+            (false, true) => {
+                self.restore_initialized(&then_state);
+                self.restore_narrowed(&then_narrow);
             }
-            for symbol in mutated {
-                self.narrowed_types.remove(&symbol);
+            (true, false) => {}
+            _ => {
+                self.merge_initialized(&then_state, &self.initialized_snapshot());
+                self.narrowed_types =
+                    self.merge_alternatives(&then_narrow, &self.narrowed_snapshot());
             }
-        } else {
-            self.merge_initialized(&then_state, &before);
-            let mutated: Vec<_> = self
-                .narrowing_mutations
-                .difference(&mutations_before)
-                .copied()
-                .collect();
-            self.restore_narrowed(&narrow_before);
-            self.narrowing_mutations = mutations_before.clone();
-            self.narrowing_mutations.extend(mutated.iter().copied());
-            if then_terminates {
-                self.apply_narrowed(&else_facts);
+        }
+    }
+
+    pub(super) fn check_pretest_loop(
+        &mut self,
+        body: &tsp_syntax::ast::Statement,
+        label: Option<&tsp_syntax::ast::Ident>,
+        condition: Option<&Expr>,
+        update: Option<&Expr>,
+    ) {
+        let effects = self.invalidate_loop_entry(body, label, condition, update);
+        let (yes, no) = condition
+            .map(|expr| self.check_condition(expr))
+            .unwrap_or_default();
+        let before = self.initialized_snapshot();
+        let head = self.narrowed_snapshot();
+        self.apply_narrowed(&yes);
+        self.check_scoped_statement(body);
+        if let Some(update) = update {
+            // Continue edges can bypass narrowing established inside the body.
+            self.restore_narrowed(&head);
+            self.apply_narrowed(&yes);
+            for symbol in &effects.body_writes {
+                self.clear_narrowed(*symbol);
             }
-            for symbol in mutated {
-                self.narrowed_types.remove(&symbol);
-            }
+            self.synth_expr(update);
+        }
+        self.restore_initialized(&before);
+        self.restore_narrowed(&head);
+        if !effects.has_break {
+            self.apply_narrowed(&no);
+        }
+    }
+
+    pub(super) fn check_do_while_statement(&mut self, stmt: &tsp_syntax::ast::DoWhileStmt) {
+        let effects = self.invalidate_loop_entry(
+            &stmt.body,
+            stmt.label.as_ref(),
+            Some(&stmt.condition),
+            None,
+        );
+        let before = self.initialized_snapshot();
+        let head = self.narrowed_snapshot();
+        self.check_scoped_statement(&stmt.body);
+        self.restore_narrowed(&head);
+        self.restore_initialized(&before);
+        let (_, no) = self.check_condition(&stmt.condition);
+        if !effects.has_break {
+            self.apply_narrowed(&no);
         }
     }
 
@@ -135,15 +209,12 @@ impl<'a> TypeChecker<'a> {
         if let Some(init) = &for_stmt.init {
             self.check_for_target(init);
         }
-        if let Some(condition) = &for_stmt.condition {
-            let _ = self.check_condition(condition);
-        }
-        let before_body = self.initialized_snapshot();
-        if let Some(update) = &for_stmt.update {
-            self.synth_expr(update);
-        }
-        self.check_scoped_statement(&for_stmt.body);
-        self.restore_initialized(&before_body);
+        self.check_pretest_loop(
+            &for_stmt.body,
+            for_stmt.label.as_ref(),
+            for_stmt.condition.as_deref(),
+            for_stmt.update.as_deref(),
+        );
         self.pop_locals();
     }
 
@@ -152,8 +223,11 @@ impl<'a> TypeChecker<'a> {
         let key_ty = self.string_type();
         self.push_locals();
         self.bind_loop_target(&for_in.target, key_ty, for_in.span);
+        self.invalidate_loop_entry(&for_in.body, for_in.label.as_ref(), None, None);
+        let head = self.narrowed_snapshot();
         let before_body = self.initialized_snapshot();
         self.check_scoped_statement(&for_in.body);
+        self.restore_narrowed(&head);
         self.restore_initialized(&before_body);
         self.pop_locals();
     }
@@ -163,8 +237,11 @@ impl<'a> TypeChecker<'a> {
         let element_ty = self.for_of_element_type(iterable_ty, for_of.is_await, for_of.span);
         self.push_locals();
         self.bind_loop_target(&for_of.target, element_ty, for_of.span);
+        self.invalidate_loop_entry(&for_of.body, for_of.label.as_ref(), None, None);
+        let head = self.narrowed_snapshot();
         let before_body = self.initialized_snapshot();
         self.check_scoped_statement(&for_of.body);
+        self.restore_narrowed(&head);
         self.restore_initialized(&before_body);
         self.pop_locals();
     }
@@ -379,28 +456,55 @@ impl<'a> TypeChecker<'a> {
 
     pub(super) fn check_try_statement(&mut self, try_stmt: &TryStmt) {
         let before = self.initialized_snapshot();
+        let entry = self.narrowed_snapshot();
+        let outer_writes = std::mem::take(&mut self.narrowing_mutations);
         self.check_block(&try_stmt.body);
         let mut merged = self.initialized_snapshot();
+        let mut normal = self.narrowed_snapshot();
         for catch in &try_stmt.catches {
             self.restore_initialized(&before);
+            self.narrowed_types = entry.clone();
+            self.narrowed_types
+                .retain(|symbol, _| !self.narrowing_mutations.contains(symbol));
             self.push_locals();
             if let Some(pattern) = &catch.pattern {
                 let error_ty = self.catch_error_type();
                 self.bind_pattern(pattern, error_ty);
             }
             if let Some(guard) = &catch.guard {
-                let _ = self.check_condition(guard);
+                let (yes, _) = self.check_condition(guard);
+                self.apply_narrowed(&yes);
             }
             self.check_block(&catch.body);
             self.pop_locals();
+            normal = self.merge_alternatives(&normal, &self.narrowed_snapshot());
             let catch_state = self.initialized_snapshot();
             self.merge_initialized(&merged, &catch_state);
             merged = self.initialized_snapshot();
         }
         self.restore_initialized(&merged);
         if let Some(finally) = &try_stmt.finally {
+            self.restore_initialized(&before);
+            self.narrowed_types = entry;
+            self.narrowed_types
+                .retain(|symbol, _| !self.narrowing_mutations.contains(symbol));
+            let prior = std::mem::take(&mut self.narrowing_mutations);
             self.check_block(finally);
+            normal.retain(|symbol, _| !self.narrowing_mutations.contains(symbol));
+            normal = self.merge_guaranteed(&normal, &self.narrowed_snapshot());
+            self.narrowing_mutations.extend(prior);
+            // Any variable initialized on all normal try/catch exits is still
+            // initialized after finally, even if it was uninitialized on entry.
+            let mut initialized = self.initialized_snapshot();
+            for (symbol, value) in merged {
+                if value {
+                    initialized.insert(symbol, true);
+                }
+            }
+            self.restore_initialized(&initialized);
         }
+        self.narrowed_types = normal;
+        self.narrowing_mutations.extend(outer_writes);
     }
 
     pub(super) fn catch_error_type(&mut self) -> TypeId {

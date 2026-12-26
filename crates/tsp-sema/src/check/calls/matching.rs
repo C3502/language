@@ -23,10 +23,48 @@ impl<'a> TypeChecker<'a> {
         &mut self,
         args: &[Argument],
         trailing_closure: Option<&BlockStmt>,
-    ) -> Vec<ArgInfo> {
+        single: Option<&Candidate>,
+    ) -> (Vec<ArgInfo>, Vec<bool>) {
         let mut infos = Vec::new();
+        let mut checked = Vec::with_capacity(args.len());
+        let positional = args.iter().all(|arg| !arg.is_spread);
         for (index, arg) in args.iter().enumerate() {
-            let ty = self.preview_type(&arg.expr);
+            let contextual = !arg.is_spread && super::context::needs_context(&arg.expr);
+            let expected = single
+                .filter(|candidate| positional && candidate.generics.is_empty())
+                .and_then(|candidate| {
+                    let (position, param) = candidate
+                        .params
+                        .get(index)
+                        .map(|param| (index, param))
+                        .or_else(|| {
+                            candidate
+                                .params
+                                .last()
+                                .filter(|param| param.is_rest)
+                                .map(|param| (candidate.params.len() - 1, param))
+                        })?;
+                    let reference = if param.is_rest {
+                        ParamRef::Rest(position)
+                    } else {
+                        ParamRef::Fixed(position)
+                    };
+                    self.argument_expected_type(
+                        candidate,
+                        Some(reference),
+                        self.raw_param_type(candidate, reference),
+                        &HashSet::new(),
+                        &HashMap::new(),
+                        &arg.expr,
+                    )
+                });
+            let deferred = contextual && expected.is_none();
+            checked.push(!deferred);
+            let ty = if deferred {
+                self.preview_type(&arg.expr)
+            } else {
+                self.check_expr(&arg.expr, expected)
+            };
             if arg.is_spread {
                 if let Type::Tuple { elements, .. } = self.arena().get(ty).clone() {
                     for element in elements {
@@ -91,7 +129,7 @@ impl<'a> TypeChecker<'a> {
                 from_tuple_spread: false,
             });
         }
-        infos
+        (infos, checked)
     }
 
     pub(super) fn is_spread_iterable(&self, ty: TypeId) -> bool {

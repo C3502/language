@@ -160,9 +160,13 @@ impl Lowerer<'_> {
                 kind: CoreExprKind::BlockExpr {
                     stmts: vec![CoreStmt::Assign {
                         target: CoreTarget::Local(result_local),
-                        value: value.clone(),
+                        value,
                     }],
-                    tail: Box::new(value),
+                    tail: Box::new(CoreExpr {
+                        kind: CoreExprKind::Local(result_local),
+                        ty,
+                        span: *span,
+                    }),
                 },
                 ty,
                 span: *span,

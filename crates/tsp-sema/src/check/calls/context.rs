@@ -59,6 +59,9 @@ impl<'a> TypeChecker<'a> {
             let Some(arg) = args.get(expr_index) else {
                 continue;
             };
+            if !needs_context(&arg.expr) {
+                continue;
+            }
             let expected = self.substitute_type(param.ty, &subst);
             let Some(expected) = self.contextual_literal_expected(expected) else {
                 continue;
@@ -117,6 +120,29 @@ pub(super) fn is_array_literal_expr(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Array(_) => true,
         ExprKind::Paren(inner) => is_array_literal_expr(inner),
+        _ => false,
+    }
+}
+
+/// Expressions whose synthesized type can change with a parameter context.
+/// Calls are synthesized once when selecting among overloads. The common
+/// single concrete candidate supplies context directly, including to calls.
+pub(super) fn needs_context(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Paren(inner) => needs_context(inner),
+        ExprKind::Literal(lit) => matches!(
+            lit.kind,
+            tsp_syntax::ast::LiteralKind::Int(_) | tsp_syntax::ast::LiteralKind::Float(_)
+        ),
+        ExprKind::Array(_) | ExprKind::ArrowFunction(_) => true,
+        ExprKind::Unary { operand, .. } => needs_context(operand),
+        ExprKind::Binary { left, right, .. } => needs_context(left) || needs_context(right),
+        ExprKind::Conditional {
+            then_branch,
+            else_branch,
+            ..
+        } => needs_context(then_branch) || needs_context(else_branch),
+        ExprKind::Match(_) => true,
         _ => false,
     }
 }

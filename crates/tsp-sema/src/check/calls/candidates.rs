@@ -24,31 +24,18 @@ impl<'a> TypeChecker<'a> {
         }
         match self.arena().get(ty).clone() {
             Type::Union(members) => {
-                let mut combined = Vec::new();
-                let mut saw_unknown = false;
-                let mut saw_rejected = false;
+                let mut groups = Vec::new();
                 for member in members {
-                    if matches!(self.arena().get(member), Type::Null | Type::Undefined) {
-                        continue;
-                    }
                     match self.candidates_from_value_type(member, is_new, span) {
-                        CalleeLookup::Candidates(mut candidates) => {
-                            combined.append(&mut candidates);
+                        CalleeLookup::Candidates(candidates) => groups.push(candidates),
+                        CalleeLookup::Union(nested) => groups.extend(nested),
+                        CalleeLookup::Rejected => return CalleeLookup::Rejected,
+                        CalleeLookup::Unknown | CalleeLookup::NotCallable(_) => {
+                            return CalleeLookup::NotCallable(ty);
                         }
-                        CalleeLookup::Unknown => saw_unknown = true,
-                        CalleeLookup::Rejected => saw_rejected = true,
-                        CalleeLookup::NotCallable(_) => {}
                     }
                 }
-                if !combined.is_empty() {
-                    CalleeLookup::Candidates(combined)
-                } else if saw_rejected {
-                    CalleeLookup::Rejected
-                } else if saw_unknown {
-                    CalleeLookup::Unknown
-                } else {
-                    CalleeLookup::NotCallable(ty)
-                }
+                CalleeLookup::Union(groups)
             }
             Type::Intersection(members) => {
                 let mut combined = Vec::new();

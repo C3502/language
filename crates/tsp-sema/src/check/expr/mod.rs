@@ -17,7 +17,7 @@ mod members;
 
 pub(crate) use literals::const_int_of_expr;
 
-use tsp_syntax::ast::{Expr, ExprKind, UnaryOp};
+use tsp_syntax::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
 
 use super::TypeChecker;
 use crate::ty::arena::{Type, TypeId};
@@ -85,6 +85,14 @@ impl<'a> TypeChecker<'a> {
                 self.check_unary_op(expr, *op, operand)
             }
             ExprKind::Update { op, operand, .. } => self.check_update(expr, *op, operand),
+            ExprKind::Binary {
+                op: op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr),
+                left,
+                right,
+            } => {
+                self.check_short_circuit(*op, left, right);
+                self.boolean_type()
+            }
             ExprKind::Binary { op, left, right } => {
                 self.check_binary_op(expr, *op, left, right, expected)
             }

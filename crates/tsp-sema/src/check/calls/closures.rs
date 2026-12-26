@@ -31,6 +31,8 @@ impl<'a> TypeChecker<'a> {
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = true;
         let saved_narrowed = self.narrowed_snapshot();
+        let saved_yields = std::mem::take(&mut self.match_yields);
+        let saved_initialized = self.initialized_snapshot();
         self.narrowed_types.clear();
         self.push_locals();
         for param in &expected_params {
@@ -63,6 +65,8 @@ impl<'a> TypeChecker<'a> {
         self.pop_locals();
         self.in_trailing_closure = saved_trailing;
         self.restore_narrowed(&saved_narrowed);
+        self.restore_initialized(&saved_initialized);
+        self.match_yields = saved_yields;
 
         let mut returned = context.inferred_returns;
         if let Some(tail) = tail {

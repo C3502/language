@@ -178,6 +178,8 @@ pub(crate) struct ClassContext {
 pub(crate) struct MemberLookup {
     /// Declaring class or interface.
     pub(crate) owner: SymbolId,
+    pub(crate) read_owner: SymbolId,
+    pub(crate) write_owner: SymbolId,
     /// Signature as declared on the owner.
     pub(crate) sig: MemberSig,
     /// Member type with receiver type arguments and `this` substituted.
@@ -200,7 +202,7 @@ pub(crate) struct TypeChecker<'a> {
     pub(crate) returns: Vec<ReturnContext>,
     pub(crate) classes: Vec<ClassContext>,
     pub(crate) in_trailing_closure: bool,
-    pub(crate) match_arm_depth: usize,
+    pub(crate) match_yields: Vec<(Option<TypeId>, Vec<TypeId>)>,
     pub(crate) generator_return_types: HashMap<(ModuleId, Span), TypeId>,
     /// Flow-sensitive overlays for local bindings.  The declared type remains
     /// in `LocalBinding`; this map is only consulted for reads and is cleared

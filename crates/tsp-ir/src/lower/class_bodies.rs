@@ -116,7 +116,7 @@ impl Lowerer<'_> {
                     let (core_params, mut prologue) = self.lower_params(&mut ctx, params);
                     let dispatch = core_params
                         .iter()
-                        .map(|param| self.dispatch_type(param.ty))
+                        .map(|param| self.param_dispatch(param))
                         .collect();
                     if let Some(class) = self.program.classes.get_mut(class_id.0 as usize) {
                         if let Some(method) = class
@@ -296,6 +296,18 @@ impl Lowerer<'_> {
         assignments
     }
 
+    pub(crate) fn param_dispatch(&self, param: &CoreParam) -> DispatchType {
+        let ty = if param.is_rest {
+            self.model
+                .types()
+                .array_element(param.ty)
+                .unwrap_or(param.ty)
+        } else {
+            param.ty
+        };
+        self.dispatch_type(ty)
+    }
+
     fn dispatch_type(&self, ty: TypeId) -> DispatchType {
         match self.model.world().arena.get(ty) {
             Type::Nominal { symbol, .. } => {
@@ -321,10 +333,47 @@ impl Lowerer<'_> {
                     DispatchType::String
                 } else if known.boolean == Some(*symbol) {
                     DispatchType::Boolean
+                } else if let Some(class) = self.class_ids.get(symbol) {
+                    DispatchType::Class(*class)
+                } else if let Some(enumeration) = self.enum_ids.get(symbol) {
+                    if let Some(core) = self.program.enumeration(*enumeration) {
+                        if core.is_tagged {
+                            return DispatchType::Enum(*enumeration);
+                        }
+                        return DispatchType::Union(
+                            core.variants
+                                .iter()
+                                .filter_map(|variant| match variant.const_value.as_ref()? {
+                                    CoreConst::Int(_) => Some(DispatchType::Int),
+                                    CoreConst::String(_) => Some(DispatchType::String),
+                                    _ => None,
+                                })
+                                .collect(),
+                        );
+                    }
+                    DispatchType::Any
+                } else if self.model.registry().interface(*symbol).is_some()
+                    && !self
+                        .model
+                        .modules()
+                        .module(self.model.symbols().symbol(*symbol).module)
+                        .is_stdlib
+                {
+                    DispatchType::Interface(*symbol)
                 } else {
                     DispatchType::Any
                 }
             }
+            Type::Union(members) => {
+                DispatchType::Union(members.iter().map(|ty| self.dispatch_type(*ty)).collect())
+            }
+            Type::Intersection(members) => DispatchType::Intersection(
+                members.iter().map(|ty| self.dispatch_type(*ty)).collect(),
+            ),
+            Type::Literal(LiteralTypeValue::Int(_)) => DispatchType::Int,
+            Type::Literal(LiteralTypeValue::FloatBits(_)) => DispatchType::Float,
+            Type::Literal(LiteralTypeValue::String(_)) => DispatchType::String,
+            Type::Literal(LiteralTypeValue::Bool(_)) => DispatchType::Boolean,
             Type::Null | Type::Undefined => DispatchType::Nullish,
             _ => DispatchType::Any,
         }

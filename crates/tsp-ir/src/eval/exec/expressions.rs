@@ -30,7 +30,7 @@ impl Evaluator<'_> {
                 Ok(RuntimeValue::class_ref(*class))
             }
             CoreExprKind::This => Ok(frame.this.clone()),
-            CoreExprKind::Super => Ok(self.super_value(&frame.this)),
+            CoreExprKind::Super => Ok(self.super_value(&frame.this, frame.owner)),
             CoreExprKind::StdBuiltin { module, name } => Ok(RuntimeValue::builtin(module, name)),
             CoreExprKind::Unary { op, operand } => {
                 let value = self.eval_expr(frame, operand)?;

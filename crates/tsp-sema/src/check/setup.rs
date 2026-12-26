@@ -156,7 +156,7 @@ impl<'a> TypeChecker<'a> {
             returns: Vec::new(),
             classes: Vec::new(),
             in_trailing_closure: false,
-            match_arm_depth: 0,
+            match_yields: Vec::new(),
             generator_return_types: HashMap::new(),
             narrowed_types: HashMap::new(),
             narrowing_mutations: HashSet::new(),
@@ -182,7 +182,8 @@ impl<'a> TypeChecker<'a> {
         self.returns.clear();
         self.classes.clear();
         self.in_trailing_closure = false;
-        self.match_arm_depth = 0;
+        self.match_yields.clear();
+        self.narrowing_mutations.clear();
 
         self.check_module_contracts(module);
         if loaded.is_declaration_file {
@@ -192,7 +193,8 @@ impl<'a> TypeChecker<'a> {
             match item {
                 ModuleItem::Import(_) | ModuleItem::Export(_) => {}
                 ModuleItem::ExportDefault(default) => {
-                    self.check_expr(&default.expr, None);
+                    let ty = self.synth_expr(&default.expr);
+                    self.record_binding(self.symbol_at(default.span), ty);
                 }
                 ModuleItem::Statement(statement) => self.check_statement(statement),
             }
@@ -286,4 +288,44 @@ fn module_by_specifier(analysis: &NameAnalysis, specifier: &str) -> Option<Modul
 fn exported_symbol(analysis: &NameAnalysis, module: ModuleId, name: &str) -> Option<SymbolId> {
     let target = analysis.symbols.module_exports(module)?.named.get(name)?;
     target.ty.or(target.value)
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn depth_24_nested_calls_check_in_under_50_ms() {
+        for signature in [
+            "function id(x: Int): Int { return x; }",
+            "function id<T>(x: T): T { return x; }",
+            "function id(x: Int): Int { return x; } function id(x: String): String { return x; }",
+        ] {
+            let path = "/nested.tsp";
+            let source = format!(
+                "{signature}\nconst result: Int = {}1{};",
+                "id(".repeat(24),
+                ")".repeat(24)
+            );
+            let fs = MemoryFs::new().with(path, source);
+            let analysis = crate::analyze_project_with_target(path, &fs, CompilationTarget::host());
+            assert!(!analysis.diagnostics.has_errors());
+            let mut world = build_type_world(&analysis);
+            let mut checker = TypeChecker::new(&analysis, &mut world);
+            // Time the entry checker, not parsing/indexing the embedded stdlib.
+            let start = Instant::now();
+            checker.check_module(analysis.modules.entry);
+            let elapsed = start.elapsed();
+            assert!(
+                !checker.result.diagnostics.has_errors(),
+                "{:?}",
+                checker.result.diagnostics
+            );
+            assert!(
+                elapsed < Duration::from_millis(50),
+                "{signature}: {elapsed:?}"
+            );
+        }
+    }
 }

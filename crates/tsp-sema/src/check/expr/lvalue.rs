@@ -11,11 +11,22 @@ use crate::ty::arena::{Type, TypeId};
 pub(crate) struct Lvalue {
     pub(crate) ty: TypeId,
     pub(crate) mutable: bool,
+    read: TypeId,
+}
+
+impl Lvalue {
+    fn new(ty: TypeId, mutable: bool) -> Self {
+        Self {
+            ty,
+            mutable,
+            read: ty,
+        }
+    }
 }
 
 impl<'a> TypeChecker<'a> {
     pub(super) fn check_update(&mut self, expr: &Expr, op: UpdateOp, operand: &Expr) -> TypeId {
-        let lvalue = self.check_lvalue(operand);
+        let lvalue = self.check_lvalue_access(operand, true);
         if !lvalue.mutable && lvalue.ty != TypeId::ERROR {
             let display = self.display(lvalue.ty);
             self.error(
@@ -24,7 +35,8 @@ impl<'a> TypeChecker<'a> {
                 operand.span,
             );
         }
-        let result = self.check_update_op(expr, op, lvalue.ty);
+        let result = self.check_update_op(expr, op, lvalue.read);
+        self.validate_expected(expr, result, Some(lvalue.ty));
         self.invalidate_lvalue(operand);
         result
     }
@@ -36,7 +48,7 @@ impl<'a> TypeChecker<'a> {
         left: &Expr,
         right: &Expr,
     ) -> TypeId {
-        let lvalue = self.check_lvalue(left);
+        let lvalue = self.check_lvalue_access(left, op != AssignOp::Assign);
         if !lvalue.mutable && lvalue.ty != TypeId::ERROR {
             let display = self.display(lvalue.ty);
             self.error(
@@ -55,7 +67,7 @@ impl<'a> TypeChecker<'a> {
             self.synth_expr(right);
             return TypeId::ERROR;
         }
-        let result = self.check_compound_assign(expr, op, lvalue.ty, right);
+        let result = self.check_compound_assign(expr, op, lvalue.read, lvalue.ty, right);
         self.invalidate_lvalue(left);
         result
     }
@@ -76,32 +88,31 @@ impl<'a> TypeChecker<'a> {
 
     /// Checks an assignment target and returns its type and writability.
     pub(crate) fn check_lvalue(&mut self, expr: &Expr) -> Lvalue {
+        self.check_lvalue_access(expr, false)
+    }
+
+    fn check_lvalue_access(&mut self, expr: &Expr, needs_read: bool) -> Lvalue {
         match &expr.kind {
-            ExprKind::Paren(inner) => self.check_lvalue(inner),
+            ExprKind::Paren(inner) => self.check_lvalue_access(inner, needs_read),
             ExprKind::Ident(ident) => {
                 let symbol = self.resolve_ident_symbol(expr.id, ident);
                 if let Some(symbol) = symbol {
                     if let Some(binding) = self.local_by_symbol(symbol) {
                         self.record_expr(expr, binding.ty);
-                        return Lvalue {
-                            ty: binding.ty,
-                            mutable: binding.mutable,
-                        };
+                        let mut result = Lvalue::new(binding.ty, binding.mutable);
+                        if needs_read {
+                            result.read = self.check_ident(expr.id, ident, None);
+                        }
+                        return result;
                     }
                 }
                 if let Some(binding) = self.lookup_local(&ident.name) {
                     self.record_expr(expr, binding.ty);
-                    return Lvalue {
-                        ty: binding.ty,
-                        mutable: binding.mutable,
-                    };
+                    return Lvalue::new(binding.ty, binding.mutable);
                 }
                 let Some(symbol) = symbol else {
                     self.record_expr(expr, TypeId::UNKNOWN);
-                    return Lvalue {
-                        ty: TypeId::UNKNOWN,
-                        mutable: false,
-                    };
+                    return Lvalue::new(TypeId::UNKNOWN, false);
                 };
                 let ty = self.symbol_value_type(symbol);
                 let mutable = matches!(
@@ -116,12 +127,9 @@ impl<'a> TypeChecker<'a> {
                         format!("`{}` is not assignable", ident.name),
                         expr.span,
                     );
-                    return Lvalue {
-                        ty: error_ty,
-                        mutable: false,
-                    };
+                    return Lvalue::new(error_ty, false);
                 }
-                Lvalue { ty, mutable }
+                Lvalue::new(ty, mutable)
             }
             ExprKind::Member {
                 object,
@@ -131,10 +139,7 @@ impl<'a> TypeChecker<'a> {
                 let object_ty = self.synth_expr(object);
                 if object_ty == TypeId::ERROR || object_ty == TypeId::UNKNOWN {
                     self.record_expr(expr, object_ty);
-                    return Lvalue {
-                        ty: object_ty,
-                        mutable: false,
-                    };
+                    return Lvalue::new(object_ty, false);
                 }
                 let static_access = matches!(
                     self.arena().get(object_ty),
@@ -151,22 +156,72 @@ impl<'a> TypeChecker<'a> {
                         ),
                         property.span,
                     );
-                    return Lvalue {
-                        ty: TypeId::ERROR,
-                        mutable: false,
-                    };
+                    return Lvalue::new(TypeId::ERROR, false);
                 };
-                let _ = self.check_member_access(
-                    found.owner,
+                let mut receiver = object.as_ref();
+                while let ExprKind::Paren(inner) = &receiver.kind {
+                    receiver = inner;
+                }
+                let access_receiver = if matches!(receiver.kind, ExprKind::Super) {
+                    None
+                } else {
+                    Some(object_ty)
+                };
+                let readonly_constructor_write = !needs_read
+                    && !static_access
+                    && !found.sig.is_accessor
+                    && found.sig.is_readonly()
+                    && found.sig.overloads.is_empty()
+                    && matches!(receiver.kind, ExprKind::This)
+                    && self
+                        .returns
+                        .last()
+                        .is_some_and(|context| context.is_constructor)
+                    && self
+                        .classes
+                        .last()
+                        .is_some_and(|context| context.symbol == found.owner);
+                let can_write = self.check_member_access(
+                    found.write_owner,
                     found.sig.write_access,
                     property.span,
-                    Some(object_ty),
+                    access_receiver,
                 );
-                let ty = found.sig.write_ty.unwrap_or(found.ty);
+                let read = if needs_read {
+                    match found.sig.read_ty {
+                        Some(ty)
+                            if self.check_member_access(
+                                found.read_owner,
+                                found.sig.read_access,
+                                property.span,
+                                access_receiver,
+                            ) =>
+                        {
+                            ty
+                        }
+                        Some(_) => TypeId::ERROR,
+                        None => self.error(
+                            "E3043",
+                            format!(
+                                "property `{}` is write-only and cannot be read",
+                                property.name
+                            ),
+                            property.span,
+                        ),
+                    }
+                } else {
+                    found.ty
+                };
+                let ty = if can_write {
+                    found.sig.write_ty.unwrap_or(found.ty)
+                } else {
+                    TypeId::ERROR
+                };
                 self.record_expr(expr, ty);
                 Lvalue {
                     ty,
-                    mutable: found.sig.write_ty.is_some(),
+                    read,
+                    mutable: found.sig.write_ty.is_some() || readonly_constructor_write,
                 }
             }
             ExprKind::Index { object, index, .. } => {
@@ -174,10 +229,7 @@ impl<'a> TypeChecker<'a> {
                 if object_ty == TypeId::ERROR || object_ty == TypeId::UNKNOWN {
                     self.synth_expr(index);
                     self.record_expr(expr, object_ty);
-                    return Lvalue {
-                        ty: object_ty,
-                        mutable: false,
-                    };
+                    return Lvalue::new(object_ty, false);
                 }
                 if let Some(element) = self.array_element_of(object_ty) {
                     let is_readonly = matches!(
@@ -187,20 +239,14 @@ impl<'a> TypeChecker<'a> {
                     let int_ty = self.int_type();
                     self.check_expr(index, Some(int_ty));
                     self.record_expr(expr, element);
-                    return Lvalue {
-                        ty: element,
-                        mutable: !is_readonly,
-                    };
+                    return Lvalue::new(element, !is_readonly);
                 }
                 if self.is_string_like(object_ty) {
                     let int_ty = self.int_type();
                     self.check_expr(index, Some(int_ty));
                     let string_ty = self.string_type();
                     self.record_expr(expr, string_ty);
-                    return Lvalue {
-                        ty: string_ty,
-                        mutable: false,
-                    };
+                    return Lvalue::new(string_ty, false);
                 }
                 match self.arena().get(object_ty).clone() {
                     Type::Tuple {
@@ -232,19 +278,13 @@ impl<'a> TypeChecker<'a> {
                             }
                         };
                         self.record_expr(expr, ty);
-                        Lvalue {
-                            ty,
-                            mutable: !is_readonly,
-                        }
+                        Lvalue::new(ty, !is_readonly)
                     }
                     _ => {
                         let index_ty = self.synth_expr(index);
                         let Some(protocol) = self.protocols.get("IndexReadable") else {
                             self.error("E3043", "type is not indexable", expr.span);
-                            return Lvalue {
-                                ty: TypeId::ERROR,
-                                mutable: false,
-                            };
+                            return Lvalue::new(TypeId::ERROR, false);
                         };
                         let Some(args) = self.find_protocol_implementation(object_ty, protocol)
                         else {
@@ -254,10 +294,7 @@ impl<'a> TypeChecker<'a> {
                                 format!("type `{display}` does not implement `IndexReadable`"),
                                 expr.span,
                             );
-                            return Lvalue {
-                                ty: TypeId::ERROR,
-                                mutable: false,
-                            };
+                            return Lvalue::new(TypeId::ERROR, false);
                         };
                         let ty = self.dispatch_protocol(
                             expr,
@@ -272,16 +309,13 @@ impl<'a> TypeChecker<'a> {
                                 self.find_protocol_implementation(object_ty, writable)
                                     .is_some()
                             });
-                        Lvalue {
-                            ty,
-                            mutable: writable,
-                        }
+                        Lvalue::new(ty, writable)
                     }
                 }
             }
             _ => {
                 let ty = self.synth_expr(expr);
-                Lvalue { ty, mutable: false }
+                Lvalue::new(ty, false)
             }
         }
     }

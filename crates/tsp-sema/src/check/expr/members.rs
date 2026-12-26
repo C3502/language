@@ -122,14 +122,14 @@ impl<'a> TypeChecker<'a> {
         );
         if let Some(found) = self.lookup_member(object_ty, &property.name, static_access) {
             if !self.check_member_access(
-                found.owner,
+                found.read_owner,
                 found.sig.read_access,
                 span,
                 access_receiver.or(Some(object_ty)),
             ) {
                 return TypeId::ERROR;
             }
-            if found.sig.read_ty.is_none() {
+            let Some(read_ty) = found.sig.read_ty else {
                 self.error(
                     "E3043",
                     format!(
@@ -139,8 +139,8 @@ impl<'a> TypeChecker<'a> {
                     property.span,
                 );
                 return TypeId::ERROR;
-            }
-            return found.ty;
+            };
+            return read_ty;
         }
         // Tuple and string-like structural members not modeled as nominals.
         if property.name == "length"

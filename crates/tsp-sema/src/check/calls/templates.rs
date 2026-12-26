@@ -19,10 +19,10 @@ impl<'a> TypeChecker<'a> {
         template: &TemplateExpr,
         expected: Option<TypeId>,
     ) -> TypeId {
-        let resolution = self.resolve_callee(tag, false);
+        let resolution = self.resolve_callee(tag, false, false);
         let CalleeResolution {
             lookup,
-            is_super,
+            is_super_constructor,
             label,
             ..
         } = resolution;
@@ -65,28 +65,45 @@ impl<'a> TypeChecker<'a> {
                 self.check_expressions_untyped(&interpolations);
                 return TypeId::ERROR;
             }
-            CalleeLookup::Candidates(candidates) => candidates,
+            CalleeLookup::Candidates(candidates) => vec![candidates],
+            CalleeLookup::Union(groups) => groups,
         };
-        if candidates.is_empty() {
-            self.report_not_callable(TypeId::UNKNOWN, false, tag.span);
-            self.check_expressions_untyped(&interpolations);
-            return TypeId::ERROR;
-        }
-
         let explicit = self.lower_type_arguments(&template.type_args);
-        let Some((candidate, outcome)) = self.select_candidate(CandidateSelection {
-            candidates: &candidates,
-            infos: &infos,
-            explicit_type_args: &explicit,
-            args: &[],
-            expected,
-            span: expr.span,
-            label: &label,
-        }) else {
-            self.check_expressions_untyped(&interpolations);
-            return TypeId::ERROR;
-        };
+        let mut returns = Vec::new();
+        for group in &candidates {
+            let Some((candidate, outcome)) = self.select_candidate(CandidateSelection {
+                candidates: group,
+                infos: &infos,
+                explicit_type_args: &explicit,
+                args: &[],
+                expected,
+                span: expr.span,
+                label: &label,
+            }) else {
+                self.check_expressions_untyped(&interpolations);
+                return TypeId::ERROR;
+            };
+            returns.push(self.check_selected_template(
+                expr,
+                &interpolations,
+                &infos,
+                candidate,
+                outcome,
+                is_super_constructor,
+            ));
+        }
+        self.arena_mut().union(&returns)
+    }
 
+    fn check_selected_template(
+        &mut self,
+        expr: &Expr,
+        interpolations: &[&Expr],
+        infos: &[ArgInfo],
+        candidate: super::Candidate,
+        outcome: super::MatchOutcome,
+        is_super_constructor: bool,
+    ) -> TypeId {
         let generic_symbols: HashSet<SymbolId> = candidate
             .generics
             .iter()
@@ -139,7 +156,7 @@ impl<'a> TypeChecker<'a> {
             subst,
             optional_result: false,
             is_optional: false,
-            is_super,
+            is_super_constructor,
         })
     }
 }

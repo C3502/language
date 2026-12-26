@@ -17,6 +17,9 @@ impl Evaluator<'_> {
 
     /// Ensures a module's imports, globals, and init statements have run.
     pub(super) fn ensure_module(&mut self, module: ModuleId, _explicit: bool) -> EvalResult<()> {
+        if let Some(error) = self.failed_modules.get(&module) {
+            return Err(initializer_signal(error));
+        }
         if self.initialized_modules.contains(&module) || self.initializing_modules.contains(&module)
         {
             return Ok(());
@@ -28,6 +31,9 @@ impl Evaluator<'_> {
         self.initializing_modules.insert(module);
         let result: EvalResult<()> = (|| {
             for import in &core_module.imports {
+                if import.is_type_only {
+                    continue;
+                }
                 if let Some(target) = import.module {
                     if target != module && program.module(target).is_some() {
                         self.ensure_module(target, false)?;
@@ -42,7 +48,11 @@ impl Evaluator<'_> {
             Ok(())
         })();
         self.initializing_modules.remove(&module);
-        result?;
+        if let Err(signal) = result {
+            self.failed_modules
+                .insert(module, signal_error(signal.clone()));
+            return Err(signal);
+        }
         self.initialized_modules.insert(module);
         Ok(())
     }
@@ -53,6 +63,9 @@ impl Evaluator<'_> {
         global: GlobalId,
         _explicit: bool,
     ) -> EvalResult<RuntimeValue> {
+        if let Some(error) = self.failed_globals.get(&global) {
+            return Err(initializer_signal(error));
+        }
         if let Some(value) = self.globals.get(&global) {
             return Ok(value.clone());
         }
@@ -77,7 +90,10 @@ impl Evaluator<'_> {
             Ok(RuntimeValue::Undefined)
         };
         self.initializing_globals.remove(&global);
-        let value = value?;
+        let value = value.inspect_err(|signal| {
+            self.failed_globals
+                .insert(global, signal_error(signal.clone()));
+        })?;
         self.globals.insert(global, value.clone());
         Ok(value)
     }
@@ -114,6 +130,7 @@ impl Evaluator<'_> {
         captures: Vec<RuntimeValue>,
     ) -> Result<RuntimeValue, EvalError> {
         let mut frame = Frame::new(this);
+        frame.owner = self.function_classes.get(&core.id).copied();
         if core.is_generator {
             frame.yields = Some(Vec::new());
         }
@@ -205,5 +222,13 @@ fn reject_async(core: &CoreFunction, value: RuntimeValue) -> Result<RuntimeValue
         Ok(RuntimeValue::PromiseRejected(Box::new(value)))
     } else {
         Err(EvalError::UnhandledRejection(value))
+    }
+}
+
+// Keep rejected awaits catchable on repeat reads, just as on first execution.
+fn initializer_signal(error: &EvalError) -> Signal {
+    match error {
+        EvalError::UnhandledRejection(value) => Signal::Throw(value.clone()),
+        _ => Signal::Error(error.clone()),
     }
 }

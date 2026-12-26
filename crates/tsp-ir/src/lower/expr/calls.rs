@@ -41,6 +41,7 @@ impl Lowerer<'_> {
                 expr.kind,
                 CoreExprKind::Local(_)
                     | CoreExprKind::This
+                    | CoreExprKind::Super
                     | CoreExprKind::Global(_)
                     | CoreExprKind::Const(_)
             )

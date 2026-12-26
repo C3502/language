@@ -199,7 +199,7 @@ function minDivMinusOne(): Int {
 }
 
 #[test]
-fn failed_module_initialization_can_be_retried_after_a_trap() {
+fn failed_module_initialization_returns_the_same_trap_on_repeated_access() {
     let program = lower_ok(
         r#"
 const bad: Int = 1 / 0;

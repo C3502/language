@@ -1,6 +1,6 @@
 //! Arrays, templates, conditionals, casts, async/yield, `match`, and `quote`.
 
-use super::closures::{block_ends_with_match_yield, tuple_expected_at};
+use super::closures::{block_definitely_yields, tuple_expected_at};
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{ArrayElement, Expr, MatchArmBody, QuotePart, TemplatePart, YieldValue};
@@ -165,25 +165,17 @@ impl<'a> TypeChecker<'a> {
     ) -> TypeId {
         let (then_facts, else_facts) = self.check_condition(condition);
         let before = self.narrowed_snapshot();
-        let mutations_before = self.narrowing_mutations.clone();
+        let initialized = self.initialized_snapshot();
         self.apply_narrowed(&then_facts);
         let then_ty = self.check_expr(then_branch, expected);
+        let then_state = self.narrowed_snapshot();
+        let then_initialized = self.initialized_snapshot();
         self.restore_narrowed(&before);
+        self.restore_initialized(&initialized);
         self.apply_narrowed(&else_facts);
         let else_ty = self.check_expr(else_branch, expected);
-        let mutated: Vec<_> = self
-            .narrowing_mutations
-            .difference(&mutations_before)
-            .copied()
-            .collect();
-        self.restore_narrowed(&before);
-        self.narrowing_mutations = mutations_before
-            .into_iter()
-            .chain(mutated.clone())
-            .collect();
-        for symbol in mutated {
-            self.narrowed_types.remove(&symbol);
-        }
+        self.narrowed_types = self.merge_alternatives(&then_state, &self.narrowed_snapshot());
+        self.merge_initialized(&then_initialized, &self.initialized_snapshot());
         if let Some(expected) = expected {
             let _ = else_ty;
             return expected;
@@ -305,11 +297,17 @@ impl<'a> TypeChecker<'a> {
         value: &Option<YieldValue>,
         span: Span,
     ) -> TypeId {
-        if self.match_arm_depth > 0 {
-            if let Some(YieldValue::Expr(inner)) = value {
-                self.synth_expr(inner);
+        if let Some((expected, _)) = self.match_yields.last() {
+            let expected = *expected;
+            let ty = match value {
+                Some(YieldValue::Expr(inner)) => self.check_expr(inner, expected),
+                Some(YieldValue::Type(node)) => self.lower_type(node),
+                None => TypeId::UNDEFINED,
+            };
+            if let Some((_, types)) = self.match_yields.last_mut() {
+                types.push(ty);
             }
-            return TypeId::UNKNOWN;
+            return ty;
         }
         let Some((yield_type, infer_yield)) = self
             .returns
@@ -375,57 +373,61 @@ impl<'a> TypeChecker<'a> {
         let scrutinee_symbol = self.narrowable_symbol(&match_expr.scrutinee);
         let mut remaining = scrutinee_ty;
         let mut results = Vec::new();
+        let initial = self.initialized_snapshot();
+        let entry = self.narrowed_snapshot();
+        let mut exit_writes = std::mem::take(&mut self.narrowing_mutations);
+        let mut arm_writes = std::collections::HashSet::new();
+        let mut guard_writes = std::collections::HashSet::new();
+        let mut covered = Vec::new();
         for arm in &match_expr.arms {
-            let before = self.narrowed_snapshot();
-            let mutations_before = self.narrowing_mutations.clone();
+            self.restore_initialized(&initial);
+            self.restore_narrowed(&entry);
+            // A failed guard can fall through to the next arm. A successful
+            // arm's body cannot, so its mutations only affect the final join.
+            self.narrowed_types
+                .retain(|symbol, _| !guard_writes.contains(symbol));
             self.push_locals();
-            self.bind_pattern(&arm.pattern, scrutinee_ty);
-            let matched = if matches!(arm.pattern.kind, tsp_syntax::ast::PatternKind::Wildcard) {
-                remaining
-            } else {
-                self.pattern_facts(&arm.pattern, scrutinee_ty)
-                    .unwrap_or(scrutinee_ty)
-            };
+            self.bind_pattern(&arm.pattern, remaining);
+            let matched = self
+                .pattern_facts(&arm.pattern, remaining)
+                .unwrap_or(remaining);
             if let Some(symbol) = scrutinee_symbol {
-                if matched != TypeId::NEVER {
+                if matched != TypeId::NEVER && !guard_writes.contains(&symbol) {
                     self.narrowed_types.insert(symbol, matched);
                 }
             }
             if let Some(guard) = &arm.guard {
-                let boolean = self.boolean_type();
-                self.check_expr(guard, Some(boolean));
-                let (guard_then, _) = self.condition_facts(guard);
-                self.apply_narrowed(&guard_then);
+                let (yes, _) = self.check_condition(guard);
+                self.apply_narrowed(&yes);
+                guard_writes.extend(self.narrowing_mutations.iter().copied());
             }
-            self.match_arm_depth += 1;
-            let arm_ty = match &arm.body {
-                MatchArmBody::Expr(expr) => self.check_expr(expr, expected),
-                MatchArmBody::Block(block) => {
-                    self.push_locals();
-                    let tail = self.check_block_with_tail(block, expected);
-                    self.pop_locals();
-                    match tail {
-                        Some(ty) => ty,
-                        // A branch that delivers through `yield` has no normal
-                        // fallthrough value, so it does not contribute `void`.
-                        None if block_ends_with_match_yield(block) => TypeId::UNKNOWN,
-                        None => TypeId::VOID,
-                    }
-                }
+            self.match_yields.push((expected, Vec::new()));
+            let tail = match &arm.body {
+                MatchArmBody::Expr(expr) => Some(self.check_expr(expr, expected)),
+                MatchArmBody::Block(block) => self.check_block_with_tail(block, expected),
             };
-            self.match_arm_depth -= 1;
-            self.pop_locals();
-            self.restore_narrowed(&before);
-            self.narrowing_mutations = mutations_before;
-            if arm.guard.is_none() {
-                remaining = if matches!(arm.pattern.kind, tsp_syntax::ast::PatternKind::Wildcard) {
-                    TypeId::NEVER
-                } else {
-                    self.subtract_pattern(remaining, matched)
-                };
+            let (_, mut arm_results) = self.match_yields.pop().expect("active match arm");
+            if let Some(ty) = tail {
+                arm_results.push(ty);
+            } else if let MatchArmBody::Block(block) = &arm.body {
+                if !block_definitely_yields(block) {
+                    arm_results.push(TypeId::VOID);
+                }
             }
-            results.push(arm_ty);
+            self.pop_locals();
+            arm_writes.extend(self.narrowing_mutations.drain());
+            if arm.guard.is_none() {
+                covered.push(&arm.pattern);
+                remaining = self.subtract_patterns(remaining, &covered);
+            }
+            results.extend(arm_results);
         }
+        self.restore_initialized(&initial);
+        self.restore_narrowed(&entry);
+        self.narrowed_types
+            .retain(|symbol, _| !arm_writes.contains(symbol));
+        exit_writes.extend(arm_writes);
+        self.narrowing_mutations = exit_writes;
         if results.is_empty() {
             return TypeId::NEVER;
         }

@@ -84,11 +84,6 @@ impl Lowerer<'_> {
         out
     }
 
-    /// Lowers an expression statement (used for module-level expressions).
-    pub(crate) fn lower_expr_statement(&mut self, ctx: &mut FnCtx, expr: &Expr) -> Vec<CoreStmt> {
-        vec![CoreStmt::Expr(self.lower_expr(ctx, expr))]
-    }
-
     /// Lowers one variable binding statement and returns the bound value when
     /// the declaration is an identifier (used by `using` disposal).
     pub(crate) fn lower_variable_binding(

@@ -91,6 +91,8 @@ impl<'a> TypeChecker<'a> {
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = false;
         let saved_narrowed = self.narrowed_snapshot();
+        let saved_yields = std::mem::take(&mut self.match_yields);
+        let saved_initialized = self.initialized_snapshot();
         self.narrowed_types.clear();
 
         let scope = if spec.type_params.is_empty() {
@@ -234,6 +236,8 @@ impl<'a> TypeChecker<'a> {
         self.classes = saved_classes;
         self.in_trailing_closure = saved_trailing;
         self.restore_narrowed(&saved_narrowed);
+        self.restore_initialized(&saved_initialized);
+        self.match_yields = saved_yields;
         if spec.is_generator {
             if let Some(span) = spec.declared_span {
                 self.generator_return_types

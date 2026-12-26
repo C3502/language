@@ -8,11 +8,6 @@ use super::support::OrUnknown;
 use super::Lowerer;
 
 impl Lowerer<'_> {
-    pub(crate) fn value_symbol_named(&self, module: ModuleId, name: &str) -> Option<SymbolId> {
-        let scope = self.model.analysis().module_scopes.get(&module).copied()?;
-        self.model.symbols().lookup_value(scope, name)
-    }
-
     // ------------------------------------------------------------------
     // Shared helpers used by child modules
     // ------------------------------------------------------------------

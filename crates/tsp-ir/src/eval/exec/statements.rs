@@ -171,6 +171,22 @@ impl Evaluator<'_> {
             }
             CoreTarget::Member { object, member } => {
                 let receiver = self.eval_expr(frame, object)?;
+                let (receiver, start) = match receiver.internal_state() {
+                    Some(InternalState::Super { receiver, class }) => (receiver, class),
+                    _ => {
+                        let class = receiver
+                            .as_object()
+                            .and_then(|handle| handle.borrow().class);
+                        (receiver, class)
+                    }
+                };
+                let setter = format!("set_{member}");
+                if let Some(func) = start
+                    .and_then(|class| self.find_method(class, &setter, receiver.is_class_ref(), 1))
+                {
+                    self.invoke_closure(func, Vec::new(), vec![value], receiver)?;
+                    return Ok(());
+                }
                 match receiver {
                     RuntimeValue::Object(handle) => {
                         handle.borrow_mut().set(member.clone(), value);

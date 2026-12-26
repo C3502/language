@@ -200,6 +200,8 @@ pub struct CoreParam {
     pub name: String,
     /// Parameter type.
     pub ty: TypeId,
+    /// Whether the argument can be omitted without a default.
+    pub is_optional: bool,
     /// Whether this is a rest parameter collecting remaining arguments.
     pub is_rest: bool,
     /// Optional default expression evaluated when the argument is absent.
@@ -283,7 +285,7 @@ pub struct CoreMethod {
 }
 
 /// Runtime categories sufficient to distinguish ordinary source overloads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DispatchType {
     Any,
     Int,
@@ -291,6 +293,11 @@ pub enum DispatchType {
     String,
     Boolean,
     Nullish,
+    Class(ClassId),
+    Interface(SymbolId),
+    Enum(EnumId),
+    Union(Vec<Self>),
+    Intersection(Vec<Self>),
 }
 
 /// One lowered class declaration.

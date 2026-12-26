@@ -150,6 +150,7 @@ impl Lowerer<'_> {
             local,
             name: ident.name.clone(),
             ty,
+            is_optional: false,
             is_rest: false,
             default: None,
         }

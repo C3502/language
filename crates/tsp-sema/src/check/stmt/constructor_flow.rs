@@ -66,6 +66,10 @@ impl<'a> Flow<'a> {
 struct ConstructorFlow<'a> {
     required: HashSet<&'a str>,
     early_reads: HashSet<(&'a str, Span)>,
+    methods: HashMap<&'a str, Vec<Option<&'a BlockStmt>>>,
+    accessors: HashSet<&'a str>,
+    active_methods: HashSet<&'a str>,
+    call_span: Option<Span>,
 }
 
 impl TypeChecker<'_> {
@@ -88,9 +92,74 @@ impl TypeChecker<'_> {
         if required.is_empty() {
             return;
         }
+        let mut methods: HashMap<_, Vec<_>> = HashMap::new();
+        let mut accessors = HashSet::new();
+        for member in &class.members {
+            match member {
+                ClassMember::Method {
+                    name,
+                    body,
+                    is_static: false,
+                    ..
+                } => {
+                    methods
+                        .entry(name.name.as_str())
+                        .or_default()
+                        .push(body.as_ref());
+                }
+                ClassMember::Getter {
+                    name,
+                    is_static: false,
+                    ..
+                }
+                | ClassMember::Setter {
+                    name,
+                    is_static: false,
+                    ..
+                } => {
+                    accessors.insert(name.name.as_str());
+                }
+                _ => {}
+            }
+        }
+        // An override can dispatch to a body not summarized by this class.
+        if let Some(symbol) = class
+            .name
+            .as_ref()
+            .and_then(|name| self.symbol_at(name.span))
+        {
+            for decl in self.decls.values() {
+                let super::super::DeclRef::Class(other) = decl else {
+                    continue;
+                };
+                if other
+                    .name
+                    .as_ref()
+                    .and_then(|name| self.symbol_at(name.span))
+                    .is_some_and(|other| other != symbol && self.class_is_subclass(other, symbol))
+                {
+                    for member in &other.members {
+                        if let ClassMember::Method {
+                            name,
+                            is_static: false,
+                            ..
+                        } = member
+                        {
+                            if let Some(bodies) = methods.get_mut(name.name.as_str()) {
+                                bodies.push(None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut checker = ConstructorFlow {
             required: required.iter().map(|name| name.name.as_str()).collect(),
             early_reads: HashSet::new(),
+            methods,
+            accessors,
+            active_methods: HashSet::new(),
+            call_span: None,
         };
         let mut constructors = class
             .members
@@ -394,6 +463,43 @@ impl<'a> ConstructorFlow<'a> {
         self.required.get(name).copied()
     }
 
+    fn escape(&mut self, fields: &Assigned<'a>, span: Span) {
+        self.early_reads.extend(
+            self.required
+                .difference(fields)
+                .map(|field| (*field, self.call_span.unwrap_or(span))),
+        );
+    }
+
+    fn call_this(&mut self, member: &'a str, fields: Assigned<'a>, span: Span) -> Flow<'a> {
+        if fields.len() == self.required.len() {
+            return Flow::next(fields);
+        }
+        let Some(bodies) = self.methods.get(member).cloned() else {
+            self.escape(&fields, span);
+            return Flow::next(fields);
+        };
+        if !self.active_methods.insert(member) {
+            // A recursive edge does not establish any new definite writes.
+            return Flow::next(fields);
+        }
+        let previous = self.call_span;
+        self.call_span = previous.or(Some(span));
+        let mut out = Flow::default();
+        for body in bodies {
+            if let Some(body) = body {
+                out.merge(self.block(body, fields.clone()));
+            } else {
+                self.escape(&fields, span);
+                out.add(Exit::Next, fields.clone());
+            }
+        }
+        self.call_span = previous;
+        self.active_methods.remove(member);
+        out.redirect(Exit::Return, Exit::Next);
+        out
+    }
+
     fn expr(&mut self, expr: &'a Expr, fields: Assigned<'a>) -> Flow<'a> {
         match &expr.kind {
             ExprKind::Assign {
@@ -426,10 +532,21 @@ impl<'a> ConstructorFlow<'a> {
             ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
                 if let Some(field) = self.field(expr) {
                     if !fields.contains(field) {
-                        self.early_reads.insert((field, expr.span));
+                        self.early_reads
+                            .insert((field, self.call_span.unwrap_or(expr.span)));
                     }
                 }
-                self.expr(object, fields).then(|fields| {
+                let receiver = if matches!(unparen(object).kind, ExprKind::This) {
+                    if let ExprKind::Member { property, .. } = &expr.kind {
+                        if self.accessors.contains(property.name.as_str()) {
+                            self.escape(&fields, expr.span);
+                        }
+                    }
+                    Flow::next(fields)
+                } else {
+                    self.expr(object, fields)
+                };
+                receiver.then(|fields| {
                     if let ExprKind::Index {
                         index, optional, ..
                     } = &expr.kind
@@ -497,22 +614,34 @@ impl<'a> ConstructorFlow<'a> {
                 args,
                 is_optional,
                 ..
-            } => self.expr(callee, fields).then(|fields| {
-                let mut out = args.iter().fold(Flow::next(fields.clone()), |out, arg| {
-                    out.then(|fields| self.expr(&arg.expr, fields))
-                });
-                out.possible_exit(Exit::Trap);
-                if *is_optional
-                    || matches!(
-                        &unparen(callee).kind,
-                        ExprKind::Member { optional: true, .. }
-                            | ExprKind::Index { optional: true, .. }
-                    )
-                {
-                    out.add(Exit::Next, fields);
-                }
-                out
-            }),
+            } => {
+                let this_member = match &unparen(callee).kind {
+                    ExprKind::Member {
+                        object, property, ..
+                    } if matches!(unparen(object).kind, ExprKind::This) => {
+                        Some(property.name.as_str())
+                    }
+                    _ => None,
+                };
+                let callee_flow = self.expr(callee, fields);
+                callee_flow.then(|fields| {
+                    let mut out = args.iter().fold(Flow::next(fields.clone()), |out, arg| {
+                        out.then(|fields| self.expr(&arg.expr, fields))
+                    });
+                    out.possible_exit(Exit::Trap);
+                    if let Some(member) = this_member {
+                        out = out.then(|fields| self.call_this(member, fields, expr.span));
+                    } else if matches!(&unparen(callee).kind, ExprKind::Index { object, .. } if matches!(unparen(object).kind, ExprKind::This)) {
+                        if let Some(fields) = out.0.get(&Exit::Next) {
+                            self.escape(fields, expr.span);
+                        }
+                    }
+                    if *is_optional || matches!(&unparen(callee).kind, ExprKind::Member { optional: true, .. } | ExprKind::Index { optional: true, .. }) {
+                        out.add(Exit::Next, fields);
+                    }
+                    out
+                })
+            }
             ExprKind::Array(items) => items
                 .iter()
                 .flatten()
@@ -572,9 +701,12 @@ impl<'a> ConstructorFlow<'a> {
                 // An unmatched scrutinee traps, never continuing the constructor.
                 out
             }),
+            ExprKind::This => {
+                self.escape(&fields, expr.span);
+                Flow::next(fields)
+            }
             ExprKind::Literal(_)
             | ExprKind::Ident(_)
-            | ExprKind::This
             | ExprKind::Super
             | ExprKind::Import(_)
             | ExprKind::ArrowFunction(_)

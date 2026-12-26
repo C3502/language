@@ -167,11 +167,11 @@ impl<'a> TypeChecker<'a> {
             mut subst,
             optional_result,
             is_optional,
-            is_super,
+            is_super_constructor,
         } = completion;
         self.finalize_generics(candidate, &mut subst, expr.span);
         let mut return_type = self.refine_return_type(candidate, &subst);
-        if is_super {
+        if is_super_constructor {
             return_type = TypeId::VOID;
         }
         if is_optional || optional_result {

@@ -9,104 +9,198 @@ use super::{FnCtx, Lowerer};
 impl Lowerer<'_> {
     pub(crate) fn lower_module_globals_and_init(&mut self, module: &LoadedModule) {
         let mut ctx = FnCtx::new(module.id, None);
-        let mut init_stmts = Vec::new();
-        let mut module_usings: Vec<(GlobalId, bool, Span)> = Vec::new();
+        let ordered = !self.for_expansion && module.ast.items.iter().any(|item| {
+            matches!(item, ModuleItem::Statement(statement) if has_module_using(statement))
+        });
+        let mut init = ModuleInit {
+            ordered,
+            ..ModuleInit::default()
+        };
         for item in &module.ast.items {
-            if let ModuleItem::Statement(statement) = item {
-                self.lower_module_statement(
-                    &mut ctx,
-                    &mut init_stmts,
-                    &mut module_usings,
-                    statement,
-                );
+            match item {
+                ModuleItem::Statement(statement) => {
+                    self.lower_module_statement(&mut ctx, &mut init, statement)
+                }
+                ModuleItem::ExportDefault(default) => {
+                    let Some(symbol) = self.symbol_at_span(module.id, default.span) else {
+                        continue;
+                    };
+                    let Some(global) = self.global_ids.get(&symbol).copied() else {
+                        continue;
+                    };
+                    let value = self.lower_expr(&mut ctx, &default.expr);
+                    self.init_global(global, value, &mut init);
+                }
+                _ => {}
             }
         }
-        if !module_usings.is_empty() {
-            let mut finally_body = Vec::new();
-            for (global, is_await, span) in module_usings.into_iter().rev() {
-                let read = CoreExpr {
-                    kind: CoreExprKind::Global(global),
-                    ty: TypeId::UNKNOWN,
-                    span,
-                };
-                finally_body.push(self.dispose_stmt(read, is_await, span));
-            }
-            init_stmts = vec![CoreStmt::Try {
-                body: init_stmts,
-                catch_local: None,
-                catch_body: Vec::new(),
-                finally_body,
-            }];
+        // Protect only the suffix after each successful acquisition. A failing
+        // later initializer still disposes earlier resources in reverse order.
+        // Group each acquisition with its cleanup: a backend that sorts
+        // module items by source span must not move a try/finally (whose
+        // finally refers to the declaration span) before the acquisition.
+        for (after, dispose) in init.cleanups.into_iter().rev() {
+            let body = init.stmts.split_off(after);
+            let acquisition = init.stmts.pop().expect("using acquisition");
+            init.stmts.push(CoreStmt::Block(vec![
+                acquisition,
+                CoreStmt::Try {
+                    body,
+                    catch_local: None,
+                    catch_body: Vec::new(),
+                    finally_body: vec![dispose],
+                },
+            ]));
         }
         if let Some(index) = self.module_index(module.id) {
-            self.program.modules[index].init_stmts = init_stmts;
+            self.program.modules[index].init_stmts = init.stmts;
         }
     }
 
-    pub(crate) fn lower_module_statement(
+    fn lower_module_statement(
         &mut self,
         ctx: &mut FnCtx,
-        init_stmts: &mut Vec<CoreStmt>,
-        module_usings: &mut Vec<(GlobalId, bool, Span)>,
+        init: &mut ModuleInit,
         statement: &Statement,
     ) {
         match &statement.kind {
             StmtKind::Variable(variable) => {
-                let init_value = variable
+                let value = variable
                     .default
                     .as_ref()
-                    .map(|expr| self.lower_expr(ctx, expr));
+                    .map(|expr| self.lower_expr(ctx, expr))
+                    .unwrap_or_else(|| CoreExpr::undefined(TypeId::UNKNOWN, variable.span));
                 match &variable.pattern {
                     BindingPattern::Ident { name, .. } => {
-                        if let Some(symbol) = self.symbol_at_span(ctx.module, name.span) {
-                            if let Some(global) = self.global_ids.get(&symbol).copied() {
-                                if let Some(core) = self.program.globals.get_mut(global.0 as usize)
-                                {
-                                    core.init = Some(init_value.clone().unwrap_or_else(|| {
-                                        CoreExpr::undefined(TypeId::UNKNOWN, name.span)
-                                    }));
+                        if let Some(global) = self
+                            .symbol_at_span(ctx.module, name.span)
+                            .and_then(|symbol| self.global_ids.get(&symbol).copied())
+                        {
+                            let value = if variable.is_await {
+                                CoreExpr {
+                                    span: value.span,
+                                    ty: self.program.globals[global.0 as usize].ty,
+                                    kind: CoreExprKind::Await(Box::new(value)),
                                 }
-                                if variable.kind == VariableKind::Using {
-                                    module_usings.push((global, variable.is_await, variable.span));
-                                }
+                            } else {
+                                value
+                            };
+                            self.init_global(global, value, init);
+                            if init.ordered && variable.kind == VariableKind::Using {
+                                let read = CoreExpr {
+                                    kind: CoreExprKind::Global(global),
+                                    ty: TypeId::UNKNOWN,
+                                    span: variable.span,
+                                };
+                                init.cleanups.push((
+                                    init.stmts.len(),
+                                    self.dispose_stmt(read, variable.is_await, variable.span),
+                                ));
                             }
                         }
                     }
+                    BindingPattern::Array { .. } if init.ordered => {
+                        self.lower_ordered_global_pattern(ctx, &variable.pattern, value, init);
+                    }
                     BindingPattern::Array { .. } => {
-                        let value = init_value
-                            .unwrap_or_else(|| CoreExpr::undefined(TypeId::UNKNOWN, variable.span));
                         self.lower_binding_pattern_to_globals(ctx, &variable.pattern, value);
                     }
                 }
-            }
-            StmtKind::Expr { expr, .. } => {
-                let stmts = self.lower_expr_statement(ctx, expr);
-                init_stmts.extend(stmts);
-            }
-            StmtKind::If(_)
-            | StmtKind::While(_)
-            | StmtKind::DoWhile(_)
-            | StmtKind::For(_)
-            | StmtKind::ForIn(_)
-            | StmtKind::ForOf(_)
-            | StmtKind::Try(_)
-            | StmtKind::Break(_)
-            | StmtKind::Continue(_)
-            | StmtKind::Return(_)
-            | StmtKind::Block(_) => {
-                let stmts = self.lower_stmt(ctx, statement);
-                init_stmts.extend(stmts);
             }
             StmtKind::Decl(declaration) => {
                 if let AstDeclaration::Namespace(namespace) = declaration.as_ref() {
                     for item in &namespace.items {
                         if let NamespaceItem::Statement(inner) = item {
-                            self.lower_module_statement(ctx, init_stmts, module_usings, inner);
+                            self.lower_module_statement(ctx, init, inner);
                         }
                     }
                 }
             }
             StmtKind::TypeAlias(_) => {}
+            _ => init.stmts.extend(self.lower_stmt(ctx, statement)),
+        }
+    }
+
+    fn init_global(&mut self, global: GlobalId, value: CoreExpr, init: &mut ModuleInit) {
+        if init.ordered {
+            init.stmts.push(CoreStmt::Assign {
+                target: CoreTarget::Global(global),
+                value,
+            });
+        } else {
+            self.program.globals[global.0 as usize].init = Some(value);
+        }
+    }
+
+    fn lower_ordered_global_pattern(
+        &mut self,
+        ctx: &mut FnCtx,
+        pattern: &BindingPattern,
+        value: CoreExpr,
+        init: &mut ModuleInit,
+    ) {
+        // Temporaries ensure each initializer and nested destructuring read is evaluated once.
+        match pattern {
+            BindingPattern::Ident { name, .. } => {
+                if let Some(global) = self
+                    .symbol_at_span(ctx.module, name.span)
+                    .and_then(|symbol| self.global_ids.get(&symbol).copied())
+                {
+                    self.init_global(global, value, init);
+                }
+            }
+            BindingPattern::Array {
+                elements,
+                rest,
+                span,
+            } => {
+                let local = ctx.new_local();
+                let object = CoreExpr {
+                    kind: CoreExprKind::Local(local),
+                    ty: value.ty,
+                    span: *span,
+                };
+                init.stmts.push(CoreStmt::Let {
+                    local,
+                    name: "$destructure".into(),
+                    mutable: false,
+                    ty: value.ty,
+                    init: Some(value),
+                });
+                for (index, pattern) in elements
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, e)| e.as_ref().map(|p| (i, p)))
+                {
+                    let element = CoreExpr {
+                        kind: CoreExprKind::IndexGet {
+                            object: Box::new(object.clone()),
+                            index: Box::new(CoreExpr::int(index as i64, self.int_type(), *span)),
+                            optional: false,
+                        },
+                        ty: TypeId::UNKNOWN,
+                        span: *span,
+                    };
+                    self.lower_ordered_global_pattern(ctx, pattern, element, init);
+                }
+                if let Some(rest) = rest {
+                    let rest_expr = CoreExpr {
+                        kind: CoreExprKind::CallMethod {
+                            object: Box::new(object),
+                            method: "slice".into(),
+                            optional: false,
+                            args: vec![CoreExpr::int(
+                                elements.len() as i64,
+                                self.int_type(),
+                                *span,
+                            )],
+                        },
+                        ty: TypeId::UNKNOWN,
+                        span: *span,
+                    };
+                    self.lower_ordered_global_pattern(ctx, rest, rest_expr, init);
+                }
+            }
         }
     }
 
@@ -121,15 +215,21 @@ impl Lowerer<'_> {
                 match item {
                     ModuleItem::Import(declaration) => {
                         let mut names = Vec::new();
-                        let mut is_type_only = declaration.is_type_only;
+                        let is_type_only = declaration.is_type_only
+                            || declaration.clause.as_ref().is_some_and(|clause| {
+                                clause.default.is_none()
+                                    && clause.namespace.is_none()
+                                    && clause.named.as_ref().is_some_and(|named| {
+                                        !named.is_empty()
+                                            && named.iter().all(|spec| spec.is_type_only)
+                                    })
+                            });
                         if let Some(clause) = &declaration.clause {
                             if let Some(default) = &clause.default {
                                 names.push(default.name.clone());
-                                is_type_only = false;
                             }
                             if let Some(namespace) = &clause.namespace {
                                 names.push(namespace.name.clone());
-                                is_type_only = false;
                             }
                             if let Some(specifiers) = &clause.named {
                                 for specifier in specifiers {
@@ -140,9 +240,6 @@ impl Lowerer<'_> {
                                         .name
                                         .clone();
                                     names.push(name);
-                                    if !specifier.is_type_only {
-                                        is_type_only = false;
-                                    }
                                 }
                             }
                         }
@@ -157,37 +254,46 @@ impl Lowerer<'_> {
                         });
                     }
                     ModuleItem::Export(declaration) => {
-                        if let tsp_syntax::ast::ExportKind::Named(specifiers, _) = &declaration.kind
-                        {
-                            for specifier in specifiers {
-                                exports.push(CoreExport {
-                                    name: specifier.name.name.clone(),
-                                    is_type_only: declaration.is_type_only
-                                        || specifier.is_type_only,
-                                    symbol: self
-                                        .value_symbol_named(module.id, &specifier.name.name),
-                                });
-                            }
-                        }
+                        use tsp_syntax::ast::ExportKind;
+                        let (source, is_type_only) = match &declaration.kind {
+                            ExportKind::Named(specifiers, Some(source)) => (
+                                source,
+                                declaration.is_type_only
+                                    || specifiers.iter().all(|spec| spec.is_type_only),
+                            ),
+                            ExportKind::All(_, source) => (source, declaration.is_type_only),
+                            ExportKind::Named(_, None) => continue,
+                        };
+                        // Re-exporting runtime bindings also initializes the source module.
+                        imports.push(CoreImport {
+                            source: source.clone(),
+                            module: self.model.modules().resolve_specifier(module.id, source),
+                            names: Vec::new(),
+                            is_type_only,
+                        });
                     }
                     _ => {}
                 }
             }
             if let Some(module_exports) = self.model.symbols().module_exports(module.id) {
                 for (name, target) in &module_exports.named {
-                    if exports.iter().any(|export| export.name == *name) {
-                        continue;
-                    }
                     exports.push(CoreExport {
                         name: name.clone(),
                         is_type_only: target.is_type_only,
                         symbol: target.value.or(target.ty),
                     });
                 }
-                if let Some(ExportTarget { value, ty, .. }) = module_exports.default {
+                exports.sort_by(|left, right| left.name.cmp(&right.name));
+                if let Some(ExportTarget {
+                    value,
+                    ty,
+                    is_type_only,
+                    ..
+                }) = module_exports.default
+                {
                     exports.push(CoreExport {
                         name: "default".to_string(),
-                        is_type_only: false,
+                        is_type_only,
                         symbol: value.or(ty),
                     });
                 }
@@ -196,5 +302,25 @@ impl Lowerer<'_> {
             core.imports = imports;
             core.exports = exports;
         }
+    }
+}
+
+#[derive(Default)]
+struct ModuleInit {
+    ordered: bool,
+    stmts: Vec<CoreStmt>,
+    cleanups: Vec<(usize, CoreStmt)>,
+}
+
+fn has_module_using(statement: &Statement) -> bool {
+    match &statement.kind {
+        StmtKind::Variable(variable) => variable.kind == VariableKind::Using,
+        StmtKind::Decl(declaration) => match declaration.as_ref() {
+            AstDeclaration::Namespace(namespace) => namespace.items.iter().any(|item| {
+                matches!(item, NamespaceItem::Statement(statement) if has_module_using(statement))
+            }),
+            _ => false,
+        },
+        _ => false,
     }
 }

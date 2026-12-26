@@ -7,6 +7,36 @@ use super::prelude::*;
 use super::Lowerer;
 
 impl Lowerer<'_> {
+    pub(crate) fn link_classes(&mut self) {
+        for class in &mut self.program.classes {
+            let registry = self.model.registry();
+            class.base = registry
+                .class(class.symbol)
+                .and_then(|info| info.base_class)
+                .and_then(|ty| match self.model.types().get(ty) {
+                    Type::Nominal { symbol, .. } => self.class_ids.get(symbol).copied(),
+                    _ => None,
+                });
+            let mut seen = HashSet::new();
+            let mut queue = std::mem::take(&mut class.interfaces);
+            let mut index = 0;
+            while let Some(interface) = queue.get(index).copied() {
+                index += 1;
+                if seen.insert(interface) {
+                    class.interfaces.push(interface);
+                    if let Some(info) = registry.interface(interface) {
+                        queue.extend(info.extends.iter().filter_map(|ty| {
+                            match self.model.types().get(*ty) {
+                                Type::Nominal { symbol, .. } => Some(*symbol),
+                                _ => None,
+                            }
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn collect_classes(&mut self) {
         let modules: Vec<LoadedModule> = self
             .model
@@ -52,11 +82,6 @@ impl Lowerer<'_> {
         self.class_ids.insert(symbol, id);
 
         let info = self.model.registry().class(symbol).cloned();
-        let base_symbol = info
-            .as_ref()
-            .and_then(|info| info.base_class)
-            .and_then(|ty| self.nominal_symbol(ty));
-        let base = base_symbol.and_then(|symbol| self.class_ids.get(&symbol).copied());
         let interfaces: Vec<SymbolId> = info
             .as_ref()
             .map(|info| {
@@ -251,7 +276,7 @@ impl Lowerer<'_> {
             id,
             symbol,
             name: name.name.clone(),
-            base,
+            base: None,
             interfaces,
             fields,
             constructors,

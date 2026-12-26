@@ -411,8 +411,6 @@ pub(crate) fn evaluate_invocations(
         std::collections::HashMap::new();
     let mut synthetic_exports: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    let mut synthetic_locals: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
     for (invocation, arg_exprs) in invocations.into_iter().zip(lowered_args) {
         let path = model.modules().module(invocation.module).path.clone();
         let Some(func_id) = program
@@ -502,27 +500,30 @@ pub(crate) fn evaluate_invocations(
                         invocation.module_level,
                         &rendered.text,
                     );
-                    if invocation.module != def_module {
-                        let specifier = super::hygiene::relative_specifier(&target_path, &def_path);
-                        for (symbol, alias) in &hygienized.free_refs {
-                            let name = &model.symbols().symbol(*symbol).name;
-                            synthetic_exports
-                                .entry(def_path.clone())
-                                .or_default()
-                                .push(format!("export {{ {name} as {alias} }};"));
-                            synthetic_imports
-                                .entry(target_path.clone())
-                                .or_default()
-                                .push(format!("import {{ {alias} }} from \"{specifier}\";"));
-                        }
-                    } else {
-                        for (symbol, alias) in &hygienized.free_refs {
-                            let name = &model.symbols().symbol(*symbol).name;
-                            synthetic_locals
-                                .entry(target_path.clone())
-                                .or_default()
-                                .push(format!("const {alias} = {name};"));
-                        }
+                    let specifier = super::hygiene::relative_specifier(&target_path, &def_path);
+                    for reference in &hygienized.free_refs {
+                        let type_prefix = if reference.type_only { "type " } else { "" };
+                        let from = reference
+                            .source
+                            .as_ref()
+                            .map_or_else(String::new, |source| format!(" from {source}"));
+                        let name = &reference.name;
+                        let alias = &reference.alias;
+                        // Even within one module, use a linked alias rather than
+                        // an eager initializer: this preserves live values, dual
+                        // type/value names, and generic aliases without copying them.
+                        synthetic_exports
+                            .entry(def_path.clone())
+                            .or_default()
+                            .push(format!(
+                                "export {type_prefix}{{ {name} as {alias} }}{from};"
+                            ));
+                        synthetic_imports
+                            .entry(target_path.clone())
+                            .or_default()
+                            .push(format!(
+                                "import {type_prefix}{{ {alias} }} from {specifier:?};"
+                            ));
                     }
                     let replacement =
                         with_remaining_prefix(hygienized.text, &invocation.remaining_prefix);
@@ -543,16 +544,6 @@ pub(crate) fn evaluate_invocations(
                 edits.push(removal_edit(&invocation, path));
             }
         }
-    }
-    for (path, mut lines) in synthetic_locals {
-        lines.sort();
-        lines.dedup();
-        edits.push(SourceEdit {
-            path,
-            start: 0,
-            end: 0,
-            replacement: format!("{}\n", lines.join("\n")),
-        });
     }
     for (path, mut lines) in synthetic_imports {
         lines.sort();
