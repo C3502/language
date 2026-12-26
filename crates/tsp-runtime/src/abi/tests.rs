@@ -136,7 +136,7 @@ fn remaining_abi_layouts_match_static_asserts_in_c_header() {
     assert_eq!((size_of::<TspDate>(), align_of::<TspDate>()), (40, 8));
     assert_eq!(
         (size_of::<TspIterator>(), align_of::<TspIterator>()),
-        (48, 8)
+        (80, 8)
     );
     assert_eq!(
         (size_of::<TspGenerator>(), align_of::<TspGenerator>()),
@@ -167,6 +167,9 @@ fn remaining_abi_layouts_match_static_asserts_in_c_header() {
     assert_eq!(offset_of!(TspIterator, source), 24);
     assert_eq!(offset_of!(TspIterator, index), 40);
     assert_eq!(offset_of!(TspIterator, mode), 44);
+    assert_eq!(offset_of!(TspIterator, aux), 48);
+    assert_eq!(offset_of!(TspIterator, done), 64);
+    assert_eq!(offset_of!(TspIterator, custom_next), 72);
     assert_eq!(offset_of!(TspGenerator, step_fn), 24);
     assert_eq!(offset_of!(TspGenerator, status), 36);
     assert_eq!(offset_of!(TspGenerator, self_), 56);

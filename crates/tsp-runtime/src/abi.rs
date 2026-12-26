@@ -304,6 +304,9 @@ pub struct TspIterator {
     pub source: TspValue,
     pub index: u32,
     pub mode: u8,
+    pub aux: TspValue,
+    pub done: bool,
+    pub custom_next: Option<unsafe extern "C" fn(*mut TspIterator) -> TspValue>,
 }
 
 #[repr(C)]
