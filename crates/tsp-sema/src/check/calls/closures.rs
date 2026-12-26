@@ -51,10 +51,12 @@ impl<'a> TypeChecker<'a> {
             generator: None,
         });
         let tail = self.check_block_with_tail(block, body_expected);
-        let context = self
-            .returns
-            .pop()
-            .expect("closure return context was pushed");
+        let context = self.returns.pop().unwrap_or(ReturnContext {
+            body_return: body_expected.unwrap_or(TypeId::UNKNOWN),
+            is_constructor: false,
+            inferred_returns: Vec::new(),
+            generator: None,
+        });
         self.pop_locals();
         self.in_trailing_closure = saved_trailing;
 

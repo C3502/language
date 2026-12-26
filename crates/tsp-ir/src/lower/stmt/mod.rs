@@ -162,21 +162,22 @@ impl Lowerer<'_> {
                 };
                 ctx.loops.pop();
                 ctx.pop_scope();
-                out.push(CoreStmt::Loop {
+                let loop_stmt = CoreStmt::Loop {
                     id,
                     cond,
                     body,
                     step,
-                });
+                };
                 if let Some((bound, is_await, span)) = init_using {
                     let dispose = self.dispose_stmt(bound, is_await, span);
-                    let loop_stmt = out.pop().expect("loop statement was just pushed");
                     out.push(CoreStmt::Try {
                         body: vec![loop_stmt],
                         catch_local: None,
                         catch_body: Vec::new(),
                         finally_body: vec![dispose],
                     });
+                } else {
+                    out.push(loop_stmt);
                 }
                 out
             }

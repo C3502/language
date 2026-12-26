@@ -527,14 +527,14 @@ fn add_explicit_export(
     let existing = symbols
         .module_exports(state.module)
         .and_then(|exports| exports.named.get(name).copied());
-    if !was_explicit || existing.is_none() {
+    let existing = if was_explicit { existing } else { None };
+    let Some(existing) = existing else {
         symbols
             .exports_mut(state.module)
             .named
             .insert(name.to_string(), target);
         return;
-    }
-    let existing = existing.expect("checked above");
+    };
     if existing.compatible(&target) {
         let merged = existing.merge(target);
         symbols

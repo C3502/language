@@ -412,8 +412,7 @@ impl<'a> TypeChecker<'a> {
         let best_rank = matched
             .iter()
             .map(|(candidate_index, outcome)| match_rank(&candidates[*candidate_index], outcome))
-            .min()
-            .expect("matched is non-empty");
+            .min()?;
         let tied: Vec<usize> = matched
             .iter()
             .enumerate()

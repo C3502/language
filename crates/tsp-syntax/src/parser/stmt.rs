@@ -9,11 +9,20 @@ use tsp_diagnostics::Span;
 
 use super::Parser;
 use crate::ast::{
-    Annotation, BlockStmt, BreakStmt, CatchClause, ContinueStmt, DoWhileStmt, ForInStmt, ForOfStmt,
-    ForStmt, ForTarget, Ident, IfStmt, ReturnStmt, ReturnValue, Statement, StmtKind, TryStmt,
-    VariableDeclaration, VariableKind, VariableStmt, WhileStmt,
+    Annotation, BindingPattern, BlockStmt, BreakStmt, CatchClause, ContinueStmt, DoWhileStmt, Expr,
+    ForInStmt, ForOfStmt, ForStmt, ForTarget, Ident, IfStmt, ReturnStmt, ReturnValue, Statement,
+    StmtKind, TryStmt, TypeNode, VariableDeclaration, VariableKind, VariableStmt, WhileStmt,
 };
 use crate::token::{Keyword, TokenKind};
+
+/// The binding pattern, optional type annotation, optional initializer, and
+/// end offset shared by variable statements and `for`-header declarations.
+struct VariableBinding {
+    pattern: BindingPattern,
+    ty: Option<Box<TypeNode>>,
+    default: Option<Box<Expr>>,
+    end: u32,
+}
 
 impl Parser<'_> {
     pub(super) fn parse_statement(&mut self) -> Statement {
@@ -90,9 +99,7 @@ impl Parser<'_> {
             return self.parse_iteration_statement(None, annotations, start);
         }
         if self.at_identifier() && self.peek_kind(1) == TokenKind::Colon {
-            let label = self
-                .parse_identifier()
-                .expect("checked identifier before label colon");
+            let label = self.expect_identifier("before label colon");
             self.bump();
             if self.at_keyword(Keyword::While)
                 || self.at_keyword(Keyword::Do)
@@ -266,7 +273,14 @@ impl Parser<'_> {
         if is_await {
             self.expect_keyword(Keyword::Await, "`await`");
         }
-        let kind = if self.eat_keyword(Keyword::Let) {
+        let kind = self.parse_variable_kind();
+        self.parse_variable_statement_after_kind(kind, annotations, is_export, is_await, start)
+    }
+
+    /// Parses the keyword introducing a variable declaration (`let`, `const`,
+    /// or `using`), defaulting to `let` after a diagnostic on other tokens.
+    fn parse_variable_kind(&mut self) -> VariableKind {
+        if self.eat_keyword(Keyword::Let) {
             VariableKind::Let
         } else if self.eat_keyword(Keyword::Const) {
             VariableKind::Const
@@ -275,22 +289,14 @@ impl Parser<'_> {
         } else {
             self.error(self.current().span, "expected `let`, `const`, or `using`");
             VariableKind::Let
-        };
-        self.parse_variable_statement_after_kind(kind, annotations, is_export, is_await, start)
+        }
     }
 
-    fn parse_variable_statement_after_kind(
-        &mut self,
-        kind: VariableKind,
-        annotations: Vec<Annotation>,
-        is_export: bool,
-        is_await: bool,
-        start: u32,
-    ) -> Statement {
+    /// Parses the binding pattern, type annotation, and initializer shared by
+    /// variable statements and `for`-header variable declarations.
+    fn parse_variable_binding(&mut self, kind: VariableKind, start: u32) -> VariableBinding {
         let pattern = self.parse_binding_pattern();
-        if kind == VariableKind::Using
-            && matches!(pattern, crate::ast::BindingPattern::Array { .. })
-        {
+        if kind == VariableKind::Using && matches!(pattern, BindingPattern::Array { .. }) {
             self.error(
                 Span::new(self.source, start, self.prev_end().max(start)),
                 "`using` does not support destructuring",
@@ -306,9 +312,25 @@ impl Parser<'_> {
         } else {
             None
         };
-        let end = self.prev_end().max(start);
+        VariableBinding {
+            pattern,
+            ty,
+            default,
+            end: self.prev_end().max(start),
+        }
+    }
+
+    fn parse_variable_statement_after_kind(
+        &mut self,
+        kind: VariableKind,
+        annotations: Vec<Annotation>,
+        is_export: bool,
+        is_await: bool,
+        start: u32,
+    ) -> Statement {
+        let binding = self.parse_variable_binding(kind, start);
         self.expect_eos();
-        let span = Span::new(self.source, start, end);
+        let span = Span::new(self.source, start, binding.end);
         let id = self.alloc_id();
         Statement {
             id,
@@ -317,9 +339,9 @@ impl Parser<'_> {
                 is_export,
                 is_await,
                 kind,
-                pattern,
-                ty,
-                default,
+                pattern: binding.pattern,
+                ty: binding.ty,
+                default: binding.default,
                 span,
             }),
             span,
@@ -331,43 +353,15 @@ impl Parser<'_> {
         if is_await {
             self.expect_keyword(Keyword::Await, "`await`");
         }
-        let kind = if self.eat_keyword(Keyword::Let) {
-            VariableKind::Let
-        } else if self.eat_keyword(Keyword::Const) {
-            VariableKind::Const
-        } else if self.eat_keyword(Keyword::Using) {
-            VariableKind::Using
-        } else {
-            self.error(self.current().span, "expected `let`, `const`, or `using`");
-            VariableKind::Let
-        };
-        let pattern = self.parse_binding_pattern();
-        if kind == VariableKind::Using
-            && matches!(pattern, crate::ast::BindingPattern::Array { .. })
-        {
-            self.error(
-                Span::new(self.source, start, self.prev_end().max(start)),
-                "`using` does not support destructuring",
-            );
-        }
-        let ty = if self.eat(TokenKind::Colon) {
-            Some(Box::new(self.parse_type()))
-        } else {
-            None
-        };
-        let default = if self.eat(TokenKind::Assign) {
-            Some(Box::new(self.parse_assignment_expression()))
-        } else {
-            None
-        };
-        let end = self.prev_end().max(start);
+        let kind = self.parse_variable_kind();
+        let binding = self.parse_variable_binding(kind, start);
         VariableDeclaration {
             is_await,
             kind,
-            pattern,
-            ty,
-            default,
-            span: Span::new(self.source, start, end),
+            pattern: binding.pattern,
+            ty: binding.ty,
+            default: binding.default,
+            span: Span::new(self.source, start, binding.end),
         }
     }
 

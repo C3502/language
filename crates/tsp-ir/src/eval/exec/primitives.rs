@@ -187,7 +187,9 @@ impl Evaluator<'_> {
                         }
                         Ok(RuntimeValue::Undefined)
                     }
-                    _ => unreachable!(),
+                    other => Err(Signal::Error(EvalError::Trap(format!(
+                        "unknown array callback method `{other}`"
+                    )))),
                 }
             }
             "reduce" => {

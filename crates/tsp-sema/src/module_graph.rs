@@ -128,7 +128,7 @@ impl ModuleGraph {
         let mut loader = Loader::new(fs, target);
         let std_id = loader
             .load_std("std")
-            .expect("the embedded `std` module is always available");
+            .unwrap_or_else(|| loader.load_missing_std("std"));
         let entry_id = if is_std_specifier(entry) {
             loader
                 .load_std(entry)

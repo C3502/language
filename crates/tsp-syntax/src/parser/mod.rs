@@ -207,10 +207,16 @@ impl<'a> Parser<'a> {
     }
 
     fn token_at(&self, index: usize) -> Token {
-        self.tokens
-            .get(index)
-            .copied()
-            .unwrap_or_else(|| *self.tokens.last().expect("lexer always emits EOF"))
+        if let Some(token) = self.tokens.get(index) {
+            return *token;
+        }
+        if let Some(token) = self.tokens.last() {
+            return *token;
+        }
+        // The lexer always emits `Eof`, but keep token access total even if a
+        // caller constructs a parser from an empty stream.
+        let end = self.text.len() as u32;
+        Token::new(TokenKind::Eof, Span::new(self.source, end, end), false)
     }
 
     fn at(&self, kind: TokenKind) -> bool {

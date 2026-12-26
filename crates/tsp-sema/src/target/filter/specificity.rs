@@ -163,61 +163,54 @@ pub(super) fn specificity_decisions(
         if indices.len() < 2 {
             continue;
         }
-        let has_conditional = indices
-            .iter()
-            .any(|&index| infos[index].as_ref().is_some_and(|info| info.conditional));
+        // Every group index was inserted from a populated `infos` slot, but
+        // resolve the slot defensively so a malformed table can never index
+        // out of bounds.
+        let mut resolved: Vec<(usize, &GroupInfo)> = Vec::with_capacity(indices.len());
+        for &index in indices {
+            if let Some(Some(info)) = infos.get(index) {
+                resolved.push((index, info));
+            }
+        }
+        if resolved.len() < 2 {
+            continue;
+        }
+        let has_conditional = resolved.iter().any(|(_, info)| info.conditional);
         if !has_conditional {
             continue;
         }
-        let winners: Vec<usize> = indices
+        let winners: Vec<(usize, &GroupInfo)> = resolved
             .iter()
-            .copied()
-            .filter(|&candidate| {
-                let candidate_condition = infos[candidate]
-                    .as_ref()
-                    .expect("group index has info")
-                    .condition;
-                indices.iter().all(|&other| {
-                    if other == candidate {
-                        true
-                    } else {
-                        let other_condition = infos[other]
-                            .as_ref()
-                            .expect("group index has info")
-                            .condition;
-                        candidate_condition.is_strict_subset_of(&other_condition)
-                    }
+            .filter(|(candidate, candidate_info)| {
+                resolved.iter().all(|(other, other_info)| {
+                    other == candidate
+                        || candidate_info
+                            .condition
+                            .is_strict_subset_of(&other_info.condition)
                 })
             })
+            .map(|(index, info)| (*index, *info))
             .collect();
         if winners.len() == 1 {
-            let winner_condition = infos[winners[0]]
-                .as_ref()
-                .expect("group index has info")
-                .condition;
-            for &index in indices {
-                if index != winners[0] {
+            let (winner_index, winner_info) = winners[0];
+            let winner_condition = winner_info.condition;
+            for &(index, _) in &resolved {
+                if index != winner_index {
                     decisions[index] = KeepDecision::Inactive(Some(winner_condition));
                 }
             }
         } else {
             let mut diagnostic = Diagnostic::error(format!(
                 "ambiguous conditional implementation of `{name}`: {} matching implementations are not comparable by specificity",
-                indices.len()
+                resolved.len()
             ))
             .with_code("E1001")
-            .with_primary(
-                infos[indices[0]].as_ref().expect("group index has info").span,
-                "competing implementation",
-            );
-            for &index in indices.iter().skip(1) {
-                diagnostic = diagnostic.with_secondary(
-                    infos[index].as_ref().expect("group index has info").span,
-                    "competing implementation",
-                );
+            .with_primary(resolved[0].1.span, "competing implementation");
+            for (_, info) in resolved.iter().skip(1) {
+                diagnostic = diagnostic.with_secondary(info.span, "competing implementation");
             }
             diagnostics.push(diagnostic);
-            for &index in indices {
+            for &(index, _) in &resolved {
                 decisions[index] = KeepDecision::Inactive(None);
             }
         }

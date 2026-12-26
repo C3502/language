@@ -36,9 +36,10 @@ impl Parser<'_> {
             self.restore(checkpoint);
             return None;
         }
-        let name = self
-            .parse_identifier()
-            .expect("checked identifier before type pattern");
+        let Some(name) = self.parse_identifier() else {
+            self.restore(checkpoint);
+            return None;
+        };
         if !self.eat(TokenKind::Colon) {
             self.restore(checkpoint);
             return None;
@@ -80,8 +81,7 @@ impl Parser<'_> {
         let kind = if elements.len() == 1 {
             elements
                 .pop()
-                .expect("or-pattern starts with one element")
-                .kind
+                .map_or(PatternKind::Wildcard, |element| element.kind)
         } else {
             PatternKind::Or(elements)
         };
@@ -156,14 +156,13 @@ impl Parser<'_> {
                 }
                 return self.pattern(PatternKind::Enum { path, args }, span);
             }
-            let name = self
-                .parse_identifier()
-                .expect("checked identifier in pattern");
-            let end = name.span.end;
-            return self.pattern(
-                PatternKind::Ident { is_mutable, name },
-                Span::new(self.source, start, end),
-            );
+            if let Some(name) = self.parse_identifier() {
+                let end = name.span.end;
+                return self.pattern(
+                    PatternKind::Ident { is_mutable, name },
+                    Span::new(self.source, start, end),
+                );
+            }
         }
         self.error(self.current().span, "expected a pattern");
         if !matches!(

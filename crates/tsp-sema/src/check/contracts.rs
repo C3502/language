@@ -117,7 +117,7 @@ impl<'a> TypeChecker<'a> {
         let Some(info) = self.world.registry.class(symbol).cloned() else {
             return;
         };
-        let outer_env = self.current_env().clone();
+        let outer_env = self.current_env_cloned();
         let type_scope =
             self.type_scope_for_params(&class.type_params, self.symbol_binding_scope(symbol));
         self.push_env(crate::ty::TypeEnv::new(type_scope));
@@ -227,7 +227,7 @@ impl<'a> TypeChecker<'a> {
         let Some(info) = self.world.registry.interface(symbol).cloned() else {
             return;
         };
-        let outer_env = self.current_env().clone();
+        let outer_env = self.current_env_cloned();
         let type_scope =
             self.type_scope_for_params(&interface.type_params, self.symbol_binding_scope(symbol));
         self.push_env(crate::ty::TypeEnv::new(type_scope));
@@ -695,7 +695,7 @@ impl<'a> TypeChecker<'a> {
         params: &[Parameter],
         span: Span,
     ) -> Shape {
-        let scope = self.type_scope_for_params(type_params, self.current_env().scope);
+        let scope = self.type_scope_for_params(type_params, self.current_env_scope());
         let env = crate::ty::TypeEnv::new(scope);
         self.signature_shape_in(type_params, params, span, &env)
     }

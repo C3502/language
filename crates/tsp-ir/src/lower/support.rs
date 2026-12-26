@@ -132,6 +132,19 @@ impl Lowerer<'_> {
         }
         (core_params, prologue)
     }
+
+    /// Reports a numeric literal token whose text cannot be parsed into a Core
+    /// IR constant. The caller substitutes a zero constant so lowering can
+    /// continue, but the malformed source is never silently accepted.
+    pub(crate) fn invalid_numeric_literal(&mut self, raw: &str, kind: &str, span: Span) {
+        self.program.diagnostics.push(
+            tsp_diagnostics::Diagnostic::error(format!(
+                "cannot lower malformed {kind} literal `{raw}`"
+            ))
+            .with_code("E5006")
+            .with_primary(span, "malformed numeric literal"),
+        );
+    }
 }
 
 fn pattern_span(pattern: &BindingPattern) -> &Span {
@@ -156,10 +169,10 @@ pub(crate) fn parse_int_literal(raw: &str) -> Option<i64> {
     i64::from_str_radix(digits, radix).ok()
 }
 
-/// Parses a raw float literal.
-pub(crate) fn parse_float_literal(raw: &str) -> f64 {
+/// Parses a raw float literal, returning `None` for malformed input.
+pub(crate) fn parse_float_literal(raw: &str) -> Option<f64> {
     let text = raw.replace('_', "");
-    text.parse::<f64>().unwrap_or(0.0)
+    text.parse::<f64>().ok()
 }
 
 /// Decodes a quoted string literal, accepting single and double quotes.

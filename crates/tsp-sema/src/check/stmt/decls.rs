@@ -61,7 +61,7 @@ impl<'a> TypeChecker<'a> {
             .and_then(|name| self.declaration_symbol(name));
         let base_scope = symbol
             .map(|symbol| self.symbol_binding_scope(symbol))
-            .unwrap_or_else(|| self.current_env().scope);
+            .unwrap_or_else(|| self.current_env_scope());
         self.check_body(BodySpec {
             type_params: &function.type_params,
             params: &function.params,
@@ -178,7 +178,12 @@ impl<'a> TypeChecker<'a> {
         });
 
         self.check_block(spec.body);
-        let context = self.returns.pop().expect("return context");
+        let context = self.returns.pop().unwrap_or(ReturnContext {
+            body_return,
+            is_constructor: spec.is_constructor,
+            inferred_returns: Vec::new(),
+            generator: None,
+        });
         let final_return = if let Some(generator) = context.generator.as_ref() {
             let yielded = if generator.inferred_yields.is_empty() {
                 generator.yield_type

@@ -1,6 +1,6 @@
 //! Source files and byte-offset to line/column mapping.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::{LineCol, SourceId, Span};
 
@@ -152,10 +152,14 @@ impl SourceMap {
 
     /// Returns the file for `id`.
     ///
-    /// # Panics
-    /// Panics if `id` was not created by this map.
+    /// Returns a shared empty source file if `id` was not created by this
+    /// map, so stale or synthetic spans never panic diagnostic rendering.
     pub fn get(&self, id: SourceId) -> &SourceFile {
-        self.try_get(id).expect("unknown source id")
+        static MISSING: OnceLock<SourceFile> = OnceLock::new();
+        self.try_get(id).unwrap_or_else(|| {
+            MISSING
+                .get_or_init(|| SourceFile::new(SourceId(u32::MAX), String::new(), Arc::from("")))
+        })
     }
 
     /// Returns the file for `id`, or `None` if it does not exist.
@@ -316,5 +320,12 @@ mod tests {
         assert!(map.try_get(missing).is_none());
         assert!(map.try_line_col(missing, 10).is_none());
         assert_eq!(map.line_col(missing, 10), LineCol { line: 1, column: 1 });
+
+        let placeholder = map.get(missing);
+        assert_eq!(placeholder.path(), "");
+        assert_eq!(placeholder.text(), "");
+        assert_eq!(placeholder.line_count(), 1);
+        assert_eq!(placeholder.line_col(10), LineCol { line: 1, column: 1 });
+        assert_eq!(placeholder.slice(Span::new(missing, 0, 10)), "");
     }
 }

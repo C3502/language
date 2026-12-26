@@ -13,10 +13,22 @@ impl Lowerer<'_> {
     // Literals and identifiers
     // ------------------------------------------------------------------
 
-    pub(crate) fn lower_literal(&self, literal: &Literal, ty: TypeId, span: &Span) -> CoreExpr {
+    pub(crate) fn lower_literal(&mut self, literal: &Literal, ty: TypeId, span: &Span) -> CoreExpr {
         let value = match &literal.kind {
-            LiteralKind::Int(raw) => CoreConst::Int(parse_int_literal(raw).unwrap_or(0)),
-            LiteralKind::Float(raw) => CoreConst::float(parse_float_literal(raw)),
+            LiteralKind::Int(raw) => CoreConst::Int(match parse_int_literal(raw) {
+                Some(value) => value,
+                None => {
+                    self.invalid_numeric_literal(raw, "integer", *span);
+                    0
+                }
+            }),
+            LiteralKind::Float(raw) => CoreConst::float(match parse_float_literal(raw) {
+                Some(value) => value,
+                None => {
+                    self.invalid_numeric_literal(raw, "float", *span);
+                    0.0
+                }
+            }),
             LiteralKind::String(raw) => CoreConst::String(decode_string_literal(raw)),
             LiteralKind::Boolean(value) => CoreConst::Bool(*value),
             LiteralKind::Null => CoreConst::Null,

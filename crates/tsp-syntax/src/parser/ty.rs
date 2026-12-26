@@ -63,7 +63,9 @@ impl Parser<'_> {
             members.push(self.parse_intersection_type());
         }
         if members.len() == 1 && !has_leading_pipe {
-            return members.pop().expect("union has one member");
+            if let Some(member) = members.pop() {
+                return member;
+            }
         }
         let end = members.last().map_or(start, |member| member.span.end);
         let span = Span::new(self.source, start, end);
@@ -79,7 +81,9 @@ impl Parser<'_> {
             members.push(self.parse_type_operator());
         }
         if members.len() == 1 && !has_leading_amp {
-            return members.pop().expect("intersection has one member");
+            if let Some(member) = members.pop() {
+                return member;
+            }
         }
         let end = members.last().map_or(start, |member| member.span.end);
         let span = Span::new(self.source, start, end);
@@ -352,11 +356,9 @@ impl Parser<'_> {
         let start = self.current().span.start;
         let is_rest = self.eat(TokenKind::Ellipsis);
         let label = if self.at_identifier() && self.peek_kind(1) == TokenKind::Colon {
-            let label = self
-                .parse_identifier()
-                .expect("checked identifier before tuple label");
+            let label = self.parse_identifier();
             self.bump();
-            Some(label)
+            label
         } else {
             None
         };

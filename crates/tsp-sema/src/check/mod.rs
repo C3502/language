@@ -343,18 +343,30 @@ impl<'a> TypeChecker<'a> {
         self.world.arena.well_known()
     }
 
-    pub(crate) fn current_env(&self) -> &TypeEnv {
-        self.type_envs
-            .last()
-            .expect("type environment stack is never empty")
+    /// Returns the top of the type-environment stack, if one is present.
+    pub(crate) fn current_env(&self) -> Option<&TypeEnv> {
+        self.type_envs.last()
+    }
+
+    /// Clones the active type environment, falling back to an empty
+    /// module-scoped environment if the stack is unexpectedly empty.
+    pub(crate) fn current_env_cloned(&self) -> TypeEnv {
+        self.current_env()
+            .cloned()
+            .unwrap_or_else(|| TypeEnv::new(self.module_scope))
+    }
+
+    /// Returns the active type scope, falling back to the module scope.
+    pub(crate) fn current_env_scope(&self) -> crate::symbol::ScopeId {
+        self.current_env()
+            .map_or(self.module_scope, |env| env.scope)
     }
 
     pub(crate) fn lower_type(&mut self, ty: &TypeNode) -> TypeId {
-        let env = self
-            .type_envs
-            .last()
-            .expect("type environment stack is never empty");
-        self.world.lower(self.analysis, ty, env)
+        match self.type_envs.last() {
+            Some(env) => self.world.lower(self.analysis, ty, env),
+            None => TypeId::UNKNOWN,
+        }
     }
 
     pub(crate) fn lower_type_in(&mut self, ty: &TypeNode, env: &TypeEnv) -> TypeId {

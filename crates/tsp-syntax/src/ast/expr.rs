@@ -146,6 +146,12 @@ pub enum TemplatePart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum YieldValue {
     Expr(Box<Expr>),
+    /// Reserved for a type-level `yield` payload in expression position.
+    ///
+    /// The parser currently only produces `Expr`: type-level `yield`s inside
+    /// type match blocks use `TypeMatchBlockItem::Yield` instead. This variant
+    /// is kept so type-aware consumers (sema, IR, LSP) can already handle it
+    /// without a future AST break.
     Type(TypeNode),
 }
 

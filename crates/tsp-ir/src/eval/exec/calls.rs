@@ -19,24 +19,22 @@ impl Evaluator<'_> {
                 self.invoke_closure(func, captures, args, RuntimeValue::Undefined)
             }
             RuntimeValue::Object(handle) if handle.borrow().class.is_some() => {
-                let class = handle.borrow().class;
-                if let Some(class) = class {
-                    let class =
-                        self.program
-                            .class(class)
-                            .map(|class| class.id)
-                            .ok_or_else(|| {
-                                Signal::Error(EvalError::Trap(
-                                    "unknown class reference".to_string(),
-                                ))
-                            })?;
-                    let ctor = self
-                        .select_constructor(class, args.len())
-                        .map_err(Signal::Error)?;
-                    self.construct(class, ctor, args).map_err(Signal::Error)
-                } else {
-                    unreachable!()
-                }
+                let Some(class) = handle.borrow().class else {
+                    return Err(Signal::Error(EvalError::Trap(
+                        "object class metadata disappeared".to_string(),
+                    )));
+                };
+                let class = self
+                    .program
+                    .class(class)
+                    .map(|class| class.id)
+                    .ok_or_else(|| {
+                        Signal::Error(EvalError::Trap("unknown class reference".to_string()))
+                    })?;
+                let ctor = self
+                    .select_constructor(class, args.len())
+                    .map_err(Signal::Error)?;
+                self.construct(class, ctor, args).map_err(Signal::Error)
             }
             RuntimeValue::Object(handle) => {
                 let (name, module) = {

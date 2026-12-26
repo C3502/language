@@ -1217,3 +1217,50 @@ fn unicode_terminators_do_not_change_ir_tail_classification() {
     expect_int(&program, "unicodeDiscard", vec![], 1);
     expect_int(&program, "nbspTail", vec![], 5);
 }
+
+// ----------------------------------------------------------------------
+// 16. Malformed numeric literals in IR lowering (E5006)
+// ----------------------------------------------------------------------
+
+#[test]
+fn malformed_numeric_literals_emit_e5006_instead_of_silently_becoming_zero() {
+    let model = tsp_sema::SemanticModel::analyze_file(
+        "main.tsp",
+        r#"
+function pick(value: Int): Int {
+  const badInt = 0x1g;
+  const badFloat = 1.2e;
+  return match (value) {
+    0x2h => 1,
+    1 => 2,
+    _ => 0
+  };
+}
+"#,
+    );
+    let program = lower_program(&model);
+    let malformed: Vec<_> = program
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("E5006"))
+        .collect();
+    assert!(
+        malformed.len() >= 3,
+        "expected E5006 for each malformed int, float and pattern literal, got {:?}",
+        program.diagnostics
+    );
+    assert!(
+        malformed
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("`0x1g`")),
+        "expected the malformed integer literal text in a diagnostic, got {:?}",
+        malformed
+    );
+    assert!(
+        malformed
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("`1.2e`")),
+        "expected the malformed float literal text in a diagnostic, got {:?}",
+        malformed
+    );
+}

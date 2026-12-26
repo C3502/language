@@ -172,7 +172,9 @@ impl Evaluator<'_> {
                     .is_some_and(|ordering| ordering.is_ge()),
             )),
             CoreBinaryOp::LogicalAnd | CoreBinaryOp::LogicalOr | CoreBinaryOp::NullishCoalesce => {
-                unreachable!("handled before right operand")
+                Err(Signal::Error(EvalError::Trap(
+                    "logical operator evaluated without short-circuiting".to_string(),
+                )))
             }
         }
     }

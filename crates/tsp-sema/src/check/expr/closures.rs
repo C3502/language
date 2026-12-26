@@ -27,7 +27,7 @@ impl<'a> TypeChecker<'a> {
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = false;
 
-        let outer_env = self.current_env().clone();
+        let outer_env = self.current_env_cloned();
         let (type_params, params) = match &arrow.params {
             ArrowFnParams::Ident(ident) => (Vec::new(), vec![ArrowParam::Simple(ident.clone())]),
             ArrowFnParams::List {
@@ -193,10 +193,10 @@ impl<'a> TypeChecker<'a> {
                 self.push_locals();
                 let tail = self.check_block_with_tail(block, body_expected);
                 self.pop_locals();
-                let collected = {
-                    let context = self.returns.pop().expect("return context");
-                    context.inferred_returns
-                };
+                let collected = self
+                    .returns
+                    .pop()
+                    .map_or_else(Vec::new, |context| context.inferred_returns);
                 let mut returned = collected;
                 if let Some(tail) = tail {
                     returned.push(tail);
@@ -263,7 +263,7 @@ impl<'a> TypeChecker<'a> {
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = false;
         let saved_classes = std::mem::take(&mut self.classes);
-        let outer_env = self.current_env().clone();
+        let outer_env = self.current_env_cloned();
         let scope = if generator.type_params.is_empty() {
             outer_env.scope
         } else {

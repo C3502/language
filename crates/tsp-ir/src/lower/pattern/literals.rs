@@ -9,16 +9,28 @@ use crate::lower::{FnCtx, Lowerer};
 
 impl Lowerer<'_> {
     /// Converts a literal pattern to a core constant and its exact type.
-    pub(crate) fn literal_pattern_value(&self, literal: &Literal) -> (CoreConst, TypeId) {
+    pub(crate) fn literal_pattern_value(&mut self, literal: &Literal) -> (CoreConst, TypeId) {
         match &literal.kind {
-            LiteralKind::Int(raw) => (
-                CoreConst::Int(parse_int_literal(raw).unwrap_or(0)),
-                self.int_type(),
-            ),
-            LiteralKind::Float(raw) => (
-                CoreConst::float(parse_float_literal(raw)),
-                self.float_type(),
-            ),
+            LiteralKind::Int(raw) => {
+                let value = match parse_int_literal(raw) {
+                    Some(value) => value,
+                    None => {
+                        self.invalid_numeric_literal(raw, "integer", literal.span);
+                        0
+                    }
+                };
+                (CoreConst::Int(value), self.int_type())
+            }
+            LiteralKind::Float(raw) => {
+                let value = match parse_float_literal(raw) {
+                    Some(value) => value,
+                    None => {
+                        self.invalid_numeric_literal(raw, "float", literal.span);
+                        0.0
+                    }
+                };
+                (CoreConst::float(value), self.float_type())
+            }
             LiteralKind::String(raw) => (
                 CoreConst::String(decode_string_literal(raw)),
                 self.string_type(),
@@ -59,7 +71,9 @@ impl Lowerer<'_> {
         let float = match constant {
             FloatConstant::Infinity => f64::INFINITY,
             FloatConstant::NegInfinity => f64::NEG_INFINITY,
-            FloatConstant::NaN => unreachable!(),
+            // `NaN` patterns returned above; fall back to `NaN` so equality is
+            // never true for a non-`NaN` value if this arm is ever reached.
+            FloatConstant::NaN => f64::NAN,
         };
         CoreExpr {
             kind: CoreExprKind::Binary {

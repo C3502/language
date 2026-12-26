@@ -1,0 +1,104 @@
+//! Arrow functions and `yield` expressions.
+
+use tsp_diagnostics::Span;
+
+use crate::ast::{ArrowBody, ArrowFnExpr, ArrowFnParams, Expr, ExprKind};
+use crate::parser::{Checkpoint, Parser};
+use crate::token::{Keyword, TokenKind};
+
+impl Parser<'_> {
+    pub(super) fn try_parse_arrow_function(&mut self) -> Option<Expr> {
+        let start = self.current().span.start;
+        let checkpoint = self.checkpoint();
+        if self.at_keyword(Keyword::Async) {
+            self.bump();
+            if let Some(arrow) = self.try_parse_arrow_after_prefix(checkpoint, true, start) {
+                return Some(arrow);
+            }
+            self.restore(checkpoint);
+        }
+        self.try_parse_arrow_after_prefix(checkpoint, false, start)
+    }
+
+    fn try_parse_arrow_after_prefix(
+        &mut self,
+        checkpoint: Checkpoint,
+        is_async: bool,
+        start: u32,
+    ) -> Option<Expr> {
+        if self.at_identifier() {
+            let arrow_is_adjacent =
+                self.peek_kind(1) == TokenKind::Arrow && !self.peek_token(1).preceded_by_newline;
+            if arrow_is_adjacent {
+                let Some(ident) = self.parse_identifier() else {
+                    self.restore(checkpoint);
+                    return None;
+                };
+                self.bump();
+                let body = self.parse_arrow_body();
+                let end = arrow_body_end(&body);
+                let span = Span::new(self.source, start, end.max(start));
+                let arrow = ArrowFnExpr {
+                    is_async,
+                    params: ArrowFnParams::Ident(ident),
+                    return_type: None,
+                    body,
+                    span,
+                };
+                return Some(self.expr(ExprKind::ArrowFunction(arrow), span));
+            }
+            self.restore(checkpoint);
+            return None;
+        }
+        if self.at(TokenKind::LeftParen) || self.at(TokenKind::Less) {
+            let type_params = self.parse_type_parameters();
+            if !self.at(TokenKind::LeftParen) {
+                self.restore(checkpoint);
+                return None;
+            }
+            let params = self.parse_parameter_list();
+            let return_type = if self.at(TokenKind::Colon) {
+                self.bump();
+                Some(Box::new(self.parse_type()))
+            } else {
+                None
+            };
+            if !(self.at(TokenKind::Arrow) && self.has_no_line_terminator()) {
+                self.restore(checkpoint);
+                return None;
+            }
+            self.bump();
+            let body = self.parse_arrow_body();
+            let end = arrow_body_end(&body);
+            let span = Span::new(self.source, start, end.max(start));
+            let arrow = ArrowFnExpr {
+                is_async,
+                params: ArrowFnParams::List {
+                    type_params,
+                    params,
+                },
+                return_type,
+                body,
+                span,
+            };
+            return Some(self.expr(ExprKind::ArrowFunction(arrow), span));
+        }
+        self.restore(checkpoint);
+        None
+    }
+
+    fn parse_arrow_body(&mut self) -> ArrowBody {
+        if self.at(TokenKind::LeftBrace) {
+            ArrowBody::Block(self.parse_block_statement())
+        } else {
+            ArrowBody::Expr(Box::new(self.parse_assignment_expression()))
+        }
+    }
+}
+
+fn arrow_body_end(body: &ArrowBody) -> u32 {
+    match body {
+        ArrowBody::Block(block) => block.span.end,
+        ArrowBody::Expr(expr) => expr.span.end,
+    }
+}

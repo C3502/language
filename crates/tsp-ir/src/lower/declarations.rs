@@ -216,9 +216,15 @@ impl Lowerer<'_> {
                 for member in members {
                     let value = match &member.value {
                         Some(EnumConstantValue::Int { negative, raw }) => {
-                            let parsed = parse_int_literal(raw).unwrap_or(0);
+                            let parsed = match parse_int_literal(raw) {
+                                Some(parsed) => parsed,
+                                None => {
+                                    self.invalid_numeric_literal(raw, "integer", member.span);
+                                    0
+                                }
+                            };
                             let value = if *negative { -parsed } else { parsed };
-                            next_const = Some(value + 1);
+                            next_const = Some(value.saturating_add(1));
                             Some(CoreConst::Int(value))
                         }
                         Some(EnumConstantValue::String(raw)) => {
@@ -228,7 +234,7 @@ impl Lowerer<'_> {
                         None => {
                             let value = next_const.map(CoreConst::Int);
                             if let Some(CoreConst::Int(value)) = &value {
-                                next_const = Some(value + 1);
+                                next_const = Some(value.saturating_add(1));
                             }
                             value
                         }
