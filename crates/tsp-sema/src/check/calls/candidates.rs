@@ -217,17 +217,60 @@ impl<'a> TypeChecker<'a> {
         name: &str,
         is_static: bool,
     ) -> Vec<Candidate> {
-        let declarations = self.method_declarations(owner, name, is_static);
-        if declarations.is_empty() {
-            return Vec::new();
+        let (root, root_args) = match self.arena().get(receiver_ty).clone() {
+            Type::Nominal { symbol, args } => (symbol, args),
+            Type::ConstructorOf(symbol) | Type::Namespace(symbol) => {
+                (symbol, self.owner_args_for_receiver(receiver_ty, symbol))
+            }
+            _ => (owner, owner_args),
+        };
+        let mut candidates = Vec::new();
+        // Callable-valued fields retain the ordinary member lookup path.
+        if self
+            .world
+            .registry
+            .member(owner, name)
+            .is_none_or(|member| member.overloads.is_empty())
+        {
+            return candidates;
         }
-        let owner_scope = self.symbol_type_scope(owner);
-        let owner_subst = self.nominal_subst(owner, &owner_args);
-        let mut candidates = Vec::with_capacity(declarations.len());
-        for (overload_index, declaration) in declarations.iter().enumerate() {
+        let mut methods = if self.world.registry.class(root).is_some() {
+            let classes = self.class_chain_with_args(root, root_args);
+            let mut methods = self.methods_in(&classes, name, is_static, receiver_ty);
+            let ambient = self
+                .analysis
+                .modules
+                .module(self.analysis.symbols.symbol(root).module)
+                .is_declaration_file;
+            if !is_static && !ambient {
+                let interfaces = self.class_interfaces(&classes);
+                let mut inherited = self.methods_in(&interfaces, name, false, receiver_ty);
+                // Defaults provide implementations; an abstract declaration of
+                // the same shape from another interface is only an obligation.
+                inherited.sort_by_key(|method| method.sig.is_abstract);
+                methods.extend(inherited);
+            }
+            methods
+        } else {
+            let interfaces = self.interface_closure_with_args(root, root_args);
+            self.methods_in(&interfaces, name, is_static, receiver_ty)
+        };
+        methods = self.effective_methods(methods);
+        for method in methods {
+            let decl_owner = method.key.owner;
+            let overload_index = method.key.overload_index;
+            let Some(declaration) = self
+                .method_declarations(decl_owner, name, is_static)
+                .into_iter()
+                .nth(overload_index)
+            else {
+                continue;
+            };
+            let owner_scope = self.symbol_type_scope(decl_owner);
+            let owner_subst_nominal = self.nominal_subst(decl_owner, &method.owner_args);
             let scope = self.type_scope_for_params(&declaration.type_params, owner_scope);
             let mut env = TypeEnv::new(scope);
-            env.subst = owner_subst.clone();
+            env.subst = owner_subst_nominal.clone();
             let params = self.parameter_specs(&declaration.params, &env, Some(receiver_ty));
             let mut return_type = self.lower_return_type(
                 declaration.return_type.as_ref(),
@@ -236,7 +279,7 @@ impl<'a> TypeChecker<'a> {
                 Some(receiver_ty),
             );
             if declaration.is_generator {
-                let module = self.analysis.symbols.symbol(owner).module;
+                let module = self.analysis.symbols.symbol(decl_owner).module;
                 if let Some(generator_type) = self
                     .generator_return_types
                     .get(&(module, declaration.span))
@@ -252,14 +295,14 @@ impl<'a> TypeChecker<'a> {
                 Some(ReturnTemplate {
                     node: declaration.return_type.clone(),
                     scope,
-                    subst: owner_subst.clone(),
+                    subst: owner_subst_nominal.clone(),
                     is_async: declaration.is_async,
                     receiver: Some(receiver_ty),
                 })
             };
             candidates.push(Candidate {
                 kind: CallKind::Method {
-                    owner,
+                    owner: decl_owner,
                     name: name.to_string(),
                     overload_index,
                 },

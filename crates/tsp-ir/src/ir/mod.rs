@@ -277,6 +277,20 @@ pub struct CoreMethod {
     pub is_static: bool,
     /// Whether the method is abstract (has no executable body).
     pub is_abstract: bool,
+    /// Coarse runtime argument categories used by the evaluator to select
+    /// among source-level overloads. Empty means legacy arity-only dispatch.
+    pub dispatch: Vec<DispatchType>,
+}
+
+/// Runtime categories sufficient to distinguish ordinary source overloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchType {
+    Any,
+    Int,
+    Float,
+    String,
+    Boolean,
+    Nullish,
 }
 
 /// One lowered class declaration.

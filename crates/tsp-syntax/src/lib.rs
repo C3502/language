@@ -10,6 +10,9 @@ pub mod lexer;
 pub mod parser;
 pub mod token;
 
+mod string;
+pub use string::{decode_string_literal, decode_template_text};
+
 pub use lexer::rescan_regex;
 pub use parser::{parse, parse_declaration, ParseResult};
 pub use token::{Keyword, Token, TokenKind};

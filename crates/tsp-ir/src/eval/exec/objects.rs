@@ -5,6 +5,7 @@
 
 use super::helpers::*;
 use super::*;
+use crate::ir::{CoreClass, DispatchType};
 
 impl Evaluator<'_> {
     // ------------------------------------------------------------------
@@ -135,6 +136,21 @@ impl Evaluator<'_> {
         is_static: bool,
         arg_count: usize,
     ) -> Option<FuncId> {
+        self.find_method_with_args(
+            class,
+            name,
+            is_static,
+            &vec![RuntimeValue::Undefined; arg_count],
+        )
+    }
+
+    pub(super) fn find_method_with_args(
+        &self,
+        class: ClassId,
+        name: &str,
+        is_static: bool,
+        args: &[RuntimeValue],
+    ) -> Option<FuncId> {
         // Start at `class`; the caller passes a base class for `super` calls.
         for id in self.class_chain(class) {
             let Some(core) = self.program.class(id) else {
@@ -145,7 +161,10 @@ impl Evaluator<'_> {
                 .iter()
                 .filter(|method| method.name == name && method.is_static == is_static)
                 .map(|method| method.func)
-                .find(|func| self.arity_matches(*func, arg_count))
+                .find(|func| {
+                    self.arity_matches(*func, args.len())
+                        && self.method_dispatch_matches(core, *func, args)
+                })
             {
                 return Some(func);
             }
@@ -155,13 +174,48 @@ impl Evaluator<'_> {
                     .iter()
                     .filter(|method| method.name == name)
                     .map(|method| method.func)
-                    .find(|func| self.arity_matches(*func, arg_count))
+                    .find(|func| {
+                        self.arity_matches(*func, args.len())
+                            && self.method_dispatch_matches(core, *func, args)
+                    })
                 {
                     return Some(func);
                 }
             }
         }
         None
+    }
+
+    fn method_dispatch_matches(
+        &self,
+        class: &CoreClass,
+        func: FuncId,
+        args: &[RuntimeValue],
+    ) -> bool {
+        let Some(method) = class
+            .methods
+            .iter()
+            .chain(&class.default_methods)
+            .find(|method| method.func == func)
+        else {
+            return true;
+        };
+        method.dispatch.is_empty()
+            || method.dispatch.len() != args.len()
+            || method.dispatch.iter().zip(args).all(|(expected, actual)| {
+                matches!(expected, DispatchType::Any)
+                    || matches!(
+                        (expected, actual),
+                        (DispatchType::Int, RuntimeValue::Int(_))
+                            | (DispatchType::Float, RuntimeValue::Float(_))
+                            | (DispatchType::String, RuntimeValue::String(_))
+                            | (DispatchType::Boolean, RuntimeValue::Bool(_))
+                            | (
+                                DispatchType::Nullish,
+                                RuntimeValue::Null | RuntimeValue::Undefined
+                            )
+                    )
+            })
     }
 
     pub(super) fn call_instance_method(
@@ -176,7 +230,7 @@ impl Evaluator<'_> {
                 "cannot call method `{method}` on untyped object"
             ))));
         };
-        if let Some(func) = self.find_method(start_class, method, false, args.len()) {
+        if let Some(func) = self.find_method_with_args(start_class, method, false, &args) {
             return self.invoke_closure(func, Vec::new(), args, receiver);
         }
         let setter = format!("set_{method}");

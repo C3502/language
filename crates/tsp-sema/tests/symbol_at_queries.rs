@@ -240,7 +240,7 @@ interface Shape<T> {
 
 class Box<T> {
   value: T;
-  constructor(value: T) {}
+  constructor(public value: T) {}
 }
 "#;
     let model = host_model(source);

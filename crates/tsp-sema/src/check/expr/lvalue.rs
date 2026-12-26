@@ -147,15 +147,15 @@ impl<'a> TypeChecker<'a> {
                 };
                 let _ = self.check_member_access(
                     found.owner,
-                    found.sig.access,
+                    found.sig.write_access,
                     property.span,
                     Some(object_ty),
                 );
-                let ty = found.ty;
+                let ty = found.sig.write_ty.unwrap_or(found.ty);
                 self.record_expr(expr, ty);
                 Lvalue {
                     ty,
-                    mutable: !found.sig.is_readonly,
+                    mutable: found.sig.write_ty.is_some(),
                 }
             }
             ExprKind::Index { object, index, .. } => {

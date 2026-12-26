@@ -360,14 +360,25 @@ impl<'a> Lexer<'a> {
                         start,
                         "invalid Unicode escape sequence: expected four hex digits",
                     );
-                } else if u32::from_str_radix(&self.text[start + 2..self.position], 16)
-                    .is_ok_and(|value| (0xD800..=0xDFFF).contains(&value))
+                } else if let Some(unit) =
+                    u16::from_str_radix(&self.text[start + 2..self.position], 16)
+                        .ok()
+                        .filter(|value| (0xD800..=0xDFFF).contains(value))
                 {
-                    self.error(
-                        "E1012",
-                        start,
-                        "invalid Unicode escape sequence: lone surrogate",
-                    );
+                    if crate::string::following_low_surrogate(
+                        unit,
+                        self.text[self.position..].chars(),
+                    )
+                    .is_some()
+                    {
+                        self.position += 6;
+                    } else {
+                        self.error(
+                            "E1012",
+                            start,
+                            "invalid Unicode escape sequence: lone surrogate",
+                        );
+                    }
                 }
             }
             c if is_line_terminator(c) => {
@@ -658,7 +669,7 @@ fn is_ident_part(ch: char) -> bool {
         || ch == '\u{200C}'
         || ch == '\u{200D}'
         || is_xid_continue(ch)
-        || is_id_continue_extra(ch)
+        || is_id_start_extra(ch)
 }
 
 /// Unicode `ID_Start \ XID_Start` (Unicode 16 DerivedCoreProperties).
@@ -679,24 +690,5 @@ fn is_id_start_extra(ch: char) -> bool {
                 | '\u{FE7E}'
                 | '\u{FF9E}'
                 | '\u{FF9F}'
-    )
-}
-
-/// Unicode `ID_Continue \ XID_Continue` (Unicode 16 DerivedCoreProperties).
-fn is_id_continue_extra(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{037A}' | '\u{309B}' | '\u{309C}' | '\u{FC5E}'
-            ..='\u{FC63}'
-                | '\u{FDFA}'
-                | '\u{FDFB}'
-                | '\u{FE70}'
-                | '\u{FE72}'
-                | '\u{FE74}'
-                | '\u{FE76}'
-                | '\u{FE78}'
-                | '\u{FE7A}'
-                | '\u{FE7C}'
-                | '\u{FE7E}'
     )
 }

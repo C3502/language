@@ -25,8 +25,8 @@ use crate::target::CompilationTarget;
 use crate::ty::{NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
 use query::SourceQueryIndex;
 
-pub use crate::check::ResolvedCall;
 pub use crate::check::TypeCheckResult;
+pub use crate::check::{MethodAlias, MethodKey, ResolvedCall};
 pub use crate::flow::FlowCheckResult;
 use crate::{NameAnalysis, ScopeId};
 
@@ -212,6 +212,21 @@ impl SemanticModel {
     /// Resolved call information for a call expression node in `module`.
     pub fn resolved_call(&self, module: ModuleId, node: NodeId) -> Option<&ResolvedCall> {
         self.checked.resolved_calls.get(&(module, node))
+    }
+
+    /// Returns the virtual overload aliases for a class.
+    pub fn method_aliases(&self, class: SymbolId) -> impl Iterator<Item = &MethodAlias> {
+        self.checked
+            .method_aliases
+            .get(&class)
+            .into_iter()
+            .flatten()
+            .filter(|alias| self.is_overloaded_slot(&alias.slot))
+    }
+
+    /// Whether callers must preserve this overload's declaration identity.
+    pub fn is_overloaded_slot(&self, key: &MethodKey) -> bool {
+        self.checked.overloaded_slots.contains(key)
     }
 
     /// Human-readable spelling of `ty`.

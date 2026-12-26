@@ -114,7 +114,7 @@ impl Evaluator<'_> {
                 let class = handle.borrow().class.ok_or_else(|| {
                     Signal::Error(EvalError::Trap("invalid class reference".to_string()))
                 })?;
-                if let Some(func) = self.find_method(class, method, true, args.len()) {
+                if let Some(func) = self.find_method_with_args(class, method, true, &args) {
                     return self.invoke_closure(func, Vec::new(), args, receiver);
                 }
                 return Err(Signal::Error(EvalError::Trap(format!(

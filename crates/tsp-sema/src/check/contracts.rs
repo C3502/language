@@ -10,10 +10,11 @@ use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, Span};
 use tsp_syntax::ast::{
-    AccessModifier, ClassDeclaration, ClassMember, Declaration, InterfaceDeclaration,
-    InterfaceMember, ModuleItem, NamespaceItem, Parameter, Statement, StmtKind, TypeParameter,
+    ClassDeclaration, ClassMember, Declaration, InterfaceDeclaration, InterfaceMember, ModuleItem,
+    NamespaceItem, Parameter, Statement, StmtKind, TypeParameter,
 };
 
+use super::overloads::{visibility_covers, Nominal};
 use super::{DeclRef, TypeChecker};
 use crate::module_graph::ModuleId;
 use crate::symbol::{SymbolId, SymbolKind};
@@ -124,15 +125,7 @@ impl<'a> TypeChecker<'a> {
 
         self.check_class_extends(symbol, class, &info.base_class);
         self.check_class_implements(class, &info.implements);
-        if !self
-            .analysis
-            .modules
-            .module(self.module)
-            .is_declaration_file
-        {
-            self.check_class_member_compatibility(symbol, &info);
-        }
-        self.check_abstract_members(symbol, name.span, &info);
+        self.check_member_contracts(symbol, name.span, &info);
         self.check_default_method_conflicts(symbol, name.span, &info);
         self.check_class_member_duplicates(class, type_scope);
 
@@ -209,130 +202,287 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    /// Checks every class override and interface implementation against the
-    /// fully substituted inherited signature. Callable assignability provides
-    /// contravariant parameters and covariant returns; the surrounding checks
-    /// cover shape modifiers that are not part of the callable type.
-    fn check_class_member_compatibility(&mut self, symbol: SymbolId, info: &crate::ty::ClassInfo) {
-        let class_ty = self.declared_nominal(symbol);
-        let class_args = self.nominal_args(class_ty);
-        let class_subst = self.nominal_subst(symbol, &class_args);
-        let own: Vec<(String, crate::ty::MemberSig)> = info
-            .members
-            .iter()
-            .map(|(name, sig)| {
-                (
-                    name.clone(),
-                    crate::ty::MemberSig {
-                        ty: self.substitute_type(sig.ty, &class_subst),
-                        ..sig.clone()
-                    },
-                )
-            })
-            .collect();
-
-        for (base_symbol, base_args) in self
-            .class_chain_with_args(symbol, class_args)
-            .into_iter()
-            .skip(1)
-        {
-            let Some(base_info) = self.world.registry.class(base_symbol).cloned() else {
-                continue;
-            };
-            let subst = self.nominal_subst(base_symbol, &base_args);
-            for (name, derived) in &own {
-                let Some(base) = base_info.members.get(name) else {
-                    continue;
-                };
-                let expected = crate::ty::MemberSig {
-                    ty: self.substitute_type(base.ty, &subst),
-                    ..base.clone()
-                };
-                self.report_member_mismatch(symbol, name, derived, &expected);
+    /// Checks inherited property capabilities and each individual method slot.
+    fn check_member_contracts(
+        &mut self,
+        symbol: SymbolId,
+        span: Span,
+        info: &crate::ty::ClassInfo,
+    ) {
+        let receiver = self.declared_nominal(symbol);
+        let classes = self.class_chain_with_args(symbol, self.nominal_args(receiver));
+        let interfaces = self.class_interfaces(&classes);
+        let ambient = self
+            .analysis
+            .modules
+            .module(self.module)
+            .is_declaration_file;
+        if !ambient {
+            self.record_method_aliases(symbol, receiver, &classes, &interfaces);
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for (owner, _) in classes.iter().chain(&interfaces) {
+            if let Some(members) = self.nominal_members(*owner) {
+                names.extend(members.keys().cloned());
             }
         }
-
-        let mut interfaces = Vec::new();
-        for implemented in &info.implements {
-            if let Some((iface, args)) = self.nominal_parts(*implemented) {
-                if self.world.registry.interface(iface).is_some() {
-                    interfaces.extend(self.interface_closure_with_args(iface, args));
+        for name in names {
+            for is_static in [false, true] {
+                let class_methods = self.methods_in(&classes, &name, is_static, receiver);
+                let interface_methods = self.methods_in(&interfaces, &name, is_static, receiver);
+                let effective = self.effective_methods(class_methods.clone());
+                let defaults = self.effective_methods(interface_methods.clone());
+                let provided: Vec<_> = effective
+                    .iter()
+                    .filter(|method| !method.sig.is_abstract)
+                    .chain(defaults.iter().filter(|method| method.sig.has_default))
+                    .collect();
+                for expected in class_methods.iter().chain(&interface_methods) {
+                    if !ambient {
+                        for method in effective.iter().filter(|method| {
+                            method.key.owner == symbol && method.key != expected.key
+                        }) {
+                            if self.same_method_shape(method.sig.ty, expected.sig.ty)
+                                && !self.method_satisfies(method, expected)
+                            {
+                                let wanted = self.display(expected.sig.ty);
+                                let found = self.display(method.sig.ty);
+                                self.error("E3014", format!("method `{name}` has an incompatible override: expected `{wanted}`, found `{found}`"), span);
+                            }
+                        }
+                    }
+                    if !info.is_abstract
+                        && expected.sig.is_abstract
+                        && !expected.sig.is_optional
+                        && !provided.iter().any(|method| {
+                            // Ambient library declarations describe external implementations
+                            // whose specialized signatures need not be structurally identical.
+                            if ambient {
+                                visibility_covers(method.sig.access, expected.sig.access)
+                            } else {
+                                self.method_satisfies(method, expected)
+                            }
+                        })
+                    {
+                        let signature = self.display(expected.sig.ty);
+                        self.report_missing_member(
+                            symbol,
+                            span,
+                            expected.key.owner,
+                            &format!("{name}` with signature `{signature}"),
+                        );
+                    }
                 }
             }
+            self.check_property_contract(
+                symbol,
+                span,
+                &name,
+                receiver,
+                &classes,
+                &interfaces,
+                info,
+                ambient,
+            );
         }
-        for (iface, args) in interfaces {
-            let Some(iface_info) = self.world.registry.interface(iface).cloned() else {
+    }
+
+    fn nominal_members(&self, symbol: SymbolId) -> Option<&HashMap<String, crate::ty::MemberSig>> {
+        self.world
+            .registry
+            .class(symbol)
+            .map(|info| &info.members)
+            .or_else(|| {
+                self.world
+                    .registry
+                    .interface(symbol)
+                    .map(|info| &info.members)
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_property_contract(
+        &mut self,
+        symbol: SymbolId,
+        span: Span,
+        name: &str,
+        receiver: TypeId,
+        classes: &[Nominal],
+        interfaces: &[Nominal],
+        info: &crate::ty::ClassInfo,
+        ambient: bool,
+    ) {
+        for is_static in [false, true] {
+            let mut class_properties = Vec::new();
+            let mut interface_properties = Vec::new();
+            for (entries, properties) in [
+                (classes, &mut class_properties),
+                (interfaces, &mut interface_properties),
+            ] {
+                for (owner, args) in entries {
+                    let Some(member) = self.world.registry.member(*owner, name).cloned() else {
+                        continue;
+                    };
+                    if !member.overloads.is_empty() || member.is_static != is_static {
+                        continue;
+                    }
+                    let subst = self.nominal_subst(*owner, args);
+                    let mut specialize = |ty| {
+                        let ty = self.substitute_type(ty, &subst);
+                        self.replace_this(ty, receiver)
+                    };
+                    let member = crate::ty::MemberSig {
+                        read_ty: member.read_ty.map(&mut specialize),
+                        write_ty: member.write_ty.map(&mut specialize),
+                        ..member
+                    };
+                    properties.push((*owner, member));
+                }
+            }
+            let Some((owner, found)) = self.effective_property(&class_properties) else {
                 continue;
             };
-            let subst = self.nominal_subst(iface, &args);
-            for (name, expected) in iface_info.members {
-                let expected = crate::ty::MemberSig {
-                    ty: self.substitute_type(expected.ty, &subst),
-                    ..expected
-                };
-                let Some(derived) = own.iter().find(|(n, _)| n == &name).map(|(_, s)| s) else {
+            if owner == symbol && !ambient {
+                let incompatible_override = class_properties
+                    .iter()
+                    .chain(&interface_properties)
+                    .any(|(origin, expected)| {
+                        *origin != symbol && !self.property_satisfies(&found, expected)
+                    });
+                let own = class_properties.first().map(|(_, member)| member);
+                let inherited = self.effective_property(&class_properties[1..]);
+                let incompatible_added_direction =
+                    own.zip(inherited).is_some_and(|(own, (_, inherited))| {
+                        (own.read_ty.is_some()
+                            && own.write_ty.is_none()
+                            && inherited.write_ty.is_some()
+                            && inherited.read_ty.is_none()
+                            && !self
+                                .is_assignable(own.read_ty.unwrap(), inherited.write_ty.unwrap()))
+                            || (own.write_ty.is_some()
+                                && own.read_ty.is_none()
+                                && inherited.read_ty.is_some()
+                                && inherited.write_ty.is_none()
+                                && !self.is_assignable(
+                                    inherited.read_ty.unwrap(),
+                                    own.write_ty.unwrap(),
+                                ))
+                    });
+                if incompatible_override || incompatible_added_direction {
+                    self.error("E3014", format!("member `{name}` must preserve the type, visibility, and read/write capabilities of its inherited declaration"), span);
+                }
+            }
+            if info.is_abstract {
+                continue;
+            }
+            for (origin, expected) in class_properties.iter().chain(&interface_properties) {
+                if !expected.is_abstract || expected.is_optional {
                     continue;
+                }
+                let implemented = if ambient {
+                    !found.is_abstract
+                        && found.is_static == expected.is_static
+                        && visibility_covers(found.access, expected.access)
+                } else {
+                    self.property_implements(&found, expected)
                 };
-                self.report_member_mismatch(symbol, &name, derived, &expected);
+                let has_default = interface_properties.iter().any(|(_, found)| {
+                    found.has_default && self.property_satisfies(found, expected)
+                });
+                if !implemented && !has_default {
+                    self.report_missing_member(symbol, span, *origin, name);
+                }
             }
         }
     }
 
-    fn report_member_mismatch(
+    /// Returns the first class property with missing accessor directions
+    /// filled from its nearest ancestor. A field is a complete property and
+    /// stops the merge even when it supplies only the readable direction.
+    fn effective_property(
+        &self,
+        properties: &[(SymbolId, crate::ty::MemberSig)],
+    ) -> Option<(SymbolId, crate::ty::MemberSig)> {
+        let (owner, first) = properties.first()?;
+        let mut effective = first.clone();
+        if effective.is_accessor {
+            for (_, ancestor) in &properties[1..] {
+                if effective.read_ty.is_none() && ancestor.read_ty.is_some() {
+                    effective.read_ty = ancestor.read_ty;
+                    effective.read_access = ancestor.read_access;
+                    effective.read_is_abstract = ancestor.read_is_abstract;
+                }
+                if effective.write_ty.is_none() && ancestor.write_ty.is_some() {
+                    effective.write_ty = ancestor.write_ty;
+                    effective.write_access = ancestor.write_access;
+                    effective.write_is_abstract = ancestor.write_is_abstract;
+                }
+                if !ancestor.is_accessor
+                    || (effective.read_ty.is_some() && effective.write_ty.is_some())
+                {
+                    break;
+                }
+            }
+            effective.ty = effective
+                .read_ty
+                .or(effective.write_ty)
+                .unwrap_or(effective.ty);
+            effective.is_abstract = effective
+                .read_ty
+                .is_some_and(|_| effective.read_is_abstract)
+                || effective
+                    .write_ty
+                    .is_some_and(|_| effective.write_is_abstract);
+        }
+        Some((*owner, effective))
+    }
+
+    fn property_satisfies(
+        &self,
+        found: &crate::ty::MemberSig,
+        wanted: &crate::ty::MemberSig,
+    ) -> bool {
+        found.is_static == wanted.is_static
+            && wanted.read_ty.is_none_or(|ty| {
+                found
+                    .read_ty
+                    .is_some_and(|read| self.is_assignable(read, ty))
+                    && visibility_covers(found.read_access, wanted.read_access)
+            })
+            && wanted.write_ty.is_none_or(|ty| {
+                found
+                    .write_ty
+                    .is_some_and(|write| self.is_assignable(ty, write))
+                    && visibility_covers(found.write_access, wanted.write_access)
+            })
+    }
+
+    /// A concrete implementation must provide a concrete declaration for
+    /// every accessor direction required by the abstract member.
+    fn property_implements(
+        &self,
+        found: &crate::ty::MemberSig,
+        wanted: &crate::ty::MemberSig,
+    ) -> bool {
+        self.property_satisfies(found, wanted)
+            && wanted
+                .read_ty
+                .is_none_or(|_| found.read_ty.is_some() && !found.read_is_abstract)
+            && wanted
+                .write_ty
+                .is_none_or(|_| found.write_ty.is_some() && !found.write_is_abstract)
+    }
+
+    fn report_missing_member(
         &mut self,
         class: SymbolId,
-        name: &str,
-        derived: &crate::ty::MemberSig,
-        base: &crate::ty::MemberSig,
+        span: Span,
+        origin: SymbolId,
+        member: &str,
     ) {
-        if derived.is_static != base.is_static {
-            self.error(
-                "E3014",
-                format!(
-                    "member `{name}` in `{}` must preserve static/instance form",
-                    self.analysis.symbols.symbol(class).name
-                ),
-                self.analysis.symbols.symbol(class).decl_span,
-            );
-            return;
-        }
-        let visibility_ok = matches!(
-            (base.access, derived.access),
-            (AccessModifier::Public, AccessModifier::Public)
-                | (
-                    AccessModifier::Protected,
-                    AccessModifier::Public | AccessModifier::Protected
-                )
-                | (AccessModifier::Private, _)
-        );
-        if !visibility_ok {
-            self.error(
-                "E3014",
-                format!("member `{name}` narrows visibility while overriding an inherited member"),
-                self.analysis.symbols.symbol(class).decl_span,
-            );
-        }
-        // A readonly implementation may satisfy a writable structural
-        // contract in existing TSP declarations (constructor parameter
-        // properties are intentionally treated as immutable views).
-        if derived.is_generator != base.is_generator {
-            self.error(
-                "E3014",
-                format!("member `{name}` must preserve generator (`*`) compatibility"),
-                self.analysis.symbols.symbol(class).decl_span,
-            );
-        }
-        if !self.is_assignable(derived.ty, base.ty)
-            && self.display(derived.ty) != self.display(base.ty)
-        {
-            let found = self.display(derived.ty);
-            let wanted = self.display(base.ty);
-            self.error(
-                "E3014",
-                format!("member `{name}` is incompatible: expected `{wanted}`, found `{found}`"),
-                self.analysis.symbols.symbol(class).decl_span,
-            );
-        }
+        let class_name = &self.analysis.symbols.symbol(class).name;
+        let origin_name = &self.analysis.symbols.symbol(origin).name;
+        self.error("E3010", format!("class `{class_name}` does not implement abstract member `{member}` from `{origin_name}`"), span);
     }
 
     /// Returns whether `ty` is an object interface (or an intersection of
@@ -511,109 +661,6 @@ impl<'a> TypeChecker<'a> {
     // ------------------------------------------------------------------
     // Abstract members and default conflicts
     // ------------------------------------------------------------------
-
-    fn check_abstract_members(
-        &mut self,
-        symbol: SymbolId,
-        span: Span,
-        info: &crate::ty::ClassInfo,
-    ) {
-        if info.is_abstract {
-            return;
-        }
-        let mut required: Vec<(SymbolId, String)> = Vec::new();
-        let mut seen = HashSet::new();
-        let mut implemented_interfaces = Vec::new();
-        for ty in &info.implements {
-            if let Some(interfaces) = self.object_interface_symbols(*ty) {
-                for interface in interfaces {
-                    self.collect_interface_closure(interface, &mut implemented_interfaces);
-                }
-            }
-        }
-        for interface in &implemented_interfaces {
-            let Some(iface) = self.world.registry.interface(*interface) else {
-                continue;
-            };
-            for (name, sig) in &iface.members {
-                if sig.is_abstract
-                    && !sig.has_default
-                    && !sig.is_static
-                    && seen.insert((*interface, name.clone()))
-                {
-                    required.push((*interface, name.clone()));
-                }
-            }
-        }
-        // Abstract members declared by any ancestor class are also required.
-        let mut base = info
-            .base_class
-            .and_then(|ty| self.nominal_parts(ty).map(|(symbol, _)| symbol));
-        let mut class_seen = HashSet::new();
-        while let Some(base_symbol) = base {
-            if !class_seen.insert(base_symbol) {
-                break;
-            }
-            let Some(base_info) = self.world.registry.class(base_symbol) else {
-                break;
-            };
-            for (name, sig) in &base_info.members {
-                if sig.is_abstract && !sig.is_static && seen.insert((base_symbol, name.clone())) {
-                    required.push((base_symbol, name.clone()));
-                }
-            }
-            base = base_info
-                .base_class
-                .and_then(|ty| self.nominal_parts(ty).map(|(symbol, _)| symbol));
-        }
-
-        for (origin, member) in required {
-            if self.class_provides_member(symbol, &member)
-                || implemented_interfaces.iter().any(|interface| {
-                    self.world
-                        .registry
-                        .interface(*interface)
-                        .and_then(|iface| iface.members.get(&member))
-                        .is_some_and(|sig| sig.has_default && !sig.is_abstract)
-                })
-            {
-                continue;
-            }
-            let class_name = self.analysis.symbols.symbol(symbol).name.clone();
-            let origin_name = self.analysis.symbols.symbol(origin).name.clone();
-            self.error(
-                "E3010",
-                format!(
-                    "class `{class_name}` does not implement abstract member `{member}` from `{origin_name}`"
-                ),
-                span,
-            );
-        }
-    }
-
-    /// Returns whether `class` or one of its ancestors concretely provides a
-    /// public instance member named `name`.
-    fn class_provides_member(&self, class: SymbolId, name: &str) -> bool {
-        let mut current = Some(class);
-        let mut seen = HashSet::new();
-        while let Some(symbol) = current {
-            if !seen.insert(symbol) {
-                break;
-            }
-            let Some(info) = self.world.registry.class(symbol) else {
-                break;
-            };
-            if let Some(member) = info.members.get(name) {
-                if !member.is_static {
-                    return !member.is_abstract && member.access == AccessModifier::Public;
-                }
-            }
-            current = info
-                .base_class
-                .and_then(|ty| self.nominal_parts(ty).map(|(symbol, _)| symbol));
-        }
-        false
-    }
 
     fn collect_interface_closure(&self, symbol: SymbolId, out: &mut Vec<SymbolId>) {
         if out.contains(&symbol) {

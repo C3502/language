@@ -218,6 +218,7 @@ impl Lowerer<'_> {
                             name,
                             is_static: false,
                             is_abstract: false,
+                            dispatch: Vec::new(),
                         });
                     }
                 }

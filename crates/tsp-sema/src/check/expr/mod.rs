@@ -150,7 +150,7 @@ impl<'a> TypeChecker<'a> {
         let Some(target) = self
             .analysis
             .modules
-            .resolve_specifier(self.module, specifier)
+            .resolve_specifier(self.module, raw_source)
         else {
             return self.error(
                 "E2103",

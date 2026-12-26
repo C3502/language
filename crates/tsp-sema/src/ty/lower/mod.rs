@@ -14,9 +14,10 @@ mod literals;
 mod nominal;
 mod substitution;
 
-pub(crate) use literals::{parse_float, parse_int, unescape_string};
+pub(crate) use literals::{parse_float, parse_int};
 pub use substitution::substitute;
 pub(crate) use substitution::substitute_callable;
+pub(crate) use tsp_syntax::decode_string_literal as unescape_string;
 
 use std::cell::OnceCell;
 use std::collections::HashMap;

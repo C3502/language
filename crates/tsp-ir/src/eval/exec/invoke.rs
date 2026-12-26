@@ -16,7 +16,7 @@ impl Evaluator<'_> {
     }
 
     /// Ensures a module's imports, globals, and init statements have run.
-    pub(super) fn ensure_module(&mut self, module: ModuleId, explicit: bool) -> EvalResult<()> {
+    pub(super) fn ensure_module(&mut self, module: ModuleId, _explicit: bool) -> EvalResult<()> {
         if self.initialized_modules.contains(&module) || self.initializing_modules.contains(&module)
         {
             return Ok(());
@@ -26,21 +26,24 @@ impl Evaluator<'_> {
             return Ok(());
         };
         self.initializing_modules.insert(module);
-        for import in &core_module.imports {
-            if let Some(target) = import.module {
-                if target != module && program.module(target).is_some() {
-                    self.ensure_module(target, false)?;
+        let result: EvalResult<()> = (|| {
+            for import in &core_module.imports {
+                if let Some(target) = import.module {
+                    if target != module && program.module(target).is_some() {
+                        self.ensure_module(target, false)?;
+                    }
                 }
             }
-        }
-        for global in &core_module.globals {
-            self.ensure_global(*global, false)?;
-        }
-        let mut frame = Frame::new(RuntimeValue::Undefined);
-        self.exec_stmts(&mut frame, &core_module.init_stmts)?;
+            for global in &core_module.globals {
+                self.ensure_global(*global, false)?;
+            }
+            let mut frame = Frame::new(RuntimeValue::Undefined);
+            self.exec_stmts(&mut frame, &core_module.init_stmts)?;
+            Ok(())
+        })();
         self.initializing_modules.remove(&module);
+        result?;
         self.initialized_modules.insert(module);
-        let _ = explicit;
         Ok(())
     }
 
@@ -69,11 +72,12 @@ impl Evaluator<'_> {
         };
         let value = if let Some(init) = &core.init {
             let mut frame = Frame::new(RuntimeValue::Undefined);
-            self.eval_expr(&mut frame, init)?
+            self.eval_expr(&mut frame, init)
         } else {
-            RuntimeValue::Undefined
+            Ok(RuntimeValue::Undefined)
         };
         self.initializing_globals.remove(&global);
+        let value = value?;
         self.globals.insert(global, value.clone());
         Ok(value)
     }

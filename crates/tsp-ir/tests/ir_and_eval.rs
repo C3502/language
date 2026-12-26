@@ -110,6 +110,25 @@ function run(): String {
     expect_string(&program, "run", vec![], "int:7|str:x");
 }
 
+#[test]
+fn inherited_method_overload_calls_lower_and_dispatch_by_argument_type() {
+    let program = lower_ok(
+        r#"
+class Base {
+  foo(x: Int): String { return "int:" + x.toString(); }
+  foo(x: String): String { return "str:" + x; }
+}
+class Sub extends Base {
+  foo(x: Int): String { return "sub:" + x.toString(); }
+}
+function run(): String {
+  return Sub().foo(1) + "|" + Sub().foo("ok");
+}
+"#,
+    );
+    expect_string(&program, "run", vec![], "sub:1|str:ok");
+}
+
 // ----------------------------------------------------------------------
 // 2. Operator protocols
 // ----------------------------------------------------------------------
@@ -177,6 +196,22 @@ function minDivMinusOne(): Int {
     assert!(expect_trap(&program, "overflow", vec![]).contains("overflow"));
     assert!(expect_trap(&program, "dividedByZero", vec![]).contains("division"));
     assert!(expect_trap(&program, "minDivMinusOne", vec![]).contains("overflow"));
+}
+
+#[test]
+fn failed_module_initialization_can_be_retried_after_a_trap() {
+    let program = lower_ok(
+        r#"
+const bad: Int = 1 / 0;
+"#,
+    );
+    let mut evaluator = Evaluator::new(&program);
+    for _ in 0..2 {
+        match evaluator.run_module_init(program.entry) {
+            Err(EvalError::Trap(message)) => assert_eq!(message, "division by zero"),
+            other => panic!("expected division-by-zero Trap, got {other:?}"),
+        }
+    }
 }
 
 #[test]

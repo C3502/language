@@ -63,7 +63,7 @@ impl<'a> TypeLowerer<'a> {
                 span,
             );
         };
-        let Some(target) = self.analysis.modules.resolve_specifier(from, specifier) else {
+        let Some(target) = self.analysis.modules.resolve_specifier(from, raw_source) else {
             return self.fail(
                 "E2103",
                 format!("cannot resolve module `{specifier}`"),

@@ -7,6 +7,7 @@
 //! - [`class`]: class and interface declaration checking.
 
 mod class;
+mod constructor_flow;
 mod decls;
 mod loops;
 mod vars;

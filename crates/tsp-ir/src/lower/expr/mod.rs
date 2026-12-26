@@ -169,7 +169,7 @@ impl Lowerer<'_> {
         let resolved = self
             .model
             .modules()
-            .resolve_specifier(ctx.module, specifier)
+            .resolve_specifier(ctx.module, raw_source)
             .is_some();
         let (message, label) = if resolved {
             (

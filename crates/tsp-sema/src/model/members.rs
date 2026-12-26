@@ -44,7 +44,7 @@ impl SemanticModel {
                             name,
                             arena.substitute_lookup(sig.ty, &subst),
                             false,
-                            sig.is_readonly,
+                            sig.is_readonly(),
                         );
                     }
                     for super_ty in registry.supertypes(symbol) {
@@ -62,7 +62,7 @@ impl SemanticModel {
                             name,
                             arena.substitute_lookup(sig.ty, &subst),
                             false,
-                            sig.is_readonly,
+                            sig.is_readonly(),
                         );
                     }
                     for extends in &interface.extends {
@@ -131,7 +131,7 @@ impl SemanticModel {
                 continue;
             }
             let member_ty = arena.substitute_lookup(sig.ty, &subst);
-            self.insert_member(out, name, member_ty, true, sig.is_readonly);
+            self.insert_member(out, name, member_ty, true, sig.is_readonly());
         }
         if let Some(base) = class.base_class {
             if let Type::Nominal {

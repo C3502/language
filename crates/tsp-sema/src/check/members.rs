@@ -296,25 +296,8 @@ impl TypeChecker<'_> {
                     })
                     .collect::<Vec<_>>();
                 let receiver = self.arena_mut().nominal(symbol, args.clone());
-                for (class_symbol, class_args) in self.class_chain_with_args(symbol, args) {
-                    let info = self.world.registry.class(class_symbol)?.clone();
-                    if let Some(sig) = info.members.get(name) {
-                        if sig.is_static {
-                            let ty = self.specialize_member_type(
-                                sig.ty,
-                                class_symbol,
-                                &class_args,
-                                receiver,
-                            );
-                            return Some(MemberLookup {
-                                owner: class_symbol,
-                                sig: sig.clone(),
-                                ty,
-                            });
-                        }
-                    }
-                }
-                None
+                let classes = self.class_chain_with_args(symbol, args);
+                self.lookup_class_chain_member(&classes, name, true, receiver)
             }
             // Module namespaces and namespace aliases expose their exports as
             // readonly members whose types come from the exported symbols.
@@ -324,37 +307,22 @@ impl TypeChecker<'_> {
             Type::Nominal { symbol, args } => {
                 if self.world.registry.class(symbol).is_some() {
                     let receiver = receiver_ty;
-                    for (class_symbol, class_args) in self.class_chain_with_args(symbol, args) {
-                        let info = self.world.registry.class(class_symbol)?.clone();
-                        if let Some(sig) = info.members.get(name) {
-                            if sig.is_static == static_access {
-                                let ty = self.specialize_member_type(
-                                    sig.ty,
-                                    class_symbol,
-                                    &class_args,
-                                    receiver,
-                                );
-                                return Some(MemberLookup {
-                                    owner: class_symbol,
-                                    sig: sig.clone(),
-                                    ty,
-                                });
-                            }
-                        }
+                    let classes = self.class_chain_with_args(symbol, args);
+                    if let Some(found) =
+                        self.lookup_class_chain_member(&classes, name, static_access, receiver)
+                    {
+                        return Some(found);
                     }
-                    // Fall back to interface default methods.
-                    let class_info = self.world.registry.class(symbol)?.clone();
-                    let class_subst = self.nominal_subst(symbol, &self.nominal_args(receiver_ty));
-                    for implemented in class_info.implements {
-                        let substituted = self.substitute_type(implemented, &class_subst);
-                        let Some((interface, interface_args)) = self.nominal_parts(substituted)
-                        else {
-                            continue;
-                        };
-                        if let Some(found) =
-                            self.lookup_interface_member(interface, interface_args, name, receiver)
-                        {
-                            return Some(found);
+                    // Fall back to interfaces implemented anywhere along the class chain.
+                    if !static_access {
+                        let classes =
+                            self.class_chain_with_args(symbol, self.nominal_args(receiver));
+                        for (interface, args) in self.class_interfaces(&classes) {
+                            if let Some(found) =
+                                self.lookup_interface_member(interface, args, name, receiver)
+                            {
+                                return Some(found);
+                            }
                         }
                     }
                     None
@@ -366,6 +334,71 @@ impl TypeChecker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Resolves a class-chain member, combining partial accessors with the
+    /// nearest concrete accessor direction inherited from that chain.
+    fn lookup_class_chain_member(
+        &mut self,
+        classes: &[(SymbolId, Vec<TypeId>)],
+        name: &str,
+        is_static: bool,
+        receiver: TypeId,
+    ) -> Option<MemberLookup> {
+        let mut chain_members = Vec::new();
+        for (owner, args) in classes {
+            let Some(mut sig) = self
+                .world
+                .registry
+                .class(*owner)?
+                .members
+                .get(name)
+                .cloned()
+            else {
+                continue;
+            };
+            if sig.is_static != is_static {
+                continue;
+            }
+            let subst = self.nominal_subst(*owner, args);
+            let mut specialize = |ty| {
+                let ty = self.substitute_type(ty, &subst);
+                self.replace_this(ty, receiver)
+            };
+            sig.read_ty = sig.read_ty.map(&mut specialize);
+            sig.write_ty = sig.write_ty.map(&mut specialize);
+            sig.ty = self.specialize_member_type(sig.ty, *owner, args, receiver);
+            chain_members.push((*owner, sig));
+        }
+
+        let mut iter = chain_members.iter();
+        let (owner, first) = iter.next()?;
+        let mut sig = first.clone();
+        if sig.is_accessor {
+            for (_, ancestor) in iter {
+                if sig.read_ty.is_none() && ancestor.read_ty.is_some() {
+                    sig.read_ty = ancestor.read_ty;
+                    sig.read_access = ancestor.read_access;
+                    sig.read_is_abstract = ancestor.read_is_abstract;
+                }
+                if sig.write_ty.is_none() && ancestor.write_ty.is_some() {
+                    sig.write_ty = ancestor.write_ty;
+                    sig.write_access = ancestor.write_access;
+                    sig.write_is_abstract = ancestor.write_is_abstract;
+                }
+                if !ancestor.is_accessor || (sig.read_ty.is_some() && sig.write_ty.is_some()) {
+                    break;
+                }
+            }
+            sig.ty = sig.read_ty.or(sig.write_ty).unwrap_or(sig.ty);
+            sig.is_abstract = sig.read_ty.is_some_and(|_| sig.read_is_abstract)
+                || sig.write_ty.is_some_and(|_| sig.write_is_abstract);
+        }
+        Some(MemberLookup {
+            owner: *owner,
+            ty: sig.ty,
+            sig,
+        })
     }
 
     /// Looks up `name` among the exports mirrored by a namespace symbol.
@@ -382,13 +415,19 @@ impl TypeChecker<'_> {
             owner: symbol,
             sig: MemberSig {
                 ty,
-                is_readonly: true,
+                read_ty: Some(ty),
+                write_ty: None,
+                is_accessor: false,
+                read_access: tsp_syntax::ast::AccessModifier::Public,
+                write_access: tsp_syntax::ast::AccessModifier::Public,
+                read_is_abstract: false,
+                write_is_abstract: false,
+                overloads: Vec::new(),
                 is_optional: false,
                 is_static: true,
                 access: tsp_syntax::ast::AccessModifier::Public,
                 is_abstract: false,
                 has_default: false,
-                is_generator: false,
             },
             ty,
         })

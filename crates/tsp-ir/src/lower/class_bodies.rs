@@ -114,6 +114,19 @@ impl Lowerer<'_> {
                     let mut ctx = FnCtx::new(module, Some(class_id));
                     ctx.func = Some(func_id);
                     let (core_params, mut prologue) = self.lower_params(&mut ctx, params);
+                    let dispatch = core_params
+                        .iter()
+                        .map(|param| self.dispatch_type(param.ty))
+                        .collect();
+                    if let Some(class) = self.program.classes.get_mut(class_id.0 as usize) {
+                        if let Some(method) = class
+                            .methods
+                            .iter_mut()
+                            .find(|method| method.func == func_id)
+                        {
+                            method.dispatch = dispatch;
+                        }
+                    }
                     if let Some(body) = body {
                         let mut body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
                         prologue.append(&mut body_stmts);
@@ -282,6 +295,40 @@ impl Lowerer<'_> {
         }
         assignments
     }
+
+    fn dispatch_type(&self, ty: TypeId) -> DispatchType {
+        match self.model.world().arena.get(ty) {
+            Type::Nominal { symbol, .. } => {
+                let known = self.model.world().arena.well_known();
+                if [
+                    known.int,
+                    known.int8,
+                    known.int16,
+                    known.int32,
+                    known.uint8,
+                    known.uint16,
+                    known.uint32,
+                    known.uint64,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|known| known == *symbol)
+                {
+                    DispatchType::Int
+                } else if known.float == Some(*symbol) || known.float32 == Some(*symbol) {
+                    DispatchType::Float
+                } else if known.string == Some(*symbol) {
+                    DispatchType::String
+                } else if known.boolean == Some(*symbol) {
+                    DispatchType::Boolean
+                } else {
+                    DispatchType::Any
+                }
+            }
+            Type::Null | Type::Undefined => DispatchType::Nullish,
+            _ => DispatchType::Any,
+        }
+    }
 }
 
 /// Returns the index at which constructor field assignments should be
@@ -298,6 +345,7 @@ fn super_call_insert_index(program: &CoreProgram, class_id: ClassId, stmts: &[Co
             }
         }
     }
+
     0
 }
 

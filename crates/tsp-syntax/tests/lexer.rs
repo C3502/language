@@ -1031,3 +1031,29 @@ fn unicode_id_start_delta_is_accepted() {
         );
     }
 }
+
+#[test]
+fn unicode_surrogate_pairs_are_accepted_in_strings_and_templates() {
+    assert!(lex(SOURCE, r#""\uD83D\uDE00""#).diagnostics.is_empty());
+    assert!(lex(SOURCE, "`\\uD83D\\uDE00`").diagnostics.is_empty());
+    for source in [
+        r#""\uD800""#,
+        r#""\uD83Dabc""#,
+        r#""\uDC00""#,
+        r#""\uDE00\uD83D""#,
+    ] {
+        assert!(
+            lex(SOURCE, source)
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code.as_deref() == Some("E1012")),
+            "expected E1012 for {source:?}"
+        );
+    }
+}
+
+#[test]
+fn id_start_extra_is_also_id_continue() {
+    assert!(lex(SOURCE, "a\u{0E33}").diagnostics.is_empty());
+    assert!(lex(SOURCE, "a\u{FF9E}").diagnostics.is_empty());
+}

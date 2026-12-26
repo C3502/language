@@ -24,6 +24,7 @@ mod stmt;
 
 mod decl_index;
 mod members;
+mod overloads;
 mod setup;
 
 use std::collections::{HashMap, HashSet};
@@ -75,6 +76,22 @@ pub enum ResolvedCall {
     CallableValue,
 }
 
+/// Stable declaration identity for one method overload.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MethodKey {
+    pub owner: SymbolId,
+    pub name: String,
+    pub is_static: bool,
+    pub overload_index: usize,
+}
+
+/// Virtual slot and the implementation chosen for a class.
+#[derive(Clone, Debug)]
+pub struct MethodAlias {
+    pub slot: MethodKey,
+    pub implementation: MethodKey,
+}
+
 /// Output of the bidirectional type-checking pass.
 #[derive(Clone, Debug, Default)]
 pub struct TypeCheckResult {
@@ -84,6 +101,8 @@ pub struct TypeCheckResult {
     pub binding_types: HashMap<SymbolId, TypeId>,
     /// How each call expression was resolved.
     pub resolved_calls: HashMap<ModuleNodeId, ResolvedCall>,
+    pub(crate) method_aliases: HashMap<SymbolId, Vec<MethodAlias>>,
+    pub(crate) overloaded_slots: HashSet<MethodKey>,
     /// Diagnostics produced during type checking.
     pub diagnostics: DiagnosticBag,
 }

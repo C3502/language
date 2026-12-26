@@ -44,44 +44,68 @@ impl TypeParamInfo {
     }
 }
 
+/// Selects which capabilities a member declaration contributes.
+#[derive(Clone, Copy)]
+enum MemberKind {
+    Field { readonly: bool },
+    Getter,
+    Setter,
+    Method { is_generator: bool },
+}
+
 /// Description of one declared member before it is merged into a scope.
-#[derive(Copy, Clone, Debug)]
 struct MemberSpec {
     ty: TypeId,
-    readonly: bool,
+    kind: MemberKind,
     optional: bool,
     is_static: bool,
     access: AccessModifier,
     is_abstract: bool,
     has_default: bool,
-    is_generator: bool,
+}
+
+/// An individual method declaration, in lexical overload order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MethodSig {
+    pub ty: TypeId,
+    pub access: AccessModifier,
+    pub is_abstract: bool,
+    pub has_default: bool,
+    pub is_generator: bool,
+    pub is_optional: bool,
+    pub is_static: bool,
 }
 
 /// Signature of one class or interface member.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberSig {
     pub ty: TypeId,
-    pub is_readonly: bool,
+    /// Type produced when read, or `None` for a write-only accessor.
+    pub read_ty: Option<TypeId>,
+    /// Type accepted when written, or `None` for a read-only member.
+    pub write_ty: Option<TypeId>,
+    /// Whether this declaration is made up of accessors rather than a field.
+    ///
+    /// This distinction matters when resolving a partial accessor override:
+    /// fields shadow the complete inherited property, while accessors inherit
+    /// whichever direction they do not declare.
+    pub is_accessor: bool,
+    /// Visibility and abstractness for each independently dispatched accessor.
+    pub read_access: AccessModifier,
+    pub write_access: AccessModifier,
+    pub read_is_abstract: bool,
+    pub write_is_abstract: bool,
+    pub overloads: Vec<MethodSig>,
     pub is_optional: bool,
     pub is_static: bool,
     pub access: AccessModifier,
     pub is_abstract: bool,
     pub has_default: bool,
-    pub is_generator: bool,
 }
 
-impl From<MemberSpec> for MemberSig {
-    fn from(spec: MemberSpec) -> Self {
-        Self {
-            ty: spec.ty,
-            is_readonly: spec.readonly,
-            is_optional: spec.optional,
-            is_static: spec.is_static,
-            access: spec.access,
-            is_abstract: spec.is_abstract,
-            has_default: spec.has_default,
-            is_generator: spec.is_generator,
-        }
+impl MemberSig {
+    pub fn is_readonly(&self) -> bool {
+        self.write_ty.is_none()
     }
 }
 
@@ -400,13 +424,14 @@ impl<'a> TypeLowerer<'a> {
                         &name.name,
                         MemberSpec {
                             ty,
-                            readonly: *is_readonly,
+                            kind: MemberKind::Field {
+                                readonly: *is_readonly,
+                            },
                             optional: *is_optional,
                             is_static: *is_static,
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
-                            is_generator: false,
                         },
                     );
                 }
@@ -423,26 +448,21 @@ impl<'a> TypeLowerer<'a> {
                     return_type,
                     ..
                 } => {
-                    let sig = self.method_sig(
-                        type_params,
-                        params,
-                        return_type.as_ref(),
-                        *is_async,
-                        *is_optional,
-                        &env,
-                    );
+                    let sig =
+                        self.method_sig(type_params, params, return_type.as_ref(), *is_async, &env);
                     self.add_member(
                         &mut members,
                         &name.name,
                         MemberSpec {
                             ty: sig,
-                            readonly: false,
+                            kind: MemberKind::Method {
+                                is_generator: *is_generator,
+                            },
                             optional: *is_optional,
                             is_static: *is_static,
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
-                            is_generator: *is_generator,
                         },
                     );
                 }
@@ -460,13 +480,12 @@ impl<'a> TypeLowerer<'a> {
                         &name.name,
                         MemberSpec {
                             ty,
-                            readonly: true,
+                            kind: MemberKind::Getter,
                             optional: false,
                             is_static: *is_static,
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
-                            is_generator: false,
                         },
                     );
                 }
@@ -484,13 +503,12 @@ impl<'a> TypeLowerer<'a> {
                         &name.name,
                         MemberSpec {
                             ty,
-                            readonly: false,
+                            kind: MemberKind::Setter,
                             optional: false,
                             is_static: *is_static,
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
-                            is_generator: false,
                         },
                     );
                 }
@@ -516,13 +534,14 @@ impl<'a> TypeLowerer<'a> {
                             &name.name,
                             MemberSpec {
                                 ty,
-                                readonly: param.is_readonly,
+                                kind: MemberKind::Field {
+                                    readonly: param.is_readonly,
+                                },
                                 optional: param.is_optional,
                                 is_static: false,
                                 access: param.access.unwrap_or(AccessModifier::Public),
                                 is_abstract: false,
                                 has_default: false,
-                                is_generator: false,
                             },
                         );
                     }
@@ -560,13 +579,14 @@ impl<'a> TypeLowerer<'a> {
                         &name.name,
                         MemberSpec {
                             ty,
-                            readonly: *is_readonly,
+                            kind: MemberKind::Field {
+                                readonly: *is_readonly,
+                            },
                             optional: *is_optional,
                             is_static: false,
                             access: AccessModifier::Public,
                             is_abstract: true,
                             has_default: false,
-                            is_generator: false,
                         },
                     );
                 }
@@ -579,26 +599,21 @@ impl<'a> TypeLowerer<'a> {
                     return_type,
                     ..
                 } => {
-                    let sig = self.method_sig(
-                        type_params,
-                        params,
-                        return_type.as_ref(),
-                        false,
-                        *is_optional,
-                        &env,
-                    );
+                    let sig =
+                        self.method_sig(type_params, params, return_type.as_ref(), false, &env);
                     self.add_member(
                         &mut members,
                         &name.name,
                         MemberSpec {
                             ty: sig,
-                            readonly: false,
+                            kind: MemberKind::Method {
+                                is_generator: false,
+                            },
                             optional: *is_optional,
                             is_static: false,
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
-                            is_generator: false,
                         },
                     );
                 }
@@ -614,13 +629,12 @@ impl<'a> TypeLowerer<'a> {
                         &name.name,
                         MemberSpec {
                             ty,
-                            readonly: true,
+                            kind: MemberKind::Getter,
                             optional: false,
                             is_static: false,
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
-                            is_generator: false,
                         },
                     );
                 }
@@ -636,13 +650,12 @@ impl<'a> TypeLowerer<'a> {
                         &name.name,
                         MemberSpec {
                             ty,
-                            readonly: false,
+                            kind: MemberKind::Setter,
                             optional: false,
                             is_static: false,
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
-                            is_generator: false,
                         },
                     );
                 }
@@ -769,13 +782,11 @@ impl<'a> TypeLowerer<'a> {
         params: &[Parameter],
         return_type: Option<&TypeNode>,
         is_async: bool,
-        is_optional: bool,
         env: &TypeEnv,
     ) -> TypeId {
         let callable =
             self.lower_method(type_params, params, return_type, is_async, false, env.scope);
-        let ty = self.world.arena.intern(Type::Callable(callable));
-        self.optional(ty, is_optional)
+        self.world.arena.intern(Type::Callable(callable))
     }
 
     fn lower_or_unknown(&mut self, ty: Option<&TypeNode>, env: &TypeEnv) -> TypeId {
@@ -837,7 +848,7 @@ impl<'a> TypeLowerer<'a> {
             .map(|param| CallableParam {
                 name: param_name(param),
                 ty: self.lower_param(param, env),
-                is_optional: param.is_optional,
+                is_optional: param.is_optional || param.default.is_some(),
                 is_rest: param.is_rest,
             })
             .collect()
@@ -853,24 +864,109 @@ impl<'a> TypeLowerer<'a> {
         name: &str,
         spec: MemberSpec,
     ) {
-        let sig = MemberSig::from(spec);
+        let ty = spec.ty;
+        let mut sig = MemberSig {
+            ty,
+            read_ty: None,
+            write_ty: None,
+            is_accessor: matches!(spec.kind, MemberKind::Getter | MemberKind::Setter),
+            read_access: spec.access,
+            write_access: spec.access,
+            read_is_abstract: false,
+            write_is_abstract: false,
+            overloads: Vec::new(),
+            is_optional: spec.optional,
+            is_static: spec.is_static,
+            access: spec.access,
+            is_abstract: spec.is_abstract,
+            has_default: spec.has_default,
+        };
+        match spec.kind {
+            MemberKind::Field { readonly } => {
+                sig.read_ty = Some(ty);
+                sig.write_ty = (!readonly).then_some(ty);
+                sig.read_is_abstract = spec.is_abstract;
+                sig.write_is_abstract = spec.is_abstract;
+            }
+            MemberKind::Getter => {
+                sig.read_ty = Some(ty);
+                sig.read_is_abstract = spec.is_abstract;
+            }
+            MemberKind::Setter => {
+                sig.write_ty = Some(ty);
+                sig.write_is_abstract = spec.is_abstract;
+            }
+            MemberKind::Method { is_generator } => {
+                sig.overloads.push(MethodSig {
+                    ty,
+                    access: spec.access,
+                    is_abstract: spec.is_abstract,
+                    has_default: spec.has_default,
+                    is_generator,
+                    is_optional: spec.optional,
+                    is_static: spec.is_static,
+                });
+                sig.ty = self.optional(ty, spec.optional);
+                sig.read_ty = Some(sig.ty);
+                sig.write_ty = Some(sig.ty);
+                sig.read_is_abstract = spec.is_abstract;
+                sig.write_is_abstract = spec.is_abstract;
+            }
+        }
         let Some(existing) = members.get_mut(name) else {
             members.insert(name.to_string(), sig);
             return;
         };
-        // Getter/setter pairs merge into one readable+writable property.
-        if existing.is_readonly != sig.is_readonly {
-            existing.is_readonly = false;
-            existing.is_abstract &= spec.is_abstract;
-            existing.has_default |= spec.has_default;
+        if !existing.overloads.is_empty() && !sig.overloads.is_empty() {
+            // Keep every declaration (including abstract and optional ones),
+            // and also expose their merged type for ordinary member lookup.
+            existing.overloads.extend(sig.overloads);
+            if existing.is_static != sig.is_static {
+                return;
+            }
+            existing.is_optional &= sig.is_optional;
+            let signatures: Vec<_> = existing
+                .overloads
+                .iter()
+                .filter(|method| method.is_static == existing.is_static)
+                .map(|method| method.ty)
+                .collect();
+            let intersection = self.world.arena.intersection(&signatures);
+            existing.ty = self.optional(intersection, existing.is_optional);
+            existing.read_ty = Some(existing.ty);
+            existing.write_ty = Some(existing.ty);
+        } else if !existing.is_accessor && !sig.is_accessor {
+            // A field declaration shadows any inherited property. Duplicate
+            // fields are diagnosed elsewhere; keep the first declaration here.
+        } else if existing.is_accessor && !sig.is_accessor {
+            // Within one declaration, a field is the complete property and
+            // therefore takes precedence over accessor fragments.
+            *existing = sig;
             return;
+        } else if existing.is_accessor && sig.is_accessor {
+            // Whichever accessor comes first, reads use the getter's return
+            // type and writes use the setter's parameter type.
+            if existing.read_ty.is_none() {
+                existing.read_ty = sig.read_ty;
+                existing.read_access = sig.read_access;
+                existing.read_is_abstract = sig.read_is_abstract;
+            }
+            if existing.write_ty.is_none() {
+                existing.write_ty = sig.write_ty;
+                existing.write_access = sig.write_access;
+                existing.write_is_abstract = sig.write_is_abstract;
+            }
+            existing.ty = existing.read_ty.or(existing.write_ty).unwrap_or(ty);
         }
-        let previous = existing.ty;
-        let both_callable = matches!(self.world.arena.get(previous), Type::Callable(_))
-            && matches!(self.world.arena.get(sig.ty), Type::Callable(_));
-        if both_callable {
-            existing.ty = self.world.arena.intersection(&[previous, sig.ty]);
+        if existing.is_accessor {
+            existing.is_abstract = existing.read_ty.is_some_and(|_| existing.read_is_abstract)
+                || existing
+                    .write_ty
+                    .is_some_and(|_| existing.write_is_abstract);
+        } else {
+            existing.is_abstract &= sig.is_abstract;
         }
+        existing.has_default |= sig.has_default;
     }
 }
 

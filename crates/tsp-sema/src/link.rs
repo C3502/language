@@ -210,6 +210,7 @@ impl Linker<'_> {
             .graph
             .resolve_specifier(ctx.module, &declaration.source);
         let source = specifier_text(&declaration.source);
+        let source = source.as_ref();
         if let Some(local) = &clause.default {
             if !local.name.is_empty() {
                 self.add_import(

@@ -188,6 +188,7 @@ impl Lowerer<'_> {
                         name: member_name.name.clone(),
                         is_static: *is_static,
                         is_abstract: *is_abstract || body.is_none(),
+                        dispatch: Vec::new(),
                     });
                 }
                 ClassMember::Getter {
@@ -207,6 +208,7 @@ impl Lowerer<'_> {
                         name: format!("get_{}", getter_name.name),
                         is_static: *is_static,
                         is_abstract: *is_abstract || body.is_none(),
+                        dispatch: Vec::new(),
                     });
                 }
                 ClassMember::Setter {
@@ -226,6 +228,7 @@ impl Lowerer<'_> {
                         name: format!("set_{}", setter_name.name),
                         is_static: *is_static,
                         is_abstract: *is_abstract || body.is_none(),
+                        dispatch: Vec::new(),
                     });
                 }
                 ClassMember::Constructor { span, .. } => {

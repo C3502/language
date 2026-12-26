@@ -193,14 +193,14 @@ impl ModuleGraph {
     /// Resolves a specifier that was already recorded as an edge of `from`.
     pub fn resolve_specifier(&self, from: ModuleId, specifier: &str) -> Option<ModuleId> {
         let specifier = specifier_text(specifier);
-        if is_std_specifier(specifier) {
+        if is_std_specifier(&specifier) {
             return self.by_key.get(&format!("std:{specifier}")).copied();
         }
-        if !is_relative_specifier(specifier) {
+        if !is_relative_specifier(&specifier) {
             return None;
         }
         let base = directory_of(&self.module(from).path);
-        candidate_paths(&base, specifier)
+        candidate_paths(&base, &specifier)
             .into_iter()
             .find_map(|path| {
                 self.by_path
@@ -408,13 +408,19 @@ fn is_relative_specifier(specifier: &str) -> bool {
         || specifier.starts_with("..\\")
 }
 
-/// Strips the enclosing string-literal quotes from a raw module specifier.
-pub fn specifier_text(raw: &str) -> &str {
-    let bytes = raw.as_bytes();
-    if bytes.len() >= 2 && matches!(bytes[0], b'"' | b'\'') && bytes[bytes.len() - 1] == bytes[0] {
-        &raw[1..raw.len() - 1]
-    } else {
-        raw
+/// Returns the decoded text of a module specifier without changing its source span.
+pub fn specifier_text(raw: &str) -> Cow<'_, str> {
+    let inner = raw
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .or_else(|| {
+            raw.strip_prefix('\'')
+                .and_then(|text| text.strip_suffix('\''))
+        });
+    match inner {
+        Some(text) if text.contains('\\') => Cow::Owned(tsp_syntax::decode_string_literal(raw)),
+        Some(text) => Cow::Borrowed(text),
+        None => Cow::Borrowed(raw),
     }
 }
 
@@ -529,10 +535,10 @@ fn candidate_paths(base_dir: &str, specifier: &str) -> Vec<String> {
 /// later invalidates analyses that previously reported it as unresolved.
 pub fn relative_import_candidates(from_path: &str, raw_specifier: &str) -> Vec<String> {
     let specifier = specifier_text(raw_specifier);
-    if !is_relative_specifier(specifier) {
+    if !is_relative_specifier(&specifier) {
         return Vec::new();
     }
-    candidate_paths(&directory_of(&canonicalize_path(from_path)), specifier)
+    candidate_paths(&directory_of(&canonicalize_path(from_path)), &specifier)
 }
 
 fn normalize_path(base_dir: &str, specifier: &str) -> String {
@@ -677,6 +683,28 @@ mod tests {
             Some("source")
         );
         assert_eq!(fs.read_module("C:/dir/main.tsp").as_deref(), Some("source"));
+    }
+
+    #[test]
+    fn escaped_relative_specifier_resolves_after_decoding() {
+        let graph = build_graph(
+            "/entry.tsp",
+            &[
+                (
+                    "/entry.tsp",
+                    r#"import { value } from "./dir/\u0061";
+export const result: Int = value;
+"#,
+                ),
+                ("/dir/a.tsp", "export const value: Int = 1;\n"),
+            ],
+        );
+        assert_no_diagnostics(&graph);
+        let dependency = graph
+            .resolve_specifier(graph.entry, r#""./dir/\u0061""#)
+            .expect("escaped module specifier resolves");
+        assert_eq!(graph.module(dependency).path, "/dir/a.tsp");
+        assert_eq!(graph.dependencies(graph.entry), &[dependency]);
     }
 
     #[test]

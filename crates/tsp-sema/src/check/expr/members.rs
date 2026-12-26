@@ -123,10 +123,21 @@ impl<'a> TypeChecker<'a> {
         if let Some(found) = self.lookup_member(object_ty, &property.name, static_access) {
             if !self.check_member_access(
                 found.owner,
-                found.sig.access,
+                found.sig.read_access,
                 span,
                 access_receiver.or(Some(object_ty)),
             ) {
+                return TypeId::ERROR;
+            }
+            if found.sig.read_ty.is_none() {
+                self.error(
+                    "E3043",
+                    format!(
+                        "property `{}` is write-only and cannot be read",
+                        property.name
+                    ),
+                    property.span,
+                );
                 return TypeId::ERROR;
             }
             return found.ty;
