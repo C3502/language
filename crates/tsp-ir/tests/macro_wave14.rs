@@ -417,6 +417,157 @@ export type Calc<T> {
 }
 
 #[test]
+fn simple_arrow_parameter_is_exposed_as_immutable() {
+    let expanded = expand(
+        r#"
+import {
+  ArrowFunctionExpression,
+  BlockStatement,
+  Diagnostic,
+  DiagnosticSeverity,
+  FunctionDeclaration,
+  IdentifierPattern,
+  VariableStatement,
+  useMacroContext
+} from "std/ast"
+
+macro inspect(fn: FunctionDeclaration): void {
+  const body = fn.getBody() as BlockStatement
+  const binding = body.statements[0] as VariableStatement
+  const arrow = binding.getInitializer() as ArrowFunctionExpression
+  const pattern = arrow.parameters[0].getPattern() as IdentifierPattern
+  if (pattern.isMutable) {
+    useMacroContext().report(
+      Diagnostic.create(
+        "simple arrow parameter should be immutable",
+        DiagnosticSeverity.Error,
+        "W15_ARROW_MUTABLE"
+      )
+    )
+  }
+}
+
+@inspect
+function target(): Int {
+  const identity = value => value
+  return identity(1)
+}
+"#,
+    );
+
+    assert_clean(&expanded);
+    assert!(
+        expanded
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code.as_deref() != Some("W15_ARROW_MUTABLE")),
+        "{:#?}",
+        expanded.all_diagnostics()
+    );
+}
+
+#[test]
+fn ast_nodes_can_be_cast_to_declared_non_node_supertypes() {
+    let expanded = expand(
+        r#"
+import { FunctionDeclaration, useMacroContext } from "std/ast"
+import type { Cloneable } from "std/types"
+import type { Comparable, Equatable } from "std/operator"
+
+macro inspect(fn: FunctionDeclaration): void {
+  const cloneable = fn as Cloneable
+  const clone = cloneable.clone()
+  const type = useMacroContext().getTypeChecker().typeOf(fn)
+  if (type !== undefined) {
+    const equatable = type as Equatable
+    const comparable = type as Comparable
+    equatable.equals(type)
+    comparable.compareTo(type)
+  }
+}
+
+@inspect
+function target(): Int {
+  return 1
+}
+"#,
+    );
+
+    assert_clean(&expanded);
+}
+
+#[test]
+fn directly_annotated_members_only_expose_annotations_from_the_current_invocation() {
+    let expanded = expand(
+        r#"
+import {
+  ClassFieldDeclaration,
+  Diagnostic,
+  DiagnosticSeverity,
+  InterfaceFieldDeclaration,
+  useMacroContext
+} from "std/ast"
+
+annotation Marker {}
+
+macro inspectClassField(target: ClassFieldDeclaration, expected: Int): void {
+  if (target.annotations.length !== expected) {
+    useMacroContext().report(
+      Diagnostic.create(
+        `class field annotations: ${target.annotations.length}`,
+        DiagnosticSeverity.Error,
+        "W15_CLASS_MEMBER_ANNOTATIONS"
+      )
+    )
+  }
+}
+
+macro inspectInterfaceField(target: InterfaceFieldDeclaration, expected: Int): void {
+  if (target.annotations.length !== expected) {
+    useMacroContext().report(
+      Diagnostic.create(
+        `interface field annotations: ${target.annotations.length}`,
+        DiagnosticSeverity.Error,
+        "W15_INTERFACE_MEMBER_ANNOTATIONS"
+      )
+    )
+  }
+}
+
+class Box {
+  @Marker
+  @inspectClassField(0)
+  value: Int = 0
+  @inspectClassField(1)
+  @Marker
+  other: Int = 0
+}
+
+interface Shape {
+  @Marker
+  @inspectInterfaceField(0)
+  value: Int
+  @inspectInterfaceField(1)
+  @Marker
+  other: Int
+}
+"#,
+    );
+
+    assert_clean(&expanded);
+    assert!(
+        expanded.diagnostics.iter().all(|diagnostic| {
+            !matches!(
+                diagnostic.code.as_deref(),
+                Some("W15_CLASS_MEMBER_ANNOTATIONS" | "W15_INTERFACE_MEMBER_ANNOTATIONS")
+            )
+        }),
+        "{:#?}",
+        expanded.all_diagnostics()
+    );
+}
+
+#[test]
 fn directly_annotated_statements_and_members_are_materialized() {
     let expanded = expand(
         r#"

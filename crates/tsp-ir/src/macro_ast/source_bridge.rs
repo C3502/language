@@ -1232,7 +1232,7 @@ fn arrow_function_node(
         syntax::ArrowFnParams::Ident(name) => {
             let pattern = binding_pattern_node(
                 &syntax::BindingPattern::Ident {
-                    is_mutable: true,
+                    is_mutable: false,
                     name: name.clone(),
                     span: name.span,
                 },
@@ -2071,7 +2071,7 @@ pub(in crate::macro_ast) fn class_members(
 ) -> Vec<ClassMemberChild> {
     values
         .iter()
-        .map(|member| class_member_child(class_member_node(member, source, module)))
+        .map(|member| class_member_child(class_member_node(member, source, module, 0)))
         .collect()
 }
 
@@ -2080,7 +2080,7 @@ pub(in crate::macro_ast) fn class_member_value(
     source: &SourceFile,
     module: Option<ModuleId>,
 ) -> RuntimeValue {
-    RuntimeValue::ast(class_member_node(value, source, module))
+    RuntimeValue::ast(class_member_node(value, source, module, 0))
 }
 
 pub(crate) fn class_member_target_node(
@@ -2088,8 +2088,9 @@ pub(crate) fn class_member_target_node(
     exact: String,
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> AstNode {
-    let mut node = class_member_node(value, source, module);
+    let mut node = class_member_node(value, source, module, visible_from);
     node.replace_exact_source(exact);
     node
 }
@@ -2098,6 +2099,7 @@ fn class_member_node(
     value: &syntax::ClassMember,
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> AstNode {
     match value {
         syntax::ClassMember::Field {
@@ -2128,12 +2130,7 @@ fn class_member_node(
                     is_static: *is_static,
                     is_abstract: *is_abstract,
                     is_override: false,
-                    annotations: annotations
-                        .iter()
-                        .map(|annotation| {
-                            annotation_child(annotation_node(annotation, source, module))
-                        })
-                        .collect(),
+                    annotations: self::annotations(annotations, visible_from, source, module),
                 },
             )),
             *span,
@@ -2175,12 +2172,7 @@ fn class_member_node(
                         is_override: false,
                         is_async: *is_async,
                         is_generator: *is_generator,
-                        annotations: annotations
-                            .iter()
-                            .map(|annotation| {
-                                annotation_child(annotation_node(annotation, source, module))
-                            })
-                            .collect(),
+                        annotations: self::annotations(annotations, visible_from, source, module),
                     },
                 )),
                 *span,
@@ -2212,12 +2204,7 @@ fn class_member_node(
                     is_static: *is_static,
                     is_abstract: *is_abstract,
                     is_async: false,
-                    annotations: annotations
-                        .iter()
-                        .map(|annotation| {
-                            annotation_child(annotation_node(annotation, source, module))
-                        })
-                        .collect(),
+                    annotations: self::annotations(annotations, visible_from, source, module),
                 },
             )),
             *span,
@@ -2245,12 +2232,7 @@ fn class_member_node(
                     access_modifier: access.map(access_modifier),
                     is_static: *is_static,
                     is_abstract: *is_abstract,
-                    annotations: annotations
-                        .iter()
-                        .map(|annotation| {
-                            annotation_child(annotation_node(annotation, source, module))
-                        })
-                        .collect(),
+                    annotations: self::annotations(annotations, visible_from, source, module),
                 },
             )),
             *span,
@@ -2274,12 +2256,7 @@ fn class_member_node(
                         .as_ref()
                         .map(|body| block_child(block_node(body, source, module))),
                     access_modifier: access.map(access_modifier),
-                    annotations: annotations
-                        .iter()
-                        .map(|annotation| {
-                            annotation_child(annotation_node(annotation, source, module))
-                        })
-                        .collect(),
+                    annotations: self::annotations(annotations, visible_from, source, module),
                 },
             )),
             *span,
@@ -2312,7 +2289,7 @@ pub(in crate::macro_ast) fn interface_members(
 ) -> Vec<InterfaceMemberChild> {
     values
         .iter()
-        .map(|member| interface_member_child(interface_member_node(member, source, module)))
+        .map(|member| interface_member_child(interface_member_node(member, source, module, 0)))
         .collect()
 }
 
@@ -2321,7 +2298,7 @@ pub(in crate::macro_ast) fn interface_member_value(
     source: &SourceFile,
     module: Option<ModuleId>,
 ) -> RuntimeValue {
-    RuntimeValue::ast(interface_member_node(value, source, module))
+    RuntimeValue::ast(interface_member_node(value, source, module, 0))
 }
 
 pub(crate) fn interface_member_target_node(
@@ -2329,8 +2306,9 @@ pub(crate) fn interface_member_target_node(
     exact: String,
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> AstNode {
-    let mut node = interface_member_node(value, source, module);
+    let mut node = interface_member_node(value, source, module, visible_from);
     node.replace_exact_source(exact);
     node
 }
@@ -2339,6 +2317,7 @@ fn interface_member_node(
     value: &syntax::InterfaceMember,
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> AstNode {
     match value {
         syntax::InterfaceMember::Field {
@@ -2356,12 +2335,7 @@ fn interface_member_node(
                     type_node: type_child(type_syntax_node(ty, source, module)),
                     is_optional: *is_optional,
                     is_readonly: *is_readonly,
-                    annotations: annotations
-                        .iter()
-                        .map(|annotation| {
-                            annotation_child(annotation_node(annotation, source, module))
-                        })
-                        .collect(),
+                    annotations: self::annotations(annotations, visible_from, source, module),
                 },
             )),
             *span,
@@ -2396,12 +2370,7 @@ fn interface_member_node(
                         is_optional: *is_optional,
                         is_async: false,
                         is_generator: false,
-                        annotations: annotations
-                            .iter()
-                            .map(|annotation| {
-                                annotation_child(annotation_node(annotation, source, module))
-                            })
-                            .collect(),
+                        annotations: self::annotations(annotations, visible_from, source, module),
                     },
                 )),
                 *span,
@@ -2429,12 +2398,7 @@ fn interface_member_node(
                         body: body
                             .as_ref()
                             .map(|body| block_child(block_node(body, source, module))),
-                        annotations: annotations
-                            .iter()
-                            .map(|annotation| {
-                                annotation_child(annotation_node(annotation, source, module))
-                            })
-                            .collect(),
+                        annotations: self::annotations(annotations, visible_from, source, module),
                     },
                 )),
                 *span,
@@ -2460,12 +2424,7 @@ fn interface_member_node(
                         body: body
                             .as_ref()
                             .map(|body| block_child(block_node(body, source, module))),
-                        annotations: annotations
-                            .iter()
-                            .map(|annotation| {
-                                annotation_child(annotation_node(annotation, source, module))
-                            })
-                            .collect(),
+                        annotations: self::annotations(annotations, visible_from, source, module),
                     },
                 )),
                 *span,
@@ -2488,12 +2447,7 @@ fn interface_member_node(
                     return_type: return_type
                         .as_ref()
                         .map(|ty| type_child(type_syntax_node(ty, source, module))),
-                    annotations: annotations
-                        .iter()
-                        .map(|annotation| {
-                            annotation_child(annotation_node(annotation, source, module))
-                        })
-                        .collect(),
+                    annotations: self::annotations(annotations, visible_from, source, module),
                 },
             )),
             *span,
@@ -2515,12 +2469,7 @@ fn interface_member_node(
                     return_type: return_type
                         .as_ref()
                         .map(|ty| type_child(type_syntax_node(ty, source, module))),
-                    annotations: annotations
-                        .iter()
-                        .map(|annotation| {
-                            annotation_child(annotation_node(annotation, source, module))
-                        })
-                        .collect(),
+                    annotations: self::annotations(annotations, visible_from, source, module),
                 },
             )),
             *span,

@@ -231,12 +231,20 @@ pub(crate) fn build_target_value(
         TargetSyntax::Statement(statement) => {
             crate::macro_ast::bridge_statement(statement, text.to_owned(), source, Some(module))
         }
-        TargetSyntax::ClassMember(member) => {
-            crate::macro_ast::bridge_class_member(member, text.to_owned(), source, Some(module))
-        }
-        TargetSyntax::InterfaceMember(member) => {
-            crate::macro_ast::bridge_interface_member(member, text.to_owned(), source, Some(module))
-        }
+        TargetSyntax::ClassMember(member) => crate::macro_ast::bridge_class_member(
+            member,
+            text.to_owned(),
+            source,
+            Some(module),
+            start,
+        ),
+        TargetSyntax::InterfaceMember(member) => crate::macro_ast::bridge_interface_member(
+            member,
+            text.to_owned(),
+            source,
+            Some(module),
+            start,
+        ),
         TargetSyntax::Import(declaration) => crate::macro_ast::bridge_import(
             declaration,
             text.to_owned(),

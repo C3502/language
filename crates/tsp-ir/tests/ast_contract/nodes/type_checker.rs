@@ -285,9 +285,9 @@ export { value }
             .message
             .as_str()
     };
-    assert_eq!(message("CTOR"), "true|1");
-    assert_eq!(message("CALL"), "true|1");
-    assert_eq!(message("CONSTRUCT"), "true|1");
+    assert_eq!(message("CTOR"), "true|0");
+    assert_eq!(message("CALL"), "true|0");
+    assert_eq!(message("CONSTRUCT"), "true|0");
     assert_eq!(message("VARIABLE"), "true");
     assert_eq!(message("IMPORT"), "true|1");
     assert_eq!(message("EXPORT"), "true|2");

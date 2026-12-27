@@ -909,4 +909,17 @@ impl AstNodeKind {
             Self::TypeChecker => matches!(target, Self::TypeChecker),
         }
     }
+
+    /// Whether this runtime value implements a contract interface.
+    ///
+    /// Most contract inheritance is represented directly by `is_a`. The helper
+    /// protocols imported by AST contracts are not AST node kinds, so they are
+    /// checked through the concrete interfaces that declare them as bases.
+    pub(crate) fn implements_contract(self, name: &str) -> bool {
+        match name {
+            "Cloneable" => self.is_a(Self::Node),
+            "Equatable" | "Comparable" => self.is_a(Self::Type),
+            _ => Self::from_contract_name(name).is_some_and(|target| self.is_a(target)),
+        }
+    }
 }

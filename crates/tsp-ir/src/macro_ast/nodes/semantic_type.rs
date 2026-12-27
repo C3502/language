@@ -397,7 +397,7 @@ fn interface_member_kind(member: &syntax::InterfaceMember) -> AstNodeKind {
 
 fn invoke(
     node: &mut AstNode,
-    _receiver: &RuntimeValue,
+    runtime_receiver: &RuntimeValue,
     member: &str,
     args: &[RuntimeValue],
 ) -> ValueResult {
@@ -413,8 +413,17 @@ fn invoke(
     if member == "toString" {
         return Ok(RuntimeValue::String(receiver.display()));
     }
-    let Some(operand_node) = args[0].ast_node() else {
-        return Err(AstError::invalid(&operation, "expected Type"));
+    let same_node = runtime_receiver
+        .ast_handle()
+        .zip(args[0].ast_handle())
+        .is_some_and(|(receiver, operand)| std::rc::Rc::ptr_eq(&receiver, &operand));
+    let operand_node = if same_node {
+        node.clone()
+    } else {
+        match args[0].ast_node() {
+            Some(operand) => operand,
+            None => return Err(AstError::invalid(&operation, "expected Type")),
+        }
     };
     let NodeState::SemanticType(operand) = &operand_node.state else {
         return Err(AstError::invalid(&operation, "expected Type"));
