@@ -2,14 +2,12 @@
 
 use std::collections::HashSet;
 use tsp_ir::{
-    CoreExpr, CoreExprKind, CoreFunction, CoreProgram, CoreStmt, CoreTarget, FuncId, GlobalId,
-    LocalId,
+    CoreExpr, CoreExprKind, CoreFunction, CoreProgram, CoreStmt, CoreTarget, FuncId, LocalId,
 };
 
 pub(super) trait FactVisitor {
     fn on_local(&mut self, _local: LocalId) {}
     fn on_closure(&mut self, _func: FuncId, _captures: &[LocalId]) {}
-    fn on_global_assign(&mut self, _global: GlobalId) {}
     fn on_super_call(&mut self) {}
 }
 
@@ -30,7 +28,7 @@ fn visit_stmt<V: FactVisitor + ?Sized>(stmt: &CoreStmt, visitor: &mut V) {
         CoreStmt::Assign { target, value } => {
             match target {
                 CoreTarget::Local(local) => visitor.on_local(*local),
-                CoreTarget::Global(global) => visitor.on_global_assign(*global),
+                CoreTarget::Global(_) => {}
                 CoreTarget::Member { object, .. } => visit_expr(object, visitor),
                 CoreTarget::Index { object, index } => {
                     visit_expr(object, visitor);
@@ -254,16 +252,6 @@ pub(crate) fn collect_mutable_captures_in_expr(
     boxed: &mut HashSet<LocalId>,
 ) {
     visit_expr(expr, &mut MutableCaptureCollector { program, boxed });
-}
-
-pub(super) struct GlobalAssignCollector<'a> {
-    pub(super) assigned: &'a mut HashSet<GlobalId>,
-}
-
-impl FactVisitor for GlobalAssignCollector<'_> {
-    fn on_global_assign(&mut self, global: GlobalId) {
-        self.assigned.insert(global);
-    }
 }
 
 pub(crate) fn locals_of_function(func: &CoreFunction) -> usize {

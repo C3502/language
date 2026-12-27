@@ -318,7 +318,13 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
       }
       break;
     }
-    case TSP_OBJ_CLASS:
+    case TSP_OBJ_CLASS: {
+      TspClass *class_value = (TspClass *)header;
+      for (uint32_t i = 0; i < class_value->field_count; i++) {
+        tsp_gc_worklist_value(work, class_value->fields[i].value);
+      }
+      break;
+    }
     case TSP_OBJ_BUILTIN:
     case TSP_OBJ_DATE:
       break;
@@ -427,6 +433,13 @@ static void tsp_gc_free_object(TspHeader *header) {
       tsp_gc_release_bytes(tsp_size_mul(
           sizeof(TspBoundMethod *), (size_t)object->bound_capacity));
       tsp_buf_free_ptrs(object->bound_cache);
+      break;
+    }
+    case TSP_OBJ_CLASS: {
+      TspClass *class_value = (TspClass *)header;
+      tsp_gc_release_bytes(
+          tsp_size_mul(sizeof(TspField), (size_t)(class_value->field_capacity)));
+      tsp_buf_free_ptrs(class_value->fields);
       break;
     }
     case TSP_OBJ_ENUM: {

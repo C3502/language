@@ -254,6 +254,15 @@ impl<'a> CEmitter<'a> {
             let code = decl::emit_class_init(&mut self, class);
             functions_code.push_str(&code);
             functions_code.push('\n');
+            for (ordinal, (_, initializer)) in decl::ordered_static_initializers(class)
+                .into_iter()
+                .enumerate()
+            {
+                let code =
+                    decl::emit_class_static_initializer(&mut self, class, ordinal, &initializer);
+                functions_code.push_str(&code);
+                functions_code.push('\n');
+            }
         }
 
         let modules = self.program.modules.clone();

@@ -143,20 +143,12 @@ impl CEmitter<'_> {
                 self.line(&format!("slots[{dest}] = tsp_undefined();"));
                 return;
             };
-            if self.current_is_static {
-                self.line(&format!(
-                    "slots[{dest}] = tsp_member_get(tsp_class_values[{}], {});",
-                    base.0,
-                    c_string_literal(member)
-                ));
-            } else {
-                let receiver = self.current_self_expr();
-                self.line(&format!(
-                    "slots[{dest}] = tsp_member_get_super({receiver}, &tsp_class_meta_{}, {});",
-                    base.0,
-                    c_string_literal(member)
-                ));
-            }
+            let receiver = self.current_self_expr();
+            self.line(&format!(
+                "slots[{dest}] = tsp_member_get_super({receiver}, &tsp_class_meta_{}, {});",
+                base.0,
+                c_string_literal(member)
+            ));
             return;
         }
         let object_temp = self.alloc_temp();
@@ -195,25 +187,35 @@ impl CEmitter<'_> {
         self.line(&format!(
             "static const char *const overloads_{table}[] = {{ {slots}, NULL }};"
         ));
-        let (receiver, base) = if matches!(object.kind, CoreExprKind::Super) {
+        let (receiver, base, is_static_super) = if matches!(object.kind, CoreExprKind::Super) {
             let Some(base) = self.super_base() else {
                 self.line(&format!("slots[{dest}] = tsp_undefined();"));
                 return;
             };
             if self.current_is_static {
-                (format!("tsp_class_values[{}]", base.0), "NULL".into())
+                (
+                    self.current_self_expr(),
+                    format!("&tsp_class_meta_{}", base.0),
+                    true,
+                )
             } else {
                 (
                     self.current_self_expr(),
                     format!("&tsp_class_meta_{}", base.0),
+                    false,
                 )
             }
         } else {
             let temp = self.alloc_temp();
             self.emit_expr(object, temp);
-            (format!("slots[{temp}]"), "NULL".into())
+            (format!("slots[{temp}]"), "NULL".into(), false)
         };
-        let group = format!("tsp_get_method_group({receiver}, {base}, overloads_{table})");
+        let helper = if is_static_super {
+            "tsp_get_static_method_group"
+        } else {
+            "tsp_get_method_group"
+        };
+        let group = format!("{helper}({receiver}, {base}, overloads_{table})");
         let value = if optional {
             format!("tsp_is_nullish({receiver}) ? tsp_undefined() : {group}")
         } else {

@@ -5,7 +5,7 @@
 //! `break`/`continue` can cross any number of `try` boundaries via the
 //! function-wide `tsp_ctrl` / `tsp_ctrl_loop` state.
 
-use tsp_ir::{CoreExpr, CoreStmt, CoreTarget, LocalId};
+use tsp_ir::{CoreExpr, CoreExprKind, CoreStmt, CoreTarget, LocalId};
 
 mod control;
 mod disposal;
@@ -115,6 +115,23 @@ impl CEmitter<'_> {
                 self.line(&format!("tsp_globals[{}] = slots[{temp}];", global.0));
             }
             CoreTarget::Member { object, member } => {
+                if matches!(object.kind, CoreExprKind::Super) {
+                    let Some(base) = self.super_base() else {
+                        self.line(
+                            "tsp_trap(\"cannot assign a super member without a base class\");",
+                        );
+                        return;
+                    };
+                    let receiver = self.current_self_expr();
+                    let value_temp = self.alloc_temp();
+                    self.emit_expr(value, value_temp);
+                    self.line(&format!(
+                        "tsp_member_set_super({receiver}, &tsp_class_meta_{}, {}, slots[{value_temp}]);",
+                        base.0,
+                        c_string_literal(member)
+                    ));
+                    return;
+                }
                 let object_temp = self.alloc_temp();
                 self.emit_expr(object, object_temp);
                 let value_temp = self.alloc_temp();

@@ -78,22 +78,13 @@ impl CEmitter<'_> {
                 self.emit_expr(arg, base_temp + index);
             }
             let pointer = args_pointer(count, base_temp);
-            if self.current_is_static {
-                self.line(&format!(
-                    "slots[{dest}] = tsp_call_method(tsp_class_values[{}], {}, {}u, {pointer});",
-                    base.0,
-                    c_string_literal(method),
-                    count as u32
-                ));
-            } else {
-                let receiver = self.current_self_expr();
-                self.line(&format!(
-                    "slots[{dest}] = tsp_call_super_method({receiver}, &tsp_class_meta_{}, {}, {}u, {pointer});",
-                    base.0,
-                    c_string_literal(method),
-                    count as u32
-                ));
-            }
+            let receiver = self.current_self_expr();
+            self.line(&format!(
+                "slots[{dest}] = tsp_call_super_method({receiver}, &tsp_class_meta_{}, {}, {}u, {pointer});",
+                base.0,
+                c_string_literal(method),
+                count as u32
+            ));
             return;
         }
 
@@ -338,7 +329,7 @@ impl CEmitter<'_> {
         }
     }
 
-    pub(super) fn super_base(&self) -> Option<ClassId> {
+    pub(crate) fn super_base(&self) -> Option<ClassId> {
         let current = self.current_class?;
         self.program.class(current)?.base
     }

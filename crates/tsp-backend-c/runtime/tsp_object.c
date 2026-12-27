@@ -124,6 +124,9 @@ TspValue tsp_class_new(const TspClassMeta *meta) {
   class_value->header.kind = TSP_OBJ_CLASS;
   class_value->header.type_id = meta->type_id;
   class_value->meta = meta;
+  class_value->fields = NULL;
+  class_value->field_count = 0;
+  class_value->field_capacity = 0;
   return tsp_obj(&class_value->header);
 }
 
@@ -193,8 +196,12 @@ TspValue tsp_call_value(TspValue callee, uint32_t argc, TspValue *args) {
       TspValue self = bound->receiver;
       const TspClassMeta *meta = bound->start_meta;
       while (meta != NULL) {
-        for (uint32_t i = 0; i < meta->method_count; i++) {
-          const TspMethodEntry *entry = &meta->methods[i];
+        const TspMethodEntry *entries =
+            bound->is_static ? meta->static_methods : meta->methods;
+        uint32_t count =
+            bound->is_static ? meta->static_method_count : meta->method_count;
+        for (uint32_t i = 0; i < count; i++) {
+          const TspMethodEntry *entry = &entries[i];
           if (strcmp(entry->name, bound->name) == 0 &&
               argc >= entry->min_args && argc <= entry->max_args) {
             return entry->fn(self, NULL, argc, args);
@@ -226,7 +233,8 @@ static bool tsp_same_slots(const char *const *left, const char *const *right) {
 
 static TspValue tsp_bind_method(TspValue receiver, const char *name,
                                 const TspClassMeta *base,
-                                const char *const *overloads) {
+                                const char *const *overloads,
+                                bool is_static) {
   TspObject *object = tsp_is_obj_kind(receiver, TSP_OBJ_OBJECT)
                           ? (TspObject *)receiver.as.obj : NULL;
   if (object != NULL) {
@@ -262,18 +270,26 @@ static TspValue tsp_bind_method(TspValue receiver, const char *name,
   bound->name = name;
   bound->start_meta = base;
   bound->overloads = overloads;
+  bound->is_static = is_static;
   if (object != NULL) object->bound_cache[object->bound_count++] = bound;
   return tsp_obj(&bound->header);
 }
 
 TspValue tsp_get_bound_method(TspValue receiver, const char *name) {
-  return tsp_bind_method(receiver, name, NULL, NULL);
+  return tsp_bind_method(receiver, name, NULL, NULL, false);
 }
 
 TspValue tsp_get_method_group(TspValue receiver, const TspClassMeta *base,
                               const char *const *slots) {
   if (tsp_is_nullish(receiver)) tsp_trap("cannot bind a method of null or undefined");
-  return tsp_bind_method(receiver, NULL, base, slots);
+  return tsp_bind_method(receiver, NULL, base, slots, false);
+}
+
+TspValue tsp_get_static_method_group(TspValue receiver,
+                                     const TspClassMeta *base,
+                                     const char *const *slots) {
+  if (tsp_is_nullish(receiver)) tsp_trap("cannot bind a method of null or undefined");
+  return tsp_bind_method(receiver, NULL, base, slots, true);
 }
 
 static const TspMethodEntry *tsp_find_method_in(const TspClassMeta *meta,
@@ -381,6 +397,17 @@ static bool tsp_has_static_method_named(const TspClassMeta *meta,
   return false;
 }
 
+static bool tsp_has_own_static_method_named(const TspClassMeta *meta,
+                                            const char *name) {
+  if (meta == NULL) return false;
+  for (uint32_t i = 0; i < meta->static_method_count; i++) {
+    if (strcmp(meta->static_methods[i].name, name) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool tsp_find_field(const TspObject *object, const char *name,
                            uint32_t *index) {
   for (uint32_t i = 0; i < object->field_count; i++) {
@@ -414,6 +441,62 @@ static bool tsp_find_static_field(const TspClassMeta *meta, const char *name,
                : tsp_class_meta_by_id(meta->parent_type_id);
   }
   return false;
+}
+
+static bool tsp_find_own_static_field(const TspClassMeta *meta,
+                                      const char *name, uint32_t *index) {
+  if (meta == NULL) return false;
+  for (uint32_t i = 0; i < meta->static_field_count; i++) {
+    if (strcmp(meta->static_fields[i].name, name) == 0) {
+      if (index != NULL) *index = meta->static_fields[i].index;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool tsp_find_class_field(const TspClass *class_value, const char *name,
+                                 uint32_t *index) {
+  for (uint32_t i = 0; i < class_value->field_count; i++) {
+    if (strcmp(class_value->fields[i].name, name) == 0) {
+      if (index != NULL) *index = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+static void tsp_class_append_field(TspClass *class_value, const char *name,
+                                   TspValue value) {
+  if (class_value->field_count == class_value->field_capacity) {
+    if (class_value->field_capacity > UINT32_MAX / 2u) {
+      tsp_trap("static field capacity overflow");
+    }
+    uint32_t next_capacity =
+        class_value->field_capacity == 0 ? 4u : class_value->field_capacity * 2u;
+    TspField *next = (TspField *)tsp_buf_realloc_ptrs(
+        class_value->fields,
+        tsp_size_mul(sizeof(TspField), (size_t)next_capacity));
+    if (next == NULL) tsp_trap("out of memory");
+    tsp_gc_account_bytes(
+        tsp_size_mul(sizeof(TspField),
+                     (size_t)(next_capacity - class_value->field_capacity)));
+    class_value->fields = next;
+    class_value->field_capacity = next_capacity;
+  }
+  class_value->fields[class_value->field_count].name = name;
+  class_value->fields[class_value->field_count].value = value;
+  class_value->field_count++;
+}
+
+static void tsp_class_set_dynamic_field(TspClass *class_value, const char *name,
+                                        TspValue value) {
+  uint32_t index = 0;
+  if (tsp_find_class_field(class_value, name, &index)) {
+    class_value->fields[index].value = value;
+    return;
+  }
+  tsp_class_append_field(class_value, name, value);
 }
 
 static bool tsp_try_get_async_member(TspValue receiver, const char *name, TspValue *out) {
@@ -458,18 +541,36 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_CLASS)) {
     TspClass *class_value = (TspClass *)object_value.as.obj;
-    const TspClassMeta *owner = NULL;
+    uint32_t field_index = 0;
+    if (tsp_find_class_field(class_value, name, &field_index)) {
+      return class_value->fields[field_index].value;
+    }
     uint32_t index = 0;
-    if (tsp_find_static_field(class_value->meta, name, &owner, &index)) {
-      return owner->static_values[index];
+    if (tsp_find_own_static_field(class_value->meta, name, &index)) {
+      return class_value->meta->static_values[index];
+    }
+    if (tsp_has_own_static_method_named(class_value->meta, name)) {
+      return tsp_bind_method(object_value, name, class_value->meta, NULL, true);
     }
     const TspMethodEntry *getter =
         tsp_find_static_accessor_in(class_value->meta, "get_", name, 0u);
     if (getter != NULL) {
       return getter->fn(object_value, NULL, 0u, NULL);
     }
-    if (tsp_has_static_method_named(class_value->meta, name)) {
-      return tsp_get_bound_method(object_value, name);
+    const TspClassMeta *cursor = class_value->meta->parent_type_id == 0
+                                     ? NULL
+                                     : tsp_class_meta_by_id(
+                                           class_value->meta->parent_type_id);
+    while (cursor != NULL) {
+      if (tsp_find_own_static_field(cursor, name, &index)) {
+        return cursor->static_values[index];
+      }
+      if (tsp_has_own_static_method_named(cursor, name)) {
+        return tsp_bind_method(object_value, name, cursor, NULL, true);
+      }
+      cursor = cursor->parent_type_id == 0
+                   ? NULL
+                   : tsp_class_meta_by_id(cursor->parent_type_id);
     }
     return tsp_undefined();
   }
@@ -619,10 +720,20 @@ void tsp_member_set(TspValue object_value, const char *name, TspValue value) {
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_CLASS)) {
     TspClass *class_value = (TspClass *)object_value.as.obj;
-    const TspClassMeta *owner = NULL;
+    uint32_t field_index = 0;
+    if (tsp_find_class_field(class_value, name, &field_index)) {
+      class_value->fields[field_index].value = value;
+      return;
+    }
     uint32_t index = 0;
-    if (tsp_find_static_field(class_value->meta, name, &owner, &index)) {
-      owner->static_values[index] = value;
+    if (tsp_find_own_static_field(class_value->meta, name, &index)) {
+      class_value->meta->static_values[index] = value;
+      return;
+    }
+    if (tsp_has_own_static_method_named(class_value->meta, name)) {
+      // A method is an own data property on a JavaScript class constructor;
+      // assignment replaces it on the receiver instead of consulting setters.
+      tsp_class_set_dynamic_field(class_value, name, value);
       return;
     }
     const TspMethodEntry *setter =
@@ -630,6 +741,14 @@ void tsp_member_set(TspValue object_value, const char *name, TspValue value) {
     if (setter != NULL) {
       TspValue args[1] = {value};
       setter->fn(object_value, NULL, 1u, args);
+      return;
+    }
+    if (tsp_find_static_field(class_value->meta, name, NULL, NULL) ||
+        tsp_find_static_accessor_in(class_value->meta, "get_", name, 0u) != NULL ||
+        tsp_has_static_method_named(class_value->meta, name)) {
+      // JavaScript assignment creates an own property on the receiver when the
+      // matching member lives on a base class, shadowing the inherited value.
+      tsp_class_set_dynamic_field(class_value, name, value);
       return;
     }
     tsp_trap("unknown static field");
@@ -667,31 +786,129 @@ void tsp_member_set(TspValue object_value, const char *name, TspValue value) {
 
 TspValue tsp_member_get_super(TspValue self, const TspClassMeta *base,
                               const char *name) {
-  if (!tsp_is_obj_kind(self, TSP_OBJ_OBJECT) || base == NULL) {
+  if (base == NULL) {
     return tsp_undefined();
   }
-  TspObject *object = (TspObject *)self.as.obj;
-  uint32_t index = 0;
-  if (tsp_find_field(object, name, &index)) {
-    return object->fields[index].value;
-  }
-  const TspMethodEntry *getter =
-      tsp_find_accessor_in(base, "get_", name, 0u);
-  if (getter != NULL) {
-    return getter->fn(self, NULL, 0u, NULL);
-  }
-  const TspClassMeta *meta = base;
-  while (meta != NULL) {
-    for (uint32_t i = 0; i < meta->method_count; i++) {
-      if (strcmp(meta->methods[i].name, name) == 0) {
-        return tsp_bind_method(self, name, base, NULL);
-      }
+  if (tsp_is_obj_kind(self, TSP_OBJ_OBJECT)) {
+    const TspMethodEntry *getter =
+        tsp_find_accessor_in(base, "get_", name, 0u);
+    if (getter != NULL) {
+      return getter->fn(self, NULL, 0u, NULL);
     }
-    meta = meta->parent_type_id == 0
-               ? NULL
-               : tsp_class_meta_by_id(meta->parent_type_id);
+    if (tsp_has_method_named(base, name)) {
+      return tsp_bind_method(self, name, base, NULL, false);
+    }
+    return tsp_member_get(self, name);
+  }
+  if (tsp_is_obj_kind(self, TSP_OBJ_CLASS)) {
+    const TspMethodEntry *getter =
+        tsp_find_static_accessor_in(base, "get_", name, 0u);
+    if (getter != NULL) {
+      return getter->fn(self, NULL, 0u, NULL);
+    }
+    const TspClassMeta *cursor = base;
+    while (cursor != NULL) {
+      if (tsp_find_own_static_field(cursor, name, NULL)) {
+        // The JS runtime delegates static data fields to the receiver's own
+        // lookup, so a derived static field (or a field created by an earlier
+        // `super.x = v` assignment) shadows the base class storage.
+        return tsp_member_get(self, name);
+      }
+      if (tsp_has_own_static_method_named(cursor, name)) {
+        return tsp_bind_method(self, name, cursor, NULL, true);
+      }
+      cursor = cursor->parent_type_id == 0
+                   ? NULL
+                   : tsp_class_meta_by_id(cursor->parent_type_id);
+    }
+    return tsp_member_get(self, name);
   }
   return tsp_undefined();
+}
+
+void tsp_member_set_super(TspValue self, const TspClassMeta *base,
+                          const char *name, TspValue value) {
+  if (base == NULL) {
+    tsp_trap("member is not writable");
+  }
+  if (tsp_is_obj_kind(self, TSP_OBJ_OBJECT)) {
+    TspObject *object = (TspObject *)self.as.obj;
+    const TspMethodEntry *setter =
+        tsp_find_accessor_in(base, "set_", name, 1u);
+    if (setter != NULL) {
+      TspValue args[1] = {value};
+      setter->fn(self, NULL, 1u, args);
+      return;
+    }
+    uint32_t index = 0;
+    if (tsp_find_field(object, name, &index)) {
+      object->fields[index].value = value;
+      return;
+    }
+    const TspMethodEntry *receiver_setter =
+        tsp_find_accessor_in(object->meta, "set_", name, 1u);
+    if (receiver_setter != NULL) {
+      TspValue args[1] = {value};
+      receiver_setter->fn(self, NULL, 1u, args);
+      return;
+    }
+    if (object->field_count == object->field_capacity) {
+      if (object->field_capacity > UINT32_MAX / 2u) {
+        tsp_trap("field capacity overflow");
+      }
+      uint32_t next_capacity =
+          object->field_capacity == 0 ? 4u : object->field_capacity * 2u;
+      TspField *next = (TspField *)tsp_buf_realloc_ptrs(
+          object->fields,
+          tsp_size_mul(sizeof(TspField), (size_t)next_capacity));
+      if (next == NULL) {
+        tsp_trap("out of memory");
+      }
+      tsp_gc_account_bytes(
+          tsp_size_mul(sizeof(TspField),
+                       (size_t)(next_capacity - object->field_capacity)));
+      object->fields = next;
+      object->field_capacity = next_capacity;
+    }
+    object->fields[object->field_count].name = name;
+    object->fields[object->field_count].value = value;
+    object->field_count++;
+    return;
+  }
+  if (tsp_is_obj_kind(self, TSP_OBJ_CLASS)) {
+    TspClass *class_value = (TspClass *)self.as.obj;
+    const TspMethodEntry *setter =
+        tsp_find_static_accessor_in(base, "set_", name, 1u);
+    if (setter != NULL) {
+      TspValue args[1] = {value};
+      setter->fn(self, NULL, 1u, args);
+      return;
+    }
+    uint32_t own_index = 0;
+    if (tsp_find_own_static_field(class_value->meta, name, &own_index)) {
+      class_value->meta->static_values[own_index] = value;
+      return;
+    }
+    uint32_t field_index = 0;
+    if (tsp_find_class_field(class_value, name, &field_index)) {
+      class_value->fields[field_index].value = value;
+      return;
+    }
+    if (tsp_has_own_static_method_named(class_value->meta, name)) {
+      tsp_class_set_dynamic_field(class_value, name, value);
+      return;
+    }
+    const TspMethodEntry *receiver_setter =
+        tsp_find_static_accessor_in(class_value->meta, "set_", name, 1u);
+    if (receiver_setter != NULL) {
+      TspValue args[1] = {value};
+      receiver_setter->fn(self, NULL, 1u, args);
+      return;
+    }
+    tsp_class_append_field(class_value, name, value);
+    return;
+  }
+  tsp_trap("member is not writable");
 }
 
 TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
@@ -737,6 +954,10 @@ TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_CLASS)) {
     TspClass *class_value = (TspClass *)object_value.as.obj;
+    uint32_t field_index = 0;
+    if (tsp_find_class_field(class_value, name, &field_index)) {
+      return tsp_call_value(class_value->fields[field_index].value, argc, args);
+    }
     const TspClassMeta *owner = NULL;
     uint32_t index = 0;
     if (tsp_find_static_field(class_value->meta, name, &owner, &index)) {
@@ -757,7 +978,10 @@ TspValue tsp_call_method(TspValue object_value, const char *name, uint32_t argc,
 
 TspValue tsp_call_super_method(TspValue self, const TspClassMeta *base,
                                const char *name, uint32_t argc, TspValue *args) {
-  const TspMethodEntry *entry = tsp_find_method_in(base, name, argc);
+  const TspMethodEntry *entry =
+      tsp_is_obj_kind(self, TSP_OBJ_CLASS)
+          ? tsp_find_static_method_in(base, name, argc)
+          : tsp_find_method_in(base, name, argc);
   if (entry == NULL) {
     tsp_trapf("super method not found: %s", name);
   }

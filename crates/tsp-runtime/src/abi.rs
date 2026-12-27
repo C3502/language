@@ -222,6 +222,7 @@ pub struct TspBoundMethod {
     pub name: *const std::ffi::c_char,
     pub start_meta: *const TspClassMeta,
     pub overloads: *const *const std::ffi::c_char,
+    pub is_static: bool,
 }
 
 #[repr(C)]
@@ -264,6 +265,9 @@ pub struct TspError {
 pub struct TspClass {
     pub header: TspHeader,
     pub meta: *const TspClassMeta,
+    pub fields: *mut TspField,
+    pub field_count: u32,
+    pub field_capacity: u32,
 }
 
 #[repr(C)]

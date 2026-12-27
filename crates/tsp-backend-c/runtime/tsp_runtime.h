@@ -227,6 +227,7 @@ struct TspBoundMethod {
   const char *name;
   const TspClassMeta *start_meta;
   const char *const *overloads;
+  bool is_static;
 };
 
 typedef struct TspError {
@@ -241,6 +242,9 @@ typedef struct TspError {
 typedef struct TspClass {
   TspHeader header;
   const TspClassMeta *meta;
+  TspField *fields;
+  uint32_t field_count;
+  uint32_t field_capacity;
 } TspClass;
 
 typedef TspValue (*TspBuiltinCall)(const char *, uint32_t, TspValue *);
@@ -575,6 +579,11 @@ TspValue tsp_member_get(TspValue object, const char *name);
 void tsp_member_set(TspValue object, const char *name, TspValue value);
 TspValue tsp_member_get_super(TspValue self, const TspClassMeta *base,
                               const char *name);
+void tsp_member_set_super(TspValue self, const TspClassMeta *base,
+                          const char *name, TspValue value);
+TspValue tsp_get_static_method_group(TspValue receiver,
+                                     const TspClassMeta *base,
+                                     const char *const *slots);
 TspValue tsp_enum_new(const TspEnumMeta *meta, uint32_t variant,
                       uint32_t payload_count, TspValue *payload);
 TspValue tsp_enum_tag(TspValue value);

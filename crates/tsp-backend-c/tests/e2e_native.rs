@@ -101,6 +101,43 @@ fn run_source(source: &str, label: &str) -> RunOutput {
     capture(output)
 }
 
+fn run_project(files: &[(&str, &str)], entry: &str, label: &str) -> RunOutput {
+    let dir = TempDir::new(label);
+    for (relative_path, source) in files {
+        let path = dir.path.join(relative_path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create module directory");
+        }
+        fs::write(&path, source).expect("write module source");
+    }
+    let model =
+        SemanticModel::analyze_disk_file(&dir.path.join(entry)).expect("analyze native project");
+    if model.has_errors() {
+        panic!(
+            "semantic errors:\n{}",
+            render_all(&model.diagnostics(), model.sources())
+        );
+    }
+    let output = compile_model_to_c(&model);
+    if output.diagnostics.has_errors() {
+        let diagnostics = output.diagnostics.clone().into_vec();
+        panic!(
+            "backend diagnostics:\n{}",
+            render_all(&diagnostics, model.sources())
+        );
+    }
+    let binary = dir
+        .path
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    compile_c_to_binary(&output.code, &binary, &native_options())
+        .unwrap_or_else(|error| panic!("native compilation failed for {label}: {error}"));
+    capture(
+        Command::new(&binary)
+            .output()
+            .expect("execute compiled native binary"),
+    )
+}
+
 fn assert_success(output: &RunOutput) {
     assert_eq!(
         output.code,
@@ -1811,4 +1848,188 @@ int main(void) {
     );
     assert_success(&run);
     assert_eq!(run.stdout, "hashable-errors-ok\n");
+}
+
+#[test]
+fn class_static_initializers_follow_interleaved_module_order() {
+    let output = run_source(
+        r#"
+import { Console } from "std/process"
+import { Timer } from "std/async"
+
+Console.info("module-before")
+const base: Int = 5
+class C {
+  static first: Int = base * 2
+  static {
+    await Timer.sleep(1)
+    Console.info("block")
+    this.first = 9
+  }
+  static second: Int = C.first + 1
+}
+const after: Int = C.second + 1
+Console.info(C.first.toString())
+Console.info(C.second.toString())
+Console.info(after.toString())
+"#,
+        "class-static-interleaved",
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "module-before\nblock\n9\n10\n11\n");
+}
+
+#[test]
+fn class_static_initializer_waits_for_imported_module_globals() {
+    let output = run_project(
+        &[
+            (
+                "dep.tsp",
+                r#"
+import { Console } from "std/process"
+Console.info("dep")
+export const x: Int = 7
+"#,
+            ),
+            (
+                "main.tsp",
+                r#"
+import { Console } from "std/process"
+import { Timer } from "std/async"
+import { x } from "./dep"
+Console.info("main-before")
+class C {
+  static value: Int = x + 1
+  static {
+    await Timer.sleep(1)
+    Console.info("block")
+    this.value += 10
+  }
+  static after: Int = C.value + 1
+}
+Console.info(C.value.toString())
+Console.info(C.after.toString())
+"#,
+            ),
+        ],
+        "main.tsp",
+        "class-static-imported-global",
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "dep\nmain-before\nblock\n18\n19\n");
+}
+
+#[test]
+fn module_global_initializers_survive_later_assignments() {
+    let output = run_source(
+        r#"
+import { Console } from "std/process"
+
+let low: Int = 0
+for (let i: Int = 0; i < 2; i = i + 1) {
+  low = low + 1
+}
+Console.info(low.toString())
+
+let branch: Int = 42
+if (false) {
+  branch = 99
+}
+Console.info(branch.toString())
+
+let x: Int = 10
+const before = x
+x = 20
+Console.info(before.toString() + ":" + x.toString())
+
+let once: Int = 0
+function tick(): Int {
+  once = once + 1
+  return once
+}
+let first: Int = tick()
+first = first + 20
+let second: Int = tick()
+Console.info(first.toString() + ":" + second.toString() + ":" + once.toString())
+"#,
+        "module-global-initializers",
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "2\n42\n10:20\n21:2:2\n");
+}
+
+#[test]
+fn super_accessor_assignment_uses_lexical_base_receiver() {
+    let output = run_source(
+        r#"
+import { Console } from "std/process"
+
+class A {
+  data: Int = 1
+  get value(): Int { return this.data }
+  set value(x: Int) { this.data = x }
+  method(): String { return "A:" + this.data.toString() }
+  static sdata: Int = 1
+  static get svalue(): Int { return this.sdata }
+  static set svalue(x: Int) { this.sdata = x }
+  static smethod(): String { return "sA:" + this.sdata.toString() }
+}
+
+class B extends A {
+  data: Int = 10
+  get value(): Int { return 99 }
+  set value(x: Int) { this.data = -1 }
+  bump(): Int { super.value += 2; return super.value }
+  setDirect(v: Int): void { super.value = v }
+  fieldWrite(): String {
+    super.data = 7
+    return this.data.toString()
+  }
+  method(): String { return super.method() + "/B" }
+  static sdata: Int = 10
+  static get svalue(): Int { return 99 }
+  static set svalue(x: Int) { this.sdata = -1 }
+  static sbump(): Int { super.svalue += 2; return super.svalue }
+  static ssetDirect(v: Int): void { super.svalue = v }
+  static smethod(): String { return super.smethod() + "/sB" }
+}
+
+class C extends B {
+  data: Int = 100
+  method(): String { return super.method() + "/C:" + this.data.toString() }
+  static smethod(): String {
+    return super.smethod() + "/sC:" + this.sdata.toString()
+  }
+}
+
+const b = new B()
+Console.info(b.bump().toString())
+Console.info(b.data.toString())
+b.setDirect(10)
+Console.info(b.data.toString())
+Console.info(b.fieldWrite())
+Console.info(b.method())
+Console.info(B.sbump().toString())
+Console.info(A.sdata.toString() + ":" + B.sdata.toString())
+B.ssetDirect(20)
+Console.info(A.sdata.toString() + ":" + B.sdata.toString())
+Console.info(new C().method())
+Console.info(C.smethod())
+
+class D extends A {
+  static fieldSuper(): String {
+    super.sdata = 7
+    return super.sdata.toString() + ":" +
+      A.sdata.toString() + ":" + this.sdata.toString()
+  }
+}
+Console.info(D.fieldSuper())
+"#,
+        "super-accessor-dispatch",
+    );
+    assert_success(&output);
+    assert_eq!(
+        output.stdout,
+        "12\n12\n10\n7\nA:7/B\n12\n1:12\n1:20\nA:100/B/C:100\nsA:20/sB/sC:20\n7:1:7\n"
+    );
 }

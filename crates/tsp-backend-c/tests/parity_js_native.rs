@@ -4376,3 +4376,343 @@ fn round7_arrows_defaults_and_receiver_capture_parity() {
         "41,42,42,7,42,2,17,1,42,8,6\n"
     );
 }
+
+#[test]
+fn round7_w2b_interleaved_class_static_and_async_blocks_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Timer } from "std/async"
+
+function mark(label: String, value: Int): Int {
+  Console.info(label)
+  return value
+}
+
+Console.info("module-start")
+class C {
+  static before: Int = mark("field-before", 1)
+  static {
+    Console.info("block-start")
+    await Timer.sleep(1)
+    Console.info("block-resume")
+    this.before = 9
+  }
+  static after: Int = mark("field-after:" + C.before.toString(), C.before + 1)
+}
+Console.info("before=" + C.before.toString())
+Console.info("after=" + C.after.toString())
+"#,
+        "round7-w2b-static-order",
+    );
+    assert_eq!(
+        stdout,
+        "module-start\nfield-before\nblock-start\nblock-resume\nfield-after:9\nbefore=9\nafter=10\n"
+    );
+}
+
+#[test]
+fn round7_w2b_class_static_initializers_follow_module_dependencies_parity() {
+    let stdout = assert_project_parity(
+        &[
+            (
+                "dep.tsp",
+                r#"
+import { Console } from "std/process"
+import { Timer } from "std/async"
+
+Console.info("dep-start")
+export const x: Int = 7
+export class D {
+  static a: Int = x + 1
+  static {
+    Console.info("dep-block-start")
+    await Timer.sleep(1)
+    Console.info("dep-block-resume")
+    this.a = this.a + 16
+  }
+  static b: Int = D.a + 1
+}
+Console.info("dep-end")
+"#,
+            ),
+            (
+                "main.tsp",
+                r#"
+import { Console } from "std/process"
+import { Timer } from "std/async"
+import { x, D } from "./dep"
+
+Console.info("main-start:" + x.toString() + ":" + D.a.toString() + ":" + D.b.toString())
+const base: Int = 5
+class C {
+  static v: Int = base * 2 + x
+  static {
+    await Timer.sleep(1)
+    this.v = this.v + 1
+  }
+  static after: Int = C.v + 1
+}
+const after: Int = C.v + 1
+Console.info(C.v.toString())
+Console.info(after.toString())
+Console.info(C.after.toString())
+"#,
+            ),
+        ],
+        "main.tsp",
+    );
+    assert_eq!(
+        stdout,
+        "dep-start\ndep-block-start\ndep-block-resume\ndep-end\nmain-start:7:24:25\n18\n19\n19\n"
+    );
+}
+
+#[test]
+fn round7_w2b_module_global_initializers_survive_later_assignments_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+
+let low: Int = 0
+for (let i: Int = 0; i < 2; i = i + 1) {
+  low = low + 1
+}
+Console.info(low.toString())
+
+let branch: Int = 42
+if (false) {
+  branch = 99
+}
+Console.info(branch.toString())
+
+let readBeforeWrite: Int = 10
+const before = readBeforeWrite
+readBeforeWrite = 20
+Console.info(before.toString() + ":" + readBeforeWrite.toString())
+
+let once: Int = 0
+function tick(): Int {
+  once = once + 1
+  return once
+}
+let first: Int = tick()
+first = first + 20
+let second: Int = tick()
+Console.info(first.toString() + ":" + second.toString() + ":" + once.toString())
+
+let calls: Int = 0
+function initLog(value: Int): Int {
+  calls = calls + 1
+  Console.info("init-" + value.toString())
+  return value
+}
+let overwritten: Int = initLog(1)
+overwritten = initLog(2)
+Console.info(calls.toString() + ":" + overwritten.toString())
+
+let branched: Int = initLog(10)
+if (true) {
+  branched = initLog(20)
+} else {
+  branched = initLog(30)
+}
+Console.info(branched.toString())
+"#,
+        "round7-w2b-global-init",
+    );
+    assert_eq!(
+        stdout,
+        "2\n42\n10:20\n21:2:2\ninit-1\ninit-2\n2:2\ninit-10\ninit-20\n20\n"
+    );
+}
+
+#[test]
+fn round7_w2b_super_instance_accessor_dispatch_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+
+class A {
+  data: Int = 1
+  get value(): Int { return this.data }
+  set value(x: Int) { this.data = x }
+  method(): String { return "A:" + this.data.toString() }
+}
+
+class B extends A {
+  data: Int = 10
+  get value(): Int { return 99 }
+  set value(x: Int) { this.data = -1 }
+  bump(): Int { super.value += 2; return super.value }
+  setDirect(v: Int): void { super.value = v }
+  postBump(): Int { return super.value++ }
+  preBump(): Int { return ++super.value }
+  fieldWrite(): String {
+    super.data = 7
+    return this.data.toString()
+  }
+  method(): String { return super.method() + "/B" }
+}
+
+class C extends B {
+  data: Int = 100
+  method(): String { return super.method() + "/C:" + this.data.toString() }
+}
+
+const b = new B()
+Console.info(b.bump().toString())
+Console.info(b.data.toString())
+b.setDirect(10)
+Console.info(b.data.toString())
+Console.info(b.postBump().toString())
+Console.info(b.data.toString())
+Console.info(b.preBump().toString())
+Console.info(b.data.toString())
+Console.info(b.fieldWrite())
+Console.info(b.method())
+
+const c = new C()
+Console.info(c.bump().toString())
+Console.info(c.data.toString())
+Console.info(c.method())
+"#,
+        "round7-w2b-super-instance",
+    );
+    assert_eq!(
+        stdout,
+        "12\n12\n10\n10\n11\n12\n12\n7\nA:7/B\n102\n102\nA:102/B/C:102\n"
+    );
+}
+
+#[test]
+fn round7_w2b_super_static_accessor_dispatch_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+
+class A {
+  static data: Int = 1
+  static get value(): Int { return this.data }
+  static set value(x: Int) { this.data = x }
+  static method(): String { return "sA:" + this.data.toString() }
+}
+
+class B extends A {
+  static data: Int = 10
+  static get value(): Int { return 99 }
+  static set value(x: Int) { this.data = -1 }
+  static bump(): Int { super.value += 2; return super.value }
+  static setDirect(v: Int): void { super.value = v }
+  static postBump(): Int { return super.value++ }
+  static preBump(): Int { return ++super.value }
+  static method(): String { return super.method() + "/sB" }
+}
+
+class C extends B {
+  static data: Int = 30
+  static method(): String { return super.method() + "/sC:" + this.data.toString() }
+}
+
+Console.info(B.bump().toString())
+Console.info(A.data.toString() + ":" + B.data.toString())
+B.setDirect(20)
+Console.info(A.data.toString() + ":" + B.data.toString())
+Console.info(B.postBump().toString())
+Console.info(B.data.toString())
+Console.info(B.preBump().toString())
+Console.info(B.data.toString())
+Console.info(B.method())
+Console.info(C.method())
+Console.info(A.method())
+"#,
+        "round7-w2b-super-static",
+    );
+    assert_eq!(
+        stdout,
+        "12\n1:12\n1:20\n20\n21\n22\n22\nsA:22/sB\nsA:30/sB/sC:30\nsA:1\n"
+    );
+}
+
+#[test]
+fn round7_w2b_super_static_field_assignment_uses_derived_receiver_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+
+class A {
+  static x: Int = 1
+}
+
+class B extends A {
+  static read(): Int { return super.x }
+  static write(): Int { super.x += 4; return super.x }
+}
+
+Console.info(B.read().toString())
+Console.info(B.write().toString())
+Console.info(A.x.toString())
+
+class D extends A {
+  static fieldSuper(): String {
+    super.x = 7
+    return super.x.toString() + ":" +
+      A.x.toString() + ":" + this.x.toString()
+  }
+}
+
+Console.info(D.fieldSuper())
+Console.info(A.x.toString())
+Console.info(B.read().toString())
+"#,
+        "round7-w2b-super-static-field",
+    );
+    assert_eq!(stdout, "1\n5\n1\n7:1:7\n1\n5\n");
+}
+
+#[test]
+fn round7_w2b_super_in_arrow_closures_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+
+class A {
+  value: Int = 1
+  get doubled(): Int { return this.value * 2 }
+  set doubled(x: Int) { this.value = x / 2 }
+  static svalue: Int = 3
+  static get sdoubled(): Int { return this.svalue * 2 }
+  static set sdoubled(x: Int) { this.svalue = x / 2 }
+}
+
+class B extends A {
+  value: Int = 10
+  get doubled(): Int { return 99 }
+  set doubled(x: Int) { this.value = -1 }
+  bump(): Int {
+    const inner = (): Int => {
+      super.doubled += 2
+      return super.doubled
+    }
+    return inner()
+  }
+  static sbump(): Int {
+    const inner = (): Int => {
+      super.sdoubled += 2
+      return super.sdoubled
+    }
+    return inner()
+  }
+  static readOwnS(): Int { return this.svalue }
+}
+
+const b = new B()
+Console.info(b.bump().toString())
+Console.info(b.value.toString())
+Console.info(B.sbump().toString())
+Console.info(A.svalue.toString() + ":" + B.readOwnS().toString())
+"#,
+        "round7-w2b-super-arrows",
+    );
+    assert_eq!(stdout, "22\n11\n8\n3:4\n");
+}
