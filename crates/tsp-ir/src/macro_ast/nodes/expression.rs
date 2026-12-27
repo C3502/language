@@ -10,6 +10,7 @@ use super::generator_function_expression::GeneratorFunctionData;
 use super::identifier::IdentifierChild;
 use super::import_expression::ImportExpressionData;
 use super::match_expression::MatchExpressionData;
+use super::statement::BlockChild;
 use super::template_literal::TemplateLiteralData;
 use super::type_node::{children_value, ExpressionChild, TypeChild};
 use super::yield_expression::YieldExpressionData;
@@ -265,7 +266,7 @@ pub(in crate::macro_ast) enum ExpressionData {
         type_arguments: Vec<TypeChild>,
         is_optional: bool,
         is_new: bool,
-        is_trailing_closure: bool,
+        trailing_closure: Option<BlockChild>,
     },
     Spread {
         expression: ExpressionChild,
@@ -410,7 +411,7 @@ impl ExpressionData {
                 type_arguments,
                 is_optional,
                 is_new,
-                is_trailing_closure,
+                trailing_closure,
             } => {
                 let mut rendered = String::new();
                 if *is_new {
@@ -440,8 +441,9 @@ impl ExpressionData {
                         .join(", "),
                 );
                 rendered.push(')');
-                if *is_trailing_closure {
-                    rendered.push_str(" {}");
+                if let Some(trailing_closure) = trailing_closure {
+                    rendered.push(' ');
+                    rendered.push_str(&trailing_closure.render());
                 }
                 rendered
             }
@@ -508,6 +510,7 @@ impl ExpressionData {
                 callee,
                 arguments,
                 type_arguments,
+                trailing_closure,
                 ..
             } => {
                 callee.detach();
@@ -516,6 +519,9 @@ impl ExpressionData {
                 }
                 for argument in type_arguments {
                     argument.detach();
+                }
+                if let Some(trailing_closure) = trailing_closure {
+                    trailing_closure.detach();
                 }
             }
             Self::ArrayLiteral(data) => data.detach(),

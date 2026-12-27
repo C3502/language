@@ -5,7 +5,9 @@ use super::super::{
     check_arity, AstError, AstFactoryContext, AstNode, AstNodeKind, NodeOperations, RuntimeValue,
     ValueResult,
 };
-use super::statement::{optional_identifier, BindingChild, StatementChild, StatementData};
+use super::statement::{
+    optional_identifier, BindingChild, LoopBinding, StatementChild, StatementData,
+};
 use super::type_node::ExpressionChild;
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
@@ -17,7 +19,7 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "ForInStatement.create";
     check_arity(OPERATION, args, 3, 3)?;
-    let binding = BindingChild::parse(OPERATION, &args[0])?;
+    let binding = LoopBinding::parse(OPERATION, &args[0])?;
     let expression = ExpressionChild::parse(OPERATION, &args[1])?;
     let body = StatementChild::parse(OPERATION, &args[2])?;
     Ok(RuntimeValue::ast(AstNode::new(
@@ -69,7 +71,7 @@ fn invoke(
         }
         "getBinding" => Ok(binding.value()),
         "setBinding" => {
-            *binding = BindingChild::parse(&operation, &args[0])?;
+            binding.set_binding(BindingChild::parse(&operation, &args[0])?);
             Ok(receiver.clone())
         }
         "getExpression" => Ok(expression.value()),

@@ -6,6 +6,7 @@ use super::super::{
     ValueResult,
 };
 use super::expression::{expression_children_value, expression_list, ExpressionData};
+use super::statement::BlockChild;
 use super::type_node::{children_value, required_bool, type_list, ExpressionChild, TypeChild};
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
@@ -29,7 +30,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             type_arguments,
             is_optional: false,
             is_new: false,
-            is_trailing_closure: false,
+            trailing_closure: None,
         }),
     )))
 }
@@ -40,7 +41,7 @@ fn read(node: &AstNode, member: &str) -> ValueResult {
         type_arguments,
         is_optional,
         is_new,
-        is_trailing_closure,
+        trailing_closure,
         ..
     }) = &node.state
     else {
@@ -49,7 +50,7 @@ fn read(node: &AstNode, member: &str) -> ValueResult {
     match member {
         "isOptional" => Ok(RuntimeValue::Bool(*is_optional)),
         "isNew" => Ok(RuntimeValue::Bool(*is_new)),
-        "isTrailingClosure" => Ok(RuntimeValue::Bool(*is_trailing_closure)),
+        "isTrailingClosure" => Ok(RuntimeValue::Bool(trailing_closure.is_some())),
         "arguments" => Ok(expression_children_value(arguments)),
         "typeArguments" => Ok(children_value(type_arguments.iter().map(TypeChild::handle))),
         _ => Err(node.unsupported(member)),
@@ -61,7 +62,7 @@ fn write(node: &mut AstNode, member: &str, value: RuntimeValue) -> Result<(), As
     let NodeState::Expression(ExpressionData::Call {
         is_optional,
         is_new,
-        is_trailing_closure,
+        trailing_closure,
         ..
     }) = &mut node.state
     else {
@@ -75,7 +76,12 @@ fn write(node: &mut AstNode, member: &str, value: RuntimeValue) -> Result<(), As
             *is_new = required_bool(&operation, "isNew", &value)?;
         }
         "isTrailingClosure" => {
-            *is_trailing_closure = required_bool(&operation, "isTrailingClosure", &value)?;
+            let enabled = required_bool(&operation, "isTrailingClosure", &value)?;
+            if enabled && trailing_closure.is_none() {
+                *trailing_closure = Some(BlockChild::empty());
+            } else if !enabled {
+                *trailing_closure = None;
+            }
         }
         _ => return Err(AstError::unsupported(operation)),
     }

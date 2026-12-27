@@ -18,6 +18,7 @@ use super::type_node::{optional_type, required_bool, TypeChild};
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ClassMethodData {
     pub(in crate::macro_ast) identifier: IdentifierChild,
+    pub(in crate::macro_ast) is_optional: bool,
     pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
     pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
     pub(in crate::macro_ast) return_type: Option<TypeChild>,
@@ -47,6 +48,9 @@ impl ClassMethodData {
             rendered.push('*');
         }
         rendered.push_str(&self.identifier.render());
+        if self.is_optional {
+            rendered.push('?');
+        }
         if !self.type_parameters.is_empty() {
             rendered.push('<');
             rendered.push_str(
@@ -120,6 +124,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
         AstNodeKind::ClassMethodDeclaration,
         NodeState::ClassMember(ClassMemberData::Method(ClassMethodData {
             identifier,
+            is_optional: false,
             type_parameters: Vec::new(),
             parameters,
             return_type,

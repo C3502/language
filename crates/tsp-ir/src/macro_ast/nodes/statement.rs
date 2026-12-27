@@ -202,6 +202,78 @@ impl BindingChild {
 }
 
 #[derive(Clone, Debug)]
+pub(in crate::macro_ast) struct LoopBinding {
+    binding: BindingChild,
+    kind: Option<VariableKindValue>,
+    is_await: bool,
+    type_node: Option<TypeChild>,
+}
+
+impl LoopBinding {
+    pub(in crate::macro_ast) fn plain(binding: BindingChild) -> Self {
+        Self {
+            binding,
+            kind: None,
+            is_await: false,
+            type_node: None,
+        }
+    }
+
+    pub(in crate::macro_ast) fn declaration(
+        binding: BindingChild,
+        kind: VariableKindValue,
+        is_await: bool,
+        type_node: Option<TypeChild>,
+    ) -> Self {
+        Self {
+            binding,
+            kind: Some(kind),
+            is_await,
+            type_node,
+        }
+    }
+
+    pub(in crate::macro_ast) fn parse(
+        operation: &str,
+        value: &RuntimeValue,
+    ) -> Result<Self, AstError> {
+        BindingChild::parse(operation, value).map(Self::plain)
+    }
+
+    pub(in crate::macro_ast) fn value(&self) -> RuntimeValue {
+        self.binding.value()
+    }
+
+    pub(in crate::macro_ast) fn set_binding(&mut self, binding: BindingChild) {
+        self.binding = binding;
+    }
+
+    fn render(&self) -> String {
+        let mut rendered = String::new();
+        if self.is_await {
+            rendered.push_str("await ");
+        }
+        if let Some(kind) = self.kind {
+            rendered.push_str(kind.keyword());
+            rendered.push(' ');
+        }
+        rendered.push_str(&self.binding.render());
+        if let Some(type_node) = &self.type_node {
+            rendered.push_str(": ");
+            rendered.push_str(&type_node.render());
+        }
+        rendered
+    }
+
+    pub(in crate::macro_ast) fn detach(&mut self) {
+        self.binding.detach();
+        if let Some(type_node) = &mut self.type_node {
+            type_node.detach();
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct TypeParameterChild(AstHandle);
 
 impl TypeParameterChild {
@@ -442,13 +514,13 @@ pub(in crate::macro_ast) enum StatementData {
     },
     ForIn {
         label: Option<IdentifierChild>,
-        binding: BindingChild,
+        binding: LoopBinding,
         expression: ExpressionChild,
         body: StatementChild,
     },
     ForOf {
         label: Option<IdentifierChild>,
-        binding: BindingChild,
+        binding: LoopBinding,
         expression: ExpressionChild,
         body: StatementChild,
         is_await: bool,
@@ -484,13 +556,21 @@ impl StatementData {
                 let mut rendered = String::from("{");
                 if !statements.is_empty() {
                     rendered.push(' ');
-                    rendered.push_str(
-                        &statements
-                            .iter()
-                            .map(StatementChild::render)
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    );
+                    let statements = statements
+                        .iter()
+                        .map(StatementChild::render)
+                        .collect::<Vec<_>>();
+                    for (index, statement) in statements.iter().enumerate() {
+                        if index > 0 {
+                            let previous = statements[index - 1].trim_end();
+                            if previous.ends_with(';') || previous.ends_with('}') {
+                                rendered.push(' ');
+                            } else {
+                                rendered.push('\n');
+                            }
+                        }
+                        rendered.push_str(statement);
+                    }
                     rendered.push(' ');
                 }
                 rendered.push('}');

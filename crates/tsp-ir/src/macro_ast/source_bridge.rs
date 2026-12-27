@@ -40,7 +40,7 @@ use super::nodes::qualified_name::{NameChild, QualifiedNameData};
 use super::nodes::quote_expression::QuoteData;
 use super::nodes::statement::{
     BindingChild, BlockChild, CatchChild, ExpressionOrBlockChild, ExpressionOrTypeChild,
-    StatementChild, StatementData, StatementOrExpressionChild, TypeParameterChild,
+    LoopBinding, StatementChild, StatementData, StatementOrExpressionChild, TypeParameterChild,
     VariableKindValue,
 };
 use super::nodes::template_literal::TemplateLiteralData;
@@ -1063,7 +1063,9 @@ fn expression_syntax_node(
                     .collect(),
                 is_optional: *is_optional,
                 is_new: *is_new,
-                is_trailing_closure: trailing_closure.is_some(),
+                trailing_closure: trailing_closure
+                    .as_ref()
+                    .map(|body| block_child(block_node(body, source, module))),
             }),
             span,
             source,
@@ -1816,17 +1818,38 @@ fn loop_binding(
     target: &syntax::ForTarget,
     source: &SourceFile,
     module: Option<ModuleId>,
-) -> BindingChild {
+) -> LoopBinding {
     match target {
-        syntax::ForTarget::Variable(variable) => {
-            binding_child(binding_pattern_node(&variable.pattern, source, module))
-        }
-        syntax::ForTarget::Expr(expression) => binding_child(bridged_ast(
-            AstNodeKind::BindingPattern,
-            expression.span,
-            source,
-            module,
-        )),
+        syntax::ForTarget::Variable(variable) => LoopBinding::declaration(
+            binding_child(binding_pattern_node(&variable.pattern, source, module)),
+            match variable.kind {
+                syntax::VariableKind::Let => VariableKindValue::Let,
+                syntax::VariableKind::Const => VariableKindValue::Const,
+                syntax::VariableKind::Using => VariableKindValue::Using,
+            },
+            variable.is_await,
+            variable
+                .ty
+                .as_deref()
+                .map(|ty| type_child(type_syntax_node(ty, source, module))),
+        ),
+        syntax::ForTarget::Expr(expression) => LoopBinding::plain(match &expression.kind {
+            syntax::ExprKind::Ident(name) => binding_child(binding_pattern_node(
+                &syntax::BindingPattern::Ident {
+                    is_mutable: false,
+                    name: name.clone(),
+                    span: expression.span,
+                },
+                source,
+                module,
+            )),
+            _ => binding_child(bridged_ast(
+                AstNodeKind::BindingPattern,
+                expression.span,
+                source,
+                module,
+            )),
+        }),
     }
 }
 
@@ -2151,35 +2174,33 @@ fn class_member_node(
             return_type,
             body,
             span,
-        } => {
-            let _ = is_optional;
-            node_with_state(
-                AstNodeKind::ClassMethodDeclaration,
-                NodeState::ClassMember(ClassMemberData::Method(
-                    super::nodes::class_method_declaration::ClassMethodData {
-                        identifier: identifier(name, source, module),
-                        type_parameters: type_parameters(type_params, source, module),
-                        parameters: parameters(params, source, module),
-                        return_type: return_type
-                            .as_ref()
-                            .map(|ty| type_child(type_syntax_node(ty, source, module))),
-                        body: body
-                            .as_ref()
-                            .map(|body| block_child(block_node(body, source, module))),
-                        access_modifier: access.map(access_modifier),
-                        is_static: *is_static,
-                        is_abstract: *is_abstract,
-                        is_override: false,
-                        is_async: *is_async,
-                        is_generator: *is_generator,
-                        annotations: self::annotations(annotations, visible_from, source, module),
-                    },
-                )),
-                *span,
-                source,
-                module,
-            )
-        }
+        } => node_with_state(
+            AstNodeKind::ClassMethodDeclaration,
+            NodeState::ClassMember(ClassMemberData::Method(
+                super::nodes::class_method_declaration::ClassMethodData {
+                    identifier: identifier(name, source, module),
+                    is_optional: *is_optional,
+                    type_parameters: type_parameters(type_params, source, module),
+                    parameters: parameters(params, source, module),
+                    return_type: return_type
+                        .as_ref()
+                        .map(|ty| type_child(type_syntax_node(ty, source, module))),
+                    body: body
+                        .as_ref()
+                        .map(|body| block_child(block_node(body, source, module))),
+                    access_modifier: access.map(access_modifier),
+                    is_static: *is_static,
+                    is_abstract: *is_abstract,
+                    is_override: false,
+                    is_async: *is_async,
+                    is_generator: *is_generator,
+                    annotations: self::annotations(annotations, visible_from, source, module),
+                },
+            )),
+            *span,
+            source,
+            module,
+        ),
         syntax::ClassMember::Getter {
             annotations,
             access,

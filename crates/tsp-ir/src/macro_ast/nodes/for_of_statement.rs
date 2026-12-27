@@ -6,7 +6,7 @@ use super::super::{
     ValueResult,
 };
 use super::statement::{
-    optional_identifier, required_bool, BindingChild, StatementChild, StatementData,
+    optional_identifier, required_bool, BindingChild, LoopBinding, StatementChild, StatementData,
 };
 use super::type_node::ExpressionChild;
 
@@ -20,7 +20,7 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "ForOfStatement.create";
     check_arity(OPERATION, args, 3, 4)?;
-    let binding = BindingChild::parse(OPERATION, &args[0])?;
+    let binding = LoopBinding::parse(OPERATION, &args[0])?;
     let expression = ExpressionChild::parse(OPERATION, &args[1])?;
     let body = StatementChild::parse(OPERATION, &args[2])?;
     let is_await = match args.get(3) {
@@ -100,7 +100,7 @@ fn invoke(
         }
         "getBinding" => Ok(binding.value()),
         "setBinding" => {
-            *binding = BindingChild::parse(&operation, &args[0])?;
+            binding.set_binding(BindingChild::parse(&operation, &args[0])?);
             Ok(receiver.clone())
         }
         "getExpression" => Ok(expression.value()),
