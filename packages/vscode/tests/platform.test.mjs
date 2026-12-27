@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import childProcess from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -418,7 +418,7 @@ it('bundles local debug ahead of stale release and preserves explicit release pa
     write(`target/release/${executable}`, 'stale release')
     write(`target/debug/${executable}`, 'fresh debug')
     write('target/aarch64-unknown-linux-gnu/release/tsp-lsp', 'target release')
-    const run = (...args) => execFileSync(process.execPath, [path.join(scripts, 'bundle-server.mjs'), ...args], {
+    const run = (...args) => childProcess.execFileSync(process.execPath, [path.join(scripts, 'bundle-server.mjs'), ...args], {
       env: { ...process.env, TSP_LSP_PATH: '' },
     })
     const bundled = name => fs.readFileSync(path.join(root, 'packages/vscode/server/language-server', name), 'utf8')
