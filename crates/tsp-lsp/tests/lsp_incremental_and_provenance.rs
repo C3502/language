@@ -251,14 +251,14 @@ fn macro_diagnostic_maps_to_invocation_despite_duplicate_lines() {
     // duplicate (or line 0); span provenance must point at `@faulty`.
     let source = "\
 import { Platform, PlatformTarget } from \"std\"
-import { Node } from \"std/ast\"
+import { FunctionDeclaration, Node } from \"std/ast\"
 
 @Platform(PlatformTarget.Linux)
 function target(): Int { return missingValue }
 
-macro faulty(fn: Node): Node {
+macro faulty(fn: FunctionDeclaration): Node {
   const prefix = \"function \"
-  return quote { ${prefix}${fn.name}(): Int { return missingValue } }
+  return quote { ${prefix}${fn.getIdentifier()?.getName() ?? \"\"}(): Int { return missingValue } }
 }
 
 @faulty

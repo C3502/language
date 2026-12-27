@@ -389,6 +389,8 @@ CI 产物：它按精确提交 SHA 选择成功的 `CI.yml` 运行（`push` 到 
 - `crates/tsp-ir/tests`：`ir_and_eval.rs`、`macro_expansion.rs`、
   `macro_targets_and_hygiene.rs`、`eval_reference_and_builtins.rs` 与
   `perf_regression.rs` 覆盖 Core IR、宏展开、编译期求值与卫生性。
+  `ast_contract.rs` 与 `ast_contract/nodes/` 覆盖逐节点的 `std/ast` 契约；
+  实现布局与覆盖清单见 [Macro AST runtime](docs/macro-ast.md)。
 - `crates/tsp-backend-c/tests/parity_js_native.rs` 与 `e2e_native.rs` 覆盖 JS/C11
   差分一致性与原生端到端执行；`crates/tsp-backend-js/tests/e2e_node.rs` 覆盖
   Node.js 端到端执行。

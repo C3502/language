@@ -227,6 +227,7 @@ version = "0.2.0"
 name = "tsp-ir"
 version = "0.2.0"
 dependencies = [
+ "serde_json",
  "tsp-diagnostics",
  "tsp-runtime",
  "tsp-sema",

@@ -79,8 +79,7 @@ impl QuotePreview {
         {
             fs.add(&other.path, raw.sources().get(other.source_id).text());
         }
-        let model = SemanticModel::analyze_project_with_target(path, &fs, raw.modules().target)
-            .with_macro_body_types();
+        let model = SemanticModel::analyze_project_with_target(path, &fs, raw.modules().target);
         Some(Self {
             model,
             path: path.to_owned(),

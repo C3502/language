@@ -118,48 +118,32 @@ function main(): Int {
 }
 
 #[test]
-fn macro_on_interface_declaration_sees_member_metadata() {
+fn unsupported_interface_members_are_not_dynamic_fields() {
     let expanded = expand(
         r#"
-import { Node } from "std/ast"
+import { InterfaceDeclaration } from "std/ast"
 
-macro addFromMembers(decl: Node): Node {
+macro inspect(decl: InterfaceDeclaration): void {
   const first = decl.members[0]
-  const second = decl.members[1]
-  return quote {
-    interface ${decl.name} {
-      ${first.text}
-      ${second.text}
-      extra(): Int;
-    }
-  }
 }
 
-@addFromMembers
+@inspect
 interface Shape {
   width(): Int;
-  height(): Int;
-}
-
-class Box implements Shape {
-  width(): Int { return 2 }
-  height(): Int { return 3 }
-  extra(): Int { return 5 }
-}
-
-function main(): Int {
-  const box: Shape = new Box();
-  return box.width() + box.height() + box.extra();
 }
 "#,
     );
 
-    let source = entry_source(&expanded);
-    assert!(!source.contains("@addFromMembers"), "{source}");
-    assert!(source.contains("width(): Int;"), "{source}");
-    assert!(source.contains("height(): Int;"), "{source}");
-    assert!(source.contains("extra(): Int;"), "{source}");
-    expect_main_int(&expanded, 10);
+    assert!(
+        expanded.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("E5002")
+                && diagnostic
+                    .message
+                    .contains("UnsupportedAstOperation: `InterfaceDeclaration.members`")
+        }),
+        "{:?}",
+        expanded.all_diagnostics()
+    );
 }
 
 #[test]
@@ -291,17 +275,17 @@ function main(): Int {
 fn macro_diagnostic_from_earlier_pass_survives_later_fixed_point_iterations() {
     let expanded = expand(
         r#"
-import { Diagnostic, DiagnosticSeverity, Node, useMacroContext } from "std/ast"
+import { FunctionDeclaration, Diagnostic, DiagnosticSeverity, Node, useMacroContext } from "std/ast"
 
-macro warnThenRewrite(fn: Node): Node {
-  const code = "W" + fn.name.text
+macro warnThenRewrite(fn: FunctionDeclaration): Node {
+  const code = "W" + (fn.getIdentifier()?.getName() ?? "")
   useMacroContext().report(
     Diagnostic.create("dynamic macro warning", DiagnosticSeverity.Warning, code, fn)
   )
   return quote { function fromFirst(): Int { return 1 } }
 }
 
-macro second(fn: Node): Node {
+macro second(fn: FunctionDeclaration): Node {
   return quote { export function fromSecond(): Int { return 2 } }
 }
 
@@ -338,13 +322,13 @@ function main(): Int {
 fn unique_identifier_creation_suffixes_deterministically() {
     let expanded = expand(
         r#"
-import { Identifier, Node } from "std/ast"
+import { FunctionDeclaration, Identifier, Node } from "std/ast"
 
-macro withLocals(fn: Node): Node {
+macro withLocals(fn: FunctionDeclaration): Node {
   const first = Identifier.create("slot", true)
   const second = Identifier.create("slot", true)
   return quote {
-    function ${fn.name}(): Int {
+    function ${fn.getIdentifier()?.getName() ?? ""}(): Int {
       const ${first} = 1
       const ${second} = 2
       return ${first} + ${second}

@@ -7,14 +7,14 @@ pub(crate) use std::cell::RefCell;
 pub(crate) use std::collections::{HashMap, HashSet};
 pub(crate) use std::rc::Rc;
 
-pub(crate) use tsp_diagnostics::{Diagnostic, Label, Severity, SourceId, Span};
+pub(crate) use tsp_diagnostics::Diagnostic;
 pub(crate) use tsp_sema::ModuleId;
 
 pub(crate) use crate::eval::capabilities::EvalCapabilities;
 pub(crate) use crate::eval::collection::{MapState, SetState};
 pub(crate) use crate::eval::host::MacroHost;
 pub(crate) use crate::eval::value::{
-    AstMeta, EvalError, InternalState, RuntimeArray, RuntimeObject, RuntimeValue,
+    EvalError, InternalState, RuntimeArray, RuntimeObject, RuntimeValue,
 };
 pub(crate) use crate::ir::{
     ClassId, CoreBinaryOp, CoreConst, CoreExpr, CoreExprKind, CoreFunction, CoreProgram, CoreStmt,

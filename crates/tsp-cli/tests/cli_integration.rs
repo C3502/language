@@ -421,6 +421,38 @@ fn check_reports_semantic_and_lowering_errors_and_supports_json() {
 }
 
 #[test]
+fn check_reports_the_same_node_contract_error_in_functions_and_macros() {
+    let dir = TempDir::new("node-contract");
+    let mut messages = Vec::new();
+    for keyword in ["function", "macro"] {
+        let invocation = if keyword == "macro" {
+            "@invalid\nfunction target(): void {}\n"
+        } else {
+            ""
+        };
+        let path = dir.write(
+            &format!("{keyword}.tsp"),
+            &format!("import type {{ Node }} from \"std/ast\"\n{keyword} invalid(fn: Node): void {{\n  fn.name\n}}\n{invocation}"),
+        );
+        let output = tsp(&["check", "--json", as_str(&path)]);
+        assert_failure(&output, keyword);
+        assert_eq!(output.status.code(), Some(1));
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["errorCount"], 1, "{result}");
+        let diagnostic = &result["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "E3043", "{result}");
+        let label = &diagnostic["labels"][0];
+        assert_same_path(&label["file"], &path);
+        assert_eq!(label["primary"], true);
+        assert_eq!(label["line"], 3);
+        assert_eq!(label["column"], 6);
+        assert_eq!(label["endColumn"], 10);
+        messages.push(diagnostic["message"].clone());
+    }
+    assert_eq!(messages[0], messages[1]);
+}
+
+#[test]
 fn ir_dumps_valid_programs_and_fails_on_frontend_or_lowering_errors() {
     let dir = TempDir::new("ir");
     let valid = dir.write("valid.tsp", HELLO_SOURCE);

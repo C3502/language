@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Inventory std/ast declarations and their Wave 1 runtime status.
+
+After changing the contract or implementing a row, update this status table and
+run this script, then tools/generate_ast_nodes.py. Neither modifies stdlib files.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+STDLIB = ROOT / "stdlib/std"
+SOURCE = STDLIB / "ast.d.tsp"
+MANIFEST = ROOT / "crates/tsp-ir/src/macro_ast/contract_manifest.json"
+BASE_METHODS = {"getSourcePosition", "clone", "toString"}
+IMPLEMENTED_MEMBERS = {
+    "Identifier": {"getName", "setName"},
+    "ReadonlyIdentifier": {"getName"},
+    "FunctionDeclaration": {"getIdentifier", "setIdentifier"},
+    "ReadonlyFunctionDeclaration": {"getIdentifier"},
+    "Diagnostic": {f"{verb}{field}" for verb in ("get", "set")
+                   for field in ("Message", "Severity", "Code", "Node")},
+    "SourcePosition": {"getStart", "getEnd", "getLine", "getColumn"},
+    "MacroContext": {"getPlatformTarget", "getArchitectureTarget", "report"},
+}
+IMPLEMENTED_FACTORIES = {"Identifier", "Diagnostic"}
+IMPLEMENTED_ENUMS = {"DiagnosticSeverity"}
+IMPLEMENTED_FUNCTIONS = {"useMacroContext"}
+
+
+def status(supported: bool) -> str:
+    return "implemented" if supported else "unsupported"
+
+
+def member_rows(body: str) -> list[dict]:
+    """Capture complete overload signatures without treating parameters as fields."""
+    rows: list[dict] = []
+    lines = iter(line.strip() for line in body.splitlines() if line.strip())
+    for text in lines:
+        if method := re.match(r"(\w+)\??\s*\(", text):
+            depth = text.count("(") - text.count(")")
+            while depth > 0:
+                tail = next(lines)
+                depth += tail.count("(") - tail.count(")")
+                text += " " + tail
+            rows.append({"name": method[1], "kind": "method",
+                         "signature": text.rstrip(";"), "writable": False})
+        elif prop := re.fullmatch(r"(readonly\s+)?(\w+)\??\s*:\s*.+", text):
+            rows.append({"name": prop[2], "kind": "property",
+                         "signature": text.rstrip(";"), "writable": not bool(prop[1])})
+        else:
+            raise ValueError(f"Unrecognized interface member: {text!r}")
+    return rows
+
+
+def source_lines(text: str) -> list[str]:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return [re.sub(r"//.*", "", line) for line in text.splitlines()]
+
+
+def block_end(lines: list[str], start: int) -> int:
+    depth = 0
+    for index in range(start, len(lines)):
+        line = re.sub(r'"(?:\\.|[^"\\])*"', '""', lines[index])
+        depth += line.count("{") - line.count("}")
+        if depth == 0:
+            return index
+    raise ValueError(f"Unclosed declaration at line {start + 1}")
+
+
+def scan(lines: list[str], namespace: str = "") -> dict[str, list]:
+    rows: dict[str, list] = {key: [] for key in ("interfaces", "enums", "functions", "namespaces", "factories")}
+    index = 0
+    while index < len(lines):
+        line = lines[index].strip()
+        if match := re.match(r"export (interface|enum|namespace) (\w+)(?:<[^>]+>)?(?:\s+extends\s+([^{]+))?\s*\{(.*)", line):
+            kind, short, bases, inline = match.groups()
+            name = namespace + short
+            stop = block_end(lines, index)
+            body = lines[index + 1:stop] if stop > index else [inline.rsplit("}", 1)[0]]
+            if kind == "interface":
+                rows["interfaces"].append({"name": name,
+                    "extends": [base.strip().split("<")[0] for base in (bases or "").split(",") if base.strip()],
+                    "members": member_rows("\n".join(body))})
+            elif kind == "enum":
+                variants = []
+                value = -1
+                for entry in ",".join(item.strip().rstrip(",") for item in body if item.strip()).split(","):
+                    variant = re.fullmatch(r"\s*(\w+)(?:\s*=\s*(-?\d+))?\s*", entry)
+                    if not variant:
+                        raise ValueError(f"Unrecognized enum variant for {name}: {entry!r}")
+                    value = int(variant[2]) if variant[2] is not None else value + 1
+                    variants.append({"name": variant[1], "value": value})
+                rows["enums"].append({"name": name, "variants": variants,
+                                       "status": status(name in IMPLEMENTED_ENUMS)})
+            else:
+                rows["namespaces"].append(name)
+                for key, entries in scan(body, name + ".").items():
+                    rows[key].extend(entries)
+            index = stop + 1
+            continue
+        if match := re.match(r"export function (\w+)\s*\(", line):
+            name = namespace + match[1]
+            if namespace and match[1] == "create":
+                rows["factories"].append({"operation": name, "signature": line.rstrip(";"),
+                                          "status": status(namespace[:-1] in IMPLEMENTED_FACTORIES)})
+            else:
+                rows["functions"].append({"name": name, "signature": line.rstrip(";"),
+                                          "status": status(name in IMPLEMENTED_FUNCTIONS)})
+        index += 1
+    return rows
+
+
+def extract(raw: bytes) -> dict:
+    rows = scan(source_lines(raw.decode()))
+    interfaces = rows["interfaces"]
+    by_name = {row["name"]: row for row in interfaces}
+    # Include the direct imported bases; they contribute inherited API, not
+    # additional std/ast factory rows or runtime kinds.
+    for file, names in (("types", {"Cloneable"}), ("operator", {"Equatable", "Comparable"})):
+        lines = source_lines((STDLIB / f"{file}.d.tsp").read_text())
+        for index, line in enumerate(lines):
+            if match := re.match(r"export interface (\w+)\b", line):
+                if match[1] in names:
+                    row, = scan(lines[index:block_end(lines, index) + 1])["interfaces"]
+                    by_name[row["name"]] = row
+
+    factories = {row["operation"].removesuffix(".create"): row for row in rows["factories"]}
+    assert factories.keys() <= by_name.keys(), "unowned factory declaration"
+    assert IMPLEMENTED_FACTORIES <= factories.keys(), "stale implemented factory status"
+    assert IMPLEMENTED_ENUMS <= {row["name"] for row in rows["enums"]}, "stale implemented enum status"
+    assert IMPLEMENTED_FUNCTIONS <= {row["name"] for row in rows["functions"]}, "stale implemented function status"
+    assert IMPLEMENTED_MEMBERS.keys() <= {row["name"] for row in interfaces}, "stale implemented interface status"
+    for row in interfaces:
+        inherited = []
+        pending = list(row["extends"])
+        visited = {row["name"]}
+        while pending:
+            parent = pending.pop(0)
+            if parent in visited:
+                continue
+            visited.add(parent)
+            base = by_name[parent]
+            inherited.extend({"from": parent, **member} for member in base["members"])
+            pending.extend(base["extends"])
+        row["inherited"] = inherited
+        row["inheritsNode"] = bool(visited & {"Node", "ReadonlyNode"})
+        row["factory"] = factories.get(row["name"], None)
+        supported = IMPLEMENTED_MEMBERS.get(row["name"], set())
+        assert supported <= {member["name"] for member in row["members"] + inherited}, row["name"]
+        if row["inheritsNode"]:
+            supported = supported | BASE_METHODS
+        for member in row["members"] + inherited:
+            member["status"] = status(member["name"] in supported)
+
+    readonly = sum(row["name"].split(".")[-1].startswith("Readonly") for row in interfaces)
+    direct = [member for row in interfaces for member in row["members"]]
+    inherited = [member for row in interfaces for member in row["inherited"]]
+    return {
+        "schema": 1,
+        "source": "stdlib/std/ast.d.tsp",
+        "sourceSha256": hashlib.sha256(raw).hexdigest(),
+        **rows,
+        "counts": {
+            "interfaces": len(interfaces),
+            "runtimeKinds": len(interfaces) - readonly,
+            "readonlyInterfaces": readonly,
+            "factories": len(rows["factories"]),
+            "implementedFactories": len(IMPLEMENTED_FACTORIES),
+            "unsupportedFactories": len(rows["factories"]) - len(IMPLEMENTED_FACTORIES),
+            "enums": len(rows["enums"]),
+            "implementedEnums": len(IMPLEMENTED_ENUMS),
+            "functions": len(rows["functions"]),
+            "implementedFunctions": len(IMPLEMENTED_FUNCTIONS),
+            "directMemberRows": len(direct),
+            "implementedDirectMemberRows": sum(m["status"] == "implemented" for m in direct),
+            "inheritedMemberRows": len(inherited),
+            "implementedInheritedMemberRows": sum(m["status"] == "implemented" for m in inherited),
+        },
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="fail if the checked-in manifest is stale")
+    args = parser.parse_args()
+    manifest = extract(SOURCE.read_bytes())
+    text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    if args.check:
+        if not MANIFEST.exists() or MANIFEST.read_text() != text:
+            raise SystemExit("contract_manifest.json is stale; run tools/extract_ast_contract.py")
+    else:
+        MANIFEST.write_text(text)
+        print(json.dumps(manifest["counts"], indent=2))
+
+
+if __name__ == "__main__":
+    main()

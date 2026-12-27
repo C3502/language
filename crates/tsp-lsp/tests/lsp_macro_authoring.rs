@@ -78,6 +78,104 @@ fn assert_context_member(server: &mut LspServer, uri: &str, text: &str, context:
 }
 
 #[test]
+fn invalid_macro_node_member_is_published_and_has_no_hover_or_definition() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/strict-node.tsp";
+    let text = r#"import type { Node } from "std/ast"
+macro invalid(fn: Node): void {
+  const emoji = "😀"; fn.name
+}
+@invalid
+function target(): void {}
+"#;
+    let offset = text.find("fn.name").unwrap() + "fn.".len();
+    let diagnostics = open(&mut server, uri, text);
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}")
+    };
+    assert_eq!(diagnostic["code"], "E3043");
+    assert_eq!(diagnostic["severity"], 1);
+    assert_eq!(diagnostic["range"], range(text, offset, "name".len()));
+    let position = position_at(text, offset + 1);
+    assert_eq!(hover(&mut server, uri, position.clone()), Value::Null);
+    assert_eq!(definition(&mut server, uri, position), Value::Null);
+}
+
+#[test]
+fn declared_node_and_function_members_hover_and_resolve_to_std_ast() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/valid-node.tsp";
+    let text = r#"import type { Node, FunctionDeclaration } from "std/ast"
+macro inspect(fn: Node): Node {
+  const rendered = fn.toString()
+  const position = fn.getSourcePosition()
+  return fn
+}
+macro inspectFunction(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName()
+  return fn
+}
+"#;
+    clean_open(&mut server, uri, text);
+    let ast = repo_stdlib().join("std/ast.d.tsp");
+    let decl = std::fs::read_to_string(&ast).unwrap();
+    for member in ["toString", "getSourcePosition", "getIdentifier"] {
+        let offset = text.find(&format!("fn.{member}")).unwrap() + "fn.".len();
+        let position = position_at(text, offset + 1);
+        let tooltip = hover(&mut server, uri, position.clone());
+        assert_eq!(tooltip["range"], range(text, offset, member.len()));
+        assert!(
+            tooltip["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(".{member}()")),
+            "{tooltip}"
+        );
+        let target = definition(&mut server, uri, position);
+        assert_eq!(target["uri"], path_to_uri(ast.to_str().unwrap(), false));
+        let line = target["range"]["start"]["line"].as_u64().unwrap() as usize;
+        assert!(
+            decl.lines()
+                .nth(line)
+                .unwrap()
+                .trim_start()
+                .starts_with(&format!("{member}()")),
+            "{target}"
+        );
+        if member == "getIdentifier" {
+            let function_decl =
+                line_of(&decl, "export interface FunctionDeclaration extends") as usize;
+            assert!(
+                line > function_decl,
+                "must resolve the concrete declaration, not another identifier getter"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_raw_quote_is_diagnosed_only_when_expanded() {
+    let mut server = server_with_stdlib();
+    let raw = r#"import type { Node } from "std/ast"
+macro emit(fn: Node): Node {
+  return quote { export function generated(fn: Node): void { fn.name } }
+}
+"#;
+    clean_open(&mut server, "tsp://workspace/unused-quote.tsp", raw);
+    let invoked = format!("{raw}@emit\nfunction target(): void {{}}\n");
+    let diagnostics = open(&mut server, "tsp://workspace/invoked-quote.tsp", &invoked);
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}")
+    };
+    assert_eq!(diagnostic["code"], "E3043");
+    assert_eq!(diagnostic["severity"], 1);
+    assert_eq!(
+        diagnostic["range"]["start"],
+        position_at(&invoked, invoked.find("@emit").unwrap())
+    );
+}
+
+#[test]
 fn inferred_macro_locals_have_the_same_member_identity_as_runtime_locals() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/macro-locals.tsp";
@@ -216,15 +314,15 @@ macro example(node: Node): Node {
 fn hello_showcase_shape_uses_a_local_context_and_falls_back_to_the_invocation_for_spliced_names() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/macro-hello-regression.tsp";
-    let text = r#"import { Node, useMacroContext } from "std/ast"
+    let text = r#"import { FunctionDeclaration, Node, useMacroContext } from "std/ast"
 
-macro definePlatformValue(fn: Node, seed: Int): Node {
+macro definePlatformValue(fn: FunctionDeclaration, seed: Int): Node {
   const prefix = "function "
   const context = useMacroContext()
   const platform = context.getPlatformTarget()
 
   return quote {
-    ${prefix}${fn.name}Value(): Int { return ${seed} + ${platform} }
+    ${prefix}${fn.getIdentifier()?.getName() ?? ""}Value(): Int { return ${seed} + ${platform} }
   }
 }
 

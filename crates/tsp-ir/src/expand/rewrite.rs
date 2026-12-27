@@ -5,6 +5,9 @@
 //! Output: non-overlapping byte-range edits per module plus diagnostics from
 //! macro evaluation.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use tsp_diagnostics::{Diagnostic, Span};
 use tsp_sema::{ModuleId, SemanticModel, SymbolId, SymbolKind};
 use tsp_syntax::ast::{
@@ -15,11 +18,12 @@ use tsp_syntax::ast::{
 
 use super::ast_bridge::{
     build_target_value, class_member_target, export_default_target, export_target, import_target,
-    interface_member_target, render_macro_result_info, statement_target, RenderedText, TargetNode,
+    interface_member_target, render_macro_result_info, statement_target, TargetNode,
 };
 use crate::eval::exec::Evaluator;
 use crate::eval::host::MacroHost;
 use crate::lower::Lowerer;
+use crate::macro_ast::{AstFactoryContext, AstNodeKind as Kind, RenderedText};
 use crate::RuntimeValue;
 
 /// One pending user-macro invocation attached to an AST target.
@@ -118,7 +122,11 @@ impl Collector<'_> {
         if let Some((annotation, macro_symbol)) =
             find_user_macro(self.model, module, target.annotations)
         {
-            self.push_invocation(module, text, target, annotation, macro_symbol);
+            // Leave an ill-typed invocation and its pipeline untouched. A
+            // valid expansion elsewhere can still change the next model.
+            if !self.model.has_macro_body_errors(macro_symbol) {
+                self.push_invocation(module, text, target, annotation, macro_symbol);
+            }
             return true;
         }
         false
@@ -264,7 +272,6 @@ impl Collector<'_> {
         annotation: &Annotation,
         macro_symbol: SymbolId,
     ) {
-        let source = self.model.modules().module(module).source_id;
         let text_start = annotation.span.end.min(text.len() as u32);
         let rewrite_end = extend_trailing_semicolon(text, target.span.end);
         let remaining_annotations: Vec<&Annotation> = target
@@ -292,7 +299,8 @@ impl Collector<'_> {
         } else {
             String::new()
         };
-        let target_value = build_target_value(source, text, target, text_start, rewrite_end);
+        let source = self.model.sources().get(target.span.source);
+        let target_value = build_target_value(source, target, text_start, rewrite_end);
         let module_level = self
             .model
             .modules()
@@ -313,17 +321,17 @@ impl Collector<'_> {
             module,
             module_level,
             member_container: match target.kind {
-                "FieldDeclaration"
-                | "MethodDeclaration"
-                | "GetterDeclaration"
-                | "SetterDeclaration"
-                | "ConstructorDeclaration" => Some("class"),
-                "InterfaceFieldDeclaration"
-                | "InterfaceMethodDeclaration"
-                | "InterfaceGetterDeclaration"
-                | "InterfaceSetterDeclaration"
-                | "InterfaceCallSignature"
-                | "InterfaceConstructSignature" => Some("interface"),
+                Kind::ClassFieldDeclaration
+                | Kind::ClassMethodDeclaration
+                | Kind::ClassGetterDeclaration
+                | Kind::ClassSetterDeclaration
+                | Kind::ClassConstructorDeclaration => Some("class"),
+                Kind::InterfaceFieldDeclaration
+                | Kind::InterfaceMethodDeclaration
+                | Kind::InterfaceGetterDeclaration
+                | Kind::InterfaceSetterDeclaration
+                | Kind::InterfaceCallSignature
+                | Kind::InterfaceConstructSignature => Some("interface"),
                 _ => None,
             },
             annotation_span: annotation.span,
@@ -420,6 +428,14 @@ pub(crate) fn evaluate_invocations(
         .collect();
     let program = lowerer.into_program();
     let target = model.modules().target;
+    let reserved_names = Rc::new(RefCell::new(
+        model
+            .symbols()
+            .iter_symbols()
+            .filter(|symbol| !model.modules().module(symbol.module).is_stdlib)
+            .map(|symbol| symbol.name.clone())
+            .collect(),
+    ));
 
     let mut edits = Vec::with_capacity(invocations.len());
     let mut synthetic_imports: std::collections::HashMap<String, Vec<String>> =
@@ -445,7 +461,10 @@ pub(crate) fn evaluate_invocations(
 
         let mut evaluator = Evaluator::new(&program);
         evaluator.set_macro_host(Some(MacroHost::new(target, invocation.annotation_span)));
-        evaluator.set_hygiene_seed(u64::from(invocation.annotation_span.start));
+        evaluator.set_ast_factory_context(AstFactoryContext::for_expansion(
+            u64::from(invocation.annotation_span.start),
+            Rc::clone(&reserved_names),
+        ));
         let mut call_args = Vec::with_capacity(arg_exprs.len() + 1);
         call_args.push(invocation.target_value.clone());
 

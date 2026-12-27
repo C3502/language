@@ -113,6 +113,7 @@ pub struct TypeCheckResult {
     pub(crate) resolved_methods: HashMap<ModuleNodeId, MethodKey>,
     pub(crate) method_aliases: HashMap<SymbolId, Vec<MethodAlias>>,
     pub(crate) overloaded_slots: HashSet<MethodKey>,
+    pub(crate) invalid_macro_bodies: HashSet<SymbolId>,
     /// Diagnostics produced during type checking.
     pub diagnostics: DiagnosticBag,
 }

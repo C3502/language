@@ -163,12 +163,14 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    /// Checks every module: declaration contracts for all modules and runtime
-    /// bodies for user `.tsp` modules.
+    /// Checks declaration contracts and both runtime and macro bodies.
     pub(crate) fn check_modules(mut self) -> TypeCheckResult {
         for module in module_check_order(&self.analysis.modules) {
             self.check_module(module);
         }
+        // Macro bodies may refer to inferred bindings declared later. Check them
+        // after all ordinary bodies, in the same arena and diagnostic channel.
+        self.check_macro_bodies();
         self.result
     }
 
@@ -204,14 +206,7 @@ impl<'a> TypeChecker<'a> {
         self.narrowing_mutations.clear();
     }
 
-    /// Collects editor facts after runtime checking has populated the types
-    /// of module bindings, including bindings defined after a macro.
-    pub(crate) fn check_macro_bodies(mut self, checked: TypeCheckResult) -> TypeCheckResult {
-        // Keep the same tables (and type arena) for ordinary and macro code.
-        // In particular, macro bodies can use inferred module bindings.
-        self.result = checked;
-        let world_diagnostics = self.world.diagnostics.len();
-        let check_diagnostics = self.result.diagnostics.len();
+    fn check_macro_bodies(&mut self) {
         for module in self.analysis.modules.iter() {
             if module.is_declaration_file {
                 continue;
@@ -224,11 +219,6 @@ impl<'a> TypeChecker<'a> {
                 }
             }
         }
-        // Macro evaluation, not the runtime checker, owns compile-time
-        // diagnostics and its dynamic return conventions.
-        self.world.diagnostics.truncate(world_diagnostics);
-        self.result.diagnostics.truncate(check_diagnostics);
-        self.result
     }
 }
 

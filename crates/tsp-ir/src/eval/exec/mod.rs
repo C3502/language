@@ -82,7 +82,7 @@ pub struct Evaluator<'a> {
     initialized_classes: HashSet<ClassId>,
     output: Vec<String>,
     macro_host: Option<MacroHost>,
-    hygiene_counter: u64,
+    ast_factory: crate::macro_ast::AstFactoryContext,
     function_modules: HashMap<FuncId, ModuleId>,
     globals_by_name: HashMap<String, GlobalId>,
 }
@@ -133,7 +133,7 @@ impl<'a> Evaluator<'a> {
             initialized_classes: HashSet::new(),
             output: Vec::new(),
             macro_host: None,
-            hygiene_counter: 0,
+            ast_factory: Default::default(),
             function_modules,
             globals_by_name,
         }
@@ -154,9 +154,9 @@ impl<'a> Evaluator<'a> {
         self.macro_host = host;
     }
 
-    /// Sets the deterministic starting point for hygienic identifier names.
-    pub(crate) fn set_hygiene_seed(&mut self, seed: u64) {
-        self.hygiene_counter = seed;
+    /// Supplies per-expansion identifier reservations to AST factory dispatch.
+    pub(crate) fn set_ast_factory_context(&mut self, context: crate::macro_ast::AstFactoryContext) {
+        self.ast_factory = context;
     }
 
     /// Returns the active compile-time macro host, if one is installed.

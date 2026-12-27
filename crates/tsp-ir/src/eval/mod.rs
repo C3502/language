@@ -18,4 +18,4 @@ pub use capabilities::EvalCapabilities;
 pub use collection::{key_equals, MapState, SetState};
 pub use exec::{eval_function, eval_named, Evaluator};
 pub use host::MacroHost;
-pub use value::{AstMeta, EvalError, InternalState, RuntimeObject, RuntimeValue};
+pub use value::{EvalError, InternalState, RuntimeObject, RuntimeValue};

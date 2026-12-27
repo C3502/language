@@ -76,10 +76,10 @@ function main(): Int { return foo() + helper(); }
         .with(
             "macros.tsp",
             r#"
-import { Node } from "std/ast";
+import { FunctionDeclaration, Node } from "std/ast";
 function helper(): Int { return 7; }
-export macro gen(fn: Node): Node {
-  return quote { function ${fn.name}(): Int { return helper() } }
+export macro gen(fn: FunctionDeclaration): Node {
+  return quote { function ${fn.getIdentifier()?.getName() ?? ""}(): Int { return helper() } }
 }
 "#,
         );
@@ -101,9 +101,9 @@ export macro gen(fn: Node): Node {
 fn same_module_macro_reference_avoids_local_capture() {
     expect_main(
         r#"
-import { Node } from "std/ast"
+import { FunctionDeclaration, Node } from "std/ast"
 function helper(): Int { return 7 }
-macro gen(fn: Node): Node { return quote { function ${fn.name}(): Int { return helper() } } }
+macro gen(fn: FunctionDeclaration): Node { return quote { function ${fn.getIdentifier()?.getName() ?? ""}(): Int { return helper() } } }
 @gen
 function foo(): Int { return 0 }
 function main(): Int { const helper: Int = 999; return foo(); }
@@ -127,9 +127,9 @@ function main(): Int { return foo(); }
         .with(
             "macros.tsp",
             r#"
-import { Node } from "std/ast";
+import { FunctionDeclaration, Node } from "std/ast";
 import { helper } from "./util";
-export macro gen(fn: Node): Node { return quote { function ${fn.name}(): Int { return helper() } } }
+export macro gen(fn: FunctionDeclaration): Node { return quote { function ${fn.getIdentifier()?.getName() ?? ""}(): Int { return helper() } } }
 "#,
         )
         .with("util.tsp", "export function helper(): Int { return 11; }");

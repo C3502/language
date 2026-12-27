@@ -10,6 +10,8 @@ pub mod eval;
 pub mod expand;
 pub mod ir;
 pub mod lower;
+#[doc(hidden)] // Internal runtime, exposed for the per-node integration tests.
+pub mod macro_ast;
 pub mod printer;
 
 pub use eval::capabilities::EvalCapabilities;

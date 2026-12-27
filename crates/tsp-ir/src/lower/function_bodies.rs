@@ -40,6 +40,7 @@ impl Lowerer<'_> {
                             return;
                         };
                         let func_id = func.id;
+                        let first_helper = self.program.functions.len();
                         let mut ctx = FnCtx::new(module, None);
                         ctx.func = Some(func_id);
                         let (params, prologue) =
@@ -50,6 +51,11 @@ impl Lowerer<'_> {
                         let mut prologue = prologue;
                         prologue.extend(body);
                         core.body = prologue;
+                        // Closures and other functions synthesized while lowering
+                        // a macro are compile-time-only just like their parent.
+                        for helper in &mut self.program.functions[first_helper..] {
+                            helper.is_macro = true;
+                        }
                     }
                 }
                 AstDeclaration::Interface(interface) => {

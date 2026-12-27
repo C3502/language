@@ -384,11 +384,6 @@ impl Workspace {
                 SemanticModel::analyze_project_with_target(&path, &fs, target)
             };
             let deps = model_dependencies(&model);
-            let model = if tsp_ir::has_user_macros(&model) {
-                model.with_macro_body_types()
-            } else {
-                model
-            };
             self.target_models
                 .insert(key.clone(), CachedModel { model, deps });
         }
@@ -396,7 +391,7 @@ impl Workspace {
     }
 
     /// Returns the compiler's snapshots before and after macro expansion.
-    /// Authoring-only facts are not visible to diagnostics or expansion.
+    /// Both snapshots include checked macro bodies and interpolations.
     pub fn analysis_with_expanded(
         &mut self,
         uri: &str,
@@ -419,7 +414,6 @@ impl Workspace {
                 path.clone(),
                 CachedExpanded {
                     expanded,
-                    authoring: Default::default(),
                     quote_preview: Default::default(),
                     deps,
                 },
@@ -435,15 +429,8 @@ impl Workspace {
         self.analysis_with_expanded(uri)?;
         let model = &self.models.get(&path)?.model;
         let entry = self.expanded.get(&path)?;
-        let raw = if entry.expanded.is_some() {
-            entry
-                .authoring
-                .get_or_init(|| model.clone().with_macro_body_types())
-        } else {
-            model
-        };
         Some(EditorModels {
-            raw,
+            raw: model,
             expanded: entry.expanded.as_ref(),
             quote_preview: Some(&entry.quote_preview),
         })

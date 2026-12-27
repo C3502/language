@@ -59,12 +59,12 @@ fn expect_main_int(expanded: &ExpandedModel, expected: i64) {
 fn single_node_replacement_with_quote_and_spread() {
     let expanded = expand(
         r#"
-import { Node } from "std/ast"
+import { FunctionDeclaration, Node } from "std/ast"
 
-macro emit(fn: Node, value: Int, ...extra: String[]): Node {
+macro emit(fn: FunctionDeclaration, value: Int, ...extra: String[]): Node {
   const prefix = "function ";
   return quote {
-    ${prefix}${fn.name}(): Int { return ${value} }
+    ${prefix}${fn.getIdentifier()?.getName() ?? ""}(): Int { return ${value} }
     ${...extra}
   }
 }
@@ -95,11 +95,11 @@ function main(): Int {
 fn multi_node_array_splice_generates_helper_functions() {
     let expanded = expand(
         r#"
-import { Node } from "std/ast"
+import { FunctionDeclaration, Node } from "std/ast"
 
-macro helpers(fn: Node): Node[] {
+macro helpers(fn: FunctionDeclaration): Node[] {
   const prefix = "function ";
-  const stem = fn.name;
+  const stem = fn.getIdentifier()?.getName() ?? "";
   return [
     quote { ${prefix}${stem}A(): Int { return 20 } },
     quote { ${prefix}${stem}B(): Int { return 22 } }
@@ -157,23 +157,23 @@ function main(): Int {
 fn void_macro_mutates_identifier_in_place() {
     let expanded = expand(
         r#"
-import { Identifier, Node } from "std/ast"
+import { FunctionDeclaration, Identifier, Node } from "std/ast"
 
-macro renameByField(fn: Node): void {
-  fn.name = Identifier.create("fromField")
+macro replaceIdentifier(fn: FunctionDeclaration): void {
+  fn.setIdentifier(Identifier.create("replacementName"))
 }
 
-macro renameBySetter(fn: Node): void {
-  fn.name.setText("fromSetter")
+macro renameBySetter(fn: FunctionDeclaration): void {
+  fn.getIdentifier()?.setName("fromSetter")
 }
 
-macro renameThenQuote(fn: Node): Node {
-  fn.name.setText("quoted")
+macro renameThenQuote(fn: FunctionDeclaration): Node {
+  fn.getIdentifier()?.setName("quoted")
   const prefix = "function "
-  return quote { ${prefix}${fn.name}Copy(): Int { return 4 } }
+  return quote { ${prefix}${fn.getIdentifier()?.getName() ?? ""}Copy(): Int { return 4 } }
 }
 
-@renameByField
+@replaceIdentifier
 function first(): Int { return 11 }
 
 @renameBySetter
@@ -183,14 +183,17 @@ function second(): Int { return 31 }
 function third(): Int { return 0 }
 
 function main(): Int {
-  return fromField() + fromSetter() + quotedCopy()
+  return replacementName() + fromSetter() + quotedCopy()
 }
 "#,
     );
 
     let source = entry_source(&expanded);
-    assert!(!source.contains("@renameByField"), "{source}");
-    assert!(source.contains("function fromField(): Int"), "{source}");
+    assert!(!source.contains("@replaceIdentifier"), "{source}");
+    assert!(
+        source.contains("function replacementName(): Int"),
+        "{source}"
+    );
     assert!(source.contains("function fromSetter(): Int"), "{source}");
     assert!(source.contains("function quotedCopy(): Int"), "{source}");
     expect_main_int(&expanded, 46);
@@ -200,24 +203,24 @@ function main(): Int {
 fn multi_annotation_pipeline_and_nested_class_members() {
     let expanded = expand(
         r#"
-import { Identifier, Node } from "std/ast"
+import { FunctionDeclaration, Node } from "std/ast"
 
-macro outer(fn: Node): Node {
+macro outer(fn: FunctionDeclaration): Node {
   const prefix = "function "
-  return quote { ${prefix}${fn.name}Mid(): Int { return 1 } }
+  return quote { ${prefix}${fn.getIdentifier()?.getName() ?? ""}Mid(): Int { return 1 } }
 }
 
-macro inner(fn: Node): Node {
+macro inner(fn: FunctionDeclaration): Node {
   const prefix = "function "
-  return quote { ${prefix}${fn.name}Final(): Int { return 5 } }
+  return quote { ${prefix}${fn.getIdentifier()?.getName() ?? ""}Final(): Int { return 5 } }
 }
 
 @outer
 @inner
 function base(): Int { return 0 }
 
-macro renameMethod(member: Node): void {
-  member.name = Identifier.create("renamed")
+macro renameMethod(member: Node): Node {
+  return quote { renamed(): Int { return this.value } }
 }
 
 macro staticHelper(member: Node): Node {
@@ -257,15 +260,15 @@ function main(): Int {
 #[test]
 fn macro_context_target_and_diagnostic_reporting() {
     let source = r#"
-import { Diagnostic, DiagnosticSeverity, Node, useMacroContext } from "std/ast"
+import { FunctionDeclaration, Diagnostic, DiagnosticSeverity, Node, useMacroContext } from "std/ast"
 
-macro platformValue(fn: Node): Node {
+macro platformValue(fn: FunctionDeclaration): Node {
   useMacroContext().report(
     Diagnostic.create("macro warning", DiagnosticSeverity.Warning, "W042", fn)
   )
   const prefix = "function "
   const platform = useMacroContext().getPlatformTarget()
-  return quote { ${prefix}${fn.name}Value(): Int { return ${platform} } }
+  return quote { ${prefix}${fn.getIdentifier()?.getName() ?? ""}Value(): Int { return ${platform} } }
 }
 
 @platformValue
@@ -315,13 +318,13 @@ function main(): Int {
 fn infinite_macro_recursion_hits_depth_limit() {
     let expanded = expand(
         r#"
-import { Node } from "std/ast"
+import { FunctionDeclaration, Node } from "std/ast"
 
-macro loop(fn: Node): Node {
+macro loop(fn: FunctionDeclaration): Node {
   const prefix = "function "
   return quote {
     @loop
-    ${prefix}${fn.name}Again(): Int { return 1 }
+    ${prefix}${fn.getIdentifier()?.getName() ?? ""}Again(): Int { return 1 }
   }
 }
 
@@ -348,10 +351,10 @@ fn cross_module_macro_import() {
     fs::write(
         &macros_path,
         r#"
-import { Identifier, Node } from "std/ast"
+import { FunctionDeclaration, Identifier, Node } from "std/ast"
 
-export macro rename(fn: Node): void {
-  fn.name = Identifier.create("crossRenamed")
+export macro rename(fn: FunctionDeclaration): void {
+  fn.setIdentifier(Identifier.create("crossRenamed"))
 }
 "#,
     )
@@ -404,11 +407,11 @@ fn temporary_dir(label: &str) -> PathBuf {
 #[test]
 fn span_mappings_cover_shifted_and_macro_replaced_regions() {
     let source = "\
-import { Node } from \"std/ast\"
+import { FunctionDeclaration, Node } from \"std/ast\"
 
-macro duplicate(fn: Node): Node {
+macro duplicate(fn: FunctionDeclaration): Node {
   const prefix = \"function \"
-  return quote { ${prefix}${fn.name}(): Int { return 7 } }
+  return quote { ${prefix}${fn.getIdentifier()?.getName() ?? \"\"}(): Int { return 7 } }
 }
 
 const before: Int = 1

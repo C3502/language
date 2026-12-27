@@ -350,16 +350,16 @@ function generated(): Int { return 0; }
 function main(): Int { return generated(); }
 "#)
         .with("/project/macros.tsp", r#"
-import { Node } from "std/ast";
+import { FunctionDeclaration, Node } from "std/ast";
 import helper from "./dep";
 export { original as extra } from "./dep";
 import { original as renamed } from "./dep";
 type Value<T> = T;
 interface Shape { value: Int; }
 class C implements Shape { value: Int = 2; }
-export macro gen(f: Node): Node {
+export macro gen(f: FunctionDeclaration): Node {
   return quote {
-    function ${f.name}(): Int {
+    function ${f.getIdentifier()?.getName() ?? ""}(): Int {
       const value: Value<Int> = helper();
       const shape: Shape = new C();
       return value + shape.value + extra() + renamed();
@@ -462,14 +462,14 @@ fn quote_resolves_local_named_export_aliases_in_both_namespaces() {
         .with(
             "/project/macros.tsp",
             r#"
-import { Node } from "std/ast";
+import { FunctionDeclaration, Node } from "std/ast";
 const Secret: Int = 7;
 export { Secret as Ex };
 type Boxed<T> = T;
 export { Boxed as Wrap };
-export macro gen(f: Node): Node {
+export macro gen(f: FunctionDeclaration): Node {
   return quote {
-    function ${f.name}(): Int {
+    function ${f.getIdentifier()?.getName() ?? ""}(): Int {
       const n: Wrap<Int> = Ex;
       return n;
     }
@@ -496,12 +496,12 @@ fn match_pattern_scope_does_not_capture_tuple_labels_or_later_references() {
     let fs = MemoryFs::new().with(
         "/project/main.tsp",
         r#"
-import { Node } from "std/ast";
+import { FunctionDeclaration, Node } from "std/ast";
 const b: Int = 5;
 const first: Int = 99;
-macro gen(f: Node): Node {
+macro gen(f: FunctionDeclaration): Node {
   return quote {
-    function ${f.name}(): Int {
+    function ${f.getIdentifier()?.getName() ?? ""}(): Int {
       const flag: Boolean = true;
       const v = match (flag) {
         b if (b) => match (3) { (n: Int) => n + 1 },
@@ -541,10 +541,10 @@ fn sibling_quotes_share_private_module_bindings_without_capturing_the_caller() {
     let fs = MemoryFs::new().with(
         "/project/main.tsp",
         r#"
-import { Node } from "std/ast";
-macro gen(fn: Node): Node[] {
+import { FunctionDeclaration, Node } from "std/ast";
+macro gen(fn: FunctionDeclaration): Node[] {
   return [quote { const x: Int = 7; },
-          quote { function ${fn.name}(): Int { return x; } }];
+          quote { function ${fn.getIdentifier()?.getName() ?? ""}(): Int { return x; } }];
 }
 const x: Int = 5;
 @gen
@@ -560,7 +560,7 @@ fn sibling_quotes_isolate_private_types_and_declarations_and_preserve_spliced_na
     let fs = MemoryFs::new().with(
         "/project/main.tsp",
         r#"
-import { Identifier, Node } from "std/ast";
+import { FunctionDeclaration, Identifier, Node } from "std/ast";
 const value: Int = 99;
 const Item: Int = 99;
 class Box {}
@@ -569,10 +569,10 @@ type NumberAlias = String;
 enum Tag { Unrelated() }
 function read(): Int { return 99; }
 let offset: Int = 99;
-macro gen(f: Node): Node[] {
+macro gen(f: FunctionDeclaration): Node[] {
   const prefix = Identifier.create("compute", false);
   return [
-    quote { function ${prefix}${f.name}Value(): Int {
+    quote { function ${prefix}${f.getIdentifier()?.getName() ?? ""}Value(): Int {
       const value = Tag.Item(read(new Box()));
       return match (value) { Tag.Item(n) => n + offset };
     } },

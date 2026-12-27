@@ -691,34 +691,17 @@ function spread(items: String[]): QuoteExpression {
     );
 
     let fragment = eval_compile_time(&program, "fragment", vec![string("foo")]);
-    assert_eq!(
-        fragment.ast_meta().map(|meta| meta.kind),
-        Some("QuoteFragment".to_string())
-    );
-    let text = match fragment.get_field("text") {
-        Some(RuntimeValue::String(text)) => text,
-        other => panic!("expected a rendered quote fragment, got {other:?}"),
-    };
-    assert!(text.contains("function"), "{text}");
-    assert!(text.contains("foo"), "{text}");
+    assert!(fragment.get_field("text").is_none());
+    let text = fragment.ast_node().unwrap().render();
+    assert_eq!(text.trim(), "function foo(): Int");
 
     let body = eval_compile_time(&program, "body", vec![int(1)]);
-    assert_eq!(
-        body.ast_meta().map(|meta| meta.kind),
-        Some("QuoteFragment".to_string())
-    );
-    let body_text = match body.get_field("text") {
-        Some(RuntimeValue::String(text)) => text,
-        other => panic!("expected a rendered quote fragment, got {other:?}"),
-    };
+    let body_text = body.ast_node().unwrap().render();
     assert!(body_text.contains("return"), "{body_text}");
     assert!(body_text.contains('1'), "{body_text}");
 
     let nested = eval_compile_time(&program, "nested", vec![string("foo"), int(1)]);
-    assert_eq!(
-        nested.ast_meta().map(|meta| meta.kind),
-        Some("QuoteFragment".to_string())
-    );
+    assert!(nested.ast_node().unwrap().render().contains("foo"));
 
     let spread = eval_compile_time(
         &program,
@@ -729,12 +712,8 @@ function spread(items: String[]): QuoteExpression {
         ])],
     );
     assert_eq!(
-        spread.ast_meta().map(|meta| meta.kind),
-        Some("QuoteFragment".to_string())
-    );
-    assert_eq!(
-        spread.get_field("text"),
-        Some(string("const a = 1;\nconst b = 2;"))
+        spread.ast_node().unwrap().render().trim(),
+        "const a = 1;\nconst b = 2;"
     );
 }
 
@@ -754,8 +733,8 @@ function check(): String {
 }
 
 macro identCheck(): String {
-  const identifier = Identifier.create("foo").setText("baz");
-  return identifier.getText();
+  const identifier = Identifier.create("foo").setName("baz");
+  return identifier.getName();
 }
 "#,
     );

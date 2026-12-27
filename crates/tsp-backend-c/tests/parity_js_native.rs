@@ -1548,11 +1548,11 @@ main()
 fn macro_quote_codegen_js_native_parity() {
     let source = r#"
 import { Console } from "std/process"
-import { Node } from "std/ast"
+import { FunctionDeclaration, Node } from "std/ast"
 
-macro build(fn: Node, bonus: Int): Node[] {
+macro build(fn: FunctionDeclaration, bonus: Int): Node[] {
   const prefix = "function "
-  const stem = fn.name
+  const stem = fn.getIdentifier()?.getName() ?? ""
   return [
     quote { ${prefix}${stem}A(): Int { return ${bonus} } },
     quote { ${prefix}${stem}B(): Int { return 40 } }
@@ -1574,15 +1574,81 @@ main()
 }
 
 #[test]
+fn identifier_diagnostic_and_quote_agree_between_evaluator_js_and_native() {
+    let source = r#"
+import { Console } from "std/process"
+import { Diagnostic, DiagnosticSeverity, FunctionDeclaration, Identifier, Node, useMacroContext } from "std/ast"
+
+macro compileTimeOnly(fn: FunctionDeclaration): Node {
+  const name = Identifier.create(fn.getIdentifier()?.getName() ?? "").clone()
+  name.setName(name.getName() + "Value")
+  const makeReport = (): Diagnostic =>
+    Diagnostic.create("compile-time AST marker", DiagnosticSeverity.Warning, "W-WAVE1", fn)
+  useMacroContext().report(makeReport())
+  return quote { function ${name}(): Int { return 42 } }
+}
+
+@compileTimeOnly
+function seed(): Int { return 0 }
+
+function result(): Int { return seedValue() }
+Console.info(result().toString())
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    let expanded = tsp_ir::expand_model(&model);
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    let program = tsp_ir::lower_program(&expanded.model);
+    for name in ["compileTimeOnly", "$arrow"] {
+        assert!(
+            program
+                .functions
+                .iter()
+                .any(|function| { function.name.starts_with(name) && function.is_macro }),
+            "{name} must be marked compile-time only"
+        );
+    }
+    let evaluated = tsp_ir::eval_named(
+        &program,
+        "result",
+        vec![],
+        tsp_ir::EvalCapabilities::macro_runtime(),
+    )
+    .unwrap();
+    assert_eq!(evaluated, tsp_ir::RuntimeValue::Int(42));
+
+    let js = tsp_backend_js::compile_model(&model);
+    let native = compile_model_to_c(&model);
+    for (diagnostics, code) in [
+        (&js.diagnostics, &js.code),
+        (&native.diagnostics, &native.code),
+    ] {
+        assert!(!diagnostics.has_errors(), "{diagnostics:#?}");
+        let reports: Vec<_> = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code.as_deref() == Some("W-WAVE1"))
+            .collect();
+        assert_eq!(reports.len(), 1, "{diagnostics:#?}");
+        assert_eq!(reports[0].message, "compile-time AST marker");
+        assert_eq!(reports[0].severity, tsp_diagnostics::Severity::Warning);
+        assert!(code.contains("seedValue"));
+        assert!(!code.contains("compileTimeOnly") && !code.contains("compile-time AST marker"));
+    }
+    let output = run_js_native_parity(&model, "ast-contract-wave1");
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(output.stderr.is_empty(), "{}", output.stderr);
+    assert_eq!(output.stdout, format!("{}\n", evaluated.stringify()));
+}
+
+#[test]
 fn macro_context_platform_codegen_parity() {
     let source = r#"
 import { Console } from "std/process"
-import { Node, useMacroContext } from "std/ast"
+import { FunctionDeclaration, Node, useMacroContext } from "std/ast"
 
-macro platformValue(fn: Node): Node {
+macro platformValue(fn: FunctionDeclaration): Node {
   const prefix = "function "
   const platform = useMacroContext().getPlatformTarget()
-  return quote { ${prefix}${fn.name}Value(): Int { return ${platform} } }
+  return quote { ${prefix}${fn.getIdentifier()?.getName() ?? ""}Value(): Int { return ${platform} } }
 }
 
 @platformValue

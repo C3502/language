@@ -1,5 +1,6 @@
 //! Declaration checking, function bodies, and declaration symbol lookup.
 
+use tsp_diagnostics::Severity;
 use tsp_syntax::ast::{
     Declaration, FunctionDeclaration, Ident, NamespaceDeclaration, NamespaceItem, QualifiedName,
     Statement, StmtKind,
@@ -20,11 +21,11 @@ impl<'a> TypeChecker<'a> {
         match declaration.as_ref() {
             Declaration::Macro(mac) => {
                 if let Some(body) = &mac.body {
-                    let base_scope = self
-                        .declaration_symbol(&mac.name)
-                        .map_or(self.module_scope, |symbol| {
-                            self.symbol_binding_scope(symbol)
-                        });
+                    let symbol = self.declaration_symbol(&mac.name);
+                    let base_scope =
+                        symbol.map_or(self.module_scope, |id| self.symbol_binding_scope(id));
+                    let type_start = self.world.diagnostics.len();
+                    let check_start = self.result.diagnostics.len();
                     self.check_body(BodySpec {
                         type_params: &mac.type_params,
                         params: &mac.params,
@@ -38,6 +39,18 @@ impl<'a> TypeChecker<'a> {
                         is_generator: false,
                         declared_span: None,
                     });
+                    if let Some(symbol) = symbol {
+                        let has_body_errors = self
+                            .world
+                            .diagnostics
+                            .iter()
+                            .skip(type_start)
+                            .chain(self.result.diagnostics.iter().skip(check_start))
+                            .any(|diagnostic| diagnostic.severity == Severity::Error);
+                        if has_body_errors {
+                            self.result.invalid_macro_bodies.insert(symbol);
+                        }
+                    }
                 }
             }
             Declaration::Namespace(namespace) => {

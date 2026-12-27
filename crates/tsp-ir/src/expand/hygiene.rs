@@ -1,9 +1,8 @@
 //! Token-aware hygiene for macro quote fragments.
 //!
-//! Quote interpolation is wrapped by the evaluator with private-use markers so
-//! this pass can distinguish quote-authored syntax from caller syntax.  We
-//! parse the combined fragment, then rename only tokens that came entirely
-//! from the quote itself.
+//! The evaluator records raw quote ranges separately from rendered source so
+//! this pass can distinguish authored syntax from interpolated values. We
+//! parse the combined fragment, then rename only tokens from authored ranges.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
@@ -16,18 +15,7 @@ use tsp_syntax::ast::{
 };
 use tsp_syntax::{lex, parse, Keyword, TokenKind};
 
-use super::ast_bridge::RenderedText;
-
-pub(crate) const RAW_START: char = '\u{E000}';
-pub(crate) const RAW_END: char = '\u{E001}';
-pub(crate) const SPLICE_START: char = '\u{E002}';
-pub(crate) const SPLICE_END: char = '\u{E003}';
-
-struct Part {
-    start: usize,
-    end: usize,
-    raw: bool,
-}
+use crate::macro_ast::RenderedText;
 
 #[derive(Clone)]
 struct Binding {
@@ -56,36 +44,30 @@ pub(crate) fn hygienize(
     member_container: Option<&str>,
     rendered: &RenderedText,
 ) -> Hygienized {
-    let parts = split_parts(&rendered.text);
     let prefix = member_container.map_or_else(String::new, |kind| format!("{kind} __Quote {{\n"));
     let suffix = if member_container.is_some() {
         "\n}"
     } else {
         ""
     };
-    let mut analysis = prefix.clone();
-    let mut raw_ranges = Vec::new();
-    let mut origins = Vec::new();
-    for part in &parts {
-        let start = analysis.len() as u32;
-        analysis.push_str(&rendered.text[part.start..part.end]);
-        if part.raw {
-            raw_ranges.push((start, analysis.len() as u32));
-            if let Ok(index) = rendered
-                .origins
-                .binary_search_by_key(&(part.start as u32), |origin| origin.offset)
-            {
-                let origin = rendered.origins[index];
-                if origin.span.len() as usize == part.end - part.start {
-                    origins.push(crate::eval::value::RenderedOrigin {
-                        offset: start,
-                        ..origin
-                    });
-                }
-            }
-        }
-    }
+    let prefix_len = prefix.len() as u32;
+    let mut analysis = prefix;
+    analysis.push_str(&rendered.text);
     analysis.push_str(suffix);
+    let raw_ranges: Vec<_> = rendered
+        .raw_ranges
+        .iter()
+        .map(|(start, end)| (start + prefix_len, end + prefix_len))
+        .collect();
+    let origins: Vec<_> = rendered
+        .origins
+        .iter()
+        .copied()
+        .map(|mut origin| {
+            origin.offset += prefix_len;
+            origin
+        })
+        .collect();
 
     let tokens: Vec<_> = lex(SourceId(0), &analysis).tokens;
     let mut edits: HashMap<(u32, u32), String> = HashMap::new();
@@ -376,7 +358,7 @@ pub(crate) fn hygienize(
     }
 
     let mut edited = RenderedText::default();
-    let mut cursor = prefix.len() as u32;
+    let mut cursor = prefix_len;
     let end_of_payload = (analysis.len() - suffix.len()) as u32;
     let mut sorted: Vec<_> = edits.into_iter().collect();
     sorted.sort_by_key(|((start, _), _)| *start);
@@ -411,40 +393,6 @@ pub(crate) fn hygienize(
     }
 }
 
-fn split_parts(input: &str) -> Vec<Part> {
-    let mut out = Vec::new();
-    let mut index = 0usize;
-    while index < input.len() {
-        let ch = input[index..].chars().next().unwrap();
-        if matches!(ch, RAW_START | SPLICE_START) {
-            let raw = ch == RAW_START;
-            let close = if raw { RAW_END } else { SPLICE_END };
-            let start = index + ch.len_utf8();
-            let end = input[start..]
-                .find(close)
-                .map_or(input.len(), |offset| start + offset);
-            out.push(Part { start, end, raw });
-            index = end + close.len_utf8();
-        } else {
-            let start = index;
-            index += ch.len_utf8();
-            while index < input.len() {
-                let next = input[index..].chars().next().unwrap();
-                if next == RAW_START || next == SPLICE_START {
-                    break;
-                }
-                index += next.len_utf8();
-            }
-            out.push(Part {
-                start,
-                end: index,
-                raw: false,
-            });
-        }
-    }
-    out
-}
-
 fn is_ident(kind: TokenKind) -> bool {
     kind == TokenKind::Ident
 }
@@ -454,9 +402,10 @@ fn span_key(span: Span) -> (u32, u32) {
 }
 
 fn is_raw(span: Span, ranges: &[(u32, u32)]) -> bool {
+    let next = ranges.partition_point(|(_, end)| *end <= span.start);
     ranges
-        .iter()
-        .any(|(start, end)| span.start >= *start && span.end <= *end)
+        .get(next)
+        .is_some_and(|(start, end)| span.start >= *start && span.end <= *end)
 }
 
 fn binding_names<'a>(pattern: &'a BindingPattern, names: &mut Vec<&'a Ident>) {

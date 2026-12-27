@@ -25,9 +25,6 @@ impl Evaluator<'_> {
             ("Number" | "Int" | "Float", "MIN_SAFE_INTEGER") => {
                 Some(RuntimeValue::Int(-9_007_199_254_740_991))
             }
-            ("DiagnosticSeverity", "Info") => Some(RuntimeValue::Int(0)),
-            ("DiagnosticSeverity", "Error") => Some(RuntimeValue::Int(1)),
-            ("DiagnosticSeverity", "Warning") => Some(RuntimeValue::Int(2)),
             ("PlatformTarget", "Windows") => Some(RuntimeValue::Int(0)),
             ("PlatformTarget", "MacOS") => Some(RuntimeValue::Int(1)),
             ("PlatformTarget", "Linux") => Some(RuntimeValue::Int(2)),
@@ -53,12 +50,7 @@ impl Evaluator<'_> {
         name: &str,
         args: Vec<RuntimeValue>,
     ) -> EvalResult<RuntimeValue> {
-        if module == "std/ast"
-            && matches!(
-                name,
-                "__tsp_quote" | "__tsp_quote_spread" | "useMacroContext"
-            )
-        {
+        if module == "std/ast" {
             return self.call_std_ast_builtin(name, args);
         }
         if module == "std/math" {

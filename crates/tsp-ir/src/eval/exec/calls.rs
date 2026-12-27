@@ -3,6 +3,7 @@
 //! Input: the active evaluator state, a frame, and lowered Core IR nodes.
 //! Output: runtime values or structured evaluator signals for this responsibility.
 
+use super::macros::{ast_error, reject_ast_index};
 use super::*;
 use crate::eval::utf16::{utf16_code_unit_at, utf16_len};
 
@@ -15,16 +16,14 @@ impl Evaluator<'_> {
     ) -> EvalResult<RuntimeValue> {
         let function = self.eval_expr(frame, callee)?;
         let values = self.eval_args(frame, args)?;
-        // Quote provenance is editor metadata. Keep normal evaluation order
-        // and fuel accounting, including the evaluation of the callee.
-        if self.macro_host.is_some()
-            && matches!(
-                &callee.kind,
-                CoreExprKind::StdBuiltin { module, name }
-                    if module == "std/ast" && name == "__tsp_quote"
-            )
-        {
-            return Ok(self.quote_fragment(&values, args));
+        // Keep normal evaluation order and fuel accounting while making the
+        // original operand spans available to the quote constructor.
+        if matches!(
+            &callee.kind,
+            CoreExprKind::StdBuiltin { module, name }
+                if module == "std/ast" && name == "__tsp_quote"
+        ) {
+            return Ok(Self::quote_fragment(&values, args));
         }
         let args = values;
         match function {
@@ -124,6 +123,12 @@ impl Evaluator<'_> {
         if let Some(InternalState::Super { receiver, class }) = receiver.internal_state() {
             return self.call_instance_method(receiver, method, args, class);
         }
+        if let Some(node) = receiver.ast_handle() {
+            return node
+                .borrow_mut()
+                .call(&receiver, method, &args)
+                .map_err(ast_error);
+        }
         if let RuntimeValue::Object(handle) = &receiver {
             if receiver.is_class_ref() {
                 let class = handle.borrow().class.ok_or_else(|| {
@@ -138,10 +143,8 @@ impl Evaluator<'_> {
             }
             match receiver.internal_state() {
                 Some(InternalState::Builtin { module, name, .. }) => {
-                    if module == "std/ast"
-                        && matches!(name.as_str(), "Diagnostic" | "Identifier" | "MacroContext")
-                    {
-                        return self.call_std_ast_method(&receiver, &name, method, args);
+                    if module == "std/ast" {
+                        return self.call_std_ast_method(&name, method, &args);
                     }
                     return self.call_builtin_method(&module, &name, method, args);
                 }
@@ -294,6 +297,12 @@ impl Evaluator<'_> {
             return Ok(RuntimeValue::Undefined);
         }
         if let RuntimeValue::Object(handle) = &receiver {
+            if let Some(node) = receiver.ast_handle() {
+                return node
+                    .borrow()
+                    .get_member(&receiver, member)
+                    .map_err(ast_error);
+            }
             if receiver.is_class_ref() {
                 let class = handle.borrow().class;
                 if let Some(class) = class {
@@ -304,6 +313,9 @@ impl Evaluator<'_> {
             } else {
                 match receiver.internal_state() {
                     Some(InternalState::Builtin { module, name, .. }) => {
+                        if module == "std/ast" {
+                            return self.get_std_ast_member(&receiver, &name, member);
+                        }
                         if let Some(value) = self.builtin_constant(&module, &name, member) {
                             return Ok(value);
                         }
@@ -358,6 +370,7 @@ impl Evaluator<'_> {
             return Ok(RuntimeValue::Undefined);
         }
         let index = self.eval_expr(frame, index)?;
+        reject_ast_index(&receiver)?;
         match (&receiver, &index) {
             (RuntimeValue::Array(items), RuntimeValue::Int(index))
             | (RuntimeValue::Tuple(items), RuntimeValue::Int(index)) => {

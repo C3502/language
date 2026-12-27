@@ -142,18 +142,6 @@ impl SemanticModel {
         }
     }
 
-    /// Adds inferred macro-body and quote-interpolation facts to an editor
-    /// snapshot. Keep the original snapshot for lowering/evaluation: macro
-    /// execution has its own dispatch and diagnostic semantics.
-    pub fn with_macro_body_types(mut self) -> Self {
-        self.checked = crate::check::TypeChecker::new(&self.analysis, &mut self.world)
-            .check_macro_bodies(self.checked);
-        // Type indexes already built for the compiler snapshot must not be
-        // reused by the authoring view (or vice versa).
-        self.query_cache = Arc::new(Mutex::new(HashMap::new()));
-        self
-    }
-
     /// Every diagnostic from loading, names, types, and control flow, in pass
     /// order.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
@@ -200,6 +188,14 @@ impl SemanticModel {
     /// Expression and binding types produced by the checker.
     pub fn checked(&self) -> &TypeCheckResult {
         &self.checked
+    }
+
+    /// Whether type checking rejected this macro's executable body.
+    ///
+    /// An unrelated error in pre-expansion runtime code does not block a
+    /// macro: valid expansion can supply names missing from the raw model.
+    pub fn has_macro_body_errors(&self, symbol: SymbolId) -> bool {
+        self.checked.invalid_macro_bodies.contains(&symbol)
     }
 
     /// Control-flow analysis result.

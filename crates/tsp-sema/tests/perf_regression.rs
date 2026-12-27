@@ -4,8 +4,9 @@
 //! so that cache regressions, linear position scans, and quadratic overload or
 //! enum handling fail loudly instead of silently slowing the compiler down.
 
-use std::fs;
-use std::path::PathBuf;
+#[path = "../../../tools/test_support/showcase.rs"]
+mod showcase;
+
 use std::time::{Duration, Instant};
 
 use tsp_sema::{
@@ -13,9 +14,7 @@ use tsp_sema::{
 };
 
 fn hello_source() -> (String, String) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.tsp");
-    let text = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+    let (path, text) = showcase::strict_hello();
     (path.to_string_lossy().into_owned(), text)
 }
 

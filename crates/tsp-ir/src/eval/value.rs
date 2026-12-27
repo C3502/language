@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use crate::eval::collection::{MapState, SetState};
 use crate::ir::{ClassId, EnumId, FuncId};
+use crate::macro_ast::{AstHandle, AstNode};
 
 /// Internal metadata attached to a runtime object.
 ///
@@ -29,11 +30,9 @@ pub enum InternalState {
         module: String,
         /// Builtin type/namespace name.
         name: String,
-        /// Optional AST metadata for `std/ast` helper objects.
-        ast: Option<AstMeta>,
     },
-    /// Bridged AST value without builtin methods.
-    Ast(AstMeta),
+    /// Shared compile-time AST value (`std/ast`).
+    Ast(AstHandle),
     /// Class reference with lazily evaluated static field values.
     ClassRef {
         /// Cached static field values keyed by static field name.
@@ -58,54 +57,7 @@ pub enum InternalState {
     /// Hash-indexed ordered set state.
     Set(SetState),
     /// Marker for macro quote spread objects.
-    QuoteSpread,
-}
-
-/// Metadata retained for bridged AST objects used by compile-time macros.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AstMeta {
-    /// Source AST node kind (for example `Identifier` or `SourceFile`).
-    pub kind: String,
-    /// Source file identifier for the node's original span.
-    pub span_source: Option<u32>,
-    /// Source byte offset where the node starts.
-    pub span_start: Option<u32>,
-    /// Source byte offset where the node ends.
-    pub span_end: Option<u32>,
-    /// Original identifier spelling before macro mutation.
-    pub original_name: Option<String>,
-    /// Relative byte offset of the identifier spelling inside `text`.
-    pub name_rel_start: Option<u32>,
-    /// End relative byte offset of the identifier spelling inside `text`.
-    pub name_rel_end: Option<u32>,
-    /// Byte-for-byte copies of raw quote parts in the value's `text` field.
-    pub(crate) rendered_origins: Vec<RenderedOrigin>,
-}
-
-/// A byte-for-byte copy of source text at an offset in a rendered fragment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RenderedOrigin {
-    pub offset: u32,
-    pub span: tsp_diagnostics::Span,
-}
-
-impl RenderedOrigin {
-    /// Keeps only the part copied by an edit and translates its output offset.
-    pub(crate) fn copy(self, start: u32, end: u32, dest: u32) -> Option<Self> {
-        let from = start.max(self.offset);
-        let to = end.min(self.offset + self.span.len());
-        (from < to).then(|| {
-            let origin_start = self.span.start + (from - self.offset);
-            Self {
-                offset: dest + (from - start),
-                span: tsp_diagnostics::Span::new(
-                    self.span.source,
-                    origin_start,
-                    origin_start + (to - from),
-                ),
-            }
-        })
-    }
+    QuoteSpread(Box<RuntimeValue>),
 }
 
 /// Mutable heap object used by classes, builtins, and iterators.
@@ -255,20 +207,22 @@ impl RuntimeValue {
 
     /// Creates a standard-library builtin object.
     pub fn builtin(module: &str, name: &str) -> Self {
-        Self::builtin_with_ast(module, name, None)
-    }
-
-    /// Creates a standard-library builtin object with optional AST metadata.
-    pub fn builtin_with_ast(module: &str, name: &str, ast: Option<AstMeta>) -> Self {
-        let object = RuntimeObject::with_internal(
+        Self::with_internal(
             None,
             InternalState::Builtin {
-                module: module.to_string(),
-                name: name.to_string(),
-                ast,
+                module: module.into(),
+                name: name.into(),
             },
-        );
-        Self::Object(Rc::new(RefCell::new(object)))
+        )
+    }
+
+    /// Wraps a fresh AST value in a shared runtime handle.
+    pub fn ast(node: AstNode) -> Self {
+        Self::from_ast_handle(Rc::new(RefCell::new(node)))
+    }
+
+    pub(crate) fn from_ast_handle(node: AstHandle) -> Self {
+        Self::with_internal(None, InternalState::Ast(node))
     }
 
     /// Creates a user-visible object carrying typed internal state.
@@ -297,18 +251,23 @@ impl RuntimeValue {
         }
     }
 
-    /// Returns AST metadata attached to this value, when present.
-    pub fn ast_meta(&self) -> Option<AstMeta> {
-        match self {
-            Self::Object(object) => match &object.borrow().internal {
-                InternalState::Ast(meta)
-                | InternalState::Builtin {
-                    ast: Some(meta), ..
-                } => Some(meta.clone()),
-                _ => None,
-            },
-            _ => None,
+    /// Returns the shared AST handle, if this is a compile-time AST value.
+    pub fn ast_handle(&self) -> Option<AstHandle> {
+        if let Self::Object(object) = self {
+            if let InternalState::Ast(node) = &object.borrow().internal {
+                return Some(Rc::clone(node));
+            }
         }
+        None
+    }
+
+    /// Returns a snapshot of this value when it is a compile-time AST node.
+    ///
+    /// Reads use a snapshot so callers do not retain a `RefCell` borrow while
+    /// invoking node operations. Use [`Self::ast_handle`] when mutation must be
+    /// shared with aliases.
+    pub fn ast_node(&self) -> Option<AstNode> {
+        self.ast_handle().map(|node| node.borrow().clone())
     }
 
     /// Returns the shared object handle when this is an object value.

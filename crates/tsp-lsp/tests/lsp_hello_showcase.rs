@@ -1,36 +1,24 @@
-//! End-to-end showcase tests driven by the real `examples/hello.tsp` file.
+//! End-to-end tests using an in-memory strict AST version of `hello.tsp`.
 //!
 //! The suite exercises diagnostics, semantic tokens, hover, definition,
 //! references, completion, and signature help against the repository's
 //! standard library.
 
 mod common;
-
-use std::path::PathBuf;
+#[path = "../../../tools/test_support/showcase.rs"]
+mod showcase;
 
 use serde_json::{json, Value};
 use tsp_lsp::LspServer;
 
 use common::{
     assert_token, completion_labels, definition, hover, line_of, open, position_at, position_in,
-    repo_root, repo_stdlib, request, semantic_tokens, tokens_on_line,
+    repo_stdlib, request, semantic_tokens, tokens_on_line,
 };
 
-fn hello_path() -> PathBuf {
-    std::fs::canonicalize(repo_root().join("examples/hello.tsp")).expect("canonical hello.tsp")
-}
-
-fn hello_uri() -> String {
-    format!("file://{}", hello_path().display())
-}
-
-fn hello_source() -> String {
-    std::fs::read_to_string(hello_path()).expect("read hello.tsp")
-}
-
 fn server_with_hello() -> (LspServer, String, String) {
-    let text = hello_source();
-    let uri = hello_uri();
+    let (path, text) = showcase::strict_hello();
+    let uri = format!("file://{}", path.display());
     let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
     let capabilities = common::initialize_with_options(&mut server, json!({ "platform": "macos" }));
     assert_eq!(
@@ -294,7 +282,7 @@ fn hello_hover_definition_and_references_cover_macros_and_inheritance() {
         .as_str()
         .expect("macro hover markdown");
     assert!(
-        macro_text.contains("macro definePlatformValue(fn: Node, seed: Int): Node"),
+        macro_text.contains("macro definePlatformValue(fn: FunctionDeclaration, seed: Int): Node"),
         "unexpected macro hover: {macro_text}"
     );
     let macro_definition = definition(&mut server, &uri, macro_call);
@@ -371,12 +359,19 @@ fn hello_completion_and_signature_help_cover_macros_and_generated_symbols() {
             "missing `{expected}` in @ completion: {at_labels:?}"
         );
     }
-    for unimported in ["Architecture", "Evaluation"] {
-        assert!(
-            !at_labels.iter().any(|label| label == unimported),
-            "unimported built-in `{unimported}` must not appear in @ completion: {at_labels:?}"
-        );
-    }
+    let architecture_imported = text.lines().any(|line| {
+        line.starts_with("import ")
+            && line.ends_with(" from \"std\"")
+            && line
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .any(|word| word == "Architecture")
+    });
+    assert_eq!(
+        at_labels.iter().any(|label| label == "Architecture"),
+        architecture_imported,
+        "Architecture should be suggested only if imported: {at_labels:?}"
+    );
+    assert!(!at_labels.iter().any(|label| label == "Evaluation"));
 
     let prefix_offset = text
         .find("@Platform(PlatformTarget.MacOS)")

@@ -5,8 +5,9 @@
 //! latency-sensitive LSP requests and enforces generous upper bounds.
 
 mod common;
+#[path = "../../../tools/test_support/showcase.rs"]
+mod showcase;
 
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -15,8 +16,8 @@ use tsp_lsp::position::{path_to_uri, LineIndex};
 use tsp_lsp::LspServer;
 
 use common::{
-    completion_labels, definition, hover, initialize, open, position_at, position_in, repo_root,
-    repo_stdlib, request,
+    completion_labels, definition, hover, initialize, open, position_at, position_in, repo_stdlib,
+    request,
 };
 
 static PERF_LOCK: Mutex<()> = Mutex::new(());
@@ -115,17 +116,13 @@ fn did_change(server: &mut LspServer, uri: &str, version: u32, text: &str) -> Ve
         .expect("publishDiagnostics after didChange")
 }
 
-fn hello_path() -> PathBuf {
-    std::fs::canonicalize(repo_root().join("examples/hello.tsp")).expect("canonical hello.tsp")
-}
-
 #[test]
 fn hello_showcase_lsp_latency() {
     let _guard = PERF_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     warmup_stdlib();
 
-    let text = std::fs::read_to_string(hello_path()).expect("read hello.tsp");
-    let uri = format!("file://{}", hello_path().display());
+    let (path, text) = showcase::strict_hello();
+    let uri = format!("file://{}", path.display());
     let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
     initialize(&mut server);
 

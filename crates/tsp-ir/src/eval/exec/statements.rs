@@ -3,7 +3,9 @@
 //! Input: the active evaluator state, a frame, and lowered Core IR nodes.
 //! Output: runtime values or structured evaluator signals for this responsibility.
 
+use super::macros::{ast_error, reject_ast_index};
 use super::*;
+use crate::macro_ast::AstError;
 
 impl Evaluator<'_> {
     // ------------------------------------------------------------------
@@ -171,6 +173,20 @@ impl Evaluator<'_> {
             }
             CoreTarget::Member { object, member } => {
                 let receiver = self.eval_expr(frame, object)?;
+                if let Some(node) = receiver.ast_handle() {
+                    return node
+                        .borrow_mut()
+                        .set_member(member, value)
+                        .map_err(ast_error);
+                }
+                if let Some(InternalState::Builtin { module, name }) = receiver.internal_state() {
+                    if module == "std/ast" {
+                        return Err(ast_error(AstError::invalid(
+                            format!("{name}.{member}"),
+                            "not a writable property",
+                        )));
+                    }
+                }
                 let (receiver, start) = match receiver.internal_state() {
                     Some(InternalState::Super { receiver, class }) => (receiver, class),
                     _ => {
@@ -201,6 +217,7 @@ impl Evaluator<'_> {
             CoreTarget::Index { object, index } => {
                 let receiver = self.eval_expr(frame, object)?;
                 let key = self.eval_expr(frame, index)?;
+                reject_ast_index(&receiver)?;
                 match (&receiver, &key) {
                     (RuntimeValue::Object(handle), RuntimeValue::String(name)) => {
                         handle.borrow_mut().set(name.clone(), value);

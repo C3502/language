@@ -18,7 +18,6 @@ pub(super) struct CachedModel {
 /// A cached expanded model together with its module dependency closure.
 pub(super) struct CachedExpanded {
     pub(super) expanded: Option<ExpandedModel>,
-    pub(super) authoring: OnceLock<SemanticModel>,
     pub(super) quote_preview: OnceLock<Option<QuotePreview>>,
     pub(super) deps: HashSet<String>,
 }
