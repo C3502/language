@@ -214,6 +214,73 @@ macro literals(node: Node): Node {
 }
 
 #[test]
+fn type_node_factories_and_members_complete_and_resolve_to_std_ast() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/types.tsp";
+    let text = r#"import { ArrayType, Identifier, Node, TypeReference, UnionType } from "std/ast"
+macro types(node: Node): Node {
+  const element = TypeReference.create(Identifier.create("Int"))
+  const union = UnionType.create([element])
+  const array = ArrayType.create(union)
+  const current = array.getElementType()
+  array.setElementType(current)
+  const readonly = array.isReadonly
+  return node
+}
+"#;
+    clean_open(&mut server, uri, text);
+    for owner in ["TypeReference.", "UnionType.", "ArrayType."] {
+        let offset = text.find(owner).unwrap() + owner.len();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == "create"),
+            "{owner}: {labels:?}"
+        );
+    }
+    let field_offset = text.find("array.isReadonly").unwrap() + "array.".len();
+    let labels = completion_labels(
+        &mut server,
+        uri,
+        position_at(text, text.find("array.").unwrap() + "array.".len()),
+    );
+    assert!(labels.iter().any(|label| label == "getElementType"));
+    assert!(labels.iter().any(|label| label == "setElementType"));
+    assert!(labels.iter().any(|label| label == "isReadonly"));
+    let tooltip = hover(&mut server, uri, position_at(text, field_offset + 1));
+    assert_eq!(
+        tooltip["range"],
+        range(text, field_offset, "isReadonly".len())
+    );
+    assert!(
+        tooltip["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("ArrayType.isReadonly"),
+        "{tooltip}"
+    );
+    let declaration = std::fs::read_to_string(repo_stdlib().join("std/ast.d.tsp")).unwrap();
+    for context in ["array.getElementType", "array.setElementType"] {
+        let member = context.split_once('.').unwrap().1;
+        let offset = text.find(context).unwrap() + "array.".len();
+        let target = definition(&mut server, uri, position_at(text, offset + 1));
+        assert_eq!(
+            target["uri"],
+            path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false)
+        );
+        let line = target["range"]["start"]["line"].as_u64().unwrap() as usize;
+        assert!(
+            declaration
+                .lines()
+                .nth(line)
+                .unwrap()
+                .trim_start()
+                .starts_with(&format!("{member}(")),
+            "{context}: {target}"
+        );
+    }
+}
+
+#[test]
 fn invalid_raw_quote_is_diagnosed_only_when_expanded() {
     let mut server = server_with_stdlib();
     let raw = r#"import type { Node } from "std/ast"

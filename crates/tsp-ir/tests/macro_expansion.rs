@@ -147,6 +147,56 @@ function main(): Int { return 0 }
 }
 
 #[test]
+fn type_nodes_construct_render_and_splice_nested_types() {
+    let expanded = expand(
+        r#"
+import {
+  ArrayType,
+  FunctionDeclaration,
+  Identifier,
+  LiteralType,
+  Node,
+  TypeReference,
+  UnionType
+} from "std/ast"
+
+type Box<T> = readonly T[]
+
+macro emitTypes(fn: FunctionDeclaration): Node {
+  const intType = TypeReference.create(Identifier.create("Int"))
+  const box = TypeReference.create(Identifier.create("Box"), [intType])
+  const payload = UnionType.create([TypeReference.create(Identifier.create("Int")), LiteralType.create("missing")])
+  const values = ArrayType.create(TypeReference.create(Identifier.create("Int")))
+  return quote {
+    type Wrapped = ${box}
+    type Payload = ${payload}
+    function read(items: ${values}): Payload {
+      if (items.length === 0) {
+        return "missing"
+      }
+      return items[0]
+    }
+    function ${fn.getIdentifier()?.getName() ?? "main"}(): Int {
+      const value: Payload = read([42])
+      return value === 42 ? 42 : 0
+    }
+  }
+}
+
+@emitTypes
+function main(): Int { return 0 }
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(source.contains("Wrapped = Box<Int>"), "{source}");
+    assert!(source.contains("Payload = Int | \"missing\""), "{source}");
+    assert!(source.contains("read("), "{source}");
+    assert!(source.contains(": Int[]):"), "{source}");
+    expect_main_int(&expanded, 42);
+}
+
+#[test]
 fn multi_node_array_splice_generates_helper_functions() {
     let expanded = expand(
         r#"

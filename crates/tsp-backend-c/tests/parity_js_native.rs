@@ -1574,6 +1574,61 @@ main()
 }
 
 #[test]
+fn type_node_factories_and_rendering_js_native_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import {
+  ArrayType,
+  FunctionDeclaration,
+  Identifier,
+  LiteralType,
+  Node,
+  TypeReference,
+  UnionType
+} from "std/ast"
+
+type Box<T> = readonly T[]
+
+macro build(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? ""
+  const intType = TypeReference.create(Identifier.create("Int"))
+  const box = TypeReference.create(Identifier.create("Box"), [intType])
+  const payload = UnionType.create([
+    TypeReference.create(Identifier.create("Int")),
+    LiteralType.create("missing")
+  ])
+  const values = ArrayType.create(TypeReference.create(Identifier.create("Int")))
+  return quote {
+    type Wrapped = ${box}
+    type Payload = ${payload}
+    function read(items: ${values}): Payload {
+      if (items.length === 0) {
+        return "missing"
+      }
+      return items[0]
+    }
+    function ${name}Result(): Int {
+      const value: Payload = read([42])
+      return value === 42 ? 42 : 0
+    }
+  }
+}
+
+@build
+function seed(): Int { return 0 }
+
+function main(): void {
+  Console.info(seedResult().toString())
+}
+
+main()
+"#;
+
+    let stdout = parity_stdout(source, "macro-type-nodes");
+    assert_eq!(stdout, "42\n");
+}
+
+#[test]
 fn primitive_literals_and_enums_agree_between_macro_evaluator_js_and_native() {
     let source = r#"
 import { Console } from "std/process"

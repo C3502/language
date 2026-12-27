@@ -1,5 +1,17 @@
 //! Executable inventory and per-interface tests for the Wave 1 AST contract.
 
+macro_rules! assert_runtime_eq {
+    ($actual:expr, $expected:expr $(,)?) => {{
+        let actual = $actual;
+        let expected: Result<tsp_ir::RuntimeValue, tsp_ir::macro_ast::AstError> = Ok($expected);
+        match (actual, expected) {
+            (Ok(actual), Ok(expected)) => $crate::assert_runtime_value_eq(&actual, &expected),
+            (Err(actual), Err(expected)) => assert_eq!(actual, expected),
+            (actual, expected) => panic!("runtime values differ: {actual:?} != {expected:?}"),
+        }
+    }};
+}
+
 #[path = "ast_contract/nodes/mod.rs"]
 mod nodes;
 
@@ -16,6 +28,26 @@ use tsp_syntax::ast::{Declaration, ModuleItem, NamespaceItem, Statement, StmtKin
 
 const DECLARATIONS: &str = include_str!("../../../stdlib/std/ast.d.tsp");
 
+fn assert_runtime_value_eq(actual: &RuntimeValue, expected: &RuntimeValue) {
+    if let (Some(actual), Some(expected)) = (actual.ast_handle(), expected.ast_handle()) {
+        assert!(
+            std::rc::Rc::ptr_eq(&actual, &expected),
+            "AST handles differ: {actual:?} != {expected:?}"
+        );
+        return;
+    }
+    if let (Some(actual), Some(expected)) = (actual.as_sequence(), expected.as_sequence()) {
+        let actual = actual.borrow();
+        let expected = expected.borrow();
+        assert_eq!(actual.len(), expected.len(), "sequence lengths differ");
+        for (actual, expected) in actual.iter().zip(expected.iter()) {
+            assert_runtime_value_eq(actual, expected);
+        }
+        return;
+    }
+    assert_eq!(actual, expected);
+}
+
 fn manifest() -> &'static Value {
     static MANIFEST: OnceLock<Value> = OnceLock::new();
     MANIFEST.get_or_init(|| serde_json::from_str(CONTRACT_MANIFEST).unwrap())
@@ -31,6 +63,68 @@ fn call_node(
         .unwrap()
         .borrow_mut()
         .call(receiver, method, args)
+}
+
+fn make_node(owner: &str, args: &[RuntimeValue]) -> RuntimeValue {
+    make_result(owner, args).unwrap_or_else(|error| panic!("{owner}.create failed: {error:?}"))
+}
+
+fn make_result(owner: &str, args: &[RuntimeValue]) -> Result<RuntimeValue, AstError> {
+    AstFactoryContext::default().create(owner, args)
+}
+
+fn get_property(node: &RuntimeValue, property: &str) -> Result<RuntimeValue, AstError> {
+    let handle = node.ast_handle().unwrap();
+    let borrowed = handle.borrow();
+    borrowed.get_member(node, property)
+}
+
+fn set_property(node: &RuntimeValue, property: &str, value: RuntimeValue) -> Result<(), AstError> {
+    node.ast_handle()
+        .unwrap()
+        .borrow_mut()
+        .set_member(property, value)
+}
+
+fn assert_invalid<T: std::fmt::Debug>(result: Result<T, AstError>, operation: &str) {
+    assert!(
+        matches!(
+            result,
+            Err(AstError::InvalidAstOperation { operation: ref actual, .. }) if actual == operation
+        ),
+        "expected invalid {operation}, got {result:?}"
+    );
+}
+
+fn assert_undeclared<T: std::fmt::Debug>(result: Result<T, AstError>, kind: &str, member: &str) {
+    assert!(
+        matches!(
+            result,
+            Err(AstError::UndeclaredMember {
+                kind: ref actual_kind,
+                member: ref actual_member,
+            }) if actual_kind == kind && actual_member == member
+        ),
+        "expected undeclared {kind}.{member}, got {result:?}"
+    );
+}
+
+fn identifier(name: &str) -> RuntimeValue {
+    make_node("Identifier", &[RuntimeValue::String(name.into())])
+}
+
+fn keyword_type(kind: i64) -> RuntimeValue {
+    make_node("KeywordType", &[RuntimeValue::Int(kind)])
+}
+
+fn literal_type(value: RuntimeValue) -> RuntimeValue {
+    make_node("LiteralType", &[value])
+}
+
+fn type_reference(name: &str, arguments: &[RuntimeValue]) -> RuntimeValue {
+    let target = identifier(name);
+    let flat = RuntimeValue::array(arguments.to_vec());
+    make_node("TypeReference", &[target, flat])
 }
 
 fn bridged_node(kind: AstNodeKind, text: &str, start: u32, end: u32) -> RuntimeValue {

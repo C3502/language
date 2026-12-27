@@ -483,14 +483,14 @@
           "kind": "method",
           "signature": "getLeft(): ReadonlyIdentifier | ReadonlyQualifiedName",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getRight",
           "kind": "method",
           "signature": "getRight(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -542,28 +542,28 @@
           "kind": "method",
           "signature": "getLeft(): Identifier | QualifiedName",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setLeft",
           "kind": "method",
           "signature": "setLeft(left: Identifier | QualifiedName): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getRight",
           "kind": "method",
           "signature": "getRight(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setRight",
           "kind": "method",
           "signature": "setRight(right: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -597,7 +597,7 @@
           "kind": "method",
           "signature": "getLeft(): ReadonlyIdentifier | ReadonlyQualifiedName",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyQualifiedName",
@@ -605,7 +605,7 @@
           "kind": "method",
           "signature": "getRight(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Cloneable",
@@ -644,7 +644,7 @@
       "factory": {
         "operation": "QualifiedName.create",
         "signature": "export function create(left: Identifier | QualifiedName, right: Identifier): QualifiedName",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -17957,14 +17957,14 @@
           "kind": "method",
           "signature": "getTarget(): ReadonlyIdentifier | ReadonlyQualifiedName",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeArguments",
           "kind": "property",
           "signature": "readonly typeArguments: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18016,21 +18016,21 @@
           "kind": "method",
           "signature": "getTarget(): Identifier | QualifiedName",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setTarget",
           "kind": "method",
           "signature": "setTarget(target: Identifier | QualifiedName): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeArguments",
           "kind": "property",
           "signature": "readonly typeArguments: TypeNode[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18040,7 +18040,7 @@
           "kind": "method",
           "signature": "getTarget(): ReadonlyIdentifier | ReadonlyQualifiedName",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypeReference",
@@ -18048,7 +18048,7 @@
           "kind": "property",
           "signature": "readonly typeArguments: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -18111,7 +18111,7 @@
       "factory": {
         "operation": "TypeReference.create",
         "signature": "export function create(target: Identifier | QualifiedName, typeArguments?: TypeNode[]): TypeReference",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -18125,7 +18125,7 @@
           "kind": "property",
           "signature": "readonly types: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18177,7 +18177,7 @@
           "kind": "property",
           "signature": "readonly types: TypeNode[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18187,7 +18187,7 @@
           "kind": "property",
           "signature": "readonly types: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -18250,7 +18250,7 @@
       "factory": {
         "operation": "UnionType.create",
         "signature": "export function create(types?: TypeNode[]): UnionType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -18264,7 +18264,7 @@
           "kind": "property",
           "signature": "readonly types: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18316,7 +18316,7 @@
           "kind": "property",
           "signature": "readonly types: TypeNode[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18326,7 +18326,7 @@
           "kind": "property",
           "signature": "readonly types: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -18389,7 +18389,7 @@
       "factory": {
         "operation": "IntersectionType.create",
         "signature": "export function create(types?: TypeNode[]): IntersectionType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -18403,14 +18403,14 @@
           "kind": "property",
           "signature": "readonly isReadonly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getElementType",
           "kind": "method",
           "signature": "getElementType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18462,21 +18462,21 @@
           "kind": "property",
           "signature": "isReadonly: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getElementType",
           "kind": "method",
           "signature": "getElementType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setElementType",
           "kind": "method",
           "signature": "setElementType(elementType: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18486,7 +18486,7 @@
           "kind": "property",
           "signature": "readonly isReadonly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyArrayType",
@@ -18494,7 +18494,7 @@
           "kind": "method",
           "signature": "getElementType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -18557,7 +18557,7 @@
       "factory": {
         "operation": "ArrayType.create",
         "signature": "export function create(elementType: TypeNode, isReadonly?: Boolean): ArrayType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -18571,28 +18571,28 @@
           "kind": "method",
           "signature": "getIdentifier(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getType",
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isOptional",
           "kind": "property",
           "signature": "readonly isOptional: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isRest",
           "kind": "property",
           "signature": "readonly isRest: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18644,42 +18644,42 @@
           "kind": "method",
           "signature": "getIdentifier(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getType",
           "kind": "method",
           "signature": "getType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setType",
           "kind": "method",
           "signature": "setType(typeNode: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isOptional",
           "kind": "property",
           "signature": "isOptional: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isRest",
           "kind": "property",
           "signature": "isRest: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18713,7 +18713,7 @@
           "kind": "method",
           "signature": "getIdentifier(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTupleElement",
@@ -18721,7 +18721,7 @@
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTupleElement",
@@ -18729,7 +18729,7 @@
           "kind": "property",
           "signature": "readonly isOptional: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTupleElement",
@@ -18737,7 +18737,7 @@
           "kind": "property",
           "signature": "readonly isRest: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Cloneable",
@@ -18776,7 +18776,7 @@
       "factory": {
         "operation": "TupleElement.create",
         "signature": "export function create(typeNode: TypeNode, isOptional?: Boolean, isRest?: Boolean): TupleElement",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -18790,14 +18790,14 @@
           "kind": "property",
           "signature": "readonly isReadonly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "elements",
           "kind": "property",
           "signature": "readonly elements: ReadonlyArray<ReadonlyTupleElement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18849,14 +18849,14 @@
           "kind": "property",
           "signature": "isReadonly: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "elements",
           "kind": "property",
           "signature": "readonly elements: TupleElement[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -18866,7 +18866,7 @@
           "kind": "property",
           "signature": "readonly isReadonly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTupleType",
@@ -18874,7 +18874,7 @@
           "kind": "property",
           "signature": "readonly elements: ReadonlyArray<ReadonlyTupleElement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -18937,7 +18937,7 @@
       "factory": {
         "operation": "TupleType.create",
         "signature": "export function create(elements?: TupleElement[], isReadonly?: Boolean): TupleType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -18951,7 +18951,7 @@
           "kind": "method",
           "signature": "getValue(): Int | Float | String | Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19003,14 +19003,14 @@
           "kind": "method",
           "signature": "getValue(): Int | Float | String | Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setValue",
           "kind": "method",
           "signature": "setValue(value: Int | Float | String | Boolean): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19020,7 +19020,7 @@
           "kind": "method",
           "signature": "getValue(): Int | Float | String | Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -19083,7 +19083,7 @@
       "factory": {
         "operation": "LiteralType.create",
         "signature": "export function create(value: Int | Float | String | Boolean): LiteralType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -19097,7 +19097,7 @@
           "kind": "method",
           "signature": "getKind(): KeywordTypeKind",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19149,14 +19149,14 @@
           "kind": "method",
           "signature": "getKind(): KeywordTypeKind",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setKind",
           "kind": "method",
           "signature": "setKind(kind: KeywordTypeKind): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19166,7 +19166,7 @@
           "kind": "method",
           "signature": "getKind(): KeywordTypeKind",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -19229,7 +19229,7 @@
       "factory": {
         "operation": "KeywordType.create",
         "signature": "export function create(kind: KeywordTypeKind): KeywordType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -19243,7 +19243,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19295,14 +19295,14 @@
           "kind": "method",
           "signature": "getExpression(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExpression",
           "kind": "method",
           "signature": "setExpression(expression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19312,7 +19312,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -19375,7 +19375,7 @@
       "factory": {
         "operation": "TypeQuery.create",
         "signature": "export function create(expression: Expression): TypeQuery",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -19389,14 +19389,14 @@
           "kind": "method",
           "signature": "getObjectType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIndexType",
           "kind": "method",
           "signature": "getIndexType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19448,28 +19448,28 @@
           "kind": "method",
           "signature": "getObjectType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setObjectType",
           "kind": "method",
           "signature": "setObjectType(objectType: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIndexType",
           "kind": "method",
           "signature": "getIndexType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIndexType",
           "kind": "method",
           "signature": "setIndexType(indexType: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19479,7 +19479,7 @@
           "kind": "method",
           "signature": "getObjectType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIndexedAccessType",
@@ -19487,7 +19487,7 @@
           "kind": "method",
           "signature": "getIndexType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -19550,7 +19550,7 @@
       "factory": {
         "operation": "IndexedAccessType.create",
         "signature": "export function create(objectType: TypeNode, indexType: TypeNode): IndexedAccessType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -19564,14 +19564,14 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getConstraint",
           "kind": "method",
           "signature": "getConstraint(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19623,28 +19623,28 @@
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getConstraint",
           "kind": "method",
           "signature": "getConstraint(): Optional<TypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setConstraint",
           "kind": "method",
           "signature": "setConstraint(constraint?: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19654,7 +19654,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyInferType",
@@ -19662,7 +19662,7 @@
           "kind": "method",
           "signature": "getConstraint(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -19725,7 +19725,7 @@
       "factory": {
         "operation": "InferType.create",
         "signature": "export function create(identifier: Identifier, constraint?: TypeNode): InferType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -19739,14 +19739,14 @@
           "kind": "method",
           "signature": "getSubject(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "arms",
           "kind": "property",
           "signature": "readonly arms: ReadonlyArray<ReadonlyTypeMatchArm>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19798,21 +19798,21 @@
           "kind": "method",
           "signature": "getSubject(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setSubject",
           "kind": "method",
           "signature": "setSubject(subject: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "arms",
           "kind": "property",
           "signature": "readonly arms: TypeMatchArm[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19822,7 +19822,7 @@
           "kind": "method",
           "signature": "getSubject(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypeMatch",
@@ -19830,7 +19830,7 @@
           "kind": "property",
           "signature": "readonly arms: ReadonlyArray<ReadonlyTypeMatchArm>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -19893,7 +19893,7 @@
       "factory": {
         "operation": "TypeMatch.create",
         "signature": "export function create(subject: TypeNode, arms?: TypeMatchArm[]): TypeMatch",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -19907,21 +19907,21 @@
           "kind": "method",
           "signature": "getPattern(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getGuard",
           "kind": "method",
           "signature": "getGuard(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): ReadonlyTypeNode | ReadonlyBlockStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19973,42 +19973,42 @@
           "kind": "method",
           "signature": "getPattern(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setPattern",
           "kind": "method",
           "signature": "setPattern(pattern: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getGuard",
           "kind": "method",
           "signature": "getGuard(): Optional<TypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setGuard",
           "kind": "method",
           "signature": "setGuard(guard?: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): TypeNode | BlockStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setBody",
           "kind": "method",
           "signature": "setBody(body: TypeNode | BlockStatement): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -20042,7 +20042,7 @@
           "kind": "method",
           "signature": "getPattern(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypeMatchArm",
@@ -20050,7 +20050,7 @@
           "kind": "method",
           "signature": "getGuard(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypeMatchArm",
@@ -20058,7 +20058,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyTypeNode | ReadonlyBlockStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Cloneable",
@@ -20097,7 +20097,7 @@
       "factory": {
         "operation": "TypeMatchArm.create",
         "signature": "export function create(pattern: TypeNode, body: TypeNode | BlockStatement, guard?: TypeNode): TypeMatchArm",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -20111,28 +20111,28 @@
           "kind": "method",
           "signature": "getCheckType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExtendsType",
           "kind": "method",
           "signature": "getExtendsType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getThenType",
           "kind": "method",
           "signature": "getThenType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getElseType",
           "kind": "method",
           "signature": "getElseType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -20184,56 +20184,56 @@
           "kind": "method",
           "signature": "getCheckType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setCheckType",
           "kind": "method",
           "signature": "setCheckType(checkType: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExtendsType",
           "kind": "method",
           "signature": "getExtendsType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExtendsType",
           "kind": "method",
           "signature": "setExtendsType(extendsType: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getThenType",
           "kind": "method",
           "signature": "getThenType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setThenType",
           "kind": "method",
           "signature": "setThenType(thenType: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getElseType",
           "kind": "method",
           "signature": "getElseType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setElseType",
           "kind": "method",
           "signature": "setElseType(elseType: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -20243,7 +20243,7 @@
           "kind": "method",
           "signature": "getCheckType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyConditionalType",
@@ -20251,7 +20251,7 @@
           "kind": "method",
           "signature": "getExtendsType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyConditionalType",
@@ -20259,7 +20259,7 @@
           "kind": "method",
           "signature": "getThenType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyConditionalType",
@@ -20267,7 +20267,7 @@
           "kind": "method",
           "signature": "getElseType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -20330,7 +20330,7 @@
       "factory": {
         "operation": "ConditionalType.create",
         "signature": "export function create(checkType: TypeNode, extendsType: TypeNode, thenType: TypeNode, elseType: TypeNode): ConditionalType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -20344,7 +20344,7 @@
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -20396,14 +20396,14 @@
           "kind": "method",
           "signature": "getType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setType",
           "kind": "method",
           "signature": "setType(typeNode: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -20413,7 +20413,7 @@
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -20476,7 +20476,7 @@
       "factory": {
         "operation": "ParenthesizedType.create",
         "signature": "export function create(typeNode: TypeNode): ParenthesizedType",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -23123,7 +23123,7 @@
     {
       "operation": "QualifiedName.create",
       "signature": "export function create(left: Identifier | QualifiedName, right: Identifier): QualifiedName",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "Interpolation.create",
@@ -23513,77 +23513,77 @@
     {
       "operation": "TypeReference.create",
       "signature": "export function create(target: Identifier | QualifiedName, typeArguments?: TypeNode[]): TypeReference",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "UnionType.create",
       "signature": "export function create(types?: TypeNode[]): UnionType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "IntersectionType.create",
       "signature": "export function create(types?: TypeNode[]): IntersectionType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ArrayType.create",
       "signature": "export function create(elementType: TypeNode, isReadonly?: Boolean): ArrayType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "TupleElement.create",
       "signature": "export function create(typeNode: TypeNode, isOptional?: Boolean, isRest?: Boolean): TupleElement",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "TupleType.create",
       "signature": "export function create(elements?: TupleElement[], isReadonly?: Boolean): TupleType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "LiteralType.create",
       "signature": "export function create(value: Int | Float | String | Boolean): LiteralType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "KeywordType.create",
       "signature": "export function create(kind: KeywordTypeKind): KeywordType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "TypeQuery.create",
       "signature": "export function create(expression: Expression): TypeQuery",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "IndexedAccessType.create",
       "signature": "export function create(objectType: TypeNode, indexType: TypeNode): IndexedAccessType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "InferType.create",
       "signature": "export function create(identifier: Identifier, constraint?: TypeNode): InferType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "TypeMatch.create",
       "signature": "export function create(subject: TypeNode, arms?: TypeMatchArm[]): TypeMatch",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "TypeMatchArm.create",
       "signature": "export function create(pattern: TypeNode, body: TypeNode | BlockStatement, guard?: TypeNode): TypeMatchArm",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ConditionalType.create",
       "signature": "export function create(checkType: TypeNode, extendsType: TypeNode, thenType: TypeNode, elseType: TypeNode): ConditionalType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ParenthesizedType.create",
       "signature": "export function create(typeNode: TypeNode): ParenthesizedType",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "IdentifierPattern.create",
@@ -23636,15 +23636,15 @@
     "runtimeKinds": 130,
     "readonlyInterfaces": 114,
     "factories": 103,
-    "implementedFactories": 8,
-    "unsupportedFactories": 95,
+    "implementedFactories": 24,
+    "unsupportedFactories": 79,
     "enums": 9,
     "implementedEnums": 9,
     "functions": 1,
     "implementedFunctions": 1,
     "directMemberRows": 833,
-    "implementedDirectMemberRows": 52,
+    "implementedDirectMemberRows": 136,
     "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1259
+    "implementedInheritedMemberRows": 1290
   }
 }

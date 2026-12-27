@@ -9,9 +9,10 @@ use tsp_sema::ModuleId;
 
 use super::member_contract::{member_kind, Member};
 use super::nodes::{
-    self, diagnostic::DiagnosticData, literal::LiteralData, semantic_type::SemanticTypeData,
-    source_file::SourceFileData, source_position::SourcePositionData,
-    type_checker::TypeCheckerData,
+    self, diagnostic::DiagnosticData, literal::LiteralData, qualified_name::QualifiedNameData,
+    semantic_type::SemanticTypeData, source_file::SourceFileData,
+    source_position::SourcePositionData, tuple_element::TupleElementData,
+    type_checker::TypeCheckerData, type_match_arm::TypeMatchArmData, type_node::TypeNodeData,
 };
 use super::{dispatch, AstError, AstNodeKind, RuntimeValue, ValueResult};
 
@@ -101,6 +102,10 @@ pub(super) enum NodeState {
     SourcePosition(SourcePositionData),
     SourceFile(SourceFileData),
     Literal(LiteralData),
+    QualifiedName(QualifiedNameData),
+    TypeNode(TypeNodeData),
+    TupleElement(TupleElementData),
+    TypeMatchArm(TypeMatchArmData),
     FunctionDeclaration(FunctionIdentifier),
     Quote(RenderedText),
     TypeChecker(TypeCheckerData),
@@ -191,6 +196,10 @@ impl AstNode {
         match &self.state {
             NodeState::Identifier(name) => name.clone(),
             NodeState::Literal(data) => data.render(),
+            NodeState::QualifiedName(data) => data.render(),
+            NodeState::TypeNode(data) => data.render(),
+            NodeState::TupleElement(data) => data.render(),
+            NodeState::TypeMatchArm(data) => data.render(),
             NodeState::FunctionDeclaration(slot) => {
                 let mut text = self.text.clone();
                 let identifier = slot
@@ -226,11 +235,18 @@ impl AstNode {
     /// Deep-copies the node and any mutable syntax children it exposes.
     pub fn clone_node(&self) -> Self {
         let mut cloned = self.clone();
-        if let NodeState::FunctionDeclaration(slot) = &mut cloned.state {
-            slot.value = slot
-                .value
-                .as_ref()
-                .map(|identifier| Rc::new(RefCell::new(identifier.borrow().clone_node())));
+        match &mut cloned.state {
+            NodeState::FunctionDeclaration(slot) => {
+                slot.value = slot
+                    .value
+                    .as_ref()
+                    .map(|identifier| Rc::new(RefCell::new(identifier.borrow().clone_node())));
+            }
+            NodeState::QualifiedName(data) => data.detach(),
+            NodeState::TypeNode(data) => data.detach(),
+            NodeState::TupleElement(data) => data.detach(),
+            NodeState::TypeMatchArm(data) => data.detach(),
+            _ => {}
         }
         cloned
     }

@@ -76,7 +76,7 @@ pub(super) fn invoke(
     Ok(receiver.clone())
 }
 
-fn render_string(value: &str) -> String {
+pub(in crate::macro_ast) fn render_string(value: &str) -> String {
     let mut rendered = String::with_capacity(value.len() + 2);
     rendered.push('"');
     for character in value.chars() {
@@ -99,7 +99,7 @@ fn render_string(value: &str) -> String {
     rendered
 }
 
-fn render_float(value: f64) -> String {
+pub(in crate::macro_ast) fn render_float(value: f64) -> String {
     let mut rendered = format_float(value);
     if value.is_finite() && !rendered.contains(['.', 'e', 'E']) {
         rendered.push_str(".0");
