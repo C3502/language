@@ -14,10 +14,10 @@ use super::type_node::{optional_type, TypeChild, TypeNodeData};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct InterfaceConstructSignatureData {
-    type_parameters: Vec<TypeParameterChild>,
-    parameters: Vec<ParameterChild>,
-    return_type: Option<TypeChild>,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
+    pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
+    pub(in crate::macro_ast) return_type: Option<TypeChild>,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl InterfaceConstructSignatureData {

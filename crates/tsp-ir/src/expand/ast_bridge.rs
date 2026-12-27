@@ -25,6 +25,9 @@ pub(crate) struct TargetNode<'a> {
 enum TargetSyntax<'a> {
     None,
     Declaration(&'a Declaration),
+    Statement(&'a Statement),
+    ClassMember(&'a ClassMember),
+    InterfaceMember(&'a InterfaceMember),
     Import(&'a ImportDeclaration),
     Export(&'a ExportDeclaration),
     ExportDefault(&'a ExportDefaultDeclaration),
@@ -60,7 +63,13 @@ pub(crate) fn statement_target(statement: &Statement) -> TargetNode<'_> {
         StmtKind::Expr { .. } => Kind::ExpressionStatement,
         StmtKind::Decl(declaration) => return declaration_target(declaration),
     };
-    TargetNode::new(&statement.annotations, kind, statement.span)
+    TargetNode {
+        annotations: &statement.annotations,
+        kind,
+        span: statement.span,
+        function_identifier: None,
+        syntax: TargetSyntax::Statement(statement),
+    }
 }
 
 pub(crate) fn import_target(declaration: &ImportDeclaration) -> TargetNode<'_> {
@@ -114,7 +123,13 @@ pub(crate) fn interface_member_target(member: &InterfaceMember) -> TargetNode<'_
             annotations, span, ..
         } => (Kind::InterfaceConstructSignature, annotations, span),
     };
-    TargetNode::new(annotations, kind, *span)
+    TargetNode {
+        annotations,
+        kind,
+        span: *span,
+        function_identifier: None,
+        syntax: TargetSyntax::InterfaceMember(member),
+    }
 }
 
 pub(crate) fn class_member_target(member: &ClassMember) -> Option<TargetNode<'_>> {
@@ -136,7 +151,13 @@ pub(crate) fn class_member_target(member: &ClassMember) -> Option<TargetNode<'_>
         } => (Kind::ClassConstructorDeclaration, annotations, span),
         ClassMember::StaticBlock { .. } => return None,
     };
-    Some(TargetNode::new(annotations, kind, *span))
+    Some(TargetNode {
+        annotations,
+        kind,
+        span: *span,
+        function_identifier: None,
+        syntax: TargetSyntax::ClassMember(member),
+    })
 }
 
 fn declaration_target(declaration: &Declaration) -> TargetNode<'_> {
@@ -207,6 +228,15 @@ pub(crate) fn build_target_value(
                 Some(module),
             )
         }),
+        TargetSyntax::Statement(statement) => {
+            crate::macro_ast::bridge_statement(statement, text.to_owned(), source, Some(module))
+        }
+        TargetSyntax::ClassMember(member) => {
+            crate::macro_ast::bridge_class_member(member, text.to_owned(), source, Some(module))
+        }
+        TargetSyntax::InterfaceMember(member) => {
+            crate::macro_ast::bridge_interface_member(member, text.to_owned(), source, Some(module))
+        }
         TargetSyntax::Import(declaration) => crate::macro_ast::bridge_import(
             declaration,
             text.to_owned(),

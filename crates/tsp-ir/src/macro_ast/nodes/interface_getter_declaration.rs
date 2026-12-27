@@ -13,10 +13,10 @@ use super::type_node::{optional_type, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct InterfaceGetterData {
-    identifier: IdentifierChild,
-    return_type: Option<TypeChild>,
-    body: Option<BlockChild>,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) identifier: IdentifierChild,
+    pub(in crate::macro_ast) return_type: Option<TypeChild>,
+    pub(in crate::macro_ast) body: Option<BlockChild>,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl InterfaceGetterData {

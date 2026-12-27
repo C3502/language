@@ -11,8 +11,8 @@ use super::type_node::{optional_bool, required_bool};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct YieldExpressionData {
-    value: Option<ExpressionOrTypeChild>,
-    is_delegate: bool,
+    pub(in crate::macro_ast) value: Option<ExpressionOrTypeChild>,
+    pub(in crate::macro_ast) is_delegate: bool,
 }
 
 impl YieldExpressionData {

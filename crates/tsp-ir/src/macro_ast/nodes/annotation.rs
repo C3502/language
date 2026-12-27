@@ -13,8 +13,8 @@ use super::type_node::ExpressionChild;
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct AnnotationData {
-    expression: ExpressionChild,
-    arguments: Option<Vec<ExpressionChild>>,
+    pub(in crate::macro_ast) expression: ExpressionChild,
+    pub(in crate::macro_ast) arguments: Option<Vec<ExpressionChild>>,
 }
 
 impl AnnotationData {

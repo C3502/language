@@ -109,15 +109,13 @@ impl<'a> TypeChecker<'a> {
 
     /// Validates one class declaration's inheritance and member contracts.
     fn check_class_contract(&mut self, class: &'a ClassDeclaration) {
-        let Some(name) = &class.name else {
-            return;
-        };
-        let Some(symbol) = self.symbol_at(name.span) else {
+        let Some(symbol) = self.class_declaration_symbol(class) else {
             return;
         };
         let Some(info) = self.world.registry.class(symbol).cloned() else {
             return;
         };
+        let declaration_span = class.name.as_ref().map_or(class.span, |name| name.span);
         let outer_env = self.current_env_cloned();
         let type_scope =
             self.type_scope_for_params(&class.type_params, self.symbol_binding_scope(symbol));
@@ -125,8 +123,8 @@ impl<'a> TypeChecker<'a> {
 
         self.check_class_extends(symbol, class, &info.base_class);
         self.check_class_implements(class, &info.implements);
-        self.check_member_contracts(symbol, name.span, &info);
-        self.check_default_method_conflicts(symbol, name.span, &info);
+        self.check_member_contracts(symbol, declaration_span, &info);
+        self.check_default_method_conflicts(symbol, declaration_span, &info);
         self.check_class_member_duplicates(class, type_scope);
 
         self.pop_env();

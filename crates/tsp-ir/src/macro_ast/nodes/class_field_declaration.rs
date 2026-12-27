@@ -14,16 +14,16 @@ use super::type_node::{optional_type, required_bool, ExpressionChild, TypeChild}
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ClassFieldData {
-    identifier: IdentifierChild,
-    type_node: Option<TypeChild>,
-    initializer: Option<ExpressionChild>,
-    access_modifier: Option<AccessModifierValue>,
-    is_optional: bool,
-    is_readonly: bool,
-    is_static: bool,
-    is_abstract: bool,
-    is_override: bool,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) identifier: IdentifierChild,
+    pub(in crate::macro_ast) type_node: Option<TypeChild>,
+    pub(in crate::macro_ast) initializer: Option<ExpressionChild>,
+    pub(in crate::macro_ast) access_modifier: Option<AccessModifierValue>,
+    pub(in crate::macro_ast) is_optional: bool,
+    pub(in crate::macro_ast) is_readonly: bool,
+    pub(in crate::macro_ast) is_static: bool,
+    pub(in crate::macro_ast) is_abstract: bool,
+    pub(in crate::macro_ast) is_override: bool,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl ClassFieldData {

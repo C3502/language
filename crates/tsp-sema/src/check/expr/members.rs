@@ -22,6 +22,7 @@ impl<'a> TypeChecker<'a> {
         // Namespace/class members such as `Int.Int8`, `Math.getPi`, and
         // `Color.Red` are resolved directly to a declaration symbol.
         if let Some(symbol) = self.resolve_namespace_member(expr, object, property) {
+            self.check_macro_context_use(symbol, property.span);
             if let Some(parent) = self.object_symbol_of_expr(object) {
                 if self.analysis.symbols.symbol(parent).kind == SymbolKind::Enum {
                     return self.instance_nominal(parent, Vec::new());

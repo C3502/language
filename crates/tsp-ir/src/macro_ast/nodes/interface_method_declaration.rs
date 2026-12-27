@@ -14,15 +14,15 @@ use super::type_node::{optional_type, required_bool, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct InterfaceMethodData {
-    identifier: IdentifierChild,
-    type_parameters: Vec<TypeParameterChild>,
-    parameters: Vec<ParameterChild>,
-    return_type: Option<TypeChild>,
-    body: Option<BlockChild>,
-    is_optional: bool,
-    is_async: bool,
-    is_generator: bool,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) identifier: IdentifierChild,
+    pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
+    pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
+    pub(in crate::macro_ast) return_type: Option<TypeChild>,
+    pub(in crate::macro_ast) body: Option<BlockChild>,
+    pub(in crate::macro_ast) is_optional: bool,
+    pub(in crate::macro_ast) is_async: bool,
+    pub(in crate::macro_ast) is_generator: bool,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl InterfaceMethodData {

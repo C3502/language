@@ -14,14 +14,14 @@ use super::type_node::{optional_type, required_bool, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ClassGetterData {
-    identifier: IdentifierChild,
-    return_type: Option<TypeChild>,
-    body: Option<BlockChild>,
-    access_modifier: Option<AccessModifierValue>,
-    is_static: bool,
-    is_abstract: bool,
-    is_async: bool,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) identifier: IdentifierChild,
+    pub(in crate::macro_ast) return_type: Option<TypeChild>,
+    pub(in crate::macro_ast) body: Option<BlockChild>,
+    pub(in crate::macro_ast) access_modifier: Option<AccessModifierValue>,
+    pub(in crate::macro_ast) is_static: bool,
+    pub(in crate::macro_ast) is_abstract: bool,
+    pub(in crate::macro_ast) is_async: bool,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl ClassGetterData {

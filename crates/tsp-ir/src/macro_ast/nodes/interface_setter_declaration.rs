@@ -13,10 +13,10 @@ use super::statement::{optional_block, BlockChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct InterfaceSetterData {
-    identifier: IdentifierChild,
-    parameters: Vec<ParameterChild>,
-    body: Option<BlockChild>,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) identifier: IdentifierChild,
+    pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
+    pub(in crate::macro_ast) body: Option<BlockChild>,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl InterfaceSetterData {

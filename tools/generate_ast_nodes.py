@@ -41,6 +41,24 @@ def registry(interfaces: dict[str, dict], aliases: dict[str, str]) -> str:
     names = "\n".join(f'            "{name}" => Some(Self::{variant(peer)}),' for name, peer in aliases.items())
     contract_names = "\n".join(f'            Self::{variant(name)} => "{name}",' for name in interfaces)
     nonnodes = " | ".join(f"Self::{variant(name)}" for name, row in interfaces.items() if not row["inheritsNode"])
+    ancestry = []
+    for name in interfaces:
+        ancestors = {name}
+
+        def collect(current: str) -> None:
+            row = interfaces.get(current)
+            if row is None:
+                return
+            for base in row["extends"]:
+                peer = aliases.get(base)
+                if peer is None or peer in ancestors:
+                    continue
+                ancestors.add(peer)
+                collect(peer)
+
+        collect(name)
+        targets = " | ".join(f"Self::{variant(peer)}" for peer in sorted(ancestors))
+        ancestry.append(f"            Self::{variant(name)} => matches!(target, {targets}),")
     return f'''//! Closed registry of std/ast runtime kinds. Readonly interfaces share their
 //! writable peer's runtime kind and expose only their declared static API.
 
@@ -68,6 +86,17 @@ impl AstNodeKind {{
     /// Whether this is a syntax Node, rather than a diagnostic or query value.
     pub const fn is_syntax_node(self) -> bool {{
         !matches!(self, {nonnodes})
+    }}
+
+    /// Whether a node of this concrete runtime kind implements `target`.
+    ///
+    /// Readonly views share their writable peer's runtime kind, so this table
+    /// follows the writable interface ancestry after resolving readonly names
+    /// to that peer.
+    pub const fn is_a(self, target: Self) -> bool {{
+        match self {{
+{chr(10).join(ancestry)}
+        }}
     }}
 }}
 '''

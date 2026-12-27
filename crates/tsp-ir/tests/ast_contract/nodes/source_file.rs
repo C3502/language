@@ -268,7 +268,7 @@ fn legacy_host_without_a_snapshot_traps_deterministically() {
     let model = SemanticModel::analyze_file(
         "/legacy-host.tsp",
         r#"import { useMacroContext } from "std/ast"
-function readSourcePath(): String {
+macro readSourcePath(): String {
   return useMacroContext().getSourceFile().getSourcePath()
 }
 "#,
@@ -281,7 +281,7 @@ function readSourcePath(): String {
         Span::new(SourceId(0), 0, 0),
     )));
     assert_eq!(
-        evaluator.call_function_by_name("readSourcePath", Vec::new()),
+        evaluator.call_function_by_name("macro_readSourcePath", Vec::new()),
         Err(EvalError::Trap(
             AstError::invalid(
                 "MacroContext.getSourceFile",

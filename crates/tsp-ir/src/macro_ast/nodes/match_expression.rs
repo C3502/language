@@ -11,8 +11,8 @@ use super::type_node::{children_value, ExpressionChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct MatchExpressionData {
-    subject: ExpressionChild,
-    arms: Vec<MatchArmChild>,
+    pub(in crate::macro_ast) subject: ExpressionChild,
+    pub(in crate::macro_ast) arms: Vec<MatchArmChild>,
 }
 
 impl MatchExpressionData {

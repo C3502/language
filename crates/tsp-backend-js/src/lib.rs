@@ -37,7 +37,7 @@ pub fn compile_model(model: &SemanticModel) -> JsEmitOutput {
         let expanded = tsp_ir::expand_model(model);
         if expanded.has_errors() {
             let mut diagnostics = DiagnosticBag::new();
-            diagnostics.extend(expanded.all_diagnostics());
+            diagnostics.extend(expanded.all_diagnostics_in_raw_coordinates());
             return JsEmitOutput {
                 code: String::new(),
                 diagnostics,
@@ -49,8 +49,10 @@ pub fn compile_model(model: &SemanticModel) -> JsEmitOutput {
             diagnostics: program.diagnostics.clone(),
         };
         let mut diagnostics = DiagnosticBag::new();
+        let lowering_diagnostics = std::mem::take(&mut output.diagnostics);
+        let lowering_diagnostics = expanded.map_diagnostics_to_raw(lowering_diagnostics.into_vec());
         diagnostics.extend(expanded.diagnostics);
-        diagnostics.extend(output.diagnostics.into_vec());
+        diagnostics.extend(lowering_diagnostics);
         output.diagnostics = diagnostics;
         return output;
     }

@@ -14,9 +14,9 @@ use super::type_node::ExpressionChild;
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct MatchArmData {
-    pattern: PatternChild,
-    body: ExpressionOrBlockChild,
-    guard: Option<ExpressionChild>,
+    pub(in crate::macro_ast) pattern: PatternChild,
+    pub(in crate::macro_ast) body: ExpressionOrBlockChild,
+    pub(in crate::macro_ast) guard: Option<ExpressionChild>,
 }
 
 impl MatchArmData {

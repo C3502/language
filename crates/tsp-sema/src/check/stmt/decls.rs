@@ -26,6 +26,7 @@ impl<'a> TypeChecker<'a> {
                         symbol.map_or(self.module_scope, |id| self.symbol_binding_scope(id));
                     let type_start = self.world.diagnostics.len();
                     let check_start = self.result.diagnostics.len();
+                    self.macro_body_depth += 1;
                     self.check_body(BodySpec {
                         type_params: &mac.type_params,
                         params: &mac.params,
@@ -39,6 +40,7 @@ impl<'a> TypeChecker<'a> {
                         is_generator: false,
                         declared_span: None,
                     });
+                    self.macro_body_depth -= 1;
                     if let Some(symbol) = symbol {
                         let has_body_errors = self
                             .world
@@ -102,10 +104,10 @@ impl<'a> TypeChecker<'a> {
             match item {
                 NamespaceItem::Statement(statement) => check(self, statement),
                 NamespaceItem::Import(import) => {
-                    self.check_macro_annotations(&import.annotations);
+                    self.check_macro_annotations("ImportDeclaration", &import.annotations);
                 }
                 NamespaceItem::Export(export) => {
-                    self.check_macro_annotations(&export.annotations);
+                    self.check_macro_annotations("ExportDeclaration", &export.annotations);
                 }
             }
         }
@@ -165,6 +167,11 @@ impl<'a> TypeChecker<'a> {
         let env = TypeEnv::new(scope);
         self.push_env(env.clone());
         self.push_locals();
+        // Body checking can be reached before a call-site has instantiated
+        // this declaration. Record its own generic bounds here so assignments
+        // and returns inside the body can compare against the declared upper
+        // bounds.
+        self.record_generic_bounds(spec.type_params, &env);
 
         let this_type = spec.class_context.as_ref().map(|context| context.this_type);
         let bases: Vec<_> = spec
@@ -308,7 +315,7 @@ impl<'a> TypeChecker<'a> {
 
     /// Resolves a declaration name to its symbol, falling back to scope lookup
     /// for later overloads whose name span is not the symbol's declaration span.
-    pub(super) fn declaration_symbol(&self, name: &Ident) -> Option<crate::symbol::SymbolId> {
+    pub(crate) fn declaration_symbol(&self, name: &Ident) -> Option<crate::symbol::SymbolId> {
         self.symbol_at(name.span)
             .or_else(|| {
                 self.analysis

@@ -12,11 +12,11 @@ use super::type_node::{required_bool, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct InterfaceFieldData {
-    identifier: IdentifierChild,
-    type_node: TypeChild,
-    is_optional: bool,
-    is_readonly: bool,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) identifier: IdentifierChild,
+    pub(in crate::macro_ast) type_node: TypeChild,
+    pub(in crate::macro_ast) is_optional: bool,
+    pub(in crate::macro_ast) is_readonly: bool,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl InterfaceFieldData {

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use tsp_diagnostics::{Diagnostic, Severity};
+use tsp_diagnostics::{Diagnostic, Severity, SourceMap};
 use tsp_sema::{CompilationTarget, MemoryFs, ModuleSource, SemanticModel, SymbolKind};
 
 use self::provenance::Provenance;
@@ -91,6 +91,11 @@ pub struct ExpandedModel {
     pub span_mappings: HashMap<String, Vec<ExpansionSpanMapping>>,
     /// Exact byte mappings for unmodified text authored inside a quote.
     pub quote_mappings: HashMap<String, Vec<ExpansionQuoteMapping>>,
+    /// Original authored source files used by `diagnostics`.
+    ///
+    /// Expansion diagnostics are normalized to these files and coordinates,
+    /// while diagnostics from `model` use the final expanded sources.
+    raw_sources: SourceMap,
 }
 
 impl ExpandedModel {
@@ -109,6 +114,54 @@ impl ExpandedModel {
         diagnostics
     }
 
+    /// Maps diagnostics produced against the final expanded model back to the
+    /// original authored source coordinates.
+    ///
+    /// Expansion diagnostics in [`Self::diagnostics`] are already stored in raw
+    /// coordinates and must not be passed to this method.
+    pub fn map_diagnostics_to_raw(
+        &self,
+        diagnostics: impl IntoIterator<Item = Diagnostic>,
+    ) -> Vec<Diagnostic> {
+        diagnostics
+            .into_iter()
+            .map(|mut diagnostic| {
+                for label in &mut diagnostic.labels {
+                    let Some(source) = self.model.sources().try_get(label.span.source) else {
+                        continue;
+                    };
+                    let Some(raw_source) = self
+                        .raw_sources
+                        .files()
+                        .iter()
+                        .find(|file| file.path() == source.path())
+                    else {
+                        continue;
+                    };
+                    let mappings = self.span_mappings_for(source.path());
+                    let (start, end) = if mappings.is_empty() {
+                        (label.span.start, label.span.end)
+                    } else {
+                        (
+                            map_expanded_offset(mappings, label.span.start, false),
+                            map_expanded_offset(mappings, label.span.end, true),
+                        )
+                    };
+                    label.span = tsp_diagnostics::Span::new(raw_source.id(), start, end);
+                }
+                diagnostic
+            })
+            .collect()
+    }
+
+    /// Combines expansion and final-model diagnostics in one coordinate space
+    /// that matches [`Self::raw_sources`].
+    pub fn all_diagnostics_in_raw_coordinates(&self) -> Vec<Diagnostic> {
+        let mut diagnostics = self.diagnostics.clone();
+        diagnostics.extend(self.map_diagnostics_to_raw(self.model.diagnostics().to_vec()));
+        diagnostics
+    }
+
     /// Returns the sorted span mappings recorded for module `path`.
     pub fn span_mappings_for(&self, path: &str) -> &[ExpansionSpanMapping] {
         self.span_mappings
@@ -123,6 +176,11 @@ impl ExpandedModel {
             .get(path)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// Returns the original authored source map for `self.diagnostics`.
+    pub fn raw_sources(&self) -> &SourceMap {
+        &self.raw_sources
     }
 }
 
@@ -156,7 +214,9 @@ pub fn expand_model(model: &SemanticModel) -> ExpandedModel {
             return provenance.finish(current, diagnostics);
         }
 
+        let diagnostic_start = diagnostics.len();
         let edits = evaluate_invocations(&current, invocations, &mut diagnostics);
+        provenance.normalize_diagnostics(&current, &mut diagnostics[diagnostic_start..]);
         if edits.is_empty() {
             diagnostics.push(Diagnostic::error(
                 "macro expansion produced no source edits",

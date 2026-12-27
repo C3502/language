@@ -10,7 +10,7 @@ use super::type_node::ExpressionChild;
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ArrayLiteralData {
-    elements: Vec<Option<ExpressionChild>>,
+    pub(in crate::macro_ast) elements: Vec<Option<ExpressionChild>>,
 }
 
 impl ArrayLiteralData {

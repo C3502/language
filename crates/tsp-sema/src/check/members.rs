@@ -5,9 +5,27 @@ use crate::model::{MemberKind, MemberSummary};
 use crate::symbol::{ScopeId, SymbolId, SymbolKind};
 use crate::ty::{MemberSig, Type, TypeId};
 use std::collections::{HashMap, HashSet};
-use tsp_syntax::ast::TypeParameter;
+use tsp_syntax::ast::{ClassDeclaration, TypeParameter};
 
 impl TypeChecker<'_> {
+    /// Resolves a class declaration to its symbol. Anonymous default-exported
+    /// classes have no source identifier, so their symbol is recovered from
+    /// the declaration span allocated during collection.
+    pub(crate) fn class_declaration_symbol(&self, class: &ClassDeclaration) -> Option<SymbolId> {
+        if let Some(name) = &class.name {
+            return self.declaration_symbol(name);
+        }
+        self.analysis
+            .symbols
+            .iter_symbols()
+            .find(|symbol| {
+                symbol.module == self.module
+                    && symbol.kind == SymbolKind::Class
+                    && symbol.decl_span == class.span
+            })
+            .map(|symbol| symbol.id)
+    }
+
     /// Computes the type-parameter scope introduced by `params`, falling back
     /// to `fallback` when there are none.
     pub(crate) fn type_scope_for_params(
@@ -289,7 +307,27 @@ impl TypeChecker<'_> {
         name: &str,
         static_access: bool,
     ) -> Option<MemberLookup> {
-        match self.arena().get(receiver_ty).clone() {
+        self.lookup_member_with_receiver(
+            receiver_ty,
+            receiver_ty,
+            name,
+            static_access,
+            &mut HashSet::new(),
+        )
+    }
+
+    /// Resolves `lookup_ty` while preserving `receiver_ty` as the actual
+    /// receiver used to substitute `this`. The two differ when a constrained
+    /// type parameter is resolved through its bound.
+    fn lookup_member_with_receiver(
+        &mut self,
+        lookup_ty: TypeId,
+        receiver_ty: TypeId,
+        name: &str,
+        static_access: bool,
+        visited_constraints: &mut HashSet<SymbolId>,
+    ) -> Option<MemberLookup> {
+        match self.arena().get(lookup_ty).clone() {
             Type::ConstructorOf(symbol) | Type::Namespace(symbol)
                 if self.world.registry.class(symbol).is_some() && static_access =>
             {
@@ -320,7 +358,7 @@ impl TypeChecker<'_> {
             Type::Nominal { symbol, args } => {
                 if self.world.registry.class(symbol).is_some() {
                     let receiver = receiver_ty;
-                    let classes = self.class_chain_with_args(symbol, args);
+                    let classes = self.class_chain_with_args(symbol, args.clone());
                     if let Some(found) =
                         self.lookup_class_chain_member(&classes, name, static_access, receiver)
                     {
@@ -328,8 +366,6 @@ impl TypeChecker<'_> {
                     }
                     // Fall back to interfaces implemented anywhere along the class chain.
                     if !static_access {
-                        let classes =
-                            self.class_chain_with_args(symbol, self.nominal_args(receiver));
                         for (interface, args) in self.class_interfaces(&classes) {
                             if let Some(found) =
                                 self.lookup_interface_member(interface, args, name, receiver)
@@ -344,6 +380,19 @@ impl TypeChecker<'_> {
                 } else {
                     None
                 }
+            }
+            Type::TypeParam { symbol, .. } => {
+                if !visited_constraints.insert(symbol) {
+                    return None;
+                }
+                let constraint = self.world.type_param_info(symbol)?.constraint?;
+                self.lookup_member_with_receiver(
+                    constraint,
+                    receiver_ty,
+                    name,
+                    static_access,
+                    visited_constraints,
+                )
             }
             _ => None,
         }

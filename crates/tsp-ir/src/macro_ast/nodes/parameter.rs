@@ -57,14 +57,14 @@ pub(in crate::macro_ast) fn optional_access_modifier(
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ParameterData {
-    annotations: Vec<AnnotationChild>,
-    pattern: BindingChild,
-    type_node: Option<TypeChild>,
-    default_value: Option<ExpressionChild>,
-    access_modifier: Option<AccessModifierValue>,
-    is_optional: bool,
-    is_rest: bool,
-    is_readonly: bool,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) pattern: BindingChild,
+    pub(in crate::macro_ast) type_node: Option<TypeChild>,
+    pub(in crate::macro_ast) default_value: Option<ExpressionChild>,
+    pub(in crate::macro_ast) access_modifier: Option<AccessModifierValue>,
+    pub(in crate::macro_ast) is_optional: bool,
+    pub(in crate::macro_ast) is_rest: bool,
+    pub(in crate::macro_ast) is_readonly: bool,
 }
 
 impl ParameterData {

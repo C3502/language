@@ -54,12 +54,14 @@ fn lower_model(model: &SemanticModel) -> (Option<CoreProgram>, DiagnosticBag) {
         let expanded = tsp_ir::expand_model(model);
         let mut diagnostics = DiagnosticBag::new();
         if expanded.has_errors() {
-            diagnostics.extend(expanded.all_diagnostics());
+            diagnostics.extend(expanded.all_diagnostics_in_raw_coordinates());
             return (None, diagnostics);
         }
         let program = tsp_ir::lower_program(&expanded.model);
+        let lowering_diagnostics =
+            expanded.map_diagnostics_to_raw(program.diagnostics.clone().into_vec());
         diagnostics.extend(expanded.diagnostics);
-        diagnostics.extend(program.diagnostics.clone().into_vec());
+        diagnostics.extend(lowering_diagnostics);
         return (Some(program), diagnostics);
     }
     let program = tsp_ir::lower_program(model);

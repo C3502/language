@@ -11,10 +11,7 @@ use crate::ty::lower::TypeEnv;
 
 impl<'a> TypeChecker<'a> {
     pub(super) fn check_class_declaration(&mut self, class: &ClassDeclaration) {
-        let Some(name) = &class.name else {
-            return;
-        };
-        let Some(symbol) = self.declaration_symbol(name) else {
+        let Some(symbol) = self.class_declaration_symbol(class) else {
             return;
         };
         let Some(info) = self.world.registry.class(symbol).cloned() else {
@@ -33,7 +30,8 @@ impl<'a> TypeChecker<'a> {
 
         for member in &class.members {
             self.push_env(TypeEnv::new(type_scope));
-            self.check_macro_annotations(class_member_annotations(member));
+            let (target, annotations) = class_member_macro_target(member);
+            self.check_macro_annotations(target, annotations);
             self.pop_env();
             match member {
                 ClassMember::Field {
@@ -273,7 +271,8 @@ impl<'a> TypeChecker<'a> {
         };
         for member in &interface.members {
             self.push_env(TypeEnv::new(type_scope));
-            self.check_macro_annotations(interface_member_annotations(member));
+            let (target, annotations) = interface_member_macro_target(member);
+            self.check_macro_annotations(target, annotations);
             self.pop_env();
             match member {
                 InterfaceMember::Method {
@@ -341,24 +340,44 @@ impl<'a> TypeChecker<'a> {
     }
 }
 
-fn class_member_annotations(member: &ClassMember) -> &[Annotation] {
+fn class_member_macro_target(member: &ClassMember) -> (&'static str, &[Annotation]) {
     match member {
-        ClassMember::Field { annotations, .. }
-        | ClassMember::Method { annotations, .. }
-        | ClassMember::Getter { annotations, .. }
-        | ClassMember::Setter { annotations, .. }
-        | ClassMember::Constructor { annotations, .. } => annotations,
-        ClassMember::StaticBlock { .. } => &[],
+        ClassMember::Field { annotations, .. } => ("ClassFieldDeclaration", annotations.as_slice()),
+        ClassMember::Method { annotations, .. } => {
+            ("ClassMethodDeclaration", annotations.as_slice())
+        }
+        ClassMember::Getter { annotations, .. } => {
+            ("ClassGetterDeclaration", annotations.as_slice())
+        }
+        ClassMember::Setter { annotations, .. } => {
+            ("ClassSetterDeclaration", annotations.as_slice())
+        }
+        ClassMember::Constructor { annotations, .. } => {
+            ("ClassConstructorDeclaration", annotations.as_slice())
+        }
+        ClassMember::StaticBlock { .. } => ("StaticBlockDeclaration", &[]),
     }
 }
 
-fn interface_member_annotations(member: &InterfaceMember) -> &[Annotation] {
+fn interface_member_macro_target(member: &InterfaceMember) -> (&'static str, &[Annotation]) {
     match member {
-        InterfaceMember::Field { annotations, .. }
-        | InterfaceMember::Method { annotations, .. }
-        | InterfaceMember::Getter { annotations, .. }
-        | InterfaceMember::Setter { annotations, .. }
-        | InterfaceMember::CallSignature { annotations, .. }
-        | InterfaceMember::ConstructSignature { annotations, .. } => annotations,
+        InterfaceMember::Field { annotations, .. } => {
+            ("InterfaceFieldDeclaration", annotations.as_slice())
+        }
+        InterfaceMember::Method { annotations, .. } => {
+            ("InterfaceMethodDeclaration", annotations.as_slice())
+        }
+        InterfaceMember::Getter { annotations, .. } => {
+            ("InterfaceGetterDeclaration", annotations.as_slice())
+        }
+        InterfaceMember::Setter { annotations, .. } => {
+            ("InterfaceSetterDeclaration", annotations.as_slice())
+        }
+        InterfaceMember::CallSignature { annotations, .. } => {
+            ("InterfaceCallSignature", annotations.as_slice())
+        }
+        InterfaceMember::ConstructSignature { annotations, .. } => {
+            ("InterfaceConstructSignature", annotations.as_slice())
+        }
     }
 }

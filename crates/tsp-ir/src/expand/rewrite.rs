@@ -6,7 +6,9 @@
 //! macro evaluation.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use tsp_diagnostics::{Diagnostic, Span};
 use tsp_sema::{ModuleId, SemanticModel, SymbolId, SymbolKind};
@@ -429,6 +431,12 @@ pub(crate) fn evaluate_invocations(
         })
         .collect();
     let program = lowerer.into_program();
+    let macro_functions: HashMap<_, _> = program
+        .functions
+        .iter()
+        .filter(|function| function.is_macro)
+        .filter_map(|function| function.symbol.map(|symbol| (symbol, function.id)))
+        .collect();
     let target = model.modules().target;
     let semantic_model = std::sync::Arc::new(model.clone());
     let reserved_names = Rc::new(RefCell::new(
@@ -445,14 +453,10 @@ pub(crate) fn evaluate_invocations(
         std::collections::HashMap::new();
     let mut synthetic_exports: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
+    let mut source_files: HashMap<ModuleId, Arc<SourceFileSnapshot>> = HashMap::new();
     for (invocation, arg_exprs) in invocations.into_iter().zip(lowered_args) {
         let path = model.modules().module(invocation.module).path.clone();
-        let Some(func_id) = program
-            .functions
-            .iter()
-            .find(|function| function.is_macro && function.symbol == Some(invocation.macro_symbol))
-            .map(|function| function.id)
-        else {
+        let Some(&func_id) = macro_functions.get(&invocation.macro_symbol) else {
             diagnostics.push(
                 Diagnostic::error("macro has no implementation body")
                     .with_code("E5002")
@@ -462,12 +466,19 @@ pub(crate) fn evaluate_invocations(
             continue;
         };
 
-        let loaded = model.modules().module(invocation.module);
-        let source_file = SourceFileSnapshot::new(
-            model.sources().get(loaded.source_id).clone(),
-            loaded.ast.clone(),
-        )
-        .with_module(invocation.module);
+        let source_file = source_files
+            .entry(invocation.module)
+            .or_insert_with(|| {
+                let loaded = model.modules().module(invocation.module);
+                Arc::new(
+                    SourceFileSnapshot::new(
+                        model.sources().get(loaded.source_id).clone(),
+                        loaded.ast.clone(),
+                    )
+                    .with_module(invocation.module),
+                )
+            })
+            .clone();
         let type_checker = TypeCheckerSnapshot::new(semantic_model.clone(), invocation.module);
         let mut evaluator = Evaluator::new(&program);
         evaluator.set_macro_host(Some(
@@ -487,18 +498,19 @@ pub(crate) fn evaluate_invocations(
             match evaluator.eval_expr_in_module(invocation.module, expr) {
                 Ok(value) => {
                     if arg.is_spread {
-                        match value {
-                            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
-                                call_args.extend(items.borrow().iter().cloned());
+                        match spread_macro_argument(value) {
+                            Ok(values) => call_args.extend(values),
+                            Err(message) => {
+                                failed = Some(message);
+                                break;
                             }
-                            other => call_args.push(other),
                         }
                     } else {
                         call_args.push(value);
                     }
                 }
                 Err(error) => {
-                    failed = Some(error);
+                    failed = Some(error.to_string());
                     break;
                 }
             }
@@ -627,6 +639,23 @@ fn module_texts_for_edit<'a>(model: &'a SemanticModel, path: &str) -> Option<&'a
         .iter()
         .find(|module| module.path == path)
         .map(|module| model.sources().get(module.source_id).text())
+}
+
+/// Expands one spread annotation argument with the iterable cases accepted by
+/// semantic spread checking. Do not silently turn an unsupported value into a
+/// single ordinary argument.
+fn spread_macro_argument(value: RuntimeValue) -> Result<Vec<RuntimeValue>, String> {
+    match value {
+        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => Ok(items.borrow().clone()),
+        RuntimeValue::String(text) => Ok(text
+            .chars()
+            .map(|ch| RuntimeValue::String(ch.to_string()))
+            .collect()),
+        other => Err(format!(
+            "cannot spread {} value as a macro argument",
+            other.type_name()
+        )),
+    }
 }
 
 fn removal_edit(invocation: &MacroInvocation, path: String) -> SourceEdit {

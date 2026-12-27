@@ -243,13 +243,7 @@ impl<'a> TypeChecker<'a> {
         let base_scope = self.symbol_binding_scope(symbol);
         let scope = self.type_scope_for_params(&declaration.type_params, base_scope);
         let env = TypeEnv::new(scope);
-        let mut params = self.parameter_specs(&declaration.params, &env, None);
-        // Macro expansion supplies the annotated target as the implicit first
-        // argument. Annotation parentheses only contain the remaining
-        // arguments, so validate them against the remaining parameter slots.
-        if !params.is_empty() {
-            params.remove(0);
-        }
+        let params = self.parameter_specs(&declaration.params, &env, None);
         let return_type = self.lower_return_type(
             declaration.return_type.as_ref(),
             declaration.is_async,

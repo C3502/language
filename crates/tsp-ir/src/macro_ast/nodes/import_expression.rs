@@ -10,7 +10,7 @@ use super::literal::render_string;
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ImportExpressionData {
-    from: String,
+    pub(in crate::macro_ast) from: String,
 }
 
 impl ImportExpressionData {

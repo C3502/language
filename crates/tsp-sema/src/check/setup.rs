@@ -82,6 +82,7 @@ pub(crate) struct Protocols {
     pub(crate) generator: Option<SymbolId>,
     pub(crate) iterator_result: Option<SymbolId>,
     pub(crate) quote_expression: Option<SymbolId>,
+    pub(crate) use_macro_context: Option<SymbolId>,
 }
 
 impl Protocols {
@@ -157,6 +158,7 @@ impl<'a> TypeChecker<'a> {
             returns: Vec::new(),
             classes: Vec::new(),
             in_trailing_closure: false,
+            macro_body_depth: 0,
             match_yields: Vec::new(),
             generator_return_types: HashMap::new(),
             narrowed_types: HashMap::new(),
@@ -186,13 +188,13 @@ impl<'a> TypeChecker<'a> {
         for item in &loaded.ast.items {
             match item {
                 ModuleItem::Import(import) => {
-                    self.check_macro_annotations(&import.annotations);
+                    self.check_macro_annotations("ImportDeclaration", &import.annotations);
                 }
                 ModuleItem::Export(export) => {
-                    self.check_macro_annotations(&export.annotations);
+                    self.check_macro_annotations("ExportDeclaration", &export.annotations);
                 }
                 ModuleItem::ExportDefault(default) => {
-                    self.check_macro_annotations(&default.annotations);
+                    self.check_macro_annotations("ExportDefaultDeclaration", &default.annotations);
                     let ty = self.synth_expr(&default.expr);
                     self.record_binding(self.symbol_at(default.span), ty);
                 }
@@ -300,6 +302,7 @@ fn resolve_protocols(analysis: &NameAnalysis) -> Protocols {
     }
     if let Some(module) = module_by_specifier(analysis, "std/ast") {
         protocols.quote_expression = exported_symbol(analysis, module, "QuoteExpression");
+        protocols.use_macro_context = exported_symbol(analysis, module, "useMacroContext");
     }
     protocols
 }

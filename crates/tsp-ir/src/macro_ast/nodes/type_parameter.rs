@@ -10,9 +10,9 @@ use super::type_node::{optional_type, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct TypeParameterData {
-    identifier: IdentifierChild,
-    constraint: Option<TypeChild>,
-    default_type: Option<TypeChild>,
+    pub(in crate::macro_ast) identifier: IdentifierChild,
+    pub(in crate::macro_ast) constraint: Option<TypeChild>,
+    pub(in crate::macro_ast) default_type: Option<TypeChild>,
 }
 
 impl TypeParameterData {

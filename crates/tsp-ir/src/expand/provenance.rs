@@ -3,21 +3,25 @@
 
 use std::collections::HashMap;
 
-use tsp_diagnostics::Diagnostic;
+use tsp_diagnostics::{Diagnostic, SourceFile, SourceId, SourceMap, Span};
 use tsp_sema::SemanticModel;
 
 use super::rewrite::SourceEdit;
 use super::{map_expanded_offset, ExpandedModel, ExpansionQuoteMapping, ExpansionSpanMapping};
 
-#[derive(Default)]
 pub(super) struct Provenance {
     spans: HashMap<String, Vec<ExpansionSpanMapping>>,
     quotes: HashMap<String, Vec<ExpansionQuoteMapping>>,
+    raw_sources: SourceMap,
 }
 
 impl Provenance {
     pub(super) fn new(model: &SemanticModel) -> Self {
-        let mut provenance = Self::default();
+        let mut provenance = Self {
+            spans: HashMap::new(),
+            quotes: HashMap::new(),
+            raw_sources: model.sources().clone(),
+        };
         provenance.ensure_modules(model);
         provenance
     }
@@ -40,7 +44,51 @@ impl Provenance {
             diagnostics,
             span_mappings: self.spans,
             quote_mappings: self.quotes,
+            raw_sources: self.raw_sources,
         }
+    }
+
+    /// Rewrites a newly produced expansion diagnostic from the current
+    /// fixed-point text into the original authored source. Expansion
+    /// diagnostics are kept in raw-source coordinates across every pass while
+    /// final semantic diagnostics remain in expanded-source coordinates.
+    pub(super) fn normalize_diagnostics(
+        &mut self,
+        model: &SemanticModel,
+        diagnostics: &mut [Diagnostic],
+    ) {
+        for diagnostic in diagnostics {
+            for label in &mut diagnostic.labels {
+                let Some(source) = model.sources().try_get(label.span.source).cloned() else {
+                    continue;
+                };
+                let path = source.path().to_owned();
+                let raw_source = self.raw_source_id(&source);
+                let (start, end) =
+                    self.spans
+                        .get(&path)
+                        .map_or((label.span.start, label.span.end), |mappings| {
+                            (
+                                map_expanded_offset(mappings, label.span.start, false),
+                                map_expanded_offset(mappings, label.span.end, true),
+                            )
+                        });
+                label.span = Span::new(raw_source, start, end);
+            }
+        }
+    }
+
+    fn raw_source_id(&mut self, source: &SourceFile) -> SourceId {
+        if let Some(existing) = self
+            .raw_sources
+            .files()
+            .iter()
+            .find(|file| file.path() == source.path())
+        {
+            return existing.id();
+        }
+        self.raw_sources
+            .add_file(source.path().to_owned(), source.text().to_owned())
     }
 }
 

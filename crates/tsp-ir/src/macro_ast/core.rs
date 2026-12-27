@@ -242,6 +242,14 @@ impl AstNode {
         self.source_snapshot = Some((exact, canonical));
     }
 
+    /// Replaces the rendered source associated with a bridged target while
+    /// keeping an exact snapshot for an unchanged round trip.
+    pub(crate) fn replace_exact_source(&mut self, exact: String) {
+        let canonical = self.canonical_render();
+        self.text = exact.clone();
+        self.preserve_source(exact, canonical);
+    }
+
     pub(super) fn canonical_render(&self) -> String {
         self.render_current()
     }

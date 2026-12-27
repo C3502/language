@@ -12,8 +12,8 @@ use super::type_node::{required_bool, ExpressionChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct InterpolationData {
-    expression: ExpressionChild,
-    is_spread: bool,
+    pub(in crate::macro_ast) expression: ExpressionChild,
+    pub(in crate::macro_ast) is_spread: bool,
 }
 
 impl InterpolationData {

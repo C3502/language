@@ -245,6 +245,16 @@ impl<'a> Checker<'a> {
             (Type::Intersection(members), _) => members
                 .iter()
                 .any(|m| self.sided(*m, s_side, target, t_side)),
+            (Type::TypeParam { symbol, .. }, _) => {
+                // An unresolved type parameter is represented by its declared
+                // upper bound. Concrete instantiations must satisfy that
+                // bound, so every possible value of `T extends Bound` is
+                // assignable to `Bound` (and to its supertypes).
+                self.world
+                    .type_param_info(*symbol)
+                    .and_then(|info| info.constraint)
+                    .is_some_and(|constraint| self.sided(constraint, s_side, target, t_side))
+            }
             (Type::Literal(l), Type::Literal(r)) => l == r,
             (Type::Literal(l), Type::Nominal { symbol, .. }) => self.literal_assignable(l, *symbol),
             (Type::Literal(_), _) => false,

@@ -31,6 +31,7 @@ impl<'a> TypeChecker<'a> {
         let mut infos = vec![ArgInfo {
             ty: TypeId::UNKNOWN,
             is_spread: false,
+            spread_arity: None,
             is_trailing: false,
             expr_index: None,
             from_tuple_spread: false,
@@ -45,6 +46,10 @@ impl<'a> TypeChecker<'a> {
             infos.push(ArgInfo {
                 ty,
                 is_spread: interpolation.is_spread,
+                spread_arity: interpolation
+                    .is_spread
+                    .then(|| super::matching::array_literal_length(&interpolation.expr))
+                    .flatten(),
                 is_trailing: false,
                 expr_index: Some(index),
                 from_tuple_spread: false,

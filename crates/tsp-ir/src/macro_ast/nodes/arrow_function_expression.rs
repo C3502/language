@@ -15,11 +15,11 @@ use super::type_node::{optional_bool, optional_type, required_bool, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ArrowFunctionData {
-    parameters: Vec<ParameterChild>,
-    body: ExpressionOrBlockChild,
-    type_parameters: Vec<TypeParameterChild>,
-    return_type: Option<TypeChild>,
-    is_async: bool,
+    pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
+    pub(in crate::macro_ast) body: ExpressionOrBlockChild,
+    pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
+    pub(in crate::macro_ast) return_type: Option<TypeChild>,
+    pub(in crate::macro_ast) is_async: bool,
 }
 
 impl ArrowFunctionData {

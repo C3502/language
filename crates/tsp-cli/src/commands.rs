@@ -1,7 +1,9 @@
 //! TSP front-end and build commands.
 
 use crate::cli::reject_native_flags_for_js;
-use crate::diagnostics::{finish_check, report_native_error, report_read_error};
+use crate::diagnostics::{
+    finish_check, render_diagnostic_parts, report_native_error, report_read_error,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -96,7 +98,7 @@ pub(crate) fn check_file(path: &Path, target: tsp_sema::CompilationTarget, json:
     };
 
     let expanded = tsp_ir::expand_model(&model);
-    let mut diagnostics = expanded.all_diagnostics();
+    let mut semantic_diagnostics = expanded.model.diagnostics();
     let summary = format!(
         "checked {}: {} module(s), {} symbol(s), {} expression(s)",
         path.display(),
@@ -104,18 +106,25 @@ pub(crate) fn check_file(path: &Path, target: tsp_sema::CompilationTarget, json:
         expanded.model.symbols().symbol_count(),
         expanded.model.checked().expr_types.len()
     );
-    if expanded.has_errors() {
-        // Front-end errors prevent meaningful lowering, but still report them.
-        return finish_check(path, json, &diagnostics, expanded.model.sources(), &summary);
-    }
-
-    let program = tsp_ir::lower_program(&expanded.model);
-    for diagnostic in program.diagnostics.iter() {
-        if !diagnostics.contains(diagnostic) {
-            diagnostics.push(diagnostic.clone());
+    if !expanded.has_errors() {
+        let program = tsp_ir::lower_program(&expanded.model);
+        for diagnostic in program.diagnostics.iter() {
+            if !expanded.diagnostics.contains(diagnostic)
+                && !semantic_diagnostics.contains(diagnostic)
+            {
+                semantic_diagnostics.push(diagnostic.clone());
+            }
         }
     }
-    finish_check(path, json, &diagnostics, expanded.model.sources(), &summary)
+    finish_check(
+        path,
+        json,
+        &[
+            (expanded.diagnostics.as_slice(), expanded.raw_sources()),
+            (semantic_diagnostics.as_slice(), expanded.model.sources()),
+        ],
+        &summary,
+    )
 }
 
 /// Lowers `path` to Core IR and prints its human-readable dump.
@@ -129,20 +138,33 @@ pub(crate) fn ir_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitC
     };
 
     let expanded = tsp_ir::expand_model(&model);
-    let mut diagnostics = expanded.all_diagnostics();
+    let mut semantic_diagnostics = expanded.model.diagnostics();
     if expanded.has_errors() {
-        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+        eprintln!(
+            "{}",
+            render_diagnostic_parts(&[
+                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
+                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+            ])
+        );
         return ExitCode::FAILURE;
     }
 
     let program = tsp_ir::lower_program(&expanded.model);
     for diagnostic in program.diagnostics.iter() {
-        if !diagnostics.contains(diagnostic) {
-            diagnostics.push(diagnostic.clone());
+        if !expanded.diagnostics.contains(diagnostic) && !semantic_diagnostics.contains(diagnostic)
+        {
+            semantic_diagnostics.push(diagnostic.clone());
         }
     }
-    if !diagnostics.is_empty() {
-        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+    if !expanded.diagnostics.is_empty() || !semantic_diagnostics.is_empty() {
+        eprintln!(
+            "{}",
+            render_diagnostic_parts(&[
+                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
+                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+            ])
+        );
     }
     if program.diagnostics.has_errors() {
         return ExitCode::FAILURE;
@@ -173,13 +195,25 @@ pub(crate) fn compile_to_js(
         return Err(ExitCode::from(130));
     }
     let expanded = tsp_ir::expand_model(&model);
-    let diagnostics = expanded.all_diagnostics();
+    let semantic_diagnostics = expanded.model.diagnostics();
     if expanded.has_errors() {
-        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+        eprintln!(
+            "{}",
+            render_diagnostic_parts(&[
+                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
+                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+            ])
+        );
         return Err(ExitCode::FAILURE);
     }
     if !expanded.diagnostics.is_empty() {
-        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+        eprintln!(
+            "{}",
+            render_diagnostic_parts(&[
+                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
+                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+            ])
+        );
     }
     let model = expanded.model;
 
@@ -238,13 +272,25 @@ pub(crate) fn analyze_for_native(
     };
 
     let expanded = tsp_ir::expand_model(&model);
-    let diagnostics = expanded.all_diagnostics();
+    let semantic_diagnostics = expanded.model.diagnostics();
     if expanded.has_errors() {
-        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+        eprintln!(
+            "{}",
+            render_diagnostic_parts(&[
+                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
+                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+            ])
+        );
         return Err(ExitCode::FAILURE);
     }
     if !expanded.diagnostics.is_empty() {
-        eprintln!("{}", render_all(&diagnostics, expanded.model.sources()));
+        eprintln!(
+            "{}",
+            render_diagnostic_parts(&[
+                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
+                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+            ])
+        );
     }
     Ok(expanded.model)
 }

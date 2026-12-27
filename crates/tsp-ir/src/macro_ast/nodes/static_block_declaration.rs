@@ -11,8 +11,8 @@ use super::statement::BlockChild;
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct StaticBlockData {
-    body: BlockChild,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) body: BlockChild,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl StaticBlockData {

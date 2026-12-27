@@ -14,11 +14,11 @@ use super::type_node::{optional_bool, optional_type, required_bool, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct GeneratorFunctionData {
-    parameters: Vec<ParameterChild>,
-    body: BlockChild,
-    type_parameters: Vec<TypeParameterChild>,
-    return_type: Option<TypeChild>,
-    is_async: bool,
+    pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
+    pub(in crate::macro_ast) body: BlockChild,
+    pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
+    pub(in crate::macro_ast) return_type: Option<TypeChild>,
+    pub(in crate::macro_ast) is_async: bool,
 }
 
 impl GeneratorFunctionData {

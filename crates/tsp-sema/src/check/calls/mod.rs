@@ -137,6 +137,9 @@ enum ParamRef {
 struct ArgInfo {
     ty: TypeId,
     is_spread: bool,
+    /// Exact element count when a spread comes from an array literal whose
+    /// length is statically knowable. Variable-length spreads remain `None`.
+    spread_arity: Option<usize>,
     is_trailing: bool,
     expr_index: Option<usize>,
     from_tuple_spread: bool,
@@ -251,9 +254,18 @@ struct SelectedCall<'a> {
 
 impl<'a> TypeChecker<'a> {
     /// Checks every macro annotation in `annotations` at the lexical position
-    /// where the target appears. Non-macro annotations keep their existing
-    /// resolution behavior.
-    pub(crate) fn check_macro_annotations(&mut self, annotations: &[Annotation]) {
+    /// where `target` appears. The target's concrete `std/ast` contract is the
+    /// implicit first macro argument, so both its kind and the explicit
+    /// arguments participate in one candidate match.
+    pub(crate) fn check_macro_annotations(
+        &mut self,
+        target: &'static str,
+        annotations: &[Annotation],
+    ) {
+        if annotations.is_empty() {
+            return;
+        }
+        let target_type = self.ast_contract_type(target);
         for annotation in annotations {
             let Some(symbol) = self.analysis.span_refs.get(&annotation.name.span).copied() else {
                 continue;
@@ -268,21 +280,63 @@ impl<'a> TypeChecker<'a> {
             let initialized = self.initialized_snapshot();
             let narrowed = self.narrowed_snapshot();
             let narrowing_mutations = self.narrowing_mutations.clone();
-            self.check_macro_invocation(annotation, symbol);
+            self.check_macro_invocation(annotation, symbol, target_type);
             self.restore_initialized(&initialized);
             self.restore_narrowed(&narrowed);
             self.narrowing_mutations = narrowing_mutations;
         }
     }
 
-    fn check_macro_invocation(&mut self, annotation: &Annotation, symbol: SymbolId) {
+    fn ast_contract_type(&mut self, name: &str) -> TypeId {
+        let Some(module) = self
+            .analysis
+            .modules
+            .iter()
+            .find(|module| module.specifier == "std/ast")
+        else {
+            return TypeId::UNKNOWN;
+        };
+        let Some(export) = self
+            .analysis
+            .symbols
+            .module_exports(module.id)
+            .and_then(|exports| exports.named.get(name))
+        else {
+            return TypeId::UNKNOWN;
+        };
+        let Some(symbol) = export.ty.or(export.value) else {
+            return TypeId::UNKNOWN;
+        };
+        self.arena_mut().nominal(symbol, Vec::new())
+    }
+
+    fn check_macro_invocation(
+        &mut self,
+        annotation: &Annotation,
+        symbol: SymbolId,
+        target_type: TypeId,
+    ) {
         let args = annotation.arguments.as_deref().unwrap_or_default();
         let CalleeLookup::Candidates(candidates) = self.macro_candidates(symbol) else {
             self.check_arguments_untyped(args, None);
             return;
         };
         let single = (candidates.len() == 1).then(|| &candidates[0]);
-        let (infos, prepared) = self.prepare_arguments(args, None, single);
+        // The annotated target occupies the first parameter slot. Explicit
+        // annotation arguments therefore begin at parameter offset one while
+        // their expression indexes remain relative to `args`.
+        let (mut infos, prepared) = self.prepare_arguments(args, None, single, 1);
+        infos.insert(
+            0,
+            ArgInfo {
+                ty: target_type,
+                is_spread: false,
+                spread_arity: None,
+                is_trailing: false,
+                expr_index: None,
+                from_tuple_spread: false,
+            },
+        );
         let label = self.analysis.symbols.symbol(symbol).name.clone();
         let Some((candidate, outcome)) = self.select_candidate(CandidateSelection {
             candidates: &candidates,
@@ -359,7 +413,7 @@ impl<'a> TypeChecker<'a> {
 
         let explicit = self.lower_type_arguments(type_args);
         let single = (candidates.len() == 1 && candidates[0].len() == 1).then(|| &candidates[0][0]);
-        let (infos, prepared) = self.prepare_arguments(args, trailing_closure, single);
+        let (infos, prepared) = self.prepare_arguments(args, trailing_closure, single, 0);
         let mut selected = Vec::new();
         for group in &candidates {
             let Some((candidate, outcome)) = self.select_candidate(CandidateSelection {

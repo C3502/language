@@ -8,7 +8,7 @@ use super::super::{
 use super::pattern::PatternData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::macro_ast) struct FloatConstantKindValue(u8);
+pub(in crate::macro_ast) struct FloatConstantKindValue(pub(in crate::macro_ast) u8);
 
 impl FloatConstantKindValue {
     fn parse(operation: &str, value: &RuntimeValue) -> Result<Self, AstError> {

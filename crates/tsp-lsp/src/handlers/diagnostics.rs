@@ -94,7 +94,8 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Option<Vec<Value>> {
 
     let diagnostics: Vec<(Diagnostic, bool)> = if let Some(expanded) = expanded_source.as_ref() {
         // `all_diagnostics` yields expansion diagnostics first, then the
-        // final model's diagnostics. Only the latter use expanded spans.
+        // final model's diagnostics. Expansion diagnostics are normalized to
+        // raw-source coordinates; only the latter use expanded spans.
         let expansion_count = expanded.expanded.diagnostics.len();
         expanded
             .expanded

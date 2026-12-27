@@ -405,7 +405,14 @@ impl Evaluator<'_> {
                         .class(actual)
                         .is_some_and(|core| core.name == *name)
             }
-            RuntimeTypeDesc::Interface(symbol, _) => {
+            RuntimeTypeDesc::Interface(symbol, name) => {
+                if let Some(handle) = value.ast_handle() {
+                    let actual = handle.try_borrow().ok().map(|node| node.kind());
+                    let target = crate::macro_ast::AstNodeKind::from_contract_name(name);
+                    return actual
+                        .zip(target)
+                        .is_some_and(|(actual, target)| actual.is_a(target));
+                }
                 let Some(handle) = value.as_object() else {
                     return false;
                 };

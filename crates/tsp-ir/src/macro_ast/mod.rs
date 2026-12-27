@@ -12,6 +12,11 @@ mod kind;
 mod member_contract;
 mod nodes;
 mod source_bridge;
+pub(crate) use source_bridge::{
+    class_member_target_node as bridge_class_member,
+    interface_member_target_node as bridge_interface_member,
+    statement_target_node as bridge_statement,
+};
 pub(crate) use source_bridge::{declaration as bridge_declaration, export as bridge_export};
 pub(crate) use source_bridge::{export_default as bridge_export_default, import as bridge_import};
 

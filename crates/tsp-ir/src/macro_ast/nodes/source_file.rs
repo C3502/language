@@ -96,49 +96,29 @@ fn statement_values(snapshot: &SourceFileSnapshot) -> RuntimeValue {
 }
 
 fn item_value(item: &ModuleItem, snapshot: &SourceFileSnapshot) -> RuntimeValue {
-    let (kind, span) = match item {
-        ModuleItem::Import(declaration) => (AstNodeKind::ImportDeclaration, declaration.span),
-        ModuleItem::Export(declaration) => (AstNodeKind::ExportDeclaration, declaration.span),
-        ModuleItem::ExportDefault(declaration) => {
-            (AstNodeKind::ExportDefaultDeclaration, declaration.span)
-        }
-        ModuleItem::Statement(statement) => (statement_kind(&statement.kind), statement.span),
-    };
     let source = snapshot.source();
-    let text = source.slice(span).to_owned();
     let mut node = match item {
-        ModuleItem::Import(declaration) => super::super::bridge_import(
+        ModuleItem::Import(declaration) => super::super::source_bridge::import(
             declaration,
-            text.clone(),
+            source.slice(declaration.span).to_owned(),
             source,
             snapshot.module(),
-            span.start as usize,
+            declaration.span.start as usize,
         ),
-        ModuleItem::Export(declaration) => {
-            super::super::bridge_export(declaration, text.clone(), source, snapshot.module())
-        }
-        ModuleItem::ExportDefault(declaration) => super::super::bridge_export_default(
+        ModuleItem::Export(declaration) => super::super::source_bridge::export(
             declaration,
-            text.clone(),
+            source.slice(declaration.span).to_owned(),
             source,
             snapshot.module(),
         ),
-        ModuleItem::Statement(Statement {
-            kind: StmtKind::Decl(declaration),
-            ..
-        }) => super::super::bridge_declaration(
+        ModuleItem::ExportDefault(declaration) => super::super::source_bridge::export_default(
             declaration,
-            text.clone(),
-            span,
+            source.slice(declaration.span).to_owned(),
             source,
             snapshot.module(),
-            span.start as usize,
-        )
-        .unwrap_or_else(|| {
-            AstNode::bridged_in_module(kind, text.clone(), span, source, snapshot.module())
-        }),
-        ModuleItem::Statement(_) => {
-            AstNode::bridged_in_module(kind, text.clone(), span, source, snapshot.module())
+        ),
+        ModuleItem::Statement(statement) => {
+            super::super::source_bridge::statement_node(statement, source, snapshot.module())
         }
     };
     if let ModuleItem::Statement(Statement {
@@ -147,6 +127,8 @@ fn item_value(item: &ModuleItem, snapshot: &SourceFileSnapshot) -> RuntimeValue 
     }) = item
     {
         if let Declaration::Function(function) = declaration.as_ref() {
+            let span = function.span;
+            let text = source.slice(span);
             if let Some(name) = &function.name {
                 let start = name.span.start.saturating_sub(span.start) as usize;
                 let end = name.span.end.saturating_sub(span.start) as usize;
@@ -155,7 +137,7 @@ fn item_value(item: &ModuleItem, snapshot: &SourceFileSnapshot) -> RuntimeValue 
                     Some((name.name.clone(), name.span)),
                     source,
                 );
-            } else if let Some(range) = anonymous_function_insertion(&text, span) {
+            } else if let Some(range) = anonymous_function_insertion(text, span) {
                 node.set_function_identifier_slot(range, None, source);
             }
         }
@@ -195,17 +177,6 @@ fn item_span(item: &ModuleItem) -> Span {
         ModuleItem::ExportDefault(declaration) => declaration.span,
         ModuleItem::Statement(statement) => statement.span,
     }
-}
-
-fn bridged_value(kind: AstNodeKind, span: Span, snapshot: &SourceFileSnapshot) -> RuntimeValue {
-    let source = snapshot.source();
-    RuntimeValue::ast(AstNode::bridged_in_module(
-        kind,
-        source.slice(span).to_owned(),
-        span,
-        source,
-        snapshot.module(),
-    ))
 }
 
 fn declaration_value(
@@ -266,29 +237,45 @@ fn declaration_value(
         Declaration::Namespace(namespace) => {
             for item in &namespace.items {
                 match item {
-                    NamespaceItem::Statement(Statement {
-                        kind: StmtKind::Decl(child),
-                        ..
-                    }) if contains(declaration_span(child), span) => {
-                        if let Some(found) = declaration_value(child, span, snapshot) {
-                            return Some(found);
+                    NamespaceItem::Statement(
+                        statement @ Statement {
+                            kind: StmtKind::Decl(child),
+                            ..
+                        },
+                    ) if contains(statement.span, span) => {
+                        if contains(declaration_span(child), span) {
+                            if let Some(found) = declaration_value(child, span, snapshot) {
+                                return Some(found);
+                            }
                         }
-                        let text = snapshot.source().slice(declaration_span(child)).to_owned();
-                        return super::super::bridge_declaration(
-                            child,
-                            text,
-                            declaration_span(child),
+                        return Some(super::super::source_bridge::statement_value(
+                            statement,
                             snapshot.source(),
                             snapshot.module(),
-                            declaration_span(child).start as usize,
-                        )
-                        .map(RuntimeValue::ast);
+                        ));
                     }
                     NamespaceItem::Import(import) if contains(import.span, span) => {
-                        return Some(bridged_value(
-                            AstNodeKind::ImportDeclaration,
-                            import.span,
-                            snapshot,
+                        return Some(RuntimeValue::ast(super::super::source_bridge::import(
+                            import,
+                            snapshot.source().slice(import.span).to_owned(),
+                            snapshot.source(),
+                            snapshot.module(),
+                            import.span.start as usize,
+                        )));
+                    }
+                    NamespaceItem::Export(export) if contains(export.span, span) => {
+                        return Some(RuntimeValue::ast(super::super::source_bridge::export(
+                            export,
+                            snapshot.source().slice(export.span).to_owned(),
+                            snapshot.source(),
+                            snapshot.module(),
+                        )));
+                    }
+                    NamespaceItem::Statement(statement) if contains(statement.span, span) => {
+                        return Some(super::super::source_bridge::statement_value(
+                            statement,
+                            snapshot.source(),
+                            snapshot.module(),
                         ));
                     }
                     _ => {}
@@ -329,27 +316,13 @@ fn class_member_value(
     span: Span,
     snapshot: &SourceFileSnapshot,
 ) -> Option<RuntimeValue> {
-    let (kind, member_span, parameters): (_, _, Vec<&Parameter>) = match member {
-        ClassMember::Field { span, .. } => (AstNodeKind::ClassFieldDeclaration, *span, vec![]),
-        ClassMember::Method { span, params, .. } => (
-            AstNodeKind::ClassMethodDeclaration,
-            *span,
-            params.iter().collect(),
-        ),
-        ClassMember::Getter { span, .. } => (AstNodeKind::ClassGetterDeclaration, *span, vec![]),
-        ClassMember::Setter { span, param, .. } => (
-            AstNodeKind::ClassSetterDeclaration,
-            *span,
-            vec![param.as_ref()],
-        ),
-        ClassMember::Constructor { span, params, .. } => (
-            AstNodeKind::ClassConstructorDeclaration,
-            *span,
-            params.iter().collect(),
-        ),
-        ClassMember::StaticBlock { span, .. } => {
-            (AstNodeKind::StaticBlockDeclaration, *span, vec![])
-        }
+    let (member_span, parameters): (_, Vec<&Parameter>) = match member {
+        ClassMember::Field { span, .. } => (*span, vec![]),
+        ClassMember::Method { span, params, .. } => (*span, params.iter().collect()),
+        ClassMember::Getter { span, .. } => (*span, vec![]),
+        ClassMember::Setter { span, param, .. } => (*span, vec![param.as_ref()]),
+        ClassMember::Constructor { span, params, .. } => (*span, params.iter().collect()),
+        ClassMember::StaticBlock { span, .. } => (*span, vec![]),
     };
     if !contains(member_span, span) {
         return None;
@@ -359,7 +332,11 @@ fn class_member_value(
             return Some(found);
         }
     }
-    Some(bridged_value(kind, member_span, snapshot))
+    Some(super::super::source_bridge::class_member_value(
+        member,
+        snapshot.source(),
+        snapshot.module(),
+    ))
 }
 
 fn interface_member_value(
@@ -367,33 +344,15 @@ fn interface_member_value(
     span: Span,
     snapshot: &SourceFileSnapshot,
 ) -> Option<RuntimeValue> {
-    let (kind, member_span, parameters): (_, _, Vec<&Parameter>) = match member {
-        InterfaceMember::Field { span, .. } => {
-            (AstNodeKind::InterfaceFieldDeclaration, *span, vec![])
+    let (member_span, parameters): (_, Vec<&Parameter>) = match member {
+        InterfaceMember::Field { span, .. } => (*span, vec![]),
+        InterfaceMember::Method { span, params, .. } => (*span, params.iter().collect()),
+        InterfaceMember::Getter { span, .. } => (*span, vec![]),
+        InterfaceMember::Setter { span, param, .. } => (*span, vec![param.as_ref()]),
+        InterfaceMember::CallSignature { span, params, .. } => (*span, params.iter().collect()),
+        InterfaceMember::ConstructSignature { span, params, .. } => {
+            (*span, params.iter().collect())
         }
-        InterfaceMember::Method { span, params, .. } => (
-            AstNodeKind::InterfaceMethodDeclaration,
-            *span,
-            params.iter().collect(),
-        ),
-        InterfaceMember::Getter { span, .. } => {
-            (AstNodeKind::InterfaceGetterDeclaration, *span, vec![])
-        }
-        InterfaceMember::Setter { span, param, .. } => (
-            AstNodeKind::InterfaceSetterDeclaration,
-            *span,
-            vec![param.as_ref()],
-        ),
-        InterfaceMember::CallSignature { span, params, .. } => (
-            AstNodeKind::InterfaceCallSignature,
-            *span,
-            params.iter().collect(),
-        ),
-        InterfaceMember::ConstructSignature { span, params, .. } => (
-            AstNodeKind::InterfaceConstructSignature,
-            *span,
-            params.iter().collect(),
-        ),
     };
     if !contains(member_span, span) {
         return None;
@@ -403,7 +362,11 @@ fn interface_member_value(
             return Some(found);
         }
     }
-    Some(bridged_value(kind, member_span, snapshot))
+    Some(super::super::source_bridge::interface_member_value(
+        member,
+        snapshot.source(),
+        snapshot.module(),
+    ))
 }
 
 fn parameter_value(
@@ -411,42 +374,13 @@ fn parameter_value(
     span: Span,
     snapshot: &SourceFileSnapshot,
 ) -> Option<RuntimeValue> {
-    contains(parameter.span, span)
-        .then(|| bridged_value(AstNodeKind::Parameter, parameter.span, snapshot))
-}
-
-fn statement_kind(kind: &StmtKind) -> AstNodeKind {
-    match kind {
-        StmtKind::Block(_) => AstNodeKind::BlockStatement,
-        StmtKind::Variable(_) => AstNodeKind::VariableStatement,
-        StmtKind::TypeAlias(_) => AstNodeKind::TypeStatement,
-        StmtKind::If(_) => AstNodeKind::IfStatement,
-        StmtKind::While(_) => AstNodeKind::WhileStatement,
-        StmtKind::DoWhile(_) => AstNodeKind::DoWhileStatement,
-        StmtKind::For(_) => AstNodeKind::ForStatement,
-        StmtKind::ForIn(_) => AstNodeKind::ForInStatement,
-        StmtKind::ForOf(_) => AstNodeKind::ForOfStatement,
-        StmtKind::Return(_) => AstNodeKind::ReturnStatement,
-        StmtKind::Break(_) => AstNodeKind::BreakStatement,
-        StmtKind::Continue(_) => AstNodeKind::ContinueStatement,
-        StmtKind::Try(_) => AstNodeKind::TryStatement,
-        StmtKind::Expr { .. } => AstNodeKind::ExpressionStatement,
-        StmtKind::Decl(declaration) => declaration_kind(declaration),
-    }
-}
-
-fn declaration_kind(declaration: &Declaration) -> AstNodeKind {
-    match declaration {
-        Declaration::Function(_) => AstNodeKind::FunctionDeclaration,
-        Declaration::Class(_) => AstNodeKind::ClassDeclaration,
-        Declaration::Interface(_) => AstNodeKind::InterfaceDeclaration,
-        Declaration::Enum(_) => AstNodeKind::EnumDeclaration,
-        Declaration::TypeBlock(_) => AstNodeKind::TypeDeclaration,
-        Declaration::Namespace(_) => AstNodeKind::NamespaceDeclaration,
-        Declaration::Annotation(_) => AstNodeKind::AnnotationDeclaration,
-        Declaration::Macro(_) => AstNodeKind::MacroDeclaration,
-        Declaration::DeclareGlobal(_) => AstNodeKind::DeclareGlobalDeclaration,
-    }
+    contains(parameter.span, span).then(|| {
+        super::super::source_bridge::parameter_value(
+            parameter,
+            snapshot.source(),
+            snapshot.module(),
+        )
+    })
 }
 
 fn anonymous_function_insertion(text: &str, span: Span) -> Option<Range<usize>> {

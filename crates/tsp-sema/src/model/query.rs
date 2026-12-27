@@ -197,6 +197,7 @@ impl SourceQueryIndex {
                 source,
                 symbol_entries: &mut symbol_entries,
                 symbol_priority: &mut symbol_priority,
+                exact_symbols: &mut exact_symbols,
                 type_entries: &mut type_entries,
                 expr_types: &mut expr_types,
                 type_priority: &mut type_priority,
@@ -245,6 +246,7 @@ struct IndexVisitor<'a> {
     source: SourceId,
     symbol_entries: &'a mut Vec<SpanEntry<SymbolId>>,
     symbol_priority: &'a mut u32,
+    exact_symbols: &'a mut HashMap<Span, SymbolId>,
     type_entries: &'a mut Vec<SpanEntry<TypeId>>,
     expr_types: &'a mut HashMap<Span, TypeId>,
     type_priority: &'a mut u32,
@@ -255,6 +257,7 @@ impl IndexVisitor<'_> {
         if span.source != self.source {
             return;
         }
+        self.exact_symbols.entry(span).or_insert(symbol);
         self.symbol_entries
             .push(SpanEntry::new(span, *self.symbol_priority, symbol));
         *self.symbol_priority += 1;

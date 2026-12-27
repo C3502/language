@@ -114,8 +114,8 @@ impl MacroHost {
     }
 
     /// Attaches the immutable source snapshot for one expansion.
-    pub(crate) fn with_source_file(mut self, source_file: SourceFileSnapshot) -> Self {
-        self.source_file = Some(Arc::new(source_file));
+    pub(crate) fn with_source_file(mut self, source_file: Arc<SourceFileSnapshot>) -> Self {
+        self.source_file = Some(source_file);
         self
     }
 

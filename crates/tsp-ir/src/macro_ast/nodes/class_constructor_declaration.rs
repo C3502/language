@@ -17,11 +17,11 @@ use super::statement::{
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ClassConstructorData {
-    type_parameters: Vec<TypeParameterChild>,
-    parameters: Vec<ParameterChild>,
-    body: Option<BlockChild>,
-    access_modifier: Option<AccessModifierValue>,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
+    pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
+    pub(in crate::macro_ast) body: Option<BlockChild>,
+    pub(in crate::macro_ast) access_modifier: Option<AccessModifierValue>,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl ClassConstructorData {

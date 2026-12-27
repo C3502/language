@@ -78,32 +78,39 @@ fn diagnostic_json(
 pub(crate) fn finish_check(
     path: &Path,
     json: bool,
-    diagnostics: &[tsp_diagnostics::Diagnostic],
-    sources: &SourceMap,
+    diagnostics: &[(&[tsp_diagnostics::Diagnostic], &SourceMap)],
     summary: &str,
 ) -> ExitCode {
-    let error_count = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == tsp_diagnostics::Severity::Error)
-        .count();
-    let warning_count = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == tsp_diagnostics::Severity::Warning)
-        .count();
+    let count = |severity: tsp_diagnostics::Severity| {
+        diagnostics
+            .iter()
+            .flat_map(|(items, _)| items.iter())
+            .filter(|diagnostic| diagnostic.severity == severity)
+            .count()
+    };
+    let error_count = count(tsp_diagnostics::Severity::Error);
+    let warning_count = count(tsp_diagnostics::Severity::Warning);
     if json {
         let payload = serde_json::json!({
             "file": path.display().to_string(),
             "success": error_count == 0,
             "errorCount": error_count,
             "warningCount": warning_count,
-            "diagnostics": diagnostics.iter().map(|diagnostic| diagnostic_json(diagnostic, sources)).collect::<Vec<_>>(),
+            "diagnostics": diagnostics
+                .iter()
+                .flat_map(|(items, sources)| {
+                    items
+                        .iter()
+                        .map(move |diagnostic| diagnostic_json(diagnostic, sources))
+                })
+                .collect::<Vec<_>>(),
         });
         println!(
             "{}",
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
         );
-    } else if !diagnostics.is_empty() {
-        eprintln!("{}", render_all(diagnostics, sources));
+    } else if error_count > 0 || warning_count > 0 {
+        eprintln!("{}", render_diagnostic_parts(diagnostics));
     }
     if error_count > 0 {
         return ExitCode::FAILURE;
@@ -116,6 +123,20 @@ pub(crate) fn finish_check(
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Renders expansion and final-model diagnostics with their respective source
+/// coordinate spaces.
+pub(crate) fn render_diagnostic_parts(
+    diagnostics: &[(&[tsp_diagnostics::Diagnostic], &SourceMap)],
+) -> String {
+    let mut rendered = String::new();
+    for (items, sources) in diagnostics {
+        if !items.is_empty() {
+            rendered.push_str(&render_all(items, sources));
+        }
+    }
+    rendered
 }
 
 pub(crate) fn report_native_error(error: String) {

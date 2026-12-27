@@ -38,7 +38,7 @@ impl EnumMemberData {
             initializer: syntax
                 .value
                 .as_ref()
-                .and_then(|_| source_bridge::initializer(syntax.span, source, module)),
+                .and_then(|value| source_bridge::initializer(value, syntax.span, source, module)),
         }
     }
 

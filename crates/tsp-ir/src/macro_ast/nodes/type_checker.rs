@@ -131,14 +131,9 @@ fn resolve_declaration(snapshot: &TypeCheckerSnapshot, operand: &RuntimeValue) -
         return Err(AstError::invalid(OPERATION, "expected an AST node"));
     };
     let resolution_span = match node.kind() {
-        AstNodeKind::Identifier | AstNodeKind::QualifiedName => node.source_span(),
-        AstNodeKind::TypeReference => match &node.state {
-            NodeState::TypeNode(super::type_node::TypeNodeData::Reference { target, .. }) => target
-                .value()
-                .ast_node()
-                .and_then(|node| node.source_span()),
-            _ => node.source_span(),
-        },
+        AstNodeKind::Identifier | AstNodeKind::QualifiedName | AstNodeKind::TypeReference => {
+            declaration_resolution_span(&node)
+        }
         _ => {
             return Err(AstError::unsupported(OPERATION));
         }
@@ -186,6 +181,26 @@ fn resolve_declaration(snapshot: &TypeCheckerSnapshot, operand: &RuntimeValue) -
         }
     }
     Ok(declaration)
+}
+
+/// Selects the identifier whose semantic resolution represents a reference.
+///
+/// The semantic table records every segment of a qualified name, but an
+/// intermediate `A.B` node does not have its own whole-span entry. Resolving
+/// the rightmost identifier supports both complete and partial paths without
+/// treating an unresolved enclosing span as `undefined`.
+fn declaration_resolution_span(node: &AstNode) -> Option<Span> {
+    match &node.state {
+        NodeState::QualifiedName(data) => data.right_source_span(),
+        NodeState::TypeNode(super::type_node::TypeNodeData::Reference { target, .. }) => target
+            .value()
+            .ast_node()
+            .and_then(|node| match &node.state {
+                NodeState::QualifiedName(data) => data.right_source_span(),
+                _ => node.source_span(),
+            }),
+        _ => node.source_span(),
+    }
 }
 
 fn get_imported_source_file(snapshot: &TypeCheckerSnapshot, args: &[RuntimeValue]) -> ValueResult {

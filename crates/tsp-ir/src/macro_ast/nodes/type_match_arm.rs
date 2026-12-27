@@ -70,6 +70,18 @@ pub(in crate::macro_ast) struct TypeMatchArmData {
 }
 
 impl TypeMatchArmData {
+    pub(in crate::macro_ast) fn from_parts(
+        pattern: TypeChild,
+        body: RuntimeValue,
+        guard: Option<TypeChild>,
+    ) -> Result<Self, AstError> {
+        Ok(Self {
+            pattern,
+            body: TypeMatchArmBodyData::parse("TypeMatchArm source bridge", &body)?,
+            guard,
+        })
+    }
+
     pub(in crate::macro_ast) fn render(&self) -> String {
         let mut rendered = self.pattern.render();
         if let Some(guard) = &self.guard {

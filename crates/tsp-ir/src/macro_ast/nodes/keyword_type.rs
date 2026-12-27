@@ -8,7 +8,7 @@ use super::super::{
 use super::type_node::TypeNodeData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::macro_ast) struct KeywordTypeValue(u8);
+pub(in crate::macro_ast) struct KeywordTypeValue(pub(in crate::macro_ast) u8);
 
 impl KeywordTypeValue {
     /// The implicit `unknown` type a signature uses when no return type is written.

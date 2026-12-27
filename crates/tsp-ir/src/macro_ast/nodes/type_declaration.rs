@@ -31,7 +31,7 @@ impl TypeDeclarationData {
     ) -> Self {
         Self {
             identifier: source_bridge::identifier(&syntax.name, source, module),
-            body: source_bridge::block_span(syntax.block.span, source, module),
+            body: source_bridge::type_block_node(&syntax.block, source, module),
             bound: syntax
                 .ty
                 .as_ref()

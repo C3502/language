@@ -723,7 +723,7 @@ fn identifier_diagnostic_and_macro_context_report_produce_real_diagnostics() {
         r#"
 import { Diagnostic, DiagnosticSeverity, Identifier, useMacroContext } from "std/ast";
 
-function check(): String {
+macro check(): String {
   const identifier = Identifier.create("foo").setName("bar");
   const diagnostic = Diagnostic.create("initial", DiagnosticSeverity.Warning, "W001")
     .setMessage("updated");
@@ -748,7 +748,7 @@ macro identCheck(): String {
     evaluator.set_macro_host(Some(target));
     assert_eq!(
         evaluator
-            .call_function_by_name("check", vec![])
+            .call_function_by_name("macro_check", vec![])
             .expect("check should evaluate"),
         string("bar")
     );
@@ -780,11 +780,11 @@ fn macro_context_exposes_target_enums_and_constants() {
 import { DiagnosticSeverity, useMacroContext } from "std/ast";
 import { PlatformTarget, ArchitectureTarget } from "std";
 
-function platform(): PlatformTarget {
+macro platform(): PlatformTarget {
   return useMacroContext().getPlatformTarget();
 }
 
-function architecture(): ArchitectureTarget {
+macro architecture(): ArchitectureTarget {
   return useMacroContext().getArchitectureTarget();
 }
 
@@ -809,7 +809,7 @@ macro macroConstant(): PlatformTarget {
     );
     let mut evaluator = Evaluator::with_capabilities(&program, EvalCapabilities::compile_time());
     assert!(evaluator.macro_host().is_none());
-    match evaluator.call_function_by_name("platform", vec![]) {
+    match evaluator.call_function_by_name("macro_platform", vec![]) {
         Err(EvalError::Trap(message)) => assert_eq!(
             message,
             "useMacroContext() is only available during macro expansion"
@@ -820,13 +820,13 @@ macro macroConstant(): PlatformTarget {
     evaluator.set_macro_host(Some(target));
     assert_eq!(
         evaluator
-            .call_function_by_name("platform", vec![])
+            .call_function_by_name("macro_platform", vec![])
             .expect("platform should evaluate"),
         int(2)
     );
     assert_eq!(
         evaluator
-            .call_function_by_name("architecture", vec![])
+            .call_function_by_name("macro_architecture", vec![])
             .expect("architecture should evaluate"),
         int(4)
     );

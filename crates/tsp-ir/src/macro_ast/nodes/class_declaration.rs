@@ -43,9 +43,21 @@ impl ClassDeclarationData {
         source: &SourceFile,
         module: Option<ModuleId>,
         visible_from: usize,
-    ) -> Option<Self> {
-        Some(Self {
-            identifier: source_bridge::identifier(syntax.name.as_ref()?, source, module),
+    ) -> Self {
+        Self {
+            identifier: syntax.name.as_ref().map_or_else(
+                || {
+                    source_bridge::identifier(
+                        &syntax::Ident {
+                            name: String::new(),
+                            span: anonymous_class_name_span(syntax.span, source),
+                        },
+                        source,
+                        module,
+                    )
+                },
+                |name| source_bridge::identifier(name, source, module),
+            ),
             members: source_bridge::class_members(&syntax.members, source, module),
             type_parameters: source_bridge::type_parameters(&syntax.type_params, source, module),
             annotations: source_bridge::annotations(
@@ -63,7 +75,7 @@ impl ClassDeclarationData {
                 is_exported: !matches!(syntax.export, syntax::ExportModifier::None),
                 is_default_export: matches!(syntax.export, syntax::ExportModifier::ExportDefault),
             },
-        })
+        }
     }
 
     pub(in crate::macro_ast) fn render(&self) -> String {
@@ -116,6 +128,19 @@ impl ClassDeclarationData {
             implemented.detach();
         }
     }
+}
+
+fn anonymous_class_name_span(
+    span: tsp_diagnostics::Span,
+    source: &SourceFile,
+) -> tsp_diagnostics::Span {
+    let text = source.slice(span);
+    let offset = tsp_syntax::lex(span.source, text)
+        .tokens
+        .into_iter()
+        .find(|token| token.kind == tsp_syntax::TokenKind::Keyword(tsp_syntax::Keyword::Class))
+        .map_or(span.start, |token| span.start + token.span.end);
+    tsp_diagnostics::Span::new(span.source, offset, offset)
 }
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {

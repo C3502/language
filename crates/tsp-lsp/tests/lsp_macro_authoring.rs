@@ -102,6 +102,29 @@ function target(): void {}
 }
 
 #[test]
+fn macro_context_accessor_outside_macro_body_is_diagnosed() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-context-outside.tsp";
+    let text = r#"import { useMacroContext } from "std/ast"
+
+export function outside(): void {
+  useMacroContext()
+}
+"#;
+    let diagnostics = open(&mut server, uri, text);
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}")
+    };
+    assert_eq!(diagnostic["code"], "E3072");
+    assert_eq!(diagnostic["severity"], 1);
+    let offset = text.rfind("useMacroContext").unwrap();
+    assert_eq!(
+        diagnostic["range"],
+        range(text, offset, "useMacroContext".len())
+    );
+}
+
+#[test]
 fn declared_node_and_function_members_hover_and_resolve_to_std_ast() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/valid-node.tsp";
@@ -1173,14 +1196,14 @@ macro emit(fn: Node): Node {
 fn inferred_macro_locals_have_the_same_member_identity_as_runtime_locals() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/macro-locals.tsp";
-    let text = r#"import { Node, useMacroContext } from "std/ast"
+    let text = r#"import { MacroContext, Node, useMacroContext } from "std/ast"
 macro example(node: Node): Node {
   const context = useMacroContext()
   const inMacro = context.getPlatformTarget()
   return node
 }
-function ordinary(): void {
-  const context = useMacroContext()
+function ordinary(input: MacroContext): void {
+  const context = input
   const inRuntime = context.getPlatformTarget()
 }
 "#;

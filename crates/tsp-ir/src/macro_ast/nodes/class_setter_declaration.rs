@@ -17,13 +17,13 @@ use super::type_node::required_bool;
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ClassSetterData {
-    identifier: IdentifierChild,
-    parameters: Vec<ParameterChild>,
-    body: Option<BlockChild>,
-    access_modifier: Option<AccessModifierValue>,
-    is_static: bool,
-    is_abstract: bool,
-    annotations: Vec<AnnotationChild>,
+    pub(in crate::macro_ast) identifier: IdentifierChild,
+    pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
+    pub(in crate::macro_ast) body: Option<BlockChild>,
+    pub(in crate::macro_ast) access_modifier: Option<AccessModifierValue>,
+    pub(in crate::macro_ast) is_static: bool,
+    pub(in crate::macro_ast) is_abstract: bool,
+    pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
 impl ClassSetterData {

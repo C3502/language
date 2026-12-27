@@ -4,22 +4,42 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::super::core::{AstHandle, NodeState};
+use super::super::source_bridge;
 use super::super::{
     check_arity, AstError, AstFactoryContext, AstNode, AstNodeKind, NodeOperations, RuntimeValue,
     ValueResult,
 };
 use super::identifier::IdentifierChild;
 use super::type_node::{optional_bool, optional_identifier, required_bool, TypeChild};
+use tsp_diagnostics::SourceFile;
+use tsp_sema::ModuleId;
+use tsp_syntax::ast as syntax;
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct TupleElementData {
-    identifier: Option<IdentifierChild>,
-    type_node: TypeChild,
-    is_optional: bool,
-    is_rest: bool,
+    pub(in crate::macro_ast) identifier: Option<IdentifierChild>,
+    pub(in crate::macro_ast) type_node: TypeChild,
+    pub(in crate::macro_ast) is_optional: bool,
+    pub(in crate::macro_ast) is_rest: bool,
 }
 
 impl TupleElementData {
+    pub(in crate::macro_ast) fn from_syntax(
+        value: &syntax::TupleElement,
+        source: &SourceFile,
+        module: Option<ModuleId>,
+    ) -> Self {
+        Self {
+            identifier: value
+                .label
+                .as_ref()
+                .map(|label| source_bridge::identifier(label, source, module)),
+            type_node: source_bridge::type_node(&value.ty, source, module),
+            is_optional: false,
+            is_rest: value.is_rest,
+        }
+    }
+
     pub(in crate::macro_ast) fn render(&self) -> String {
         let mut rendered = String::new();
         if self.is_rest {

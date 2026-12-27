@@ -24,7 +24,7 @@ mod metadata;
 mod pattern;
 mod prelude;
 mod stmt;
-mod support;
+pub(crate) mod support;
 
 use self::prelude::*;
 

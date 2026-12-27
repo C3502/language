@@ -11,6 +11,25 @@ use crate::ty::lower::TypeEnv;
 
 use super::{ArgInfo, Candidate, CandidateSelection, MatchOutcome, ParamRef, RejectReason};
 
+/// Exact length of an array literal after flattening nested literal spreads.
+/// Any expression whose length cannot be proven statically yields `None`.
+pub(super) fn array_literal_length(expr: &Expr) -> Option<usize> {
+    match &expr.kind {
+        tsp_syntax::ast::ExprKind::Paren(inner) => array_literal_length(inner),
+        tsp_syntax::ast::ExprKind::Array(elements) => {
+            elements.iter().try_fold(0usize, |total, element| {
+                let length = match element {
+                    None => 1,
+                    Some(element) if element.is_spread => array_literal_length(&element.expr)?,
+                    Some(_) => 1,
+                };
+                Some(total + length)
+            })
+        }
+        _ => None,
+    }
+}
+
 impl<'a> TypeChecker<'a> {
     pub(super) fn preview_type(&mut self, expr: &Expr) -> TypeId {
         let mark = self.result.diagnostics.len();
@@ -24,6 +43,7 @@ impl<'a> TypeChecker<'a> {
         args: &[Argument],
         trailing_closure: Option<&BlockStmt>,
         single: Option<&Candidate>,
+        param_offset: usize,
     ) -> (Vec<ArgInfo>, Vec<bool>) {
         let mut infos = Vec::new();
         let mut checked = Vec::with_capacity(args.len());
@@ -35,8 +55,8 @@ impl<'a> TypeChecker<'a> {
                 .and_then(|candidate| {
                     let (position, param) = candidate
                         .params
-                        .get(index)
-                        .map(|param| (index, param))
+                        .get(index + param_offset)
+                        .map(|param| (index + param_offset, param))
                         .or_else(|| {
                             candidate
                                 .params
@@ -85,6 +105,7 @@ impl<'a> TypeChecker<'a> {
                         infos.push(ArgInfo {
                             ty: element_ty,
                             is_spread: false,
+                            spread_arity: None,
                             is_trailing: false,
                             expr_index: Some(index),
                             from_tuple_spread: true,
@@ -104,6 +125,7 @@ impl<'a> TypeChecker<'a> {
                     infos.push(ArgInfo {
                         ty: TypeId::ERROR,
                         is_spread: true,
+                        spread_arity: array_literal_length(&arg.expr),
                         is_trailing: false,
                         expr_index: Some(index),
                         from_tuple_spread: false,
@@ -112,6 +134,7 @@ impl<'a> TypeChecker<'a> {
                     infos.push(ArgInfo {
                         ty,
                         is_spread: true,
+                        spread_arity: array_literal_length(&arg.expr),
                         is_trailing: false,
                         expr_index: Some(index),
                         from_tuple_spread: false,
@@ -121,6 +144,7 @@ impl<'a> TypeChecker<'a> {
                 infos.push(ArgInfo {
                     ty,
                     is_spread: false,
+                    spread_arity: None,
                     is_trailing: false,
                     expr_index: Some(index),
                     from_tuple_spread: false,
@@ -131,6 +155,7 @@ impl<'a> TypeChecker<'a> {
             infos.push(ArgInfo {
                 ty: TypeId::UNKNOWN,
                 is_spread: false,
+                spread_arity: None,
                 is_trailing: true,
                 expr_index: None,
                 from_tuple_spread: false,
@@ -243,6 +268,7 @@ impl<'a> TypeChecker<'a> {
                 if !self.place_spread_argument(
                     candidate,
                     info.ty,
+                    info.spread_arity,
                     generic_symbols,
                     &mut outcome,
                     &mut param_index,
@@ -377,6 +403,7 @@ impl<'a> TypeChecker<'a> {
         &mut self,
         candidate: &Candidate,
         spread_ty: TypeId,
+        spread_arity: Option<usize>,
         generics: &HashSet<SymbolId>,
         outcome: &mut MatchOutcome,
         param_index: &mut usize,
@@ -391,6 +418,20 @@ impl<'a> TypeChecker<'a> {
             TypeId::UNKNOWN
         };
         if element_ty == TypeId::UNKNOWN || element_ty == TypeId::ERROR {
+            if let Some(count) = spread_arity {
+                for _ in 0..count {
+                    let Some(param) = candidate.params.get(*param_index).copied() else {
+                        return false;
+                    };
+                    if param.is_rest {
+                        outcome.uses_rest = true;
+                        *param_index += 1;
+                        return true;
+                    }
+                    *param_index += 1;
+                }
+                return true;
+            }
             while let Some(param) = candidate.params.get(*param_index).copied() {
                 if param.is_rest {
                     outcome.uses_rest = true;
@@ -406,13 +447,45 @@ impl<'a> TypeChecker<'a> {
             return true;
         }
 
+        if let Some(count) = spread_arity {
+            let mut consumed = 0usize;
+            while consumed < count {
+                let Some(param) = candidate.params.get(*param_index).copied() else {
+                    return false;
+                };
+                if param.is_rest {
+                    let raw = self.rest_element(param.ty);
+                    let mut trial = outcome.subst.clone();
+                    if !self.unify_inner(raw, element_ty, generics, &mut trial, 0) {
+                        return false;
+                    }
+                    outcome.subst = trial;
+                    outcome.uses_rest = true;
+                    *param_index += 1;
+                    return true;
+                }
+                let mut trial = outcome.subst.clone();
+                if !self.unify_inner(param.ty, element_ty, generics, &mut trial, 0) {
+                    return false;
+                }
+                outcome.subst = trial;
+                let expected = self.substitute_type(param.ty, &outcome.subst);
+                if self.literal_adapts_to(element_ty, expected) {
+                    outcome.adaptations += 1;
+                }
+                *param_index += 1;
+                consumed += 1;
+            }
+            return true;
+        }
+
         let mut matched_any = false;
         while let Some(param) = candidate.params.get(*param_index).copied() {
             if param.is_rest {
                 let raw = self.rest_element(param.ty);
                 let mut trial = outcome.subst.clone();
                 if !self.unify_inner(raw, element_ty, generics, &mut trial, 0) {
-                    break;
+                    return false;
                 }
                 outcome.subst = trial;
                 outcome.uses_rest = true;
@@ -422,7 +495,10 @@ impl<'a> TypeChecker<'a> {
             }
             let mut trial = outcome.subst.clone();
             if !self.unify_inner(param.ty, element_ty, generics, &mut trial, 0) {
-                break;
+                // An array spread may occupy every remaining slot. Once one
+                // element type fails to fit, later elements cannot skip that
+                // slot and find a compatible rest parameter.
+                return false;
             }
             outcome.subst = trial;
             let expected = self.substitute_type(param.ty, &outcome.subst);

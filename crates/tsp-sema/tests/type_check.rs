@@ -935,6 +935,34 @@ const rest = sum(1, 2, 3, 4);
 }
 
 #[test]
+fn fixed_length_literal_spreads_enforce_argument_arity() {
+    check_with_error(
+        r#"
+function need(a: Int, b: Int): Int { return b; }
+const tooFew = need(...[1]);
+"#,
+        "E3058",
+    );
+    check_with_error(
+        r#"
+function need(a: Int, b: Int): Int { return b; }
+const tooMany = need(...[1, 2, 3]);
+"#,
+        "E3058",
+    );
+    check_clean(
+        r#"
+function need(a: Int, b: Int): Int { return b; }
+function optional(a: Int, b: Int = 1): Int { return b; }
+function rest(a: Int, ...values: Int[]): Int { return values.length; }
+const exact = need(...[1, 2]);
+const defaulted = optional(...[1]);
+const extended = rest(1, ...[2, 3]);
+"#,
+    );
+}
+
+#[test]
 fn overload_ranking_and_ambiguity() {
     // Non-generic beats generic and a fixed parameter beats a rest parameter.
     let output = check_clean(
@@ -1932,4 +1960,94 @@ const x: typeof c.value = 123
         "E2103",
     );
     assert!(render_output(&output).contains("`value` is not a readable member"));
+}
+
+#[test]
+fn macro_context_accessor_is_rejected_outside_macro_bodies() {
+    let output = check_with_error(
+        r#"
+import { useMacroContext } from "std/ast"
+export function outside(): void {
+  const context = useMacroContext()
+  const alias = useMacroContext
+  context
+  alias
+}
+"#,
+        "E3072",
+    );
+    assert_eq!(
+        output
+            .all_diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.code.as_deref() == Some("E3072"))
+            .count(),
+        2,
+        "{}",
+        render_output(&output)
+    );
+
+    let aliased = check_with_error(
+        r#"
+import { useMacroContext as access } from "std/ast"
+export function outside(): void {
+  access()
+}
+"#,
+        "E3072",
+    );
+    assert!(render_output(&aliased).contains("only available inside a macro body"));
+
+    let qualified = check_with_error(
+        r#"
+import * as ast from "std/ast"
+export function outside(): void {
+  ast.useMacroContext()
+}
+"#,
+        "E3072",
+    );
+    assert!(render_output(&qualified).contains("only available inside a macro body"));
+}
+
+#[test]
+fn macro_context_accessor_is_allowed_in_macro_bodies_and_closures() {
+    check_clean(
+        r#"
+import { FunctionDeclaration, useMacroContext } from "std/ast"
+macro inspect(fn: FunctionDeclaration): FunctionDeclaration {
+  const context = useMacroContext()
+  const access = () => useMacroContext()
+  context
+  access
+  return fn
+}
+"#,
+    );
+}
+
+#[test]
+fn anonymous_default_class_members_are_semantically_checked() {
+    let output = check_with_error(
+        r#"
+import { FunctionDeclaration, Node } from "std/ast"
+
+macro wrongKind(fn: FunctionDeclaration): Node {
+  return fn
+}
+
+export default class {
+  value: Int = "wrong"
+  @wrongKind
+  annotated: Node
+}
+"#,
+        "E3055",
+    );
+    let diagnostics = render_output(&output);
+    assert!(diagnostics.contains("expected `Int`"), "{diagnostics}");
+    assert!(
+        diagnostics.contains("E3058") && diagnostics.contains("no matching call to `wrongKind`"),
+        "{diagnostics}"
+    );
 }

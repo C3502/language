@@ -19,7 +19,18 @@ impl<'a> TypeChecker<'a> {
         optional_call: bool,
     ) -> CalleeResolution {
         match &callee.kind {
-            ExprKind::Paren(inner) => self.resolve_callee(inner, is_new, optional_call),
+            ExprKind::Paren(inner) => {
+                let resolution = self.resolve_callee(inner, is_new, optional_call);
+                if let Some(ty) = self
+                    .result
+                    .expr_types
+                    .get(&(self.module, inner.id))
+                    .copied()
+                {
+                    self.record_expr(callee, ty);
+                }
+                resolution
+            }
             ExprKind::Ident(ident) => {
                 let label = ident.name.clone();
                 let lookup = self.resolve_ident_callee(callee, ident, is_new, optional_call);
@@ -31,6 +42,10 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             ExprKind::Super => {
+                if let Some(super_type) = self.classes.last().and_then(|context| context.super_type)
+                {
+                    self.record_expr(callee, super_type);
+                }
                 let lookup = self.resolve_super_constructor(callee.span);
                 CalleeResolution {
                     lookup,
@@ -103,9 +118,12 @@ impl<'a> TypeChecker<'a> {
             };
             return self.candidates_from_value_type(ty, is_new, callee.span);
         }
-        symbol.map_or(CalleeLookup::Unknown, |symbol| {
-            self.callee_from_symbol(symbol, is_new, callee.span)
-        })
+        let Some(symbol) = symbol else {
+            return CalleeLookup::Unknown;
+        };
+        let ty = self.symbol_value_type(symbol);
+        self.record_expr(callee, ty);
+        self.callee_from_symbol(symbol, is_new, callee.span)
     }
 
     pub(super) fn callee_from_symbol(
@@ -114,6 +132,7 @@ impl<'a> TypeChecker<'a> {
         is_new: bool,
         span: Span,
     ) -> CalleeLookup {
+        self.check_macro_context_use(symbol, span);
         let info = self.analysis.symbols.symbol(symbol).clone();
         match info.kind {
             SymbolKind::Function => self.function_candidates(symbol),
@@ -181,7 +200,9 @@ impl<'a> TypeChecker<'a> {
         if let Some(symbol) = namespace_symbol {
             if let Some(parent) = self.object_symbol_of_expr(object) {
                 if self.world.registry.class(parent).is_some() {
-                    if let Some(lookup) = self.static_member_callee(parent, property, is_new) {
+                    if let Some((lookup, ty)) = self.static_member_callee(parent, property, is_new)
+                    {
+                        self.record_expr(callee, ty);
                         return CalleeResolution {
                             lookup,
                             optional_result: false,
@@ -234,6 +255,8 @@ impl<'a> TypeChecker<'a> {
                                 declared_generics: generics.len(),
                                 generics,
                             };
+                            let callee_ty = self.instance_nominal(parent, Vec::new());
+                            self.record_expr(callee, callee_ty);
                             return CalleeResolution {
                                 lookup: CalleeLookup::Candidates(vec![candidate]),
                                 optional_result: false,
@@ -245,6 +268,8 @@ impl<'a> TypeChecker<'a> {
                 }
                 let lookup = self.callee_from_symbol(symbol, is_new, callee.span);
                 if !matches!(lookup, CalleeLookup::Unknown) {
+                    let ty = self.symbol_value_type(symbol);
+                    self.record_expr(callee, ty);
                     return CalleeResolution {
                         lookup,
                         optional_result: false,
@@ -357,12 +382,18 @@ impl<'a> TypeChecker<'a> {
             &property.name,
             static_access,
         );
+        let read_ty = found.sig.read_ty.unwrap_or(TypeId::ERROR);
+        let callee_ty = if optional_result {
+            self.arena_mut().optional(read_ty)
+        } else {
+            read_ty
+        };
+        self.record_expr(callee, callee_ty);
         if candidates.is_empty() {
-            let ty = found.sig.read_ty.unwrap_or(TypeId::ERROR);
             let ty = if optional_call {
-                self.strip_nullish(ty)
+                self.strip_nullish(read_ty)
             } else {
-                ty
+                read_ty
             };
             let lookup = self.candidates_from_value_type(ty, is_new, callee.span);
             return CalleeResolution {
@@ -372,7 +403,6 @@ impl<'a> TypeChecker<'a> {
                 label,
             };
         }
-        self.record_expr(callee, found.summary.ty);
         CalleeResolution {
             lookup: CalleeLookup::Candidates(candidates),
             optional_result,
@@ -386,11 +416,11 @@ impl<'a> TypeChecker<'a> {
         class_symbol: SymbolId,
         property: &Ident,
         is_new: bool,
-    ) -> Option<CalleeLookup> {
+    ) -> Option<(CalleeLookup, TypeId)> {
         let static_receiver = self.arena_mut().intern(Type::ConstructorOf(class_symbol));
         let found = self.lookup_member(static_receiver, &property.name, true)?;
         if !self.check_member_access(found.owner, found.sig.access, property.span, None) {
-            return Some(CalleeLookup::Rejected);
+            return Some((CalleeLookup::Rejected, TypeId::ERROR));
         }
         let owner_args = self.owner_args_for_receiver(static_receiver, found.owner);
         let candidates = self.collect_method_candidates(
@@ -400,10 +430,14 @@ impl<'a> TypeChecker<'a> {
             &property.name,
             true,
         );
+        let ty = found.sig.read_ty.unwrap_or(TypeId::ERROR);
         if candidates.is_empty() {
-            return Some(self.candidates_from_value_type(found.summary.ty, is_new, property.span));
+            return Some((
+                self.candidates_from_value_type(ty, is_new, property.span),
+                ty,
+            ));
         }
-        Some(CalleeLookup::Candidates(candidates))
+        Some((CalleeLookup::Candidates(candidates), found.summary.ty))
     }
 
     pub(super) fn class_decl(&self, symbol: SymbolId) -> Option<&'a ClassDeclaration> {

@@ -87,11 +87,8 @@ impl<'a> TypeChecker<'a> {
 
     /// Checks one statement.
     pub(crate) fn check_statement(&mut self, statement: &Statement) {
-        let annotations = match &statement.kind {
-            StmtKind::Decl(declaration) => declaration_annotations(declaration),
-            _ => &statement.annotations,
-        };
-        self.check_macro_annotations(annotations);
+        let (target, annotations) = statement_macro_target(statement);
+        self.check_macro_annotations(target, annotations);
         match &statement.kind {
             StmtKind::Block(block) => self.check_block(block),
             StmtKind::Variable(variable) => self.check_variable_statement(variable),
@@ -137,6 +134,39 @@ fn declaration_annotations(declaration: &Declaration) -> &[Annotation] {
         Declaration::Annotation(declaration) => &declaration.annotations,
         Declaration::Macro(declaration) => &declaration.annotations,
         Declaration::DeclareGlobal(_) => &[],
+    }
+}
+
+fn statement_macro_target(statement: &Statement) -> (&'static str, &[Annotation]) {
+    match &statement.kind {
+        StmtKind::Block(_) => ("BlockStatement", &statement.annotations),
+        StmtKind::Variable(_) => ("VariableStatement", &statement.annotations),
+        StmtKind::TypeAlias(_) => ("TypeStatement", &statement.annotations),
+        StmtKind::If(_) => ("IfStatement", &statement.annotations),
+        StmtKind::While(_) => ("WhileStatement", &statement.annotations),
+        StmtKind::DoWhile(_) => ("DoWhileStatement", &statement.annotations),
+        StmtKind::For(_) => ("ForStatement", &statement.annotations),
+        StmtKind::ForIn(_) => ("ForInStatement", &statement.annotations),
+        StmtKind::ForOf(_) => ("ForOfStatement", &statement.annotations),
+        StmtKind::Return(_) => ("ReturnStatement", &statement.annotations),
+        StmtKind::Break(_) => ("BreakStatement", &statement.annotations),
+        StmtKind::Continue(_) => ("ContinueStatement", &statement.annotations),
+        StmtKind::Try(_) => ("TryStatement", &statement.annotations),
+        StmtKind::Expr { .. } => ("ExpressionStatement", &statement.annotations),
+        StmtKind::Decl(declaration) => {
+            let target = match declaration.as_ref() {
+                Declaration::Class(_) => "ClassDeclaration",
+                Declaration::Interface(_) => "InterfaceDeclaration",
+                Declaration::Enum(_) => "EnumDeclaration",
+                Declaration::TypeBlock(_) => "TypeDeclaration",
+                Declaration::Function(_) => "FunctionDeclaration",
+                Declaration::Namespace(_) => "NamespaceDeclaration",
+                Declaration::Annotation(_) => "AnnotationDeclaration",
+                Declaration::Macro(_) => "MacroDeclaration",
+                Declaration::DeclareGlobal(_) => "DeclareGlobalDeclaration",
+            };
+            (target, declaration_annotations(declaration))
+        }
     }
 }
 

@@ -93,6 +93,16 @@ impl<'a> TypeChecker<'a> {
         specs
     }
 
+    /// Records a body's generic bounds without exposing its candidate-facing
+    /// `GenericSpec` representation to sibling checker modules.
+    pub(in crate::check) fn record_generic_bounds(
+        &mut self,
+        params: &[TypeParameter],
+        env: &TypeEnv,
+    ) {
+        let _ = self.lower_generics(params, env);
+    }
+
     pub(super) fn generic_specs_from_symbols(&mut self, symbols: &[SymbolId]) -> Vec<GenericSpec> {
         let mut specs = Vec::with_capacity(symbols.len());
         for symbol in symbols {

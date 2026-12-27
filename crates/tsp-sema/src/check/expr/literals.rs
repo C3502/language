@@ -151,6 +151,7 @@ impl<'a> TypeChecker<'a> {
         let Some(symbol) = symbol else {
             return TypeId::UNKNOWN;
         };
+        self.check_macro_context_use(symbol, ident.span);
         let ty = self.symbol_value_type(symbol);
         if ty != TypeId::UNKNOWN {
             return ty;

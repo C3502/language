@@ -216,6 +216,9 @@ pub(crate) struct TypeChecker<'a> {
     pub(crate) returns: Vec<ReturnContext>,
     pub(crate) classes: Vec<ClassContext>,
     pub(crate) in_trailing_closure: bool,
+    /// Non-zero while checking a macro body. `useMacroContext()` is a
+    /// compile-time builtin and is only valid in that context.
+    pub(crate) macro_body_depth: usize,
     pub(crate) match_yields: Vec<(Option<TypeId>, Vec<TypeId>)>,
     pub(crate) generator_return_types: HashMap<(ModuleId, Span), TypeId>,
     /// Flow-sensitive overlays for local bindings.  The declared type remains
@@ -427,6 +430,19 @@ impl<'a> TypeChecker<'a> {
                 .with_primary(span, message),
         );
         TypeId::ERROR
+    }
+
+    /// Rejects references to the compile-time macro-context builtin outside a
+    /// macro body. Checking this at every value reference also catches aliases
+    /// such as `const access = useMacroContext`, not just direct calls.
+    pub(crate) fn check_macro_context_use(&mut self, symbol: SymbolId, span: Span) {
+        if self.macro_body_depth == 0 && self.protocols.use_macro_context == Some(symbol) {
+            self.error(
+                "E3072",
+                "`useMacroContext()` is only available inside a macro body",
+                span,
+            );
+        }
     }
 
     pub(crate) fn display(&self, ty: TypeId) -> String {

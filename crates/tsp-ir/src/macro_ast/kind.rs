@@ -547,4 +547,366 @@ impl AstNodeKind {
                 | Self::TypeChecker
         )
     }
+
+    /// Whether a node of this concrete runtime kind implements `target`.
+    ///
+    /// Readonly views share their writable peer's runtime kind, so this table
+    /// follows the writable interface ancestry after resolving readonly names
+    /// to that peer.
+    pub const fn is_a(self, target: Self) -> bool {
+        match self {
+            Self::Node => matches!(target, Self::Node),
+            Self::SourcePosition => matches!(target, Self::SourcePosition),
+            Self::SourceFile => matches!(target, Self::Node | Self::SourceFile),
+            Self::Identifier => matches!(target, Self::Expression | Self::Identifier | Self::Node),
+            Self::QualifiedName => matches!(target, Self::Node | Self::QualifiedName),
+            Self::Interpolation => matches!(target, Self::Interpolation | Self::Node),
+            Self::Annotation => matches!(target, Self::Annotation | Self::Node),
+            Self::Parameter => matches!(target, Self::Node | Self::Parameter),
+            Self::TypeParameter => matches!(target, Self::Node | Self::TypeParameter),
+            Self::Statement => matches!(target, Self::Node | Self::Statement),
+            Self::Declaration => matches!(target, Self::Declaration | Self::Node | Self::Statement),
+            Self::ClassDeclaration => matches!(
+                target,
+                Self::ClassDeclaration | Self::Declaration | Self::Node | Self::Statement
+            ),
+            Self::InterfaceDeclaration => matches!(
+                target,
+                Self::Declaration | Self::InterfaceDeclaration | Self::Node | Self::Statement
+            ),
+            Self::EnumDeclaration => matches!(
+                target,
+                Self::Declaration | Self::EnumDeclaration | Self::Node | Self::Statement
+            ),
+            Self::EnumMember => matches!(target, Self::EnumMember | Self::Node),
+            Self::TypeDeclaration => matches!(
+                target,
+                Self::Declaration | Self::Node | Self::Statement | Self::TypeDeclaration
+            ),
+            Self::FunctionDeclaration => matches!(
+                target,
+                Self::Declaration | Self::FunctionDeclaration | Self::Node | Self::Statement
+            ),
+            Self::NamespaceDeclaration => matches!(
+                target,
+                Self::Declaration | Self::NamespaceDeclaration | Self::Node | Self::Statement
+            ),
+            Self::AnnotationDeclaration => matches!(
+                target,
+                Self::AnnotationDeclaration | Self::Declaration | Self::Node | Self::Statement
+            ),
+            Self::MacroDeclaration => matches!(
+                target,
+                Self::Declaration | Self::MacroDeclaration | Self::Node | Self::Statement
+            ),
+            Self::DeclareGlobalDeclaration => matches!(
+                target,
+                Self::Declaration | Self::DeclareGlobalDeclaration | Self::Node | Self::Statement
+            ),
+            Self::ImportDeclaration => matches!(
+                target,
+                Self::Declaration | Self::ImportDeclaration | Self::Node | Self::Statement
+            ),
+            Self::ImportSpecifier => matches!(target, Self::ImportSpecifier | Self::Node),
+            Self::ExportDeclaration => matches!(
+                target,
+                Self::Declaration | Self::ExportDeclaration | Self::Node | Self::Statement
+            ),
+            Self::ExportSpecifier => matches!(target, Self::ExportSpecifier | Self::Node),
+            Self::ExportDefaultDeclaration => matches!(
+                target,
+                Self::Declaration | Self::ExportDefaultDeclaration | Self::Node | Self::Statement
+            ),
+            Self::ClassMember => matches!(target, Self::ClassMember | Self::Node),
+            Self::ClassFieldDeclaration => matches!(
+                target,
+                Self::ClassFieldDeclaration | Self::ClassMember | Self::Node
+            ),
+            Self::ClassMethodDeclaration => matches!(
+                target,
+                Self::ClassMember | Self::ClassMethodDeclaration | Self::Node
+            ),
+            Self::ClassGetterDeclaration => matches!(
+                target,
+                Self::ClassGetterDeclaration | Self::ClassMember | Self::Node
+            ),
+            Self::ClassSetterDeclaration => matches!(
+                target,
+                Self::ClassMember | Self::ClassSetterDeclaration | Self::Node
+            ),
+            Self::ClassConstructorDeclaration => matches!(
+                target,
+                Self::ClassConstructorDeclaration | Self::ClassMember | Self::Node
+            ),
+            Self::StaticBlockDeclaration => matches!(
+                target,
+                Self::ClassMember | Self::Node | Self::StaticBlockDeclaration
+            ),
+            Self::InterfaceMember => matches!(target, Self::InterfaceMember | Self::Node),
+            Self::InterfaceFieldDeclaration => matches!(
+                target,
+                Self::InterfaceFieldDeclaration | Self::InterfaceMember | Self::Node
+            ),
+            Self::InterfaceMethodDeclaration => matches!(
+                target,
+                Self::InterfaceMember | Self::InterfaceMethodDeclaration | Self::Node
+            ),
+            Self::InterfaceGetterDeclaration => matches!(
+                target,
+                Self::InterfaceGetterDeclaration | Self::InterfaceMember | Self::Node
+            ),
+            Self::InterfaceSetterDeclaration => matches!(
+                target,
+                Self::InterfaceMember | Self::InterfaceSetterDeclaration | Self::Node
+            ),
+            Self::InterfaceCallSignature => matches!(
+                target,
+                Self::InterfaceCallSignature | Self::InterfaceMember | Self::Node
+            ),
+            Self::InterfaceConstructSignature => matches!(
+                target,
+                Self::InterfaceConstructSignature | Self::InterfaceMember | Self::Node
+            ),
+            Self::BlockStatement => {
+                matches!(target, Self::BlockStatement | Self::Node | Self::Statement)
+            }
+            Self::VariableStatement => matches!(
+                target,
+                Self::Node | Self::Statement | Self::VariableStatement
+            ),
+            Self::TypeStatement => {
+                matches!(target, Self::Node | Self::Statement | Self::TypeStatement)
+            }
+            Self::IfStatement => matches!(target, Self::IfStatement | Self::Node | Self::Statement),
+            Self::IterationStatement => matches!(
+                target,
+                Self::IterationStatement | Self::Node | Self::Statement
+            ),
+            Self::WhileStatement => matches!(
+                target,
+                Self::IterationStatement | Self::Node | Self::Statement | Self::WhileStatement
+            ),
+            Self::DoWhileStatement => matches!(
+                target,
+                Self::DoWhileStatement | Self::IterationStatement | Self::Node | Self::Statement
+            ),
+            Self::ForStatement => matches!(
+                target,
+                Self::ForStatement | Self::IterationStatement | Self::Node | Self::Statement
+            ),
+            Self::ForInStatement => matches!(
+                target,
+                Self::ForInStatement | Self::IterationStatement | Self::Node | Self::Statement
+            ),
+            Self::ForOfStatement => matches!(
+                target,
+                Self::ForOfStatement | Self::IterationStatement | Self::Node | Self::Statement
+            ),
+            Self::ReturnStatement => {
+                matches!(target, Self::Node | Self::ReturnStatement | Self::Statement)
+            }
+            Self::BreakStatement => {
+                matches!(target, Self::BreakStatement | Self::Node | Self::Statement)
+            }
+            Self::ContinueStatement => matches!(
+                target,
+                Self::ContinueStatement | Self::Node | Self::Statement
+            ),
+            Self::TryStatement => {
+                matches!(target, Self::Node | Self::Statement | Self::TryStatement)
+            }
+            Self::CatchClause => matches!(target, Self::CatchClause | Self::Node),
+            Self::ExpressionStatement => matches!(
+                target,
+                Self::ExpressionStatement | Self::Node | Self::Statement
+            ),
+            Self::Expression => matches!(target, Self::Expression | Self::Node),
+            Self::Literal => matches!(target, Self::Expression | Self::Literal | Self::Node),
+            Self::IntLiteral => matches!(
+                target,
+                Self::Expression | Self::IntLiteral | Self::Literal | Self::Node
+            ),
+            Self::StringLiteral => matches!(
+                target,
+                Self::Expression | Self::Literal | Self::Node | Self::StringLiteral
+            ),
+            Self::BooleanLiteral => matches!(
+                target,
+                Self::BooleanLiteral | Self::Expression | Self::Literal | Self::Node
+            ),
+            Self::FloatLiteral => matches!(
+                target,
+                Self::Expression | Self::FloatLiteral | Self::Literal | Self::Node
+            ),
+            Self::RegExpLiteral => matches!(
+                target,
+                Self::Expression | Self::Literal | Self::Node | Self::RegExpLiteral
+            ),
+            Self::NullLiteral => matches!(
+                target,
+                Self::Expression | Self::Literal | Self::Node | Self::NullLiteral
+            ),
+            Self::UndefinedLiteral => matches!(
+                target,
+                Self::Expression | Self::Literal | Self::Node | Self::UndefinedLiteral
+            ),
+            Self::ArrayLiteral => {
+                matches!(target, Self::ArrayLiteral | Self::Expression | Self::Node)
+            }
+            Self::TemplateLiteral => matches!(
+                target,
+                Self::Expression | Self::Node | Self::TemplateLiteral
+            ),
+            Self::SpreadExpression => matches!(
+                target,
+                Self::Expression | Self::Node | Self::SpreadExpression
+            ),
+            Self::ThisExpression => {
+                matches!(target, Self::Expression | Self::Node | Self::ThisExpression)
+            }
+            Self::SuperExpression => matches!(
+                target,
+                Self::Expression | Self::Node | Self::SuperExpression
+            ),
+            Self::ParenthesizedExpression => matches!(
+                target,
+                Self::Expression | Self::Node | Self::ParenthesizedExpression
+            ),
+            Self::UnaryExpression => matches!(
+                target,
+                Self::Expression | Self::Node | Self::UnaryExpression
+            ),
+            Self::UpdateExpression => matches!(
+                target,
+                Self::Expression | Self::Node | Self::UpdateExpression
+            ),
+            Self::BinaryExpression => matches!(
+                target,
+                Self::BinaryExpression | Self::Expression | Self::Node
+            ),
+            Self::AssignmentExpression => matches!(
+                target,
+                Self::AssignmentExpression | Self::Expression | Self::Node
+            ),
+            Self::ConditionalExpression => matches!(
+                target,
+                Self::ConditionalExpression | Self::Expression | Self::Node
+            ),
+            Self::InstanceOfExpression => matches!(
+                target,
+                Self::Expression | Self::InstanceOfExpression | Self::Node
+            ),
+            Self::AsExpression => {
+                matches!(target, Self::AsExpression | Self::Expression | Self::Node)
+            }
+            Self::MemberExpression => matches!(
+                target,
+                Self::Expression | Self::MemberExpression | Self::Node
+            ),
+            Self::IndexExpression => matches!(
+                target,
+                Self::Expression | Self::IndexExpression | Self::Node
+            ),
+            Self::CallExpression => {
+                matches!(target, Self::CallExpression | Self::Expression | Self::Node)
+            }
+            Self::ArrowFunctionExpression => matches!(
+                target,
+                Self::ArrowFunctionExpression | Self::Expression | Self::Node
+            ),
+            Self::GeneratorFunctionExpression => matches!(
+                target,
+                Self::Expression | Self::GeneratorFunctionExpression | Self::Node
+            ),
+            Self::MatchExpression => matches!(
+                target,
+                Self::Expression | Self::MatchExpression | Self::Node
+            ),
+            Self::MatchArm => matches!(target, Self::MatchArm | Self::Node),
+            Self::AwaitExpression => matches!(
+                target,
+                Self::AwaitExpression | Self::Expression | Self::Node
+            ),
+            Self::YieldExpression => matches!(
+                target,
+                Self::Expression | Self::Node | Self::YieldExpression
+            ),
+            Self::ImportExpression => matches!(
+                target,
+                Self::Expression | Self::ImportExpression | Self::Node
+            ),
+            Self::QuoteExpression => matches!(
+                target,
+                Self::Expression | Self::Node | Self::QuoteExpression
+            ),
+            Self::TypeNode => matches!(target, Self::Node | Self::TypeNode),
+            Self::TypeReference => {
+                matches!(target, Self::Node | Self::TypeNode | Self::TypeReference)
+            }
+            Self::UnionType => matches!(target, Self::Node | Self::TypeNode | Self::UnionType),
+            Self::IntersectionType => {
+                matches!(target, Self::IntersectionType | Self::Node | Self::TypeNode)
+            }
+            Self::ArrayType => matches!(target, Self::ArrayType | Self::Node | Self::TypeNode),
+            Self::TupleElement => matches!(target, Self::Node | Self::TupleElement),
+            Self::TupleType => matches!(target, Self::Node | Self::TupleType | Self::TypeNode),
+            Self::LiteralType => matches!(target, Self::LiteralType | Self::Node | Self::TypeNode),
+            Self::KeywordType => matches!(target, Self::KeywordType | Self::Node | Self::TypeNode),
+            Self::TypeQuery => matches!(target, Self::Node | Self::TypeNode | Self::TypeQuery),
+            Self::IndexedAccessType => matches!(
+                target,
+                Self::IndexedAccessType | Self::Node | Self::TypeNode
+            ),
+            Self::InferType => matches!(target, Self::InferType | Self::Node | Self::TypeNode),
+            Self::TypeMatch => matches!(target, Self::Node | Self::TypeMatch | Self::TypeNode),
+            Self::TypeMatchArm => matches!(target, Self::Node | Self::TypeMatchArm),
+            Self::ConditionalType => {
+                matches!(target, Self::ConditionalType | Self::Node | Self::TypeNode)
+            }
+            Self::ParenthesizedType => matches!(
+                target,
+                Self::Node | Self::ParenthesizedType | Self::TypeNode
+            ),
+            Self::Pattern => matches!(target, Self::Node | Self::Pattern),
+            Self::BindingPattern => {
+                matches!(target, Self::BindingPattern | Self::Node | Self::Pattern)
+            }
+            Self::IdentifierPattern => matches!(
+                target,
+                Self::BindingPattern | Self::IdentifierPattern | Self::Node | Self::Pattern
+            ),
+            Self::WildcardPattern => {
+                matches!(target, Self::Node | Self::Pattern | Self::WildcardPattern)
+            }
+            Self::LiteralPattern => {
+                matches!(target, Self::LiteralPattern | Self::Node | Self::Pattern)
+            }
+            Self::FloatConstantPattern => matches!(
+                target,
+                Self::FloatConstantPattern | Self::Node | Self::Pattern
+            ),
+            Self::TypePattern => matches!(target, Self::Node | Self::Pattern | Self::TypePattern),
+            Self::OrPattern => matches!(target, Self::Node | Self::OrPattern | Self::Pattern),
+            Self::ArrayPattern => matches!(
+                target,
+                Self::ArrayPattern | Self::BindingPattern | Self::Node | Self::Pattern
+            ),
+            Self::EnumPattern => matches!(target, Self::EnumPattern | Self::Node | Self::Pattern),
+            Self::MacroContext => matches!(target, Self::MacroContext),
+            Self::Diagnostic => matches!(target, Self::Diagnostic),
+            Self::Type => matches!(target, Self::Type),
+            Self::TypeMember => matches!(target, Self::TypeMember),
+            Self::TypeKeyword => matches!(target, Self::Type | Self::TypeKeyword),
+            Self::TypeLiteral => matches!(target, Self::Type | Self::TypeLiteral),
+            Self::TypeClass => matches!(target, Self::Type | Self::TypeClass),
+            Self::TypeInterface => matches!(target, Self::Type | Self::TypeInterface),
+            Self::TypeEnum => matches!(target, Self::Type | Self::TypeEnum),
+            Self::TypeFunction => matches!(target, Self::Type | Self::TypeFunction),
+            Self::TypeUnion => matches!(target, Self::Type | Self::TypeUnion),
+            Self::TypeIntersection => matches!(target, Self::Type | Self::TypeIntersection),
+            Self::TypeTuple => matches!(target, Self::Type | Self::TypeTuple),
+            Self::TypeTypeParameter => matches!(target, Self::Type | Self::TypeTypeParameter),
+            Self::TypeChecker => matches!(target, Self::TypeChecker),
+        }
+    }
 }

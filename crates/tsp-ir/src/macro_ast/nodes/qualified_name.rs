@@ -84,6 +84,14 @@ impl QualifiedNameData {
         self.left.detach();
         self.right.detach();
     }
+
+    /// Source range of the rightmost identifier segment.
+    pub(in crate::macro_ast) fn right_source_span(&self) -> Option<tsp_diagnostics::Span> {
+        self.right
+            .value()
+            .ast_node()
+            .and_then(|node| node.source_span())
+    }
 }
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {

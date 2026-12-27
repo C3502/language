@@ -11,9 +11,9 @@ use super::type_node::ExpressionChild;
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct TemplateLiteralData {
-    quasis: Vec<String>,
-    interpolations: Vec<InterpolationChild>,
-    tag: Option<ExpressionChild>,
+    pub(in crate::macro_ast) quasis: Vec<String>,
+    pub(in crate::macro_ast) interpolations: Vec<InterpolationChild>,
+    pub(in crate::macro_ast) tag: Option<ExpressionChild>,
 }
 
 impl TemplateLiteralData {

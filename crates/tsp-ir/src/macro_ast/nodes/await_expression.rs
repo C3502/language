@@ -10,7 +10,7 @@ use super::type_node::ExpressionChild;
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct AwaitExpressionData {
-    expression: ExpressionChild,
+    pub(in crate::macro_ast) expression: ExpressionChild,
 }
 
 impl AwaitExpressionData {
