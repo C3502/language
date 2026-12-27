@@ -492,6 +492,68 @@ function main(): Int { return seed() }
 }
 
 #[test]
+fn statement_nodes_construct_render_and_evaluate_in_quotes() {
+    let expanded = expand(
+        r#"
+import {
+  BinaryExpression,
+  BinaryOperator,
+  BlockStatement,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IfStatement,
+  IntLiteral,
+  Node,
+  ReturnStatement,
+  VariableKind,
+  VariableStatement
+} from "std/ast"
+
+macro emitStatements(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? "main"
+  const pattern = IdentifierPattern.create(Identifier.create("value"))
+  const declaration = VariableStatement.create(
+    VariableKind.Let,
+    pattern,
+    undefined,
+    IntLiteral.create(41)
+  )
+  const condition = BinaryExpression.create(
+    Identifier.create("value"),
+    BinaryOperator.Equal,
+    IntLiteral.create(41),
+    true
+  )
+  const thenBranch = BlockStatement.create([
+    ReturnStatement.create(Identifier.create("value"))
+  ])
+  const elseBranch = BlockStatement.create([
+    ReturnStatement.create(IntLiteral.create(0))
+  ])
+  const body = BlockStatement.create([
+    declaration,
+    IfStatement.create(condition, thenBranch, elseBranch)
+  ])
+  return quote { function ${name}Result(): Int ${body} }
+}
+
+@emitStatements
+function seed(): Int { return 0 }
+
+function main(): Int { return seedResult() }
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(
+        source.contains("function seedResult(): Int { let value = 41; if (value === 41) { return value; } else { return 0; } }"),
+        "{source}"
+    );
+    expect_main_int(&expanded, 41);
+}
+
+#[test]
 fn macro_context_target_and_diagnostic_reporting() {
     let source = r#"
 import { FunctionDeclaration, Diagnostic, DiagnosticSeverity, Node, useMacroContext } from "std/ast"

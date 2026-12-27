@@ -352,6 +352,106 @@ macro expressions(node: Node): Node {
 }
 
 #[test]
+fn statement_factories_and_members_complete_and_resolve_to_std_ast() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/statements.tsp";
+    let text = r#"import {
+  BlockStatement,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IfStatement,
+  IntLiteral,
+  Node,
+  ReturnStatement,
+  VariableKind,
+  VariableStatement
+} from "std/ast"
+macro statements(fn: FunctionDeclaration): Node {
+  const pattern = IdentifierPattern.create(Identifier.create("value"))
+  const declaration = VariableStatement.create(
+    VariableKind.Let,
+    pattern,
+    undefined,
+    IntLiteral.create(1)
+  )
+  const initializer = declaration.getInitializer()
+  declaration.setInitializer(IntLiteral.create(2))
+  const branch = IfStatement.create(
+    IntLiteral.create(1),
+    BlockStatement.create([]),
+    BlockStatement.create([])
+  )
+  const thenBranch = branch.getThenBranch()
+  branch.setThenBranch(BlockStatement.create([]))
+  const block = BlockStatement.create([declaration, branch])
+  const statements = block.statements
+  const returned = ReturnStatement.create(undefined)
+  return block
+}
+"#;
+    clean_open(&mut server, uri, text);
+
+    for owner in [
+        "BlockStatement.",
+        "IfStatement.",
+        "ReturnStatement.",
+        "VariableStatement.",
+    ] {
+        let offset = text.find(owner).unwrap() + owner.len();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == "create"),
+            "{owner}: {labels:?}"
+        );
+    }
+
+    let declaration = std::fs::read_to_string(repo_stdlib().join("std/ast.d.tsp")).unwrap();
+    let declaration_uri = path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false);
+    for (context, member) in [
+        ("declaration.getInitializer", "getInitializer"),
+        ("declaration.setInitializer", "setInitializer"),
+        ("branch.getThenBranch", "getThenBranch"),
+        ("branch.setThenBranch", "setThenBranch"),
+        ("block.statements", "statements"),
+    ] {
+        let offset = text.find(context).unwrap() + context.find(member).unwrap();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == member),
+            "{context}: {labels:?}"
+        );
+        let position = position_at(text, offset + 1);
+        let tooltip = hover(&mut server, uri, position.clone());
+        assert!(
+            tooltip["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(".{member}")),
+            "{context}: {tooltip}"
+        );
+        let target = definition(&mut server, uri, position);
+        assert_eq!(target["uri"], declaration_uri);
+        let line = target["range"]["start"]["line"].as_u64().unwrap() as usize;
+        let declaration_line = declaration
+            .lines()
+            .nth(line)
+            .unwrap()
+            .trim_start()
+            .trim_start_matches("readonly ");
+        let expected_prefix = if member.starts_with("get") || member.starts_with("set") {
+            format!("{member}(")
+        } else {
+            format!("{member}:")
+        };
+        assert!(
+            declaration_line.starts_with(&expected_prefix),
+            "{context}: {target} resolved to {declaration_line:?}"
+        );
+    }
+}
+
+#[test]
 fn pattern_factories_and_members_complete_and_resolve_to_std_ast() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/patterns.tsp";

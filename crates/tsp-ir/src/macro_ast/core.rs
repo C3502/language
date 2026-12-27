@@ -11,7 +11,7 @@ use super::member_contract::{member_kind, Member};
 use super::nodes::{
     self, diagnostic::DiagnosticData, expression::ExpressionData, literal::LiteralData,
     pattern::PatternData, qualified_name::QualifiedNameData, semantic_type::SemanticTypeData,
-    source_file::SourceFileData, source_position::SourcePositionData,
+    source_file::SourceFileData, source_position::SourcePositionData, statement::StatementData,
     tuple_element::TupleElementData, type_checker::TypeCheckerData,
     type_match_arm::TypeMatchArmData, type_node::TypeNodeData,
 };
@@ -105,6 +105,7 @@ pub(super) enum NodeState {
     Literal(LiteralData),
     Expression(ExpressionData),
     Pattern(PatternData),
+    Statement(StatementData),
     QualifiedName(QualifiedNameData),
     TypeNode(TypeNodeData),
     TupleElement(TupleElementData),
@@ -201,6 +202,7 @@ impl AstNode {
             NodeState::Literal(data) => data.render(),
             NodeState::Expression(data) => data.render(),
             NodeState::Pattern(data) => data.render(),
+            NodeState::Statement(data) => data.render(),
             NodeState::QualifiedName(data) => data.render(),
             NodeState::TypeNode(data) => data.render(),
             NodeState::TupleElement(data) => data.render(),
@@ -250,6 +252,7 @@ impl AstNode {
             NodeState::QualifiedName(data) => data.detach(),
             NodeState::Expression(data) => data.detach(),
             NodeState::Pattern(data) => data.detach(),
+            NodeState::Statement(data) => data.detach(),
             NodeState::TypeNode(data) => data.detach(),
             NodeState::TupleElement(data) => data.detach(),
             NodeState::TypeMatchArm(data) => data.detach(),

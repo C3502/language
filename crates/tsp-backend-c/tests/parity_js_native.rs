@@ -1685,6 +1685,65 @@ main()
 }
 
 #[test]
+fn statement_factories_and_rendering_js_native_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import {
+  BinaryExpression,
+  BinaryOperator,
+  BlockStatement,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IfStatement,
+  IntLiteral,
+  Node,
+  ReturnStatement,
+  VariableKind,
+  VariableStatement
+} from "std/ast"
+
+macro build(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? ""
+  const pattern = IdentifierPattern.create(Identifier.create("value"))
+  const declaration = VariableStatement.create(
+    VariableKind.Let,
+    pattern,
+    undefined,
+    IntLiteral.create(41)
+  )
+  const condition = BinaryExpression.create(
+    Identifier.create("value"),
+    BinaryOperator.Equal,
+    IntLiteral.create(41),
+    true
+  )
+  const body = BlockStatement.create([
+    declaration,
+    IfStatement.create(
+      condition,
+      BlockStatement.create([ReturnStatement.create(Identifier.create("value"))]),
+      BlockStatement.create([ReturnStatement.create(IntLiteral.create(0))])
+    )
+  ])
+  return quote { function ${name}Result(): Int ${body} }
+}
+
+@build
+function seed(): Int { return 0 }
+
+function main(): void {
+  Console.info(seedResult().toString())
+}
+
+main()
+"#;
+
+    let stdout = parity_stdout(source, "macro-statement-nodes");
+    assert_eq!(stdout, "41\n");
+}
+
+#[test]
 fn pattern_factories_and_rendering_js_native_parity() {
     let source = r#"
 import { Console } from "std/process"
