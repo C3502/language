@@ -5801,3 +5801,63 @@ main()
 "#;
     assert_eq!(parity_stdout(source, "macro-wave10-declarations"), "43\n");
 }
+
+#[test]
+fn macro_semantic_type_views_agree_between_js_and_native() {
+    let source = r#"
+import { Console } from "std/process"
+import { FunctionDeclaration, Node, StringLiteral, useMacroContext } from "std/ast"
+
+interface Shape { size: Int }
+class Box { value: Int = 0 }
+enum Mode { A, B }
+
+macro inspectFunction(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? ""
+  const checker = useMacroContext().getTypeChecker()
+  const union = checker.typeOf(fn.parameters[0])?.toString() ?? "missing"
+  const tuple = checker.typeOf(fn.parameters[1])?.toString() ?? "missing"
+  const classType = checker.typeOf(fn.parameters[2])?.toString() ?? "missing"
+  const interfaceType = checker.typeOf(fn.parameters[3])?.toString() ?? "missing"
+  const enumType = checker.typeOf(fn.parameters[4])?.toString() ?? "missing"
+  const parameter = checker.typeOf(fn.parameters[5])?.toString() ?? "missing"
+  const functionType = checker.typeOf(fn)?.toString() ?? "missing"
+  const summary = `${union}|${tuple}|${classType}|${interfaceType}|${enumType}|${parameter}|${functionType}`
+  const summaryLiteral = StringLiteral.create(summary)
+  return quote {
+    function ${name}Semantic(): String {
+      return ${summaryLiteral}
+    }
+  }
+}
+
+@inspectFunction
+function target(
+  unionValue: Int | String,
+  tupleValue: [Int, Boolean],
+  classValue: Box,
+  interfaceValue: Shape,
+  enumValue: Mode,
+  parameter: String
+): Int { return 0 }
+
+function main(): void {
+  Console.info(targetSemantic())
+}
+
+main()
+"#;
+
+    let stdout = parity_stdout(source, "macro-semantic-type-views");
+    for expected in [
+        "Int | String",
+        "[Int, Boolean]",
+        "Box",
+        "Shape",
+        "Mode",
+        "String",
+        "(unionValue:",
+    ] {
+        assert!(stdout.contains(expected), "{stdout}");
+    }
+}

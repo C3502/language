@@ -1236,3 +1236,115 @@ function main(): Int {
     );
     expect_main_int(&expanded, 43);
 }
+
+#[test]
+fn semantic_subtype_views_are_exercised_by_macro_type_queries() {
+    let expanded = expand(
+        r#"
+import {
+  ClassDeclaration,
+  Diagnostic,
+  DiagnosticSeverity,
+  EnumDeclaration,
+  FunctionDeclaration,
+  InterfaceDeclaration,
+  Node,
+  useMacroContext
+} from "std/ast"
+
+macro inspectFunction(fn: FunctionDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  const functionType = checker.typeOf(fn)?.toString() ?? "missing"
+  const union = checker.typeOf(fn.parameters[0])?.toString() ?? "missing"
+  const tuple = checker.typeOf(fn.parameters[1])?.toString() ?? "missing"
+  const classType = checker.typeOf(fn.parameters[2])?.toString() ?? "missing"
+  const interfaceType = checker.typeOf(fn.parameters[3])?.toString() ?? "missing"
+  const enumType = checker.typeOf(fn.parameters[4])?.toString() ?? "missing"
+  const parameterType = checker.typeOf(fn.parameters[5])?.toString() ?? "missing"
+  useMacroContext().report(Diagnostic.create(
+    `function=${functionType}|union=${union}|tuple=${tuple}|class=${classType}|interface=${interfaceType}|enum=${enumType}|parameter=${parameterType}`,
+    DiagnosticSeverity.Info,
+    "SEMANTIC_FUNCTION"
+  ))
+  return fn
+}
+
+macro inspectClass(declaration: ClassDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  const classType = checker.typeOf(declaration)?.toString() ?? "missing"
+  const memberType = checker.typeOf(declaration.members[0])?.toString() ?? "missing"
+  useMacroContext().report(Diagnostic.create(
+    `class=${classType}|member=${memberType}`,
+    DiagnosticSeverity.Info,
+    "SEMANTIC_CLASS"
+  ))
+  return declaration
+}
+
+macro inspectInterface(declaration: InterfaceDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  useMacroContext().report(Diagnostic.create(
+    `interface=${checker.typeOf(declaration)?.toString() ?? "missing"}`,
+    DiagnosticSeverity.Info,
+    "SEMANTIC_INTERFACE"
+  ))
+  return declaration
+}
+
+macro inspectEnum(declaration: EnumDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  useMacroContext().report(Diagnostic.create(
+    `enum=${checker.typeOf(declaration)?.toString() ?? "missing"}`,
+    DiagnosticSeverity.Info,
+    "SEMANTIC_ENUM"
+  ))
+  return declaration
+}
+
+@inspectClass
+class Box { value: Int = 0 }
+
+@inspectInterface
+interface Shape { size: Int }
+
+@inspectEnum
+enum Mode { A, B }
+
+@inspectFunction
+function target<T extends Int>(
+  unionValue: Int | String,
+  tupleValue: [Int, Boolean],
+  classValue: Box,
+  interfaceValue: Shape,
+  enumValue: Mode,
+  typeParameter: T
+): Int { return 0 }
+"#,
+    );
+
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    let message = |code: &str| {
+        expanded
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code.as_deref() == Some(code))
+            .unwrap_or_else(|| panic!("missing {code}: {:#?}", expanded.diagnostics))
+            .message
+            .as_str()
+    };
+    assert_eq!(message("SEMANTIC_CLASS"), "class=Box|member=Int");
+    assert_eq!(message("SEMANTIC_INTERFACE"), "interface=Shape");
+    assert_eq!(message("SEMANTIC_ENUM"), "enum=Mode");
+    let function = message("SEMANTIC_FUNCTION");
+    for expected in [
+        "function=",
+        "union=Int | String",
+        "tuple=[Int, Boolean]",
+        "class=Box",
+        "interface=Shape",
+        "enum=Mode",
+        "parameter=T",
+    ] {
+        assert!(function.contains(expected), "{function}");
+    }
+}

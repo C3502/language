@@ -8,6 +8,7 @@
 
 mod members;
 mod query;
+mod semantic;
 pub(crate) mod walk;
 
 use std::collections::BTreeSet;
@@ -29,6 +30,8 @@ pub use crate::check::TypeCheckResult;
 pub use crate::check::{MethodAlias, MethodKey, ResolvedCall};
 pub use crate::flow::FlowCheckResult;
 use crate::{NameAnalysis, ScopeId};
+
+pub use semantic::{SemanticMember, SemanticTypeShape};
 
 /// The semantic role of one resolved member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -29,6 +29,23 @@ pub(crate) use nodes::quote_expression::fragment as quote_fragment;
 
 use crate::RuntimeValue;
 
+/// Builds a semantic type view for hosts that already hold a semantic snapshot.
+///
+/// Normal macro authoring obtains the same value through `TypeChecker.typeOf`;
+/// this entry point keeps semantic-view contract tests independent of source
+/// syntax while using the exact runtime construction path.
+#[doc(hidden)]
+pub fn semantic_type_value(
+    model: std::sync::Arc<tsp_sema::SemanticModel>,
+    module: tsp_sema::ModuleId,
+    ty: tsp_sema::ty::TypeId,
+) -> RuntimeValue {
+    nodes::semantic_type::value(
+        std::sync::Arc::new(crate::eval::host::TypeCheckerSnapshot::new(model, module)),
+        ty,
+    )
+}
+
 /// Checked-in inventory of every declared `std/ast` operation and its status.
 pub const CONTRACT_MANIFEST: &str = include_str!("contract_manifest.json");
 

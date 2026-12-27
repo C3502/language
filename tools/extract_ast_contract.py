@@ -146,6 +146,36 @@ IMPLEMENTED_MEMBERS = {
         "report",
     },
     "Type": {"toString", "equals", "compareTo"},
+    "Type.Member": {
+        "getName", "getType", "getAccessModifier", "isStatic", "isReadonly",
+        "isOptional", "isMethod", "getDeclaration",
+    },
+    "Type.Keyword": {"getName", "toString", "equals", "compareTo"},
+    "Type.Literal": {"getValue", "toString", "equals", "compareTo"},
+    "Type.Class": {
+        "getDeclaration", "typeArguments", "getBaseType", "getInterfaces",
+        "getMembers", "getMember", "toString", "equals", "compareTo",
+    },
+    "Type.Interface": {
+        "getDeclaration", "typeArguments", "getBaseInterfaces", "getMembers",
+        "getMember", "toString", "equals", "compareTo",
+    },
+    "Type.Enum": {
+        "getDeclaration", "isTagged", "typeArguments", "toString", "equals",
+        "compareTo",
+    },
+    "Type.Function": {
+        "isAsync", "parameters", "getReturnType", "toString", "equals",
+        "compareTo",
+    },
+    "Type.Union": {"members", "toString", "equals", "compareTo"},
+    "Type.Intersection": {"members", "toString", "equals", "compareTo"},
+    "Type.Tuple": {
+        "isReadonly", "elements", "toString", "equals", "compareTo",
+    },
+    "Type.TypeParameter": {
+        "getName", "getConstraint", "toString", "equals", "compareTo",
+    },
     "QualifiedName": {"getLeft", "setLeft", "getRight", "setRight"},
     "ReadonlyQualifiedName": {"getLeft", "getRight"},
     "TypeReference": {"getTarget", "setTarget", "typeArguments"},

@@ -14,6 +14,8 @@ macro_rules! assert_runtime_eq {
 
 #[path = "ast_contract/nodes/mod.rs"]
 mod nodes;
+#[path = "ast_contract/semantic_support.rs"]
+mod semantic_support;
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;

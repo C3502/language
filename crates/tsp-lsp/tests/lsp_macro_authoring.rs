@@ -1821,3 +1821,89 @@ macro emitDeclarations(fn: FunctionDeclaration): Node {
         );
     }
 }
+
+#[test]
+fn concrete_semantic_type_interfaces_complete_and_hover() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-semantic-subtypes.tsp";
+    let text = r#"import { Diagnostic, Node, Type, useMacroContext } from "std/ast"
+macro inspect(
+  keyword: Type.Keyword,
+  literal: Type.Literal,
+  member: Type.Member,
+  classType: Type.Class,
+  interfaceType: Type.Interface,
+  enumType: Type.Enum,
+  functionType: Type.Function,
+  unionType: Type.Union,
+  intersectionType: Type.Intersection,
+  tupleType: Type.Tuple,
+  parameterType: Type.TypeParameter,
+  fn: Node
+): Node {
+  keyword.getName()
+  literal.getValue()
+  member.getName()
+  member.getType()
+  member.getAccessModifier()
+  member.isStatic
+  member.getDeclaration()
+  classType.getDeclaration()
+  classType.typeArguments
+  classType.getBaseType()
+  classType.getInterfaces()
+  classType.getMembers()
+  classType.getMember("value")
+  interfaceType.getBaseInterfaces()
+  interfaceType.getMembers()
+  enumType.isTagged
+  functionType.isAsync
+  functionType.parameters
+  functionType.getReturnType()
+  unionType.members
+  intersectionType.members
+  tupleType.isReadonly
+  tupleType.elements
+  parameterType.getConstraint()
+  return fn
+}
+"#;
+    clean_open(&mut server, uri, text);
+
+    for (context, member, signature) in [
+        (
+            "classType.getMember(\"value\")",
+            "getMember",
+            "Class.getMember",
+        ),
+        (
+            "interfaceType.getMembers()",
+            "getMembers",
+            "Interface.getMembers",
+        ),
+        (
+            "functionType.getReturnType()",
+            "getReturnType",
+            "Function.getReturnType",
+        ),
+        ("tupleType.elements", "elements", "Tuple.elements"),
+    ] {
+        let start = text
+            .find(context)
+            .unwrap_or_else(|| panic!("missing context {context}: {text}"));
+        let offset = start + context.find(member).unwrap();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == member),
+            "{context}: {labels:?}"
+        );
+        let tooltip = hover(&mut server, uri, position_at(text, offset + 1));
+        assert!(
+            tooltip["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(signature),
+            "{context}: {tooltip}"
+        );
+    }
+}

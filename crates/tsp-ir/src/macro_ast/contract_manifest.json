@@ -22128,56 +22128,56 @@
           "kind": "method",
           "signature": "getName(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getType",
           "kind": "method",
           "signature": "getType(): Type",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getAccessModifier",
           "kind": "method",
           "signature": "getAccessModifier(): AccessModifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isStatic",
           "kind": "property",
           "signature": "readonly isStatic: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isReadonly",
           "kind": "property",
           "signature": "readonly isReadonly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isOptional",
           "kind": "property",
           "signature": "readonly isOptional: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isMethod",
           "kind": "property",
           "signature": "readonly isMethod: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getDeclaration",
           "kind": "method",
           "signature": "getDeclaration(): Optional<ReadonlyNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [],
@@ -22195,7 +22195,7 @@
           "kind": "method",
           "signature": "getName(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22205,7 +22205,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22213,7 +22213,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22221,7 +22221,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22238,7 +22238,7 @@
           "kind": "method",
           "signature": "getValue(): Int | Float | String | Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22248,7 +22248,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22256,7 +22256,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22264,7 +22264,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22281,42 +22281,42 @@
           "kind": "method",
           "signature": "getDeclaration(): ReadonlyClassDeclaration",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeArguments",
           "kind": "property",
           "signature": "readonly typeArguments: Type[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBaseType",
           "kind": "method",
           "signature": "getBaseType(): Optional<Type.Class>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getInterfaces",
           "kind": "method",
           "signature": "getInterfaces(): Type.Interface[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getMembers",
           "kind": "method",
           "signature": "getMembers(): Type.Member[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getMember",
           "kind": "method",
           "signature": "getMember(name: String): Optional<Type.Member>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22326,7 +22326,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22334,7 +22334,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22342,7 +22342,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22359,35 +22359,35 @@
           "kind": "method",
           "signature": "getDeclaration(): ReadonlyInterfaceDeclaration",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeArguments",
           "kind": "property",
           "signature": "readonly typeArguments: Type[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBaseInterfaces",
           "kind": "method",
           "signature": "getBaseInterfaces(): Type.Interface[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getMembers",
           "kind": "method",
           "signature": "getMembers(): Type.Member[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getMember",
           "kind": "method",
           "signature": "getMember(name: String): Optional<Type.Member>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22397,7 +22397,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22405,7 +22405,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22413,7 +22413,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22430,21 +22430,21 @@
           "kind": "method",
           "signature": "getDeclaration(): ReadonlyEnumDeclaration",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTagged",
           "kind": "property",
           "signature": "readonly isTagged: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeArguments",
           "kind": "property",
           "signature": "readonly typeArguments: Type[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22454,7 +22454,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22462,7 +22462,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22470,7 +22470,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22487,21 +22487,21 @@
           "kind": "property",
           "signature": "readonly isAsync: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "parameters",
           "kind": "property",
           "signature": "readonly parameters: Type[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): Type",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22511,7 +22511,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22519,7 +22519,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22527,7 +22527,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22544,7 +22544,7 @@
           "kind": "property",
           "signature": "readonly members: Type[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22554,7 +22554,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22562,7 +22562,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22570,7 +22570,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22587,7 +22587,7 @@
           "kind": "property",
           "signature": "readonly members: Type[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22597,7 +22597,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22605,7 +22605,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22613,7 +22613,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22630,14 +22630,14 @@
           "kind": "property",
           "signature": "readonly isReadonly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "elements",
           "kind": "property",
           "signature": "readonly elements: Type[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22647,7 +22647,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22655,7 +22655,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22663,7 +22663,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22680,14 +22680,14 @@
           "kind": "method",
           "signature": "getName(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getConstraint",
           "kind": "method",
           "signature": "getConstraint(): Optional<Type>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22697,7 +22697,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Equatable",
@@ -22705,7 +22705,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22713,7 +22713,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -23643,8 +23643,8 @@
     "functions": 1,
     "implementedFunctions": 1,
     "directMemberRows": 833,
-    "implementedDirectMemberRows": 792,
+    "implementedDirectMemberRows": 825,
     "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1620
+    "implementedInheritedMemberRows": 1650
   }
 }
