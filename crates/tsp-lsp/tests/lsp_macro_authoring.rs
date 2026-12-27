@@ -281,6 +281,77 @@ macro types(node: Node): Node {
 }
 
 #[test]
+fn expression_factories_and_members_complete_and_resolve_to_std_ast() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/expressions.tsp";
+    let text = r#"import {
+  BinaryExpression,
+  BinaryOperator,
+  CallExpression,
+  Identifier,
+  IntLiteral,
+  MemberExpression,
+  Node
+} from "std/ast"
+macro expressions(node: Node): Node {
+  const operand = IntLiteral.create(1)
+  const binary = BinaryExpression.create(operand, BinaryOperator.Equal, operand, true)
+  const strict = binary.isStrict
+  binary.setLeft(operand)
+  const callee = CallExpression.create(
+    MemberExpression.create(Identifier.create("Box"), Identifier.create("answer"))
+  )
+  return node
+}
+"#;
+    clean_open(&mut server, uri, text);
+    for owner in ["BinaryExpression.", "CallExpression.", "MemberExpression."] {
+        let offset = text.find(owner).unwrap() + owner.len();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == "create"),
+            "{owner}: {labels:?}"
+        );
+    }
+    let member_offset = text.find("binary.isStrict").unwrap() + "binary.".len();
+    let labels = completion_labels(&mut server, uri, position_at(text, member_offset));
+    assert!(labels.iter().any(|label| label == "getLeft"));
+    assert!(labels.iter().any(|label| label == "setLeft"));
+    assert!(labels.iter().any(|label| label == "isStrict"));
+    let tooltip = hover(&mut server, uri, position_at(text, member_offset + 1));
+    assert_eq!(
+        tooltip["range"],
+        range(text, member_offset, "isStrict".len())
+    );
+    assert!(
+        tooltip["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("BinaryExpression.isStrict"),
+        "{tooltip}"
+    );
+    let declaration = std::fs::read_to_string(repo_stdlib().join("std/ast.d.tsp")).unwrap();
+    let context = "binary.setLeft";
+    let member = context.split_once('.').unwrap().1;
+    let offset = text.find(context).unwrap() + "binary.".len();
+    let target = definition(&mut server, uri, position_at(text, offset + 1));
+    assert_eq!(
+        target["uri"],
+        path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false)
+    );
+    let line = target["range"]["start"]["line"].as_u64().unwrap() as usize;
+    assert!(
+        declaration
+            .lines()
+            .nth(line)
+            .unwrap()
+            .trim_start()
+            .starts_with(&format!("{member}(")),
+        "{context}: {target}"
+    );
+}
+
+#[test]
 fn pattern_factories_and_members_complete_and_resolve_to_std_ast() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/patterns.tsp";

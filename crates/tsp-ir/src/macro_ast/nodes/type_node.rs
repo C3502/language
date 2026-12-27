@@ -49,6 +49,10 @@ impl TypeChild {
         self.0.borrow().render()
     }
 
+    pub(in crate::macro_ast) fn handle(&self) -> AstHandle {
+        Rc::clone(&self.0)
+    }
+
     fn render_at(&self, minimum: u8) -> String {
         let precedence = self.0.borrow().type_precedence();
         let rendered = self.render();
@@ -79,7 +83,7 @@ impl ExpressionChild {
         };
         let valid = handle
             .try_borrow()
-            .is_ok_and(|node| is_expression_kind(node.kind()));
+            .is_ok_and(|node| super::expression::is_expression_kind(node.kind()));
         valid
             .then_some(Self(handle))
             .ok_or_else(|| AstError::invalid(operation, "expected Expression"))
@@ -91,6 +95,14 @@ impl ExpressionChild {
 
     pub(in crate::macro_ast) fn render(&self) -> String {
         self.0.borrow().render()
+    }
+
+    pub(in crate::macro_ast) fn render_at(&self, minimum: u8) -> String {
+        super::expression::render_expression_at(&self.0.borrow(), minimum)
+    }
+
+    pub(in crate::macro_ast) fn handle(&self) -> AstHandle {
+        Rc::clone(&self.0)
     }
 
     pub(in crate::macro_ast) fn detach(&mut self) {
@@ -482,44 +494,5 @@ pub(in crate::macro_ast) fn is_type_node_kind(kind: AstNodeKind) -> bool {
             | AstNodeKind::TypeMatch
             | AstNodeKind::ConditionalType
             | AstNodeKind::ParenthesizedType
-    )
-}
-
-fn is_expression_kind(kind: AstNodeKind) -> bool {
-    matches!(
-        kind,
-        AstNodeKind::Expression
-            | AstNodeKind::Literal
-            | AstNodeKind::IntLiteral
-            | AstNodeKind::StringLiteral
-            | AstNodeKind::BooleanLiteral
-            | AstNodeKind::FloatLiteral
-            | AstNodeKind::RegExpLiteral
-            | AstNodeKind::NullLiteral
-            | AstNodeKind::UndefinedLiteral
-            | AstNodeKind::ArrayLiteral
-            | AstNodeKind::TemplateLiteral
-            | AstNodeKind::SpreadExpression
-            | AstNodeKind::ThisExpression
-            | AstNodeKind::SuperExpression
-            | AstNodeKind::ParenthesizedExpression
-            | AstNodeKind::UnaryExpression
-            | AstNodeKind::UpdateExpression
-            | AstNodeKind::BinaryExpression
-            | AstNodeKind::AssignmentExpression
-            | AstNodeKind::ConditionalExpression
-            | AstNodeKind::InstanceOfExpression
-            | AstNodeKind::AsExpression
-            | AstNodeKind::Identifier
-            | AstNodeKind::MemberExpression
-            | AstNodeKind::IndexExpression
-            | AstNodeKind::CallExpression
-            | AstNodeKind::ArrowFunctionExpression
-            | AstNodeKind::GeneratorFunctionExpression
-            | AstNodeKind::MatchExpression
-            | AstNodeKind::AwaitExpression
-            | AstNodeKind::YieldExpression
-            | AstNodeKind::ImportExpression
-            | AstNodeKind::QuoteExpression
     )
 }

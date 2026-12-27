@@ -13858,7 +13858,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -13910,14 +13910,14 @@
           "kind": "method",
           "signature": "getExpression(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExpression",
           "kind": "method",
           "signature": "setExpression(expression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -13927,7 +13927,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -13990,7 +13990,7 @@
       "factory": {
         "operation": "SpreadExpression.create",
         "signature": "export function create(expression: Expression): SpreadExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -14105,7 +14105,7 @@
       "factory": {
         "operation": "ThisExpression.create",
         "signature": "export function create(): ThisExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -14220,7 +14220,7 @@
       "factory": {
         "operation": "SuperExpression.create",
         "signature": "export function create(): SuperExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -14234,7 +14234,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -14286,14 +14286,14 @@
           "kind": "method",
           "signature": "getExpression(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExpression",
           "kind": "method",
           "signature": "setExpression(expression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -14303,7 +14303,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -14366,7 +14366,7 @@
       "factory": {
         "operation": "ParenthesizedExpression.create",
         "signature": "export function create(expression: Expression): ParenthesizedExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -14380,14 +14380,14 @@
           "kind": "method",
           "signature": "getOperator(): UnaryOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExpression",
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -14439,28 +14439,28 @@
           "kind": "method",
           "signature": "getOperator(): UnaryOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setOperator",
           "kind": "method",
           "signature": "setOperator(operator: UnaryOperator): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExpression",
           "kind": "method",
           "signature": "getExpression(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExpression",
           "kind": "method",
           "signature": "setExpression(expression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -14470,7 +14470,7 @@
           "kind": "method",
           "signature": "getOperator(): UnaryOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyUnaryExpression",
@@ -14478,7 +14478,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -14541,7 +14541,7 @@
       "factory": {
         "operation": "UnaryExpression.create",
         "signature": "export function create(operator: UnaryOperator, expression: Expression): UnaryExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -14555,21 +14555,21 @@
           "kind": "method",
           "signature": "getOperator(): UpdateOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isPrefix",
           "kind": "property",
           "signature": "readonly isPrefix: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExpression",
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -14621,35 +14621,35 @@
           "kind": "method",
           "signature": "getOperator(): UpdateOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setOperator",
           "kind": "method",
           "signature": "setOperator(operator: UpdateOperator): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isPrefix",
           "kind": "property",
           "signature": "isPrefix: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExpression",
           "kind": "method",
           "signature": "getExpression(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExpression",
           "kind": "method",
           "signature": "setExpression(expression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -14659,7 +14659,7 @@
           "kind": "method",
           "signature": "getOperator(): UpdateOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyUpdateExpression",
@@ -14667,7 +14667,7 @@
           "kind": "property",
           "signature": "readonly isPrefix: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyUpdateExpression",
@@ -14675,7 +14675,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -14738,7 +14738,7 @@
       "factory": {
         "operation": "UpdateExpression.create",
         "signature": "export function create(operator: UpdateOperator, expression: Expression, isPrefix?: Boolean): UpdateExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -14752,28 +14752,28 @@
           "kind": "method",
           "signature": "getLeft(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getOperator",
           "kind": "method",
           "signature": "getOperator(): BinaryOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getRight",
           "kind": "method",
           "signature": "getRight(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isStrict",
           "kind": "property",
           "signature": "readonly isStrict: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -14825,49 +14825,49 @@
           "kind": "method",
           "signature": "getLeft(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setLeft",
           "kind": "method",
           "signature": "setLeft(left: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getOperator",
           "kind": "method",
           "signature": "getOperator(): BinaryOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setOperator",
           "kind": "method",
           "signature": "setOperator(operator: BinaryOperator): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getRight",
           "kind": "method",
           "signature": "getRight(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setRight",
           "kind": "method",
           "signature": "setRight(right: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isStrict",
           "kind": "property",
           "signature": "isStrict: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -14877,7 +14877,7 @@
           "kind": "method",
           "signature": "getLeft(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyBinaryExpression",
@@ -14885,7 +14885,7 @@
           "kind": "method",
           "signature": "getOperator(): BinaryOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyBinaryExpression",
@@ -14893,7 +14893,7 @@
           "kind": "method",
           "signature": "getRight(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyBinaryExpression",
@@ -14901,7 +14901,7 @@
           "kind": "property",
           "signature": "readonly isStrict: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -14964,7 +14964,7 @@
       "factory": {
         "operation": "BinaryExpression.create",
         "signature": "export function create(left: Expression, operator: BinaryOperator, right: Expression, isStrict?: Boolean): BinaryExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -14978,21 +14978,21 @@
           "kind": "method",
           "signature": "getTarget(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getOperator",
           "kind": "method",
           "signature": "getOperator(): AssignmentOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getValue",
           "kind": "method",
           "signature": "getValue(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15044,42 +15044,42 @@
           "kind": "method",
           "signature": "getTarget(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setTarget",
           "kind": "method",
           "signature": "setTarget(target: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getOperator",
           "kind": "method",
           "signature": "getOperator(): AssignmentOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setOperator",
           "kind": "method",
           "signature": "setOperator(operator: AssignmentOperator): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getValue",
           "kind": "method",
           "signature": "getValue(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setValue",
           "kind": "method",
           "signature": "setValue(value: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15089,7 +15089,7 @@
           "kind": "method",
           "signature": "getTarget(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyAssignmentExpression",
@@ -15097,7 +15097,7 @@
           "kind": "method",
           "signature": "getOperator(): AssignmentOperator",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyAssignmentExpression",
@@ -15105,7 +15105,7 @@
           "kind": "method",
           "signature": "getValue(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -15168,7 +15168,7 @@
       "factory": {
         "operation": "AssignmentExpression.create",
         "signature": "export function create(target: Expression, operator: AssignmentOperator, value: Expression): AssignmentExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -15182,21 +15182,21 @@
           "kind": "method",
           "signature": "getCondition(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getThen",
           "kind": "method",
           "signature": "getThen(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getElse",
           "kind": "method",
           "signature": "getElse(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15248,42 +15248,42 @@
           "kind": "method",
           "signature": "getCondition(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setCondition",
           "kind": "method",
           "signature": "setCondition(condition: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getThen",
           "kind": "method",
           "signature": "getThen(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setThen",
           "kind": "method",
           "signature": "setThen(thenExpression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getElse",
           "kind": "method",
           "signature": "getElse(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setElse",
           "kind": "method",
           "signature": "setElse(elseExpression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15293,7 +15293,7 @@
           "kind": "method",
           "signature": "getCondition(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyConditionalExpression",
@@ -15301,7 +15301,7 @@
           "kind": "method",
           "signature": "getThen(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyConditionalExpression",
@@ -15309,7 +15309,7 @@
           "kind": "method",
           "signature": "getElse(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -15372,7 +15372,7 @@
       "factory": {
         "operation": "ConditionalExpression.create",
         "signature": "export function create(condition: Expression, thenExpression: Expression, elseExpression: Expression): ConditionalExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -15386,14 +15386,14 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getType",
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15445,28 +15445,28 @@
           "kind": "method",
           "signature": "getExpression(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExpression",
           "kind": "method",
           "signature": "setExpression(expression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getType",
           "kind": "method",
           "signature": "getType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setType",
           "kind": "method",
           "signature": "setType(typeNode: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15476,7 +15476,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyInstanceOfExpression",
@@ -15484,7 +15484,7 @@
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -15547,7 +15547,7 @@
       "factory": {
         "operation": "InstanceOfExpression.create",
         "signature": "export function create(expression: Expression, typeNode: TypeNode): InstanceOfExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -15561,14 +15561,14 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getType",
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15620,28 +15620,28 @@
           "kind": "method",
           "signature": "getExpression(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExpression",
           "kind": "method",
           "signature": "setExpression(expression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getType",
           "kind": "method",
           "signature": "getType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setType",
           "kind": "method",
           "signature": "setType(typeNode: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15651,7 +15651,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyAsExpression",
@@ -15659,7 +15659,7 @@
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -15722,7 +15722,7 @@
       "factory": {
         "operation": "AsExpression.create",
         "signature": "export function create(expression: Expression, typeNode: TypeNode): AsExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -15736,21 +15736,21 @@
           "kind": "method",
           "signature": "getObject(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIdentifier",
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isOptional",
           "kind": "property",
           "signature": "readonly isOptional: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15802,35 +15802,35 @@
           "kind": "method",
           "signature": "getObject(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setObject",
           "kind": "method",
           "signature": "setObject(object: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIdentifier",
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isOptional",
           "kind": "property",
           "signature": "isOptional: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15840,7 +15840,7 @@
           "kind": "method",
           "signature": "getObject(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyMemberExpression",
@@ -15848,7 +15848,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyMemberExpression",
@@ -15856,7 +15856,7 @@
           "kind": "property",
           "signature": "readonly isOptional: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -15919,7 +15919,7 @@
       "factory": {
         "operation": "MemberExpression.create",
         "signature": "export function create(object: Expression, identifier: Identifier, isOptional?: Boolean): MemberExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -15933,21 +15933,21 @@
           "kind": "method",
           "signature": "getObject(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIndex",
           "kind": "method",
           "signature": "getIndex(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isOptional",
           "kind": "property",
           "signature": "readonly isOptional: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -15999,35 +15999,35 @@
           "kind": "method",
           "signature": "getObject(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setObject",
           "kind": "method",
           "signature": "setObject(object: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIndex",
           "kind": "method",
           "signature": "getIndex(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIndex",
           "kind": "method",
           "signature": "setIndex(index: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isOptional",
           "kind": "property",
           "signature": "isOptional: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -16037,7 +16037,7 @@
           "kind": "method",
           "signature": "getObject(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIndexExpression",
@@ -16045,7 +16045,7 @@
           "kind": "method",
           "signature": "getIndex(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIndexExpression",
@@ -16053,7 +16053,7 @@
           "kind": "property",
           "signature": "readonly isOptional: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -16116,7 +16116,7 @@
       "factory": {
         "operation": "IndexExpression.create",
         "signature": "export function create(object: Expression, index: Expression, isOptional?: Boolean): IndexExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -16130,42 +16130,42 @@
           "kind": "property",
           "signature": "readonly isOptional: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isNew",
           "kind": "property",
           "signature": "readonly isNew: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTrailingClosure",
           "kind": "property",
           "signature": "readonly isTrailingClosure: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getCallee",
           "kind": "method",
           "signature": "getCallee(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeArguments",
           "kind": "property",
           "signature": "readonly typeArguments: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "arguments",
           "kind": "property",
           "signature": "readonly arguments: ReadonlyArray<ReadonlyExpression>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -16217,49 +16217,49 @@
           "kind": "property",
           "signature": "isOptional: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isNew",
           "kind": "property",
           "signature": "isNew: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTrailingClosure",
           "kind": "property",
           "signature": "isTrailingClosure: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getCallee",
           "kind": "method",
           "signature": "getCallee(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setCallee",
           "kind": "method",
           "signature": "setCallee(callee: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeArguments",
           "kind": "property",
           "signature": "readonly typeArguments: TypeNode[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "arguments",
           "kind": "property",
           "signature": "readonly arguments: Expression[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -16269,7 +16269,7 @@
           "kind": "property",
           "signature": "readonly isOptional: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyCallExpression",
@@ -16277,7 +16277,7 @@
           "kind": "property",
           "signature": "readonly isNew: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyCallExpression",
@@ -16285,7 +16285,7 @@
           "kind": "property",
           "signature": "readonly isTrailingClosure: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyCallExpression",
@@ -16293,7 +16293,7 @@
           "kind": "method",
           "signature": "getCallee(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyCallExpression",
@@ -16301,7 +16301,7 @@
           "kind": "property",
           "signature": "readonly typeArguments: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyCallExpression",
@@ -16309,7 +16309,7 @@
           "kind": "property",
           "signature": "readonly arguments: ReadonlyArray<ReadonlyExpression>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -16372,7 +16372,7 @@
       "factory": {
         "operation": "CallExpression.create",
         "signature": "export function create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[]): CallExpression",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -23403,72 +23403,72 @@
     {
       "operation": "SpreadExpression.create",
       "signature": "export function create(expression: Expression): SpreadExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ThisExpression.create",
       "signature": "export function create(): ThisExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "SuperExpression.create",
       "signature": "export function create(): SuperExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ParenthesizedExpression.create",
       "signature": "export function create(expression: Expression): ParenthesizedExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "UnaryExpression.create",
       "signature": "export function create(operator: UnaryOperator, expression: Expression): UnaryExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "UpdateExpression.create",
       "signature": "export function create(operator: UpdateOperator, expression: Expression, isPrefix?: Boolean): UpdateExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "BinaryExpression.create",
       "signature": "export function create(left: Expression, operator: BinaryOperator, right: Expression, isStrict?: Boolean): BinaryExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "AssignmentExpression.create",
       "signature": "export function create(target: Expression, operator: AssignmentOperator, value: Expression): AssignmentExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ConditionalExpression.create",
       "signature": "export function create(condition: Expression, thenExpression: Expression, elseExpression: Expression): ConditionalExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "InstanceOfExpression.create",
       "signature": "export function create(expression: Expression, typeNode: TypeNode): InstanceOfExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "AsExpression.create",
       "signature": "export function create(expression: Expression, typeNode: TypeNode): AsExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "MemberExpression.create",
       "signature": "export function create(object: Expression, identifier: Identifier, isOptional?: Boolean): MemberExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "IndexExpression.create",
       "signature": "export function create(object: Expression, index: Expression, isOptional?: Boolean): IndexExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "CallExpression.create",
       "signature": "export function create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[]): CallExpression",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ArrowFunctionExpression.create",
@@ -23636,15 +23636,15 @@
     "runtimeKinds": 130,
     "readonlyInterfaces": 114,
     "factories": 103,
-    "implementedFactories": 33,
-    "unsupportedFactories": 70,
+    "implementedFactories": 47,
+    "unsupportedFactories": 56,
     "enums": 9,
     "implementedEnums": 9,
     "functions": 1,
     "implementedFunctions": 1,
     "directMemberRows": 833,
-    "implementedDirectMemberRows": 175,
+    "implementedDirectMemberRows": 265,
     "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1305
+    "implementedInheritedMemberRows": 1338
   }
 }

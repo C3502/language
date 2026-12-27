@@ -1629,6 +1629,62 @@ main()
 }
 
 #[test]
+fn expression_factories_and_rendering_js_native_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import {
+  BinaryExpression,
+  BinaryOperator,
+  CallExpression,
+  ConditionalExpression,
+  FunctionDeclaration,
+  Identifier,
+  IntLiteral,
+  MemberExpression,
+  Node,
+  ParenthesizedExpression,
+  UnaryExpression,
+  UnaryOperator
+} from "std/ast"
+
+class Box {
+  static answer(): Int { return 40 }
+}
+
+macro build(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? ""
+  const one = IntLiteral.create(1)
+  const condition = ParenthesizedExpression.create(
+    BinaryExpression.create(one, BinaryOperator.Equal, one, true)
+  )
+  const callee = CallExpression.create(
+    MemberExpression.create(Identifier.create("Box"), Identifier.create("answer"))
+  )
+  const fallback = UnaryExpression.create(
+    UnaryOperator.Negation,
+    IntLiteral.create(7)
+  )
+  const choice = ConditionalExpression.create(condition, callee, fallback)
+  return quote {
+    function ${name}Result(): Int { return ${choice} }
+  }
+}
+
+@build
+function seed(): Int { return 0 }
+
+function main(): void {
+  Console.info(seedResult().toString())
+}
+
+main()
+"#;
+
+    let stdout = parity_stdout(source, "macro-expression-nodes");
+    assert_eq!(stdout, "40\n");
+}
+
+#[test]
 fn pattern_factories_and_rendering_js_native_parity() {
     let source = r#"
 import { Console } from "std/process"
