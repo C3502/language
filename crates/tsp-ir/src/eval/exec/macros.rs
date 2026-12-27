@@ -6,6 +6,8 @@
 //! through the macro context.
 
 use super::*;
+use crate::eval::value::RenderedOrigin;
+use crate::expand::hygiene::{RAW_END, RAW_START, SPLICE_END, SPLICE_START};
 
 impl Evaluator<'_> {
     /// Dispatches the free `std/ast` compile-time builtins.
@@ -18,15 +20,55 @@ impl Evaluator<'_> {
             "__tsp_quote_spread" => Ok(quote_spread(
                 args.into_iter().next().unwrap_or(RuntimeValue::Undefined),
             )),
-            "__tsp_quote" => {
-                let rendered = render_quote(&args, self.macro_host.is_some());
-                Ok(quote_fragment(rendered))
-            }
+            "__tsp_quote" => Ok(self.quote_fragment(&args, &[])),
             "useMacroContext" => self.use_macro_context(),
             other => Err(Signal::Error(EvalError::Trap(format!(
                 "unknown std/ast builtin `{other}`"
             )))),
         }
+    }
+
+    /// The lowered quote builtin supplies raw argument spans. Track only
+    /// literal copies, never spelling inferred from an interpolated value.
+    pub(super) fn quote_fragment(&self, parts: &[RuntimeValue], args: &[CoreExpr]) -> RuntimeValue {
+        let mut text = String::new();
+        let mut origins = Vec::new();
+        for (index, part) in parts.iter().enumerate() {
+            let rendered = render_quote_part(part);
+            if self.macro_host.is_none() {
+                text.push_str(&rendered);
+            } else if let Some(raw) = rendered
+                .strip_prefix(RAW_START)
+                .and_then(|text| text.strip_suffix(RAW_END))
+            {
+                text.push(RAW_START);
+                if let Some(arg) = args.get(index).filter(|arg| {
+                    matches!(&arg.kind, CoreExprKind::Const(CoreConst::String(_)))
+                        && arg.span.len() as usize == raw.len()
+                }) {
+                    origins.push(RenderedOrigin {
+                        offset: text.len() as u32,
+                        span: arg.span,
+                    });
+                }
+                text.push_str(raw);
+                text.push(RAW_END);
+            } else {
+                text.push(SPLICE_START);
+                text.push_str(&rendered);
+                text.push(SPLICE_END);
+            }
+        }
+        let object = RuntimeValue::with_internal(
+            None,
+            InternalState::Ast(AstMeta {
+                kind: "QuoteFragment".to_string(),
+                rendered_origins: origins,
+                ..AstMeta::default()
+            }),
+        );
+        object.set_field("text", RuntimeValue::String(text));
+        object
     }
 
     /// Dispatches methods on `std/ast` builtin and AST helper objects.
@@ -240,42 +282,6 @@ fn quote_spread(value: RuntimeValue) -> RuntimeValue {
     let object = RuntimeValue::with_internal(None, InternalState::QuoteSpread);
     object.set_field("value", value);
     object
-}
-
-fn quote_fragment(text: String) -> RuntimeValue {
-    let object = RuntimeValue::with_internal(
-        None,
-        InternalState::Ast(AstMeta {
-            kind: "QuoteFragment".to_string(),
-            ..AstMeta::default()
-        }),
-    );
-    object.set_field("text", RuntimeValue::String(text));
-    object
-}
-
-fn render_quote(parts: &[RuntimeValue], mark_parts: bool) -> String {
-    let mut rendered = String::new();
-    for part in parts {
-        let text = render_quote_part(part);
-        if !mark_parts {
-            rendered.push_str(&text);
-            continue;
-        }
-        if let Some(raw) = text
-            .strip_prefix(crate::expand::hygiene::RAW_START)
-            .and_then(|text| text.strip_suffix(crate::expand::hygiene::RAW_END))
-        {
-            rendered.push_str(crate::expand::hygiene::RAW_START.encode_utf8(&mut [0; 4]));
-            rendered.push_str(raw);
-            rendered.push_str(crate::expand::hygiene::RAW_END.encode_utf8(&mut [0; 4]));
-        } else {
-            rendered.push_str(crate::expand::hygiene::SPLICE_START.encode_utf8(&mut [0; 4]));
-            rendered.push_str(&text);
-            rendered.push_str(crate::expand::hygiene::SPLICE_END.encode_utf8(&mut [0; 4]));
-        }
-    }
-    rendered
 }
 
 fn render_quote_part(value: &RuntimeValue) -> String {

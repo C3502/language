@@ -1,6 +1,9 @@
 //! Declaration checking, function bodies, and declaration symbol lookup.
 
-use tsp_syntax::ast::{Declaration, FunctionDeclaration, Ident, NamespaceItem, QualifiedName};
+use tsp_syntax::ast::{
+    Declaration, FunctionDeclaration, Ident, NamespaceDeclaration, NamespaceItem, QualifiedName,
+    Statement, StmtKind,
+};
 
 use super::super::{GeneratorContext, ReturnContext, TypeChecker};
 use super::vars::block_returns;
@@ -9,6 +12,41 @@ use crate::ty::arena::TypeId;
 use crate::ty::lower::TypeEnv;
 
 impl<'a> TypeChecker<'a> {
+    /// Walks the declaration containers in which macros can be evaluated.
+    pub(crate) fn check_macro_statement(&mut self, statement: &Statement) {
+        let StmtKind::Decl(declaration) = &statement.kind else {
+            return;
+        };
+        match declaration.as_ref() {
+            Declaration::Macro(mac) => {
+                if let Some(body) = &mac.body {
+                    let base_scope = self
+                        .declaration_symbol(&mac.name)
+                        .map_or(self.module_scope, |symbol| {
+                            self.symbol_binding_scope(symbol)
+                        });
+                    self.check_body(BodySpec {
+                        type_params: &mac.type_params,
+                        params: &mac.params,
+                        return_type: mac.return_type.as_ref(),
+                        body,
+                        is_async: mac.is_async,
+                        is_constructor: false,
+                        fixed_body_return: None,
+                        base_scope,
+                        class_context: None,
+                        is_generator: false,
+                        declared_span: None,
+                    });
+                }
+            }
+            Declaration::Namespace(namespace) => {
+                self.check_namespace(namespace, Self::check_macro_statement);
+            }
+            _ => {}
+        }
+    }
+
     // ------------------------------------------------------------------
     // Declarations and bodies
     // ------------------------------------------------------------------
@@ -19,25 +57,7 @@ impl<'a> TypeChecker<'a> {
             Declaration::Class(class) => self.check_class_declaration(class),
             Declaration::Interface(interface) => self.check_interface_declaration(interface),
             Declaration::Namespace(namespace) => {
-                let Some(symbol) = self.namespace_symbol(&namespace.name) else {
-                    return;
-                };
-                let Some(namespace_scope) = self.analysis.symbols.symbol(symbol).namespace_scope
-                else {
-                    return;
-                };
-                let saved_scope = self.module_scope;
-                self.module_scope = namespace_scope;
-                self.push_env(TypeEnv::new(namespace_scope));
-                self.push_locals();
-                for item in &namespace.items {
-                    if let NamespaceItem::Statement(statement) = item {
-                        self.check_statement(statement);
-                    }
-                }
-                self.pop_locals();
-                self.pop_env();
-                self.module_scope = saved_scope;
+                self.check_namespace(namespace, Self::check_statement);
             }
             Declaration::DeclareGlobal(global) => {
                 for statement in &global.statements {
@@ -49,6 +69,30 @@ impl<'a> TypeChecker<'a> {
             | Declaration::Annotation(_)
             | Declaration::Macro(_) => {}
         }
+    }
+
+    fn check_namespace(
+        &mut self,
+        namespace: &NamespaceDeclaration,
+        check: fn(&mut Self, &Statement),
+    ) {
+        let Some(symbol) = self.namespace_symbol(&namespace.name) else {
+            return;
+        };
+        let Some(scope) = self.analysis.symbols.symbol(symbol).namespace_scope else {
+            return;
+        };
+        let saved_scope = std::mem::replace(&mut self.module_scope, scope);
+        self.push_env(TypeEnv::new(scope));
+        self.push_locals();
+        for item in &namespace.items {
+            if let NamespaceItem::Statement(statement) = item {
+                check(self, statement);
+            }
+        }
+        self.pop_locals();
+        self.pop_env();
+        self.module_scope = saved_scope;
     }
 
     pub(super) fn check_function_declaration(&mut self, function: &FunctionDeclaration) {

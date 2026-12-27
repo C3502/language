@@ -1,11 +1,7 @@
 //! Token classification for semantic highlighting.
 //!
-//! Identifiers are resolved in priority order: annotation/macro calls,
-//! member accesses, explicit declarations, semantic symbol references,
-//! macro-expanded symbols, and finally an unclassified-variable fallback.
-//! Member-access resolution lives in [`member`], declaration classification in
-//! [`declarations`], symbol-table construction in [`tables`], and shared syntax
-//! helpers in [`types`].
+//! Active code uses the same declaration identities as hover and navigation.
+//! Lexical fallbacks retain highlighting for incomplete or inactive code.
 
 mod declarations;
 mod member;
@@ -15,15 +11,14 @@ mod types;
 use std::collections::HashMap;
 
 use tsp_diagnostics::{SourceId, Span};
-use tsp_ir::ExpandedModel;
 use tsp_sema::{ModuleId, SemanticModel, SymbolId, SymbolKind};
 use tsp_syntax::ast::VariableKind;
 use tsp_syntax::TokenKind;
 
-use crate::handlers::ast_index::{
-    span_contains, DeclEntry, DeclKind, ModuleIndex, ModuleIndexCache,
-};
-use crate::handlers::macro_symbols;
+use crate::handlers::ast_index::{span_contains, DeclEntry, DeclKind, ModuleIndex};
+use crate::handlers::semantic_position::{Entity, EntityKind, SemanticPosition};
+use crate::handlers::{macro_symbols, members};
+use declarations::declaration_class;
 use types::{class_member_type, interface_member_type, kind_token_type};
 
 const NAMESPACE: u32 = 0;
@@ -80,48 +75,26 @@ impl TokenClass {
 /// Classification context for one module's token stream.
 pub(super) struct Classifier<'a, 'c> {
     pub(super) model: &'a SemanticModel,
-    pub(super) expanded: Option<&'a ExpandedModel>,
-    pub(super) cache: &'c ModuleIndexCache,
+    semantic: &'c SemanticPosition<'a>,
     pub(super) index: &'c ModuleIndex<'a>,
     pub(super) module_id: ModuleId,
     pub(super) source_id: SourceId,
     pub(super) is_stdlib_doc: bool,
     pub(super) text: &'a str,
-    pub(super) tokens: &'a [LexToken],
+    pub(super) tokens: &'c [LexToken],
     pub(super) stdlib_type_by_name: HashMap<&'a str, SymbolId>,
     pub(super) stdlib_receiver_by_name: HashMap<&'a str, SymbolId>,
-    pub(super) expanded_by_name: HashMap<&'a str, SymbolId>,
     pub(super) annotation_by_name: HashMap<&'a str, SymbolId>,
 }
 
-/// Inputs for building a [`Classifier`] for one module's token stream.
-pub(super) struct ClassifierInput<'a, 'c> {
-    pub(super) model: &'a SemanticModel,
-    pub(super) expanded: Option<&'a ExpandedModel>,
-    pub(super) cache: &'c ModuleIndexCache,
-    pub(super) index: &'c ModuleIndex<'a>,
-    pub(super) module_id: ModuleId,
-    pub(super) source_id: SourceId,
-    pub(super) is_stdlib_doc: bool,
-    pub(super) path: &'a str,
-    pub(super) text: &'a str,
-    pub(super) tokens: &'a [LexToken],
-}
-
 impl<'a, 'c> Classifier<'a, 'c> {
-    pub(super) fn new(input: ClassifierInput<'a, 'c>) -> Self {
-        let ClassifierInput {
-            model,
-            expanded,
-            cache,
-            index,
-            module_id,
-            source_id,
-            is_stdlib_doc,
-            path,
-            text,
-            tokens,
-        } = input;
+    pub(super) fn new(
+        semantic: &'c SemanticPosition<'a>,
+        is_stdlib_doc: bool,
+        tokens: &'c [LexToken],
+    ) -> Self {
+        let model = semantic.raw_model();
+        let module_id = semantic.raw_module.id;
         let mut stdlib_type_by_name = HashMap::new();
         let mut stdlib_receiver_by_name = HashMap::new();
         for symbol in model.symbols().iter_symbols() {
@@ -148,21 +121,18 @@ impl<'a, 'c> Classifier<'a, 'c> {
                 stdlib_receiver_by_name.insert(symbol.name.as_str(), symbol.id);
             }
         }
-        let expanded_by_name = tables::build_expanded_table(expanded, path);
         let annotation_by_name = tables::build_annotation_table(model, module_id);
         Self {
             model,
-            expanded,
-            cache,
-            index,
+            semantic,
+            index: &semantic.raw_index,
             module_id,
-            source_id,
+            source_id: semantic.raw_module.source_id,
             is_stdlib_doc,
-            text,
+            text: &semantic.document.text,
             tokens,
             stdlib_type_by_name,
             stdlib_receiver_by_name,
-            expanded_by_name,
             annotation_by_name,
         }
     }
@@ -204,22 +174,28 @@ impl Classifier<'_, '_> {
                 _ => DECORATOR,
             }));
         }
+        if let Some(class) = self
+            .semantic
+            .resolve(token.span.start)
+            .filter(|entity| self.semantic.has_authored_token(entity, token.span))
+            .and_then(|entity| self.entity_class(&entity))
+        {
+            return Some(class);
+        }
         if self.is_member(position) {
-            return Some(self.classify_member(position));
+            return Some(self.classify_unresolved_member(position));
         }
-        if let Some(entry) = self.index.decl_at(token.span.start) {
-            return self.declaration_class(entry);
-        }
-        if let Some(symbol) = self.model.symbol_at(self.source_id, token.span.start) {
+        if let Some(symbol) = members::symbol_at_checked(
+            self.model,
+            self.index,
+            self.source_id,
+            self.text,
+            token.span.start,
+        ) {
             return Some(self.symbol_class(symbol));
         }
         if let Some(class) = self.inactive_declaration_class(position) {
             return Some(class);
-        }
-        if let Some(expanded) = self.expanded {
-            if let Some(&symbol) = self.expanded_by_name.get(self.token_text(token)) {
-                return Some(self.expanded_class(expanded, symbol));
-            }
         }
         if let Some(&symbol) = self.stdlib_type_by_name.get(self.token_text(token)) {
             return Some(self.symbol_class(symbol));
@@ -256,15 +232,26 @@ impl Classifier<'_, '_> {
         module.is_stdlib || (module_id == self.module_id && self.is_stdlib_doc)
     }
 
-    fn is_stdlib_source(&self, source_id: SourceId) -> bool {
-        if source_id == self.source_id && self.is_stdlib_doc {
-            return true;
-        }
-        self.model
-            .modules()
-            .iter()
-            .find(|module| module.source_id == source_id)
-            .is_some_and(|module| module.is_stdlib)
+    fn entity_class(&self, entity: &Entity<'_>) -> Option<TokenClass> {
+        let model = entity.model;
+        let module = model.modules().module(
+            model
+                .analysis()
+                .module_for_source(entity.target.source_id)?,
+        );
+        let index = self
+            .semantic
+            .document
+            .cache
+            .get(module.source_id, &module.ast);
+        let entry = index.decl_by_span(entity.target.name_span)?;
+        let is_stdlib =
+            module.is_stdlib || (self.is_stdlib_doc && module.path == self.semantic.document.path);
+        declaration_class(
+            entry,
+            is_stdlib,
+            matches!(entity.kind, EntityKind::Declaration),
+        )
     }
 
     fn symbol_class(&self, symbol: SymbolId) -> TokenClass {
@@ -282,18 +269,6 @@ impl Classifier<'_, '_> {
             }
         }
         TokenClass::with(kind_token_type(info.kind, &mut modifiers), modifiers)
-    }
-
-    fn expanded_class(&self, expanded: &ExpandedModel, symbol: SymbolId) -> TokenClass {
-        let info = expanded.model.symbols().symbol(symbol);
-        let source_id = expanded.model.modules().module(info.module).source_id;
-        let mut modifiers = if self.is_stdlib_source(source_id) {
-            DEFAULT_LIBRARY
-        } else {
-            0
-        };
-        let token_type = kind_token_type(info.kind, &mut modifiers);
-        TokenClass::with(token_type, modifiers)
     }
 
     fn token_text(&self, token: &LexToken) -> &str {

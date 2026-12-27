@@ -1,7 +1,7 @@
 //! Cursor-oriented lookup methods over a [`ModuleIndex`].
 
 use tsp_diagnostics::Span;
-use tsp_syntax::ast::{Expr, SourceFile};
+use tsp_syntax::ast::{Expr, QuotePart, SourceFile};
 
 use super::{
     span_contains, walker, CallSite, DeclEntry, DeclKind, EnclosingDeclaration, EnclosingOwner,
@@ -22,27 +22,49 @@ impl<'a> ModuleIndex<'a> {
         index
             .members
             .sort_by_key(|site| (site.property.span.source.0, site.property.span.start));
+        index.member_receivers = index.members.iter().map(|site| site.object).collect();
+        index.member_receivers.sort_by_key(|expr| expr.span.end);
         index
             .calls
-            .sort_by_key(|site| (site.call.span.source.0, site.call.span.start));
+            .sort_by_key(|site| (callee_target_span(site.callee).start, site.call.span.start));
+        index.decl_ends = prefix_ends(index.decls.iter().map(|entry| entry.name_span));
+        index.member_ends = prefix_ends(index.members.iter().map(|site| site.property.span));
+        index.call_ends = prefix_ends(
+            index
+                .calls
+                .iter()
+                .map(|site| callee_target_span(site.callee)),
+        );
+        index.macro_bodies.sort_by_key(|span| span.start);
+        index.macro_body_ends = prefix_ends(index.macro_bodies.iter().copied());
+        index.quote_parts = index.quotes.iter().flat_map(|quote| &quote.parts).collect();
         index
+            .quote_parts
+            .sort_by_key(|part| quote_part_span(part).start);
+        index.quote_part_ends =
+            prefix_ends(index.quote_parts.iter().map(|part| quote_part_span(part)));
+        index
+    }
+
+    pub(crate) fn quote_part_at(&self, offset: u32) -> Option<&'a QuotePart> {
+        innermost_at(&self.quote_parts, &self.quote_part_ends, offset, |part| {
+            quote_part_span(part)
+        })
+        .copied()
+    }
+
+    pub(crate) fn in_macro_body(&self, offset: u32) -> bool {
+        innermost_at(&self.macro_bodies, &self.macro_body_ends, offset, |span| {
+            *span
+        })
+        .is_some()
     }
 
     /// Returns the innermost declaration whose name span contains `offset`.
     pub fn decl_at(&self, offset: u32) -> Option<&DeclEntry<'a>> {
-        let upper = self
-            .decls
-            .partition_point(|entry| entry.name_span.start <= offset);
-        let mut best: Option<&DeclEntry<'a>> = None;
-        for entry in self.decls[..upper].iter().rev() {
-            if !span_contains(entry.name_span, offset) {
-                continue;
-            }
-            if best.is_none_or(|current| entry.name_span.len() < current.name_span.len()) {
-                best = Some(entry);
-            }
-        }
-        best
+        innermost_at(&self.decls, &self.decl_ends, offset, |entry| {
+            entry.name_span
+        })
     }
 
     /// Finds the declaration entry matching a symbol's declaration span.
@@ -53,7 +75,8 @@ impl<'a> ModuleIndex<'a> {
         if let Some(entry) = self.decls[..upper]
             .iter()
             .rev()
-            .find(|entry| entry.name_span.source == span.source && entry.name_span == span)
+            .take_while(|entry| entry.name_span.start == span.start)
+            .find(|entry| entry.name_span == span)
         {
             return Some(entry);
         }
@@ -71,19 +94,21 @@ impl<'a> ModuleIndex<'a> {
 
     /// Returns the innermost member access whose property name contains `offset`.
     pub fn member_at(&self, offset: u32) -> Option<&MemberSite<'a>> {
-        let upper = self
-            .members
-            .partition_point(|site| site.property.span.start <= offset);
-        let mut best: Option<&MemberSite<'a>> = None;
-        for site in self.members[..upper].iter().rev() {
-            if !span_contains(site.property.span, offset) {
-                continue;
-            }
-            if best.is_none_or(|current| site.property.span.len() < current.property.span.len()) {
-                best = Some(site);
-            }
-        }
-        best
+        innermost_at(&self.members, &self.member_ends, offset, |site| {
+            site.property.span
+        })
+        .filter(|site| !site.property.name.is_empty())
+    }
+
+    /// Also works for a member with a parser-recovered (empty) name.
+    pub(crate) fn member_receiver_ending_at(&self, end: u32) -> Option<&'a Expr> {
+        let index = self
+            .member_receivers
+            .partition_point(|expr| expr.span.end < end);
+        self.member_receivers
+            .get(index)
+            .copied()
+            .filter(|expr| expr.span.end == end)
     }
 
     /// Returns the precise `this` keyword span containing `offset`, if any.
@@ -137,20 +162,9 @@ impl<'a> ModuleIndex<'a> {
 
     /// Returns the innermost call whose callee name contains `offset`.
     pub fn call_at(&self, offset: u32) -> Option<&CallSite<'a>> {
-        let upper = self
-            .calls
-            .partition_point(|site| site.call.span.start <= offset);
-        let mut best: Option<(&CallSite<'a>, u32)> = None;
-        for site in self.calls[..upper].iter().rev() {
-            let target = callee_target_span(site.callee);
-            if !span_contains(target, offset) {
-                continue;
-            }
-            if best.is_none_or(|(_, len)| target.len() < len) {
-                best = Some((site, target.len()));
-            }
-        }
-        best.map(|(site, _)| site)
+        innermost_at(&self.calls, &self.call_ends, offset, |site| {
+            callee_target_span(site.callee)
+        })
     }
 
     /// Returns the import specifier binding whose name or alias contains `offset`.
@@ -192,10 +206,50 @@ impl<'a> ModuleIndex<'a> {
     }
 }
 
+/// Prefix maximum of effective span ends. This bounds the backward search
+/// for nested spans when resolving every identifier in a semantic-token pass.
+fn prefix_ends(spans: impl Iterator<Item = Span>) -> Vec<u32> {
+    let mut end = 0;
+    spans
+        .map(|span| {
+            end = end.max(if span.is_empty() {
+                span.end.saturating_add(1)
+            } else {
+                span.end
+            });
+            end
+        })
+        .collect()
+}
+
+fn innermost_at<'a, T>(
+    entries: &'a [T],
+    ends: &[u32],
+    offset: u32,
+    span: impl Fn(&T) -> Span,
+) -> Option<&'a T> {
+    let upper = entries.partition_point(|entry| span(entry).start <= offset);
+    entries[..upper]
+        .iter()
+        .rev()
+        .zip(ends[..upper].iter().rev())
+        .take_while(|(_, end)| **end > offset)
+        .map(|(entry, _)| entry)
+        .filter(|entry| span_contains(span(entry), offset))
+        .min_by_key(|entry| span(entry).len())
+}
+
 fn callee_target_span(callee: &Expr) -> Span {
     match &callee.kind {
         tsp_syntax::ast::ExprKind::Member { property, .. } => property.span,
         tsp_syntax::ast::ExprKind::Ident(ident) => ident.span,
         _ => callee.span,
+    }
+}
+
+fn quote_part_span(part: &QuotePart) -> Span {
+    match part {
+        QuotePart::Raw(span) => *span,
+        QuotePart::Interpolation(splice) => splice.span,
     }
 }

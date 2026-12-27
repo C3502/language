@@ -92,7 +92,7 @@ impl Parser<'_> {
                     if !allow_calls && self.peek_kind(1) == TokenKind::LeftParen {
                         break;
                     }
-                    self.bump();
+                    let operator = self.bump();
                     if let Some(property) = self.parse_member_name() {
                         let span = Span::new(self.source, expr.span.start, property.span.end);
                         expr = self.expr(
@@ -108,6 +108,22 @@ impl Parser<'_> {
                             self.error(
                                 self.current().span,
                                 "expected an identifier, type arguments, or `(` after `?.`",
+                            );
+                            // Retain the receiver in a member expression, just
+                            // as for a bare `.`. Recovery does not consume the
+                            // next token or pretend it is a property name.
+                            let property = crate::ast::Ident {
+                                name: String::new(),
+                                span: Span::new(self.source, operator.span.end, operator.span.end),
+                            };
+                            let span = Span::new(self.source, expr.span.start, operator.span.end);
+                            expr = self.expr(
+                                ExprKind::Member {
+                                    object: Box::new(expr),
+                                    property,
+                                    optional: true,
+                                },
+                                span,
                             );
                         }
                         break;

@@ -11,11 +11,7 @@ impl Classifier<'_, '_> {
     /// because its `@Platform` filter excluded it from the active target.
     pub(super) fn inactive_declaration_class(&self, position: usize) -> Option<TokenClass> {
         let token = self.tokens.get(position)?;
-        let module = self.model.modules().module(self.module_id);
-        let in_inactive_region = module.inactive_regions.iter().any(|region| {
-            region.span.source == self.source_id && span_contains(region.span, token.span.start)
-        });
-        if !in_inactive_region {
+        if !self.in_inactive_region(token.span.start) {
             return None;
         }
         let keyword_index = position.checked_sub(1)?;
@@ -76,64 +72,78 @@ impl Classifier<'_, '_> {
             })
     }
 
-    pub(super) fn declaration_class(&self, entry: &DeclEntry<'_>) -> Option<TokenClass> {
-        let mut modifiers = DECLARATION;
-        if self.is_stdlib_module(self.module_id) {
-            modifiers |= DEFAULT_LIBRARY;
-        }
-        let token_type = match &entry.kind {
-            DeclKind::Function(function) => {
-                if function.is_async {
-                    modifiers |= ASYNC;
-                }
-                Some(FUNCTION)
-            }
-            DeclKind::Class(_) => Some(CLASS),
-            DeclKind::Interface(_) => Some(INTERFACE),
-            DeclKind::Enum(_) => Some(ENUM),
-            DeclKind::EnumMember { .. } => Some(ENUM_MEMBER),
-            DeclKind::TypeAlias(_) | DeclKind::TypeBlock(_) => Some(TYPE),
-            DeclKind::Variable { kind, .. } => {
-                if matches!(kind, VariableKind::Const) {
-                    modifiers |= READONLY;
-                }
-                Some(VARIABLE)
-            }
-            DeclKind::Parameter { param } => {
-                if param.access.is_some() {
-                    if param.is_readonly {
-                        modifiers |= READONLY;
-                    }
-                    Some(PROPERTY)
-                } else {
-                    Some(PARAMETER)
-                }
-            }
-            DeclKind::PatternBinding { is_mutable, .. } => {
-                if !is_mutable {
-                    modifiers |= READONLY;
-                }
-                Some(VARIABLE)
-            }
-            DeclKind::TypeParameter { .. } => {
-                modifiers &= !DECLARATION;
-                Some(TYPE_PARAMETER)
-            }
-            DeclKind::Namespace(_) => Some(NAMESPACE),
-            DeclKind::Annotation(_) => Some(DECORATOR),
-            DeclKind::Macro(declaration) => {
-                if declaration.is_async {
-                    modifiers |= ASYNC;
-                }
-                Some(MACRO)
-            }
-            DeclKind::ClassMember { owner, member } => {
-                class_member_type(owner, member, &entry.name, &mut modifiers)
-            }
-            DeclKind::InterfaceMember { owner, member } => {
-                interface_member_type(owner, member, &entry.name, &mut modifiers)
-            }
-        }?;
-        Some(TokenClass::with(token_type, modifiers))
+    pub(super) fn in_inactive_region(&self, offset: u32) -> bool {
+        self.semantic
+            .raw_module
+            .inactive_regions
+            .iter()
+            .any(|region| span_contains(region.span, offset))
     }
+}
+
+/// Classify a declaration from whichever snapshot resolved it. References
+/// share all declaration modifiers except the declaration bit itself.
+pub(super) fn declaration_class(
+    entry: &DeclEntry<'_>,
+    is_stdlib: bool,
+    is_declaration: bool,
+) -> Option<TokenClass> {
+    let mut modifiers = if is_declaration { DECLARATION } else { 0 };
+    if is_stdlib {
+        modifiers |= DEFAULT_LIBRARY;
+    }
+    let token_type = match &entry.kind {
+        DeclKind::Function(function) => {
+            if function.is_async {
+                modifiers |= ASYNC;
+            }
+            Some(FUNCTION)
+        }
+        DeclKind::Class(_) => Some(CLASS),
+        DeclKind::Interface(_) => Some(INTERFACE),
+        DeclKind::Enum(_) => Some(ENUM),
+        DeclKind::EnumMember { .. } => Some(ENUM_MEMBER),
+        DeclKind::TypeAlias(_) | DeclKind::TypeBlock(_) => Some(TYPE),
+        DeclKind::Variable { kind, .. } => {
+            if matches!(kind, VariableKind::Const) {
+                modifiers |= READONLY;
+            }
+            Some(VARIABLE)
+        }
+        DeclKind::Parameter { param } => {
+            if param.access.is_some() {
+                if param.is_readonly {
+                    modifiers |= READONLY;
+                }
+                Some(PROPERTY)
+            } else {
+                Some(PARAMETER)
+            }
+        }
+        DeclKind::PatternBinding { is_mutable, .. } => {
+            if !is_mutable {
+                modifiers |= READONLY;
+            }
+            Some(VARIABLE)
+        }
+        DeclKind::TypeParameter { .. } => {
+            modifiers &= !DECLARATION;
+            Some(TYPE_PARAMETER)
+        }
+        DeclKind::Namespace(_) => Some(NAMESPACE),
+        DeclKind::Annotation(_) => Some(DECORATOR),
+        DeclKind::Macro(declaration) => {
+            if declaration.is_async {
+                modifiers |= ASYNC;
+            }
+            Some(MACRO)
+        }
+        DeclKind::ClassMember { owner, member } => {
+            class_member_type(owner, member, &entry.name, &mut modifiers)
+        }
+        DeclKind::InterfaceMember { owner, member } => {
+            interface_member_type(owner, member, &entry.name, &mut modifiers)
+        }
+    }?;
+    Some(TokenClass::with(token_type, modifiers))
 }

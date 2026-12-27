@@ -175,16 +175,7 @@ impl<'a> TypeChecker<'a> {
     fn check_module(&mut self, module: ModuleId) {
         let analysis = self.analysis;
         let loaded = analysis.modules.module(module);
-        self.module = module;
-        self.module_scope = self.analysis.module_scopes[&module];
-        self.type_envs = vec![TypeEnv::new(self.module_scope)];
-        self.locals.clear();
-        self.returns.clear();
-        self.classes.clear();
-        self.in_trailing_closure = false;
-        self.match_yields.clear();
-        self.narrowing_mutations.clear();
-
+        self.enter_module(module);
         self.check_module_contracts(module);
         if loaded.is_declaration_file {
             return;
@@ -199,6 +190,45 @@ impl<'a> TypeChecker<'a> {
                 ModuleItem::Statement(statement) => self.check_statement(statement),
             }
         }
+    }
+
+    fn enter_module(&mut self, module: ModuleId) {
+        self.module = module;
+        self.module_scope = self.analysis.module_scopes[&module];
+        self.type_envs = vec![TypeEnv::new(self.module_scope)];
+        self.locals.clear();
+        self.returns.clear();
+        self.classes.clear();
+        self.in_trailing_closure = false;
+        self.match_yields.clear();
+        self.narrowing_mutations.clear();
+    }
+
+    /// Collects editor facts after runtime checking has populated the types
+    /// of module bindings, including bindings defined after a macro.
+    pub(crate) fn check_macro_bodies(mut self, checked: TypeCheckResult) -> TypeCheckResult {
+        // Keep the same tables (and type arena) for ordinary and macro code.
+        // In particular, macro bodies can use inferred module bindings.
+        self.result = checked;
+        let world_diagnostics = self.world.diagnostics.len();
+        let check_diagnostics = self.result.diagnostics.len();
+        for module in self.analysis.modules.iter() {
+            if module.is_declaration_file {
+                continue;
+            }
+            self.enter_module(module.id);
+            self.narrowed_types.clear();
+            for item in &module.ast.items {
+                if let ModuleItem::Statement(statement) = item {
+                    self.check_macro_statement(statement);
+                }
+            }
+        }
+        // Macro evaluation, not the runtime checker, owns compile-time
+        // diagnostics and its dynamic return conventions.
+        self.world.diagnostics.truncate(world_diagnostics);
+        self.result.diagnostics.truncate(check_diagnostics);
+        self.result
     }
 }
 

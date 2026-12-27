@@ -16,14 +16,17 @@ use tsp_syntax::ast::{
 };
 use tsp_syntax::{lex, parse, Keyword, TokenKind};
 
+use super::ast_bridge::RenderedText;
+
 pub(crate) const RAW_START: char = '\u{E000}';
 pub(crate) const RAW_END: char = '\u{E001}';
 pub(crate) const SPLICE_START: char = '\u{E002}';
 pub(crate) const SPLICE_END: char = '\u{E003}';
 
-enum Part {
-    Raw(String),
-    Splice(String),
+struct Part {
+    start: usize,
+    end: usize,
+    raw: bool,
 }
 
 #[derive(Clone)]
@@ -32,7 +35,7 @@ struct Binding {
 }
 
 pub(crate) struct Hygienized {
-    pub text: String,
+    pub rendered: RenderedText,
     pub free_refs: Vec<FreeReference>,
 }
 
@@ -51,9 +54,9 @@ pub(crate) fn hygienize(
     site_id: u32,
     module_level: bool,
     member_container: Option<&str>,
-    rendered: &str,
+    rendered: &RenderedText,
 ) -> Hygienized {
-    let parts = split_parts(rendered);
+    let parts = split_parts(&rendered.text);
     let prefix = member_container.map_or_else(String::new, |kind| format!("{kind} __Quote {{\n"));
     let suffix = if member_container.is_some() {
         "\n}"
@@ -62,14 +65,24 @@ pub(crate) fn hygienize(
     };
     let mut analysis = prefix.clone();
     let mut raw_ranges = Vec::new();
+    let mut origins = Vec::new();
     for part in &parts {
-        match part {
-            Part::Raw(text) => {
-                let start = analysis.len() as u32;
-                analysis.push_str(text);
-                raw_ranges.push((start, analysis.len() as u32));
+        let start = analysis.len() as u32;
+        analysis.push_str(&rendered.text[part.start..part.end]);
+        if part.raw {
+            raw_ranges.push((start, analysis.len() as u32));
+            if let Ok(index) = rendered
+                .origins
+                .binary_search_by_key(&(part.start as u32), |origin| origin.offset)
+            {
+                let origin = rendered.origins[index];
+                if origin.span.len() as usize == part.end - part.start {
+                    origins.push(crate::eval::value::RenderedOrigin {
+                        offset: start,
+                        ..origin
+                    });
+                }
             }
-            Part::Splice(text) => analysis.push_str(text),
         }
     }
     analysis.push_str(suffix);
@@ -362,22 +375,38 @@ pub(crate) fn hygienize(
         i += 1;
     }
 
-    let mut edited = String::with_capacity(analysis.len());
-    let mut cursor = 0u32;
+    let mut edited = RenderedText::default();
+    let mut cursor = prefix.len() as u32;
+    let end_of_payload = (analysis.len() - suffix.len()) as u32;
     let mut sorted: Vec<_> = edits.into_iter().collect();
     sorted.sort_by_key(|((start, _), _)| *start);
-    for ((start, end), replacement) in sorted {
-        if start < cursor {
+    // Wrappers are used for parsing member fragments only. Rewritten
+    // identifiers have no exact origin, even if the byte lengths happen to
+    // match; copy provenance only for the untouched pieces.
+    for ((start, end), replacement) in sorted.into_iter().chain(std::iter::once((
+        (end_of_payload, end_of_payload),
+        String::new(),
+    ))) {
+        if start < cursor || end > end_of_payload {
             continue;
         }
-        edited.push_str(&analysis[cursor as usize..start as usize]);
-        edited.push_str(&replacement);
+        let dest = edited.text.len() as u32;
+        edited.origins.extend(
+            origins
+                [origins.partition_point(|origin| origin.offset + origin.span.len() <= cursor)..]
+                .iter()
+                .take_while(|origin| origin.offset < start)
+                .filter_map(|origin| origin.copy(cursor, start, dest)),
+        );
+        edited
+            .text
+            .push_str(&analysis[cursor as usize..start as usize]);
+        edited.text.push_str(&replacement);
         cursor = end;
     }
-    edited.push_str(&analysis[cursor as usize..]);
 
     Hygienized {
-        text: edited[prefix.len()..edited.len() - suffix.len()].to_owned(),
+        rendered: edited,
         free_refs,
     }
 }
@@ -387,30 +416,15 @@ fn split_parts(input: &str) -> Vec<Part> {
     let mut index = 0usize;
     while index < input.len() {
         let ch = input[index..].chars().next().unwrap();
-        if ch == RAW_START {
-            index += ch.len_utf8();
-            let start = index;
-            while index < input.len() {
-                let next = input[index..].chars().next().unwrap();
-                if next == RAW_END {
-                    break;
-                }
-                index += next.len_utf8();
-            }
-            out.push(Part::Raw(input[start..index].to_string()));
-            index += RAW_END.len_utf8();
-        } else if ch == SPLICE_START {
-            index += ch.len_utf8();
-            let start = index;
-            while index < input.len() {
-                let next = input[index..].chars().next().unwrap();
-                if next == SPLICE_END {
-                    break;
-                }
-                index += next.len_utf8();
-            }
-            out.push(Part::Splice(input[start..index].to_string()));
-            index += SPLICE_END.len_utf8();
+        if matches!(ch, RAW_START | SPLICE_START) {
+            let raw = ch == RAW_START;
+            let close = if raw { RAW_END } else { SPLICE_END };
+            let start = index + ch.len_utf8();
+            let end = input[start..]
+                .find(close)
+                .map_or(input.len(), |offset| start + offset);
+            out.push(Part { start, end, raw });
+            index = end + close.len_utf8();
         } else {
             let start = index;
             index += ch.len_utf8();
@@ -421,7 +435,11 @@ fn split_parts(input: &str) -> Vec<Part> {
                 }
                 index += next.len_utf8();
             }
-            out.push(Part::Splice(input[start..index].to_string()));
+            out.push(Part {
+                start,
+                end: index,
+                raw: false,
+            });
         }
     }
     out

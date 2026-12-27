@@ -9,10 +9,12 @@ use std::collections::HashMap;
 use tsp_diagnostics::{Diagnostic, Severity};
 use tsp_sema::{CompilationTarget, MemoryFs, ModuleSource, SemanticModel, SymbolKind};
 
-use self::rewrite::{collect_invocations, evaluate_invocations, SourceEdit};
+use self::provenance::Provenance;
+use self::rewrite::{collect_invocations, evaluate_invocations};
 
 mod ast_bridge;
 pub(crate) mod hygiene;
+mod provenance;
 mod rewrite;
 
 pub use ast_bridge::render_macro_result;
@@ -35,6 +37,17 @@ pub struct ExpansionSpanMapping {
     pub origin_end: u32,
     /// Whether offsets inside the range map by a constant byte delta.
     pub one_to_one: bool,
+}
+
+/// An unchanged byte range rendered from an authored macro quote. Cursor queries use this before falling back to the coarse
+/// invocation mapping in [`ExpansionSpanMapping`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpansionQuoteMapping {
+    pub expanded_start: u32,
+    pub expanded_end: u32,
+    pub origin_path: String,
+    pub origin_start: u32,
+    pub origin_end: u32,
 }
 
 /// Maps a byte offset in expanded source back to a raw-source byte offset.
@@ -76,6 +89,8 @@ pub struct ExpandedModel {
     pub diagnostics: Vec<Diagnostic>,
     /// Sorted expanded-to-origin span mappings keyed by module path.
     pub span_mappings: HashMap<String, Vec<ExpansionSpanMapping>>,
+    /// Exact byte mappings for unmodified text authored inside a quote.
+    pub quote_mappings: HashMap<String, Vec<ExpansionQuoteMapping>>,
 }
 
 impl ExpandedModel {
@@ -101,6 +116,14 @@ impl ExpandedModel {
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
+
+    /// Exact quote origins recorded while producing the final expanded text.
+    pub fn quote_mappings_for(&self, path: &str) -> &[ExpansionQuoteMapping] {
+        self.quote_mappings
+            .get(path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
 }
 
 /// Fast O(symbols) check for any non-standard-library macro declaration.
@@ -114,13 +137,9 @@ pub fn has_user_macros(model: &SemanticModel) -> bool {
 
 /// Expands every user macro in `model` to a fixed point.
 pub fn expand_model(model: &SemanticModel) -> ExpandedModel {
-    let mut span_mappings = initial_span_mappings(model);
+    let mut provenance = Provenance::new(model);
     if !has_user_macros(model) {
-        return ExpandedModel {
-            model: model.clone(),
-            diagnostics: Vec::new(),
-            span_mappings,
-        };
+        return provenance.finish(model.clone(), Vec::new());
     }
 
     let target = model.modules().target;
@@ -134,11 +153,7 @@ pub fn expand_model(model: &SemanticModel) -> ExpandedModel {
     for _ in 0..MAX_MACRO_EXPANSION_DEPTH {
         let invocations = collect_invocations(&current);
         if invocations.is_empty() {
-            return ExpandedModel {
-                model: current,
-                diagnostics,
-                span_mappings,
-            };
+            return provenance.finish(current, diagnostics);
         }
 
         let edits = evaluate_invocations(&current, invocations, &mut diagnostics);
@@ -146,21 +161,13 @@ pub fn expand_model(model: &SemanticModel) -> ExpandedModel {
             diagnostics.push(Diagnostic::error(
                 "macro expansion produced no source edits",
             ));
-            return ExpandedModel {
-                model: current,
-                diagnostics,
-                span_mappings,
-            };
+            return provenance.finish(current, diagnostics);
         }
 
         let mut files = module_texts(&current);
-        if let Err(message) = apply_edits(&mut files, &edits, &mut span_mappings) {
+        if let Err(message) = provenance.apply_edits(&current, &mut files, &edits) {
             diagnostics.push(Diagnostic::error(message).with_code("E5003"));
-            return ExpandedModel {
-                model: current,
-                diagnostics,
-                span_mappings,
-            };
+            return provenance.finish(current, diagnostics);
         }
 
         let mut fs = MemoryFs::new();
@@ -168,7 +175,7 @@ pub fn expand_model(model: &SemanticModel) -> ExpandedModel {
             fs.add(path, text);
         }
         current = SemanticModel::analyze_project_with_target(&entry, &fs, target);
-        ensure_span_mappings(&current, &mut span_mappings);
+        provenance.ensure_modules(&current);
     }
 
     if !collect_invocations(&current).is_empty() {
@@ -180,11 +187,7 @@ pub fn expand_model(model: &SemanticModel) -> ExpandedModel {
         );
     }
 
-    ExpandedModel {
-        model: current,
-        diagnostics,
-        span_mappings,
-    }
+    provenance.finish(current, diagnostics)
 }
 
 /// Analyzes one entry source and expands its user macros for `target`.
@@ -229,252 +232,4 @@ fn module_texts(model: &SemanticModel) -> HashMap<String, String> {
         files.insert(module.path.clone(), text);
     }
     files
-}
-
-fn initial_span_mappings(model: &SemanticModel) -> HashMap<String, Vec<ExpansionSpanMapping>> {
-    let mut mappings = HashMap::new();
-    for module in model.modules().iter() {
-        if module.is_stdlib {
-            continue;
-        }
-        let len = model.sources().get(module.source_id).text().len() as u32;
-        mappings.insert(module.path.clone(), identity_mappings(len));
-    }
-    mappings
-}
-
-fn ensure_span_mappings(
-    model: &SemanticModel,
-    mappings: &mut HashMap<String, Vec<ExpansionSpanMapping>>,
-) {
-    for module in model.modules().iter() {
-        if module.is_stdlib || mappings.contains_key(&module.path) {
-            continue;
-        }
-        let len = model.sources().get(module.source_id).text().len() as u32;
-        mappings.insert(module.path.clone(), identity_mappings(len));
-    }
-}
-
-fn identity_mappings(len: u32) -> Vec<ExpansionSpanMapping> {
-    if len == 0 {
-        return Vec::new();
-    }
-    vec![ExpansionSpanMapping {
-        expanded_start: 0,
-        expanded_end: len,
-        origin_start: 0,
-        origin_end: len,
-        one_to_one: true,
-    }]
-}
-
-fn push_mapping(mappings: &mut Vec<ExpansionSpanMapping>, mapping: ExpansionSpanMapping) {
-    if mapping.expanded_start >= mapping.expanded_end {
-        return;
-    }
-    if let Some(last) = mappings.last_mut() {
-        let same_delta = last.expanded_start as i64 - last.origin_start as i64
-            == mapping.expanded_start as i64 - mapping.origin_start as i64;
-        if last.one_to_one
-            && mapping.one_to_one
-            && last.expanded_end == mapping.expanded_start
-            && last.origin_end == mapping.origin_start
-            && same_delta
-        {
-            last.expanded_end = mapping.expanded_end;
-            last.origin_end = mapping.origin_end;
-            return;
-        }
-    }
-    mappings.push(mapping);
-}
-
-fn copy_unchanged_segment(
-    old_text: &str,
-    old_mappings: &[ExpansionSpanMapping],
-    old_from: u32,
-    old_to: u32,
-    new_offset: u32,
-    new_text: &mut String,
-    new_mappings: &mut Vec<ExpansionSpanMapping>,
-) {
-    if old_from >= old_to {
-        return;
-    }
-    new_text.push_str(&old_text[old_from as usize..old_to as usize]);
-    if old_mappings.is_empty() {
-        push_mapping(
-            new_mappings,
-            ExpansionSpanMapping {
-                expanded_start: new_offset,
-                expanded_end: new_offset + (old_to - old_from),
-                origin_start: old_from,
-                origin_end: old_to,
-                one_to_one: true,
-            },
-        );
-        return;
-    }
-    let mut offset = old_from;
-    let mut index = old_mappings.partition_point(|mapping| mapping.expanded_end <= old_from);
-    while offset < old_to {
-        let Some(mapping) = old_mappings.get(index) else {
-            push_mapping(
-                new_mappings,
-                ExpansionSpanMapping {
-                    expanded_start: new_offset + (offset - old_from),
-                    expanded_end: new_offset + (old_to - old_from),
-                    origin_start: offset,
-                    origin_end: old_to,
-                    one_to_one: true,
-                },
-            );
-            break;
-        };
-        if mapping.expanded_end <= offset {
-            index += 1;
-            continue;
-        }
-        let segment_end = mapping.expanded_end.min(old_to);
-        let segment_len = segment_end - offset;
-        let expanded_start = new_offset + (offset - old_from);
-        let expanded_end = expanded_start + segment_len;
-        if mapping.one_to_one
-            && mapping.expanded_end - mapping.expanded_start
-                == mapping.origin_end - mapping.origin_start
-        {
-            let origin_start = mapping.origin_start + (offset - mapping.expanded_start);
-            push_mapping(
-                new_mappings,
-                ExpansionSpanMapping {
-                    expanded_start,
-                    expanded_end,
-                    origin_start,
-                    origin_end: origin_start + segment_len,
-                    one_to_one: true,
-                },
-            );
-        } else {
-            push_mapping(
-                new_mappings,
-                ExpansionSpanMapping {
-                    expanded_start,
-                    expanded_end,
-                    origin_start: mapping.origin_start,
-                    origin_end: mapping.origin_end,
-                    one_to_one: false,
-                },
-            );
-        }
-        offset = segment_end;
-        index += 1;
-    }
-}
-
-fn rewrite_with_mappings(
-    text: &str,
-    old_mappings: &[ExpansionSpanMapping],
-    edits: &[&SourceEdit],
-) -> (String, Vec<ExpansionSpanMapping>) {
-    let mut new_text = String::with_capacity(text.len());
-    let mut new_mappings = Vec::new();
-    let mut cursor = 0u32;
-    for edit in edits {
-        if edit.start > cursor {
-            let new_offset = new_text.len() as u32;
-            copy_unchanged_segment(
-                text,
-                old_mappings,
-                cursor,
-                edit.start,
-                new_offset,
-                &mut new_text,
-                &mut new_mappings,
-            );
-        }
-        let expanded_start = new_text.len() as u32;
-        new_text.push_str(&edit.replacement);
-        let expanded_end = new_text.len() as u32;
-        if expanded_start < expanded_end {
-            let (origin_start, origin_end) = if old_mappings.is_empty() {
-                (edit.start, edit.end)
-            } else {
-                let start = map_expanded_offset(old_mappings, edit.start, false);
-                let end = map_expanded_offset(old_mappings, edit.end, true);
-                if start <= end {
-                    (start, end)
-                } else {
-                    (end, start)
-                }
-            };
-            push_mapping(
-                &mut new_mappings,
-                ExpansionSpanMapping {
-                    expanded_start,
-                    expanded_end,
-                    origin_start,
-                    origin_end,
-                    one_to_one: false,
-                },
-            );
-        }
-        cursor = edit.end;
-    }
-    if cursor < text.len() as u32 {
-        let new_offset = new_text.len() as u32;
-        copy_unchanged_segment(
-            text,
-            old_mappings,
-            cursor,
-            text.len() as u32,
-            new_offset,
-            &mut new_text,
-            &mut new_mappings,
-        );
-    }
-    (new_text, new_mappings)
-}
-
-fn apply_edits(
-    files: &mut HashMap<String, String>,
-    edits: &[SourceEdit],
-    span_mappings: &mut HashMap<String, Vec<ExpansionSpanMapping>>,
-) -> Result<(), String> {
-    let mut grouped: HashMap<&str, Vec<&SourceEdit>> = HashMap::new();
-    for edit in edits {
-        grouped.entry(edit.path.as_str()).or_default().push(edit);
-    }
-
-    for (path, mut path_edits) in grouped {
-        let text = files
-            .get_mut(path)
-            .ok_or_else(|| format!("cannot rewrite unknown module `{path}`"))?;
-        path_edits.sort_by_key(|edit| (edit.start, edit.end));
-
-        let mut previous_end = 0u32;
-        for edit in &path_edits {
-            if edit.start > edit.end {
-                return Err(format!("invalid macro rewrite range in `{path}`"));
-            }
-            if edit.end as usize > text.len() || edit.start < previous_end {
-                return Err(format!("overlapping macro rewrites in module `{path}`"));
-            }
-            if !text.is_char_boundary(edit.start as usize)
-                || !text.is_char_boundary(edit.end as usize)
-            {
-                return Err(format!("macro rewrite split a UTF-8 character in `{path}`"));
-            }
-            previous_end = edit.end;
-        }
-
-        let old_mappings = span_mappings
-            .get(path)
-            .cloned()
-            .unwrap_or_else(|| identity_mappings(text.len() as u32));
-        let (new_text, new_mappings) = rewrite_with_mappings(text, &old_mappings, &path_edits);
-        *text = new_text;
-        span_mappings.insert(path.to_string(), new_mappings);
-    }
-    Ok(())
 }

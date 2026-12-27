@@ -1,8 +1,5 @@
-//! Signature-free member target resolution used by semantic tokens.
-//!
-//! The normal member resolver also renders TypeScript-style hover
-//! signatures. Semantic tokens only need the declaration identity, so this
-//! fast path reuses the request index cache and stops before formatting.
+//! Declaration identity shared by hover, definition and semantic tokens.
+//! Keep resolving a member separate from formatting its signature.
 
 use tsp_diagnostics::{SourceId, Span};
 use tsp_sema::ty::Type;
@@ -45,9 +42,7 @@ pub fn resolve_member_target<'a>(
     } else {
         AccessMode::Read
     };
-    let module = model.modules().module(module_id);
-    let source_id = module.source_id;
-    for (owner, is_static) in receiver_candidates(model, module_id, source_id, site.object) {
+    for (owner, is_static) in receiver_candidates(model, module_id, site.object) {
         if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
             let member_module = model
                 .modules()
@@ -146,7 +141,7 @@ fn resolve_method_target(
     )
 }
 
-pub(super) fn resolve_symbol_target(
+pub(crate) fn resolve_symbol_target(
     model: &SemanticModel,
     cache: &ModuleIndexCache,
     symbol: SymbolId,

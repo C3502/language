@@ -1,10 +1,13 @@
 //! Semantic snapshot records and dependency metadata.
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
+
 use tsp_ir::ExpandedModel;
 use tsp_sema::SemanticModel;
 
 use crate::handlers::ast_index::ModuleIndex;
+use crate::handlers::semantic_position::QuotePreview;
 
 /// A cached semantic model together with the module paths it depends on.
 pub(super) struct CachedModel {
@@ -15,6 +18,8 @@ pub(super) struct CachedModel {
 /// A cached expanded model together with its module dependency closure.
 pub(super) struct CachedExpanded {
     pub(super) expanded: Option<ExpandedModel>,
+    pub(super) authoring: OnceLock<SemanticModel>,
+    pub(super) quote_preview: OnceLock<Option<QuotePreview>>,
     pub(super) deps: HashSet<String>,
 }
 

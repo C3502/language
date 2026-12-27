@@ -14,17 +14,16 @@
 
 mod classify;
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tsp_syntax::{lex, TokenKind};
 
+use crate::handlers::semantic_position::{QueryDocument, SemanticPosition};
 use crate::handlers::uri_param;
-use crate::position::{LineIndex, Position, Range};
+use crate::position::{Position, Range};
 use crate::workspace::Workspace;
 
-use classify::{Classifier, ClassifierInput, LexToken};
+use classify::{Classifier, LexToken};
 
 /// Semantic token legend: token types.
 pub const TOKEN_TYPES: &[&str] = &[
@@ -257,16 +256,10 @@ fn compute_tokens(workspace: &mut Workspace, uri: &str) -> Option<Vec<RawToken>>
         return None;
     }
     let cancellation = workspace.cancellation_flag();
-    let path = workspace.path(uri).map(str::to_string)?;
-    let is_stdlib_doc = crate::stdlib::is_stdlib_file(workspace.stdlib_dir(), &path);
-    let text = workspace.text_arc(uri)?;
-    let cached_line_index = workspace.line_index_arc(uri);
-    let cache = workspace.index_cache(uri);
-    let (model, expanded) = workspace.analysis_with_expanded(uri)?;
-    let module = model.modules().iter().find(|module| module.path == path)?;
-    let source_id = module.source_id;
-    let index = cache.get(source_id, &module.ast);
-    let lexed = lex(source_id, &text);
+    let document = QueryDocument::open(workspace, uri)?;
+    let is_stdlib_doc = crate::stdlib::is_stdlib_file(workspace.stdlib_dir(), &document.path);
+    let semantic = SemanticPosition::new(&document, workspace.editor_models(uri)?)?;
+    let lexed = lex(semantic.raw_module.source_id, &document.text);
     let tokens: Vec<LexToken> = lexed
         .tokens
         .iter()
@@ -276,20 +269,8 @@ fn compute_tokens(workspace: &mut Workspace, uri: &str) -> Option<Vec<RawToken>>
             span: token.span,
         })
         .collect();
-    let classifier = Classifier::new(ClassifierInput {
-        model,
-        expanded,
-        cache: &cache,
-        index: &index,
-        module_id: module.id,
-        source_id,
-        is_stdlib_doc,
-        path: &path,
-        text: &text,
-        tokens: &tokens,
-    });
+    let classifier = Classifier::new(&semantic, is_stdlib_doc, &tokens);
 
-    let line_index = cached_line_index.unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
     let mut raw_tokens = Vec::new();
     for (position, token) in tokens.iter().enumerate() {
         if cancellation
@@ -301,8 +282,7 @@ fn compute_tokens(workspace: &mut Workspace, uri: &str) -> Option<Vec<RawToken>>
         let Some(class) = classifier.classify(position) else {
             continue;
         };
-        let start = line_index.position(&text, token.span.start);
-        let end = line_index.position(&text, token.span.end);
+        let Range { start, end } = document.range(token.span.start..token.span.end);
         if start.line != end.line || end.character <= start.character {
             continue;
         }

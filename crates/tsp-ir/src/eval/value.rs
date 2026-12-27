@@ -78,6 +78,34 @@ pub struct AstMeta {
     pub name_rel_start: Option<u32>,
     /// End relative byte offset of the identifier spelling inside `text`.
     pub name_rel_end: Option<u32>,
+    /// Byte-for-byte copies of raw quote parts in the value's `text` field.
+    pub(crate) rendered_origins: Vec<RenderedOrigin>,
+}
+
+/// A byte-for-byte copy of source text at an offset in a rendered fragment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenderedOrigin {
+    pub offset: u32,
+    pub span: tsp_diagnostics::Span,
+}
+
+impl RenderedOrigin {
+    /// Keeps only the part copied by an edit and translates its output offset.
+    pub(crate) fn copy(self, start: u32, end: u32, dest: u32) -> Option<Self> {
+        let from = start.max(self.offset);
+        let to = end.min(self.offset + self.span.len());
+        (from < to).then(|| {
+            let origin_start = self.span.start + (from - self.offset);
+            Self {
+                offset: dest + (from - start),
+                span: tsp_diagnostics::Span::new(
+                    self.span.source,
+                    origin_start,
+                    origin_start + (to - from),
+                ),
+            }
+        })
+    }
 }
 
 /// Mutable heap object used by classes, builtins, and iterators.

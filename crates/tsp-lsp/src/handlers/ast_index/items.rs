@@ -209,6 +209,7 @@ impl<'a> Walker<'a> {
             self.ty(return_type);
         }
         if let Some(body) = &macro_decl.body {
+            self.macro_bodies.push(body.span);
             self.block(body);
         }
     }

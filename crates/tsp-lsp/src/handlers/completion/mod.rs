@@ -12,22 +12,22 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tsp_ir::ExpandedModel;
 use tsp_sema::{ModuleId, SemanticModel, SymbolKind};
 
 use crate::handlers::ast_index::ModuleIndexCache;
 use crate::handlers::members;
+use crate::handlers::semantic_position::{
+    is_synthetic_hygiene_name, QueryDocument, SemanticPosition,
+};
 
 mod auto_import;
-mod member;
 mod path;
 
 use crate::handlers::{macro_symbols, position_param, uri_param};
-use crate::position::{LineIndex, Range};
+use crate::position::Range;
 use crate::workspace::Workspace;
 use auto_import::{auto_import_completions, AutoImportRequest};
-use member::{member_access_offset, receiver_type};
-use path::{is_word_char, module_specifier_completions, word_prefix};
+use path::{module_specifier_completions, word_prefix};
 
 const KEYWORDS: &[&str] = &[
     "abstract",
@@ -103,63 +103,66 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(position) = position_param(params) else {
         return completion_list(Vec::new());
     };
-    let Some(path) = workspace.path(uri).map(str::to_string) else {
+    let Some(document) = QueryDocument::open(workspace, uri) else {
         return completion_list(Vec::new());
     };
-    let text = workspace.text_arc(uri).unwrap_or_else(|| Arc::from(""));
-    let line_index = workspace
-        .line_index_arc(uri)
-        .unwrap_or_else(|| Arc::new(LineIndex::new(&text)));
-    let offset = line_index.offset(&text, position);
+    let QueryDocument {
+        path,
+        text,
+        lines,
+        cache,
+    } = &document;
+    let offset = document.offset(position);
 
-    if let Some(items) = module_specifier_completions(workspace, &path, &text, &line_index, offset)
-    {
+    if let Some(items) = module_specifier_completions(workspace, path, text, lines, offset) {
         return completion_list(items);
     }
 
-    let cache = workspace.index_cache(uri);
     let cancellation = workspace.cancellation_flag();
-    let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
+    let Some(models) = workspace.editor_models(uri) else {
         return completion_list(Vec::new());
     };
-    let Some(module) = model.modules().iter().find(|module| module.path == path) else {
+    let Some(semantic) = SemanticPosition::new(&document, models) else {
         return completion_list(Vec::new());
     };
-    let source_id = module.source_id;
-    let module_id = module.id;
-    let ast = Arc::clone(&module.ast);
 
-    if let Some(prefix) = macro_symbols::annotation_completion_prefix(&text, offset) {
+    if let Some(prefix) = macro_symbols::annotation_completion_prefix(text, offset) {
         let prefix_start = offset.saturating_sub(prefix.len() as u32);
-        let range = line_index.range(&text, prefix_start, offset);
+        let range = document.range(prefix_start..offset);
         let prefix_lower = prefix.to_lowercase();
-        let items: Vec<Value> =
-            annotation_completions(model, &cache, module_id, &prefix_lower, range)
-                .into_iter()
-                .collect();
+        let items = annotation_completions(
+            semantic.raw_model(),
+            cache,
+            semantic.raw_module.id,
+            &prefix_lower,
+            range,
+        );
         return completion_list(items);
     }
 
-    if let Some(expression_offset) = member_access_offset(&text, offset) {
-        let Some(ty) = receiver_type(model, module_id, source_id, &text, expression_offset) else {
+    let (prefix_start, prefix) = word_prefix(text, offset);
+    let prefix_lower = prefix.to_lowercase();
+    let range = document.range(prefix_start..offset);
+    if let Some(member) = semantic.member_completion(offset) {
+        let Some(member) = member else {
             return completion_list(Vec::new());
         };
-        let (prefix_start, prefix) = word_prefix(&text, offset);
-        let range = line_index.range(&text, prefix_start, offset);
-        let prefix_lower = prefix.to_lowercase();
-        let items = model
-            .members_of_type(ty)
+        let items = member
+            .model
+            .members_of_type(member.ty)
             .into_iter()
-            .filter(|member| matches_prefix(&member.name, &prefix_lower))
-            .map(|member| {
-                let kind = if member.is_method { 2 } else { 5 };
+            .filter(|item| {
+                !is_synthetic_hygiene_name(&item.name) && matches_prefix(&item.name, &prefix_lower)
+            })
+            .map(|item| {
+                let kind = if item.is_method { 2 } else { 5 };
                 with_text_edit(
                     json!({
-                        "label": member.name,
+                        "label": item.name,
                         "kind": kind,
-                        "detail": model.display_type(member.ty),
+                        "detail": member.model.display_type(item.ty),
                     }),
-                    &member.name,
+                    &item.name,
                     range,
                 )
             })
@@ -167,29 +170,20 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
         return completion_list(items);
     }
 
-    let (prefix_start, prefix) = word_prefix(&text, offset);
-    let prefix_lower = prefix.to_lowercase();
-    let range = line_index.range(&text, prefix_start, offset);
-    let (mut items, mut visible) = lexical_completions(
-        model,
-        expanded,
-        &path,
-        module_id,
-        &prefix_lower,
-        range,
-        cancellation.as_ref(),
-    );
+    let (mut items, mut visible) =
+        lexical_completions(&semantic, &prefix_lower, range, cancellation.as_ref());
 
     if !prefix.is_empty() {
+        let ast = Arc::clone(&semantic.raw_module.ast);
         if workspace.is_cancelled() {
             return completion_list(Vec::new());
         }
         auto_import_completions(AutoImportRequest {
             workspace,
             uri,
-            path: &path,
-            text: &text,
-            line_index: &line_index,
+            path,
+            text,
+            line_index: lines,
             ast: &ast,
             prefix_lower: &prefix_lower,
             range,
@@ -209,14 +203,6 @@ fn completion_list(items: Vec<Value>) -> Value {
 
 fn matches_prefix(label: &str, prefix_lower: &str) -> bool {
     prefix_lower.is_empty() || label.to_lowercase().starts_with(prefix_lower)
-}
-
-/// Names allocated by the macro expander for hygienic locals and import
-/// aliases are compiler implementation details. They must never become
-/// insertable completion labels; ordinary macro-generated declarations keep
-/// their user-visible names and remain available.
-pub(super) fn is_synthetic_hygiene_name(name: &str) -> bool {
-    name.starts_with("__tsp_hyg_") || name.starts_with("__tsp_macro_ref_")
 }
 
 fn with_text_edit(mut item: Value, label: &str, range: Range) -> Value {
@@ -254,10 +240,7 @@ fn annotation_completions(
 }
 
 fn lexical_completions(
-    model: &SemanticModel,
-    expanded: Option<&ExpandedModel>,
-    path: &str,
-    module: ModuleId,
+    semantic: &SemanticPosition<'_>,
     prefix_lower: &str,
     range: Range,
     cancellation: Option<&Arc<std::sync::atomic::AtomicBool>>,
@@ -265,7 +248,16 @@ fn lexical_completions(
     let mut items = Vec::new();
     let mut seen = HashSet::new();
 
-    for symbol_id in model.visible_symbols_in_module(module) {
+    let model = semantic.raw_model();
+    let ordinary = model
+        .visible_symbols_in_module(semantic.raw_module.id)
+        .into_iter()
+        .map(|symbol| (model, symbol));
+    let generated = semantic
+        .generated_symbols()
+        .into_iter()
+        .flat_map(|(model, symbols)| symbols.map(move |symbol| (model, symbol)));
+    for (model, symbol_id) in ordinary.chain(generated) {
         if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
             return (Vec::new(), HashSet::new());
         }
@@ -281,40 +273,6 @@ fn lexical_completions(
             item["detail"] = json!(model.display_type(ty));
         }
         items.push(with_text_edit(item, &symbol.name, range));
-    }
-
-    if let Some(expanded) = expanded {
-        if let Some(expanded_module) = expanded
-            .model
-            .modules()
-            .iter()
-            .find(|module| module.path == path)
-        {
-            for symbol in expanded.model.symbols().iter_symbols() {
-                if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-                {
-                    return (Vec::new(), HashSet::new());
-                }
-                if symbol.module != expanded_module.id {
-                    continue;
-                }
-                if is_synthetic_hygiene_name(&symbol.name) {
-                    continue;
-                }
-                if !seen.insert(symbol.name.clone()) || !matches_prefix(&symbol.name, prefix_lower)
-                {
-                    continue;
-                }
-                let mut item = json!({
-                    "label": symbol.name,
-                    "kind": completion_kind(symbol.kind),
-                });
-                if let Some(ty) = expanded.model.type_of_symbol(symbol.id) {
-                    item["detail"] = json!(expanded.model.display_type(ty));
-                }
-                items.push(with_text_edit(item, &symbol.name, range));
-            }
-        }
     }
 
     for &name in tsp_sema::stdlib::PRELUDE_NAMES {

@@ -1,39 +1,28 @@
-//! Member-access classification for `receiver.member` and `receiver?.member`.
-//!
-//! Members are resolved through semantic call/member data first, then the
-//! receiver symbol's namespace or type, and finally a call-shape heuristic.
-
-use tsp_sema::{SymbolId, SymbolKind};
-use tsp_syntax::TokenKind;
-
-use crate::handlers::ast_index::DeclKind;
-use crate::handlers::members::{self, ResolvedMemberTarget};
+//! Lexical fallbacks when a member has no resolved declaration identity.
 
 use super::*;
 
 impl Classifier<'_, '_> {
-    pub(super) fn classify_member(&self, position: usize) -> TokenClass {
-        let token = &self.tokens[position];
-        if let Some(target) = members::resolve_member_target(
-            self.model,
-            self.cache,
-            self.index,
-            self.module_id,
-            token.span.start,
-        ) {
-            if let Some(class) = self.resolved_member_class(&target) {
+    pub(super) fn classify_unresolved_member(&self, position: usize) -> TokenClass {
+        let offset = self.tokens[position].span.start;
+        if self.index.member_at(offset).is_none() && !self.semantic.in_raw_quote(offset) {
+            // Qualified type references are not member expressions, even
+            // though their final segment is lexically after a dot.
+            if let Some(symbol) = members::symbol_at_checked(
+                self.model,
+                self.index,
+                self.source_id,
+                self.text,
+                offset,
+            ) {
+                return self.symbol_class(symbol);
+            }
+            if let Some(class) = self.inactive_stdlib_member(position) {
                 return class;
             }
         }
-        if let Some(symbol) = self.model.symbol_at(self.source_id, token.span.start) {
-            let kind = self.model.symbols().symbol(symbol).kind;
-            if !matches!(kind, SymbolKind::Variable(_) | SymbolKind::Parameter) {
-                return self.symbol_class(symbol);
-            }
-        }
-        if let Some(class) = self.receiver_member_class(position) {
-            return class;
-        }
+        // A lexical hint only: never grant identity or library modifiers to
+        // a spelling merely because it's followed by parentheses.
         let token_type = match self.tokens.get(position + 1).map(|next| next.kind) {
             Some(TokenKind::LeftParen) => METHOD,
             _ => PROPERTY,
@@ -41,14 +30,11 @@ impl Classifier<'_, '_> {
         TokenClass::plain(token_type)
     }
 
-    /// Resolves a member of a receiver whose surrounding declaration was
-    /// filtered out of the semantic model (for example `PlatformTarget.Linux`
-    /// inside an inactive `@Platform` branch).
-    fn receiver_member_class(&self, position: usize) -> Option<TokenClass> {
-        let previous = position
-            .checked_sub(1)
-            .and_then(|index| self.tokens.get(index))?;
-        if !matches!(previous.kind, TokenKind::Dot | TokenKind::QuestionDot) {
+    /// Preserve highlighting of enum constants in dropped @Platform arguments
+    /// (which have no active AST). No expanded IDs are used as raw-model IDs.
+    fn inactive_stdlib_member(&self, position: usize) -> Option<TokenClass> {
+        let token = self.tokens.get(position)?;
+        if !self.in_inactive_region(token.span.start) {
             return None;
         }
         let receiver = position
@@ -57,102 +43,13 @@ impl Classifier<'_, '_> {
         if receiver.kind != TokenKind::Ident {
             return None;
         }
-        let receiver_name = self.token_text(receiver);
-        let receiver_symbol = self
-            .model
-            .symbol_at(self.source_id, receiver.span.start)
-            .or_else(|| self.module_binding(receiver_name))
-            .or_else(|| self.expanded_by_name.get(receiver_name).copied())
-            .or_else(|| self.stdlib_receiver_by_name.get(receiver_name).copied())?;
-        let kind = self.model.symbols().symbol(receiver_symbol).kind;
-        let member_name = self.token_text(&self.tokens[position]);
-        if matches!(
-            kind,
-            SymbolKind::Class | SymbolKind::Interface | SymbolKind::Enum | SymbolKind::Namespace
-        ) {
-            let member = self
-                .model
-                .symbols()
-                .lookup_member_in_namespace(receiver_symbol, member_name)?;
-            return Some(self.symbol_class(member));
-        }
-        let ty = self.model.type_of_symbol(receiver_symbol)?;
+        let owner = *self
+            .stdlib_receiver_by_name
+            .get(self.token_text(receiver))?;
         let member = self
             .model
-            .members_of_type(ty)
-            .into_iter()
-            .find(|member| member.name == member_name)?;
-        Some(TokenClass::plain(if member.is_method {
-            METHOD
-        } else {
-            PROPERTY
-        }))
-    }
-
-    fn module_binding(&self, name: &str) -> Option<SymbolId> {
-        let scope = self
-            .model
-            .analysis()
-            .module_scopes
-            .get(&self.module_id)
-            .copied()?;
-        self.model
             .symbols()
-            .lookup_value(scope, name)
-            .or_else(|| self.model.symbols().lookup_type(scope, name))
-    }
-
-    fn resolved_member_class(&self, target: &ResolvedMemberTarget) -> Option<TokenClass> {
-        let module = self
-            .model
-            .modules()
-            .iter()
-            .find(|module| module.source_id == target.source_id)?;
-        let index = self.cache.get(module.source_id, &module.ast);
-        let entry = index
-            .decl_by_span(target.name_span)
-            .or_else(|| index.decl_at(target.name_span.start))?;
-        let mut modifiers = if self.is_stdlib_source(target.source_id) {
-            DEFAULT_LIBRARY
-        } else {
-            0
-        };
-        let token_type = match &entry.kind {
-            DeclKind::ClassMember { owner, member } => {
-                class_member_type(owner, member, &entry.name, &mut modifiers)?
-            }
-            DeclKind::InterfaceMember { owner, member } => {
-                interface_member_type(owner, member, &entry.name, &mut modifiers)?
-            }
-            DeclKind::Function(function) => {
-                if function.is_async {
-                    modifiers |= ASYNC;
-                }
-                FUNCTION
-            }
-            DeclKind::EnumMember { .. } => ENUM_MEMBER,
-            DeclKind::Class(_) => CLASS,
-            DeclKind::Interface(_) => INTERFACE,
-            DeclKind::Enum(_) => ENUM,
-            DeclKind::Namespace(_) => NAMESPACE,
-            DeclKind::TypeAlias(_) | DeclKind::TypeBlock(_) => TYPE,
-            DeclKind::Variable { kind, .. } => {
-                if matches!(kind, VariableKind::Const) {
-                    modifiers |= READONLY;
-                }
-                VARIABLE
-            }
-            DeclKind::Parameter { .. } => PARAMETER,
-            DeclKind::PatternBinding { is_mutable, .. } => {
-                if !is_mutable {
-                    modifiers |= READONLY;
-                }
-                VARIABLE
-            }
-            DeclKind::TypeParameter { .. } => TYPE_PARAMETER,
-            DeclKind::Annotation(_) => DECORATOR,
-            DeclKind::Macro(_) => MACRO,
-        };
-        Some(TokenClass::with(token_type, modifiers))
+            .lookup_member_in_namespace(owner, self.token_text(token))?;
+        Some(self.symbol_class(member))
     }
 }

@@ -12,7 +12,7 @@ use tsp_syntax::ast::{
     Ident, ImportDeclaration, InterfaceDeclaration, InterfaceMember, Statement, StmtKind,
 };
 
-use crate::eval::value::{AstMeta, InternalState};
+use crate::eval::value::{AstMeta, InternalState, RenderedOrigin};
 use crate::RuntimeValue;
 
 /// One annotatable AST target and the annotations attached to it.
@@ -574,11 +574,46 @@ pub(crate) fn identifier_value(text: &str) -> RuntimeValue {
     value
 }
 
-/// Rendered macro output plus the structural facts expansion needs to
-/// enforce multi-node and pending-macro rules.
-pub(crate) struct RenderedMacroResult {
+/// Source text plus byte ranges that can be traced to authored quotes.
+#[derive(Debug, Default)]
+pub(crate) struct RenderedText {
     pub text: String,
-    /// Whether the macro returned an array with more than one node.
+    pub origins: Vec<RenderedOrigin>,
+}
+
+impl From<String> for RenderedText {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            origins: Vec::new(),
+        }
+    }
+}
+
+impl RenderedText {
+    fn join(values: &[RuntimeValue]) -> Self {
+        let mut joined = Self::default();
+        for (index, value) in values.iter().enumerate() {
+            if index > 0 {
+                joined.text.push('\n');
+            }
+            let offset = joined.text.len() as u32;
+            let rendered = render_ast_value(value);
+            joined.text.push_str(&rendered.text);
+            joined
+                .origins
+                .extend(rendered.origins.into_iter().map(|mut origin| {
+                    origin.offset += offset;
+                    origin
+                }));
+        }
+        joined
+    }
+}
+
+/// Rendered macro output plus the multi-node fact needed for macro pipelines.
+pub(crate) struct RenderedMacroResult {
+    pub rendered: RenderedText,
     pub multi_node: bool,
 }
 
@@ -587,78 +622,60 @@ pub fn render_macro_result(
     target_val: &RuntimeValue,
     result: &RuntimeValue,
 ) -> Result<String, String> {
-    render_macro_result_info(target_val, result).map(|rendered| rendered.text)
+    render_macro_result_info(target_val, result).map(|result| result.rendered.text)
 }
 
-/// Renders a macro return value and reports whether it produced multiple
-/// replacement nodes.
 pub(crate) fn render_macro_result_info(
     target_val: &RuntimeValue,
     result: &RuntimeValue,
 ) -> Result<RenderedMacroResult, String> {
-    match result {
-        RuntimeValue::Undefined => Ok(RenderedMacroResult {
-            text: render_ast_value(target_val),
-            multi_node: false,
-        }),
-        RuntimeValue::String(text) => Ok(RenderedMacroResult {
-            text: text.clone(),
-            multi_node: false,
-        }),
+    let (rendered, multi_node) = match result {
+        RuntimeValue::Undefined => (render_ast_value(target_val), false),
         RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
             let items = items.borrow();
-            if items.is_empty() {
-                return Ok(RenderedMacroResult {
-                    text: String::new(),
-                    multi_node: false,
-                });
-            }
-            Ok(RenderedMacroResult {
-                text: items
-                    .iter()
-                    .map(render_ast_value)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                multi_node: items.len() > 1,
-            })
+            (RenderedText::join(&items), items.len() > 1)
         }
-        RuntimeValue::Object(_) => Ok(RenderedMacroResult {
-            text: render_ast_value(result),
-            multi_node: false,
-        }),
-        other => Err(format!(
-            "macro returned unsupported {} value",
-            other.type_name()
-        )),
-    }
+        RuntimeValue::String(_) | RuntimeValue::Object(_) => (render_ast_value(result), false),
+        other => {
+            return Err(format!(
+                "macro returned unsupported {} value",
+                other.type_name()
+            ))
+        }
+    };
+    Ok(RenderedMacroResult {
+        rendered,
+        multi_node,
+    })
 }
 
-/// Renders one bridged AST node (or plain string) as source text.
-pub(crate) fn render_ast_value(value: &RuntimeValue) -> String {
+fn render_ast_value(value: &RuntimeValue) -> RenderedText {
     if matches!(value.internal_state(), Some(InternalState::QuoteSpread)) {
         let inner = value.get_field("value").unwrap_or(RuntimeValue::Undefined);
-        return match inner {
-            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items
-                .borrow()
-                .iter()
-                .map(render_ast_value)
-                .collect::<Vec<_>>()
-                .join("\n"),
-            other => render_ast_value(&other),
-        };
+        return render_ast_value(&inner);
     }
     match value {
-        RuntimeValue::String(text) => text.clone(),
-        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items
-            .borrow()
-            .iter()
-            .map(render_ast_value)
-            .collect::<Vec<_>>()
-            .join("\n"),
+        RuntimeValue::String(text) => text.clone().into(),
+        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+            RenderedText::join(&items.borrow())
+        }
         _ => match value.get_field("text") {
-            Some(RuntimeValue::String(text)) => apply_name_mutation(value, &text),
-            Some(other) => other.stringify(),
-            None => value.stringify(),
+            Some(RuntimeValue::String(text)) => {
+                let rendered = apply_name_mutation(value, &text);
+                let origins = if rendered == text {
+                    value
+                        .ast_meta()
+                        .map_or_else(Vec::new, |meta| meta.rendered_origins)
+                } else {
+                    Vec::new()
+                };
+                RenderedText {
+                    text: rendered,
+                    origins,
+                }
+            }
+            Some(other) => other.stringify().into(),
+            None => value.stringify().into(),
         },
     }
 }

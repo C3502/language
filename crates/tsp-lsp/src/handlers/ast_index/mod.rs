@@ -29,8 +29,8 @@ use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
     BindingPattern, ClassDeclaration, ClassMember, EnumDeclaration, Expr, FunctionDeclaration,
     Ident, ImportSpecifier, InterfaceDeclaration, InterfaceMember, MacroDeclaration,
-    NamespaceDeclaration, NodeId, Parameter, TypeDeclaration, TypeNode, TypeParameter,
-    VariableKind,
+    NamespaceDeclaration, NodeId, Parameter, QuoteExpr, QuotePart, TypeDeclaration, TypeNode,
+    TypeParameter, VariableKind,
 };
 
 /// Which kind of declaration owns a syntax entry.
@@ -257,6 +257,15 @@ pub struct ModuleIndex<'a> {
     pub super_spans: Vec<Span>,
     /// Identifier spans written by assignments or update expressions.
     pub write_spans: Vec<Span>,
+    macro_bodies: Vec<Span>,
+    pub(crate) quotes: Vec<&'a QuoteExpr>,
+    quote_parts: Vec<&'a QuotePart>,
+    member_receivers: Vec<&'a Expr>,
+    decl_ends: Vec<u32>,
+    member_ends: Vec<u32>,
+    call_ends: Vec<u32>,
+    macro_body_ends: Vec<u32>,
+    quote_part_ends: Vec<u32>,
 }
 
 #[cfg(test)]

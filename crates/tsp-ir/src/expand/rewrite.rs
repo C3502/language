@@ -15,7 +15,7 @@ use tsp_syntax::ast::{
 
 use super::ast_bridge::{
     build_target_value, class_member_target, export_default_target, export_target, import_target,
-    interface_member_target, render_macro_result_info, statement_target, TargetNode,
+    interface_member_target, render_macro_result_info, statement_target, RenderedText, TargetNode,
 };
 use crate::eval::exec::Evaluator;
 use crate::eval::host::MacroHost;
@@ -39,12 +39,12 @@ pub(crate) struct MacroInvocation {
 }
 
 /// One byte-range replacement in a module's source text.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct SourceEdit {
     pub path: String,
     pub start: u32,
     pub end: u32,
-    pub replacement: String,
+    pub replacement: RenderedText,
 }
 
 /// Finds the first user macro annotation for every annotated target.
@@ -514,7 +514,7 @@ pub(crate) fn evaluate_invocations(
                         invocation.annotation_span.start,
                         invocation.module_level,
                         invocation.member_container,
-                        &rendered.text,
+                        &rendered.rendered,
                     );
                     let specifier = super::hygiene::relative_specifier(&target_path, &def_path);
                     for reference in &hygienized.free_refs {
@@ -541,7 +541,7 @@ pub(crate) fn evaluate_invocations(
                             ));
                     }
                     let replacement =
-                        with_remaining_prefix(hygienized.text, &invocation.remaining_prefix);
+                        with_remaining_prefix(hygienized.rendered, &invocation.remaining_prefix);
                     edits.push(SourceEdit {
                         path,
                         start: invocation.rewrite_start,
@@ -568,7 +568,7 @@ pub(crate) fn evaluate_invocations(
                 path,
                 start: 0,
                 end: 0,
-                replacement: format!("{}\n", lines.join("\n")),
+                replacement: format!("{}\n", lines.join("\n")).into(),
             });
             let _ = text;
         }
@@ -581,7 +581,7 @@ pub(crate) fn evaluate_invocations(
                 path,
                 start: text.len() as u32,
                 end: text.len() as u32,
-                replacement: format!("\n{}\n", lines.join("\n")),
+                replacement: format!("\n{}\n", lines.join("\n")).into(),
             });
         }
     }
@@ -601,17 +601,21 @@ fn removal_edit(invocation: &MacroInvocation, path: String) -> SourceEdit {
         path,
         start: invocation.annotation_span.start,
         end: invocation.annotation_span.end,
-        replacement: String::new(),
+        replacement: RenderedText::default(),
     }
 }
 
-fn with_remaining_prefix(rendered: String, prefix: &str) -> String {
-    if rendered.is_empty() || prefix.is_empty() {
+fn with_remaining_prefix(mut rendered: RenderedText, prefix: &str) -> RenderedText {
+    if rendered.text.is_empty() || prefix.is_empty() {
         return rendered;
     }
     let trimmed_prefix = prefix.trim_start();
-    if !trimmed_prefix.is_empty() && rendered.trim_start().starts_with(trimmed_prefix) {
+    if !trimmed_prefix.is_empty() && rendered.text.trim_start().starts_with(trimmed_prefix) {
         return rendered;
     }
-    format!("{prefix}{rendered}")
+    rendered.text.insert_str(0, prefix);
+    for origin in &mut rendered.origins {
+        origin.offset += prefix.len() as u32;
+    }
+    rendered
 }

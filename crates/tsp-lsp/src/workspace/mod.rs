@@ -14,6 +14,7 @@ use tsp_ir::ExpandedModel;
 use tsp_sema::{CompilationTarget, SemanticModel};
 
 use crate::handlers::ast_index::ModuleIndexCache;
+use crate::handlers::semantic_position::EditorModels;
 use crate::position::LineIndex;
 
 mod cache;
@@ -362,9 +363,9 @@ impl Workspace {
         self.docs.contains_key(path)
     }
 
-    /// Returns a semantic model for `uri` analyzed for `target`.
+    /// Returns an editor model for `uri` analyzed for `target`.
     ///
-    /// The active target reuses [`Self::analysis`]; other targets are
+    /// The active target reuses the authoring snapshot; other targets are
     /// analyzed lazily and cached separately so navigation inside
     /// conditionally inactive code can resolve against that region's target.
     pub fn analysis_for_target(
@@ -373,7 +374,7 @@ impl Workspace {
         target: CompilationTarget,
     ) -> Option<&SemanticModel> {
         if target == self.target {
-            return self.analysis(uri);
+            return self.editor_models(uri).map(|models| models.raw);
         }
         let path = self.path_by_uri.get(uri)?.clone();
         let key = (path.clone(), target);
@@ -383,18 +384,19 @@ impl Workspace {
                 SemanticModel::analyze_project_with_target(&path, &fs, target)
             };
             let deps = model_dependencies(&model);
+            let model = if tsp_ir::has_user_macros(&model) {
+                model.with_macro_body_types()
+            } else {
+                model
+            };
             self.target_models
                 .insert(key.clone(), CachedModel { model, deps });
         }
         self.target_models.get(&key).map(|entry| &entry.model)
     }
 
-    /// Analyzes `uri` and returns the raw model together with its expanded
-    /// model, when the module declares user macros.
-    ///
-    /// Both snapshots are cached and evicted together by dependency-closure
-    /// invalidation. Modules without user macros cache `None`, so expansion
-    /// costs nothing for ordinary code.
+    /// Returns the compiler's snapshots before and after macro expansion.
+    /// Authoring-only facts are not visible to diagnostics or expansion.
     pub fn analysis_with_expanded(
         &mut self,
         uri: &str,
@@ -404,22 +406,47 @@ impl Workspace {
             self.ensure_model(path.clone());
         }
         if !self.expanded.contains_key(&path) {
-            let expanded = self.models.get(&path).and_then(|entry| {
-                tsp_ir::has_user_macros(&entry.model).then(|| tsp_ir::expand_model(&entry.model))
-            });
-            let deps = expanded
-                .as_ref()
-                .map(|expanded| model_dependencies(&expanded.model))
-                .unwrap_or_default();
-            self.expanded
-                .insert(path.clone(), CachedExpanded { expanded, deps });
+            let compiler = self.models.get(&path)?;
+            let expanded = tsp_ir::has_user_macros(&compiler.model)
+                .then(|| tsp_ir::expand_model(&compiler.model));
+            // A rewrite can remove imports. The evaluation that performed
+            // it still depended on the original graph as well as the final one.
+            let mut deps = compiler.deps.clone();
+            if let Some(expanded) = &expanded {
+                deps.extend(model_dependencies(&expanded.model));
+            }
+            self.expanded.insert(
+                path.clone(),
+                CachedExpanded {
+                    expanded,
+                    authoring: Default::default(),
+                    quote_preview: Default::default(),
+                    deps,
+                },
+            );
         }
         let model = self.models.get(&path)?;
-        let expanded = self
-            .expanded
-            .get(&path)
-            .and_then(|entry| entry.expanded.as_ref());
-        Some((&model.model, expanded))
+        let entry = self.expanded.get(&path)?;
+        Some((&model.model, entry.expanded.as_ref()))
+    }
+
+    pub(crate) fn editor_models(&mut self, uri: &str) -> Option<EditorModels<'_>> {
+        let path = self.path_by_uri.get(uri)?.clone();
+        self.analysis_with_expanded(uri)?;
+        let model = &self.models.get(&path)?.model;
+        let entry = self.expanded.get(&path)?;
+        let raw = if entry.expanded.is_some() {
+            entry
+                .authoring
+                .get_or_init(|| model.clone().with_macro_body_types())
+        } else {
+            model
+        };
+        Some(EditorModels {
+            raw,
+            expanded: entry.expanded.as_ref(),
+            quote_preview: Some(&entry.quote_preview),
+        })
     }
 
     /// Returns the cached expanded model for `uri`, computing it on demand.
@@ -463,13 +490,8 @@ impl Workspace {
             .filter(|(key, entry)| key.as_str() == path || entry.deps.contains(path))
             .map(|(key, _)| key.clone())
             .collect();
-        for key in &stale_models {
-            if key != path
-                && self
-                    .models
-                    .get(key)
-                    .is_some_and(|model| model.deps.contains(path))
-            {
+        for key in stale_models.iter().chain(&stale_expanded) {
+            if key != path {
                 if let Some(doc) = self.docs.get_mut(key) {
                     doc.dependency_epoch = self.semantic_epoch;
                 }
@@ -486,6 +508,7 @@ impl Workspace {
         }
         for key in &stale_expanded {
             self.expanded.remove(key);
+            self.index_caches.remove(key);
         }
         // An index cache may exist for a document whose model was not yet
         // built; it still belongs to the changed path.

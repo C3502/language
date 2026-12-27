@@ -3,8 +3,8 @@
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
     ArrowBody, ArrowFnParams, AssignOp, BindingPattern, ExportKind, Expr, ExprKind, Ident,
-    ImportDeclaration, MatchArmBody, ModuleItem, Pattern, PatternKind, QuotePart, SourceFile,
-    Statement, StmtKind, TemplatePart, TypeNode, VariableKind, YieldValue,
+    ImportDeclaration, MatchArmBody, ModuleItem, Pattern, PatternKind, QuoteExpr, QuotePart,
+    SourceFile, Statement, StmtKind, TemplatePart, TypeNode, VariableKind, YieldValue,
 };
 
 use super::{
@@ -33,6 +33,8 @@ pub(super) struct Walker<'a> {
     pub(super) this_spans: Vec<Span>,
     pub(super) super_spans: Vec<Span>,
     pub(super) write_spans: Vec<Span>,
+    pub(super) macro_bodies: Vec<Span>,
+    pub(super) quotes: Vec<&'a QuoteExpr>,
     pub(super) namespace_path: Vec<String>,
 }
 
@@ -365,6 +367,7 @@ impl<'a> Walker<'a> {
                 }
             }
             ExprKind::Quote(quote) => {
+                self.quotes.push(quote);
                 for part in &quote.parts {
                     if let QuotePart::Interpolation(interpolation) = part {
                         self.expr(&interpolation.expr);
@@ -485,5 +488,14 @@ pub(super) fn walk_module<'a>(ast: &'a SourceFile) -> ModuleIndex<'a> {
         this_spans: walker.this_spans,
         super_spans: walker.super_spans,
         write_spans: walker.write_spans,
+        macro_bodies: walker.macro_bodies,
+        quotes: walker.quotes,
+        quote_parts: Vec::new(),
+        member_receivers: Vec::new(),
+        decl_ends: Vec::new(),
+        member_ends: Vec::new(),
+        call_ends: Vec::new(),
+        macro_body_ends: Vec::new(),
+        quote_part_ends: Vec::new(),
     }
 }

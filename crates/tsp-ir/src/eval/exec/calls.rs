@@ -13,9 +13,21 @@ impl Evaluator<'_> {
         callee: &CoreExpr,
         args: &[CoreExpr],
     ) -> EvalResult<RuntimeValue> {
-        let callee = self.eval_expr(frame, callee)?;
-        let args = self.eval_args(frame, args)?;
-        match callee {
+        let function = self.eval_expr(frame, callee)?;
+        let values = self.eval_args(frame, args)?;
+        // Quote provenance is editor metadata. Keep normal evaluation order
+        // and fuel accounting, including the evaluation of the callee.
+        if self.macro_host.is_some()
+            && matches!(
+                &callee.kind,
+                CoreExprKind::StdBuiltin { module, name }
+                    if module == "std/ast" && name == "__tsp_quote"
+            )
+        {
+            return Ok(self.quote_fragment(&values, args));
+        }
+        let args = values;
+        match function {
             RuntimeValue::Closure { func, captures } => {
                 self.invoke_closure(func, captures, args, RuntimeValue::Undefined)
             }

@@ -1,0 +1,588 @@
+//! Protocol-level regressions for all semantic coordinate spaces used by macros.
+
+mod common;
+
+use serde_json::{json, Value};
+use tsp_lsp::{position::path_to_uri, LspServer};
+
+use common::{
+    completion_labels, definition, hover, initialize_with_options, line_of, notify, open,
+    position_at, repo_stdlib, request, semantic_tokens, server_with_stdlib, tokens_on_line,
+};
+
+const MEMBER: &str = "getPlatformTarget";
+const MEMBERS: &[&str] = &[
+    "getArchitectureTarget",
+    "getPlatformTarget",
+    "getSourceFile",
+    "getTypeChecker",
+    "report",
+];
+const CONTEXT_HOVER: &str = "```tsp\n(method) MacroContext.getPlatformTarget(): PlatformTarget\n```\n\n---\n\nReturns the active compilation platform target.";
+
+fn clean_open(server: &mut LspServer, uri: &str, text: &str) {
+    let diagnostics = open(server, uri, text);
+    assert!(diagnostics.is_empty(), "{uri}: {diagnostics:#?}");
+}
+
+fn range(text: &str, offset: usize, length: usize) -> Value {
+    json!({ "start": position_at(text, offset), "end": position_at(text, offset + length) })
+}
+
+fn completion(server: &mut LspServer, uri: &str, text: &str, offset: usize) -> Value {
+    request(
+        server,
+        3,
+        "textDocument/completion",
+        json!({
+            "textDocument": { "uri": uri }, "position": position_at(text, offset),
+        }),
+    )
+}
+
+fn assert_context_member(server: &mut LspServer, uri: &str, text: &str, context: &str) {
+    let offset = text.find(context).expect("use site") + context.find(MEMBER).expect("member");
+    assert_eq!(
+        completion_labels(server, uri, position_at(text, offset)),
+        MEMBERS
+    );
+    assert_eq!(
+        completion(server, uri, text, offset + 7)["items"],
+        json!([{
+            "label": MEMBER,
+            "kind": 2,
+            "detail": "() => PlatformTarget",
+            "textEdit": { "range": range(text, offset, 7), "newText": MEMBER },
+        }])
+    );
+    let at = position_at(text, offset + 3);
+    assert_eq!(
+        hover(server, uri, at.clone()),
+        json!({
+            "contents": { "kind": "markdown", "value": CONTEXT_HOVER },
+            "range": range(text, offset, MEMBER.len()),
+        })
+    );
+    assert_eq!(
+        definition(server, uri, at),
+        json!({
+            "uri": path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false),
+            "range": { "start": { "line": 6772, "character": 2 }, "end": { "line": 6772, "character": 19 } },
+        })
+    );
+    let tokens = semantic_tokens(server, uri, text);
+    let token = tokens_on_line(&tokens, line_of(text, context), MEMBER);
+    assert_eq!(token.len(), 1, "{token:?}");
+    assert_eq!(token[0].token_type, "method");
+    assert_eq!(token[0].modifiers, ["defaultLibrary"]);
+}
+
+#[test]
+fn inferred_macro_locals_have_the_same_member_identity_as_runtime_locals() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-locals.tsp";
+    let text = r#"import { Node, useMacroContext } from "std/ast"
+macro example(node: Node): Node {
+  const context = useMacroContext()
+  const inMacro = context.getPlatformTarget()
+  return node
+}
+function ordinary(): void {
+  const context = useMacroContext()
+  const inRuntime = context.getPlatformTarget()
+}
+"#;
+    clean_open(&mut server, uri, text);
+    for context in [
+        "inMacro = context.getPlatformTarget",
+        "inRuntime = context.getPlatformTarget",
+    ] {
+        assert_context_member(&mut server, uri, text, context);
+    }
+    let local = text.find("inMacro = context").unwrap() + "inMacro = ".len();
+    let decl = text.find("const context").unwrap() + "const ".len();
+    assert_eq!(
+        definition(&mut server, uri, position_at(text, local)),
+        json!({
+            "uri": uri, "range": range(text, decl, "context".len()),
+        })
+    );
+    assert_eq!(
+        hover(&mut server, uri, position_at(text, local))["contents"]["value"],
+        "```tsp\n(local var) const context: MacroContext\n```"
+    );
+}
+
+#[test]
+fn uninvoked_raw_quotes_check_local_and_enclosing_receivers() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/quote-preview.tsp";
+    let text = r#"import { Node, useMacroContext } from "std/ast"
+macro example(node: Node): Node {
+  const outer = useMacroContext()
+  return quote {
+    function inner(): void {
+      const context = useMacroContext()
+      const localPlatform = context.getPlatformTarget()
+      const capturedPlatform = outer.getPlatformTarget()
+    }
+  }
+}
+"#;
+    clean_open(&mut server, uri, text);
+    for context in [
+        "localPlatform = context.getPlatformTarget",
+        "capturedPlatform = outer.getPlatformTarget",
+    ] {
+        assert_context_member(&mut server, uri, text, context);
+    }
+    for (declaration, name, usage) in [
+        ("const context", "context", "localPlatform = "),
+        ("const outer", "outer", "capturedPlatform = "),
+    ] {
+        let offset = text.find(usage).unwrap() + usage.len();
+        let target = text.find(declaration).unwrap() + "const ".len();
+        assert_eq!(
+            definition(&mut server, uri, position_at(text, offset)),
+            json!({
+                "uri": uri, "range": range(text, target, name.len()),
+            })
+        );
+    }
+}
+
+#[test]
+fn quote_interpolations_use_the_macro_body_environment() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-interpolation.tsp";
+    let text = r#"import { Node, useMacroContext } from "std/ast"
+macro example(node: Node): Node {
+  const context = useMacroContext()
+  return quote { function target(): Int { return ${context.getPlatformTarget()} } }
+}
+"#;
+    clean_open(&mut server, uri, text);
+    assert_context_member(&mut server, uri, text, "${context.getPlatformTarget");
+}
+
+#[test]
+fn utf16_positions_and_ranges_are_authored_even_after_emoji() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-utf16.tsp";
+    let text = r#"import { Node, useMacroContext } from "std/ast"
+macro example(node: Node): Node {
+  const context = useMacroContext()
+  const emoji = "😀"; const inBody = context.getPlatformTarget();
+  return quote {
+    function inner(): void {
+      const emoji = "🚀"; const inQuote = context.getPlatformTarget();
+    }
+  }
+}
+"#;
+    clean_open(&mut server, uri, text);
+    assert_context_member(&mut server, uri, text, "inBody = context.getPlatformTarget");
+    assert_context_member(
+        &mut server,
+        uri,
+        text,
+        "inQuote = context.getPlatformTarget",
+    );
+}
+
+#[test]
+fn member_completion_recovers_at_bare_and_optional_dots() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-recovery.tsp";
+    let text = r#"import { Node, useMacroContext } from "std/ast"
+macro example(node: Node): Node {
+  const context = useMacroContext()
+  context?.
+  return quote { useMacroContext(). }
+}
+"#;
+    open(&mut server, uri, text);
+    for context in ["context?.", "useMacroContext()."] {
+        let offset = text.find(context).unwrap() + context.len();
+        assert_eq!(
+            completion_labels(&mut server, uri, position_at(text, offset)),
+            MEMBERS,
+            "{context}"
+        );
+    }
+}
+
+#[test]
+fn hello_showcase_shape_uses_a_local_context_and_falls_back_to_the_invocation_for_spliced_names() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-hello-regression.tsp";
+    let text = r#"import { Node, useMacroContext } from "std/ast"
+
+macro definePlatformValue(fn: Node, seed: Int): Node {
+  const prefix = "function "
+  const context = useMacroContext()
+  const platform = context.getPlatformTarget()
+
+  return quote {
+    ${prefix}${fn.name}Value(): Int { return ${seed} + ${platform} }
+  }
+}
+
+@definePlatformValue(41)
+function macroSeed(): Int {
+  return 0
+}
+const result = macroSeedValue()
+"#;
+    clean_open(&mut server, uri, text);
+    assert_context_member(
+        &mut server,
+        uri,
+        text,
+        "const platform = context.getPlatformTarget",
+    );
+    let name = "macroSeedValue";
+    let usage = text.find(name).unwrap();
+    assert_eq!(
+        completion_labels(
+            &mut server,
+            uri,
+            position_at(text, usage + "macroSeedV".len())
+        ),
+        [name]
+    );
+    let at = position_at(text, usage + 2);
+    assert_eq!(
+        hover(&mut server, uri, at.clone()),
+        json!({
+            "contents": { "kind": "markdown", "value": "```tsp\nfunction macroSeedValue(): Int\n```\n\n*(Generated by compile-time macro)*" },
+            "range": range(text, usage, name.len()),
+        })
+    );
+    let invocation = "@definePlatformValue(41)\nfunction macroSeed(): Int {\n  return 0\n}";
+    let invocation_range = range(text, text.find(invocation).unwrap(), invocation.len());
+    assert_eq!(
+        definition(&mut server, uri, at),
+        json!({
+            "uri": uri, "range": invocation_range,
+        })
+    );
+    // The raw suffix is a fragment of the expanded identifier, not the
+    // declaration of that identifier. Don't invent a precise token for it.
+    let suffix = position_at(text, text.find("}Value").unwrap() + 2);
+    assert_eq!(
+        hover(&mut server, uri, suffix.clone())["range"],
+        invocation_range
+    );
+    assert_eq!(
+        definition(&mut server, uri, suffix),
+        json!({ "uri": uri, "range": invocation_range })
+    );
+    let tokens = semantic_tokens(&mut server, uri, text);
+    let suffix_tokens = tokens_on_line(&tokens, line_of(text, "}Value"), "Value");
+    assert_eq!(suffix_tokens.len(), 1);
+    assert_eq!(suffix_tokens[0].token_type, "variable");
+    assert!(suffix_tokens[0].modifiers.is_empty());
+}
+
+#[test]
+fn generated_class_and_interface_members_use_exact_quote_origins_in_both_directions() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-members.tsp";
+    let text = r#"import { Node } from "std/ast"
+macro classMember(node: Node): Node {
+  return quote { generated(): Int { const emoji = "😀"; return this.original() } }
+}
+macro interfaceMember(node: Node): Node {
+  return quote { readonly area: Int; }
+}
+class Device {
+  original(): Int { return 10 }
+  @classMember
+  replaced(): Int { return 0 }
+}
+interface Surface {
+  @interfaceMember
+  old: Int;
+}
+function fromClass(value: Device): Int { return value.generated() }
+function fromInterface(value: Surface): Int { return value.area }
+"#;
+    clean_open(&mut server, uri, text);
+    for (use_fragment, declaration, member, signature, expected_labels, kind, modifiers) in [
+        (
+            "value.generated",
+            "generated(): Int",
+            "generated",
+            "(method) Device.generated(): Int",
+            &["generated", "original"][..],
+            "method",
+            &[][..],
+        ),
+        (
+            "value.area",
+            "area: Int",
+            "area",
+            "(property) readonly Surface.area: Int",
+            &["area"][..],
+            "property",
+            &["readonly"][..],
+        ),
+        (
+            "this.original",
+            "original(): Int",
+            "original",
+            "(method) Device.original(): Int",
+            &["generated", "original"][..],
+            "method",
+            &[][..],
+        ),
+    ] {
+        let offset = text.find(use_fragment).unwrap() + use_fragment.find('.').unwrap() + 1;
+        let decl = text.find(declaration).unwrap();
+        assert_eq!(
+            completion_labels(&mut server, uri, position_at(text, offset)),
+            expected_labels
+        );
+        let at = position_at(text, offset + 1);
+        let marker = if member == "original" {
+            ""
+        } else {
+            "\n\n*(Generated by compile-time macro)*"
+        };
+        assert_eq!(
+            hover(&mut server, uri, at.clone()),
+            json!({
+                "contents": { "kind": "markdown", "value": format!("```tsp\n{signature}\n```{marker}") },
+                "range": range(text, offset, member.len()),
+            })
+        );
+        assert_eq!(
+            definition(&mut server, uri, at),
+            json!({
+                "uri": uri, "range": range(text, decl, member.len()),
+            })
+        );
+        let tokens = semantic_tokens(&mut server, uri, text);
+        let token = tokens_on_line(&tokens, line_of(text, use_fragment), member);
+        assert_eq!(token.len(), 1, "{token:?}");
+        assert_eq!(token[0].token_type, kind);
+        assert_eq!(token[0].modifiers, modifiers);
+    }
+}
+
+#[test]
+fn macro_dependency_edit_refreshes_expanded_and_preview_queries_and_token_results() {
+    let mut server = server_with_stdlib();
+    let dep_uri = "tsp://workspace/macro-edit/definitions.tsp";
+    let uri = "tsp://workspace/macro-edit/main.tsp";
+    let dep = r#"import { Node } from "std/ast"
+export class Payload { hint: Int = 2 }
+function helper(): Int { return 1 }
+export macro emit(node: Node): Node {
+  return quote {
+    class Internal {}
+    export class Generated { value: Int = helper() }
+  }
+}
+"#;
+    let text = r#"import { Node } from "std/ast"
+import { emit, Payload } from "./definitions.tsp"
+@emit
+class Replaced {}
+function read(box: Generated): Int { return box.value }
+macro uninvoked(node: Node): Node {
+  return quote { function probe(payload: Payload): Int { return payload.hint } }
+}
+"#;
+    clean_open(&mut server, dep_uri, dep);
+    let diagnostics = open(&mut server, uri, text);
+    let expanded = server.workspace_mut().expanded_analysis(uri).unwrap();
+    let main = expanded
+        .model
+        .modules()
+        .module(expanded.model.modules().entry);
+    let expanded_text = expanded.model.sources().get(main.source_id).text();
+    assert!(
+        diagnostics.is_empty(),
+        "{diagnostics:#?}; expanded source:\n{expanded_text}"
+    );
+    assert!(
+        expanded_text.contains("class __tsp_hyg_"),
+        "{expanded_text}"
+    );
+    assert!(
+        expanded_text.contains("import { __tsp_hyg_ref_"),
+        "{expanded_text}"
+    );
+    let labels = completion_labels(&mut server, uri, position_at(text, text.len()));
+    assert!(labels.iter().any(|name| name == "Generated"), "{labels:?}");
+    assert!(
+        labels
+            .iter()
+            .all(|name| !name.starts_with("__tsp_macro_ref_") && !name.starts_with("__tsp_hyg_")),
+        "{labels:?}"
+    );
+
+    let full = |server: &mut LspServer| {
+        request(
+            server,
+            9,
+            "textDocument/semanticTokens/full",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+    };
+    let check_members = |server: &mut LspServer, dep: &str, readonly: bool| {
+        let tokens = semantic_tokens(server, uri, text);
+        for (site, member, owner) in [
+            ("box.value", "value", "Generated"),
+            ("payload.hint", "hint", "Payload"),
+        ] {
+            let offset = text.find(site).unwrap() + site.find('.').unwrap() + 1;
+            let at = position_at(text, offset);
+            let member_tokens = tokens_on_line(&tokens, line_of(text, site), member);
+            assert_eq!(member_tokens.len(), 1, "{member_tokens:?}");
+            assert_eq!(member_tokens[0].token_type, "property");
+            let modifiers: &[&str] = if readonly { &["readonly"] } else { &[] };
+            assert_eq!(member_tokens[0].modifiers, modifiers);
+            let prefix = if readonly { "readonly " } else { "" };
+            assert!(hover(server, uri, at.clone())["contents"]["value"]
+                .as_str()
+                .is_some_and(|s| s.contains(&format!("(property) {prefix}{owner}.{member}: Int"))));
+            let decl = dep.find(&format!("{member}: Int")).unwrap();
+            assert_eq!(
+                definition(server, uri, at),
+                json!({ "uri": dep_uri, "range": range(dep, decl, member.len()) })
+            );
+        }
+    };
+    check_members(&mut server, dep, false);
+    let before = full(&mut server);
+    let changed = format!(
+        "// shift origins\n{}",
+        dep.replace("hint: Int", "readonly hint: Int")
+            .replace("value: Int", "readonly value: Int")
+    );
+    notify(
+        &mut server,
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": dep_uri, "version": 2 }, "contentChanges": [{ "text": changed }],
+        }),
+    );
+    let delta = request(
+        &mut server,
+        10,
+        "textDocument/semanticTokens/full/delta",
+        json!({
+            "textDocument": { "uri": uri }, "previousResultId": before["resultId"],
+        }),
+    );
+    assert_ne!(before["resultId"], delta["resultId"]);
+    assert!(
+        delta["edits"]
+            .as_array()
+            .is_some_and(|edits| !edits.is_empty()),
+        "{delta}"
+    );
+    check_members(&mut server, &changed, true);
+    let after = full(&mut server);
+    assert_eq!(after["resultId"], delta["resultId"]);
+    assert_ne!(before["data"], after["data"]);
+}
+
+#[test]
+fn quote_provenance_composes_across_macro_expansion_passes() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-fixed-point.tsp";
+    let text = r#"import { Node } from "std/ast"
+macro install(node: Node): Node {
+  return quote {
+    export macro emit(inner: Node): Node {
+      return quote { export class Generated { readonly size: Int = 2 } }
+    }
+    @emit
+    class Intermediate {}
+  }
+}
+@install
+class Seed {}
+function read(box: Generated): Int { return box.size }
+"#;
+    clean_open(&mut server, uri, text);
+    let offset = text.find("box.size").unwrap() + "box.".len();
+    let declaration = text.find("size: Int").unwrap();
+    assert_eq!(
+        completion_labels(&mut server, uri, position_at(text, offset)),
+        ["size"]
+    );
+    let at = position_at(text, offset + 2);
+    assert_eq!(
+        hover(&mut server, uri, at.clone()),
+        json!({
+            "contents": { "kind": "markdown", "value": "```tsp\n(property) readonly Generated.size: Int\n```\n\n*(Generated by compile-time macro)*" },
+            "range": range(text, offset, "size".len()),
+        })
+    );
+    assert_eq!(
+        definition(&mut server, uri, at),
+        json!({ "uri": uri, "range": range(text, declaration, "size".len()) })
+    );
+}
+
+#[test]
+fn switching_target_replaces_expanded_members_and_token_revision() {
+    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
+    initialize_with_options(&mut server, json!({ "platform": "macos" }));
+    let uri = "tsp://workspace/macro-target.tsp";
+    let text = r#"import { Platform, PlatformTarget } from "std"
+import { Node } from "std/ast"
+@Platform(PlatformTarget.MacOS)
+macro emit(node: Node): Node {
+  return quote { export class Generated { value: Int = 1 } }
+}
+@Platform(PlatformTarget.Windows)
+macro emit(node: Node): Node {
+  return quote { export class Generated { readonly value: Int = 2 } }
+}
+@emit
+class Replaced {}
+function read(box: Generated): Int { return box.value }
+"#;
+    let diagnostics = open(&mut server, uri, text);
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic["severity"] != 1),
+        "{diagnostics:#?}"
+    );
+    let offset = text.find("box.value").unwrap() + "box.".len();
+    let check_target = |server: &mut LspServer, definition_fragment, modifiers: &[&str]| {
+        let decl = text.find(definition_fragment).unwrap();
+        assert_eq!(
+            definition(server, uri, position_at(text, offset + 2)),
+            json!({ "uri": uri, "range": range(text, decl, "value".len()) })
+        );
+        let tokens = semantic_tokens(server, uri, text);
+        let token = tokens_on_line(&tokens, line_of(text, "box.value"), "value");
+        assert_eq!(token.len(), 1);
+        assert_eq!(token[0].token_type, "property");
+        assert_eq!(token[0].modifiers, modifiers);
+        request(
+            server,
+            9,
+            "textDocument/semanticTokens/full",
+            json!({ "textDocument": { "uri": uri } }),
+        )["resultId"]
+            .clone()
+    };
+    let before = check_target(&mut server, "value: Int = 1", &[]);
+    notify(
+        &mut server,
+        "workspace/didChangeConfiguration",
+        json!({ "settings": { "tsp": { "platform": "windows" } } }),
+    );
+    let after = check_target(&mut server, "value: Int = 2", &["readonly"]);
+    assert!(before.is_string() && after.is_string());
+    assert_ne!(before, after);
+}

@@ -18,6 +18,7 @@ pub mod navigation;
 pub mod references;
 pub mod rename;
 pub mod selection;
+pub(crate) mod semantic_position;
 pub mod semantic_tokens;
 pub mod signature_help;
 pub mod symbols;

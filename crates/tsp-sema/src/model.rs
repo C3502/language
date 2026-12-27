@@ -48,7 +48,7 @@ pub struct MemberSummary {
 /// Immutable semantic snapshot produced by running every analysis pass once.
 #[derive(Clone)]
 pub struct SemanticModel {
-    analysis: NameAnalysis,
+    analysis: Arc<NameAnalysis>,
     world: TypeWorld,
     checked: TypeCheckResult,
     flow: FlowCheckResult,
@@ -113,12 +113,24 @@ impl SemanticModel {
         ensure_declaration_types(&analysis, &mut world);
         let flow = crate::flow::check_flow_mut(&analysis, &mut world, &checked);
         Self {
-            analysis,
+            analysis: Arc::new(analysis),
             world,
             checked,
             flow,
             query_cache: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Adds inferred macro-body and quote-interpolation facts to an editor
+    /// snapshot. Keep the original snapshot for lowering/evaluation: macro
+    /// execution has its own dispatch and diagnostic semantics.
+    pub fn with_macro_body_types(mut self) -> Self {
+        self.checked = crate::check::TypeChecker::new(&self.analysis, &mut self.world)
+            .check_macro_bodies(self.checked);
+        // Type indexes already built for the compiler snapshot must not be
+        // reused by the authoring view (or vice versa).
+        self.query_cache = Arc::new(Mutex::new(HashMap::new()));
+        self
     }
 
     /// Every diagnostic from loading, names, types, and control flow, in pass
