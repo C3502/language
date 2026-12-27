@@ -129,8 +129,19 @@ impl Evaluator<'_> {
         this: RuntimeValue,
         captures: Vec<RuntimeValue>,
     ) -> Result<RuntimeValue, EvalError> {
+        let this = if core.lexical_receiver.is_some() {
+            captures
+                .get(core.captures.len())
+                .cloned()
+                .unwrap_or(RuntimeValue::Undefined)
+        } else {
+            this
+        };
         let mut frame = Frame::new(this);
-        frame.owner = self.function_classes.get(&core.id).copied();
+        frame.owner = core
+            .lexical_receiver
+            .map(|receiver| receiver.class)
+            .or_else(|| self.function_classes.get(&core.id).copied());
         if core.is_generator {
             frame.yields = Some(Vec::new());
         }

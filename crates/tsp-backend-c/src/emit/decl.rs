@@ -50,9 +50,19 @@ pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> Stri
     collect_mutable_captures_in_stmts(program, &func.body, &mut boxed);
     let capture_locals = func.captures.iter().map(|capture| capture.local).collect();
     emitter.begin_function(locals, boxed, capture_locals, role, None);
+    if let Some(receiver) = func.lexical_receiver {
+        let slot = emitter.alloc_temp();
+        emitter.line(&format!(
+            "slots[{slot}] = closure->captures[{}];",
+            func.captures.len()
+        ));
+        emitter.self_override = Some(format!("slots[{slot}]"));
+        emitter.current_class = Some(receiver.class);
+        emitter.current_is_static = receiver.is_static;
+    }
     emitter.current_is_async = func.is_async;
     if let FuncRole::Constructor(class) = role {
-        if !constructor_calls_super(program, class, func) {
+        if !constructor_calls_super(func) {
             emitter.emit_constructor_implicit_init(class);
         }
     }

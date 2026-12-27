@@ -230,6 +230,7 @@ impl<'a> TypeChecker<'a> {
                                 return_type,
                                 return_template: None,
                                 is_constructor: false,
+                                is_async: false,
                                 declared_generics: generics.len(),
                                 generics,
                             };

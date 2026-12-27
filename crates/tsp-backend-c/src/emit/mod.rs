@@ -79,7 +79,6 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) needs_ctrl_loop: bool,
     pub(crate) current_class: Option<ClassId>,
     pub(crate) current_is_static: bool,
-    pub(crate) current_is_constructor: bool,
     pub(crate) current_is_async: bool,
     pub(crate) current_is_generator: bool,
     pub(crate) generator_states: usize,
@@ -124,7 +123,6 @@ impl<'a> CEmitter<'a> {
             needs_ctrl_loop: false,
             current_class: None,
             current_is_static: false,
-            current_is_constructor: false,
             current_is_async: false,
             current_is_generator: false,
             generator_states: 0,
@@ -372,7 +370,6 @@ impl<'a> CEmitter<'a> {
             _ => None,
         };
         self.current_is_static = matches!(role, FuncRole::StaticMethod(_));
-        self.current_is_constructor = matches!(role, FuncRole::Constructor(_));
         self.current_is_async = false;
         self.current_is_generator = false;
         self.generator_states = 0;

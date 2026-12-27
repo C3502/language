@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use tsp_ir::ir::{ClassId, CoreExpr, CoreExprKind, CoreStmt, CoreTarget, LocalId, LoopId};
 
 use super::names::{js_string_literal, NameAllocator, ProgramNames};
-use super::walk::is_ancestor_class;
 use super::JsEmitter;
 
 /// One lexical scope of generated JavaScript variables.
@@ -150,20 +149,6 @@ impl JsEmitter<'_> {
             } => self.emit_let(*local, name, *mutable, init.as_ref()),
             CoreStmt::Assign { target, value } => self.emit_assign(target, value),
             CoreStmt::Expr(expr) => {
-                if self.current_is_constructor {
-                    if let Some(class_id) = self.current_class() {
-                        if let CoreExprKind::New { class, args, .. } = &expr.kind {
-                            if is_ancestor_class(self.program, class_id, *class) {
-                                let class_name = self.class_name(class_id);
-                                let args_text = self.emit_args(args);
-                                self.line(&format!(
-                                    "__tsp_super_construct(this, {class_name}, [{args_text}]);"
-                                ));
-                                return;
-                            }
-                        }
-                    }
-                }
                 if let CoreExprKind::BlockExpr { stmts, tail } = &expr.kind {
                     // A block used as a statement has its value discarded, so
                     // emit it inline instead of wrapping it in an IIFE.

@@ -226,6 +226,7 @@ struct TspBoundMethod {
   TspValue receiver;
   const char *name;
   const TspClassMeta *start_meta;
+  const char *const *overloads;
 };
 
 typedef struct TspError {
@@ -565,6 +566,8 @@ TspValue tsp_for_in_keys(TspValue value);
 TspValue tsp_call_super_method(TspValue self, const TspClassMeta *base,
                                const char *name, uint32_t argc, TspValue *args);
 TspValue tsp_get_bound_method(TspValue receiver, const char *name);
+TspValue tsp_get_method_group(TspValue receiver, const TspClassMeta *base,
+                              const char *const *slots);
 TspValue tsp_member_get(TspValue object, const char *name);
 void tsp_member_set(TspValue object, const char *name, TspValue value);
 TspValue tsp_member_get_super(TspValue self, const TspClassMeta *base,

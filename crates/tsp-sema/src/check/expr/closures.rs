@@ -59,8 +59,31 @@ impl<'a> TypeChecker<'a> {
         self.push_env(env.clone());
         self.push_locals();
 
+        let bases: Vec<_> = params
+            .iter()
+            .enumerate()
+            .map(|(index, param)| {
+                let expected = expected_signature
+                    .as_ref()
+                    .and_then(|(params, _, _)| params.get(index));
+                match param {
+                    ArrowParam::Simple(_) => expected.map(|param| param.ty),
+                    ArrowParam::Full(param) => param
+                        .ty
+                        .as_ref()
+                        .map(|ty| self.lower_type_in(ty, &env))
+                        .or_else(|| expected.map(|param| param.ty)),
+                }
+            })
+            .collect();
+        for (param, base) in params.iter().zip(&bases) {
+            if let ArrowParam::Full(param) = param {
+                let ty = self.parameter_binding_type(param, base.unwrap_or(TypeId::UNKNOWN));
+                self.predeclare_parameter(param, ty);
+            }
+        }
         let mut callable_params = Vec::new();
-        for (index, param) in params.iter().enumerate() {
+        for (index, (param, base)) in params.iter().zip(bases).enumerate() {
             let expected_param = expected_signature
                 .as_ref()
                 .and_then(|(params, _, _)| params.get(index))
@@ -97,21 +120,7 @@ impl<'a> TypeChecker<'a> {
                     let _ = is_optional;
                 }
                 ArrowParam::Full(param) => {
-                    let annotation = param.ty.as_ref().map(|ty| self.lower_type_in(ty, &env));
-                    let base_ty = annotation
-                        .or_else(|| expected_param.as_ref().map(|param| param.ty))
-                        .unwrap_or(TypeId::UNKNOWN);
-                    let declared = if param.is_rest {
-                        base_ty
-                    } else if param.is_optional {
-                        self.arena_mut().optional(base_ty)
-                    } else {
-                        base_ty
-                    };
-                    if let Some(default) = &param.default {
-                        self.check_expr(default, Some(base_ty));
-                    }
-                    self.bind_binding_pattern(&param.pattern, declared, true);
+                    let declared = self.check_parameter_default(param, base);
                     callable_params.push(CallableParam {
                         name: param_name(&param.pattern),
                         ty: declared,
@@ -291,18 +300,17 @@ impl<'a> TypeChecker<'a> {
         self.push_env(env.clone());
         self.push_locals();
         let mut callable_params = Vec::new();
-        for param in &generator.params {
-            let base_ty = param
-                .ty
-                .as_ref()
-                .map(|ty| self.lower_type_in(ty, &env))
-                .unwrap_or(TypeId::UNKNOWN);
-            let declared = if param.is_optional {
-                self.arena_mut().optional(base_ty)
-            } else {
-                base_ty
-            };
-            self.bind_binding_pattern(&param.pattern, declared, true);
+        let bases: Vec<_> = generator
+            .params
+            .iter()
+            .map(|param| param.ty.as_ref().map(|ty| self.lower_type_in(ty, &env)))
+            .collect();
+        for (param, base) in generator.params.iter().zip(&bases) {
+            let ty = self.parameter_binding_type(param, base.unwrap_or(TypeId::UNKNOWN));
+            self.predeclare_parameter(param, ty);
+        }
+        for (param, base) in generator.params.iter().zip(bases) {
+            let declared = self.check_parameter_default(param, base);
             callable_params.push(CallableParam {
                 name: param_name(&param.pattern),
                 ty: declared,

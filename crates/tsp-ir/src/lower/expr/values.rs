@@ -81,10 +81,13 @@ impl Lowerer<'_> {
         node: tsp_syntax::ast::NodeId,
         name: &str,
     ) -> Option<SymbolId> {
-        if let Some(symbol) = ctx.lookup_name(name) {
-            return Some(symbol);
-        }
-        self.lookup_ident_symbol(ctx.module, node, name)
+        self.model
+            .analysis()
+            .value_refs
+            .get(&(ctx.module, node))
+            .copied()
+            .or_else(|| ctx.lookup_name(name))
+            .or_else(|| self.lookup_ident_symbol(ctx.module, node, name))
     }
 
     /// Converts one resolved symbol into the `CoreExprKind` that reads its
@@ -112,6 +115,17 @@ impl Lowerer<'_> {
         }
         if let Some(class_id) = self.class_ids.get(&symbol).copied() {
             return CoreExprKind::ClassRef(class_id);
+        }
+        let info = self.model.symbols().symbol(symbol);
+        if info.kind == SymbolKind::Namespace {
+            if let Some(global) = self.namespace_value(symbol) {
+                return CoreExprKind::Global(global);
+            }
+        }
+        if info.overloads.len() > 1 && info.kind == SymbolKind::Function {
+            if let Some(func) = self.free_overload_selector(symbol) {
+                return CoreExprKind::FuncRef(func);
+            }
         }
         if let Some(func) = self.function_for_symbol(symbol) {
             return CoreExprKind::FuncRef(func);

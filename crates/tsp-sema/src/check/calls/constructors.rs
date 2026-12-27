@@ -164,6 +164,7 @@ impl<'a> TypeChecker<'a> {
                 return_type,
                 return_template: None,
                 is_constructor: true,
+                is_async: false,
                 generics: candidate_generics,
                 declared_generics,
             });

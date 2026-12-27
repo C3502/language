@@ -311,26 +311,6 @@ impl CEmitter<'_> {
         self.emit_field_initializers(class, receiver);
     }
 
-    pub(super) fn is_super_constructor_call(&self, class: ClassId) -> bool {
-        if !self.current_is_constructor {
-            return false;
-        }
-        let Some(current) = self.current_class else {
-            return false;
-        };
-        if current == class {
-            return false;
-        }
-        let mut base = self.program.class(current).and_then(|meta| meta.base);
-        while let Some(candidate) = base {
-            if candidate == class {
-                return true;
-            }
-            base = self.program.class(candidate).and_then(|meta| meta.base);
-        }
-        false
-    }
-
     pub(super) fn emit_super_constructor_call(
         &mut self,
         class: ClassId,

@@ -43,7 +43,7 @@ impl<'a> TypeChecker<'a> {
             let access_receiver = matches!(object.kind, ExprKind::Super)
                 .then(|| self.classes.last().map(|c| c.this_type))
                 .flatten();
-            let member_ty = self.member_type(object_ty, property, expr.span, access_receiver);
+            let member_ty = self.member_type(object_ty, property, expr, access_receiver);
             return if nullable {
                 self.arena_mut().optional(member_ty)
             } else {
@@ -67,7 +67,7 @@ impl<'a> TypeChecker<'a> {
         let access_receiver = matches!(object.kind, ExprKind::Super)
             .then(|| self.classes.last().map(|c| c.this_type))
             .flatten();
-        self.member_type(object_ty, property, expr.span, access_receiver)
+        self.member_type(object_ty, property, expr, access_receiver)
     }
 
     pub(crate) fn resolve_namespace_member(
@@ -113,7 +113,7 @@ impl<'a> TypeChecker<'a> {
         &mut self,
         object_ty: TypeId,
         property: &Ident,
-        span: Span,
+        expr: &Expr,
         access_receiver: Option<TypeId>,
     ) -> TypeId {
         let static_access = matches!(
@@ -124,7 +124,7 @@ impl<'a> TypeChecker<'a> {
             if !self.check_member_access(
                 found.read_owner,
                 found.sig.read_access,
-                span,
+                expr.span,
                 access_receiver.or(Some(object_ty)),
             ) {
                 return TypeId::ERROR;
@@ -140,6 +140,17 @@ impl<'a> TypeChecker<'a> {
                 );
                 return TypeId::ERROR;
             };
+            if !found.sig.overloads.is_empty() {
+                if let Some(ty) = self.method_value_type(
+                    expr,
+                    object_ty,
+                    found.owner,
+                    &property.name,
+                    static_access,
+                ) {
+                    return ty;
+                }
+            }
             return read_ty;
         }
         // Tuple and string-like structural members not modeled as nominals.
@@ -159,7 +170,7 @@ impl<'a> TypeChecker<'a> {
                     if !self.check_member_access(
                         member.owner,
                         member.sig.access,
-                        span,
+                        expr.span,
                         access_receiver.or(Some(inner)),
                     ) {
                         return TypeId::ERROR;

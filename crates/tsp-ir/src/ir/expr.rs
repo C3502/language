@@ -218,12 +218,14 @@ pub enum CoreExprKind {
         /// Evaluated arguments.
         args: Vec<CoreExpr>,
     },
-    /// Class instantiation.
+    /// Class instantiation or a base constructor call on the current receiver.
     New {
         /// Instantiated class.
         class: ClassId,
         /// Selected constructor, when explicit.
         ctor: Option<FuncId>,
+        /// Reuse the current receiver for `super(...)`.
+        is_super: bool,
         /// Evaluated arguments.
         args: Vec<CoreExpr>,
     },
@@ -233,6 +235,16 @@ pub enum CoreExprKind {
         object: Box<CoreExpr>,
         /// Member name.
         member: String,
+        /// Whether the receiver is optional (`?.`).
+        optional: bool,
+    },
+    /// Bound overload set. Calling this internal selector with an Int index
+    /// returns the exact virtual method value in that slot.
+    MethodGroup {
+        /// Receiver evaluated once when the set is bound.
+        object: Box<CoreExpr>,
+        /// Ordered runtime dispatch slots, never source-name overload aliases.
+        slots: Vec<String>,
         /// Whether the receiver is optional (`?.`).
         optional: bool,
     },

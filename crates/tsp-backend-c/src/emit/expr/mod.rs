@@ -23,17 +23,8 @@ fn args_pointer(count: usize, base: usize) -> String {
 }
 
 impl CEmitter<'_> {
-    /// Emits an expression used as a statement.  The IR lowers `super(...)`
-    /// to a bare `New` of an ancestor class inside a constructor; that shape
-    /// must dispatch the ancestor constructor on the current `this` rather
-    /// than allocate a second object.
+    /// Emits an expression used as a statement.
     pub(crate) fn emit_expr_statement(&mut self, expr: &CoreExpr) {
-        if let CoreExprKind::New { class, ctor, args } = &expr.kind {
-            if self.is_super_constructor_call(*class) {
-                self.emit_super_constructor_call(*class, *ctor, args);
-                return;
-            }
-        }
         let temp = self.alloc_temp();
         self.emit_expr(expr, temp);
     }
@@ -79,12 +70,31 @@ impl CEmitter<'_> {
                 optional,
                 args,
             } => self.emit_call_method(object, method, *optional, args, dest),
-            CoreExprKind::New { class, ctor, args } => self.emit_new(*class, *ctor, args, dest),
+            CoreExprKind::New {
+                class,
+                ctor,
+                is_super,
+                args,
+            } => {
+                if *is_super {
+                    self.emit_super_constructor_call(*class, *ctor, args);
+                    self.line(&format!("slots[{dest}] = tsp_undefined();"));
+                } else {
+                    self.emit_new(*class, *ctor, args, dest);
+                }
+            }
             CoreExprKind::MemberGet {
                 object,
                 member,
                 optional,
             } => self.emit_member_get(object, member, *optional, dest),
+            CoreExprKind::MethodGroup {
+                object,
+                slots,
+                optional,
+            } => {
+                self.emit_method_group(object, slots, *optional, dest);
+            }
             CoreExprKind::IndexGet {
                 object,
                 index,

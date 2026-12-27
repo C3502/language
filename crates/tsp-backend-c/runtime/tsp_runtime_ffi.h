@@ -220,7 +220,7 @@ _Static_assert(offsetof(TspArray, capacity) == 36, "TspArray.capacity");
 TSP_STATIC_ASSERT_LAYOUT(TspTuple, 40, 8);
 _Static_assert(offsetof(TspTuple, is_readonly) == 36, "TspTuple.is_readonly");
 TSP_STATIC_ASSERT_LAYOUT(TspField, 24, 8);
-TSP_STATIC_ASSERT_LAYOUT(TspBoundMethod, 56, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspBoundMethod, 64, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspObject, 64, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspEnum, 48, 8);
 _Static_assert(offsetof(TspEnum, payload) == 40, "TspEnum.payload");

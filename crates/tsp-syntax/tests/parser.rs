@@ -2933,3 +2933,46 @@ fn every_parser_diagnostic_carries_an_e1xxx_code() {
         assert_all_codes_e1xxx(&result, case);
     }
 }
+
+#[test]
+fn parenthesized_arrows_do_not_commit_outer_parameter_speculation() {
+    for source in [
+        "(() => 41)",
+        "((x: Int) => x)",
+        "((x) => x)",
+        "((x => x))",
+        "(async () => 42)",
+    ] {
+        let mut expr = only_expr(source);
+        let ExprKind::Paren(inner) = expr.kind else {
+            panic!("expected outer parentheses: {source}")
+        };
+        expr = *inner;
+        while let ExprKind::Paren(inner) = expr.kind {
+            expr = *inner;
+        }
+        assert!(matches!(expr.kind, ExprKind::ArrowFunction(_)), "{source}");
+    }
+    for source in [
+        "(() => 42)()",
+        "((x: Int) => x + 1)(41)",
+        "((a: Int, b: Int): Int => a + b)(1, 2)",
+        "(async () => 42)()",
+    ] {
+        let ExprKind::Call { callee, .. } = only_expr(source).kind else {
+            panic!("expected call: {source}")
+        };
+        assert!(
+            matches!(callee.kind, ExprKind::Paren(inner) if matches!(inner.kind, ExprKind::ArrowFunction(_))),
+            "{source}"
+        );
+    }
+    for source in ["(1 + 2)", "((1))"] {
+        assert!(
+            matches!(only_expr(source).kind, ExprKind::Paren(_)),
+            "{source}"
+        );
+    }
+    parse_err_any("(x: Int) =>");
+    parse_err_any("(a, b)");
+}

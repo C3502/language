@@ -59,12 +59,19 @@ impl<'a> TypeChecker<'a> {
                     )
                 });
             let deferred = contextual && expected.is_none();
-            checked.push(!deferred);
             let ty = if deferred {
                 self.preview_type(&arg.expr)
             } else {
                 self.check_expr(&arg.expr, expected)
             };
+            // An overload-set argument may need a projection once the
+            // winning candidate supplies its callable parameter type.
+            checked.push(
+                !deferred
+                    && (expected.is_some()
+                        || arg.is_spread
+                        || !matches!(self.arena().get(ty), Type::OverloadSet(_))),
+            );
             if arg.is_spread {
                 if let Type::Tuple { elements, .. } = self.arena().get(ty).clone() {
                     for element in elements {

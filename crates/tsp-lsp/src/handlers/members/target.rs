@@ -114,7 +114,9 @@ fn resolve_call_target(
                 &mut visited,
             )
         }
-        ResolvedCall::Constructor { .. } | ResolvedCall::CallableValue => None,
+        ResolvedCall::Constructor { .. }
+        | ResolvedCall::OverloadValue { .. }
+        | ResolvedCall::CallableValue => None,
     }
 }
 

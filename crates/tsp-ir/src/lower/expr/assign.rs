@@ -215,6 +215,15 @@ impl Lowerer<'_> {
             ExprKind::Member {
                 object, property, ..
             } => {
+                if let Some(global) = self
+                    .namespace_member(ctx, object, property)
+                    .and_then(|symbol| self.global_ids.get(&symbol).copied())
+                {
+                    if self.enum_symbol_of_namespace(ctx, object).is_none() {
+                        stmts.push(CoreStmt::Expr(self.lower_expr(ctx, object)));
+                    }
+                    return Some(CoreTarget::Global(global));
+                }
                 let object_expr = self.lower_expr(ctx, object);
                 let object_expr = self.maybe_hoist(ctx, object_expr, hoist, stmts);
                 Some(CoreTarget::Member {

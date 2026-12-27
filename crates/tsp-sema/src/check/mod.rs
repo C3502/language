@@ -75,6 +75,8 @@ pub enum ResolvedCall {
     OperatorProtocol { protocol: SymbolId, method: String },
     /// A callable value (function type or callable interface) was invoked.
     CallableValue,
+    /// Project this signature from a first-class overload set before calling.
+    OverloadValue { index: usize },
 }
 
 /// Stable declaration identity for one method overload.
@@ -102,6 +104,8 @@ pub struct TypeCheckResult {
     pub binding_types: HashMap<SymbolId, TypeId>,
     /// How each call expression was resolved.
     pub resolved_calls: HashMap<ModuleNodeId, ResolvedCall>,
+    pub(crate) method_values: HashMap<ModuleNodeId, Vec<MethodKey>>,
+    pub(crate) overload_projections: HashMap<ModuleNodeId, usize>,
     pub(crate) resolved_methods: HashMap<ModuleNodeId, MethodKey>,
     pub(crate) method_aliases: HashMap<SymbolId, Vec<MethodAlias>>,
     pub(crate) overloaded_slots: HashSet<MethodKey>,

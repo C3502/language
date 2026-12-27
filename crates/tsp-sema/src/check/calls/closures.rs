@@ -147,6 +147,11 @@ impl<'a> TypeChecker<'a> {
             }
             return self.is_assignable(actual, pattern);
         }
+        if let Type::OverloadSet(signatures) = self.arena().get(actual).clone() {
+            if let Some(expected) = self.single_callable_type(pattern) {
+                return self.select_value_overload(&signatures, &expected).is_ok();
+            }
+        }
         if matches!(self.arena().get(pattern), Type::Literal(_)) {
             return self.literal_adapts_to(actual, pattern) || self.is_assignable(actual, pattern);
         }

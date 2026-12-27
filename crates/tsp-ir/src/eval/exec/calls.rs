@@ -19,6 +19,9 @@ impl Evaluator<'_> {
             RuntimeValue::Closure { func, captures } => {
                 self.invoke_closure(func, captures, args, RuntimeValue::Undefined)
             }
+            RuntimeValue::BoundMethod { receiver, slots } => {
+                self.invoke_bound(*receiver, slots, args)
+            }
             RuntimeValue::Object(handle) if handle.borrow().class.is_some() => {
                 let Some(class) = handle.borrow().class else {
                     return Err(Signal::Error(EvalError::Trap(
@@ -211,10 +214,35 @@ impl Evaluator<'_> {
             RuntimeValue::Closure { func, captures } => {
                 self.invoke_closure(func, captures, args, RuntimeValue::Undefined)
             }
+            RuntimeValue::BoundMethod { receiver, slots } => {
+                self.invoke_bound(*receiver, slots, args)
+            }
             _ => Err(Signal::Error(EvalError::Trap(
                 "callback is not callable".to_string(),
             ))),
         }
+    }
+
+    fn invoke_bound(
+        &mut self,
+        receiver: RuntimeValue,
+        slots: Vec<String>,
+        args: Vec<RuntimeValue>,
+    ) -> EvalResult<RuntimeValue> {
+        if let [slot] = slots.as_slice() {
+            return self.call_method_value(receiver, slot, args, false);
+        }
+        if let [RuntimeValue::Int(index)] = args.as_slice() {
+            if let Some(slot) = usize::try_from(*index)
+                .ok()
+                .and_then(|index| slots.get(index))
+            {
+                return Ok(RuntimeValue::bound_method(receiver, vec![slot.clone()]));
+            }
+        }
+        Err(Signal::Error(EvalError::Trap(
+            "invalid overload projection".into(),
+        )))
     }
 
     pub(super) fn eval_member_get(
@@ -228,21 +256,30 @@ impl Evaluator<'_> {
         if optional && receiver.is_nullish() {
             return Ok(RuntimeValue::Undefined);
         }
-        if let Some(InternalState::Super { receiver, class }) = receiver.internal_state() {
+        if let Some(InternalState::Super {
+            receiver: this,
+            class,
+        }) = receiver.internal_state()
+        {
             if let Some(class) = class {
                 let getter = format!("get_{member}");
-                if let Some(func) = self.find_method(class, &getter, receiver.is_class_ref(), 0) {
-                    return self.invoke_closure(func, Vec::new(), Vec::new(), receiver);
+                let is_static = this.is_class_ref();
+                if let Some(func) = self.find_method(class, &getter, is_static, 0) {
+                    return self.invoke_closure(func, Vec::new(), Vec::new(), this);
                 }
-                if receiver.is_class_ref() {
-                    return Ok(self
-                        .static_field(class, member)
-                        .unwrap_or(RuntimeValue::Undefined));
+                let field = if is_static {
+                    self.static_field(class, member)
+                } else {
+                    this.get_field(member)
+                };
+                if let Some(value) = field {
+                    return Ok(value);
+                }
+                if self.has_method(class, member, is_static) {
+                    return Ok(RuntimeValue::bound_method(receiver, vec![member.into()]));
                 }
             }
-            return Ok(receiver
-                .get_field(member)
-                .unwrap_or(RuntimeValue::Undefined));
+            return Ok(RuntimeValue::Undefined);
         }
         if let RuntimeValue::Object(handle) = &receiver {
             if receiver.is_class_ref() {
@@ -271,8 +308,12 @@ impl Evaluator<'_> {
             let getter = format!("get_{member}");
             let class = handle.borrow().class;
             if let Some(class) = class {
-                if let Some(func) = self.find_method(class, &getter, false, 0) {
-                    return self.invoke_closure(func, Vec::new(), Vec::new(), receiver.clone());
+                let is_static = receiver.is_class_ref();
+                if let Some(func) = self.find_method(class, &getter, is_static, 0) {
+                    return self.invoke_closure(func, Vec::new(), Vec::new(), receiver);
+                }
+                if self.has_method(class, member, is_static) {
+                    return Ok(RuntimeValue::bound_method(receiver, vec![member.into()]));
                 }
             }
             return Ok(RuntimeValue::Undefined);

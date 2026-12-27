@@ -39,20 +39,48 @@ impl JsEmitter<'_> {
                 optional,
                 args,
             } => self.emit_call_method(object, method, *optional, args),
-            CoreExprKind::New { class, ctor, args } => {
+            CoreExprKind::New {
+                class,
+                ctor,
+                is_super,
+                args,
+            } => {
                 let class_name = self.class_name(*class);
                 let constructor = match ctor {
                     Some(function) => self.function_reference(*function),
                     None => "null".to_string(),
                 };
                 let args_text = self.emit_args(args);
-                format!("__tsp_new({class_name}, {constructor}, [{args_text}])")
+                if *is_super {
+                    let derived = self.current_class_name();
+                    format!("__tsp_super_construct(this, {derived}, [{args_text}], {constructor})")
+                } else {
+                    format!("__tsp_new({class_name}, {constructor}, [{args_text}])")
+                }
             }
             CoreExprKind::MemberGet {
                 object,
                 member,
                 optional,
             } => self.emit_member_get(object, member, *optional),
+            CoreExprKind::MethodGroup {
+                object,
+                slots,
+                optional,
+            } => {
+                let slots = slots
+                    .iter()
+                    .map(|slot| js_string_literal(slot))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if matches!(object.kind, CoreExprKind::Super) {
+                    let class = self.current_class_name();
+                    format!("__tsp_method_group(this, [{slots}], false, {class})")
+                } else {
+                    let receiver = self.emit_expr(object);
+                    format!("__tsp_method_group({receiver}, [{slots}], {optional})")
+                }
+            }
             CoreExprKind::IndexGet {
                 object,
                 index,
@@ -282,10 +310,7 @@ impl JsEmitter<'_> {
         let params = self.emit_params(&function.params);
         let indent_before = self.indent;
         self.indent += 1;
-        let was_constructor = self.current_is_constructor;
-        self.current_is_constructor = false;
         let body = self.capture_lines(|emitter| emitter.emit_stmts(&function.body));
-        self.current_is_constructor = was_constructor;
         self.indent = indent_before;
         self.pop_scope();
 

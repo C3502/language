@@ -60,8 +60,14 @@ pub(super) fn format_expr_into(out: &mut String, expr: &CoreExpr, indent: usize)
             let _ = write!(out, "{}method {method}", if *optional { "?." } else { "." });
             format_args_into(out, args, indent);
         }
-        CoreExprKind::New { class, ctor, args } => {
-            let _ = write!(out, "new class#{}", class.0);
+        CoreExprKind::New {
+            class,
+            ctor,
+            is_super,
+            args,
+        } => {
+            let op = if *is_super { "super" } else { "new" };
+            let _ = write!(out, "{op} class#{}", class.0);
             if let Some(ctor) = ctor {
                 let _ = write!(out, "(ctor fn#{})", ctor.0);
             }
@@ -77,6 +83,19 @@ pub(super) fn format_expr_into(out: &mut String, expr: &CoreExpr, indent: usize)
                 "({}){}{member}",
                 format_expr(object),
                 if *optional { "?." } else { "." }
+            );
+        }
+        CoreExprKind::MethodGroup {
+            object,
+            slots,
+            optional,
+        } => {
+            let _ = write!(
+                out,
+                "({}){}overloads[{}]",
+                format_expr(object),
+                if *optional { "?." } else { "." },
+                slots.join(", ")
             );
         }
         CoreExprKind::IndexGet {

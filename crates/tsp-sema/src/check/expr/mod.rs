@@ -30,7 +30,11 @@ impl<'a> TypeChecker<'a> {
 
     /// Checks `expr` and optionally validates its type against `expected`.
     pub(crate) fn check_expr(&mut self, expr: &Expr, expected: Option<TypeId>) -> TypeId {
+        self.result
+            .overload_projections
+            .remove(&(self.module, expr.id));
         let ty = self.check_expr_kind(expr, expected);
+        let ty = self.contextual_overload_value(expr, ty, expected);
         self.record_expr(expr, ty);
         self.validate_expected(expr, ty, expected);
         ty

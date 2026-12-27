@@ -13,19 +13,18 @@ impl Lowerer<'_> {
     pub(crate) fn lower_expr(&mut self, ctx: &mut FnCtx, expr: &Expr) -> CoreExpr {
         let ty = self.expr_type(ctx.module, expr);
         let span = expr.span;
-        match &expr.kind {
+        let mut lowered = match &expr.kind {
             ExprKind::Literal(literal) => self.lower_literal(literal, ty, &span),
             ExprKind::Ident(ident) => self.lower_ident(ctx, expr, ident, ty, &span),
-            ExprKind::This => CoreExpr {
-                kind: CoreExprKind::This,
-                ty,
-                span,
-            },
-            ExprKind::Super => CoreExpr {
-                kind: CoreExprKind::Super,
-                ty,
-                span,
-            },
+            ExprKind::This | ExprKind::Super => {
+                ctx.uses_receiver = true;
+                let kind = if matches!(expr.kind, ExprKind::This) {
+                    CoreExprKind::This
+                } else {
+                    CoreExprKind::Super
+                };
+                CoreExpr { kind, ty, span }
+            }
             ExprKind::Paren(inner) => {
                 let mut lowered = self.lower_expr(ctx, inner);
                 if lowered.ty == TypeId::UNKNOWN && ty != TypeId::UNKNOWN {
@@ -118,7 +117,7 @@ impl Lowerer<'_> {
                 object,
                 property,
                 optional,
-            } => self.lower_member(ctx, object, property, *optional, ty, &span),
+            } => self.lower_member(ctx, expr, object, property, *optional, ty),
             ExprKind::Index {
                 object,
                 index,
@@ -155,7 +154,11 @@ impl Lowerer<'_> {
             ExprKind::Match(match_expr) => self.lower_match(ctx, match_expr, ty, &span),
             ExprKind::Import(source) => self.lower_import(ctx, source, &span),
             ExprKind::Quote(quote) => self.lower_quote(ctx, quote, ty, span),
+        };
+        if let Some(index) = self.model.overload_projection(ctx.module, expr.id) {
+            lowered = self.project_overload(lowered, index, ty);
         }
+        lowered
     }
 
     /// Rejects a dynamic `import(...)` during Core IR lowering.
@@ -268,4 +271,5 @@ mod calls;
 mod closures;
 mod helpers;
 mod operators;
+mod projections;
 mod values;

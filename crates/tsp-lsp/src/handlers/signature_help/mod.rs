@@ -114,7 +114,7 @@ fn build_response<'a>(
                 ResolvedCall::OperatorProtocol { protocol, method } => {
                     signatures = signatures_for_method(model, lookup.cache, *protocol, method, 0);
                 }
-                ResolvedCall::CallableValue => {}
+                ResolvedCall::OverloadValue { .. } | ResolvedCall::CallableValue => {}
             }
         }
     }
@@ -304,7 +304,7 @@ pub(crate) fn call_parameter_names(
             ResolvedCall::OperatorProtocol { protocol, method } => {
                 signatures = signatures_for_method(model, cache, *protocol, method, 0);
             }
-            ResolvedCall::CallableValue => {}
+            ResolvedCall::OverloadValue { .. } | ResolvedCall::CallableValue => {}
         }
     }
     if signatures.is_empty() {

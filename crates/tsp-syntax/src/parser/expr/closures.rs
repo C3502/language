@@ -56,7 +56,41 @@ impl Parser<'_> {
                 self.restore(checkpoint);
                 return None;
             }
+            // Parameter-list recovery can stop on an inner `)` (e.g. the
+            // parameter list of `(() => 42)`). Only the matching outer `)`
+            // can introduce this speculative arrow's return type or `=>`.
+            let mut depth = 0;
+            let close = self.tokens[self.pos..]
+                .iter()
+                .position(|token| {
+                    match token.kind {
+                        TokenKind::LeftParen => depth += 1,
+                        TokenKind::RightParen => {
+                            depth -= 1;
+                            return depth == 0;
+                        }
+                        _ => {}
+                    }
+                    false
+                })
+                .map(|offset| self.pos + offset);
+            let Some(after_close) = close.map(|close| close + 1) else {
+                self.restore(checkpoint);
+                return None;
+            };
+            if !self
+                .tokens
+                .get(after_close)
+                .is_some_and(|token| matches!(token.kind, TokenKind::Arrow | TokenKind::Colon))
+            {
+                self.restore(checkpoint);
+                return None;
+            }
             let params = self.parse_parameter_list();
+            if self.pos != after_close {
+                self.restore(checkpoint);
+                return None;
+            }
             let return_type = if self.at(TokenKind::Colon) {
                 self.bump();
                 Some(Box::new(self.parse_type()))

@@ -52,10 +52,10 @@ impl CEmitter<'_> {
         captures: &[tsp_ir::LocalId],
         dest: usize,
     ) {
-        let count = captures.len();
+        let target = self.program.function(func);
+        let capture_receiver = target.is_some_and(|function| function.lexical_receiver.is_some());
+        let count = captures.len() + usize::from(capture_receiver);
         let base = self.alloc_temps(count);
-        let program = self.program;
-        let target = program.function(func);
         for (index, capture) in captures.iter().enumerate() {
             let mutable = target
                 .and_then(|function| function.captures.get(index))
@@ -67,6 +67,10 @@ impl CEmitter<'_> {
                 let value = self.local_get_expr(*capture);
                 self.line(&format!("slots[{}] = {value};", base + index));
             }
+        }
+        if capture_receiver {
+            let receiver = self.current_self_expr();
+            self.line(&format!("slots[{}] = {receiver};", base + captures.len()));
         }
         let pointer = args_pointer(count, base);
         let name = self.func_c_name(func);

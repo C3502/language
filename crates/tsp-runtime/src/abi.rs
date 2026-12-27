@@ -221,6 +221,7 @@ pub struct TspBoundMethod {
     pub receiver: TspValue,
     pub name: *const std::ffi::c_char,
     pub start_meta: *const TspClassMeta,
+    pub overloads: *const *const std::ffi::c_char,
 }
 
 #[repr(C)]

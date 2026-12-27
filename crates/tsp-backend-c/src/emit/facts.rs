@@ -2,15 +2,15 @@
 
 use std::collections::HashSet;
 use tsp_ir::{
-    ClassId, CoreExpr, CoreExprKind, CoreFunction, CoreProgram, CoreStmt, CoreTarget, FuncId,
-    GlobalId, LocalId,
+    CoreExpr, CoreExprKind, CoreFunction, CoreProgram, CoreStmt, CoreTarget, FuncId, GlobalId,
+    LocalId,
 };
 
 pub(super) trait FactVisitor {
     fn on_local(&mut self, _local: LocalId) {}
     fn on_closure(&mut self, _func: FuncId, _captures: &[LocalId]) {}
     fn on_global_assign(&mut self, _global: GlobalId) {}
-    fn on_new(&mut self, _class: ClassId) {}
+    fn on_super_call(&mut self) {}
 }
 
 pub(super) fn visit_stmts<V: FactVisitor + ?Sized>(stmts: &[CoreStmt], visitor: &mut V) {
@@ -109,13 +109,17 @@ pub(super) fn visit_expr<V: FactVisitor + ?Sized>(expr: &CoreExpr, visitor: &mut
                 visit_expr(arg, visitor);
             }
         }
-        CoreExprKind::New { class, args, .. } => {
-            visitor.on_new(*class);
+        CoreExprKind::New { is_super, args, .. } => {
+            if *is_super {
+                visitor.on_super_call();
+            }
             for arg in args {
                 visit_expr(arg, visitor);
             }
         }
-        CoreExprKind::MemberGet { object, .. } => visit_expr(object, visitor),
+        CoreExprKind::MethodGroup { object, .. } | CoreExprKind::MemberGet { object, .. } => {
+            visit_expr(object, visitor)
+        }
         CoreExprKind::IndexGet { object, index, .. } => {
             visit_expr(object, visitor);
             visit_expr(index, visitor);
@@ -185,40 +189,19 @@ pub(crate) fn collect_make_closures_in_expr(expr: &CoreExpr, found: &mut HashSet
     visit_expr(expr, &mut ClosureCollector { found });
 }
 
-struct SuperCallCollector<'a> {
-    program: &'a CoreProgram,
-    current_class: ClassId,
-    found: bool,
-}
+#[derive(Default)]
+struct SuperCallCollector(bool);
 
-impl FactVisitor for SuperCallCollector<'_> {
-    fn on_new(&mut self, class: ClassId) {
-        let mut base = self
-            .program
-            .class(self.current_class)
-            .and_then(|meta| meta.base);
-        while let Some(candidate) = base {
-            if candidate == class {
-                self.found = true;
-                return;
-            }
-            base = self.program.class(candidate).and_then(|meta| meta.base);
-        }
+impl FactVisitor for SuperCallCollector {
+    fn on_super_call(&mut self) {
+        self.0 = true;
     }
 }
 
-pub(super) fn constructor_calls_super(
-    program: &CoreProgram,
-    class: ClassId,
-    func: &CoreFunction,
-) -> bool {
-    let mut collector = SuperCallCollector {
-        program,
-        current_class: class,
-        found: false,
-    };
+pub(super) fn constructor_calls_super(func: &CoreFunction) -> bool {
+    let mut collector = SuperCallCollector::default();
     visit_stmts(&func.body, &mut collector);
-    collector.found
+    collector.0
 }
 
 pub(super) struct LocalCollector<'a> {

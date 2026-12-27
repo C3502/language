@@ -69,6 +69,14 @@ fn equivalent(arena: &TypeArena, a: TypeId, b: TypeId, depth: u32) -> bool {
         (Type::Union(l), Type::Union(r)) | (Type::Intersection(l), Type::Intersection(r)) => {
             unordered(arena, l, r, next)
         }
+        // Overload order is part of the projection ABI. Structurally equal
+        // signatures can share an index only when they occupy the same slot.
+        (Type::OverloadSet(l), Type::OverloadSet(r)) => {
+            l.len() == r.len()
+                && l.iter()
+                    .zip(r)
+                    .all(|(l, r)| equivalent(arena, *l, *r, next))
+        }
         (Type::Callable(l), Type::Callable(r)) => {
             l.is_constructor == r.is_constructor
                 && l.is_async == r.is_async

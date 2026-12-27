@@ -3,6 +3,7 @@
 //! Input: the active lowering state and surface AST nodes.
 //! Output: typed Core IR expressions or statements for this responsibility.
 
+use super::projections::ValueCall;
 use crate::lower::prelude::*;
 use crate::lower::{FnCtx, Lowerer};
 
@@ -72,12 +73,13 @@ impl Lowerer<'_> {
     pub(crate) fn lower_member(
         &mut self,
         ctx: &mut FnCtx,
+        expr: &Expr,
         object: &Expr,
         property: &Ident,
         optional: bool,
         ty: TypeId,
-        span: &Span,
     ) -> CoreExpr {
+        let span = &expr.span;
         if let Some(symbol) = self.enum_symbol_of_expr(ctx, object) {
             if let Some(enum_id) = self.enum_ids.get(&symbol).copied() {
                 if let Some(variant) = self.enum_variant_position(enum_id, &property.name) {
@@ -93,13 +95,42 @@ impl Lowerer<'_> {
                 }
             }
         }
+        if let Some(symbol) = self.namespace_member(ctx, object, property) {
+            let value = CoreExpr {
+                kind: self.resolve_symbol_value(ctx, symbol, &property.name, ty),
+                ty,
+                span: *span,
+            };
+            if self.enum_symbol_of_namespace(ctx, object).is_some() {
+                return value;
+            }
+            let receiver = self.lower_expr(ctx, object);
+            return self.with_receiver(ctx, receiver, optional, value);
+        }
         let object_expr = self.lower_expr(ctx, object);
-        CoreExpr {
-            kind: CoreExprKind::MemberGet {
+        let keys = self.model.method_value_slots(ctx.module, expr.id);
+        let mut slots: Vec<_> = keys
+            .iter()
+            .map(|key| {
+                self.dispatch_slot_for(key)
+                    .unwrap_or_else(|| key.name.clone())
+            })
+            .collect();
+        let kind = if slots.len() > 1 {
+            CoreExprKind::MethodGroup {
                 object: Box::new(object_expr),
-                member: property.name.clone(),
+                slots,
                 optional,
-            },
+            }
+        } else {
+            CoreExprKind::MemberGet {
+                object: Box::new(object_expr),
+                member: slots.pop().unwrap_or_else(|| property.name.clone()),
+                optional,
+            }
+        };
+        CoreExpr {
+            kind,
             ty,
             span: *span,
         }
@@ -182,10 +213,15 @@ impl Lowerer<'_> {
                             .ctor_funcs
                             .get(&(class_symbol, overload_index))
                             .copied();
+                        let mut target = callee;
+                        while let ExprKind::Paren(inner) = &target.kind {
+                            target = inner;
+                        }
                         return CoreExpr {
                             kind: CoreExprKind::New {
                                 class: class_id,
                                 ctor,
+                                is_super: matches!(target.kind, ExprKind::Super),
                                 args: core_args,
                             },
                             ty,
@@ -220,6 +256,20 @@ impl Lowerer<'_> {
                         ty,
                         span: *span,
                     };
+                }
+                ResolvedCall::OverloadValue { index } => {
+                    let value = self.lower_expr(ctx, callee);
+                    return self.call_value(
+                        ctx,
+                        ValueCall {
+                            value,
+                            projection: Some(index),
+                            optional: is_optional || optional_member(callee),
+                            args: core_args,
+                            ty,
+                            span: *span,
+                        },
+                    );
                 }
                 ResolvedCall::CallableValue => {}
             }
@@ -259,6 +309,20 @@ impl Lowerer<'_> {
                 property,
                 optional,
             } => {
+                if self.namespace_member(ctx, object, property).is_some() {
+                    let value = self.lower_expr(ctx, callee);
+                    return self.call_value(
+                        ctx,
+                        ValueCall {
+                            value,
+                            projection: None,
+                            optional: *optional || is_optional,
+                            args,
+                            ty,
+                            span: *span,
+                        },
+                    );
+                }
                 let object_expr = self.lower_expr(ctx, object);
                 CoreExpr {
                     kind: CoreExprKind::CallMethod {
@@ -279,6 +343,7 @@ impl Lowerer<'_> {
                             kind: CoreExprKind::New {
                                 class: class_id,
                                 ctor,
+                                is_super: false,
                                 args,
                             },
                             ty,
@@ -440,5 +505,13 @@ impl Lowerer<'_> {
             }
             _ => None,
         }
+    }
+}
+
+fn optional_member(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Paren(inner) => optional_member(inner),
+        ExprKind::Member { optional, .. } | ExprKind::Index { optional, .. } => *optional,
+        _ => false,
     }
 }

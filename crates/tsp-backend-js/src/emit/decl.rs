@@ -76,11 +76,9 @@ pub(crate) fn emit_constructors(emitter: &mut JsEmitter<'_>) {
             let Some(function) = program.function(constructor) else {
                 continue;
             };
-            emitter.current_is_constructor = true;
             emit_free_function(emitter, function, Some(class.id));
-            emitter.current_is_constructor = false;
             let name = emitter.function_reference(constructor);
-            if constructor_calls_super(program, class.id, &function.body) {
+            if constructor_calls_super(&function.body) {
                 emitter.line(&format!("{name}.__tsp_calls_super = true;"));
             }
             let required = function

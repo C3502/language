@@ -7,6 +7,7 @@ use tsp_diagnostics::Span;
 use tsp_syntax::ast::*;
 
 use super::TypeChecker;
+use crate::{symbol::SymbolId, ModuleId, ModuleNodeId};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct FieldState<'a> {
@@ -77,7 +78,7 @@ impl<'a> Flow<'a> {
     }
 }
 
-struct ConstructorFlow<'a> {
+struct ConstructorFlow<'a, 'sema> {
     required: HashSet<&'a str>,
     early_reads: HashSet<(&'a str, Span)>,
     readonly: HashSet<&'a str>,
@@ -86,6 +87,12 @@ struct ConstructorFlow<'a> {
     accessors: HashSet<&'a str>,
     active_methods: HashSet<&'a str>,
     call_span: Option<Span>,
+    in_closure: bool,
+    deferred: Option<HashSet<&'a str>>,
+    closures: HashMap<SymbolId, HashSet<&'a str>>,
+    module: ModuleId,
+    declarations: &'sema HashMap<Span, SymbolId>,
+    references: &'sema HashMap<ModuleNodeId, SymbolId>,
 }
 
 impl TypeChecker<'_> {
@@ -200,6 +207,12 @@ impl TypeChecker<'_> {
             accessors,
             active_methods: HashSet::new(),
             call_span: None,
+            in_closure: false,
+            deferred: None,
+            closures: HashMap::new(),
+            module: self.module,
+            declarations: &self.span_symbols,
+            references: &self.analysis.value_refs,
         };
         let mut constructors = class
             .members
@@ -240,6 +253,8 @@ impl TypeChecker<'_> {
             }
             exits.merge(checker.block(body, fields));
         }
+        let mut repeated_writes: Vec<_> = checker.repeated_writes.into_iter().collect();
+        let mut reads: Vec<_> = checker.early_reads.into_iter().collect();
         exits.redirect(Exit::Return, Exit::Next);
         if let Some(assigned) = exits.0.get(&Exit::Next) {
             for field in required {
@@ -248,7 +263,6 @@ impl TypeChecker<'_> {
                 }
             }
         }
-        let mut repeated_writes: Vec<_> = checker.repeated_writes.into_iter().collect();
         repeated_writes.sort_unstable_by_key(|(_, span)| span.start);
         for (name, span) in repeated_writes {
             self.error(
@@ -257,7 +271,6 @@ impl TypeChecker<'_> {
                 span,
             );
         }
-        let mut reads: Vec<_> = checker.early_reads.into_iter().collect();
         reads.sort_unstable_by_key(|(_, span)| span.start);
         for (name, span) in reads {
             self.error(
@@ -269,7 +282,7 @@ impl TypeChecker<'_> {
     }
 }
 
-impl<'a> ConstructorFlow<'a> {
+impl<'a> ConstructorFlow<'a, '_> {
     fn block(&mut self, block: &'a BlockStmt, fields: FieldState<'a>) -> Flow<'a> {
         block
             .statements
@@ -279,11 +292,57 @@ impl<'a> ConstructorFlow<'a> {
             })
     }
 
+    /// Check a directly escaping closure at its creation site. A closure kept
+    /// in a local is summarized instead and checked at each later use of that
+    /// binding, so deferring invocation until after initialization is valid.
+    fn check_closure(&mut self, check: impl FnOnce(&mut Self)) {
+        let old = std::mem::replace(&mut self.in_closure, true);
+        check(self);
+        self.in_closure = old;
+    }
+
+    fn closure_variable(&mut self, var: &'a VariableStmt, fields: FieldState<'a>) -> Flow<'a> {
+        // Only direct, immutable local bindings can defer the check. Every
+        // reference to one of these locals may invoke it or expose it to code
+        // that can. Other forms are checked at the closure creation site.
+        if !self.in_closure && var.kind == VariableKind::Const {
+            if let (
+                BindingPattern::Ident {
+                    name,
+                    is_mutable: false,
+                    ..
+                },
+                Some(default),
+            ) = (&var.pattern, var.default.as_deref())
+            {
+                if let Some(&symbol) = self.declarations.get(&name.span) {
+                    if matches!(unparen(default).kind, ExprKind::ArrowFunction(_)) {
+                        self.deferred = Some(HashSet::new());
+                        self.expr(default, FieldState::default());
+                        let reads = self.deferred.take().unwrap_or_default();
+                        self.closures.insert(symbol, reads);
+                        return Flow::next(fields);
+                    }
+                }
+            }
+        }
+        self.maybe_expr(var.default.as_deref(), fields)
+    }
+
+    fn record_read(&mut self, field: &'a str, span: Span) {
+        if let Some(summary) = &mut self.deferred {
+            summary.insert(field);
+        } else {
+            self.early_reads
+                .insert((field, self.call_span.unwrap_or(span)));
+        }
+    }
+
     fn stmt(&mut self, stmt: &'a Statement, fields: FieldState<'a>) -> Flow<'a> {
         match &stmt.kind {
             StmtKind::Block(block) => self.block(block, fields),
             StmtKind::Expr { expr, .. } => self.expr(expr, fields),
-            StmtKind::Variable(var) => self.maybe_expr(var.default.as_deref(), fields),
+            StmtKind::Variable(var) => self.closure_variable(var, fields),
             StmtKind::If(branch) => self.expr(&branch.condition, fields).then(|fields| {
                 let mut out = Flow::default();
                 if boolean(&branch.condition) != Some(false) {
@@ -568,11 +627,13 @@ impl<'a> ConstructorFlow<'a> {
     }
 
     fn escape(&mut self, fields: &FieldState<'a>, span: Span) {
-        self.early_reads.extend(
-            self.required
-                .difference(&fields.assigned)
-                .map(|field| (*field, self.call_span.unwrap_or(span))),
-        );
+        let missing = self.required.difference(&fields.assigned).copied();
+        if let Some(summary) = &mut self.deferred {
+            summary.extend(missing);
+        } else {
+            let span = self.call_span.unwrap_or(span);
+            self.early_reads.extend(missing.map(|field| (field, span)));
+        }
     }
 
     fn call_this(&mut self, member: &'a str, fields: FieldState<'a>, span: Span) -> Flow<'a> {
@@ -636,15 +697,21 @@ impl<'a> ConstructorFlow<'a> {
             ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
                 if let Some(field) = self.field(expr) {
                     if self.required.contains(field) && !fields.assigned.contains(field) {
-                        self.early_reads
-                            .insert((field, self.call_span.unwrap_or(expr.span)));
+                        self.record_read(field, expr.span);
                     }
                 }
                 let receiver = if matches!(unparen(object).kind, ExprKind::This) {
-                    if let ExprKind::Member { property, .. } = &expr.kind {
-                        if self.accessors.contains(property.name.as_str()) {
+                    match &expr.kind {
+                        ExprKind::Member { property, .. }
+                            if self.accessors.contains(property.name.as_str())
+                                || (self.in_closure && self.field(expr).is_none()) =>
+                        {
                             self.escape(&fields, expr.span);
                         }
+                        ExprKind::Index { .. } if self.in_closure && self.field(expr).is_none() => {
+                            self.escape(&fields, expr.span);
+                        }
+                        _ => {}
                     }
                     Flow::next(fields)
                 } else {
@@ -717,6 +784,7 @@ impl<'a> ConstructorFlow<'a> {
                 callee,
                 args,
                 is_optional,
+                trailing_closure,
                 ..
             } => {
                 let this_member = match &unparen(callee).kind {
@@ -732,6 +800,12 @@ impl<'a> ConstructorFlow<'a> {
                     let mut out = args.iter().fold(Flow::next(fields.clone()), |out, arg| {
                         out.then(|fields| self.expr(&arg.expr, fields))
                     });
+                    if let Some(block) = trailing_closure {
+                        out = out.then(|fields| {
+                            self.check_closure(|this| { this.block(block, fields.clone()); });
+                            Flow::next(fields)
+                        });
+                    }
                     out.possible_exit(Exit::Trap);
                     if let Some(member) = this_member {
                         out = out.then(|fields| self.call_this(member, fields, expr.span));
@@ -809,11 +883,45 @@ impl<'a> ConstructorFlow<'a> {
                 self.escape(&fields, expr.span);
                 Flow::next(fields)
             }
+            ExprKind::ArrowFunction(arrow) => {
+                self.check_closure(|this| {
+                    if let ArrowFnParams::List { params, .. } = &arrow.params {
+                        for param in params {
+                            this.maybe_expr(param.default.as_ref(), fields.clone());
+                        }
+                    }
+                    match &arrow.body {
+                        ArrowBody::Expr(body) => this.expr(body, fields.clone()),
+                        ArrowBody::Block(body) => this.block(body, fields.clone()),
+                    };
+                });
+                Flow::next(fields)
+            }
+            ExprKind::Super if self.in_closure => {
+                self.escape(&fields, expr.span);
+                Flow::next(fields)
+            }
+            ExprKind::Ident(_) => {
+                if let Some(reads) = self
+                    .references
+                    .get(&(self.module, expr.id))
+                    .and_then(|symbol| self.closures.get(symbol))
+                {
+                    let missing = reads.difference(&fields.assigned).copied();
+                    if let Some(summary) = &mut self.deferred {
+                        summary.extend(missing);
+                    } else {
+                        let span = self.call_span.unwrap_or(expr.span);
+                        self.early_reads.extend(missing.map(|field| (field, span)));
+                    }
+                }
+                Flow::next(fields)
+            }
+            // Ordinary functions and generator expressions have no lexical
+            // class context. Their bodies are checked separately by sema.
             ExprKind::Literal(_)
-            | ExprKind::Ident(_)
             | ExprKind::Super
             | ExprKind::Import(_)
-            | ExprKind::ArrowFunction(_)
             | ExprKind::GeneratorFunction(_)
             | ExprKind::Yield { .. } => Flow::next(fields),
         }

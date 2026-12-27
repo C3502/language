@@ -194,14 +194,26 @@ impl<'a> TypeChecker<'a> {
 
     pub(crate) fn function_value_type(&mut self, symbol: SymbolId) -> TypeId {
         let info = self.analysis.symbols.symbol(symbol).clone();
-        let Some(node) = info.overloads.first().copied() else {
-            return TypeId::UNKNOWN;
-        };
-        let Some(DeclRef::Function(function)) = self.decls.get(&(info.module, node)).copied()
-        else {
-            return TypeId::UNKNOWN;
-        };
-        let function = function.clone();
+        let signatures: Vec<_> = info
+            .overloads
+            .iter()
+            .filter_map(|&node| {
+                let DeclRef::Function(function) = self.decls.get(&(info.module, node)).copied()?
+                else {
+                    return None;
+                };
+                Some(self.function_signature_type(symbol, info.module, function))
+            })
+            .collect();
+        self.overload_value_type(signatures)
+    }
+
+    fn function_signature_type(
+        &mut self,
+        symbol: SymbolId,
+        module: crate::ModuleId,
+        function: &tsp_syntax::ast::FunctionDeclaration,
+    ) -> TypeId {
         let base_scope = self.symbol_binding_scope(symbol);
         let scope = self.type_scope_for_params(&function.type_params, base_scope);
         let env = crate::ty::TypeEnv::new(scope);
@@ -242,7 +254,7 @@ impl<'a> TypeChecker<'a> {
         if function.is_generator {
             return_type = self
                 .generator_return_types
-                .get(&(info.module, function.span))
+                .get(&(module, function.span))
                 .copied()
                 .or_else(|| {
                     function

@@ -123,6 +123,7 @@ fn nominal_symbol(model: &SemanticModel, ty: TypeId, depth: u32) -> Option<Symbo
         | Type::Undefined
         | Type::This
         | Type::Literal(_)
-        | Type::Tuple { .. } => None,
+        | Type::Tuple { .. }
+        | Type::OverloadSet(_) => None,
     }
 }

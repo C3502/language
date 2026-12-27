@@ -128,7 +128,9 @@ impl AssignmentScan<'_> {
                     self.expr(arg, aliases);
                 }
             }
-            CoreExprKind::MemberGet { object, .. } => self.expr(object, aliases),
+            CoreExprKind::MethodGroup { object, .. } | CoreExprKind::MemberGet { object, .. } => {
+                self.expr(object, aliases)
+            }
             CoreExprKind::IndexGet { object, index, .. } => {
                 self.expr(object, aliases);
                 self.expr(index, aliases);

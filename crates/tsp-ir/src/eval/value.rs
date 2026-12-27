@@ -170,6 +170,13 @@ pub enum RuntimeValue {
         /// Captured values in declaration order.
         captures: Vec<RuntimeValue>,
     },
+    /// A bound method or ordered overload set carrying its receiver.
+    BoundMethod {
+        /// Receiver used for virtual dispatch.
+        receiver: Box<RuntimeValue>,
+        /// Exact dispatch slots in semantic overload order.
+        slots: Vec<String>,
+    },
     /// Fulfilled promise value.
     PromiseResolved(Box<RuntimeValue>),
     /// Rejected promise value.
@@ -197,6 +204,13 @@ impl RuntimeValue {
         match self {
             Self::Array(items) | Self::Tuple(items) => Some(Rc::clone(items)),
             _ => None,
+        }
+    }
+
+    pub(crate) fn bound_method(receiver: Self, slots: Vec<String>) -> Self {
+        Self::BoundMethod {
+            receiver: Box::new(receiver),
+            slots,
         }
     }
 
@@ -359,7 +373,7 @@ impl RuntimeValue {
             Self::Tuple(_) => "Tuple",
             Self::Enum { .. } => "Enum",
             Self::Object(_) => "Object",
-            Self::Closure { .. } => "Closure",
+            Self::Closure { .. } | Self::BoundMethod { .. } => "Closure",
             Self::PromiseResolved(_) => "Promise",
             Self::PromiseRejected(_) => "Promise",
         }
@@ -392,7 +406,7 @@ impl RuntimeValue {
                     format!("[object {:?}]", object.borrow().class)
                 }
             }
-            Self::Closure { .. } => "[closure]".to_string(),
+            Self::Closure { .. } | Self::BoundMethod { .. } => "[closure]".to_string(),
             Self::PromiseResolved(_) => "[Promise resolved]".to_string(),
             Self::PromiseRejected(_) => "[Promise rejected]".to_string(),
         }
@@ -452,6 +466,16 @@ impl RuntimeValue {
                     && a_captures.len() == b_captures.len()
                     && a_captures.iter().zip(b_captures).all(|(x, y)| x.equals(y))
             }
+            (
+                Self::BoundMethod {
+                    receiver: a,
+                    slots: a_slots,
+                },
+                Self::BoundMethod {
+                    receiver: b,
+                    slots: b_slots,
+                },
+            ) => a_slots == b_slots && a.equals(b),
             (Self::PromiseResolved(a), Self::PromiseResolved(b))
             | (Self::PromiseRejected(a), Self::PromiseRejected(b)) => a.equals(b),
             _ => false,

@@ -60,10 +60,10 @@ function __tsp_new(Class, constructor, args) {
   return self;
 }
 
-function __tsp_super_construct(self, DerivedClass, args) {
+function __tsp_super_construct(self, DerivedClass, args, selected = null) {
   const Base = Object.getPrototypeOf(DerivedClass);
   if (Base && Base.__tsp_is_class === true) {
-    const constructor = __tsp_select_constructor(Base, args);
+    const constructor = selected ?? __tsp_select_constructor(Base, args);
     if (constructor) {
       __tsp_invoke_constructor(Base, self, constructor, args);
     } else {

@@ -57,8 +57,7 @@ impl Lowerer<'_> {
                 } => {
                     if let Some(expr) = default {
                         let mut ctx = FnCtx::new(module, Some(class_id));
-                        let mut frame_ctx = FnCtx::new(module, Some(class_id));
-                        std::mem::swap(&mut ctx, &mut frame_ctx);
+                        ctx.is_static = *is_static;
                         let lowered = self.lower_expr(&mut ctx, expr);
                         if let Some(core) = self.program.classes.get_mut(class_id.0 as usize) {
                             if let Some(field) = core.fields.iter_mut().find(|field| {
@@ -97,6 +96,7 @@ impl Lowerer<'_> {
                         continue;
                     };
                     let mut ctx = FnCtx::new(module, Some(class_id));
+                    ctx.is_static = *is_static;
                     ctx.func = Some(func_id);
                     let (core_params, mut prologue) = self.lower_params(&mut ctx, params);
                     let dispatch = core_params
@@ -146,6 +146,7 @@ impl Lowerer<'_> {
                         continue;
                     };
                     let mut ctx = FnCtx::new(module, Some(class_id));
+                    ctx.is_static = *is_static;
                     ctx.func = Some(func_id);
                     if let Some(body) = body {
                         let body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
@@ -155,6 +156,7 @@ impl Lowerer<'_> {
                     let _ = (is_static, span);
                 }
                 ClassMember::Setter {
+                    is_static,
                     name: setter_name,
                     body,
                     param,
@@ -172,6 +174,7 @@ impl Lowerer<'_> {
                         continue;
                     };
                     let mut ctx = FnCtx::new(module, Some(class_id));
+                    ctx.is_static = *is_static;
                     ctx.func = Some(func_id);
                     let (core_params, mut prologue) =
                         self.lower_params(&mut ctx, std::slice::from_ref(param.as_ref()));
@@ -202,8 +205,7 @@ impl Lowerer<'_> {
                         None => Vec::new(),
                     };
                     if !assignments.is_empty() {
-                        let insert_at =
-                            super_call_insert_index(&self.program, class_id, &body_stmts);
+                        let insert_at = super_call_insert_index(&body_stmts);
                         let tail = body_stmts.split_off(insert_at);
                         body_stmts.extend(assignments);
                         body_stmts.extend(tail);
@@ -216,6 +218,7 @@ impl Lowerer<'_> {
                 }
                 ClassMember::StaticBlock { body, span } => {
                     let mut ctx = FnCtx::new(module, Some(class_id));
+                    ctx.is_static = true;
                     let block = self.lower_block(&mut ctx, body, TailMode::Discard);
                     if let Some(core) = self.program.classes.get_mut(class_id.0 as usize) {
                         if static_block_index < core.static_blocks.len() {
@@ -365,31 +368,9 @@ impl Lowerer<'_> {
     }
 }
 
-/// Returns the index at which constructor field assignments should be
-/// inserted: right after the `super(...)` statement when present (the IR
-/// lowers `super` to a `New` of an ancestor class), otherwise at the start of
-/// the constructor body.
-fn super_call_insert_index(program: &CoreProgram, class_id: ClassId, stmts: &[CoreStmt]) -> usize {
-    for (index, stmt) in stmts.iter().enumerate() {
-        if let CoreStmt::Expr(expr) = stmt {
-            if let CoreExprKind::New { class, .. } = &expr.kind {
-                if is_ancestor_class(program, class_id, *class) {
-                    return index + 1;
-                }
-            }
-        }
-    }
-
-    0
-}
-
-fn is_ancestor_class(program: &CoreProgram, class_id: ClassId, candidate: ClassId) -> bool {
-    let mut base = program.class(class_id).and_then(|class| class.base);
-    while let Some(current) = base {
-        if current == candidate {
-            return true;
-        }
-        base = program.class(current).and_then(|class| class.base);
-    }
-    false
+/// Parameter properties are initialized after the explicit base constructor call.
+fn super_call_insert_index(stmts: &[CoreStmt]) -> usize {
+    stmts.iter().position(|stmt| {
+        matches!(stmt, CoreStmt::Expr(expr) if matches!(expr.kind, CoreExprKind::New { is_super: true, .. }))
+    }).map_or(0, |index| index + 1)
 }

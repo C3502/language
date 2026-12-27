@@ -44,15 +44,42 @@ impl Evaluator<'_> {
                 optional,
                 args,
             } => self.eval_call_method(frame, object, method, *optional, args),
-            CoreExprKind::New { class, ctor, args } => {
+            CoreExprKind::New {
+                class,
+                ctor,
+                is_super,
+                args,
+            } => {
                 let values = self.eval_args(frame, args)?;
-                self.construct(*class, *ctor, values).map_err(Signal::Error)
+                if *is_super {
+                    self.invoke_constructor(*class, *ctor, values, &frame.this)
+                        .map_err(Signal::Error)?;
+                    Ok(RuntimeValue::Undefined)
+                } else {
+                    self.construct(*class, *ctor, values).map_err(Signal::Error)
+                }
             }
             CoreExprKind::MemberGet {
                 object,
                 member,
                 optional,
             } => self.eval_member_get(frame, object, member, *optional),
+            CoreExprKind::MethodGroup {
+                object,
+                slots,
+                optional,
+            } => {
+                let receiver = self.eval_expr(frame, object)?;
+                if receiver.is_nullish() {
+                    if *optional {
+                        return Ok(RuntimeValue::Undefined);
+                    }
+                    return Err(Signal::Error(EvalError::Trap(
+                        "cannot bind a method of null or undefined".into(),
+                    )));
+                }
+                Ok(RuntimeValue::bound_method(receiver, slots.clone()))
+            }
             CoreExprKind::IndexGet {
                 object,
                 index,
@@ -68,6 +95,13 @@ impl Evaluator<'_> {
                 let mut values = Vec::with_capacity(captures.len());
                 for capture in captures {
                     values.push(frame.get_local(*capture).map_err(Signal::Error)?);
+                }
+                if self
+                    .program
+                    .function(*func)
+                    .is_some_and(|function| function.lexical_receiver.is_some())
+                {
+                    values.push(frame.this.clone());
                 }
                 Ok(RuntimeValue::Closure {
                     func: *func,

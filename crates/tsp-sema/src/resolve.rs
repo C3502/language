@@ -215,19 +215,32 @@ impl Resolver<'_> {
 
     pub(crate) fn resolve_block(&mut self, block: &BlockStmt, parent: ScopeId) {
         let scope = self.symbols.add_scope(Some(parent), ScopeKind::Block);
-        for statement in &block.statements {
-            declare_block_statement(
-                self.symbols,
-                self.diagnostics,
-                self.module,
-                scope,
-                statement,
-                &mut self.span_refs,
-            );
+        // Function and type declarations are hoisted; local variables enter
+        // scope at their declaration, including within their own initializer.
+        for statement in block
+            .statements
+            .iter()
+            .filter(|stmt| !matches!(stmt.kind, StmtKind::Variable(_)))
+        {
+            self.declare_block_binding(statement, scope);
         }
         for statement in &block.statements {
+            if matches!(statement.kind, StmtKind::Variable(_)) {
+                self.declare_block_binding(statement, scope);
+            }
             self.resolve_statement(statement, scope);
         }
+    }
+
+    fn declare_block_binding(&mut self, statement: &Statement, scope: ScopeId) {
+        declare_block_statement(
+            self.symbols,
+            self.diagnostics,
+            self.module,
+            scope,
+            statement,
+            &mut self.span_refs,
+        );
     }
 
     fn resolve_for(&mut self, for_stmt: &ForStmt, statement: NodeId, scope: ScopeId) {

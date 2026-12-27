@@ -179,6 +179,49 @@ impl CEmitter<'_> {
         }
     }
 
+    pub(super) fn emit_method_group(
+        &mut self,
+        object: &CoreExpr,
+        slots: &[String],
+        optional: bool,
+        dest: usize,
+    ) {
+        let table = self.alloc_temp();
+        let slots = slots
+            .iter()
+            .map(|slot| c_string_literal(slot))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.line(&format!(
+            "static const char *const overloads_{table}[] = {{ {slots}, NULL }};"
+        ));
+        let (receiver, base) = if matches!(object.kind, CoreExprKind::Super) {
+            let Some(base) = self.super_base() else {
+                self.line(&format!("slots[{dest}] = tsp_undefined();"));
+                return;
+            };
+            if self.current_is_static {
+                (format!("tsp_class_values[{}]", base.0), "NULL".into())
+            } else {
+                (
+                    self.current_self_expr(),
+                    format!("&tsp_class_meta_{}", base.0),
+                )
+            }
+        } else {
+            let temp = self.alloc_temp();
+            self.emit_expr(object, temp);
+            (format!("slots[{temp}]"), "NULL".into())
+        };
+        let group = format!("tsp_get_method_group({receiver}, {base}, overloads_{table})");
+        let value = if optional {
+            format!("tsp_is_nullish({receiver}) ? tsp_undefined() : {group}")
+        } else {
+            group
+        };
+        self.line(&format!("slots[{dest}] = {value};"));
+    }
+
     pub(super) fn emit_index_get(
         &mut self,
         object: &CoreExpr,

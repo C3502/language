@@ -245,12 +245,23 @@ pub struct CoreFunction {
     pub params: Vec<CoreParam>,
     /// Lexical captures supplied when a closure is constructed.
     pub captures: Vec<CoreCapture>,
+    /// If present, the closure also captures the enclosing receiver.
+    pub lexical_receiver: Option<CoreLexicalReceiver>,
     /// Desugared body statements.
     pub body: Vec<CoreStmt>,
     /// Declared or inferred return type.
     pub return_type: TypeId,
     /// Source span of the declaration or expression.
     pub span: Span,
+}
+
+/// Class context captured by an arrow or trailing closure that uses `this` or `super`.
+#[derive(Clone, Copy, Debug)]
+pub struct CoreLexicalReceiver {
+    /// Lexical class, used to resolve `super` independently of the dynamic receiver.
+    pub class: ClassId,
+    /// Whether the captured receiver is a class object rather than an instance.
+    pub is_static: bool,
 }
 
 /// One lowered class field.

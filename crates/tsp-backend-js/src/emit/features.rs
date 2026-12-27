@@ -47,6 +47,7 @@ impl RuntimeFeatures {
                 CoreExprKind::New { .. } | CoreExprKind::ClassRef(_) => features.require(Classes),
                 CoreExprKind::Yield { delegate: true, .. } => features.require(Iterators),
                 CoreExprKind::CallMethod { object, .. }
+                | CoreExprKind::MethodGroup { object, .. }
                 | CoreExprKind::MemberGet { object, .. }
                     if !matches!(object.kind, CoreExprKind::StdBuiltin { .. }) =>
                 {

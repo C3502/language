@@ -215,6 +215,21 @@ impl SemanticModel {
     }
 
     /// Method identity selected by overload resolution, including staticness.
+    pub fn method_value_slots(&self, module: ModuleId, node: NodeId) -> &[MethodKey] {
+        self.checked
+            .method_values
+            .get(&(module, node))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Index selected when a complete overload value is used as a single callable.
+    pub fn overload_projection(&self, module: ModuleId, node: NodeId) -> Option<usize> {
+        self.checked
+            .overload_projections
+            .get(&(module, node))
+            .copied()
+    }
+
     pub fn resolved_method(&self, module: ModuleId, node: NodeId) -> Option<&MethodKey> {
         self.checked.resolved_methods.get(&(module, node))
     }

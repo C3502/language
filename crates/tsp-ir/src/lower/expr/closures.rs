@@ -5,6 +5,7 @@
 
 use crate::lower::prelude::*;
 use crate::lower::{FnCtx, Lowerer, TailMode};
+use crate::CoreLexicalReceiver;
 
 impl Lowerer<'_> {
     // ------------------------------------------------------------------
@@ -36,6 +37,7 @@ impl Lowerer<'_> {
         let func_id = self.alloc_closure_function(ctx.module, "$arrow", &arrow.span);
         let outer = ctx.snapshot_outer();
         let mut clo = FnCtx::new(ctx.module, outer.class);
+        clo.is_static = ctx.is_static;
         clo.func = Some(func_id);
         clo.outer = Some(outer);
         let mut params = Vec::new();
@@ -60,6 +62,7 @@ impl Lowerer<'_> {
         };
         prologue.extend(body);
         let core = &mut self.program.functions[func_id.0 as usize];
+        core.lexical_receiver = lexical_receiver(ctx, &clo);
         core.params = params;
         core.captures = clo.captures;
         core.body = prologue;
@@ -84,7 +87,7 @@ impl Lowerer<'_> {
     ) -> CoreExpr {
         let func_id = self.alloc_closure_function(ctx.module, "$generator", &generator.span);
         let outer = ctx.snapshot_outer();
-        let mut clo = FnCtx::new(ctx.module, outer.class);
+        let mut clo = FnCtx::new(ctx.module, None);
         clo.func = Some(func_id);
         clo.outer = Some(outer);
         let (params, mut prologue) = self.lower_params(&mut clo, &generator.params);
@@ -118,11 +121,13 @@ impl Lowerer<'_> {
         let func_id = self.alloc_closure_function(ctx.module, "$trailing", &block.span);
         let outer = ctx.snapshot_outer();
         let mut clo = FnCtx::new(ctx.module, outer.class);
+        clo.is_static = ctx.is_static;
         clo.func = Some(func_id);
         clo.outer = Some(outer);
         clo.in_trailing_closure = true;
         let body = self.lower_block(&mut clo, block, TailMode::Return);
         let core = &mut self.program.functions[func_id.0 as usize];
+        core.lexical_receiver = lexical_receiver(ctx, &clo);
         core.captures = clo.captures;
         core.body = body;
         CoreExpr {
@@ -155,4 +160,16 @@ impl Lowerer<'_> {
             default: None,
         }
     }
+}
+
+fn lexical_receiver(parent: &mut FnCtx, closure: &FnCtx) -> Option<CoreLexicalReceiver> {
+    if !closure.uses_receiver {
+        return None;
+    }
+    let class = closure.class?;
+    parent.uses_receiver = true;
+    Some(CoreLexicalReceiver {
+        class,
+        is_static: closure.is_static,
+    })
 }

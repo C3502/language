@@ -16,46 +16,68 @@ impl<'a> TypeChecker<'a> {
     pub(super) fn check_variable_statement(&mut self, variable: &VariableStmt) {
         let mutable = matches!(variable.kind, VariableKind::Let);
         let declared = variable.ty.as_ref().map(|ty| self.lower_type(ty));
-        let ty = self.check_initializer(
+        self.check_variable_binding(
+            &variable.pattern,
             declared,
             variable.default.as_deref(),
             mutable,
             variable.is_await,
         );
-        self.bind_binding_pattern(&variable.pattern, ty, mutable);
-        if variable.default.is_none() {
-            self.set_pattern_initialized(&variable.pattern, false);
-        }
     }
 
     pub(super) fn check_variable_declaration(&mut self, declaration: &VariableDeclaration) {
         let mutable = matches!(declaration.kind, VariableKind::Let);
         let declared = declaration.ty.as_ref().map(|ty| self.lower_type(ty));
-        let ty = self.check_initializer(
+        self.check_variable_binding(
+            &declaration.pattern,
             declared,
             declaration.default.as_deref(),
             mutable,
             declaration.is_await,
         );
-        self.bind_binding_pattern(&declaration.pattern, ty, mutable);
-        if declaration.default.is_none() {
-            self.set_pattern_initialized(&declaration.pattern, false);
+    }
+
+    fn check_variable_binding(
+        &mut self,
+        pattern: &BindingPattern,
+        declared: Option<TypeId>,
+        default: Option<&Expr>,
+        mutable: bool,
+        is_await: bool,
+    ) {
+        self.bind_pattern_with_state(pattern, declared.unwrap_or(TypeId::UNKNOWN), mutable, false);
+        if default.is_some() {
+            let ty = self.check_initializer(declared, default, mutable, is_await);
+            self.bind_binding_pattern(pattern, ty, mutable);
         }
     }
 
-    fn set_pattern_initialized(&mut self, pattern: &BindingPattern, initialized: bool) {
-        match pattern {
-            BindingPattern::Ident { name, .. } => {
-                self.set_local_initialized(&name.name, initialized);
-            }
-            BindingPattern::Array { elements, rest, .. } => {
-                for element in elements.iter().flatten() {
-                    self.set_pattern_initialized(element, initialized);
-                }
-                if let Some(rest) = rest {
-                    self.set_pattern_initialized(rest, initialized);
-                }
-            }
+    /// All parameter names are in scope in defaults, but become readable in
+    /// declaration order, only after their own default has been checked.
+    pub(crate) fn predeclare_parameter(&mut self, param: &tsp_syntax::ast::Parameter, ty: TypeId) {
+        self.bind_pattern_with_state(&param.pattern, ty, !param.is_readonly, false);
+    }
+
+    pub(crate) fn check_parameter_default(
+        &mut self,
+        param: &tsp_syntax::ast::Parameter,
+        base: Option<TypeId>,
+    ) -> TypeId {
+        let ty = self.check_initializer(base, param.default.as_ref(), true, false);
+        let ty = self.parameter_binding_type(param, ty);
+        self.bind_binding_pattern(&param.pattern, ty, !param.is_readonly);
+        ty
+    }
+
+    pub(crate) fn parameter_binding_type(
+        &mut self,
+        param: &tsp_syntax::ast::Parameter,
+        base: TypeId,
+    ) -> TypeId {
+        if param.is_optional && !param.is_rest {
+            self.arena_mut().optional(base)
+        } else {
+            base
         }
     }
 
@@ -118,6 +140,16 @@ impl<'a> TypeChecker<'a> {
         ty: TypeId,
         mutable: bool,
     ) {
+        self.bind_pattern_with_state(pattern, ty, mutable, true);
+    }
+
+    fn bind_pattern_with_state(
+        &mut self,
+        pattern: &BindingPattern,
+        ty: TypeId,
+        mutable: bool,
+        initialized: bool,
+    ) {
         match pattern {
             BindingPattern::Ident { name, .. } => {
                 let symbol = self.symbol_at(name.span);
@@ -128,7 +160,7 @@ impl<'a> TypeChecker<'a> {
                         symbol,
                         ty,
                         mutable,
-                        initialized: true,
+                        initialized,
                     },
                 );
             }
@@ -137,12 +169,12 @@ impl<'a> TypeChecker<'a> {
                 for (index, element) in elements.iter().enumerate() {
                     if let Some(element) = element {
                         let element_ty = fixed.get(index).copied().unwrap_or(TypeId::UNKNOWN);
-                        self.bind_binding_pattern(element, element_ty, mutable);
+                        self.bind_pattern_with_state(element, element_ty, mutable, initialized);
                     }
                 }
                 if let Some(rest) = rest {
                     let rest_ty = rest_ty.unwrap_or(TypeId::UNKNOWN);
-                    self.bind_binding_pattern(rest, rest_ty, mutable);
+                    self.bind_pattern_with_state(rest, rest_ty, mutable, initialized);
                 }
             }
         }

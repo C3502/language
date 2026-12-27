@@ -17,6 +17,7 @@ mod generics;
 mod matching;
 mod resolve;
 mod templates;
+mod values;
 
 use std::collections::{HashMap, HashSet};
 
@@ -41,6 +42,7 @@ enum CallKind {
         overload_index: usize,
     },
     Callable,
+    OverloadValue(usize),
 }
 
 impl CallKind {
@@ -70,6 +72,7 @@ impl CallKind {
                 class_symbol,
                 overload_index,
             },
+            CallKind::OverloadValue(index) => ResolvedCall::OverloadValue { index },
             CallKind::Callable => ResolvedCall::CallableValue,
         }
     }
@@ -113,6 +116,7 @@ struct Candidate {
     return_type: TypeId,
     return_template: Option<ReturnTemplate>,
     is_constructor: bool,
+    is_async: bool,
     generics: Vec<GenericSpec>,
     declared_generics: usize,
 }

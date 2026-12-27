@@ -134,6 +134,9 @@ pub enum Type {
     Union(Vec<TypeId>),
     Intersection(Vec<TypeId>),
     Callable(CallableType),
+    /// Ordered signatures of a first-class overload set. Order specifies the
+    /// runtime projection ABI, not the priority of any signature.
+    OverloadSet(Vec<TypeId>),
     Namespace(SymbolId),
     ConstructorOf(SymbolId),
 }
@@ -482,6 +485,16 @@ impl TypeArena {
             Type::Union(members) => self.write_members(members, " | ", false, symbols, next, out),
             Type::Intersection(members) => {
                 self.write_members(members, " & ", true, symbols, next, out)
+            }
+            Type::OverloadSet(signatures) => {
+                out.push_str("overload { ");
+                for (index, signature) in signatures.iter().enumerate() {
+                    if index != 0 {
+                        out.push_str("; ");
+                    }
+                    self.write_type(*signature, symbols, next, out);
+                }
+                out.push_str(" }");
             }
             Type::Callable(c) => {
                 out.push_str(if c.is_constructor { "new " } else { "" });

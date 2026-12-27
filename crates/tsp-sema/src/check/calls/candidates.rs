@@ -52,6 +52,21 @@ impl<'a> TypeChecker<'a> {
                     CalleeLookup::Candidates(combined)
                 }
             }
+            Type::OverloadSet(signatures) if !is_new => {
+                let candidates = signatures
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, ty)| {
+                        let Type::Callable(callable) = self.arena().get(ty).clone() else {
+                            return None;
+                        };
+                        let mut candidate = self.candidate_from_callable(callable, None);
+                        candidate.kind = CallKind::OverloadValue(index);
+                        Some(candidate)
+                    })
+                    .collect();
+                CalleeLookup::Candidates(candidates)
+            }
             Type::Callable(callable) => {
                 if is_new && !callable.is_constructor {
                     return CalleeLookup::NotCallable(ty);
@@ -143,6 +158,7 @@ impl<'a> TypeChecker<'a> {
             return_type,
             return_template: None,
             is_constructor: callable.is_constructor,
+            is_async: callable.is_async,
             generics,
             declared_generics,
         }
@@ -185,6 +201,7 @@ impl<'a> TypeChecker<'a> {
                 return_type,
                 return_template: None,
                 is_constructor: false,
+                is_async: function.is_async,
                 generics,
                 declared_generics: function.type_params.len(),
             });
@@ -293,6 +310,7 @@ impl<'a> TypeChecker<'a> {
                 return_type,
                 return_template,
                 is_constructor: false,
+                is_async: declaration.is_async,
                 generics,
                 declared_generics: declaration.type_params.len(),
             });

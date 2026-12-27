@@ -90,6 +90,26 @@ function __tsp_cache_computed(object, key, factory) {
   return table.get(key);
 }
 
+// The index is a compiler-selected overload, not a source argument.
+function __tsp_method_group(receiver, slots, optional, owner) {
+  if (receiver === null || receiver === undefined) {
+    if (optional) return undefined;
+    __tsp_trap("cannot bind a method of null or undefined");
+  }
+  const key = JSON.stringify(slots);
+  const cache = __tsp_cache_computed(owner ?? receiver, "[overloads]", () => new WeakMap());
+  let groups = cache.get(receiver);
+  if (!groups) cache.set(receiver, groups = new Map());
+  if (groups.has(key)) return groups.get(key);
+  const selector = index => {
+    const slot = slots[__tsp_int_count(index, "overload index")];
+    if (slot === undefined) __tsp_trap("invalid overload projection");
+    return owner === undefined ? __tsp_member_get(receiver, slot) : __tsp_super_get(receiver, owner, slot);
+  };
+  groups.set(key, selector);
+  return selector;
+}
+
 function __tsp_member_set(object, key, value) {
   if (object === null || object === undefined) {
     __tsp_trap(`cannot set member "${String(key)}" of ${object}`);

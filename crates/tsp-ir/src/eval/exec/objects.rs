@@ -35,7 +35,7 @@ impl Evaluator<'_> {
         args: Vec<RuntimeValue>,
     ) -> Result<RuntimeValue, EvalError> {
         let program = self.program;
-        let Some(core) = program.class(class) else {
+        let Some(_) = program.class(class) else {
             return Err(EvalError::Trap(format!("unknown class {}", class.0)));
         };
         self.ensure_class_static(class).map_err(signal_error)?;
@@ -58,19 +58,34 @@ impl Evaluator<'_> {
                 instance.set_field(&field.name, value);
             }
         }
+        self.invoke_constructor(class, ctor, args, &instance)?;
+        Ok(instance)
+    }
+
+    pub(super) fn invoke_constructor(
+        &mut self,
+        class: ClassId,
+        ctor: Option<FuncId>,
+        args: Vec<RuntimeValue>,
+        receiver: &RuntimeValue,
+    ) -> Result<(), EvalError> {
         let selected = match ctor {
             Some(func) => Some(func),
-            None => self.select_constructor(class, args.len())?,
+            None => {
+                let mut selected = None;
+                for class in self.class_chain(class) {
+                    selected = self.select_constructor(class, args.len())?;
+                    if selected.is_some() {
+                        break;
+                    }
+                }
+                selected
+            }
         };
         if let Some(func) = selected {
-            self.invoke_function(func, args, instance.clone(), Vec::new())?;
-        } else if !args.is_empty() && !core.constructors.is_empty() {
-            return Err(EvalError::Trap(format!(
-                "no matching constructor for class `{}`",
-                core.name
-            )));
+            self.invoke_function(func, args, receiver.clone(), Vec::new())?;
         }
-        Ok(instance)
+        Ok(())
     }
 
     pub(super) fn select_constructor(
@@ -127,6 +142,11 @@ impl Evaluator<'_> {
             current = core.base;
         }
         chain
+    }
+
+    pub(super) fn has_method(&self, class: ClassId, name: &str, is_static: bool) -> bool {
+        self.lookup_method(class, name, is_static, |_| true)
+            .is_some()
     }
 
     pub(super) fn find_method(

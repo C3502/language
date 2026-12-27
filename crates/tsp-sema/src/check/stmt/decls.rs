@@ -104,26 +104,22 @@ impl<'a> TypeChecker<'a> {
         self.push_locals();
 
         let this_type = spec.class_context.as_ref().map(|context| context.this_type);
-        for param in spec.params {
-            let mut base = param
-                .ty
-                .as_ref()
-                .map(|ty| self.lower_type_in(ty, &env))
-                .unwrap_or(TypeId::UNKNOWN);
-            if let Some(this_type) = this_type {
-                base = self.replace_this(base, this_type);
-            }
-            let declared = if param.is_rest {
-                base
-            } else if param.is_optional {
-                self.arena_mut().optional(base)
-            } else {
-                base
-            };
-            if let Some(default) = &param.default {
-                self.check_expr(default, Some(declared));
-            }
-            self.bind_binding_pattern(&param.pattern, declared, !param.is_readonly);
+        let bases: Vec<_> = spec
+            .params
+            .iter()
+            .map(|param| {
+                param.ty.as_ref().map(|ty| {
+                    let base = self.lower_type_in(ty, &env);
+                    this_type.map_or(base, |this_type| self.replace_this(base, this_type))
+                })
+            })
+            .collect();
+        for (param, base) in spec.params.iter().zip(&bases) {
+            let ty = self.parameter_binding_type(param, base.unwrap_or(TypeId::UNKNOWN));
+            self.predeclare_parameter(param, ty);
+        }
+        for (param, base) in spec.params.iter().zip(bases) {
+            self.check_parameter_default(param, base);
         }
 
         let annotation = spec.return_type.map(|ty| {

@@ -50,7 +50,6 @@ pub(crate) struct JsEmitter<'a> {
     pub(crate) module_order: Vec<usize>,
     pub(crate) scopes: Vec<stmt::LocalScope>,
     pub(crate) assigned_locals: HashSet<LocalId>,
-    pub(crate) current_is_constructor: bool,
 }
 
 impl<'a> JsEmitter<'a> {
@@ -103,7 +102,6 @@ impl<'a> JsEmitter<'a> {
             module_order,
             scopes,
             assigned_locals: HashSet::new(),
-            current_is_constructor: false,
         }
     }
 

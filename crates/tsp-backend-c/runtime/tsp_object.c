@@ -175,6 +175,20 @@ TspValue tsp_call_value(TspValue callee, uint32_t argc, TspValue *args) {
   }
   if (tsp_is_obj_kind(callee, TSP_OBJ_BOUND_METHOD)) {
     TspBoundMethod *bound = (TspBoundMethod *)callee.as.obj;
+    if (bound->overloads != NULL) {
+      if (argc != 1 || args[0].tag != TSP_VAL_INT || args[0].as.i < 0) {
+        tsp_trap("invalid overload projection");
+      }
+      for (int64_t index = 0; bound->overloads[index] != NULL; index++) {
+        if (index == args[0].as.i) {
+          const char *slot = bound->overloads[index];
+          return bound->start_meta == NULL
+                     ? tsp_member_get(bound->receiver, slot)
+                     : tsp_member_get_super(bound->receiver, bound->start_meta, slot);
+        }
+      }
+      tsp_trap("invalid overload projection");
+    }
     if (bound->start_meta != NULL) {
       TspValue self = bound->receiver;
       const TspClassMeta *meta = bound->start_meta;
@@ -200,20 +214,30 @@ TspValue tsp_call_value(TspValue callee, uint32_t argc, TspValue *args) {
   tsp_trap("value is not callable");
 }
 
-TspValue tsp_get_bound_method(TspValue receiver, const char *name) {
-  if (tsp_is_obj_kind(receiver, TSP_OBJ_OBJECT)) {
-    TspObject *object = (TspObject *)receiver.as.obj;
+static bool tsp_same_slots(const char *const *left, const char *const *right) {
+  if (left == right) return true;
+  if (left == NULL || right == NULL) return false;
+  while (*left != NULL && *right != NULL && strcmp(*left, *right) == 0) {
+    left++;
+    right++;
+  }
+  return *left == NULL && *right == NULL;
+}
+
+static TspValue tsp_bind_method(TspValue receiver, const char *name,
+                                const TspClassMeta *base,
+                                const char *const *overloads) {
+  TspObject *object = tsp_is_obj_kind(receiver, TSP_OBJ_OBJECT)
+                          ? (TspObject *)receiver.as.obj : NULL;
+  if (object != NULL) {
     for (uint32_t i = 0; i < object->bound_count; i++) {
-      if (strcmp(object->bound_cache[i]->name, name) == 0) {
-        return tsp_obj(&object->bound_cache[i]->header);
+      TspBoundMethod *bound = object->bound_cache[i];
+      if (bound->start_meta == base &&
+          (name == NULL ? bound->name == NULL && tsp_same_slots(bound->overloads, overloads)
+                        : bound->name != NULL && strcmp(bound->name, name) == 0)) {
+        return tsp_obj(&bound->header);
       }
     }
-    TspBoundMethod *bound = (TspBoundMethod *)tsp_alloc(sizeof(TspBoundMethod));
-    bound->header.kind = TSP_OBJ_BOUND_METHOD;
-    bound->header.type_id = 0;
-    bound->receiver = receiver;
-    bound->name = name;
-    bound->start_meta = NULL;
     if (object->bound_count == object->bound_capacity) {
       if (object->bound_capacity > UINT32_MAX / 2u) {
         tsp_trap("bound method capacity overflow");
@@ -223,25 +247,33 @@ TspValue tsp_get_bound_method(TspValue receiver, const char *name) {
       TspBoundMethod **next = (TspBoundMethod **)tsp_buf_realloc_ptrs(
           object->bound_cache,
           tsp_size_mul(sizeof(TspBoundMethod *), (size_t)next_capacity));
-      if (next == NULL) {
-        tsp_trap("out of memory");
-      }
+      if (next == NULL) tsp_trap("out of memory");
       tsp_gc_account_bytes(
           tsp_size_mul(sizeof(TspBoundMethod *),
                        (size_t)(next_capacity - object->bound_capacity)));
       object->bound_cache = next;
       object->bound_capacity = next_capacity;
     }
-    object->bound_cache[object->bound_count++] = bound;
-    return tsp_obj(&bound->header);
   }
   TspBoundMethod *bound = (TspBoundMethod *)tsp_alloc(sizeof(TspBoundMethod));
   bound->header.kind = TSP_OBJ_BOUND_METHOD;
   bound->header.type_id = 0;
   bound->receiver = receiver;
   bound->name = name;
-  bound->start_meta = NULL;
+  bound->start_meta = base;
+  bound->overloads = overloads;
+  if (object != NULL) object->bound_cache[object->bound_count++] = bound;
   return tsp_obj(&bound->header);
+}
+
+TspValue tsp_get_bound_method(TspValue receiver, const char *name) {
+  return tsp_bind_method(receiver, name, NULL, NULL);
+}
+
+TspValue tsp_get_method_group(TspValue receiver, const TspClassMeta *base,
+                              const char *const *slots) {
+  if (tsp_is_nullish(receiver)) tsp_trap("cannot bind a method of null or undefined");
+  return tsp_bind_method(receiver, NULL, base, slots);
 }
 
 static const TspMethodEntry *tsp_find_method_in(const TspClassMeta *meta,
@@ -645,14 +677,7 @@ TspValue tsp_member_get_super(TspValue self, const TspClassMeta *base,
   while (meta != NULL) {
     for (uint32_t i = 0; i < meta->method_count; i++) {
       if (strcmp(meta->methods[i].name, name) == 0) {
-        TspBoundMethod *bound =
-            (TspBoundMethod *)tsp_alloc(sizeof(TspBoundMethod));
-        bound->header.kind = TSP_OBJ_BOUND_METHOD;
-        bound->header.type_id = 0;
-        bound->receiver = self;
-        bound->name = name;
-        bound->start_meta = base;
-        return tsp_obj(&bound->header);
+        return tsp_bind_method(self, name, base, NULL);
       }
     }
     meta = meta->parent_type_id == 0

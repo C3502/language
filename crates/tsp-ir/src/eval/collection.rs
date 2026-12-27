@@ -267,6 +267,11 @@ fn hash_value(value: &RuntimeValue, hasher: &mut DefaultHasher) {
             func.0.hash(hasher);
             hash_slice(captures, hasher);
         }
+        RuntimeValue::BoundMethod { receiver, slots } => {
+            13u8.hash(hasher);
+            slots.hash(hasher);
+            hash_value(receiver, hasher);
+        }
         RuntimeValue::PromiseResolved(value) => {
             11u8.hash(hasher);
             hash_value(value, hasher);

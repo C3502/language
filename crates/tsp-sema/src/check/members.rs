@@ -416,6 +416,13 @@ impl TypeChecker<'_> {
         if ty == TypeId::UNKNOWN {
             return None;
         }
+        // Language namespaces export live mutable bindings; ESM namespace
+        // objects (`import * as`) expose the same bindings read-only.
+        let mutable = !self.analysis.namespace_modules.contains_key(&symbol)
+            && matches!(
+                self.analysis.symbols.symbol(member).kind,
+                crate::symbol::SymbolKind::Variable(tsp_syntax::ast::VariableKind::Let)
+            );
         Some(MemberLookup {
             owner: symbol,
             read_owner: symbol,
@@ -423,7 +430,7 @@ impl TypeChecker<'_> {
             sig: MemberSig {
                 ty,
                 read_ty: Some(ty),
-                write_ty: None,
+                write_ty: mutable.then_some(ty),
                 is_accessor: false,
                 read_access: tsp_syntax::ast::AccessModifier::Public,
                 write_access: tsp_syntax::ast::AccessModifier::Public,

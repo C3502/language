@@ -4318,3 +4318,61 @@ Console.info((1.0 / sumPrecise(empty)).toString())
         )
     );
 }
+
+#[test]
+fn round7_namespace_live_bindings_parity() {
+    let source = concat!(
+        "import { Console } from \"std/process\";\n",
+        include_str!("../../tsp-ir/tests/fixtures/round7/namespaces.tsp"),
+        "\nConsole.info(main().toString());"
+    );
+    assert_eq!(parity_stdout(source, "round7-namespace"), "219\n");
+}
+
+#[test]
+fn round7_imported_namespace_live_bindings_parity() {
+    let source = concat!(
+        "import { Console } from \"std/process\";\n",
+        include_str!("../../tsp-ir/tests/fixtures/round7/imported.tsp"),
+        "\nConsole.info(main().toString());"
+    );
+    assert_eq!(
+        assert_project_parity(
+            &[
+                ("main.tsp", source),
+                (
+                    "exported.tsp",
+                    include_str!("../../tsp-ir/tests/fixtures/round7/exported.tsp")
+                )
+            ],
+            "main.tsp"
+        ),
+        "920\n"
+    );
+}
+
+#[test]
+fn round7_first_class_overloads_parity() {
+    let source = concat!(
+        "import { Console } from \"std/process\";\n",
+        include_str!("../../tsp-ir/tests/fixtures/round7/overloads.tsp"),
+        "\nConsole.info(main());"
+    );
+    assert_eq!(
+        parity_stdout(source, "round7-overloads"),
+        "12,2,2,ok,3,4,4,6,5,5,4,11,14,21,22,31,36,32,36,46,56,3,4,4,true\n"
+    );
+}
+
+#[test]
+fn round7_arrows_defaults_and_receiver_capture_parity() {
+    let source = concat!(
+        "import { Console } from \"std/process\";\n",
+        include_str!("../../tsp-ir/tests/fixtures/round7/arrows.tsp"),
+        "\nasync function print(): void { Console.info(await main()); }\nprint();"
+    );
+    assert_eq!(
+        parity_stdout(source, "round7-arrows"),
+        "41,42,42,7,42,2,17,1,42,8,6\n"
+    );
+}

@@ -1,7 +1,7 @@
 //! Traversal helpers shared by JS emission and feature analysis.
 
 use std::collections::HashSet;
-use tsp_ir::{ClassId, CoreExpr, CoreExprKind, CoreProgram, CoreStmt, CoreTarget, FuncId};
+use tsp_ir::{CoreExpr, CoreExprKind, CoreProgram, CoreStmt, CoreTarget, FuncId};
 
 /// Collects every `FuncId` that is created inline through `MakeClosure`.
 pub(crate) fn collect_closures(program: &CoreProgram) -> HashSet<FuncId> {
@@ -49,38 +49,13 @@ pub(super) fn visit_program_exprs(program: &CoreProgram, visit: &mut dyn FnMut(&
     }
 }
 
-/// Returns whether a constructor body invokes an ancestor constructor through
-/// `super(...)`, which the IR lowers to a `New` of an ancestor class.
-pub(crate) fn constructor_calls_super(
-    program: &CoreProgram,
-    class_id: ClassId,
-    stmts: &[CoreStmt],
-) -> bool {
+/// Returns whether a constructor body invokes a base constructor on `this`.
+pub(crate) fn constructor_calls_super(stmts: &[CoreStmt]) -> bool {
     let mut found = false;
-    let mut visit = |expr: &CoreExpr| {
-        if let CoreExprKind::New { class, .. } = &expr.kind {
-            if is_ancestor_class(program, class_id, *class) {
-                found = true;
-            }
-        }
-    };
-    for_each_reachable_stmt(stmts, &mut visit);
+    for_each_reachable_stmt(stmts, &mut |expr| {
+        found |= matches!(expr.kind, CoreExprKind::New { is_super: true, .. });
+    });
     found
-}
-
-pub(crate) fn is_ancestor_class(
-    program: &CoreProgram,
-    class_id: ClassId,
-    candidate: ClassId,
-) -> bool {
-    let mut base = program.class(class_id).and_then(|class| class.base);
-    while let Some(current) = base {
-        if current == candidate {
-            return true;
-        }
-        base = program.class(current).and_then(|class| class.base);
-    }
-    false
 }
 
 /// Returns whether an expression subtree contains an `Await` outside closures.
@@ -161,7 +136,9 @@ fn for_each_reachable_expr(expr: &CoreExpr, visit: &mut dyn FnMut(&CoreExpr)) {
                 for_each_reachable_expr(arg, visit);
             }
         }
-        CoreExprKind::MemberGet { object, .. } => for_each_reachable_expr(object, visit),
+        CoreExprKind::MethodGroup { object, .. } | CoreExprKind::MemberGet { object, .. } => {
+            for_each_reachable_expr(object, visit)
+        }
         CoreExprKind::IndexGet { object, index, .. } => {
             for_each_reachable_expr(object, visit);
             for_each_reachable_expr(index, visit);

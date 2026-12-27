@@ -255,7 +255,9 @@ fn resolve_call_cached(
                 &mut visited,
             )
         }
-        ResolvedCall::Constructor { .. } | ResolvedCall::CallableValue => None,
+        ResolvedCall::Constructor { .. }
+        | ResolvedCall::OverloadValue { .. }
+        | ResolvedCall::CallableValue => None,
     }
 }
 
