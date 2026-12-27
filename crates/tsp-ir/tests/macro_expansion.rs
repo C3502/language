@@ -197,6 +197,79 @@ function main(): Int { return 0 }
 }
 
 #[test]
+fn pattern_nodes_construct_render_and_splice_into_match_arms() {
+    let expanded = expand(
+        r#"
+import {
+  ArrayPattern,
+  EnumPattern,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IntLiteral,
+  LiteralPattern,
+  Node,
+  TypePattern,
+  TypeReference,
+  WildcardPattern
+} from "std/ast"
+
+enum Choice { Value(Int), Other() }
+
+macro emitPatterns(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? ""
+  const arrayPattern = ArrayPattern.create(
+    [
+      IdentifierPattern.create(Identifier.create("head")),
+      undefined,
+      WildcardPattern.create()
+    ],
+    IdentifierPattern.create(Identifier.create("tail"))
+  )
+  const typePattern = TypePattern.create(
+    TypeReference.create(Identifier.create("Int")),
+    Identifier.create("bound")
+  )
+  const enumPattern = EnumPattern.create(
+    Identifier.create("Choice.Value"),
+    [LiteralPattern.create(IntLiteral.create(5))],
+    true
+  )
+  return quote {
+    function ${name}Result(): Int {
+      const values: Int[] = [10, 20, 30, 40, 50]
+      const arrayMatch: Int = match (values) {
+        ${arrayPattern} => head + tail.length,
+        _ => 0
+      }
+      const typeMatch: Int = match (42) {
+        ${typePattern} => bound
+      }
+      const choice: Choice = Choice.Value(5)
+      const enumMatch: Int = match (choice) {
+        ${enumPattern} => 5,
+        _ => 0
+      }
+      return arrayMatch + typeMatch + enumMatch
+    }
+  }
+}
+
+@emitPatterns
+function seed(): Int { return 0 }
+
+function main(): Int { return seedResult() }
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(source.contains("[head, , _, ...tail]"), "{source}");
+    assert!(source.contains("(bound: Int)"), "{source}");
+    assert!(source.contains("Choice.Value(5)"), "{source}");
+    expect_main_int(&expanded, 59);
+}
+
+#[test]
 fn multi_node_array_splice_generates_helper_functions() {
     let expanded = expand(
         r#"

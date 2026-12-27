@@ -1,7 +1,10 @@
 //! Storage and rendering shared by the concrete primitive literal nodes.
 
-use super::super::core::NodeState;
-use super::super::{AstError, AstNode, NodeOperations, RuntimeValue, ValueResult};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::super::core::{AstHandle, NodeState};
+use super::super::{AstError, AstNode, AstNodeKind, NodeOperations, RuntimeValue, ValueResult};
 use crate::eval::value::format_float;
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations::UNSUPPORTED;
@@ -12,6 +15,7 @@ pub(in crate::macro_ast) enum LiteralData {
     String(String),
     Boolean(bool),
     Float(f64),
+    RegExp { pattern: String, flags: String },
     Null,
     Undefined,
 }
@@ -23,9 +27,58 @@ impl LiteralData {
             Self::String(value) => render_string(value),
             Self::Boolean(value) => value.to_string(),
             Self::Float(value) => render_float(*value),
+            Self::RegExp { pattern, flags } => format!("/{pattern}/{flags}"),
             Self::Null => "null".into(),
             Self::Undefined => "undefined".into(),
         }
+    }
+}
+
+pub(in crate::macro_ast) fn is_literal_kind(kind: AstNodeKind) -> bool {
+    matches!(
+        kind,
+        AstNodeKind::Literal
+            | AstNodeKind::IntLiteral
+            | AstNodeKind::StringLiteral
+            | AstNodeKind::BooleanLiteral
+            | AstNodeKind::FloatLiteral
+            | AstNodeKind::RegExpLiteral
+            | AstNodeKind::NullLiteral
+            | AstNodeKind::UndefinedLiteral
+    )
+}
+
+/// A validated `Literal` child with detached-clone support.
+#[derive(Clone, Debug)]
+pub(in crate::macro_ast) struct LiteralChild(AstHandle);
+
+impl LiteralChild {
+    pub(in crate::macro_ast) fn parse(
+        operation: &str,
+        value: &RuntimeValue,
+    ) -> Result<Self, AstError> {
+        let Some(handle) = value.ast_handle() else {
+            return Err(AstError::invalid(operation, "expected Literal"));
+        };
+        let valid = handle
+            .try_borrow()
+            .is_ok_and(|node| is_literal_kind(node.kind()));
+        valid
+            .then_some(Self(handle))
+            .ok_or_else(|| AstError::invalid(operation, "expected Literal"))
+    }
+
+    pub(in crate::macro_ast) fn value(&self) -> RuntimeValue {
+        RuntimeValue::from_ast_handle(Rc::clone(&self.0))
+    }
+
+    pub(in crate::macro_ast) fn render(&self) -> String {
+        self.0.borrow().render()
+    }
+
+    pub(in crate::macro_ast) fn detach(&mut self) {
+        let cloned = self.0.borrow().clone_node();
+        self.0 = Rc::new(RefCell::new(cloned));
     }
 }
 
@@ -51,7 +104,7 @@ pub(super) fn invoke(
             LiteralData::String(value) => RuntimeValue::String(value.clone()),
             LiteralData::Boolean(value) => RuntimeValue::Bool(*value),
             LiteralData::Float(value) => RuntimeValue::Float(*value),
-            LiteralData::Null | LiteralData::Undefined => {
+            LiteralData::RegExp { .. } | LiteralData::Null | LiteralData::Undefined => {
                 return Err(AstError::invalid(
                     operation,
                     "this literal does not declare getValue",
@@ -65,7 +118,7 @@ pub(super) fn invoke(
         (LiteralData::String(old), RuntimeValue::String(new)) => old.clone_from(new),
         (LiteralData::Boolean(old), RuntimeValue::Bool(new)) => *old = *new,
         (LiteralData::Float(old), RuntimeValue::Float(new)) => *old = *new,
-        (LiteralData::Null | LiteralData::Undefined, _) => {
+        (LiteralData::RegExp { .. } | LiteralData::Null | LiteralData::Undefined, _) => {
             return Err(AstError::invalid(
                 operation,
                 "this literal does not declare setValue",

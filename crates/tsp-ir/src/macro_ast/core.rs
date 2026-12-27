@@ -9,10 +9,11 @@ use tsp_sema::ModuleId;
 
 use super::member_contract::{member_kind, Member};
 use super::nodes::{
-    self, diagnostic::DiagnosticData, literal::LiteralData, qualified_name::QualifiedNameData,
-    semantic_type::SemanticTypeData, source_file::SourceFileData,
-    source_position::SourcePositionData, tuple_element::TupleElementData,
-    type_checker::TypeCheckerData, type_match_arm::TypeMatchArmData, type_node::TypeNodeData,
+    self, diagnostic::DiagnosticData, literal::LiteralData, pattern::PatternData,
+    qualified_name::QualifiedNameData, semantic_type::SemanticTypeData,
+    source_file::SourceFileData, source_position::SourcePositionData,
+    tuple_element::TupleElementData, type_checker::TypeCheckerData,
+    type_match_arm::TypeMatchArmData, type_node::TypeNodeData,
 };
 use super::{dispatch, AstError, AstNodeKind, RuntimeValue, ValueResult};
 
@@ -102,6 +103,7 @@ pub(super) enum NodeState {
     SourcePosition(SourcePositionData),
     SourceFile(SourceFileData),
     Literal(LiteralData),
+    Pattern(PatternData),
     QualifiedName(QualifiedNameData),
     TypeNode(TypeNodeData),
     TupleElement(TupleElementData),
@@ -196,6 +198,7 @@ impl AstNode {
         match &self.state {
             NodeState::Identifier(name) => name.clone(),
             NodeState::Literal(data) => data.render(),
+            NodeState::Pattern(data) => data.render(),
             NodeState::QualifiedName(data) => data.render(),
             NodeState::TypeNode(data) => data.render(),
             NodeState::TupleElement(data) => data.render(),
@@ -243,6 +246,7 @@ impl AstNode {
                     .map(|identifier| Rc::new(RefCell::new(identifier.borrow().clone_node())));
             }
             NodeState::QualifiedName(data) => data.detach(),
+            NodeState::Pattern(data) => data.detach(),
             NodeState::TypeNode(data) => data.detach(),
             NodeState::TupleElement(data) => data.detach(),
             NodeState::TypeMatchArm(data) => data.detach(),

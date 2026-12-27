@@ -1629,6 +1629,79 @@ main()
 }
 
 #[test]
+fn pattern_factories_and_rendering_js_native_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import {
+  ArrayPattern,
+  EnumPattern,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IntLiteral,
+  LiteralPattern,
+  Node,
+  TypePattern,
+  TypeReference,
+  WildcardPattern
+} from "std/ast"
+
+enum Choice { Value(Int), Other() }
+
+macro build(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? ""
+  const arrayPattern = ArrayPattern.create(
+    [
+      IdentifierPattern.create(Identifier.create("head")),
+      undefined,
+      WildcardPattern.create()
+    ],
+    IdentifierPattern.create(Identifier.create("tail"))
+  )
+  const typePattern = TypePattern.create(
+    TypeReference.create(Identifier.create("Int")),
+    Identifier.create("bound")
+  )
+  const enumPattern = EnumPattern.create(
+    Identifier.create("Choice.Value"),
+    [LiteralPattern.create(IntLiteral.create(5))],
+    true
+  )
+  return quote {
+    function ${name}Result(): Int {
+      const values: Int[] = [10, 20, 30, 40, 50]
+      const arrayMatch: Int = match (values) {
+        ${arrayPattern} => head + tail.length,
+        _ => 0
+      }
+      const typeMatch: Int = match (42) {
+        ${typePattern} => bound
+      }
+      const choice: Choice = Choice.Value(5)
+      const enumMatch: Int = match (choice) {
+        ${enumPattern} => 5,
+        _ => 0
+      }
+      return arrayMatch + typeMatch + enumMatch
+    }
+  }
+}
+
+@build
+function seed(): Int { return 0 }
+
+function main(): void {
+  Console.info(seedResult().toString())
+}
+
+main()
+"#;
+
+    let stdout = parity_stdout(source, "macro-pattern-nodes");
+    assert_eq!(stdout, "59\n");
+}
+
+#[test]
 fn primitive_literals_and_enums_agree_between_macro_evaluator_js_and_native() {
     let source = r#"
 import { Console } from "std/process"

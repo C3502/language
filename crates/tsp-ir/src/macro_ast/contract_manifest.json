@@ -13124,14 +13124,14 @@
           "kind": "method",
           "signature": "getPattern(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getFlags",
           "kind": "method",
           "signature": "getFlags(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -13183,28 +13183,28 @@
           "kind": "method",
           "signature": "getPattern(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setPattern",
           "kind": "method",
           "signature": "setPattern(pattern: String): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getFlags",
           "kind": "method",
           "signature": "getFlags(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setFlags",
           "kind": "method",
           "signature": "setFlags(flags: String): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -13214,7 +13214,7 @@
           "kind": "method",
           "signature": "getPattern(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyRegExpLiteral",
@@ -13222,7 +13222,7 @@
           "kind": "method",
           "signature": "getFlags(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -13285,7 +13285,7 @@
       "factory": {
         "operation": "RegExpLiteral.create",
         "signature": "export function create(pattern: String, flags?: String): RegExpLiteral",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -20712,14 +20712,14 @@
           "kind": "property",
           "signature": "readonly isMutable: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIdentifier",
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -20771,21 +20771,21 @@
           "kind": "property",
           "signature": "isMutable: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIdentifier",
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -20795,7 +20795,7 @@
           "kind": "property",
           "signature": "readonly isMutable: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIdentifierPattern",
@@ -20803,7 +20803,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -20866,7 +20866,7 @@
       "factory": {
         "operation": "IdentifierPattern.create",
         "signature": "export function create(identifier: Identifier, isMutable?: Boolean): IdentifierPattern",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -20981,7 +20981,7 @@
       "factory": {
         "operation": "WildcardPattern.create",
         "signature": "export function create(): WildcardPattern",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -20995,7 +20995,7 @@
           "kind": "method",
           "signature": "getLiteral(): ReadonlyLiteral",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21047,14 +21047,14 @@
           "kind": "method",
           "signature": "getLiteral(): Literal",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setLiteral",
           "kind": "method",
           "signature": "setLiteral(literal: Literal): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21064,7 +21064,7 @@
           "kind": "method",
           "signature": "getLiteral(): ReadonlyLiteral",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -21127,7 +21127,7 @@
       "factory": {
         "operation": "LiteralPattern.create",
         "signature": "export function create(literal: Literal): LiteralPattern",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -21141,7 +21141,7 @@
           "kind": "method",
           "signature": "getKind(): FloatConstantKind",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21193,14 +21193,14 @@
           "kind": "method",
           "signature": "getKind(): FloatConstantKind",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setKind",
           "kind": "method",
           "signature": "setKind(kind: FloatConstantKind): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21210,7 +21210,7 @@
           "kind": "method",
           "signature": "getKind(): FloatConstantKind",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -21273,7 +21273,7 @@
       "factory": {
         "operation": "FloatConstantPattern.create",
         "signature": "export function create(kind: FloatConstantKind): FloatConstantPattern",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -21287,21 +21287,21 @@
           "kind": "property",
           "signature": "readonly isMutable: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIdentifier",
           "kind": "method",
           "signature": "getIdentifier(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getType",
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21353,35 +21353,35 @@
           "kind": "property",
           "signature": "isMutable: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getIdentifier",
           "kind": "method",
           "signature": "getIdentifier(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getType",
           "kind": "method",
           "signature": "getType(): TypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setType",
           "kind": "method",
           "signature": "setType(typeNode: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21391,7 +21391,7 @@
           "kind": "property",
           "signature": "readonly isMutable: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypePattern",
@@ -21399,7 +21399,7 @@
           "kind": "method",
           "signature": "getIdentifier(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypePattern",
@@ -21407,7 +21407,7 @@
           "kind": "method",
           "signature": "getType(): ReadonlyTypeNode",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -21470,7 +21470,7 @@
       "factory": {
         "operation": "TypePattern.create",
         "signature": "export function create(typeNode: TypeNode, identifier?: Identifier, isMutable?: Boolean): TypePattern",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -21484,7 +21484,7 @@
           "kind": "property",
           "signature": "readonly patterns: ReadonlyArray<ReadonlyPattern>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21536,7 +21536,7 @@
           "kind": "property",
           "signature": "readonly patterns: Pattern[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21546,7 +21546,7 @@
           "kind": "property",
           "signature": "readonly patterns: ReadonlyArray<ReadonlyPattern>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -21609,7 +21609,7 @@
       "factory": {
         "operation": "OrPattern.create",
         "signature": "export function create(patterns?: Pattern[]): OrPattern",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -21623,14 +21623,14 @@
           "kind": "property",
           "signature": "readonly elements: ReadonlyArray<Optional<ReadonlyPattern>>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getRest",
           "kind": "method",
           "signature": "getRest(): Optional<ReadonlyPattern>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21682,21 +21682,21 @@
           "kind": "property",
           "signature": "readonly elements: Optional<Pattern>[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getRest",
           "kind": "method",
           "signature": "getRest(): Optional<Pattern>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setRest",
           "kind": "method",
           "signature": "setRest(rest?: Pattern): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21706,7 +21706,7 @@
           "kind": "property",
           "signature": "readonly elements: ReadonlyArray<Optional<ReadonlyPattern>>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyArrayPattern",
@@ -21714,7 +21714,7 @@
           "kind": "method",
           "signature": "getRest(): Optional<ReadonlyPattern>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -21777,7 +21777,7 @@
       "factory": {
         "operation": "ArrayPattern.create",
         "signature": "export function create(elements?: Optional<Pattern>[], rest?: Pattern): ArrayPattern",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -21791,21 +21791,21 @@
           "kind": "method",
           "signature": "getEnumExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTagged",
           "kind": "property",
           "signature": "readonly isTagged: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "arguments",
           "kind": "property",
           "signature": "readonly arguments: ReadonlyArray<ReadonlyPattern>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21857,28 +21857,28 @@
           "kind": "method",
           "signature": "getEnumExpression(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setEnumExpression",
           "kind": "method",
           "signature": "setEnumExpression(enumExpression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTagged",
           "kind": "property",
           "signature": "isTagged: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "arguments",
           "kind": "property",
           "signature": "readonly arguments: Pattern[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -21888,7 +21888,7 @@
           "kind": "method",
           "signature": "getEnumExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyEnumPattern",
@@ -21896,7 +21896,7 @@
           "kind": "property",
           "signature": "readonly isTagged: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyEnumPattern",
@@ -21904,7 +21904,7 @@
           "kind": "property",
           "signature": "readonly arguments: ReadonlyArray<ReadonlyPattern>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -21967,7 +21967,7 @@
       "factory": {
         "operation": "EnumPattern.create",
         "signature": "export function create(enumExpression: Expression, arguments?: Pattern[], isTagged?: Boolean): EnumPattern",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -23378,7 +23378,7 @@
     {
       "operation": "RegExpLiteral.create",
       "signature": "export function create(pattern: String, flags?: String): RegExpLiteral",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "NullLiteral.create",
@@ -23588,42 +23588,42 @@
     {
       "operation": "IdentifierPattern.create",
       "signature": "export function create(identifier: Identifier, isMutable?: Boolean): IdentifierPattern",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "WildcardPattern.create",
       "signature": "export function create(): WildcardPattern",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "LiteralPattern.create",
       "signature": "export function create(literal: Literal): LiteralPattern",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "FloatConstantPattern.create",
       "signature": "export function create(kind: FloatConstantKind): FloatConstantPattern",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "TypePattern.create",
       "signature": "export function create(typeNode: TypeNode, identifier?: Identifier, isMutable?: Boolean): TypePattern",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "OrPattern.create",
       "signature": "export function create(patterns?: Pattern[]): OrPattern",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ArrayPattern.create",
       "signature": "export function create(elements?: Optional<Pattern>[], rest?: Pattern): ArrayPattern",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "EnumPattern.create",
       "signature": "export function create(enumExpression: Expression, arguments?: Pattern[], isTagged?: Boolean): EnumPattern",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "Diagnostic.create",
@@ -23636,15 +23636,15 @@
     "runtimeKinds": 130,
     "readonlyInterfaces": 114,
     "factories": 103,
-    "implementedFactories": 24,
-    "unsupportedFactories": 79,
+    "implementedFactories": 33,
+    "unsupportedFactories": 70,
     "enums": 9,
     "implementedEnums": 9,
     "functions": 1,
     "implementedFunctions": 1,
     "directMemberRows": 833,
-    "implementedDirectMemberRows": 136,
+    "implementedDirectMemberRows": 175,
     "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1290
+    "implementedInheritedMemberRows": 1305
   }
 }

@@ -86,6 +86,28 @@ IMPLEMENTED_MEMBERS = {
     },
     "ParenthesizedType": {"getType", "setType"},
     "ReadonlyParenthesizedType": {"getType"},
+    "IdentifierPattern": {
+        "getIdentifier", "setIdentifier", "isMutable",
+    },
+    "ReadonlyIdentifierPattern": {"getIdentifier", "isMutable"},
+    "LiteralPattern": {"getLiteral", "setLiteral"},
+    "ReadonlyLiteralPattern": {"getLiteral"},
+    "FloatConstantPattern": {"getKind", "setKind"},
+    "ReadonlyFloatConstantPattern": {"getKind"},
+    "TypePattern": {
+        "getIdentifier", "setIdentifier", "getType", "setType", "isMutable",
+    },
+    "ReadonlyTypePattern": {"getIdentifier", "getType", "isMutable"},
+    "OrPattern": {"patterns"},
+    "ReadonlyOrPattern": {"patterns"},
+    "ArrayPattern": {"elements", "getRest", "setRest"},
+    "ReadonlyArrayPattern": {"elements", "getRest"},
+    "EnumPattern": {
+        "getEnumExpression", "setEnumExpression", "arguments", "isTagged",
+    },
+    "ReadonlyEnumPattern": {"getEnumExpression", "arguments", "isTagged"},
+    "RegExpLiteral": {"getPattern", "setPattern", "getFlags", "setFlags"},
+    "ReadonlyRegExpLiteral": {"getPattern", "getFlags"},
 }
 # Overloaded operations are tracked by exact normalized signature. Runtime
 # support is intentionally narrower than the union in the declaration, and
@@ -123,6 +145,15 @@ IMPLEMENTED_FACTORIES = {
     "TypeMatchArm",
     "ConditionalType",
     "ParenthesizedType",
+    "IdentifierPattern",
+    "WildcardPattern",
+    "LiteralPattern",
+    "FloatConstantPattern",
+    "TypePattern",
+    "OrPattern",
+    "ArrayPattern",
+    "EnumPattern",
+    "RegExpLiteral",
 }
 IMPLEMENTED_ENUMS = {
     "AccessModifier",

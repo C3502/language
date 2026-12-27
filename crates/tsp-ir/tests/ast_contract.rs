@@ -121,6 +121,29 @@ fn literal_type(value: RuntimeValue) -> RuntimeValue {
     make_node("LiteralType", &[value])
 }
 
+fn int_literal(value: i64) -> RuntimeValue {
+    make_node("IntLiteral", &[RuntimeValue::Int(value)])
+}
+
+fn string_literal(value: &str) -> RuntimeValue {
+    make_node("StringLiteral", &[RuntimeValue::String(value.into())])
+}
+
+fn wildcard_pattern() -> RuntimeValue {
+    make_node("WildcardPattern", &[])
+}
+
+fn identifier_pattern(name: &str, is_mutable: bool) -> RuntimeValue {
+    make_node(
+        "IdentifierPattern",
+        &[identifier(name), RuntimeValue::Bool(is_mutable)],
+    )
+}
+
+fn literal_pattern(literal: RuntimeValue) -> RuntimeValue {
+    make_node("LiteralPattern", &[literal])
+}
+
 fn type_reference(name: &str, arguments: &[RuntimeValue]) -> RuntimeValue {
     let target = identifier(name);
     let flat = RuntimeValue::array(arguments.to_vec());
