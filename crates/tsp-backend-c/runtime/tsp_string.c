@@ -326,8 +326,8 @@ int tsp_str_cmp(TspValue a, TspValue b) {
   return result;
 }
 
-static bool tsp_str_unit_at(const TspString *string, size_t target,
-                            uint16_t *out_unit) {
+bool tsp_str_unit_at(const TspString *string, size_t target,
+                     uint16_t *out_unit) {
   size_t unit = 0;
   size_t index = 0;
   while (index < string->byte_len) {

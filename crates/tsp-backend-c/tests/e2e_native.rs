@@ -1141,6 +1141,107 @@ await main()
 }
 
 #[test]
+fn native_round7_regexp_match_search_split_and_source() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { Promise } from "std/async"
+
+async function main(): Promise<void, Error> {
+  const text: String = "aba"
+  const csv: String = "a,b,c"
+  const global = await RegExp.parse("a", "g")
+  const matches = text.match(global)
+  Console.info((matches != undefined).toString())
+  Console.info(global.lastIndex.toString())
+
+  const sticky = await RegExp.parse("a", "y")
+  sticky.lastIndex = 2
+  Console.info((text.match(sticky) != undefined).toString())
+  Console.info(sticky.lastIndex.toString())
+
+  const searched = await RegExp.parse("b", "g")
+  searched.lastIndex = 99
+  const abc: String = "abc"
+  Console.info(abc.search(searched).toString())
+  Console.info(searched.lastIndex.toString())
+
+  const split = await RegExp.parse("(,)", "g")
+  split.lastIndex = 7
+  const pieces = csv.split(split)
+  Console.info(pieces.join("|"))
+  Console.info(split.lastIndex.toString())
+  const empty: String = ""
+  Console.info(empty.split(await RegExp.parse(""), 10).length.toString())
+  const letters: String = "abc"
+  Console.info(letters.split(await RegExp.parse("")).join("|"))
+
+  const source = await RegExp.parse("/\n")
+  Console.info(source.source)
+  Console.info(source.toString())
+}
+
+await main()
+"#;
+    let output = run_source(source, "native-round7-regexp");
+    assert_success(&output);
+    assert_eq!(
+        output.stdout,
+        "true\n0\ntrue\n3\n1\n99\na|,|b|,|c\n7\n0\na|b|c\n\\/\\n\n/\\/\\n/\n"
+    );
+}
+
+#[test]
+fn native_round7_promise_any_and_wide_random() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise } from "std/async"
+import { random } from "std/math"
+
+async function main(): Promise<void, Error> {
+  const first: Promise<Int, Error> = Promise.reject(Error("first"))
+  const second: Promise<Int, Error> = Promise.reject(Error("second"))
+  try {
+    const value: Int = await Promise.any([first, second])
+    Console.info("unexpected:" + value.toString())
+  } catch (e) {
+    Console.info(e.name)
+    Console.info(e.message)
+    Console.info(e.errors.length.toString())
+    Console.info(e.errors[0].message + "," + e.errors[1].message)
+  }
+  try {
+    const emptyAny: Int = await Promise.any([])
+    Console.info("unexpected:" + emptyAny.toString())
+  } catch (e) {
+    Console.info(e.name + ":" + e.errors.length.toString())
+  }
+
+  let low = false
+  let high = false
+  for (let i = 0; i < 256; i = i + 1) {
+    const value = random(0, 18014398509481983)
+    if (value < 9007199254740992) { low = true }
+    if (value >= 9007199254740992) { high = true }
+  }
+  Console.info((low && high).toString())
+  Console.info(random(-7, -7).toString())
+  Console.info((random(Int.getMinValue(), Int.getMaxValue()).toString().length > 0).toString())
+  Console.info((random(-9, -3) >= -9 && random(-9, -3) <= -3).toString())
+}
+
+await main()
+"#;
+    let output = run_source(source, "native-round7-promise-random");
+    assert_success(&output);
+    assert_eq!(
+        output.stdout,
+        "AggregateError\nAll promises were rejected\n2\nfirst,second\nAggregateError:0\ntrue\n-7\ntrue\ntrue\n"
+    );
+}
+
+#[test]
 fn deep_linked_list_survives_gc_without_stack_overflow() {
     let source = r#"
 import { Console } from "std/process"
@@ -1522,4 +1623,192 @@ await main()
     assert_success(&output);
     assert!(output.stdout.ends_with("bounded\n"));
     assert_eq!(output.stdout.lines().count(), 101);
+}
+
+#[test]
+fn native_hashable_callback_errors_preserve_collection_state() {
+    let source = r#"
+function main(): void {}
+
+main()
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    if model.has_errors() {
+        panic!(
+            "semantic errors:\n{}",
+            render_all(&model.diagnostics(), model.sources())
+        );
+    }
+    let output = compile_model_to_c(&model);
+    if output.diagnostics.has_errors() {
+        let diagnostics = output.diagnostics.clone().into_vec();
+        panic!(
+            "backend diagnostics:\n{}",
+            render_all(&diagnostics, model.sources())
+        );
+    }
+
+    // Exercise the collection runtime directly with a synthetic Hashable
+    // object whose callbacks raise through the pending-error slot.  This
+    // avoids relying on a source-language throw expression (which TSP does
+    // not currently expose) while testing the exact native failure path.
+    let mut combined = format!(
+        "#define main tsp_generated_main\n{}\n#undef main\n",
+        output.code
+    );
+    combined.push_str(
+        r#"
+#include <stdio.h>
+
+extern TspValue tsp_call_collection_method(TspValue, const char *, uint32_t,
+                                           TspValue *);
+
+static int throw_hash_mode = 0;
+static int throw_equals_mode = 0;
+
+static TspValue test_hash(TspValue self, TspClosure *closure, uint32_t argc,
+                          TspValue *args) {
+  (void)self;
+  (void)closure;
+  (void)argc;
+  (void)args;
+  if (throw_hash_mode) {
+    tsp_raise(tsp_std_error_new("Error", "hashCode failed"));
+    return tsp_undefined();
+  }
+  return tsp_int(7);
+}
+
+static TspValue test_equals(TspValue self, TspClosure *closure, uint32_t argc,
+                            TspValue *args) {
+  (void)self;
+  (void)closure;
+  (void)argc;
+  (void)args;
+  if (throw_equals_mode) {
+    tsp_raise(tsp_std_error_new("Error", "equals failed"));
+    return tsp_undefined();
+  }
+  return tsp_bool(true);
+}
+
+static const TspMethodEntry test_methods[] = {
+    {"hashCode", test_hash, 0u, 0u},
+    {"equals", test_equals, 1u, 1u},
+};
+
+static const TspClassMeta test_meta = {
+    .name = "ThrowingHashable",
+    .type_id = 0x7fff1001u,
+    .parent_type_id = 0u,
+    .interfaces = NULL,
+    .interface_count = 0u,
+    .methods = test_methods,
+    .method_count = 2u,
+    .static_methods = NULL,
+    .static_method_count = 0u,
+    .static_fields = NULL,
+    .static_field_count = 0u,
+    .static_values = NULL,
+    .fields = NULL,
+    .field_count = 0u,
+};
+
+static int check_pending_error(void) {
+  if (!tsp_error_pending()) return 0;
+  TspResult result = tsp_try_take();
+  return result.rejected ? 1 : 0;
+}
+
+static int check_size(TspValue collection, int64_t expected) {
+  TspValue size = tsp_member_get(collection, "size");
+  return size.tag == TSP_VAL_INT && size.as.i == expected;
+}
+
+static int check_hash_failures(TspValue key) {
+  TspValue map = tsp_map_new(0u, NULL);
+  TspValue set = tsp_set_new(0u, NULL);
+  TspValue args[2] = {key, tsp_int(1)};
+  const char *map_methods[] = {"set", "get", "has", "delete"};
+  const char *set_methods[] = {"add", "has", "delete"};
+
+  for (size_t i = 0; i < sizeof(map_methods) / sizeof(map_methods[0]); i++) {
+    (void)tsp_call_collection_method(
+        map, map_methods[i], strcmp(map_methods[i], "set") == 0 ? 2u : 1u,
+        args);
+    if (!check_pending_error() || !check_size(map, 0)) return 0;
+  }
+  for (size_t i = 0; i < sizeof(set_methods) / sizeof(set_methods[0]); i++) {
+    (void)tsp_call_collection_method(
+        set, set_methods[i], strcmp(set_methods[i], "add") == 0 ? 1u : 1u,
+        args);
+    if (!check_pending_error() || !check_size(set, 0)) return 0;
+  }
+  return 1;
+}
+
+static int check_equals_failures(TspValue key1, TspValue key2) {
+  TspValue map = tsp_map_new(0u, NULL);
+  TspValue set = tsp_set_new(0u, NULL);
+  TspValue set_args[1] = {key1};
+  TspValue map_args[2] = {key1, tsp_int(1)};
+  (void)tsp_call_collection_method(map, "set", 2u, map_args);
+  (void)tsp_call_collection_method(set, "add", 1u, set_args);
+  if (tsp_error_pending() || !check_size(map, 1) || !check_size(set, 1))
+    return 0;
+
+  map_args[0] = key2;
+  const char *map_methods[] = {"set", "get", "has", "delete"};
+  for (size_t i = 0; i < sizeof(map_methods) / sizeof(map_methods[0]); i++) {
+    (void)tsp_call_collection_method(
+        map, map_methods[i], strcmp(map_methods[i], "set") == 0 ? 2u : 1u,
+        map_args);
+    if (!check_pending_error() || !check_size(map, 1)) return 0;
+  }
+
+  set_args[0] = key2;
+  const char *set_methods[] = {"add", "has", "delete"};
+  for (size_t i = 0; i < sizeof(set_methods) / sizeof(set_methods[0]); i++) {
+    (void)tsp_call_collection_method(set, set_methods[i], 1u, set_args);
+    if (!check_pending_error() || !check_size(set, 1)) return 0;
+  }
+  return 1;
+}
+
+int main(void) {
+  int code = tsp_generated_main(0, NULL);
+  if (code != 0) return code;
+  tsp_register_class_meta(&test_meta);
+  TspValue key1 = tsp_obj_new(&test_meta);
+  TspValue key2 = tsp_obj_new(&test_meta);
+  TspValue roots[2] = {key1, key2};
+  TspRootFrame frame;
+  tsp_gc_push_roots(&frame, roots, 2u);
+
+  throw_hash_mode = 1;
+  if (!check_hash_failures(key1)) return 10;
+  throw_hash_mode = 0;
+  throw_equals_mode = 1;
+  if (!check_equals_failures(key1, key2)) return 11;
+
+  tsp_gc_pop_roots(&frame);
+  puts("hashable-errors-ok");
+  return 0;
+}
+"#,
+    );
+
+    let dir = TempDir::new("hashable-errors");
+    let binary = dir
+        .path
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    compile_c_to_binary(&combined, &binary, &native_options())
+        .expect("compile Hashable callback probe");
+    let run = capture(
+        Command::new(&binary)
+            .output()
+            .expect("execute Hashable callback probe"),
+    );
+    assert_success(&run);
+    assert_eq!(run.stdout, "hashable-errors-ok\n");
 }

@@ -133,6 +133,8 @@ TspRtStatus tsp_rt_regexp_exec(const uint8_t *pattern, size_t pattern_len,
     size_t text_len, size_t start, bool sticky, TspRtBytes *out);
 TspRtStatus tsp_rt_regexp_escape(const uint8_t *text, size_t text_len,
     TspRtBytes *out);
+TspRtStatus tsp_rt_regexp_source(const uint8_t *text, size_t text_len,
+                                 TspRtBytes *out);
 
 void tsp_rt_free_bytes(uint8_t *data, size_t len);
 
@@ -229,7 +231,7 @@ _Static_assert(offsetof(TspClosure, fn) == 24, "TspClosure.fn");
 _Static_assert(offsetof(TspClosure, captures) == 40, "TspClosure.captures");
 TSP_STATIC_ASSERT_LAYOUT(TspBox, 40, 8);
 _Static_assert(offsetof(TspBox, value) == 24, "TspBox.value");
-TSP_STATIC_ASSERT_LAYOUT(TspError, 88, 8);
+TSP_STATIC_ASSERT_LAYOUT(TspError, 104, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspClass, 32, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspBuiltin, 48, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspDate, 40, 8);

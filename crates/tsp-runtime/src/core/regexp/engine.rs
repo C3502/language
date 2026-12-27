@@ -127,8 +127,25 @@ impl Regex {
         } else {
             start
         };
-        let mut positions = vec![start];
-        if !self.flags.sticky {
+        let mut positions = Vec::new();
+        if self.flags.sticky {
+            positions.push(start);
+        } else if let Some(atom) = self.first_required_atom(&self.expr) {
+            // A literal/class/string-set prefix is a necessary condition for
+            // a match.  Scan those candidates linearly instead of running the
+            // VM at every non-matching start position.
+            let mut cursor = start;
+            loop {
+                if self.atom_starts_at(atom, input, cursor) {
+                    positions.push(cursor);
+                }
+                if cursor >= input.len() {
+                    break;
+                }
+                cursor = self.advance_string_index(input, cursor);
+            }
+        } else {
+            positions.push(start);
             let mut cursor = start;
             while cursor < input.len() {
                 cursor = self.advance_string_index(input, cursor);
@@ -136,7 +153,9 @@ impl Regex {
             }
         }
         let empty = vec![None; self.captures + 1];
-        let mut budget = MAX_STEPS;
+        // Candidate scanning is linear in the subject. Keep catastrophic
+        // backtracking bounded while allowing large, O(1)-per-position scans.
+        let mut budget = MAX_STEPS.saturating_add(input.len().saturating_mul(8));
         for position in positions {
             if budget == 0 {
                 break;
@@ -169,6 +188,49 @@ impl Regex {
         None
     }
 
+    fn first_required_atom<'a>(&self, expr: &'a Expr) -> Option<&'a Atom> {
+        match expr {
+            Expr::Atom(atom) => Some(atom),
+            Expr::Group { node, .. } => self.first_required_atom(node),
+            Expr::Seq(items) => {
+                for item in items {
+                    match item {
+                        Expr::Empty | Expr::Anchor(_) => continue,
+                        _ => return self.first_required_atom(item),
+                    }
+                }
+                None
+            }
+            Expr::Empty
+            | Expr::Anchor(_)
+            | Expr::Alt(_)
+            | Expr::Repeat { .. }
+            | Expr::Lookaround { .. }
+            | Expr::Backref(_)
+            | Expr::NamedBackref(_)
+            | Expr::NamedRef(_)
+            | Expr::NumericRef(_) => None,
+        }
+    }
+
+    fn atom_starts_at(&self, atom: &Atom, input: &[u16], pos: usize) -> bool {
+        match atom {
+            Atom::Literal(want) => self
+                .read_code(input, pos)
+                .is_some_and(|(code, _)| self.eq_code(*want, code)),
+            Atom::Class(class) => self
+                .read_code(input, pos)
+                .is_some_and(|(code, _)| self.class_matches(class, code)),
+            Atom::StringSet(strings) => strings.iter().any(|string| {
+                string.first().is_some_and(|want| {
+                    self.read_code(input, pos)
+                        .is_some_and(|(code, _)| self.eq_code(*want, code))
+                })
+            }),
+            Atom::Dot => true,
+        }
+    }
+
     fn match_expr(
         &self,
         expr: &Expr,
@@ -189,6 +251,30 @@ impl Regex {
                         break;
                     }
                     *budget -= 1;
+                    if let Atom::StringSet(strings) = atom {
+                        for string in strings {
+                            let mut pos = state.pos;
+                            let mut matched = true;
+                            for &want in string {
+                                let Some((code, next)) = self.read_code(input, pos) else {
+                                    matched = false;
+                                    break;
+                                };
+                                if !self.eq_code(want, code) {
+                                    matched = false;
+                                    break;
+                                }
+                                pos = next;
+                            }
+                            if matched {
+                                let mut next_state = state.clone();
+                                next_state.pos = pos;
+                                out.push(next_state);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
                     let Some((code, next)) = self.read_code(input, state.pos) else {
                         continue;
                     };
@@ -459,6 +545,7 @@ impl Regex {
                 let found = self.class_matches(class, code);
                 class.negated != found
             }
+            Atom::StringSet(_) => false,
         }
     }
 
@@ -504,8 +591,11 @@ impl Regex {
                     let h = regex.canonicalize(*high);
                     (l.min(h)..=l.max(h)).contains(&c)
                 }
-                ClassItem::Set(set) => regex.class_set_matches(*set, code),
+                ClassItem::Set(set) => regex.class_set_matches(set, code),
                 ClassItem::Class(nested) => nested.negated != regex.class_matches(nested, code),
+                ClassItem::String(string) => string
+                    .first()
+                    .is_some_and(|value| regex.eq_code(*value, code)),
             }
         }
         match &class.expr {
@@ -520,20 +610,55 @@ impl Regex {
         }
     }
 
-    fn class_set_matches(&self, set: ClassSet, code: u32) -> bool {
+    fn class_set_matches(&self, set: &ClassSet, code: u32) -> bool {
         match set {
-            ClassSet::Digit(negated) => matches!(code, 0x30..=0x39) != negated,
+            ClassSet::Digit(negated) => matches!(code, 0x30..=0x39) != *negated,
             ClassSet::Word(negated) => {
                 let base = is_word(code)
                     || (self.flags.unicode_mode()
                         && self.flags.ignore_case
                         && matches!(self.canonicalize(code), 0x73 | 0x6B));
-                base != negated
+                base != *negated
             }
             ClassSet::Space(negated) => {
                 matches!(code, 0x09..=0x0D | 0x20 | 0xA0 | 0x1680 | 0x2000..=0x200A |
                     0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF)
-                    != negated
+                    != *negated
+            }
+            ClassSet::Property(name, negated) => {
+                let Some(ch) = char::from_u32(code) else {
+                    return *negated;
+                };
+                let upper = name.to_ascii_uppercase();
+                let base = match upper.as_str() {
+                    "ANY" => true,
+                    "BASIC_EMOJI" => matches!(code, 0x1F300..=0x1FAFF),
+                    "ASCII" => code <= 0x7F,
+                    "ASCII_HEX_DIGIT" => ch.is_ascii_hexdigit(),
+                    "ASSIGNED" => !ch.is_control(),
+                    "WHITE_SPACE" | "WHITESPACE" => ch.is_whitespace(),
+                    "ALPHABETIC" | "ALPHA" => ch.is_alphabetic(),
+                    "LOWERCASE" => ch.is_lowercase(),
+                    "UPPERCASE" => ch.is_uppercase(),
+                    "ID_START" => ch == '_' || ch.is_alphabetic(),
+                    "ID_CONTINUE" => ch == '_' || ch.is_alphanumeric(),
+                    "HEX_DIGIT" => {
+                        ch.is_ascii_hexdigit()
+                            || matches!(code, 0xFF10..=0xFF19 | 0xFF21..=0xFF26 | 0xFF41..=0xFF46)
+                    }
+                    "LETTER" | "L" => ch.is_alphabetic(),
+                    "UPPERCASE_LETTER" | "LU" => ch.is_uppercase(),
+                    "LOWERCASE_LETTER" | "LL" => ch.is_lowercase(),
+                    "NUMBER" | "N" | "DECIMAL_NUMBER" | "ND" => ch.is_numeric(),
+                    "MARK" | "M" => matches!(code, 0x0300..=0x036F | 0x1AB0..=0x1AFF |
+                        0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F),
+                    "PUNCTUATION" | "P" => ch.is_ascii_punctuation(),
+                    "SYMBOL" | "S" => ch.is_ascii_punctuation() && !ch.is_alphanumeric(),
+                    "SEPARATOR" | "Z" => ch.is_whitespace(),
+                    "CONTROL" | "CC" | "OTHER" | "C" => ch.is_control(),
+                    _ => false,
+                };
+                base != *negated
             }
         }
     }
@@ -557,10 +682,10 @@ impl Regex {
             }
             Anchor::WordBoundary(positive) => {
                 let left = prev.is_some_and(|unit| {
-                    self.class_set_matches(ClassSet::Word(false), u32::from(unit))
+                    self.class_set_matches(&ClassSet::Word(false), u32::from(unit))
                 });
                 let right = next.is_some_and(|unit| {
-                    self.class_set_matches(ClassSet::Word(false), u32::from(unit))
+                    self.class_set_matches(&ClassSet::Word(false), u32::from(unit))
                 });
                 (left != right) == positive
             }

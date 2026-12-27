@@ -147,6 +147,22 @@ static uint64_t tsp_math_random53(void) {
   return mixed & ((UINT64_C(1) << 53) - 1u);
 }
 
+static uint64_t tsp_math_random64(void) {
+  static bool seeded = false;
+  if (!seeded) {
+    seeded = true;
+    srand((unsigned)time(NULL) ^
+          (unsigned)((uintptr_t)&seeded >> 4 & 0xFFFFu));
+  }
+  uint64_t hi = (uint64_t)(unsigned long)rand();
+  uint64_t mid = (uint64_t)(unsigned long)rand();
+  uint64_t lo = (uint64_t)(unsigned long)rand();
+  return hi * UINT64_C(0x9E3779B97F4A7C15) ^
+         mid * UINT64_C(0xBF58476D1CE4E5B9) ^
+         lo * UINT64_C(0x94D049BB133111EB) ^
+         ((uint64_t)(unsigned long)rand() << 32);
+}
+
 static TspValue tsp_math_unary(const char *name, uint32_t argc,
                                TspValue *args) {
   double value = 0.0;
@@ -464,9 +480,17 @@ static TspValue tsp_math_dispatch(const char *name, uint32_t argc,
     if (low > high) {
       tsp_trap("random minimum is greater than maximum");
     }
-    uint64_t range = (uint64_t)high - (uint64_t)low + 1u;
-    uint64_t sample = tsp_math_random53();
-    uint64_t offset = range == 0 ? sample : sample % range;
+    uint64_t span = (uint64_t)high - (uint64_t)low;
+    if (span == UINT64_MAX) {
+      return tsp_int((int64_t)tsp_math_random64());
+    }
+    uint64_t bound = span + 1u;
+    uint64_t threshold = (uint64_t)(0u - bound) % bound;
+    uint64_t sample;
+    do {
+      sample = tsp_math_random64();
+    } while (sample < threshold);
+    uint64_t offset = sample % bound;
     return tsp_int((int64_t)((uint64_t)low + offset));
   }
   if (strcmp(name, "clz32") == 0) {

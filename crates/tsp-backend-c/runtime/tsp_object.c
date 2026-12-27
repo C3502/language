@@ -536,7 +536,7 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
   }
   if (tsp_is_obj_kind(object_value, TSP_OBJ_REGEXP)) {
     TspRegExp *regexp = (TspRegExp *)object_value.as.obj;
-    if (strcmp(name, "source") == 0) return regexp->pattern;
+    if (strcmp(name, "source") == 0) return regexp->source;
     if (strcmp(name, "flags") == 0) return regexp->flags;
     if (strcmp(name, "lastIndex") == 0) return tsp_int(regexp->last_index);
     TspString *flags = (TspString *)regexp->flags.as.obj;
@@ -567,6 +567,9 @@ TspValue tsp_member_get(TspValue object_value, const char *name) {
     }
     if (strcmp(name, "stack") == 0) {
       return error->stack;
+    }
+    if (strcmp(name, "errors") == 0) {
+      return error->errors;
     }
     return tsp_get_bound_method(object_value, name);
   }
@@ -647,6 +650,10 @@ void tsp_member_set(TspValue object_value, const char *name, TspValue value) {
     }
     if (strcmp(name, "stack") == 0) {
       error->stack = value;
+      return;
+    }
+    if (strcmp(name, "errors") == 0) {
+      error->errors = value;
       return;
     }
   }

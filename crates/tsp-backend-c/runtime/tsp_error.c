@@ -38,6 +38,7 @@ TspValue tsp_std_error_new(const char *name, const char *message) {
   error->message = tsp_undefined();
   error->cause = tsp_undefined();
   error->stack = tsp_undefined();
+  error->errors = tsp_undefined();
   TspValue error_value = tsp_obj(&error->header);
   TspValue roots[4] = {error_value, tsp_undefined(), tsp_undefined(),
                        tsp_undefined()};

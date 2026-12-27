@@ -497,6 +497,10 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
     return tsp_rt_string_result(status, output, name);
   }
   if (strcmp(name, "split") == 0) {
+    if (argc > 0 && tsp_is_obj_kind(args[0], TSP_OBJ_REGEXP)) {
+      TspValue hook_args[2] = {object, argc > 1 ? args[1] : tsp_int(-1)};
+      return tsp_call_primitive_method(args[0], "__tsp_split", 2u, hook_args);
+    }
     return tsp_std_string_split(object, argc, args);
   }
   if ((strcmp(name, "replace") == 0 || strcmp(name, "replaceAll") == 0) &&
@@ -554,7 +558,10 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
   }
   if (argc > 0 && tsp_is_obj_kind(args[0], TSP_OBJ_REGEXP)) {
     if (strcmp(name, "match") == 0) {
-      return tsp_call_primitive_method(args[0], "exec", 1u, &object);
+      return tsp_call_primitive_method(args[0], "__tsp_match", 1u, &object);
+    }
+    if (strcmp(name, "search") == 0) {
+      return tsp_call_primitive_method(args[0], "__tsp_search", 1u, &object);
     }
     if (strcmp(name, "matchAll") == 0) {
       return tsp_call_primitive_method(args[0], "__tsp_match_all", 1u, &object);

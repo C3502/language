@@ -434,13 +434,20 @@ static void tsp_prom_run_any(TspPromiseReaction *reaction) {
     tsp_gc_pop_roots(&frame);
     return;
   }
-  if (reaction->index < aggregate->all_count) {
+  if (reaction->index < aggregate->all_count && aggregate->all_values != NULL) {
+    aggregate->all_values[reaction->index] = reaction->source_value;
   }
   if (aggregate->all_remaining > 0) aggregate->all_remaining--;
   if (aggregate->all_remaining == 0) {
-    TspValue error = tsp_std_error_new("Error",
-        "AggregateError: all promises were rejected");
-    tsp_prom_settle(aggregate, TSP_PROMISE_REJECTED, error);
+    TspValue roots[3] = {tsp_prom_obj(&aggregate->header), tsp_undefined(),
+                         tsp_undefined()};
+    TspRootFrame frame;
+    tsp_gc_push_roots(&frame, roots, 3);
+    roots[1] = tsp_std_error_new("AggregateError", "All promises were rejected");
+    roots[2] = tsp_array_new(aggregate->all_count, aggregate->all_values);
+    ((TspError *)roots[1].as.obj)->errors = roots[2];
+    tsp_prom_settle(aggregate, TSP_PROMISE_REJECTED, roots[1]);
+    tsp_gc_pop_roots(&frame);
   }
 }
 
@@ -769,10 +776,16 @@ static TspValue tsp_prom_any(uint32_t argc, TspValue *args) {
   aggregate->all_count = items->length;
   aggregate->all_remaining = items->length;
   if (items->length > 0) {
+    aggregate->all_values =
+        (TspValue *)tsp_buf_alloc_ptrs(
+            tsp_size_mul(sizeof(TspValue), (size_t)items->length));
+    if (aggregate->all_values == NULL) tsp_trap("out of memory");
+    for (uint32_t i = 0; i < items->length; i++) aggregate->all_values[i] = tsp_undefined();
   }
   if (items->length == 0) {
-    roots[3] = tsp_std_error_new("Error",
-        "AggregateError: all promises were rejected");
+    roots[3] = tsp_std_error_new("AggregateError", "All promises were rejected");
+    TspValue errors = tsp_array_new(0u, NULL);
+    ((TspError *)roots[3].as.obj)->errors = errors;
     tsp_prom_settle(aggregate, TSP_PROMISE_REJECTED, roots[3]);
   }
   for (uint32_t i = 0; i < items->length; i++) {

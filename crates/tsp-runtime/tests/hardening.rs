@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use tsp_runtime::abi::{TspRtBytes, TspRtStatus};
-use tsp_runtime::core::regexp::{Regex, RegexError};
+use tsp_runtime::core::regexp::{escape_units, Regex, RegexError};
 
 extern "C" {
     fn tsp_rt_regexp_exec(
@@ -177,6 +177,7 @@ fn regexp_surface_features_and_rejection_are_deterministic() {
         ("\\u12", ""),
         ("(?q:a)", ""),
         ("\\q", ""),
+        (r"\q{ab}", "v"),
     ] {
         assert!(
             Regex::compile(pattern, flags).is_err(),
@@ -235,6 +236,120 @@ fn regexp_simple_case_folding_is_distinct_from_legacy_canonicalization() {
             }
         }
     }
+}
+
+#[test]
+fn regexp_round7_long_scans_properties_and_v_syntax() {
+    let mut long = "a".repeat(1_000_000);
+    long.push('z');
+    assert_eq!(
+        Regex::compile("z", "")
+            .unwrap()
+            .exec(&long, 0)
+            .unwrap()
+            .start,
+        1_000_000
+    );
+    let mut digits = "a".repeat(1_000_000);
+    digits.push('7');
+    assert_eq!(
+        Regex::compile(r"\d", "")
+            .unwrap()
+            .exec(&digits, 0)
+            .unwrap()
+            .start,
+        1_000_000
+    );
+    assert!(Regex::compile(r"\p{Letter}", "u")
+        .unwrap()
+        .exec("é", 0)
+        .is_some());
+    assert!(Regex::compile(r"\p{L}", "u")
+        .unwrap()
+        .exec("é", 0)
+        .is_some());
+    assert!(Regex::compile(r"\p{Basic_Emoji}", "v")
+        .unwrap()
+        .exec("😀", 0)
+        .is_some());
+    assert!(Regex::compile(r"\P{ASCII}", "u")
+        .unwrap()
+        .exec("é", 0)
+        .is_some());
+    assert!(Regex::compile(r"\p{Definitely_Not_A_Property}", "u").is_err());
+    assert!(Regex::compile(r"[\p{ASCII}&&\p{Letter}]", "v")
+        .unwrap()
+        .exec("A", 0)
+        .is_some());
+    assert!(Regex::compile(r"[-a]", "v").is_err());
+    assert!(Regex::compile(r"[a-]", "v").is_err());
+    assert!(Regex::compile(r"[|a]", "v").is_err());
+    for pattern in [
+        r"[!!]", r"[##]", r"[$$]", r"[%%]", r"[**]", r"[++]", r"[,,]", r"[..]", r"[::]", r"[;;]",
+        r"[<<]", r"[==]", r"[>>]", r"[??]", r"[@@]", r"[a^^]", r"[``]", r"[~~]",
+    ] {
+        assert!(
+            Regex::compile(pattern, "v").is_err(),
+            "expected /{pattern}/v to reject"
+        );
+    }
+    assert!(Regex::compile(r"[\-a]", "v")
+        .unwrap()
+        .exec("-", 0)
+        .is_some());
+    assert!(Regex::compile(r"[a-z]", "v")
+        .unwrap()
+        .exec("m", 0)
+        .is_some());
+    assert_eq!(
+        Regex::compile(r"[\q{ab|cd}]", "v")
+            .unwrap()
+            .exec("ab", 0)
+            .unwrap()
+            .end,
+        2
+    );
+    assert!(Regex::compile(r"[\q{ab|cd}&&\q{ab|ef}]", "v")
+        .unwrap()
+        .exec("ab", 0)
+        .is_some());
+    assert!(Regex::compile(r"[\q{ab|cd}&&\q{ab|ef}]", "v")
+        .unwrap()
+        .exec("cd", 0)
+        .is_none());
+    let subtraction = Regex::compile(r"[\q{ab|cd}--\q{cd}]", "v").unwrap();
+    assert!(subtraction.exec("ab", 0).is_some());
+    assert!(subtraction.exec("cd", 0).is_none());
+    assert!(Regex::compile(r"[^\q{ab}]", "v").is_err());
+}
+
+#[test]
+fn regexp_escape_matches_tc39_edges() {
+    assert_eq!(
+        String::from_utf16(&escape_units(&[b'a' as u16])).unwrap(),
+        r"\x61"
+    );
+    assert_eq!(
+        String::from_utf16(&escape_units(&[b'-' as u16])).unwrap(),
+        r"\x2d"
+    );
+    assert_eq!(
+        String::from_utf16(&escape_units(&[b'\n' as u16])).unwrap(),
+        r"\n"
+    );
+    assert_eq!(
+        String::from_utf16(&escape_units(&[0x2028])).unwrap(),
+        r"\u2028"
+    );
+    assert_eq!(
+        String::from_utf16(&escape_units(&[0xD800])).unwrap(),
+        r"\ud800"
+    );
+    assert_eq!(
+        String::from_utf16(&escape_units(&[0xD83D, 0xDE00])).unwrap(),
+        "😀"
+    );
+    assert_eq!(String::from_utf16(&escape_units(&[])).unwrap(), "");
 }
 
 #[test]

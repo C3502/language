@@ -239,6 +239,7 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
       tsp_gc_worklist_value(work, error->message);
       tsp_gc_worklist_value(work, error->cause);
       tsp_gc_worklist_value(work, error->stack);
+      tsp_gc_worklist_value(work, error->errors);
       break;
     }
     case TSP_OBJ_ITERATOR: {
@@ -324,6 +325,7 @@ static void tsp_gc_mark_obj(TspGcWorklist *work, TspHeader *header) {
     case TSP_OBJ_REGEXP: {
       TspRegExp *regexp = (TspRegExp *)header;
       tsp_gc_worklist_value(work, regexp->pattern);
+      tsp_gc_worklist_value(work, regexp->source);
       tsp_gc_worklist_value(work, regexp->flags);
       break;
     }

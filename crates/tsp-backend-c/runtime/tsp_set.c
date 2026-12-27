@@ -2,8 +2,8 @@
 #include "tsp_runtime.h"
 
 extern TspValue tsp_col_normalize_key(TspValue key);
-extern uint64_t tsp_col_key_hash(TspValue value);
-extern bool tsp_col_keys_equal(TspValue left, TspValue right);
+extern bool tsp_col_key_hash(TspValue value, uint64_t *out_hash);
+extern bool tsp_col_keys_equal(TspValue left, TspValue right, bool *out_equal);
 extern uint32_t tsp_col_next_pow2(uint32_t minimum, const char *message);
 static void tsp_col_set_index_rebuild(TspSet *set, uint32_t capacity) {
   if (capacity < 8u) {
@@ -152,7 +152,8 @@ static void tsp_col_set_index_remove(TspSet *set, uint32_t entry_index,
 }
 
 static bool tsp_col_set_lookup(TspSet *set, TspValue value, uint64_t hash,
-                               uint32_t *out_index) {
+                               uint32_t *out_index, bool *out_found) {
+  *out_found = false;
   if (set->index_capacity == 0) {
     return false;
   }
@@ -165,10 +166,16 @@ static bool tsp_col_set_lookup(TspSet *set, TspValue value, uint64_t hash,
     }
     if (entry != UINT32_MAX && entry - 1u < set->count) {
       uint32_t index = entry - 1u;
-      if (set->items[index].alive && set->items[index].hash == hash &&
-          tsp_col_keys_equal(set->items[index].value, value)) {
-        *out_index = index;
-        return true;
+      if (set->items[index].alive && set->items[index].hash == hash) {
+        bool equal = false;
+        if (!tsp_col_keys_equal(set->items[index].value, value, &equal)) {
+          return true;
+        }
+        if (equal) {
+          *out_index = index;
+          *out_found = true;
+          return false;
+        }
       }
     }
     slot = (slot + 1u) & mask;
@@ -190,33 +197,40 @@ static void tsp_col_set_append_raw(TspSet *set, TspValue value,
   tsp_col_set_index_insert(set, index, hash);
 }
 
-static void tsp_col_set_add_entry(TspSet *set, TspValue value) {
+static bool tsp_col_set_add_entry(TspSet *set, TspValue value) {
   TspValue normalized = tsp_col_normalize_key(value);
-  uint64_t hash = tsp_col_key_hash(normalized);
+  uint64_t hash = 0;
+  if (!tsp_col_key_hash(normalized, &hash)) return false;
   uint32_t index = 0;
-  if (tsp_col_set_lookup(set, normalized, hash, &index) &&
-      index < set->count && set->items[index].alive) {
-    return;
+  bool found = false;
+  if (tsp_col_set_lookup(set, normalized, hash, &index, &found)) return false;
+  if (found && index < set->count && set->items[index].alive) {
+    return true;
   }
   tsp_col_set_maybe_compact(set);
   tsp_col_set_index_prepare(set);
   tsp_col_set_append_raw(set, normalized, hash);
+  return true;
 }
 
 static bool tsp_col_set_has_entry(TspSet *set, TspValue value) {
   TspValue normalized = tsp_col_normalize_key(value);
-  uint64_t hash = tsp_col_key_hash(normalized);
+  uint64_t hash = 0;
+  if (!tsp_col_key_hash(normalized, &hash)) return false;
   uint32_t index = 0;
-  return tsp_col_set_lookup(set, normalized, hash, &index) &&
-         index < set->count && set->items[index].alive;
+  bool found = false;
+  if (tsp_col_set_lookup(set, normalized, hash, &index, &found)) return false;
+  return found && index < set->count && set->items[index].alive;
 }
 
 static bool tsp_col_set_delete_entry(TspSet *set, TspValue value) {
   TspValue normalized = tsp_col_normalize_key(value);
-  uint64_t hash = tsp_col_key_hash(normalized);
+  uint64_t hash = 0;
+  if (!tsp_col_key_hash(normalized, &hash)) return false;
   uint32_t index = 0;
-  if (!tsp_col_set_lookup(set, normalized, hash, &index) ||
-      index >= set->count || !set->items[index].alive) {
+  bool found = false;
+  if (tsp_col_set_lookup(set, normalized, hash, &index, &found)) return false;
+  if (!found || index >= set->count || !set->items[index].alive) {
     return false;
   }
   uint64_t stored_hash = set->items[index].hash;
@@ -280,7 +294,11 @@ TspValue tsp_set_new(uint32_t argc, TspValue *args) {
   TspArray *items = (TspArray *)roots[2].as.obj;
   for (uint32_t i = 0; i < items->length; i++) {
     roots[3] = items->items[i];
-    tsp_col_set_add_entry((TspSet *)roots[0].as.obj, roots[3]);
+    if (!tsp_col_set_add_entry((TspSet *)roots[0].as.obj, roots[3]) ||
+        tsp_error_pending()) {
+      tsp_gc_pop_roots(&frame);
+      return set_value;
+    }
   }
   tsp_gc_pop_roots(&frame);
   return set_value;
@@ -288,6 +306,7 @@ TspValue tsp_set_new(uint32_t argc, TspValue *args) {
 
 static int64_t tsp_col_setlike_size(TspValue other) {
   TspValue size = tsp_member_get(other, "size");
+  if (tsp_error_pending()) return 0;
   if (size.tag != TSP_VAL_INT || size.as.i < 0) {
     tsp_trap("set-like size must be a non-negative Int");
   }
@@ -305,6 +324,7 @@ static TspValue tsp_col_setlike_keys_array(TspValue other) {
   TspRootFrame frame;
   tsp_gc_push_roots(&frame, roots, 2);
   roots[1] = tsp_call_method(roots[0], "keys", 0u, NULL);
+  if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
   TspValue array = tsp_iterable_to_array(roots[1]);
   tsp_gc_pop_roots(&frame);
   return array;
@@ -323,9 +343,12 @@ static TspValue tsp_col_set_difference(TspValue receiver, TspValue other) {
       continue;
     }
     roots[3] = set->items[i].value;
-    if (!tsp_col_setlike_has(roots[1], roots[3])) {
-      tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]);
-    }
+    if (tsp_col_setlike_has(roots[1], roots[3])) {
+      if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
+    } else if (tsp_error_pending()) {
+      tsp_gc_pop_roots(&frame); return tsp_undefined();
+    } else if (!tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]) ||
+               tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     i++;
   }
   tsp_gc_pop_roots(&frame);
@@ -340,6 +363,7 @@ static TspValue tsp_col_set_intersection(TspValue receiver, TspValue other) {
   roots[2] = tsp_col_set_empty();
   TspSet *set = (TspSet *)roots[0].as.obj;
   int64_t other_size = tsp_col_setlike_size(roots[1]);
+  if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
   if ((int64_t)set->size <= other_size) {
     uint32_t i = 0;
     while (i < set->count) {
@@ -349,17 +373,26 @@ static TspValue tsp_col_set_intersection(TspValue receiver, TspValue other) {
       }
       roots[3] = set->items[i].value;
       if (tsp_col_setlike_has(roots[1], roots[3])) {
-        tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]);
+        if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
+        if (!tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]) ||
+            tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
+      } else if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame); return tsp_undefined();
       }
       i++;
     }
   } else {
     roots[4] = tsp_col_setlike_keys_array(roots[1]);
+    if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     TspArray *keys = (TspArray *)roots[4].as.obj;
     for (uint32_t i = 0; i < keys->length; i++) {
       roots[3] = keys->items[i];
       if (tsp_col_set_has_entry((TspSet *)roots[0].as.obj, roots[3])) {
-        tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]);
+        if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
+        if (!tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]) ||
+            tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
+      } else if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame); return tsp_undefined();
       }
     }
   }
@@ -375,6 +408,7 @@ static TspValue tsp_col_set_is_disjoint(TspValue receiver, TspValue other) {
   bool answer = true;
   TspSet *set = (TspSet *)roots[0].as.obj;
   int64_t other_size = tsp_col_setlike_size(roots[1]);
+  if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
   if ((int64_t)set->size <= other_size) {
     uint32_t i = 0;
     while (i < set->count && answer) {
@@ -384,17 +418,24 @@ static TspValue tsp_col_set_is_disjoint(TspValue receiver, TspValue other) {
       }
       roots[2] = set->items[i].value;
       if (tsp_col_setlike_has(roots[1], roots[2])) {
+        if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
         answer = false;
+      } else if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame); return tsp_undefined();
       }
       i++;
     }
   } else {
     roots[3] = tsp_col_setlike_keys_array(roots[1]);
+    if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     TspArray *keys = (TspArray *)roots[3].as.obj;
     for (uint32_t i = 0; i < keys->length && answer; i++) {
       roots[2] = keys->items[i];
       if (tsp_col_set_has_entry((TspSet *)roots[0].as.obj, roots[2])) {
+        if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
         answer = false;
+      } else if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame); return tsp_undefined();
       }
     }
   }
@@ -408,6 +449,7 @@ static TspValue tsp_col_set_is_subset(TspValue receiver, TspValue other) {
   tsp_gc_push_roots(&frame, roots, 4);
   TspSet *set = (TspSet *)roots[0].as.obj;
   int64_t other_size = tsp_col_setlike_size(roots[1]);
+  if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
   bool answer = true;
   if ((int64_t)set->size > other_size) {
     answer = false;
@@ -420,7 +462,10 @@ static TspValue tsp_col_set_is_subset(TspValue receiver, TspValue other) {
       }
       roots[2] = set->items[i].value;
       if (!tsp_col_setlike_has(roots[1], roots[2])) {
+        if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
         answer = false;
+      } else if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame); return tsp_undefined();
       }
       i++;
     }
@@ -435,16 +480,21 @@ static TspValue tsp_col_set_is_superset(TspValue receiver, TspValue other) {
   tsp_gc_push_roots(&frame, roots, 4);
   TspSet *set = (TspSet *)roots[0].as.obj;
   int64_t other_size = tsp_col_setlike_size(roots[1]);
+  if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
   bool answer = true;
   if ((int64_t)set->size < other_size) {
     answer = false;
   } else {
     roots[3] = tsp_col_setlike_keys_array(roots[1]);
+    if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     TspArray *keys = (TspArray *)roots[3].as.obj;
     for (uint32_t i = 0; i < keys->length && answer; i++) {
       roots[2] = keys->items[i];
       if (!tsp_col_set_has_entry((TspSet *)roots[0].as.obj, roots[2])) {
+        if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
         answer = false;
+      } else if (tsp_error_pending()) {
+        tsp_gc_pop_roots(&frame); return tsp_undefined();
       }
     }
   }
@@ -467,18 +517,25 @@ static TspValue tsp_col_set_symmetric_difference(TspValue receiver,
       continue;
     }
     roots[3] = set->items[i].value;
-    if (!tsp_col_setlike_has(roots[1], roots[3])) {
-      tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]);
-    }
+    if (tsp_col_setlike_has(roots[1], roots[3])) {
+      if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
+    } else if (tsp_error_pending()) {
+      tsp_gc_pop_roots(&frame); return tsp_undefined();
+    } else if (!tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]) ||
+               tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     i++;
   }
   roots[4] = tsp_col_setlike_keys_array(roots[1]);
+  if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
   TspArray *keys = (TspArray *)roots[4].as.obj;
   for (uint32_t j = 0; j < keys->length; j++) {
     roots[3] = keys->items[j];
-    if (!tsp_col_set_has_entry((TspSet *)roots[0].as.obj, roots[3])) {
-      tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]);
-    }
+    if (tsp_col_set_has_entry((TspSet *)roots[0].as.obj, roots[3])) {
+      if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
+    } else if (tsp_error_pending()) {
+      tsp_gc_pop_roots(&frame); return tsp_undefined();
+    } else if (!tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[3]) ||
+               tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
   }
   tsp_gc_pop_roots(&frame);
   return roots[2];
@@ -491,10 +548,12 @@ static TspValue tsp_col_set_union(TspValue receiver, TspValue other) {
   tsp_gc_push_roots(&frame, roots, 5);
   roots[2] = tsp_col_set_clone_value(roots[0]);
   roots[3] = tsp_col_setlike_keys_array(roots[1]);
+  if (tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
   TspArray *keys = (TspArray *)roots[3].as.obj;
   for (uint32_t i = 0; i < keys->length; i++) {
     roots[4] = keys->items[i];
-    tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[4]);
+    if (!tsp_col_set_add_entry((TspSet *)roots[2].as.obj, roots[4]) ||
+        tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
   }
   tsp_gc_pop_roots(&frame);
   return roots[2];
@@ -510,12 +569,14 @@ TspValue tsp_col_set_method(TspValue receiver, const char *method,
   tsp_gc_push_roots(&frame, roots, 4);
   TspValue result = tsp_undefined();
   if (strcmp(method, "add") == 0) {
-    tsp_col_set_add_entry(set, roots[1]);
-    result = roots[0];
+    if (tsp_col_set_add_entry(set, roots[1]) && !tsp_error_pending())
+      result = roots[0];
   } else if (strcmp(method, "has") == 0) {
-    result = tsp_bool(tsp_col_set_has_entry(set, roots[1]));
+    bool has = tsp_col_set_has_entry(set, roots[1]);
+    if (!tsp_error_pending()) result = tsp_bool(has);
   } else if (strcmp(method, "delete") == 0) {
-    result = tsp_bool(tsp_col_set_delete_entry(set, roots[1]));
+    bool deleted = tsp_col_set_delete_entry(set, roots[1]);
+    if (!tsp_error_pending()) result = tsp_bool(deleted);
   } else if (strcmp(method, "clear") == 0) {
     tsp_col_set_clear(set);
     result = tsp_undefined();

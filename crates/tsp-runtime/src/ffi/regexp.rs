@@ -105,3 +105,26 @@ pub unsafe extern "C" fn tsp_rt_regexp_escape(
     *output = into_bytes(encoded);
     OK
 }
+
+/// Returns the canonical ECMAScript RegExp `source` spelling.
+#[no_mangle]
+pub unsafe extern "C" fn tsp_rt_regexp_source(
+    text: *const u8,
+    text_len: usize,
+    out: *mut TspRtBytes,
+) -> TspRtStatus {
+    if out.is_null() {
+        return TspRtStatus::InvalidArgument;
+    }
+    let output = unsafe { &mut *out };
+    *output = empty_bytes();
+    let bytes = match unsafe { input(text, text_len) } {
+        Ok(bytes) => bytes,
+        Err(status) => return status,
+    };
+    let units = regexp::wtf8::to_utf16(bytes);
+    let escaped = regexp::escape_pattern_units(&units);
+    let encoded = crate::core::wtf8::encode(&crate::core::wtf8::from_utf16(&escaped));
+    *output = into_bytes(encoded);
+    OK
+}

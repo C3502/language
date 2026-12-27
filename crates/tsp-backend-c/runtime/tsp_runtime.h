@@ -235,6 +235,7 @@ typedef struct TspError {
   TspValue message;
   TspValue cause;
   TspValue stack;
+  TspValue errors;
 } TspError;
 
 typedef struct TspClass {
@@ -303,6 +304,7 @@ struct TspGenerator {
 typedef struct TspRegExp {
   TspHeader header;
   TspValue pattern;
+  TspValue source;
   TspValue flags;
   int64_t last_index;
 } TspRegExp;
@@ -539,6 +541,7 @@ bool tsp_str_eq(TspValue a, TspValue b);
 int tsp_str_cmp(TspValue a, TspValue b);
 TspValue tsp_str_index(TspValue string, TspValue index);
 TspValue tsp_str_slice_units(TspValue string, int64_t start, int64_t end);
+bool tsp_str_unit_at(const TspString *string, size_t target, uint16_t *out_unit);
 bool tsp_str_char_code_at(TspValue string, int64_t index, uint32_t *out_unit);
 bool tsp_str_code_point_at(TspValue string, int64_t index,
                            uint32_t *out_code_point);

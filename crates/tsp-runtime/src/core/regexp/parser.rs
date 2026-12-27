@@ -194,7 +194,21 @@ impl<'a> Parser<'a> {
         let ascii = char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}');
         match ascii {
             '(' => self.group(),
-            '[' => Ok(Expr::Atom(Atom::Class(self.class()?))),
+            '[' => {
+                let class = self.class()?;
+                if class.negated {
+                    if class_contains_string(&class) {
+                        return Err(Self::error(
+                            "negated Unicode set cannot contain multi-code-point strings",
+                        ));
+                    }
+                } else if let Some(strings) = class_to_strings(&class) {
+                    if !strings.is_empty() {
+                        return Ok(Expr::Atom(Atom::StringSet(strings)));
+                    }
+                }
+                Ok(Expr::Atom(Atom::Class(class)))
+            }
             '.' => Ok(Expr::Atom(Atom::Dot)),
             '^' => Ok(Expr::Anchor(Anchor::Start)),
             '$' => Ok(Expr::Anchor(Anchor::End)),
@@ -380,6 +394,119 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
+    fn property_escape(&mut self, negated: bool) -> Result<ClassSet, RegexError> {
+        if !self.unicode {
+            return Err(Self::error("Unicode property escapes require Unicode mode"));
+        }
+        if self.take() != Some(u16::from(b'{')) {
+            return Err(Self::error("invalid Unicode property escape"));
+        }
+        let start = self.at;
+        while let Some(unit) = self.peek() {
+            if unit == u16::from(b'}') {
+                break;
+            }
+            self.at += 1;
+        }
+        if self.take() != Some(u16::from(b'}')) || self.at - start == 0 {
+            return Err(Self::error("invalid Unicode property escape"));
+        }
+        let text = String::from_utf16(&self.units[start..self.at - 1])
+            .map_err(|_| Self::error("invalid Unicode property escape"))?;
+        let (name, value) = text.split_once('=').unwrap_or(("", text.as_str()));
+        let value = value.trim();
+        let canonical = match (
+            name.to_ascii_lowercase().as_str(),
+            value.to_ascii_lowercase().as_str(),
+        ) {
+            ("general_category", v) | ("gc", v) => v.to_owned(),
+            ("", v) => v.to_owned(),
+            _ => return Err(Self::error("unsupported Unicode property")),
+        };
+        if !matches!(
+            canonical.as_str(),
+            "any"
+                | "basic_emoji"
+                | "ascii"
+                | "ascii_hex_digit"
+                | "assigned"
+                | "white_space"
+                | "whitespace"
+                | "alphabetic"
+                | "alpha"
+                | "lowercase"
+                | "uppercase"
+                | "id_start"
+                | "id_continue"
+                | "hex_digit"
+                | "letter"
+                | "l"
+                | "uppercase_letter"
+                | "lu"
+                | "lowercase_letter"
+                | "ll"
+                | "number"
+                | "n"
+                | "decimal_number"
+                | "nd"
+                | "mark"
+                | "m"
+                | "punctuation"
+                | "p"
+                | "symbol"
+                | "s"
+                | "separator"
+                | "z"
+                | "control"
+                | "cc"
+                | "other"
+                | "c"
+        ) {
+            return Err(Self::error("unsupported Unicode property"));
+        }
+        Ok(ClassSet::Property(canonical, negated))
+    }
+
+    fn string_disjunction(&mut self) -> Result<Vec<Vec<u32>>, RegexError> {
+        if !self.unicode_sets || self.take() != Some(u16::from(b'{')) {
+            return Err(Self::error("\\q{} is only valid in Unicode-sets mode"));
+        }
+        let mut strings = Vec::new();
+        let mut current = Vec::new();
+        loop {
+            let unit = self
+                .peek()
+                .ok_or_else(|| Self::error("unterminated \\q{}"))?;
+            if unit == u16::from(b'}') {
+                self.at += 1;
+                if current.is_empty() {
+                    return Err(Self::error("empty \\q alternative"));
+                }
+                strings.push(current);
+                break;
+            }
+            if unit == u16::from(b'|') {
+                self.at += 1;
+                if current.is_empty() {
+                    return Err(Self::error("empty \\q alternative"));
+                }
+                strings.push(std::mem::take(&mut current));
+                continue;
+            }
+            if unit == u16::from(b'\\') {
+                self.at += 1;
+                match self.class_escape()? {
+                    ClassAtom::Value(value) => current.push(value),
+                    _ => return Err(Self::error("sets are not valid in \\q strings")),
+                }
+            } else {
+                current.push(self.take_char()?);
+            }
+        }
+        strings.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        Ok(strings)
+    }
+
     fn named_reference(&mut self) -> Result<Expr, RegexError> {
         if self.take() != Some(u16::from(b'<')) {
             return Err(Self::error("invalid named backreference"));
@@ -392,6 +519,11 @@ impl<'a> Parser<'a> {
         let unit = self.take().ok_or_else(|| Self::error("trailing escape"))?;
         let ascii = char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}');
         Ok(match ascii {
+            'q' => {
+                return Err(Self::error(
+                    "\\q{} is only valid inside a Unicode-sets character class",
+                ))
+            }
             'b' => Expr::Anchor(Anchor::WordBoundary(true)),
             'B' => Expr::Anchor(Anchor::WordBoundary(false)),
             'd' | 'D' | 'w' | 'W' | 's' | 'S' => Expr::Atom(Atom::Class(CharClass {
@@ -435,6 +567,14 @@ impl<'a> Parser<'a> {
                 Expr::NumericRef(value)
             }
             'k' => self.named_reference()?,
+            'p' => Expr::Atom(Atom::Class(CharClass {
+                negated: false,
+                expr: ClassExpr::Union(vec![ClassItem::Set(self.property_escape(false)?)]),
+            })),
+            'P' => Expr::Atom(Atom::Class(CharClass {
+                negated: false,
+                expr: ClassExpr::Union(vec![ClassItem::Set(self.property_escape(true)?)]),
+            })),
             'c' => {
                 let letter = self
                     .take()
@@ -464,6 +604,7 @@ impl<'a> Parser<'a> {
         let unit = self.take().ok_or_else(|| Self::error("trailing escape"))?;
         let ascii = char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}');
         Ok(match ascii {
+            'q' => ClassAtom::Strings(self.string_disjunction()?),
             'd' => ClassAtom::Set(ClassSet::Digit(false)),
             'D' => ClassAtom::Set(ClassSet::Digit(true)),
             'w' => ClassAtom::Set(ClassSet::Word(false)),
@@ -496,6 +637,8 @@ impl<'a> Parser<'a> {
             }
             'x' => ClassAtom::Value(self.read_hex(2)?),
             'u' => ClassAtom::Value(self.unicode_escape()?),
+            'p' => ClassAtom::Set(self.property_escape(false)?),
+            'P' => ClassAtom::Set(self.property_escape(true)?),
             '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
             | '/' | '-' => ClassAtom::Value(u32::from(unit)),
             '1'..='9' => {
@@ -542,6 +685,47 @@ impl<'a> Parser<'a> {
                 operands.push(Vec::new());
                 continue;
             }
+            if self.unicode_sets && unit == u16::from(b'-') {
+                // In `v` mode `-` is reserved syntax.  A single hyphen is
+                // only consumed by the range parser below when it appears
+                // between two single-code-point class atoms; at this point a
+                // standalone hyphen is therefore always invalid.
+                return Err(Self::error("unescaped '-' is not valid in Unicode sets"));
+            }
+            if self.unicode_sets && matches!(unit, 0x28 | 0x29 | 0x7B | 0x7D | 0x2F | 0x7C) {
+                return Err(Self::error(
+                    "unescaped class-set syntax character is not valid in Unicode sets",
+                ));
+            }
+            if self.unicode_sets
+                && self.peek_at(1).is_some_and(|next| {
+                    matches!(
+                        (unit, next),
+                        (0x21, 0x21)
+                            | (0x23, 0x23)
+                            | (0x24, 0x24)
+                            | (0x25, 0x25)
+                            | (0x2A, 0x2A)
+                            | (0x2B, 0x2B)
+                            | (0x2C, 0x2C)
+                            | (0x2E, 0x2E)
+                            | (0x3A, 0x3A)
+                            | (0x3B, 0x3B)
+                            | (0x3C, 0x3C)
+                            | (0x3D, 0x3D)
+                            | (0x3E, 0x3E)
+                            | (0x3F, 0x3F)
+                            | (0x40, 0x40)
+                            | (0x5E, 0x5E)
+                            | (0x60, 0x60)
+                            | (0x7E, 0x7E)
+                    )
+                })
+            {
+                return Err(Self::error(
+                    "unescaped class-set reserved punctuator is not valid in Unicode sets",
+                ));
+            }
             if unit == u16::from(b'[') {
                 self.at += 1;
                 operands
@@ -557,19 +741,30 @@ impl<'a> Parser<'a> {
                         operands.last_mut().unwrap().push(ClassItem::Set(set));
                         continue;
                     }
+                    ClassAtom::Strings(strings) => {
+                        for value in strings {
+                            operands.last_mut().unwrap().push(ClassItem::String(value));
+                        }
+                        continue;
+                    }
                     ClassAtom::Value(value) => value,
                 }
             } else {
                 self.take_char()?
             };
             if self.peek() == Some(u16::from(b'-'))
-                && self.peek_at(1).is_some_and(|next| next != u16::from(b']'))
+                && self.peek_at(1).is_some_and(|next| {
+                    next != u16::from(b']') && (!self.unicode_sets || next != u16::from(b'-'))
+                })
             {
                 self.at += 1;
                 let high = if self.peek() == Some(u16::from(b'\\')) {
                     self.at += 1;
                     match self.class_escape()? {
                         ClassAtom::Set(_) => {
+                            return Err(Self::error("invalid character class range endpoint"))
+                        }
+                        ClassAtom::Strings(_) => {
                             return Err(Self::error("invalid character class range endpoint"))
                         }
                         ClassAtom::Value(value) => value,
@@ -619,6 +814,64 @@ impl<'a> Parser<'a> {
 enum ClassAtom {
     Value(u32),
     Set(ClassSet),
+    Strings(Vec<Vec<u32>>),
+}
+
+fn class_contains_string(class: &CharClass) -> bool {
+    fn item_contains(item: &ClassItem) -> bool {
+        match item {
+            ClassItem::String(_) => true,
+            ClassItem::Class(class) => class_contains_string(class),
+            ClassItem::Range(_, _) | ClassItem::Set(_) => false,
+        }
+    }
+    match &class.expr {
+        ClassExpr::Union(items)
+        | ClassExpr::Intersection(items)
+        | ClassExpr::Subtraction(items) => items.iter().any(item_contains),
+    }
+}
+
+fn class_to_strings(class: &CharClass) -> Option<Vec<Vec<u32>>> {
+    fn item_strings(item: &ClassItem) -> Option<Vec<Vec<u32>>> {
+        match item {
+            ClassItem::String(value) => Some(vec![value.clone()]),
+            ClassItem::Class(class) => class_to_strings(class),
+            ClassItem::Range(_, _) | ClassItem::Set(_) => None,
+        }
+    }
+    fn dedup(mut values: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+        values.sort();
+        values.dedup();
+        values
+    }
+    match &class.expr {
+        ClassExpr::Union(items) => {
+            let mut result = Vec::new();
+            for item in items {
+                result.extend(item_strings(item)?);
+            }
+            Some(dedup(result))
+        }
+        ClassExpr::Intersection(items) => {
+            let mut iter = items.iter();
+            let mut result = item_strings(iter.next()?)?;
+            for item in iter {
+                let other = item_strings(item)?;
+                result.retain(|value| other.contains(value));
+            }
+            Some(dedup(result))
+        }
+        ClassExpr::Subtraction(items) => {
+            let mut iter = items.iter();
+            let mut result = item_strings(iter.next()?)?;
+            for item in iter {
+                let other = item_strings(item)?;
+                result.retain(|value| !other.contains(value));
+            }
+            Some(dedup(result))
+        }
+    }
 }
 
 fn resolve_refs(

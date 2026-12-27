@@ -22,76 +22,86 @@ static bool tsp_col_is_hashable(TspValue value) {
          tsp_has_instance_method(value, "equals");
 }
 
-uint64_t tsp_col_key_hash(TspValue value) {
+bool tsp_col_key_hash(TspValue value, uint64_t *out_hash) {
+  if (out_hash == NULL) return false;
   if (value.tag == TSP_VAL_OBJ && value.as.obj != NULL) {
     if (value.as.obj->kind == TSP_OBJ_STRING) {
       TspString *string = (TspString *)value.as.obj;
-      return tsp_col_mix64(
+      *out_hash = tsp_col_mix64(
           tsp_string_hash_bytes(string->bytes, string->byte_len));
+      return true;
     }
     if (tsp_col_is_hashable(value)) {
       TspValue code = tsp_call_method(value, "hashCode", 0u, NULL);
+      if (tsp_error_pending()) return false;
       if (code.tag != TSP_VAL_INT) {
         tsp_trap("hashCode must return an Int");
       }
-      return tsp_col_mix64((uint64_t)code.as.i);
+      *out_hash = tsp_col_mix64((uint64_t)code.as.i);
+      return true;
     }
-    return tsp_col_mix64((uint64_t)(uintptr_t)value.as.obj);
+    *out_hash = tsp_col_mix64((uint64_t)(uintptr_t)value.as.obj);
+    return true;
   }
   switch (value.tag) {
     case TSP_VAL_UNDEFINED:
-      return UINT64_C(0x1111111111111111);
+      *out_hash = UINT64_C(0x1111111111111111); return true;
     case TSP_VAL_NULL:
-      return UINT64_C(0x2222222222222222);
+      *out_hash = UINT64_C(0x2222222222222222); return true;
     case TSP_VAL_BOOL:
-      return tsp_col_mix64(UINT64_C(0x300) + (uint64_t)(value.as.b ? 1u : 0u));
+      *out_hash = tsp_col_mix64(UINT64_C(0x300) + (uint64_t)(value.as.b ? 1u : 0u)); return true;
     case TSP_VAL_INT:
-      return tsp_col_mix64((uint64_t)value.as.i);
+      *out_hash = tsp_col_mix64((uint64_t)value.as.i); return true;
     case TSP_VAL_FLOAT: {
       uint64_t bits = tsp_float_hash_bits(value.as.f);
-      return tsp_col_mix64(bits ^ (bits >> 32));
+      *out_hash = tsp_col_mix64(bits ^ (bits >> 32)); return true;
     }
     case TSP_VAL_OBJ:
       break;
   }
-  return tsp_col_mix64((uint64_t)(uintptr_t)value.as.obj);
+  *out_hash = tsp_col_mix64((uint64_t)(uintptr_t)value.as.obj);
+  return true;
 }
 
-bool tsp_col_keys_equal(TspValue left, TspValue right) {
+bool tsp_col_keys_equal(TspValue left, TspValue right, bool *out_equal) {
+  if (out_equal == NULL) return false;
+  *out_equal = false;
   if (left.tag != right.tag) {
-    return false;
+    return true;
   }
   switch (left.tag) {
     case TSP_VAL_UNDEFINED:
     case TSP_VAL_NULL:
-      return true;
+      *out_equal = true; return true;
     case TSP_VAL_BOOL:
-      return left.as.b == right.as.b;
+      *out_equal = left.as.b == right.as.b; return true;
     case TSP_VAL_INT:
-      return left.as.i == right.as.i;
+      *out_equal = left.as.i == right.as.i; return true;
     case TSP_VAL_FLOAT:
       if (isnan(left.as.f) && isnan(right.as.f)) {
-        return true;
+        *out_equal = true; return true;
       }
-      return left.as.f == right.as.f;
+      *out_equal = left.as.f == right.as.f; return true;
     case TSP_VAL_OBJ:
       break;
   }
   if (left.as.obj == right.as.obj) {
-    return true;
+    *out_equal = true; return true;
   }
   if (left.as.obj == NULL || right.as.obj == NULL) {
-    return false;
+    return true;
   }
   if (left.as.obj->kind == TSP_OBJ_STRING &&
       right.as.obj->kind == TSP_OBJ_STRING) {
-    return tsp_str_eq(left, right);
+    *out_equal = tsp_str_eq(left, right); return true;
   }
   if (tsp_col_is_hashable(left) && tsp_col_is_hashable(right)) {
     TspValue result = tsp_call_method(left, "equals", 1u, &right);
-    return tsp_truthy(result);
+    if (tsp_error_pending()) return false;
+    *out_equal = tsp_truthy(result);
+    return true;
   }
-  return false;
+  return true;
 }
 
 uint32_t tsp_col_next_pow2(uint32_t minimum, const char *message) {
@@ -253,8 +263,9 @@ static void tsp_col_map_index_remove(TspMap *map, uint32_t entry_index,
 }
 
 static bool tsp_col_map_lookup(TspMap *map, TspValue key, uint64_t hash,
-                               uint32_t *out_index) {
+                               uint32_t *out_index, bool *out_found) {
   if (map->index_capacity == 0) {
+    *out_found = false;
     return false;
   }
   uint32_t mask = map->index_capacity - 1u;
@@ -262,15 +273,21 @@ static bool tsp_col_map_lookup(TspMap *map, TspValue key, uint64_t hash,
   for (;;) {
     uint32_t value = map->index[slot];
     if (value == 0u) {
+      *out_found = false;
       return false;
     }
     if (value != UINT32_MAX && value - 1u < map->count) {
       uint32_t index = value - 1u;
-      if (map->entries[index].alive &&
-          map->entries[index].hash == hash &&
-          tsp_col_keys_equal(map->entries[index].key, key)) {
-        *out_index = index;
-        return true;
+      if (map->entries[index].alive && map->entries[index].hash == hash) {
+        bool equal = false;
+        if (!tsp_col_keys_equal(map->entries[index].key, key, &equal)) {
+          return true;
+        }
+        if (equal) {
+          *out_index = index;
+          *out_found = true;
+          return false;
+        }
       }
     }
     slot = (slot + 1u) & mask;
@@ -294,18 +311,21 @@ static uint32_t tsp_col_map_append_raw(TspMap *map, TspValue key,
   return index;
 }
 
-static void tsp_col_map_set_entry(TspMap *map, TspValue key, TspValue value) {
+static bool tsp_col_map_set_entry(TspMap *map, TspValue key, TspValue value) {
   TspValue normalized = tsp_col_normalize_key(key);
-  uint64_t hash = tsp_col_key_hash(normalized);
+  uint64_t hash = 0;
+  if (!tsp_col_key_hash(normalized, &hash)) return false;
   uint32_t found = 0;
-  if (tsp_col_map_lookup(map, normalized, hash, &found) &&
-      found < map->count && map->entries[found].alive) {
+  bool found_match = false;
+  if (tsp_col_map_lookup(map, normalized, hash, &found, &found_match)) return false;
+  if (found_match && found < map->count && map->entries[found].alive) {
     map->entries[found].value = value;
-    return;
+    return true;
   }
   tsp_col_map_maybe_compact(map);
   tsp_col_map_index_prepare(map);
   (void)tsp_col_map_append_raw(map, normalized, value, hash);
+  return true;
 }
 
 static TspValue tsp_col_map_empty(void) {
@@ -359,7 +379,8 @@ TspValue tsp_map_new(uint32_t argc, TspValue *args) {
     }
     roots[3] = pair[0];
     roots[4] = pair[1];
-    tsp_col_map_set_entry((TspMap *)roots[0].as.obj, roots[3], roots[4]);
+    if (!tsp_col_map_set_entry((TspMap *)roots[0].as.obj, roots[3], roots[4]) ||
+        tsp_error_pending()) { tsp_gc_pop_roots(&frame); return roots[0]; }
   }
   tsp_gc_pop_roots(&frame);
   return map_value;
@@ -396,28 +417,42 @@ TspValue tsp_col_map_method(TspValue receiver, const char *method,
   tsp_gc_push_roots(&frame, roots, 5);
   TspValue result = tsp_undefined();
   if (strcmp(method, "set") == 0) {
-    tsp_col_map_set_entry(map, roots[1], roots[2]);
-    result = roots[0];
+    if (tsp_col_map_set_entry(map, roots[1], roots[2]) && !tsp_error_pending())
+      result = roots[0];
   } else if (strcmp(method, "get") == 0) {
     TspValue key = tsp_col_normalize_key(roots[1]);
-    uint64_t hash = tsp_col_key_hash(key);
+    uint64_t hash = 0;
+    if (!tsp_col_key_hash(key, &hash)) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     uint32_t index = 0;
-    if (tsp_col_map_lookup(map, key, hash, &index) && index < map->count &&
+    bool found = false;
+    if (tsp_col_map_lookup(map, key, hash, &index, &found)) {
+      tsp_gc_pop_roots(&frame); return tsp_undefined();
+    }
+    if (found && index < map->count &&
         map->entries[index].alive) {
       result = map->entries[index].value;
     }
   } else if (strcmp(method, "has") == 0) {
     TspValue key = tsp_col_normalize_key(roots[1]);
-    uint64_t hash = tsp_col_key_hash(key);
+    uint64_t hash = 0;
+    if (!tsp_col_key_hash(key, &hash)) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     uint32_t index = 0;
-    bool present = tsp_col_map_lookup(map, key, hash, &index) &&
-                   index < map->count && map->entries[index].alive;
+    bool found = false;
+    if (tsp_col_map_lookup(map, key, hash, &index, &found)) {
+      tsp_gc_pop_roots(&frame); return tsp_undefined();
+    }
+    bool present = found && index < map->count && map->entries[index].alive;
     result = tsp_bool(present);
   } else if (strcmp(method, "delete") == 0) {
     TspValue key = tsp_col_normalize_key(roots[1]);
-    uint64_t hash = tsp_col_key_hash(key);
+    uint64_t hash = 0;
+    if (!tsp_col_key_hash(key, &hash)) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     uint32_t index = 0;
-    if (tsp_col_map_lookup(map, key, hash, &index) && index < map->count &&
+    bool found = false;
+    if (tsp_col_map_lookup(map, key, hash, &index, &found)) {
+      tsp_gc_pop_roots(&frame); return tsp_undefined();
+    }
+    if (found && index < map->count &&
         map->entries[index].alive) {
       uint64_t stored_hash = map->entries[index].hash;
       map->entries[index].alive = false;
@@ -466,28 +501,38 @@ TspValue tsp_col_map_method(TspValue receiver, const char *method,
     result = tsp_col_map_clone_value(roots[0]);
   } else if (strcmp(method, "getOrInsert") == 0) {
     TspValue key = tsp_col_normalize_key(roots[1]);
-    uint64_t hash = tsp_col_key_hash(key);
+    uint64_t hash = 0;
+    if (!tsp_col_key_hash(key, &hash)) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     uint32_t index = 0;
-    if (tsp_col_map_lookup(map, key, hash, &index) &&
-        index < map->count && map->entries[index].alive) {
+    bool found = false;
+    if (tsp_col_map_lookup(map, key, hash, &index, &found)) {
+      tsp_gc_pop_roots(&frame); return tsp_undefined();
+    }
+    if (found && index < map->count && map->entries[index].alive) {
       result = map->entries[index].value;
     } else {
-      tsp_col_map_set_entry(map, roots[1], roots[2]);
+      if (!tsp_col_map_set_entry(map, roots[1], roots[2]) ||
+          tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
       result = roots[2];
     }
   } else if (strcmp(method, "getOrInsertComputed") == 0) {
     TspValue key = tsp_col_normalize_key(roots[1]);
     roots[1] = key;
-    uint64_t hash = tsp_col_key_hash(key);
+    uint64_t hash = 0;
+    if (!tsp_col_key_hash(key, &hash)) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
     uint32_t index = 0;
-    if (tsp_col_map_lookup(map, key, hash, &index) &&
-        index < map->count && map->entries[index].alive) {
+    bool found = false;
+    if (tsp_col_map_lookup(map, key, hash, &index, &found)) {
+      tsp_gc_pop_roots(&frame); return tsp_undefined();
+    }
+    if (found && index < map->count && map->entries[index].alive) {
       result = map->entries[index].value;
     } else {
       TspValue call_args[1] = {roots[1]};
       roots[4] = tsp_call_value(roots[2], 1u, call_args);
       if (!tsp_error_pending()) {
-        tsp_col_map_set_entry(map, roots[1], roots[4]);
+        if (!tsp_col_map_set_entry(map, roots[1], roots[4]) ||
+            tsp_error_pending()) { tsp_gc_pop_roots(&frame); return tsp_undefined(); }
         result = roots[4];
       }
     }

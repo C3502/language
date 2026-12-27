@@ -2397,6 +2397,12 @@ export class Error {
   stack?: Optional<String>
 
   /**
+   * Indexed rejection reasons for an AggregateError. Ordinary errors leave
+   * this field undefined.
+   */
+  errors: Array<Error>
+
+  /**
    * Creates an error value.
    * @param message Human-readable description. Omit for an empty string.
    * @param cause Underlying error, stored unchanged and chained through `cause`.
