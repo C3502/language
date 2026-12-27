@@ -11,6 +11,11 @@ use super::type_node::TypeNodeData;
 pub(in crate::macro_ast) struct KeywordTypeValue(u8);
 
 impl KeywordTypeValue {
+    /// The implicit `unknown` type a signature uses when no return type is written.
+    pub(in crate::macro_ast) fn unknown() -> Self {
+        Self(0)
+    }
+
     pub(in crate::macro_ast) fn parse(
         operation: &str,
         value: &RuntimeValue,

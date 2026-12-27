@@ -67,6 +67,16 @@ pub(in crate::macro_ast) fn annotation_list_value(annotations: &[AnnotationChild
     RuntimeValue::array(annotations.iter().map(AnnotationChild::value).collect())
 }
 
+/// Renders leading annotations in source order, each followed by one space.
+pub(in crate::macro_ast) fn annotation_prefix(annotations: &[AnnotationChild]) -> String {
+    let mut rendered = String::new();
+    for annotation in annotations {
+        rendered.push_str(&annotation.render());
+        rendered.push(' ');
+    }
+    rendered
+}
+
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
     read: Some(read),
     invoke: Some(invoke),

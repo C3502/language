@@ -816,6 +816,338 @@ macro wave8(node: Node): Node {
 }
 
 #[test]
+fn wave9_class_and_interface_members_complete_and_resolve_to_std_ast() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/wave9-macro-members.tsp";
+    let text = r#"import {
+  BlockStatement,
+  ClassConstructorDeclaration,
+  ClassFieldDeclaration,
+  ClassGetterDeclaration,
+  ClassMethodDeclaration,
+  ClassSetterDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IntLiteral,
+  InterfaceCallSignature,
+  InterfaceConstructSignature,
+  InterfaceFieldDeclaration,
+  InterfaceGetterDeclaration,
+  InterfaceMethodDeclaration,
+  InterfaceSetterDeclaration,
+  Node,
+  Parameter,
+  StaticBlockDeclaration,
+  TypeParameter,
+  TypeReference
+} from "std/ast"
+macro wave9(node: Node): Node {
+  const id = Identifier.create("value")
+  const ty = TypeReference.create(Identifier.create("Int"))
+  const parameter = Parameter.create(IdentifierPattern.create(id), ty)
+  const typeParameter = TypeParameter.create(id)
+  const block = BlockStatement.create([])
+
+  const classField = ClassFieldDeclaration.create(id, ty, IntLiteral.create(1))
+  classField.setIdentifier(id)
+  classField.setType(ty)
+  classField.setInitializer(IntLiteral.create(2))
+  classField.setAccessModifier(undefined)
+  classField.isOptional = true
+  classField.isReadonly = true
+  classField.isStatic = true
+  classField.isAbstract = true
+  classField.isOverride = true
+  const classFieldIdentifier = classField.getIdentifier()
+  const classFieldType = classField.getType()
+  const classFieldInitializer = classField.getInitializer()
+  const classFieldAccess = classField.getAccessModifier()
+  const classFieldAnnotations = classField.annotations
+
+  const classMethod = ClassMethodDeclaration.create(id, [parameter], block, ty)
+  classMethod.setIdentifier(id)
+  classMethod.setReturnType(ty)
+  classMethod.setBody(block)
+  classMethod.setAccessModifier(undefined)
+  classMethod.isStatic = true
+  classMethod.isAbstract = true
+  classMethod.isOverride = true
+  classMethod.isAsync = true
+  classMethod.isGenerator = true
+  const classMethodIdentifier = classMethod.getIdentifier()
+  const classMethodTypeParameters = classMethod.typeParameters
+  const classMethodParameters = classMethod.parameters
+  const classMethodReturnType = classMethod.getReturnType()
+  const classMethodBody = classMethod.getBody()
+  const classMethodAccess = classMethod.getAccessModifier()
+  const classMethodAnnotations = classMethod.annotations
+
+  const classGetter = ClassGetterDeclaration.create(id, block, ty)
+  classGetter.setIdentifier(id)
+  classGetter.setReturnType(ty)
+  classGetter.setBody(block)
+  classGetter.setAccessModifier(undefined)
+  classGetter.isStatic = true
+  classGetter.isAbstract = true
+  classGetter.isAsync = true
+  const classGetterIdentifier = classGetter.getIdentifier()
+  const classGetterReturnType = classGetter.getReturnType()
+  const classGetterBody = classGetter.getBody()
+  const classGetterAccess = classGetter.getAccessModifier()
+  const classGetterAnnotations = classGetter.annotations
+
+  const classSetter = ClassSetterDeclaration.create(id, [parameter], block)
+  classSetter.setIdentifier(id)
+  classSetter.setBody(block)
+  classSetter.setAccessModifier(undefined)
+  classSetter.isStatic = true
+  classSetter.isAbstract = true
+  const classSetterIdentifier = classSetter.getIdentifier()
+  const classSetterParameters = classSetter.parameters
+  const classSetterBody = classSetter.getBody()
+  const classSetterAccess = classSetter.getAccessModifier()
+  const classSetterAnnotations = classSetter.annotations
+
+  const constructor = ClassConstructorDeclaration.create([parameter], block, [typeParameter])
+  constructor.setBody(block)
+  constructor.setAccessModifier(undefined)
+  const constructorTypeParameters = constructor.typeParameters
+  const constructorParameters = constructor.parameters
+  const constructorBody = constructor.getBody()
+  const constructorAccess = constructor.getAccessModifier()
+  const constructorAnnotations = constructor.annotations
+
+  const staticBlock = StaticBlockDeclaration.create(block)
+  staticBlock.setBody(block)
+  const staticBody = staticBlock.getBody()
+  const staticAnnotations = staticBlock.annotations
+
+  const interfaceField = InterfaceFieldDeclaration.create(id, ty)
+  interfaceField.setIdentifier(id)
+  interfaceField.setType(ty)
+  interfaceField.isOptional = true
+  interfaceField.isReadonly = true
+  const interfaceFieldIdentifier = interfaceField.getIdentifier()
+  const interfaceFieldType = interfaceField.getType()
+  const interfaceFieldAnnotations = interfaceField.annotations
+
+  const interfaceMethod = InterfaceMethodDeclaration.create(id, [parameter], ty, block)
+  interfaceMethod.setIdentifier(id)
+  interfaceMethod.setReturnType(ty)
+  interfaceMethod.setBody(block)
+  interfaceMethod.isOptional = true
+  interfaceMethod.isAsync = true
+  interfaceMethod.isGenerator = true
+  const interfaceMethodIdentifier = interfaceMethod.getIdentifier()
+  const interfaceMethodTypeParameters = interfaceMethod.typeParameters
+  const interfaceMethodParameters = interfaceMethod.parameters
+  const interfaceMethodReturnType = interfaceMethod.getReturnType()
+  const interfaceMethodBody = interfaceMethod.getBody()
+  const interfaceMethodAnnotations = interfaceMethod.annotations
+
+  const interfaceGetter = InterfaceGetterDeclaration.create(id, ty, block)
+  interfaceGetter.setIdentifier(id)
+  interfaceGetter.setReturnType(ty)
+  interfaceGetter.setBody(block)
+  const interfaceGetterIdentifier = interfaceGetter.getIdentifier()
+  const interfaceGetterReturnType = interfaceGetter.getReturnType()
+  const interfaceGetterBody = interfaceGetter.getBody()
+  const interfaceGetterAnnotations = interfaceGetter.annotations
+
+  const interfaceSetter = InterfaceSetterDeclaration.create(id, [parameter], block)
+  interfaceSetter.setIdentifier(id)
+  interfaceSetter.setBody(block)
+  const interfaceSetterIdentifier = interfaceSetter.getIdentifier()
+  const interfaceSetterParameters = interfaceSetter.parameters
+  const interfaceSetterBody = interfaceSetter.getBody()
+  const interfaceSetterAnnotations = interfaceSetter.annotations
+
+  const callSignature = InterfaceCallSignature.create([parameter], ty, [typeParameter])
+  callSignature.setReturnType(ty)
+  const callTypeParameters = callSignature.typeParameters
+  const callParameters = callSignature.parameters
+  const callReturnType = callSignature.getReturnType()
+  const callAnnotations = callSignature.annotations
+
+  const constructSignature = InterfaceConstructSignature.create([parameter], ty, [typeParameter])
+  constructSignature.setReturnType(ty)
+  const constructTypeParameters = constructSignature.typeParameters
+  const constructParameters = constructSignature.parameters
+  const constructReturnType = constructSignature.getReturnType()
+  const constructAnnotations = constructSignature.annotations
+  return node
+}
+"#;
+    clean_open(&mut server, uri, text);
+
+    for owner in [
+        "ClassFieldDeclaration.",
+        "ClassMethodDeclaration.",
+        "ClassGetterDeclaration.",
+        "ClassSetterDeclaration.",
+        "ClassConstructorDeclaration.",
+        "StaticBlockDeclaration.",
+        "InterfaceFieldDeclaration.",
+        "InterfaceMethodDeclaration.",
+        "InterfaceGetterDeclaration.",
+        "InterfaceSetterDeclaration.",
+        "InterfaceCallSignature.",
+        "InterfaceConstructSignature.",
+    ] {
+        let offset = text.find(owner).unwrap() + owner.len();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == "create"),
+            "{owner}: {labels:?}"
+        );
+    }
+
+    let declaration = std::fs::read_to_string(repo_stdlib().join("std/ast.d.tsp")).unwrap();
+    let declaration_uri = path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false);
+    for (context, member) in [
+        ("classField.getIdentifier", "getIdentifier"),
+        ("classField.setIdentifier", "setIdentifier"),
+        ("classField.getType", "getType"),
+        ("classField.setType", "setType"),
+        ("classField.getInitializer", "getInitializer"),
+        ("classField.setInitializer", "setInitializer"),
+        ("classField.getAccessModifier", "getAccessModifier"),
+        ("classField.setAccessModifier", "setAccessModifier"),
+        ("classField.isOptional", "isOptional"),
+        ("classField.isReadonly", "isReadonly"),
+        ("classField.isStatic", "isStatic"),
+        ("classField.isAbstract", "isAbstract"),
+        ("classField.isOverride", "isOverride"),
+        ("classField.annotations", "annotations"),
+        ("classMethod.getIdentifier", "getIdentifier"),
+        ("classMethod.setIdentifier", "setIdentifier"),
+        ("classMethod.typeParameters", "typeParameters"),
+        ("classMethod.parameters", "parameters"),
+        ("classMethod.getReturnType", "getReturnType"),
+        ("classMethod.setReturnType", "setReturnType"),
+        ("classMethod.getBody", "getBody"),
+        ("classMethod.setBody", "setBody"),
+        ("classMethod.getAccessModifier", "getAccessModifier"),
+        ("classMethod.setAccessModifier", "setAccessModifier"),
+        ("classMethod.isStatic", "isStatic"),
+        ("classMethod.isAbstract", "isAbstract"),
+        ("classMethod.isOverride", "isOverride"),
+        ("classMethod.isAsync", "isAsync"),
+        ("classMethod.isGenerator", "isGenerator"),
+        ("classMethod.annotations", "annotations"),
+        ("classGetter.getIdentifier", "getIdentifier"),
+        ("classGetter.setIdentifier", "setIdentifier"),
+        ("classGetter.getReturnType", "getReturnType"),
+        ("classGetter.setReturnType", "setReturnType"),
+        ("classGetter.getBody", "getBody"),
+        ("classGetter.setBody", "setBody"),
+        ("classGetter.getAccessModifier", "getAccessModifier"),
+        ("classGetter.setAccessModifier", "setAccessModifier"),
+        ("classGetter.isStatic", "isStatic"),
+        ("classGetter.isAbstract", "isAbstract"),
+        ("classGetter.isAsync", "isAsync"),
+        ("classGetter.annotations", "annotations"),
+        ("classSetter.getIdentifier", "getIdentifier"),
+        ("classSetter.setIdentifier", "setIdentifier"),
+        ("classSetter.parameters", "parameters"),
+        ("classSetter.getBody", "getBody"),
+        ("classSetter.setBody", "setBody"),
+        ("classSetter.getAccessModifier", "getAccessModifier"),
+        ("classSetter.setAccessModifier", "setAccessModifier"),
+        ("classSetter.isStatic", "isStatic"),
+        ("classSetter.isAbstract", "isAbstract"),
+        ("classSetter.annotations", "annotations"),
+        ("constructor.typeParameters", "typeParameters"),
+        ("constructor.parameters", "parameters"),
+        ("constructor.getBody", "getBody"),
+        ("constructor.setBody", "setBody"),
+        ("constructor.getAccessModifier", "getAccessModifier"),
+        ("constructor.setAccessModifier", "setAccessModifier"),
+        ("constructor.annotations", "annotations"),
+        ("staticBlock.getBody", "getBody"),
+        ("staticBlock.setBody", "setBody"),
+        ("staticBlock.annotations", "annotations"),
+        ("interfaceField.getIdentifier", "getIdentifier"),
+        ("interfaceField.setIdentifier", "setIdentifier"),
+        ("interfaceField.getType", "getType"),
+        ("interfaceField.setType", "setType"),
+        ("interfaceField.isOptional", "isOptional"),
+        ("interfaceField.isReadonly", "isReadonly"),
+        ("interfaceField.annotations", "annotations"),
+        ("interfaceMethod.getIdentifier", "getIdentifier"),
+        ("interfaceMethod.setIdentifier", "setIdentifier"),
+        ("interfaceMethod.typeParameters", "typeParameters"),
+        ("interfaceMethod.parameters", "parameters"),
+        ("interfaceMethod.getReturnType", "getReturnType"),
+        ("interfaceMethod.setReturnType", "setReturnType"),
+        ("interfaceMethod.getBody", "getBody"),
+        ("interfaceMethod.setBody", "setBody"),
+        ("interfaceMethod.isOptional", "isOptional"),
+        ("interfaceMethod.isAsync", "isAsync"),
+        ("interfaceMethod.isGenerator", "isGenerator"),
+        ("interfaceMethod.annotations", "annotations"),
+        ("interfaceGetter.getIdentifier", "getIdentifier"),
+        ("interfaceGetter.setIdentifier", "setIdentifier"),
+        ("interfaceGetter.getReturnType", "getReturnType"),
+        ("interfaceGetter.setReturnType", "setReturnType"),
+        ("interfaceGetter.getBody", "getBody"),
+        ("interfaceGetter.setBody", "setBody"),
+        ("interfaceGetter.annotations", "annotations"),
+        ("interfaceSetter.getIdentifier", "getIdentifier"),
+        ("interfaceSetter.setIdentifier", "setIdentifier"),
+        ("interfaceSetter.parameters", "parameters"),
+        ("interfaceSetter.getBody", "getBody"),
+        ("interfaceSetter.setBody", "setBody"),
+        ("interfaceSetter.annotations", "annotations"),
+        ("callSignature.typeParameters", "typeParameters"),
+        ("callSignature.parameters", "parameters"),
+        ("callSignature.getReturnType", "getReturnType"),
+        ("callSignature.setReturnType", "setReturnType"),
+        ("callSignature.annotations", "annotations"),
+        ("constructSignature.typeParameters", "typeParameters"),
+        ("constructSignature.parameters", "parameters"),
+        ("constructSignature.getReturnType", "getReturnType"),
+        ("constructSignature.setReturnType", "setReturnType"),
+        ("constructSignature.annotations", "annotations"),
+    ] {
+        let offset = text.find(context).unwrap() + context.find('.').unwrap() + 1;
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == member),
+            "{context}: {labels:?}"
+        );
+        let position = position_at(text, offset + 1);
+        let tooltip = hover(&mut server, uri, position.clone());
+        assert_eq!(tooltip["range"], range(text, offset, member.len()));
+        assert!(
+            tooltip["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(".{member}")),
+            "{context}: {tooltip}"
+        );
+        let target = definition(&mut server, uri, position);
+        assert_eq!(target["uri"], declaration_uri);
+        let line = target["range"]["start"]["line"].as_u64().unwrap() as usize;
+        let declaration_line = declaration
+            .lines()
+            .nth(line)
+            .unwrap()
+            .trim_start()
+            .trim_start_matches("readonly ");
+        let expected_prefix = if member.starts_with("get") || member.starts_with("set") {
+            format!("{member}(")
+        } else {
+            format!("{member}:")
+        };
+        assert!(
+            declaration_line.starts_with(&expected_prefix),
+            "{context}: {target} resolved to {declaration_line:?}"
+        );
+    }
+}
+
+#[test]
 fn invalid_raw_quote_is_diagnosed_only_when_expanded() {
     let mut server = server_with_stdlib();
     let raw = r#"import type { Node } from "std/ast"

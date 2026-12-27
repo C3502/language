@@ -1753,6 +1753,148 @@ main()
 }
 
 #[test]
+fn wave9_class_and_interface_member_rendering_js_native_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import {
+  BlockStatement,
+  ClassConstructorDeclaration,
+  ClassFieldDeclaration,
+  ClassGetterDeclaration,
+  ClassMethodDeclaration,
+  ClassSetterDeclaration,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IntLiteral,
+  InterfaceCallSignature,
+  InterfaceConstructSignature,
+  InterfaceFieldDeclaration,
+  InterfaceGetterDeclaration,
+  InterfaceMethodDeclaration,
+  InterfaceSetterDeclaration,
+  Node,
+  Parameter,
+  ReturnStatement,
+  StaticBlockDeclaration,
+  TypeReference
+} from "std/ast"
+
+macro build(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? "main"
+  const className = name + "Wave9Box"
+  const interfaceName = name + "Wave9Shape"
+  const intType = TypeReference.create(Identifier.create("Int"))
+
+  const field = ClassFieldDeclaration.create(
+    Identifier.create("value"),
+    intType,
+    IntLiteral.create(40)
+  )
+  const delta = Parameter.create(
+    IdentifierPattern.create(Identifier.create("delta")),
+    intType
+  )
+  const add = ClassMethodDeclaration.create(
+    Identifier.create("add"),
+    [delta],
+    BlockStatement.create([ReturnStatement.create(Identifier.create("delta"))]),
+    intType
+  )
+  const bonus = ClassGetterDeclaration.create(
+    Identifier.create("bonus"),
+    BlockStatement.create([ReturnStatement.create(IntLiteral.create(2))]),
+    intType
+  )
+  const next = Parameter.create(
+    IdentifierPattern.create(Identifier.create("next")),
+    intType
+  )
+  const stored = ClassSetterDeclaration.create(
+    Identifier.create("stored"),
+    [next],
+    BlockStatement.create([])
+  )
+  const base = Parameter.create(
+    IdentifierPattern.create(Identifier.create("base")),
+    intType
+  )
+  const constructor = ClassConstructorDeclaration.create(
+    [base],
+    BlockStatement.create([])
+  )
+  const initializer = StaticBlockDeclaration.create(BlockStatement.create([]))
+
+  const label = InterfaceFieldDeclaration.create(
+    Identifier.create("label"),
+    intType
+  )
+  const value = Parameter.create(
+    IdentifierPattern.create(Identifier.create("value")),
+    intType
+  )
+  const method = InterfaceMethodDeclaration.create(
+    Identifier.create("addOne"),
+    [value],
+    intType,
+    BlockStatement.create([ReturnStatement.create(Identifier.create("value"))])
+  )
+  const getter = InterfaceGetterDeclaration.create(
+    Identifier.create("bonus"),
+    intType,
+    BlockStatement.create([ReturnStatement.create(IntLiteral.create(2))])
+  )
+  const setter = InterfaceSetterDeclaration.create(
+    Identifier.create("stored"),
+    [next]
+  )
+  const call = InterfaceCallSignature.create([value], intType)
+  const construct = InterfaceConstructSignature.create(
+    [value],
+    TypeReference.create(Identifier.create(className))
+  )
+
+  return quote {
+    class ${className} {
+      ${field}
+      ${constructor}
+      ${add}
+      ${bonus}
+      ${stored}
+      ${initializer}
+    }
+
+    interface ${interfaceName} {
+      ${label}
+      ${method}
+      ${getter}
+      ${setter}
+      ${call}
+      ${construct}
+    }
+
+    function ${name}Wave9Value(): Int {
+      const box = ${className}(0);
+      return box.add(box.value) + box.bonus;
+    }
+  }
+}
+
+@build
+function seed(): Int { return 0 }
+
+function main(): void {
+  Console.info(seedWave9Value().toString())
+}
+
+main()
+"#;
+
+    let stdout = parity_stdout(source, "macro-wave9-member-nodes");
+    assert_eq!(stdout, "42\n");
+}
+
+#[test]
 fn statement_factories_and_rendering_js_native_parity() {
     let source = r#"
 import { Console } from "std/process"

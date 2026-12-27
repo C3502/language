@@ -237,6 +237,86 @@ IMPLEMENTED_MEMBERS = {
     "ReadonlyCatchClause": {"getPattern", "getGuard", "getBody"},
     "ExpressionStatement": {"getExpression", "setExpression"},
     "ReadonlyExpressionStatement": {"getExpression"},
+    "ClassFieldDeclaration": {
+        "getIdentifier", "setIdentifier", "getType", "setType", "getInitializer", "setInitializer",
+        "getAccessModifier", "setAccessModifier", "isOptional", "isReadonly", "isStatic",
+        "isAbstract", "isOverride", "annotations",
+    },
+    "ReadonlyClassFieldDeclaration": {
+        "getIdentifier", "getType", "getInitializer", "getAccessModifier", "isOptional",
+        "isReadonly", "isStatic", "isAbstract", "isOverride", "annotations",
+    },
+    "ClassMethodDeclaration": {
+        "getIdentifier", "setIdentifier", "typeParameters", "parameters", "getReturnType",
+        "setReturnType", "getBody", "setBody", "getAccessModifier", "setAccessModifier",
+        "isStatic", "isAbstract", "isOverride", "isAsync", "isGenerator", "annotations",
+    },
+    "ReadonlyClassMethodDeclaration": {
+        "getIdentifier", "typeParameters", "parameters", "getReturnType", "getBody",
+        "getAccessModifier", "isStatic", "isAbstract", "isOverride", "isAsync", "isGenerator",
+        "annotations",
+    },
+    "ClassGetterDeclaration": {
+        "getIdentifier", "setIdentifier", "getReturnType", "setReturnType", "getBody", "setBody",
+        "getAccessModifier", "setAccessModifier", "isStatic", "isAbstract", "isAsync",
+        "annotations",
+    },
+    "ReadonlyClassGetterDeclaration": {
+        "getIdentifier", "getReturnType", "getBody", "getAccessModifier", "isStatic", "isAbstract",
+        "isAsync", "annotations",
+    },
+    "ClassSetterDeclaration": {
+        "getIdentifier", "setIdentifier", "parameters", "getBody", "setBody", "getAccessModifier",
+        "setAccessModifier", "isStatic", "isAbstract", "annotations",
+    },
+    "ReadonlyClassSetterDeclaration": {
+        "getIdentifier", "parameters", "getBody", "getAccessModifier", "isStatic", "isAbstract",
+        "annotations",
+    },
+    "ClassConstructorDeclaration": {
+        "typeParameters", "parameters", "getBody", "setBody", "getAccessModifier",
+        "setAccessModifier", "annotations",
+    },
+    "ReadonlyClassConstructorDeclaration": {
+        "typeParameters", "parameters", "getBody", "getAccessModifier", "annotations",
+    },
+    "StaticBlockDeclaration": {"getBody", "setBody", "annotations"},
+    "ReadonlyStaticBlockDeclaration": {"getBody", "annotations"},
+    "InterfaceFieldDeclaration": {
+        "getIdentifier", "setIdentifier", "getType", "setType", "isOptional", "isReadonly",
+        "annotations",
+    },
+    "ReadonlyInterfaceFieldDeclaration": {
+        "getIdentifier", "getType", "isOptional", "isReadonly", "annotations",
+    },
+    "InterfaceMethodDeclaration": {
+        "getIdentifier", "setIdentifier", "typeParameters", "parameters", "getReturnType",
+        "setReturnType", "getBody", "setBody", "isOptional", "isAsync", "isGenerator",
+        "annotations",
+    },
+    "ReadonlyInterfaceMethodDeclaration": {
+        "getIdentifier", "typeParameters", "parameters", "getReturnType", "getBody", "isOptional",
+        "isAsync", "isGenerator", "annotations",
+    },
+    "InterfaceGetterDeclaration": {
+        "getIdentifier", "setIdentifier", "getReturnType", "setReturnType", "getBody", "setBody",
+        "annotations",
+    },
+    "ReadonlyInterfaceGetterDeclaration": {"getIdentifier", "getReturnType", "getBody", "annotations"},
+    "InterfaceSetterDeclaration": {
+        "getIdentifier", "setIdentifier", "parameters", "getBody", "setBody", "annotations",
+    },
+    "ReadonlyInterfaceSetterDeclaration": {"getIdentifier", "parameters", "getBody", "annotations"},
+    "InterfaceCallSignature": {
+        "typeParameters", "parameters", "getReturnType", "setReturnType", "annotations",
+    },
+    "ReadonlyInterfaceCallSignature": {"typeParameters", "parameters", "getReturnType", "annotations"},
+    "InterfaceConstructSignature": {
+        "typeParameters", "parameters", "getReturnType", "setReturnType", "annotations",
+    },
+    "ReadonlyInterfaceConstructSignature": {
+        "typeParameters", "parameters", "getReturnType", "annotations",
+    },
 }
 # Overloaded operations are tracked by exact normalized signature. Runtime
 # support is intentionally narrower than the union in the declaration, and
@@ -326,6 +406,18 @@ IMPLEMENTED_FACTORIES = {
     "TryStatement",
     "CatchClause",
     "ExpressionStatement",
+    "ClassFieldDeclaration",
+    "ClassMethodDeclaration",
+    "ClassGetterDeclaration",
+    "ClassSetterDeclaration",
+    "ClassConstructorDeclaration",
+    "StaticBlockDeclaration",
+    "InterfaceFieldDeclaration",
+    "InterfaceMethodDeclaration",
+    "InterfaceGetterDeclaration",
+    "InterfaceSetterDeclaration",
+    "InterfaceCallSignature",
+    "InterfaceConstructSignature",
 }
 IMPLEMENTED_ENUMS = {
     "AccessModifier",

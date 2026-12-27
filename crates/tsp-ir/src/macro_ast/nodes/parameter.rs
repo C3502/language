@@ -20,7 +20,10 @@ pub(in crate::macro_ast) enum AccessModifierValue {
 }
 
 impl AccessModifierValue {
-    fn parse(operation: &str, value: &RuntimeValue) -> Result<Self, AstError> {
+    pub(in crate::macro_ast) fn parse(
+        operation: &str,
+        value: &RuntimeValue,
+    ) -> Result<Self, AstError> {
         match value {
             RuntimeValue::Int(0) => Ok(Self::Public),
             RuntimeValue::Int(1) => Ok(Self::Protected),
@@ -29,7 +32,11 @@ impl AccessModifierValue {
         }
     }
 
-    fn keyword(self) -> &'static str {
+    pub(in crate::macro_ast) fn value(self) -> RuntimeValue {
+        RuntimeValue::Int(self as i64)
+    }
+
+    pub(in crate::macro_ast) fn keyword(self) -> &'static str {
         match self {
             Self::Public => "public",
             Self::Protected => "protected",
@@ -38,7 +45,7 @@ impl AccessModifierValue {
     }
 }
 
-fn optional_access_modifier(
+pub(in crate::macro_ast) fn optional_access_modifier(
     operation: &str,
     value: Option<&RuntimeValue>,
 ) -> Result<Option<AccessModifierValue>, AstError> {
@@ -271,9 +278,7 @@ fn invoke(
         }
         "getAccessModifier" => Ok(data
             .access_modifier
-            .map_or(RuntimeValue::Undefined, |modifier| {
-                RuntimeValue::Int(modifier as i64)
-            })),
+            .map_or(RuntimeValue::Undefined, |modifier| modifier.value())),
         "setAccessModifier" => {
             data.access_modifier = optional_access_modifier(&operation, args.first())?;
             Ok(receiver.clone())

@@ -9,7 +9,8 @@ use tsp_sema::ModuleId;
 
 use super::member_contract::{member_kind, Member};
 use super::nodes::{
-    self, annotation::AnnotationData, diagnostic::DiagnosticData, expression::ExpressionData,
+    self, annotation::AnnotationData, class_member::ClassMemberData, diagnostic::DiagnosticData,
+    expression::ExpressionData, interface_member::InterfaceMemberData,
     interpolation::InterpolationData, literal::LiteralData, match_arm::MatchArmData,
     parameter::ParameterData, pattern::PatternData, qualified_name::QualifiedNameData,
     quote_expression::QuoteData, semantic_type::SemanticTypeData, source_file::SourceFileData,
@@ -113,6 +114,8 @@ pub(super) enum NodeState {
     MatchArm(MatchArmData),
     Pattern(PatternData),
     Statement(StatementData),
+    ClassMember(ClassMemberData),
+    InterfaceMember(InterfaceMemberData),
     QualifiedName(QualifiedNameData),
     TypeNode(TypeNodeData),
     TupleElement(TupleElementData),
@@ -216,6 +219,8 @@ impl AstNode {
             NodeState::MatchArm(data) => data.render(),
             NodeState::Pattern(data) => data.render(),
             NodeState::Statement(data) => data.render(),
+            NodeState::ClassMember(data) => data.render(),
+            NodeState::InterfaceMember(data) => data.render(),
             NodeState::QualifiedName(data) => data.render(),
             NodeState::TypeNode(data) => data.render(),
             NodeState::TupleElement(data) => data.render(),
@@ -274,6 +279,8 @@ impl AstNode {
             NodeState::Quote(data) => data.detach(),
             NodeState::Pattern(data) => data.detach(),
             NodeState::Statement(data) => data.detach(),
+            NodeState::ClassMember(data) => data.detach(),
+            NodeState::InterfaceMember(data) => data.detach(),
             NodeState::TypeNode(data) => data.detach(),
             NodeState::TupleElement(data) => data.detach(),
             NodeState::TypeMatchArm(data) => data.detach(),

@@ -933,3 +933,210 @@ function main(): Int { return before + after + base() }
         invocation_end
     );
 }
+
+#[test]
+fn wave9_class_members_construct_render_splice_and_evaluate_in_quotes() {
+    let expanded = expand(
+        r#"
+import {
+  BlockStatement,
+  ClassConstructorDeclaration,
+  ClassFieldDeclaration,
+  ClassGetterDeclaration,
+  ClassMethodDeclaration,
+  ClassSetterDeclaration,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IntLiteral,
+  Node,
+  Parameter,
+  ReturnStatement,
+  StaticBlockDeclaration,
+  TypeReference
+} from "std/ast"
+
+macro emitClass(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? "main"
+  const count = ClassFieldDeclaration.create(
+    Identifier.create("value"),
+    TypeReference.create(Identifier.create("Int")),
+    IntLiteral.create(40)
+  )
+  const delta = Parameter.create(
+    IdentifierPattern.create(Identifier.create("delta")),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const add = ClassMethodDeclaration.create(
+    Identifier.create("add"),
+    [delta],
+    BlockStatement.create([ReturnStatement.create(Identifier.create("delta"))]),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const bonus = ClassGetterDeclaration.create(
+    Identifier.create("bonus"),
+    BlockStatement.create([ReturnStatement.create(IntLiteral.create(2))]),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const next = Parameter.create(
+    IdentifierPattern.create(Identifier.create("next")),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const stored = ClassSetterDeclaration.create(
+    Identifier.create("stored"),
+    [next],
+    BlockStatement.create([])
+  )
+  const base = Parameter.create(
+    IdentifierPattern.create(Identifier.create("base")),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const constructor = ClassConstructorDeclaration.create(
+    [base],
+    BlockStatement.create([])
+  )
+  const init = StaticBlockDeclaration.create(BlockStatement.create([]))
+  return quote {
+    class ${name}Box {
+      ${count}
+      ${constructor}
+      ${add}
+      ${bonus}
+      ${stored}
+      ${init}
+    }
+
+    function ${name}Value(): Int {
+      const box = ${name}Box(0);
+      return box.add(40) + box.bonus;
+    }
+  }
+}
+
+@emitClass
+function seed(): Int { return 0 }
+
+function main(): Int { return seedValue() }
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(source.contains("value: Int = 40;"), "{source}");
+    assert!(source.contains("constructor(base: Int) {}"), "{source}");
+    assert!(
+        source.contains("add(delta: Int): Int { return delta; }"),
+        "{source}"
+    );
+    assert!(
+        source.contains("get bonus(): Int { return 2; }"),
+        "{source}"
+    );
+    assert!(source.contains("set stored(next: Int) {}"), "{source}");
+    assert!(source.contains("static {}"), "{source}");
+    expect_main_int(&expanded, 42);
+}
+
+#[test]
+fn wave9_interface_members_construct_render_splice_and_compile_in_quotes() {
+    let expanded = expand(
+        r#"
+import {
+  BlockStatement,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IntLiteral,
+  InterfaceCallSignature,
+  InterfaceConstructSignature,
+  InterfaceFieldDeclaration,
+  InterfaceGetterDeclaration,
+  InterfaceMethodDeclaration,
+  InterfaceSetterDeclaration,
+  Node,
+  Parameter,
+  ReturnStatement,
+  TypeReference
+} from "std/ast"
+
+macro emitInterface(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? "main"
+  const iface = name + "Adder"
+  const field = InterfaceFieldDeclaration.create(
+    Identifier.create("label"),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const value = Parameter.create(
+    IdentifierPattern.create(Identifier.create("value")),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const method = InterfaceMethodDeclaration.create(
+    Identifier.create("addOne"),
+    [value],
+    TypeReference.create(Identifier.create("Int")),
+    BlockStatement.create([ReturnStatement.create(Identifier.create("value"))])
+  )
+  const getter = InterfaceGetterDeclaration.create(
+    Identifier.create("bonus"),
+    TypeReference.create(Identifier.create("Int")),
+    BlockStatement.create([ReturnStatement.create(IntLiteral.create(2))])
+  )
+  const next = Parameter.create(
+    IdentifierPattern.create(Identifier.create("next")),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const setter = InterfaceSetterDeclaration.create(
+    Identifier.create("stored"),
+    [next]
+  )
+  const call = InterfaceCallSignature.create(
+    [value],
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const construct = InterfaceConstructSignature.create(
+    [value],
+    TypeReference.create(Identifier.create(iface))
+  )
+  return quote {
+    interface ${iface} {
+      ${field}
+      ${method}
+      ${getter}
+      ${setter}
+      ${call}
+      ${construct}
+    }
+
+    interface ${name}Greeter {
+      greeting(value: Int): Int { return value; }
+    }
+
+    class ${name}Person implements ${name}Greeter {}
+
+    function ${name}Value(): Int {
+      return ${name}Person().greeting(42);
+    }
+  }
+}
+
+@emitInterface
+function seed(): Int { return 0 }
+
+function main(): Int { return seedValue() }
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(source.contains("label: Int;"), "{source}");
+    assert!(
+        source.contains("addOne(value: Int): Int { return value; }"),
+        "{source}"
+    );
+    assert!(
+        source.contains("get bonus(): Int { return 2; }"),
+        "{source}"
+    );
+    assert!(source.contains("set stored(next: Int);"), "{source}");
+    assert!(source.contains("(value: Int): Int;"), "{source}");
+    assert!(source.contains("new (value: Int): seedAdder;"), "{source}");
+    expect_main_int(&expanded, 42);
+}
