@@ -1,4 +1,5 @@
 use super::*;
+use std::ffi::{c_char, CStr};
 use std::mem::{align_of, offset_of, size_of};
 
 #[test]
@@ -97,7 +98,15 @@ fn enum_discriminants_and_statuses_match_c_header() {
     assert_eq!(TspIteratorMode::TSP_ITERATOR_MODE_ENTRIES as i32, 3);
     assert_eq!(TspGeneratorStatus::TSP_GENERATOR_DISPOSED as i32, 4);
     assert_eq!(TspPromiseState::TSP_PROMISE_REJECTED as i32, 2);
+    assert_eq!(TspReactionKind::TSP_REACTION_THEN as i32, 0);
+    assert_eq!(TspReactionKind::TSP_REACTION_ADOPT as i32, 1);
+    assert_eq!(TspReactionKind::TSP_REACTION_FINALLY as i32, 2);
+    assert_eq!(TspReactionKind::TSP_REACTION_FINALLY_FORWARD as i32, 3);
+    assert_eq!(TspReactionKind::TSP_REACTION_ALL as i32, 4);
     assert_eq!(TspReactionKind::TSP_REACTION_AWAIT as i32, 5);
+    assert_eq!(TspReactionKind::TSP_REACTION_ANY as i32, 6);
+    assert_eq!(TspReactionKind::TSP_REACTION_RACE as i32, 7);
+    assert_eq!(TspReactionKind::TSP_REACTION_ALL_SETTLED as i32, 8);
     assert_eq!(TspRtStatus::Ok as i32, 0);
     assert_eq!(TspRtStatus::OutOfRange as i32, 5);
     assert_eq!(size_of::<TspIteratorMode>(), 4);
@@ -140,6 +149,10 @@ fn remaining_abi_layouts_match_static_asserts_in_c_header() {
     assert_eq!((size_of::<TspError>(), align_of::<TspError>()), (104, 8));
     assert_eq!((size_of::<TspClass>(), align_of::<TspClass>()), (48, 8));
     assert_eq!((size_of::<TspBuiltin>(), align_of::<TspBuiltin>()), (48, 8));
+    assert_eq!(offset_of!(TspBuiltin, header), 0);
+    assert_eq!(offset_of!(TspBuiltin, call), 24);
+    assert_eq!(offset_of!(TspBuiltin, name), 32);
+    assert_eq!(offset_of!(TspBuiltin, member), 40);
     assert_eq!((size_of::<TspDate>(), align_of::<TspDate>()), (40, 8));
     assert_eq!(
         (size_of::<TspIterator>(), align_of::<TspIterator>()),
@@ -188,4 +201,46 @@ fn remaining_abi_layouts_match_static_asserts_in_c_header() {
     assert_eq!(offset_of!(TspPromise, value), 32);
     assert_eq!(offset_of!(TspPromise, reactions_head), 48);
     assert_eq!(offset_of!(TspPromise, in_unhandled), 104);
+}
+
+unsafe extern "C" fn builtin_abi_probe(
+    module: *const c_char,
+    argc: u32,
+    _args: *mut TspValue,
+) -> TspValue {
+    let module_matches = unsafe { CStr::from_ptr(module) }.to_bytes() == b"probe.module";
+    TspValue {
+        tag: TspTag::TSP_VAL_INT,
+        r#as: TspValuePayload {
+            i: if module_matches { i64::from(argc) } else { -1 },
+        },
+    }
+}
+
+#[test]
+fn builtin_callback_slot_is_callable_and_nullable() {
+    let module = c"probe.module";
+    let name = c"probe";
+    let member = c"method";
+    let builtin = TspBuiltin {
+        // The callback test only exercises the public field ordering and
+        // function-pointer ABI; the header contents are not observed.
+        header: unsafe { std::mem::zeroed() },
+        call: Some(builtin_abi_probe),
+        name: name.as_ptr(),
+        member: member.as_ptr(),
+    };
+
+    let result = unsafe {
+        builtin
+            .call
+            .expect("TspBuiltin.call must occupy the callback slot")(
+            module.as_ptr(),
+            3,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(result.tag, TspTag::TSP_VAL_INT);
+    assert_eq!(unsafe { result.r#as.i }, 3);
+    assert!(TspBuiltinCall::None.is_none());
 }

@@ -175,7 +175,18 @@ _Static_assert(TSP_OBJ_ABORT_LISTENER == 22, "TspObjKind last discriminant");
 _Static_assert(TSP_ITERATOR_MODE_ENTRIES == 3, "TspIteratorMode discriminant");
 _Static_assert(TSP_GENERATOR_DISPOSED == 4, "TspGeneratorStatus discriminant");
 _Static_assert(TSP_PROMISE_REJECTED == 2, "TspPromiseState discriminant");
+_Static_assert(TSP_REACTION_THEN == 0, "TspReactionKind THEN discriminant");
+_Static_assert(TSP_REACTION_ADOPT == 1, "TspReactionKind ADOPT discriminant");
+_Static_assert(TSP_REACTION_FINALLY == 2,
+               "TspReactionKind FINALLY discriminant");
+_Static_assert(TSP_REACTION_FINALLY_FORWARD == 3,
+               "TspReactionKind FINALLY_FORWARD discriminant");
+_Static_assert(TSP_REACTION_ALL == 4, "TspReactionKind ALL discriminant");
 _Static_assert(TSP_REACTION_AWAIT == 5, "TspReactionKind discriminant");
+_Static_assert(TSP_REACTION_ANY == 6, "TspReactionKind ANY discriminant");
+_Static_assert(TSP_REACTION_RACE == 7, "TspReactionKind RACE discriminant");
+_Static_assert(TSP_REACTION_ALL_SETTLED == 8,
+               "TspReactionKind ALL_SETTLED discriminant");
 _Static_assert(TSP_RT_OUT_OF_RANGE == 5, "TspRtStatus discriminant");
 _Static_assert(TSP_RT_IO_ERROR == 6, "TspRtStatus discriminant");
 _Static_assert(sizeof(TspValTag) == 4, "TspValTag size");
@@ -242,6 +253,10 @@ _Static_assert(offsetof(TspBox, value) == 24, "TspBox.value");
 TSP_STATIC_ASSERT_LAYOUT(TspError, 104, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspClass, 48, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspBuiltin, 48, 8);
+_Static_assert(offsetof(TspBuiltin, header) == 0, "TspBuiltin.header");
+_Static_assert(offsetof(TspBuiltin, call) == 24, "TspBuiltin.call");
+_Static_assert(offsetof(TspBuiltin, name) == 32, "TspBuiltin.name");
+_Static_assert(offsetof(TspBuiltin, member) == 40, "TspBuiltin.member");
 TSP_STATIC_ASSERT_LAYOUT(TspDate, 40, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspRootFrame, 24, 8);
 TSP_STATIC_ASSERT_LAYOUT(TspIterator, 80, 8);

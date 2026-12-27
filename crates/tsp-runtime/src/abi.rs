@@ -287,10 +287,16 @@ pub struct TspClass {
 #[repr(C)]
 pub struct TspBuiltin {
     pub header: TspHeader,
-    pub module: *const std::ffi::c_char,
+    pub call: TspBuiltinCall,
     pub name: *const std::ffi::c_char,
     pub member: *const std::ffi::c_char,
 }
+
+/// Callback stored in [`TspBuiltin::call`], matching `TspBuiltinCall` in the
+/// public C runtime header. `Option` preserves the C function-pointer
+/// representation while making the nullable slot explicit to Rust consumers.
+pub type TspBuiltinCall =
+    Option<unsafe extern "C" fn(*const std::ffi::c_char, u32, *mut TspValue) -> TspValue>;
 
 #[repr(C)]
 pub struct TspDate {
@@ -358,6 +364,9 @@ pub enum TspReactionKind {
     TSP_REACTION_FINALLY_FORWARD = 3,
     TSP_REACTION_ALL = 4,
     TSP_REACTION_AWAIT = 5,
+    TSP_REACTION_ANY = 6,
+    TSP_REACTION_RACE = 7,
+    TSP_REACTION_ALL_SETTLED = 8,
 }
 
 pub type TspGeneratorStep = Option<unsafe extern "C" fn(*mut TspGenerator, *mut bool) -> TspValue>;

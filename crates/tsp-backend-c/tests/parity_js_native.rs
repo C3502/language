@@ -7,7 +7,11 @@
 //! exit-code success/failure.
 
 use std::ffi::OsStr;
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -4964,6 +4968,31 @@ Console.info(nonempty ?? "missing")
     );
     assert_eq!(output.code, Some(0));
     assert_eq!(output.stdout, "empty\nmissing\nvalue\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_environment_value_parity() {
+    let model = SemanticModel::analyze_file(
+        "main.tsp",
+        r#"
+import { Console, Process } from "std/process"
+const value = Process.getCurrentProcess().getEnvironmentVariable("TSP_PARITY_INVALID")
+Console.info(value ?? "missing")
+"#,
+    );
+    let output = run_js_native_parity_with_env(
+        &model,
+        "invalid-environment",
+        &[(
+            "TSP_PARITY_INVALID",
+            Some(OsStr::new(
+                OsString::from_vec(vec![b'a', 0xff, b'b']).as_os_str(),
+            )),
+        )],
+    );
+    assert_eq!(output.code, Some(0));
+    assert_eq!(output.stdout, "a\u{fffd}b\n");
 }
 
 #[test]
