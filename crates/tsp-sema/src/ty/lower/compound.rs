@@ -3,13 +3,13 @@
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, Span};
-use tsp_syntax::ast::{QualifiedName, TypeNode, TypeQuery};
+use tsp_syntax::ast::{BindingPattern, ClassMember, ExprKind, LiteralKind, TypeNode, TypeQuery};
 
-use super::{TypeEnv, TypeLowerer};
+use super::{DeclRef, TypeEnv, TypeLowerer};
 use crate::ty::arena::{
     CallableParam, CallableType, LiteralTypeValue, TupleElementType, Type, TypeId,
 };
-use crate::{ScopeId, SymbolId, SymbolKind};
+use crate::{SymbolId, SymbolKind};
 
 use super::qualified;
 use super::substitution::{substitute, substitute_callable};
@@ -25,30 +25,310 @@ impl<'a> TypeLowerer<'a> {
             TypeQuery::Import(source) => return self.lower_import_type_query(source, node.span),
             TypeQuery::QualifiedName(name) => name,
         };
+        let Some(first) = name.parts.first() else {
+            return TypeId::ERROR;
+        };
         let symbol = self
             .world
             .module_for_source(node.span.source)
             .and_then(|module| self.analysis.value_refs.get(&(module, node.id)).copied())
-            .or_else(|| self.resolve_value_query(name, env.scope));
+            .or_else(|| self.analysis.symbols.lookup_value(env.scope, &first.name));
         let Some(symbol) = symbol else {
             return self.fail(
                 "E2103",
-                format!("cannot find value `{}`", qualified(name)),
-                node.span,
+                format!("cannot find value `{}`", first.name),
+                first.span,
             );
         };
+        let Some(mut ty) = self.query_symbol_type(symbol) else {
+            return self.fail(
+                "E2103",
+                format!(
+                    "`typeof` cannot be applied to `{}`: not a value",
+                    first.name
+                ),
+                first.span,
+            );
+        };
+        for part in &name.parts[1..] {
+            let next = match self.world.arena.get(ty).clone() {
+                Type::Namespace(symbol) => self
+                    .analysis
+                    .symbols
+                    .lookup_member_in_namespace(symbol, &part.name)
+                    .and_then(|member| self.query_symbol_type(member)),
+                Type::ConstructorOf(symbol) => self
+                    .query_member_type(symbol, &[], &part.name, true, &mut HashSet::new())
+                    .or_else(|| {
+                        let member = self
+                            .analysis
+                            .symbols
+                            .lookup_member_in_namespace(symbol, &part.name)?;
+                        // A nested namespace export is separate from an instance member.
+                        matches!(
+                            self.analysis.symbols.symbol(member).kind,
+                            SymbolKind::Class | SymbolKind::Namespace | SymbolKind::Enum
+                        )
+                        .then(|| self.query_symbol_type(member))
+                        .flatten()
+                    }),
+                Type::Nominal { symbol, args } => {
+                    self.query_member_type(symbol, &args, &part.name, false, &mut HashSet::new())
+                }
+                Type::Unknown | Type::Error => return ty,
+                _ => None,
+            };
+            let Some(next) = next else {
+                return self.fail(
+                    "E2103",
+                    format!(
+                        "`typeof {}`: `{}` is not a readable member",
+                        qualified(name),
+                        part.name
+                    ),
+                    part.span,
+                );
+            };
+            ty = next;
+        }
+        substitute(&mut self.world.arena, ty, &env.subst)
+    }
+
+    fn query_symbol_type(&mut self, symbol: SymbolId) -> Option<TypeId> {
         let symbol = self.analysis.canonical_namespace(symbol);
-        match self.analysis.symbols.symbol(symbol).kind {
+        Some(match self.analysis.symbols.symbol(symbol).kind {
             SymbolKind::Class => self.world.arena.intern(Type::ConstructorOf(symbol)),
             SymbolKind::Namespace | SymbolKind::Enum => {
                 self.world.arena.intern(Type::Namespace(symbol))
             }
-            _ => self.fail(
-                "E2103",
-                format!("`typeof` cannot be applied to `{}`", qualified(name)),
-                node.span,
-            ),
+            SymbolKind::Function => self.function_value_type(symbol),
+            SymbolKind::Variable(_) | SymbolKind::Parameter => self
+                .world
+                .value_types
+                .get(&symbol)
+                .copied()
+                .unwrap_or_else(|| self.query_unchecked_binding(symbol)),
+            _ => return None,
+        })
+    }
+
+    // The nominal registry is built before expression checking. An explicit
+    // declaration can already supply its type (and literal initializers need
+    // no expression context). Other bindings use the normal checker result.
+    fn query_unchecked_binding(&mut self, symbol: SymbolId) -> TypeId {
+        let Some(DeclRef::Variable(variable)) = self.decl_ref(symbol) else {
+            return TypeId::UNKNOWN;
+        };
+        if !matches!(variable.pattern, BindingPattern::Ident { .. }) {
+            return TypeId::UNKNOWN;
         }
+        if let Some(ty) = &variable.ty {
+            return self.lower(ty, &TypeEnv::new(self.world.decl_scope(symbol)));
+        }
+        let Some(ExprKind::Literal(literal)) = variable.default.as_ref().map(|expr| &expr.kind)
+        else {
+            return TypeId::UNKNOWN;
+        };
+        let ty = match &literal.kind {
+            LiteralKind::Int(raw) => self.world.arena.intern(Type::Literal(LiteralTypeValue::Int(
+                super::parse_int(false, raw).unwrap_or_default(),
+            ))),
+            LiteralKind::Float(raw) => {
+                self.world
+                    .arena
+                    .intern(Type::Literal(LiteralTypeValue::float(
+                        super::parse_float(false, raw).unwrap_or_default(),
+                    )))
+            }
+            LiteralKind::Boolean(value) => self
+                .world
+                .arena
+                .intern(Type::Literal(LiteralTypeValue::Bool(*value))),
+            LiteralKind::String(value) => {
+                self.world
+                    .arena
+                    .intern(Type::Literal(LiteralTypeValue::String(
+                        super::unescape_string(value),
+                    )))
+            }
+            LiteralKind::Null => TypeId::NULL,
+            LiteralKind::Undefined => TypeId::UNDEFINED,
+            LiteralKind::RegExp { .. } => return TypeId::UNKNOWN,
+        };
+        if variable.kind != tsp_syntax::ast::VariableKind::Let {
+            return ty;
+        }
+        let known = self.world.well_known();
+        let combined = match literal.kind {
+            LiteralKind::Int(_) => known.int,
+            LiteralKind::Float(_) => known.float,
+            LiteralKind::Boolean(_) => known.boolean,
+            LiteralKind::String(_) => known.string,
+            _ => None,
+        };
+        combined.map_or(ty, |primitive| {
+            self.world.arena.nominal(primitive, Vec::new())
+        })
+    }
+
+    pub(crate) fn function_value_type(&mut self, symbol: SymbolId) -> TypeId {
+        let info = self.analysis.symbols.symbol(symbol);
+        self.decl_ref(symbol); // Populate the shared declaration index.
+        let mut signatures = Vec::with_capacity(info.overloads.len());
+        for node in &info.overloads {
+            let Some(DeclRef::Function(function)) = self
+                .decls
+                .get()
+                .and_then(|decls| decls.get(&(info.module, *node)))
+                .copied()
+            else {
+                continue;
+            };
+            signatures.push(self.lower_function_value_signature(symbol, function));
+        }
+        self.query_overloads(signatures)
+    }
+
+    pub(crate) fn lower_function_value_signature(
+        &mut self,
+        symbol: SymbolId,
+        function: &tsp_syntax::ast::FunctionDeclaration,
+    ) -> TypeId {
+        let scope =
+            self.type_scope_for_params(&function.type_params, self.world.decl_scope(symbol));
+        let env = TypeEnv::new(scope);
+        let type_params = function
+            .type_params
+            .iter()
+            .filter_map(|param| self.world.span_symbols.get(&param.name.span).copied())
+            .collect();
+        let params = self.lower_params(&function.params, &env);
+        let mut return_type = self
+            .world
+            .body_returns
+            .get(&function.span)
+            .copied()
+            .unwrap_or_else(|| {
+                function
+                    .return_type
+                    .as_ref()
+                    .map_or(TypeId::UNKNOWN, |ty| self.lower(ty, &env))
+            });
+        if function.is_async && !function.is_generator {
+            return_type = self.async_query_return(return_type);
+        }
+        self.world.arena.intern(Type::Callable(CallableType {
+            is_constructor: false,
+            is_async: function.is_async,
+            type_params,
+            params,
+            return_type,
+        }))
+    }
+
+    fn async_query_return(&mut self, ty: TypeId) -> TypeId {
+        let Some(promise) = self.world.well_known().promise else {
+            return ty;
+        };
+        if matches!(self.world.arena.get(ty), Type::Nominal { symbol, .. } if *symbol == promise) {
+            ty
+        } else {
+            self.world.arena.nominal(promise, vec![ty, TypeId::NEVER])
+        }
+    }
+
+    fn query_overloads(&mut self, signatures: Vec<TypeId>) -> TypeId {
+        match signatures.as_slice() {
+            [] => TypeId::UNKNOWN,
+            [only] => *only,
+            _ => self.world.arena.intern(Type::OverloadSet(signatures)),
+        }
+    }
+
+    fn query_member_type(
+        &mut self,
+        symbol: SymbolId,
+        args: &[TypeId],
+        name: &str,
+        is_static: bool,
+        seen: &mut HashSet<SymbolId>,
+    ) -> Option<TypeId> {
+        if !seen.insert(symbol) {
+            return None;
+        }
+        let subst = self.nominal_subst(symbol, args);
+        let class_members = match self.decl_ref(symbol) {
+            Some(DeclRef::Class(class)) => class.members.as_slice(),
+            _ => &[],
+        };
+        if let Some(member) = self.world.registry.member(symbol, name).cloned() {
+            if !member.overloads.is_empty() {
+                let mut signatures = Vec::new();
+                let mut method_decls = class_members.iter().filter_map(|member| match member {
+                    ClassMember::Method {
+                        is_static: static_member,
+                        name: ident,
+                        return_type,
+                        span,
+                        ..
+                    } if *static_member == is_static && ident.name == name => {
+                        Some((*span, return_type.is_some()))
+                    }
+                    _ => None,
+                });
+                for method in member
+                    .overloads
+                    .iter()
+                    .filter(|method| method.is_static == is_static)
+                {
+                    let decl = method_decls.next();
+                    let Type::Callable(mut sig) = self.world.arena.get(method.ty).clone() else {
+                        continue;
+                    };
+                    if let Some(inferred) = decl
+                        .filter(|(_, annotated)| !annotated || method.is_generator)
+                        .and_then(|(span, _)| self.world.body_returns.get(&span).copied())
+                    {
+                        sig.return_type = inferred;
+                    }
+                    if sig.is_async && !method.is_generator {
+                        sig.return_type = self.async_query_return(sig.return_type);
+                    }
+                    let sig = substitute_callable(&mut self.world.arena, &sig, &subst);
+                    signatures.push(self.world.arena.intern(Type::Callable(sig)));
+                }
+                if !signatures.is_empty() {
+                    let ty = self.query_overloads(signatures);
+                    return Some(if member.is_optional {
+                        self.world.arena.optional(ty)
+                    } else {
+                        ty
+                    });
+                }
+            } else if member.is_static == is_static {
+                if let Some(mut ty) = member.read_ty {
+                    if member.is_accessor && ty == TypeId::UNKNOWN {
+                        ty = self
+                            .world
+                            .inferred_getter_type(class_members, name, is_static)
+                            .unwrap_or(ty);
+                    }
+                    return Some(substitute(&mut self.world.arena, ty, &subst));
+                }
+                if !member.is_accessor {
+                    return None;
+                }
+            }
+        }
+        for supertype in self.world.registry.supertypes(symbol) {
+            let ty = substitute(&mut self.world.arena, supertype, &subst);
+            if let Type::Nominal { symbol, args } = self.world.arena.get(ty).clone() {
+                if let Some(ty) = self.query_member_type(symbol, &args, name, is_static, seen) {
+                    return Some(ty);
+                }
+            }
+        }
+        None
     }
 
     /// Lowers `typeof import("./target")` to the target module's namespace
@@ -80,22 +360,6 @@ impl<'a> TypeLowerer<'a> {
         self.world.arena.intern(Type::Namespace(namespace))
     }
 
-    fn resolve_value_query(&self, name: &QualifiedName, scope: ScopeId) -> Option<SymbolId> {
-        let symbols = &self.analysis.symbols;
-        let mut parts = name.parts.iter();
-        let first = parts.next()?;
-        let mut symbol = symbols
-            .lookup_value(scope, &first.name)
-            .or_else(|| symbols.lookup_type(scope, &first.name))?;
-        let mut seen = HashSet::from([symbol]);
-        for part in parts {
-            symbol = symbols.lookup_member_in_namespace(symbol, &part.name)?;
-            if !seen.insert(symbol) {
-                return None;
-            }
-        }
-        Some(self.analysis.canonical_namespace(symbol))
-    }
     pub(super) fn lower_conditional(
         &mut self,
         check: &TypeNode,

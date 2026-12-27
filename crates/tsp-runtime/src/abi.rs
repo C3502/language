@@ -199,7 +199,20 @@ pub struct TspArray {
     pub regexp_match: bool,
     pub regexp_index: i64,
     pub regexp_input: TspValue,
+    pub regexp_groups: TspValue,
+    pub regexp_indices: TspValue,
 }
+
+// Keep this guard in sync with the C11 asserts for TspArray in tsp_runtime_ffi.h.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use std::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<TspArray>() == 104);
+    assert!(align_of::<TspArray>() == 8);
+    assert!(offset_of!(TspArray, regexp_input) == 56);
+    assert!(offset_of!(TspArray, regexp_groups) == 72);
+    assert!(offset_of!(TspArray, regexp_indices) == 88);
+};
 
 #[repr(C)]
 pub struct TspTuple {

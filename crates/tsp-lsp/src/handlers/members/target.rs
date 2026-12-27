@@ -116,6 +116,7 @@ fn resolve_call_target(
         }
         ResolvedCall::Constructor { .. }
         | ResolvedCall::OverloadValue { .. }
+        | ResolvedCall::ConstructValue { .. }
         | ResolvedCall::CallableValue => None,
     }
 }

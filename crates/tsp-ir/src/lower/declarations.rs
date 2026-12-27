@@ -94,6 +94,7 @@ impl Lowerer<'_> {
             params: Vec::new(),
             captures: Vec::new(),
             lexical_receiver: None,
+            calls_super: false,
             body: Vec::new(),
             return_type: TypeId::UNKNOWN,
             span,

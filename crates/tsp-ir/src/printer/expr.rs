@@ -50,6 +50,10 @@ pub(super) fn format_expr_into(out: &mut String, expr: &CoreExpr, indent: usize)
             format_expr_into(out, callee, indent);
             format_args_into(out, args, indent);
         }
+        CoreExprKind::NewValue { callee, args, .. } => {
+            let _ = write!(out, "new ({})", format_expr(callee));
+            format_args_into(out, args, indent);
+        }
         CoreExprKind::CallMethod {
             object,
             method,

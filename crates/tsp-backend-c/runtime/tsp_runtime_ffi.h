@@ -120,6 +120,8 @@ TspRtStatus tsp_rt_json_stringify(const uint8_t *tokens, size_t len,
 
 TspRtStatus tsp_rt_process_env(const uint8_t *name, size_t len,
                                TspRtBytes *out);
+TspRtStatus tsp_rt_process_env_with_presence(const uint8_t *name, size_t len,
+                                             TspRtBytes *out, bool *present);
 TspRtStatus tsp_rt_process_current_dir(TspRtBytes *out);
 TspRtStatus tsp_rt_process_flush_stdout(void);
 TspRtStatus tsp_rt_process_flush_stderr(void);
@@ -216,9 +218,15 @@ _Static_assert(offsetof(TspString, byte_len) == 24, "TspString.byte_len");
 _Static_assert(offsetof(TspString, length) == 32, "TspString.length");
 _Static_assert(offsetof(TspString, bytes) == 40, "TspString.bytes");
 TSP_STATIC_ASSERT_LAYOUT(TspArray, 104, 8);
+_Static_assert(offsetof(TspArray, header) == 0, "TspArray.header");
 _Static_assert(offsetof(TspArray, items) == 24, "TspArray.items");
 _Static_assert(offsetof(TspArray, length) == 32, "TspArray.length");
 _Static_assert(offsetof(TspArray, capacity) == 36, "TspArray.capacity");
+_Static_assert(offsetof(TspArray, regexp_match) == 40, "TspArray.regexp_match");
+_Static_assert(offsetof(TspArray, regexp_index) == 48, "TspArray.regexp_index");
+_Static_assert(offsetof(TspArray, regexp_input) == 56, "TspArray.regexp_input");
+_Static_assert(offsetof(TspArray, regexp_groups) == 72, "TspArray.regexp_groups");
+_Static_assert(offsetof(TspArray, regexp_indices) == 88, "TspArray.regexp_indices");
 TSP_STATIC_ASSERT_LAYOUT(TspTuple, 40, 8);
 _Static_assert(offsetof(TspTuple, is_readonly) == 36, "TspTuple.is_readonly");
 TSP_STATIC_ASSERT_LAYOUT(TspField, 24, 8);

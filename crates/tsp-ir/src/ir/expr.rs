@@ -207,6 +207,12 @@ pub enum CoreExprKind {
         /// Evaluated arguments.
         args: Vec<CoreExpr>,
     },
+    /// Construct a class held in a first-class value using sema's per-class slots.
+    NewValue {
+        callee: Box<CoreExpr>,
+        args: Vec<CoreExpr>,
+        targets: Vec<(ClassId, Option<FuncId>)>,
+    },
     /// Dynamic method or static method call.
     CallMethod {
         /// Receiver expression.

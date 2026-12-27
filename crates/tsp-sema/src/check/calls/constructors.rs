@@ -172,6 +172,63 @@ impl<'a> TypeChecker<'a> {
         CalleeLookup::Candidates(candidates)
     }
 
+    /// Maps a selected construct contract to constructor slots on compatible
+    /// classes. Use signature assignability, never runtime argument tags or
+    /// the interface's overload order (which need not match the class's).
+    pub(super) fn construct_value_targets(&mut self, contract: TypeId) -> Vec<(SymbolId, usize)> {
+        let Type::Callable(expected) = self.arena().get(contract).clone() else {
+            return Vec::new();
+        };
+        let classes: Vec<_> = self
+            .analysis
+            .symbols
+            .iter_symbols()
+            .filter(|symbol| symbol.kind == crate::SymbolKind::Class)
+            .map(|symbol| symbol.id)
+            .collect();
+        let mut targets = Vec::new();
+        for class in classes {
+            let Some(info) = self
+                .world
+                .registry
+                .class(class)
+                .filter(|info| !info.is_abstract)
+            else {
+                continue;
+            };
+            let constructors = info.constructors.clone();
+            let access = info.constructor_access.clone();
+            let mut best = None;
+            for (index, signature) in constructors.into_iter().enumerate() {
+                if access
+                    .get(index)
+                    .is_some_and(|access| *access != AccessModifier::Public)
+                {
+                    continue;
+                }
+                let actual = self.arena_mut().intern(Type::Callable(signature.clone()));
+                if !self.is_assignable(actual, contract) {
+                    continue;
+                }
+                let exact = signature.params.len() == expected.params.len()
+                    && signature.params.iter().zip(&expected.params).all(|(a, b)| {
+                        a.is_optional == b.is_optional
+                            && a.is_rest == b.is_rest
+                            && crate::ty::is_equivalent(self.arena(), a.ty, b.ty)
+                    });
+                if exact {
+                    best = Some(index);
+                    break;
+                }
+                best.get_or_insert(index);
+            }
+            if let Some(index) = best {
+                targets.push((class, index));
+            }
+        }
+        targets
+    }
+
     pub(super) fn constructor_declarations(
         &self,
         symbol: SymbolId,

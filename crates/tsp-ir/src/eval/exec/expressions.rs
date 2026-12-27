@@ -44,6 +44,35 @@ impl Evaluator<'_> {
                 optional,
                 args,
             } => self.eval_call_method(frame, object, method, *optional, args),
+            CoreExprKind::NewValue {
+                callee,
+                args,
+                targets,
+            } => {
+                let value = self.eval_expr(frame, callee)?;
+                let args = self.eval_args(frame, args)?;
+                let class = match value {
+                    RuntimeValue::Object(handle) => {
+                        let object = handle.borrow();
+                        if matches!(object.internal, InternalState::ClassRef { .. }) {
+                            object.class
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    Signal::Error(EvalError::Trap("value is not constructible".into()))
+                })?;
+                let (_, ctor) = targets.iter().find(|(id, _)| *id == class).ok_or_else(|| {
+                    Signal::Error(EvalError::Trap(
+                        "no matching constructor for class value".into(),
+                    ))
+                })?;
+                let args = if ctor.is_some() { args } else { Vec::new() };
+                self.construct(class, *ctor, args).map_err(Signal::Error)
+            }
             CoreExprKind::New {
                 class,
                 ctor,
@@ -54,6 +83,9 @@ impl Evaluator<'_> {
                 if *is_super {
                     self.invoke_constructor(*class, *ctor, values, &frame.this)
                         .map_err(Signal::Error)?;
+                    if let Some(owner) = frame.owner {
+                        self.initialize_fields(owner, &frame.this)?;
+                    }
                     Ok(RuntimeValue::Undefined)
                 } else {
                     self.construct(*class, *ctor, values).map_err(Signal::Error)

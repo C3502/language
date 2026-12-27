@@ -33,14 +33,17 @@ function __tsp_array_member(array, key) {
     );
   }
   if (key === "at") {
-    return __tsp_cache_computed(array, "at", () => (index) => array.at(__tsp_int_count(index, "index")));
+    return __tsp_cache_computed(array, "at", () => (index) => {
+      const position = __tsp_element_index(index, array.length, true);
+      return position === undefined ? undefined : array[position];
+    });
   }
   if (key === "push" || key === "unshift") {
     return __tsp_cache_computed(array, key, () => (...items) => BigInt(Array.prototype[key].apply(array, items)));
   }
   if (key === "slice") {
     return __tsp_cache_computed(array, "slice", () => (start, end) =>
-      Array.prototype.slice.call(array, __tsp_optional_int(start, "start"), __tsp_optional_int(end, "end"))
+      Array.prototype.slice.call(array, __tsp_bound(start, array.length, true), __tsp_bound(end, array.length, true))
     );
   }
   if (key === "splice") {
@@ -72,15 +75,15 @@ function __tsp_array_member(array, key) {
     return __tsp_cache_computed(array, "clone", () => () => Array.prototype.slice.call(array));
   }
   if (key === "indexOf" || key === "lastIndexOf") {
-    return __tsp_cache_computed(array, key, () => (value, fromIndex) =>
-      BigInt(Array.prototype[key].call(array, value, __tsp_optional_int(fromIndex, "fromIndex")))
-    );
+    return __tsp_cache_computed(array, key, () => (value, fromIndex) => {
+      if (fromIndex === undefined) return BigInt(Array.prototype[key].call(array, value));
+      if (key === "lastIndexOf" && __tsp_position(fromIndex, array.length, true) < 0n) return -1n;
+      return BigInt(Array.prototype[key].call(array, value, __tsp_bound(fromIndex, array.length, true)));
+    });
   }
   if (key === "firstIndexOf") {
     return __tsp_cache_computed(array, "firstIndexOf", () => (value, fromIndex) => {
-      let start = __tsp_optional_int(fromIndex, "fromIndex") ?? 0;
-      if (start < 0) start += array.length;
-      if (start < 0) start = 0;
+      const start = __tsp_bound(fromIndex, array.length, true) ?? 0;
       for (let index = start; index < array.length; index++) {
         if (__tsp_same_value_zero(array[index], value)) return BigInt(index);
       }
@@ -89,7 +92,7 @@ function __tsp_array_member(array, key) {
   }
   if (key === "includes") {
     return __tsp_cache_computed(array, "includes", () => (value, fromIndex) =>
-      Array.prototype.includes.call(array, value, __tsp_optional_int(fromIndex, "fromIndex"))
+      Array.prototype.includes.call(array, value, __tsp_bound(fromIndex, array.length, true))
     );
   }
   if (key === "fill") {

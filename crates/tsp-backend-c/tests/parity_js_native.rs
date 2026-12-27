@@ -100,6 +100,15 @@ fn run_js_native_parity_with_tz(
     label: &str,
     timezone: Option<&OsStr>,
 ) -> ProgramOutput {
+    let env = timezone.map(|tz| ("TZ", Some(tz)));
+    run_js_native_parity_with_env(model, label, env.as_slice())
+}
+
+fn run_js_native_parity_with_env(
+    model: &SemanticModel,
+    label: &str,
+    env: &[(&str, Option<&OsStr>)],
+) -> ProgramOutput {
     if !tsp_ir::has_user_macros(model) {
         assert!(
             !model.has_errors(),
@@ -122,9 +131,7 @@ fn run_js_native_parity_with_tz(
     fs::write(&js_path, &js.code).expect("write JavaScript output");
     let mut js_command = Command::new("node");
     js_command.arg(&js_path);
-    if let Some(tz) = timezone {
-        js_command.env("TZ", tz);
-    }
+    configure_environment(&mut js_command, env);
     let js_output = capture(
         js_command
             .output()
@@ -149,9 +156,7 @@ fn run_js_native_parity_with_tz(
         )
     });
     let mut native_command = Command::new(&native_path);
-    if let Some(tz) = timezone {
-        native_command.env("TZ", tz);
-    }
+    configure_environment(&mut native_command, env);
     let native_output = capture(
         native_command
             .output()
@@ -176,6 +181,16 @@ fn run_js_native_parity_with_tz(
         native_output.code
     );
     native_output
+}
+
+fn configure_environment(command: &mut Command, env: &[(&str, Option<&OsStr>)]) {
+    for (name, value) in env {
+        if let Some(value) = value {
+            command.env(name, value);
+        } else {
+            command.env_remove(name);
+        }
+    }
 }
 
 /// Asserts that `source` produces byte-identical stdout and the same exit code
@@ -4888,4 +4903,75 @@ await main()
     assert!(output
         .stderr
         .contains("String.replaceAll expects a global RegExp"));
+}
+
+#[test]
+fn widened_constructor_value_parity() {
+    let source = format!(
+        "import {{ Console }} from \"std/process\"\n{}\nConsole.info(main())",
+        include_str!("../../tsp-ir/tests/fixtures/round8/construct-values.tsp")
+    );
+    assert_eq!(
+        parity_stdout(&source, "widened-construction"),
+        "15,15,102,33,205,41,42\n"
+    );
+}
+
+#[test]
+fn empty_environment_value_parity() {
+    let model = SemanticModel::analyze_file(
+        "main.tsp",
+        r#"
+import { Console, Process } from "std/process"
+const proc = Process.getCurrentProcess()
+const present = proc.getEnvironmentVariable("TSP_PARITY_PRESENT_EMPTY")
+const missing = proc.getEnvironmentVariable("TSP_PARITY_MISSING")
+const nonempty = proc.getEnvironmentVariable("TSP_PARITY_NONEMPTY")
+Console.info(present == "" ? "empty" : "not empty")
+Console.info(missing == undefined ? "missing" : "present")
+Console.info(nonempty ?? "missing")
+"#,
+    );
+    let output = run_js_native_parity_with_env(
+        &model,
+        "empty-environment",
+        &[
+            ("TSP_PARITY_PRESENT_EMPTY", Some(OsStr::new(""))),
+            ("TSP_PARITY_MISSING", None),
+            ("TSP_PARITY_NONEMPTY", Some(OsStr::new("value"))),
+        ],
+    );
+    assert_eq!(output.code, Some(0));
+    assert_eq!(output.stdout, "empty\nmissing\nvalue\n");
+}
+
+#[test]
+fn int64_string_and_array_positions_parity() {
+    let source = r#"
+import { Console } from "std/process"
+const min = Int.getMinValue()
+const max = Int.getMaxValue()
+const largeNegative: Int = -9007199254740993
+const s: String = "abca"
+const a: Int[] = [1, 2, 1]
+function print(fields: String[]): void { Console.info(fields.join("|")) }
+print([s.at(min) ?? "missing", s.at(max) ?? "missing", s.at(-2) ?? "missing"])
+print([s.charAt(largeNegative), s.charAt(max), s.charAt(1)])
+print([(s.charCodeAt(min) ?? -1).toString(), (s.charCodeAt(max) ?? -1).toString(), (s.charCodeAt(1) ?? -1).toString()])
+print([(s.codePointAt(min) ?? -1).toString(), (s.codePointAt(max) ?? -1).toString(), (s.codePointAt(2) ?? -1).toString()])
+print([s.startsWith("a", min).toString(), s.startsWith("a", max).toString(), s.startsWith("b", 1).toString()])
+print([s.endsWith("a", min).toString(), s.endsWith("a", max).toString(), s.endsWith("b", 2).toString()])
+print([s.includes("a", min).toString(), s.includes("a", max).toString(), s.includes("c", 1).toString()])
+print([s.indexOf("a", min).toString(), s.indexOf("a", max).toString(), s.indexOf("a", 1).toString()])
+print([s.lastIndexOf("a", min).toString(), s.lastIndexOf("a", max).toString(), s.lastIndexOf("a", 2).toString()])
+print([s.slice(min, max), s.slice(max, min), s.slice(-3, -1), s.substring(max, min), s.substring(2, 1)])
+print([(a.at(min) ?? -1).toString(), (a.at(max) ?? -1).toString(), (a.at(-2) ?? -1).toString()])
+print([a.slice(min, max).join(","), a.slice(max, min).join(","), a.slice(-2, -1).join(",")])
+print([a.firstIndexOf(1, min).toString(), a.firstIndexOf(1, max).toString(), a.firstIndexOf(1, -2).toString()])
+print([a.lastIndexOf(1, min).toString(), a.lastIndexOf(1, max).toString(), a.lastIndexOf(1, -2).toString(), a.lastIndexOf(1).toString()])
+"#;
+    assert_eq!(
+        parity_stdout(source, "int64-positions"),
+        "missing|missing|c\n||b\n-1|-1|98\n-1|-1|99\ntrue|false|true\nfalse|true|true\ntrue|false|true\n0|-1|3\n0|3|0\nabca||bc|abca|b\n-1|-1|2\n1,2,1||2\n0|-1|2\n-1|2|0|2\n"
+    );
 }

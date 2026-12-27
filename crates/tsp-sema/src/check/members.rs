@@ -360,6 +360,18 @@ impl TypeChecker<'_> {
             if sig.is_static != is_static {
                 continue;
             }
+            if sig.is_accessor && sig.read_ty == Some(TypeId::UNKNOWN) {
+                let symbol = self.analysis.symbols.symbol(*owner);
+                if let Some(DeclRef::Class(class)) = symbol
+                    .decl_node
+                    .and_then(|node| self.decls.get(&(symbol.module, node)))
+                {
+                    sig.read_ty = self
+                        .world
+                        .inferred_getter_type(&class.members, name, is_static)
+                        .or(sig.read_ty);
+                }
+            }
             let subst = self.nominal_subst(*owner, args);
             let mut specialize = |ty| {
                 let ty = self.substitute_type(ty, &subst);

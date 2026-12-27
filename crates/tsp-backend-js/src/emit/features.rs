@@ -44,7 +44,9 @@ impl RuntimeFeatures {
                 | CoreExprKind::EnumField { .. }
                 | CoreExprKind::InstanceOf { .. }
                 | CoreExprKind::CheckedCast { .. } => features.require(Enums),
-                CoreExprKind::New { .. } | CoreExprKind::ClassRef(_) => features.require(Classes),
+                CoreExprKind::New { .. }
+                | CoreExprKind::NewValue { .. }
+                | CoreExprKind::ClassRef(_) => features.require(Classes),
                 CoreExprKind::Yield { delegate: true, .. } => features.require(Iterators),
                 CoreExprKind::CallMethod { object, .. }
                 | CoreExprKind::MethodGroup { object, .. }

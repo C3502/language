@@ -27,7 +27,7 @@ pub use subtype::{is_assignable, is_equivalent};
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, SourceId, Span};
-use tsp_syntax::ast::TypeNode;
+use tsp_syntax::ast::{ClassMember, TypeNode};
 
 use crate::{ModuleId, NameAnalysis, ScopeId, ScopeKind, SymbolId, SymbolKind};
 
@@ -50,6 +50,9 @@ pub struct TypeWorld {
     pub arena: TypeArena,
     pub registry: NominalRegistry,
     pub diagnostics: DiagnosticBag,
+    /// Declaration types learned during checking, also visible to static type queries.
+    pub(crate) value_types: HashMap<SymbolId, TypeId>,
+    pub(crate) body_returns: HashMap<Span, TypeId>,
     pub(crate) alias_cache: HashMap<(SymbolId, Vec<TypeId>), TypeId>,
     pub(crate) block_cache: HashMap<(SymbolId, Vec<TypeId>), TypeId>,
     pub(crate) pending_bounds: Vec<PendingBound>,
@@ -80,6 +83,8 @@ impl TypeWorld {
             arena,
             registry: NominalRegistry::new(),
             diagnostics: DiagnosticBag::new(),
+            value_types: HashMap::new(),
+            body_returns: HashMap::new(),
             alias_cache: HashMap::new(),
             block_cache: HashMap::new(),
             pending_bounds: Vec::new(),
@@ -93,6 +98,25 @@ impl TypeWorld {
 
     pub fn well_known(&self) -> &WellKnownTypes {
         self.arena.well_known()
+    }
+
+    pub(crate) fn inferred_getter_type(
+        &self,
+        members: &[ClassMember],
+        name: &str,
+        is_static: bool,
+    ) -> Option<TypeId> {
+        let getter = members.iter().find_map(|member| match member {
+            ClassMember::Getter {
+                is_static: member_static,
+                name: member_name,
+                return_type: None,
+                span,
+                ..
+            } if *member_static == is_static && member_name.name == name => Some(span),
+            _ => None,
+        })?;
+        self.body_returns.get(getter).copied()
     }
 
     /// Returns the module that owns `source`, when it was loaded.

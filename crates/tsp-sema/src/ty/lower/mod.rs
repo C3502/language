@@ -23,9 +23,10 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use tsp_syntax::ast::{
-    ClassDeclaration, Declaration, EnumDeclaration, Ident, InterfaceDeclaration, KeywordType,
-    ModuleItem, NamespaceItem, NodeId, QualifiedName, Statement, StmtKind, TupleElement,
-    TypeAliasStmt, TypeDeclaration, TypeKind, TypeNode, TypeParameter, TypeReference,
+    ClassDeclaration, Declaration, EnumDeclaration, FunctionDeclaration, Ident,
+    InterfaceDeclaration, KeywordType, ModuleItem, NamespaceItem, NodeId, QualifiedName, Statement,
+    StmtKind, TupleElement, TypeAliasStmt, TypeDeclaration, TypeKind, TypeNode, TypeParameter,
+    TypeReference, VariableStmt,
 };
 
 use crate::ty::arena::{TupleElementType, Type, TypeId};
@@ -37,6 +38,8 @@ pub(crate) const MAX_DEPTH: u32 = 64;
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum DeclRef<'a> {
     Class(&'a ClassDeclaration),
+    Function(&'a FunctionDeclaration),
+    Variable(&'a VariableStmt),
     Interface(&'a InterfaceDeclaration),
     Enum(&'a EnumDeclaration),
     Alias(&'a TypeAliasStmt),
@@ -295,6 +298,9 @@ fn index_statement<'a>(
         StmtKind::TypeAlias(alias) => {
             out.insert((module, statement.id), DeclRef::Alias(alias));
         }
+        StmtKind::Variable(variable) => {
+            out.insert((module, statement.id), DeclRef::Variable(variable));
+        }
         StmtKind::Decl(d) => index_declaration(d, statement.id, module, out),
         StmtKind::Block(b) => index_statements(&b.statements, module, out),
         StmtKind::If(b) => {
@@ -347,6 +353,7 @@ fn index_declaration<'a>(
             }
         }
         Declaration::Function(f) => {
+            out.insert((module, node), DeclRef::Function(f));
             if let Some(b) = &f.body {
                 index_statements(&b.statements, module, out);
             }

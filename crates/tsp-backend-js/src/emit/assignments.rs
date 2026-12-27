@@ -111,7 +111,7 @@ impl AssignmentScan<'_> {
                 self.expr(left, aliases);
                 self.expr(right, aliases);
             }
-            CoreExprKind::Call { callee, args } => {
+            CoreExprKind::Call { callee, args } | CoreExprKind::NewValue { callee, args, .. } => {
                 self.expr(callee, aliases);
                 for arg in args {
                     self.expr(arg, aliases);

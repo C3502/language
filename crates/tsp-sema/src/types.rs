@@ -15,7 +15,7 @@ use tsp_syntax::ast::{
 
 use crate::bindings::declare_type_alias;
 use crate::resolve::Resolver;
-use crate::symbol::{ScopeId, ScopeKind, SymbolId};
+use crate::symbol::{ScopeId, ScopeKind, SymbolId, SymbolKind};
 
 impl Resolver<'_> {
     // ------------------------------------------------------------------
@@ -82,7 +82,7 @@ impl Resolver<'_> {
             TypeKind::Literal(_) | TypeKind::Keyword(_) => {}
             TypeKind::TypeQuery(query) => {
                 if let TypeQuery::QualifiedName(name) = query {
-                    self.resolve_qualified_value(name, ty.id, scope);
+                    self.resolve_type_query_path(name, ty.id, scope);
                 }
             }
             TypeKind::Infer { name, constraint } => {
@@ -205,6 +205,52 @@ impl Resolver<'_> {
                 self.bind_type_parameter(scope, name);
             }
         }
+    }
+
+    fn resolve_type_query_path(&mut self, name: &QualifiedName, node: NodeId, scope: ScopeId) {
+        let Some(first) = name.parts.first() else {
+            return;
+        };
+        let mut symbol = match self.symbols.lookup_value(scope, &first.name) {
+            Some(symbol) => symbol,
+            None => {
+                if self
+                    .symbols
+                    .lookup_type_only_binding(scope, &first.name)
+                    .is_none()
+                    && self.symbols.lookup_type(scope, &first.name).is_some()
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "`typeof` cannot be applied to `{}`: not a value",
+                            first.name
+                        ))
+                        .with_code("E2103")
+                        .with_primary(first.span, "expected a value declaration"),
+                    );
+                } else {
+                    self.resolve_qualified_value(name, node, scope);
+                }
+                return;
+            }
+        };
+        self.value_refs.insert((self.module, node), symbol);
+        self.span_refs.entry(first.span).or_insert(symbol);
+        for part in &name.parts[1..] {
+            // Ordinary receivers are resolved from their types during lowering.
+            if !matches!(
+                self.symbols.symbol(symbol).kind,
+                SymbolKind::Class | SymbolKind::Namespace | SymbolKind::Enum
+            ) {
+                return;
+            }
+            let Some(member) = self.symbols.lookup_member_in_namespace(symbol, &part.name) else {
+                return;
+            };
+            symbol = member;
+            self.span_refs.entry(part.span).or_insert(symbol);
+        }
+        self.span_refs.entry(name.span).or_insert(symbol);
     }
 
     /// Resolves a qualified path segment by segment, returning each segment's

@@ -98,35 +98,24 @@ function __tsp_string_member(value, key) {
       return __tsp_enum(__TSP_ORDERING_ENUM, tag);
     };
   }
-  if (key === "at") {
-    return (index) => value.at(__tsp_optional_int(index, "index") ?? 0);
-  }
-  if (key === "charAt") {
-    return (index) => value.charAt(__tsp_optional_int(index, "index") ?? 0);
-  }
-  if (key === "charCodeAt") {
-    return (index) => {
-      const position = __tsp_optional_int(index, "index") ?? 0;
-      if (position < 0 || position >= value.length) return undefined;
-      return BigInt(value.charCodeAt(position));
-    };
-  }
-  if (key === "codePointAt") {
-    return (index) => {
-      const position = __tsp_optional_int(index, "index") ?? 0;
-      if (position < 0 || position >= value.length) return undefined;
-      return BigInt(value.codePointAt(position));
+  if (key === "at" || key === "charAt" || key === "charCodeAt" || key === "codePointAt") {
+    return (index = 0n) => {
+      const position = __tsp_element_index(index, value.length, key === "at");
+      if (position === undefined) return key === "charAt" ? "" : undefined;
+      return key === "at" || key === "charAt" ? value[position] : BigInt(value[key](position));
     };
   }
   if (key === "startsWith" || key === "endsWith" || key === "includes") {
-    return (search, position) => value[key](search, __tsp_optional_int(position, "position"));
+    return (search, position) => value[key](search, __tsp_bound(position, value.length));
   }
   if (key === "indexOf" || key === "lastIndexOf") {
-    return (search, position) => BigInt(value[key](search, __tsp_optional_int(position, "position")));
+    return (search, position) => BigInt(value[key](search, __tsp_bound(position, value.length)));
   }
   if (key === "slice" || key === "substring") {
-    return (start, end) =>
-      value[key](__tsp_optional_int(start, "start"), __tsp_optional_int(end, "end"));
+    return (start, end) => {
+      const relative = key === "slice";
+      return value[key](__tsp_bound(start, value.length, relative), __tsp_bound(end, value.length, relative));
+    };
   }
   if (key === "repeat") {
     return (count) => {

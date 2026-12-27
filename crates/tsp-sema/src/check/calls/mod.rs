@@ -42,6 +42,7 @@ enum CallKind {
         overload_index: usize,
     },
     Callable,
+    ConstructValue(TypeId),
     OverloadValue(usize),
 }
 
@@ -74,6 +75,9 @@ impl CallKind {
             },
             CallKind::OverloadValue(index) => ResolvedCall::OverloadValue { index },
             CallKind::Callable => ResolvedCall::CallableValue,
+            CallKind::ConstructValue(_) => ResolvedCall::ConstructValue {
+                targets: Vec::new(),
+            },
         }
     }
 }
@@ -312,6 +316,36 @@ impl<'a> TypeChecker<'a> {
             }
             selected.push((candidate, outcome));
         }
+        let construction = if is_new
+            && (selected.len() > 1
+                || selected
+                    .iter()
+                    .any(|(candidate, _)| matches!(candidate.kind, CallKind::ConstructValue(_))))
+        {
+            let mut targets = std::collections::BTreeMap::new();
+            for (candidate, _) in &selected {
+                if let CallKind::ConstructValue(signature) = candidate.kind {
+                    for (class, index) in self.construct_value_targets(signature) {
+                        targets.entry(class).or_insert(index);
+                    }
+                }
+            }
+            // When the union names a concrete class, prefer its exact overload.
+            for (candidate, _) in &selected {
+                if let CallKind::Constructor {
+                    class_symbol,
+                    overload_index,
+                } = candidate.kind
+                {
+                    targets.insert(class_symbol, overload_index);
+                }
+            }
+            Some(ResolvedCall::ConstructValue {
+                targets: targets.into_iter().collect(),
+            })
+        } else {
+            None
+        };
         let mut results = Vec::new();
         let mut argument_checks = HashMap::new();
         let initialized = self.initialized_snapshot();
@@ -340,10 +374,14 @@ impl<'a> TypeChecker<'a> {
         }
         if results.len() > 1 {
             // A union call does not have one statically selected declaration.
-            self.record_call(expr, ResolvedCall::CallableValue);
             self.restore_initialized(&initialized);
             self.narrowed_types
                 .retain(|symbol, _| !self.narrowing_mutations.contains(symbol));
+        }
+        if let Some(resolution) = construction {
+            self.record_call(expr, resolution);
+        } else if results.len() > 1 {
+            self.record_call(expr, ResolvedCall::CallableValue);
         }
         self.arena_mut().union(&results)
     }

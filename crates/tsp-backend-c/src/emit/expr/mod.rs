@@ -70,6 +70,13 @@ impl CEmitter<'_> {
                 optional,
                 args,
             } => self.emit_call_method(object, method, *optional, args, dest),
+            CoreExprKind::NewValue {
+                callee,
+                args,
+                targets,
+            } => {
+                self.emit_new_value(callee, args, targets, dest);
+            }
             CoreExprKind::New {
                 class,
                 ctor,

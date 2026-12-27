@@ -247,6 +247,8 @@ pub struct CoreFunction {
     pub captures: Vec<CoreCapture>,
     /// If present, the closure also captures the enclosing receiver.
     pub lexical_receiver: Option<CoreLexicalReceiver>,
+    /// Whether the constructor body explicitly invokes `super`.
+    pub calls_super: bool,
     /// Desugared body statements.
     pub body: Vec<CoreStmt>,
     /// Declared or inferred return type.

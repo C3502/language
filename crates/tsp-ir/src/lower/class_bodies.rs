@@ -200,6 +200,7 @@ impl Lowerer<'_> {
                     let (core_params, mut prologue) = self.lower_params(&mut ctx, params);
                     let assignments =
                         self.constructor_parameter_assignments(&ctx, params, &core_params);
+                    ctx.calls_super = false;
                     let mut body_stmts = match body {
                         Some(body) => self.lower_block(&mut ctx, body, TailMode::Discard),
                         None => Vec::new(),
@@ -212,6 +213,7 @@ impl Lowerer<'_> {
                     }
                     prologue.extend(body_stmts);
                     let core = &mut self.program.functions[func_id.0 as usize];
+                    core.calls_super = ctx.calls_super;
                     core.params = core_params;
                     core.body = prologue;
                     core.span = *span;

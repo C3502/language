@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use tsp_ir::{ClassId, CoreClass, CoreExpr, CoreFunction, CoreModule, CoreProgram, CoreStmt};
 
 use super::facts::{
-    collect_mutable_captures_in_expr, collect_mutable_captures_in_stmts, constructor_calls_super,
-    locals_of_function, visit_expr, visit_stmts, LocalCollector,
+    collect_mutable_captures_in_expr, collect_mutable_captures_in_stmts, locals_of_function,
+    visit_expr, visit_stmts, LocalCollector,
 };
 use super::{CEmitter, FuncRole};
 
@@ -62,7 +62,7 @@ pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> Stri
     }
     emitter.current_is_async = func.is_async;
     if let FuncRole::Constructor(class) = role {
-        if !constructor_calls_super(func) {
+        if !func.calls_super {
             emitter.emit_constructor_implicit_init(class);
         }
     }

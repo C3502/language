@@ -20,16 +20,32 @@ pub unsafe extern "C" fn tsp_rt_process_env(
     len: usize,
     out: *mut TspRtBytes,
 ) -> TspRtStatus {
-    if out.is_null() {
+    let mut present = false;
+    unsafe { tsp_rt_process_env_with_presence(name, len, out, &mut present) }
+}
+
+/// As with `tsp_rt_process_env`, the caller owns `out`. The presence flag
+/// distinguishes a missing variable from an empty one without allocating.
+#[no_mangle]
+pub unsafe extern "C" fn tsp_rt_process_env_with_presence(
+    name: *const u8,
+    len: usize,
+    out: *mut TspRtBytes,
+    present: *mut bool,
+) -> TspRtStatus {
+    if out.is_null() || present.is_null() {
         return TspRtStatus::InvalidArgument;
     }
+    unsafe { *present = false };
     let Ok(bytes) = (unsafe { input(name, len) }) else {
         return TspRtStatus::InvalidArgument;
     };
     let Ok(name) = std::str::from_utf8(bytes) else {
         return TspRtStatus::InvalidUtf8;
     };
-    unsafe { write_string(process::environment(name), out) }
+    let value = process::environment(name);
+    unsafe { *present = value.is_some() };
+    unsafe { write_string(value, out) }
 }
 
 #[no_mangle]

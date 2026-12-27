@@ -11,6 +11,7 @@ extern TspValue tsp_col_array_filter(TspValue, uint32_t, TspValue *);
 extern TspValue tsp_col_array_slice(TspValue, uint32_t, TspValue *);
 extern bool tsp_col_array_includes(TspValue, uint32_t, TspValue *);
 extern TspValue tsp_col_array_index_of(TspValue, uint32_t, TspValue *);
+extern TspValue tsp_col_array_strict_index_of(TspValue, uint32_t, TspValue *, bool);
 extern TspValue tsp_col_array_join(TspValue, uint32_t, TspValue *);
 extern TspValue tsp_col_map_method(TspValue, const char *, uint32_t, TspValue *);
 extern TspValue tsp_col_set_method(TspValue, const char *, uint32_t, TspValue *);
@@ -404,9 +405,11 @@ TspValue tsp_call_collection_method(TspValue receiver, const char *method,
     if (strcmp(method, "includes") == 0) {
       return tsp_bool(tsp_col_array_includes(receiver, argc, args));
     }
-    if (strcmp(method, "firstIndexOf") == 0 ||
-        strcmp(method, "indexOf") == 0) {
+    if (strcmp(method, "firstIndexOf") == 0) {
       return tsp_col_array_index_of(receiver, argc, args);
+    }
+    if (strcmp(method, "indexOf") == 0 || strcmp(method, "lastIndexOf") == 0) {
+      return tsp_col_array_strict_index_of(receiver, argc, args, method[0] == 'l');
     }
     if (strcmp(method, "join") == 0) {
       return tsp_col_array_join(receiver, argc, args);

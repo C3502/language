@@ -39,6 +39,24 @@ impl JsEmitter<'_> {
                 optional,
                 args,
             } => self.emit_call_method(object, method, *optional, args),
+            CoreExprKind::NewValue {
+                callee,
+                args,
+                targets,
+            } => {
+                let callee = self.emit_expr(callee);
+                let args = self.emit_args(args);
+                let entries = targets
+                    .iter()
+                    .map(|(class, ctor)| {
+                        let constructor = ctor
+                            .map_or_else(|| "null".into(), |func| self.function_reference(func));
+                        format!("[{}, {constructor}]", class.0)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("__tsp_new_value({callee}, [{args}], [{entries}])")
+            }
             CoreExprKind::New {
                 class,
                 ctor,

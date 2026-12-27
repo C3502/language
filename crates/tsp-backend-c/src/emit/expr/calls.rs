@@ -127,11 +127,55 @@ impl CEmitter<'_> {
         for (index, arg) in args.iter().enumerate() {
             self.emit_expr(arg, base + index);
         }
+        self.emit_new_from_args(class, ctor, count, &args_pointer(count, base), dest);
+    }
+
+    pub(super) fn emit_new_value(
+        &mut self,
+        callee: &CoreExpr,
+        args: &[CoreExpr],
+        targets: &[(ClassId, Option<FuncId>)],
+        dest: usize,
+    ) {
+        let receiver = self.alloc_temp();
+        self.emit_expr(callee, receiver);
+        let base = self.alloc_temps(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            self.emit_expr(arg, base + index);
+        }
+        let pointer = args_pointer(args.len(), base);
+        self.line(&format!("if (!tsp_is_obj_kind(slots[{receiver}], TSP_OBJ_CLASS)) tsp_trap(\"value is not constructible\");"));
+        self.line(&format!("switch (slots[{receiver}].as.obj->type_id) {{"));
+        for (class, ctor) in targets {
+            self.line(&format!("case {}u: {{", self.class_type_id(*class)));
+            self.indent += 1;
+            // A synthesized zero-parameter constructor ignores extra
+            // arguments accepted by the wider interface.
+            if ctor.is_some() {
+                self.emit_new_from_args(*class, *ctor, args.len(), &pointer, dest);
+            } else {
+                self.emit_new_from_args(*class, None, 0, "NULL", dest);
+            }
+            self.line("break;");
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.line("default: tsp_trap(\"no matching constructor for class value\");");
+        self.line("}");
+    }
+
+    fn emit_new_from_args(
+        &mut self,
+        class: ClassId,
+        ctor: Option<FuncId>,
+        count: usize,
+        pointer: &str,
+        dest: usize,
+    ) {
         self.line(&format!(
             "slots[{dest}] = tsp_obj_new(&tsp_class_meta_{});",
             class.0
         ));
-        let pointer = args_pointer(count, base);
         let receiver = format!("slots[{dest}]");
         if let Some(ctor) = ctor {
             let function = self.func_c_name(ctor);
@@ -141,7 +185,7 @@ impl CEmitter<'_> {
             ));
             return;
         }
-        self.emit_construct_static(class, &receiver, count, &pointer);
+        self.emit_construct_static(class, &receiver, count, pointer);
     }
 
     pub(crate) fn emit_field_initializers(&mut self, class: ClassId, receiver: &str) {

@@ -71,6 +71,9 @@ pub enum ResolvedCall {
         class_symbol: SymbolId,
         overload_index: usize,
     },
+    /// Construction through a widened value. Each possible runtime class has
+    /// its own overload index (not the index in the exposed signature set).
+    ConstructValue { targets: Vec<(SymbolId, usize)> },
     /// A fixed `std/operator` protocol method supplied the operation.
     OperatorProtocol { protocol: SymbolId, method: String },
     /// A callable value (function type or callable interface) was invoked.
@@ -389,6 +392,7 @@ impl<'a> TypeChecker<'a> {
 
     pub(crate) fn record_binding(&mut self, symbol: Option<SymbolId>, ty: TypeId) {
         if let Some(symbol) = symbol {
+            self.world.value_types.insert(symbol, ty);
             self.result.binding_types.insert(symbol, ty);
         }
     }

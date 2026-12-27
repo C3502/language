@@ -357,7 +357,7 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
     if (argc > 0 && args[0].tag == TSP_VAL_INT) {
       index = args[0].as.i;
     }
-    if (index < 0 || (size_t)index >= string->length) {
+    if (index < 0 || (uint64_t)index >= string->length) {
       return tsp_str_from_cstr("");
     }
     return tsp_str_index(object, tsp_int(index));
@@ -392,7 +392,7 @@ TspValue tsp_std_string_method(TspValue object, const char *name,
     if (index < 0) {
       index = (int64_t)string->length + index;
     }
-    if (index < 0 || (size_t)index >= string->length) {
+    if (index < 0 || (uint64_t)index >= string->length) {
       return tsp_undefined();
     }
     return tsp_str_index(object, tsp_int(index));

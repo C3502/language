@@ -71,7 +71,10 @@ impl<'a> TypeChecker<'a> {
                 if is_new && !callable.is_constructor {
                     return CalleeLookup::NotCallable(ty);
                 }
-                let candidate = self.candidate_from_callable(callable, None);
+                let mut candidate = self.candidate_from_callable(callable, None);
+                if is_new {
+                    candidate.kind = CallKind::ConstructValue(ty);
+                }
                 CalleeLookup::Candidates(vec![candidate])
             }
             Type::Nominal { symbol, args } => {
@@ -88,7 +91,13 @@ impl<'a> TypeChecker<'a> {
                     let mut candidates = Vec::with_capacity(signatures.len());
                     for signature in signatures {
                         let substituted = self.substitute_callable(signature.clone(), &subst);
-                        candidates.push(self.candidate_from_callable(substituted, Some(ty)));
+                        let mut candidate =
+                            self.candidate_from_callable(substituted.clone(), Some(ty));
+                        if is_new {
+                            let signature = self.arena_mut().intern(Type::Callable(substituted));
+                            candidate.kind = CallKind::ConstructValue(signature);
+                        }
+                        candidates.push(candidate);
                     }
                     return CalleeLookup::Candidates(candidates);
                 }
@@ -282,18 +291,13 @@ impl<'a> TypeChecker<'a> {
                 &env,
                 Some(receiver_ty),
             );
-            if declaration.is_generator {
-                let module = self.analysis.symbols.symbol(decl_owner).module;
-                if let Some(generator_type) = self
-                    .generator_return_types
-                    .get(&(module, declaration.span))
-                    .copied()
-                {
-                    return_type = generator_type;
+            if declaration.is_generator || declaration.return_type.is_none() {
+                if let Some(inferred) = self.world.body_returns.get(&declaration.span).copied() {
+                    return_type = self.substitute_type(inferred, &owner_subst_nominal);
                 }
             }
             let generics = self.lower_generics(&declaration.type_params, &env);
-            let return_template = if declaration.is_generator {
+            let return_template = if declaration.is_generator || declaration.return_type.is_none() {
                 None
             } else {
                 Some(ReturnTemplate {

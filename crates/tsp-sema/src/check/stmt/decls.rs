@@ -233,8 +233,9 @@ impl<'a> TypeChecker<'a> {
         self.finish_nested_narrowing(saved_narrowed, saved_mutations);
         self.restore_initialized(&saved_initialized);
         self.match_yields = saved_yields;
-        if spec.is_generator {
-            if let Some(span) = spec.declared_span {
+        if let Some(span) = spec.declared_span {
+            self.world.body_returns.insert(span, final_return);
+            if spec.is_generator {
                 self.generator_return_types
                     .insert((self.module, span), final_return);
             }

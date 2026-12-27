@@ -257,6 +257,7 @@ fn resolve_call_cached(
         }
         ResolvedCall::Constructor { .. }
         | ResolvedCall::OverloadValue { .. }
+        | ResolvedCall::ConstructValue { .. }
         | ResolvedCall::CallableValue => None,
     }
 }

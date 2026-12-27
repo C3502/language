@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import url from 'node:url'
 import {
@@ -397,3 +399,37 @@ function assertArtifactSet(actual, expected, kind, count) {
   )
   assert.deepEqual([...actual].sort(), expected)
 }
+
+it('bundles local debug ahead of stale release and preserves explicit release packaging', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-bundle-server-'))
+  try {
+    const scripts = path.join(root, 'packages/vscode/scripts')
+    function write(relative, contents) {
+      const file = path.join(root, relative)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, contents)
+    }
+    for (const script of ['bundle-server.mjs', 'platform.mjs']) {
+      write(`packages/vscode/scripts/${script}`, fs.readFileSync(path.join(packageRoot, 'scripts', script)))
+    }
+    write('packages/language-server/dist/bin.cjs', '')
+    write('stdlib/std/index.d.tsp', '')
+    const executable = process.platform === 'win32' ? 'tsp-lsp.exe' : 'tsp-lsp'
+    write(`target/release/${executable}`, 'stale release')
+    write(`target/debug/${executable}`, 'fresh debug')
+    write('target/aarch64-unknown-linux-gnu/release/tsp-lsp', 'target release')
+    const run = (...args) => execFileSync(process.execPath, [path.join(scripts, 'bundle-server.mjs'), ...args], {
+      env: { ...process.env, TSP_LSP_PATH: '' },
+    })
+    const bundled = name => fs.readFileSync(path.join(root, 'packages/vscode/server/language-server', name), 'utf8')
+    run()
+    assert.equal(bundled(executable), 'fresh debug')
+    run('--rust-target', 'aarch64-unknown-linux-gnu')
+    assert.equal(bundled('tsp-lsp'), 'target release')
+    run('--rust-binary', path.join(root, `target/release/${executable}`))
+    assert.equal(bundled(executable), 'stale release')
+  }
+  finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

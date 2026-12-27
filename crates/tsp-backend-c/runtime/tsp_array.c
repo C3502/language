@@ -326,27 +326,44 @@ bool tsp_col_array_includes(TspValue object, uint32_t argc,
   return false;
 }
 
-TspValue tsp_col_array_index_of(TspValue object, uint32_t argc,
-                                       TspValue *args) {
+// Array.prototype index searches compare reference values by identity.
+static bool tsp_col_strict_equal(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_OBJ && b.tag == TSP_VAL_OBJ && a.as.obj != b.as.obj &&
+      !(tsp_is_obj_kind(a, TSP_OBJ_STRING) && tsp_is_obj_kind(b, TSP_OBJ_STRING))) {
+    return false;
+  }
+  return tsp_eq(a, b);
+}
+
+static TspValue tsp_col_array_search(TspValue object, uint32_t argc,
+                                    TspValue *args, bool reverse, bool same_value_zero) {
   uint32_t *length = NULL;
   TspValue *items = tsp_col_array_items(object, &length);
+  int64_t size = (int64_t)*length;
   TspValue needle = argc > 0 ? args[0] : tsp_undefined();
-  int64_t start = 0;
+  int64_t start = reverse ? size - 1 : 0;
   if (argc > 1 && args[1].tag == TSP_VAL_INT) {
     start = args[1].as.i;
+    if (start < 0) start += size;
   }
-  if (start < 0) {
-    start += (int64_t)*length;
-  }
-  if (start < 0) {
-    start = 0;
-  }
-  for (int64_t i = start; i < (int64_t)*length; i++) {
-    if (tsp_col_same_value_zero(items[i], needle)) {
+  if (reverse && start >= size) start = size - 1;
+  if (!reverse && start < 0) start = 0;
+  for (int64_t i = start; i >= 0 && i < size; i += reverse ? -1 : 1) {
+    if (same_value_zero ? tsp_col_same_value_zero(items[i], needle)
+                        : tsp_col_strict_equal(items[i], needle)) {
       return tsp_int(i);
     }
   }
   return tsp_int(-1);
+}
+
+TspValue tsp_col_array_index_of(TspValue object, uint32_t argc, TspValue *args) {
+  return tsp_col_array_search(object, argc, args, false, true);
+}
+
+TspValue tsp_col_array_strict_index_of(TspValue object, uint32_t argc,
+                                      TspValue *args, bool reverse) {
+  return tsp_col_array_search(object, argc, args, reverse, false);
 }
 
 static void tsp_col_buf_append(char **buffer, size_t *used, size_t *capacity,

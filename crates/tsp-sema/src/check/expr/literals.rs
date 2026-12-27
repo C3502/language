@@ -1,13 +1,11 @@
 //! Literal, identifier, `this`, and `super` expression typing.
 
-use super::closures::param_name;
-
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{Expr, ExprKind, Ident, Literal, LiteralKind, NodeId, UnaryOp};
 
 use super::super::{DeclRef, LocalBinding, TypeChecker};
 use crate::symbol::{SymbolId, SymbolKind};
-use crate::ty::arena::{CallableParam, CallableType, LiteralTypeValue, Type, TypeId};
+use crate::ty::arena::{LiteralTypeValue, Type, TypeId};
 use crate::ty::lower::{parse_float, parse_int, unescape_string};
 
 impl<'a> TypeChecker<'a> {
@@ -193,8 +191,9 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(crate) fn function_value_type(&mut self, symbol: SymbolId) -> TypeId {
-        let info = self.analysis.symbols.symbol(symbol).clone();
-        let signatures: Vec<_> = info
+        let info = self.analysis.symbols.symbol(symbol);
+        let mut lowerer = crate::ty::TypeLowerer::new(self.analysis, self.world);
+        let signatures = info
             .overloads
             .iter()
             .filter_map(|&node| {
@@ -202,77 +201,11 @@ impl<'a> TypeChecker<'a> {
                 else {
                     return None;
                 };
-                Some(self.function_signature_type(symbol, info.module, function))
+                Some(lowerer.lower_function_value_signature(symbol, function))
             })
             .collect();
+        self.world.check_pending_bounds(self.analysis);
         self.overload_value_type(signatures)
-    }
-
-    fn function_signature_type(
-        &mut self,
-        symbol: SymbolId,
-        module: crate::ModuleId,
-        function: &tsp_syntax::ast::FunctionDeclaration,
-    ) -> TypeId {
-        let base_scope = self.symbol_binding_scope(symbol);
-        let scope = self.type_scope_for_params(&function.type_params, base_scope);
-        let env = crate::ty::TypeEnv::new(scope);
-        let type_params: Vec<SymbolId> = function
-            .type_params
-            .iter()
-            .filter_map(|param| self.world.span_symbols.get(&param.name.span).copied())
-            .collect();
-        let params = function
-            .params
-            .iter()
-            .map(|param| {
-                let ty = param
-                    .ty
-                    .as_ref()
-                    .map(|ty| self.lower_type_in(ty, &env))
-                    .unwrap_or(TypeId::UNKNOWN);
-                let ty = if param.is_rest {
-                    ty
-                } else if param.is_optional {
-                    self.arena_mut().optional(ty)
-                } else {
-                    ty
-                };
-                CallableParam {
-                    name: param_name(&param.pattern),
-                    ty,
-                    is_optional: param.is_optional || param.default.is_some(),
-                    is_rest: param.is_rest,
-                }
-            })
-            .collect();
-        let mut return_type = function
-            .return_type
-            .as_ref()
-            .map(|ty| self.lower_type_in(ty, &env))
-            .unwrap_or(TypeId::UNKNOWN);
-        if function.is_generator {
-            return_type = self
-                .generator_return_types
-                .get(&(module, function.span))
-                .copied()
-                .or_else(|| {
-                    function
-                        .return_type
-                        .as_ref()
-                        .and_then(|_| self.generator_parts(return_type).map(|_| return_type))
-                })
-                .unwrap_or(return_type);
-        } else if function.is_async && !self.is_promise_type(return_type) {
-            return_type = self.wrap_promise(return_type);
-        }
-        self.arena_mut().intern(Type::Callable(CallableType {
-            is_constructor: false,
-            is_async: function.is_async,
-            type_params,
-            params,
-            return_type,
-        }))
     }
 
     pub(super) fn check_this(&mut self, span: Span) -> TypeId {

@@ -39,11 +39,6 @@ static TspValue tsp_process_current(void) {
   return tsp_process_singleton;
 }
 
-static TspValue tsp_process_value(TspRtBytes bytes, const char *operation) {
-  if (bytes.len == 0 && bytes.data == NULL) return tsp_undefined();
-  return tsp_rt_string_result(TSP_RT_OK, bytes, operation);
-}
-
 static bool tsp_process_builtin(const char *name, uint32_t argc, TspValue *args,
                          TspValue *out) {
   if (strcmp(name, "Process.getCurrentProcess") == 0) {
@@ -60,10 +55,11 @@ static bool tsp_process_builtin(const char *name, uint32_t argc, TspValue *args,
     }
     TspString *text = (TspString *)args[0].as.obj;
     TspRtBytes bytes = {NULL, 0};
-    TspRtStatus status = tsp_rt_process_env(
-        (const uint8_t *)text->bytes, text->byte_len, &bytes);
+    bool present = false;
+    TspRtStatus status = tsp_rt_process_env_with_presence(
+        (const uint8_t *)text->bytes, text->byte_len, &bytes, &present);
     if (status != TSP_RT_OK) tsp_trap("getEnvironmentVariable failed");
-    *out = tsp_process_value(bytes, "Process.getEnvironmentVariable");
+    *out = present ? tsp_rt_string_result(status, bytes, name) : tsp_undefined();
     return true;
   }
   if (strcmp(name, "Process.getCurrentWorkingDirectory") == 0) {

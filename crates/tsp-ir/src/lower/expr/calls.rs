@@ -217,11 +217,13 @@ impl Lowerer<'_> {
                         while let ExprKind::Paren(inner) = &target.kind {
                             target = inner;
                         }
+                        let is_super = matches!(target.kind, ExprKind::Super);
+                        ctx.calls_super |= is_super;
                         return CoreExpr {
                             kind: CoreExprKind::New {
                                 class: class_id,
                                 ctor,
-                                is_super: matches!(target.kind, ExprKind::Super),
+                                is_super,
                                 args: core_args,
                             },
                             ty,
@@ -243,6 +245,47 @@ impl Lowerer<'_> {
                             span: *span,
                         };
                     }
+                }
+                ResolvedCall::ConstructValue { targets } => {
+                    let callee = self.lower_expr(ctx, callee);
+                    let targets: Vec<_> = targets
+                        .into_iter()
+                        .filter_map(|(symbol, index)| {
+                            Some((
+                                *self.class_ids.get(&symbol)?,
+                                self.ctor_funcs.get(&(symbol, index)).copied(),
+                            ))
+                        })
+                        .collect();
+                    let kind = if let CoreExprKind::ClassRef(class) = callee.kind {
+                        if let Some((_, ctor)) = targets.iter().find(|(id, ctor)| {
+                            *id == class && (ctor.is_some() || core_args.is_empty())
+                        }) {
+                            CoreExprKind::New {
+                                class,
+                                ctor: *ctor,
+                                is_super: false,
+                                args: core_args,
+                            }
+                        } else {
+                            CoreExprKind::NewValue {
+                                callee: Box::new(callee),
+                                args: core_args,
+                                targets,
+                            }
+                        }
+                    } else {
+                        CoreExprKind::NewValue {
+                            callee: Box::new(callee),
+                            args: core_args,
+                            targets,
+                        }
+                    };
+                    return CoreExpr {
+                        kind,
+                        ty,
+                        span: *span,
+                    };
                 }
                 ResolvedCall::OperatorProtocol { method, .. } => {
                     let receiver = self.lower_expr(ctx, callee);

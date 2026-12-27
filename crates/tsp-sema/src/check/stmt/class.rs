@@ -137,6 +137,7 @@ impl<'a> TypeChecker<'a> {
                     is_static,
                     return_type,
                     body,
+                    span,
                     ..
                 } => {
                     let Some(body) = body else {
@@ -167,7 +168,7 @@ impl<'a> TypeChecker<'a> {
                         base_scope: type_scope,
                         class_context: Some(context),
                         is_generator: false,
-                        declared_span: None,
+                        declared_span: Some(*span),
                     });
                 }
                 ClassMember::Setter {

@@ -40,26 +40,27 @@ impl Evaluator<'_> {
         };
         self.ensure_class_static(class).map_err(signal_error)?;
         let instance = RuntimeValue::object(Some(class));
-        let chain = self.class_chain(class);
-        for id in chain.into_iter().rev() {
-            let Some(class_info) = program.class(id) else {
-                continue;
-            };
-            for field in &class_info.fields {
-                if field.is_static {
-                    continue;
-                }
-                let value = if let Some(default) = &field.default {
-                    let mut frame = Frame::new(instance.clone());
-                    self.eval_expr(&mut frame, default).map_err(signal_error)?
-                } else {
-                    RuntimeValue::Undefined
-                };
-                instance.set_field(&field.name, value);
-            }
-        }
         self.invoke_constructor(class, ctor, args, &instance)?;
         Ok(instance)
+    }
+
+    pub(super) fn initialize_fields(
+        &mut self,
+        class: ClassId,
+        receiver: &RuntimeValue,
+    ) -> EvalResult<()> {
+        if let Some(info) = self.program.class(class) {
+            let mut frame = Frame::new(receiver.clone());
+            frame.owner = Some(class);
+            for field in info.fields.iter().filter(|field| !field.is_static) {
+                let value = match &field.default {
+                    Some(default) => self.eval_expr(&mut frame, default)?,
+                    None => RuntimeValue::Undefined,
+                };
+                receiver.set_field(&field.name, value);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn invoke_constructor(
@@ -71,17 +72,18 @@ impl Evaluator<'_> {
     ) -> Result<(), EvalError> {
         let selected = match ctor {
             Some(func) => Some(func),
-            None => {
-                let mut selected = None;
-                for class in self.class_chain(class) {
-                    selected = self.select_constructor(class, args.len())?;
-                    if selected.is_some() {
-                        break;
-                    }
-                }
-                selected
-            }
+            None => self.select_constructor(class, args.len())?,
         };
+        let explicit_super = selected
+            .and_then(|func| self.program.function(func))
+            .is_some_and(|function| function.calls_super);
+        if !explicit_super {
+            if let Some(base) = self.program.class(class).and_then(|info| info.base) {
+                self.invoke_constructor(base, None, args.clone(), receiver)?;
+            }
+            self.initialize_fields(class, receiver)
+                .map_err(signal_error)?;
+        }
         if let Some(func) = selected {
             self.invoke_function(func, args, receiver.clone(), Vec::new())?;
         }

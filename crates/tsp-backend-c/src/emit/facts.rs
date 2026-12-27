@@ -8,7 +8,6 @@ use tsp_ir::{
 pub(super) trait FactVisitor {
     fn on_local(&mut self, _local: LocalId) {}
     fn on_closure(&mut self, _func: FuncId, _captures: &[LocalId]) {}
-    fn on_super_call(&mut self) {}
 }
 
 pub(super) fn visit_stmts<V: FactVisitor + ?Sized>(stmts: &[CoreStmt], visitor: &mut V) {
@@ -95,7 +94,7 @@ pub(super) fn visit_expr<V: FactVisitor + ?Sized>(expr: &CoreExpr, visitor: &mut
             visit_expr(left, visitor);
             visit_expr(right, visitor);
         }
-        CoreExprKind::Call { callee, args } => {
+        CoreExprKind::Call { callee, args } | CoreExprKind::NewValue { callee, args, .. } => {
             visit_expr(callee, visitor);
             for arg in args {
                 visit_expr(arg, visitor);
@@ -107,10 +106,7 @@ pub(super) fn visit_expr<V: FactVisitor + ?Sized>(expr: &CoreExpr, visitor: &mut
                 visit_expr(arg, visitor);
             }
         }
-        CoreExprKind::New { is_super, args, .. } => {
-            if *is_super {
-                visitor.on_super_call();
-            }
+        CoreExprKind::New { args, .. } => {
             for arg in args {
                 visit_expr(arg, visitor);
             }
@@ -185,21 +181,6 @@ pub(crate) fn collect_make_closures_in_stmts(stmts: &[CoreStmt], found: &mut Has
 
 pub(crate) fn collect_make_closures_in_expr(expr: &CoreExpr, found: &mut HashSet<FuncId>) {
     visit_expr(expr, &mut ClosureCollector { found });
-}
-
-#[derive(Default)]
-struct SuperCallCollector(bool);
-
-impl FactVisitor for SuperCallCollector {
-    fn on_super_call(&mut self) {
-        self.0 = true;
-    }
-}
-
-pub(super) fn constructor_calls_super(func: &CoreFunction) -> bool {
-    let mut collector = SuperCallCollector::default();
-    visit_stmts(&func.body, &mut collector);
-    collector.0
 }
 
 pub(super) struct LocalCollector<'a> {

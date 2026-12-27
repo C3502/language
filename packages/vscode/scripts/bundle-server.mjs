@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import url from 'node:url'
+import { inferHostVscodeTarget, rustTargetFromVscodeTarget } from './platform.mjs'
 
 const packageRoot = path.resolve(
   path.dirname(url.fileURLToPath(import.meta.url)),
@@ -24,6 +25,7 @@ if (!fs.existsSync(languageServerEntry)) {
   )
 }
 assertNoStdlibRuntimeImports(languageServerRoot)
+const rustServer = findRustServerBinary()
 
 fs.rmSync(serverRoot, { recursive: true, force: true })
 fs.mkdirSync(serverRoot, { recursive: true })
@@ -31,7 +33,6 @@ fs.mkdirSync(serverRoot, { recursive: true })
 const targetLanguageServer = path.join(serverRoot, 'language-server')
 fs.cpSync(languageServerRoot, targetLanguageServer, { recursive: true })
 
-const rustServer = findRustServerBinary()
 const bundledRustServer = path.join(
   targetLanguageServer,
   path.basename(rustServer),
@@ -67,49 +68,30 @@ console.log(
 
 function findRustServerBinary() {
   const configured = options.rustBinary ?? process.env.TSP_LSP_PATH
-  const requestedRustTarget = options.rustTarget
-  const candidates = [
-    configured,
-    ...(requestedRustTarget
-      ? targetBinaryCandidates('release', requestedRustTarget)
-      : []),
-    path.resolve(repositoryRoot, 'target', 'release', 'tsp-lsp'),
-    path.resolve(repositoryRoot, 'target', 'release', 'tsp-lsp.exe'),
-    ...targetBinaryCandidates('release'),
-    path.resolve(repositoryRoot, 'target', 'debug', 'tsp-lsp'),
-    path.resolve(repositoryRoot, 'target', 'debug', 'tsp-lsp.exe'),
-    ...targetBinaryCandidates('debug'),
-  ].filter(Boolean)
+  if (configured) {
+    const binary = path.resolve(configured)
+    if (!isFile(binary)) throw new Error(`Missing configured Rust LSP binary: ${binary}`)
+    return binary
+  }
+
+  const target = options.rustTarget
+  const host = rustTargetFromVscodeTarget(inferHostVscodeTarget())
+  const directories = target
+    ? [path.join(target, 'release'), ...(target === host ? ['release', 'debug'] : [])]
+    : ['debug']
+  const executable = (target?.includes('-windows-') ?? process.platform === 'win32')
+    ? 'tsp-lsp.exe'
+    : 'tsp-lsp'
+  const candidates = directories.map(directory => path.join(repositoryRoot, 'target', directory, executable))
   const found = candidates.find(isFile)
   if (!found) {
     throw new Error(
-      'Missing Rust LSP binary. Build `tsp-lsp`, pass `--rust-binary <path>`, '
-      + 'or stage `target/<rust-target>/release/tsp-lsp` before cross-packaging.',
+      `Missing Rust LSP binary (looked in ${candidates.join(', ')}). `
+      + 'Build `tsp-lsp`, pass `--rust-binary <path>`, '
+      + 'or stage the target release binary before cross-packaging.',
     )
   }
   return found
-}
-
-function targetBinaryCandidates(profile, rustTarget) {
-  const targetRoot = path.join(repositoryRoot, 'target')
-  if (!fs.existsSync(targetRoot)) {
-    return []
-  }
-  if (rustTarget) {
-    return binaryNames().map(name =>
-      path.join(targetRoot, rustTarget, profile, name),
-    )
-  }
-  const names = binaryNames()
-  return fs.readdirSync(targetRoot, { withFileTypes: true })
-    .filter(entry => entry.isDirectory())
-    .flatMap(entry =>
-      names.map(name => path.join(targetRoot, entry.name, profile, name)),
-    )
-}
-
-function binaryNames() {
-  return ['tsp-lsp', 'tsp-lsp.exe']
 }
 
 function isFile(candidate) {

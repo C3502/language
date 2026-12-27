@@ -15,7 +15,7 @@ use super::names::{
     computed_member_key, const_to_js, is_identifier, js_string_literal, property_access,
 };
 use super::stmt::LocalScope;
-use super::walk::{constructor_calls_super, expr_contains_await, stmts_contain_await};
+use super::walk::{expr_contains_await, stmts_contain_await};
 use super::JsEmitter;
 
 /// Emits registration metadata and constant/variant objects for every enum.
@@ -78,7 +78,7 @@ pub(crate) fn emit_constructors(emitter: &mut JsEmitter<'_>) {
             };
             emit_free_function(emitter, function, Some(class.id));
             let name = emitter.function_reference(constructor);
-            if constructor_calls_super(&function.body) {
+            if function.calls_super {
                 emitter.line(&format!("{name}.__tsp_calls_super = true;"));
             }
             let required = function

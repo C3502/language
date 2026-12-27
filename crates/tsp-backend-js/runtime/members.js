@@ -152,6 +152,24 @@ function __tsp_optional_int(value, label) {
   return value === undefined ? undefined : __tsp_int_count(value, label);
 }
 
+// Keep logical Int indices exact until the collection gives us a safe bound.
+function __tsp_position(value, length, relative) {
+  if (typeof value === "number" && Number.isSafeInteger(value)) value = BigInt(value);
+  if (typeof value !== "bigint") __tsp_trap("position must be an Int");
+  return relative && value < 0n ? BigInt(length) + value : value;
+}
+
+function __tsp_bound(value, length, relative = false) {
+  if (value === undefined) return undefined;
+  const index = __tsp_position(value, length, relative);
+  return index <= 0n ? 0 : index >= BigInt(length) ? length : Number(index);
+}
+
+function __tsp_element_index(value, length, relative = false) {
+  const index = __tsp_position(value, length, relative);
+  return index < 0n || index >= BigInt(length) ? undefined : Number(index);
+}
+
 function __tsp_index_get(object, index) {
   if (object === null || object === undefined) __tsp_trap("cannot index null or undefined");
   if (Array.isArray(object) || typeof object === "string") {

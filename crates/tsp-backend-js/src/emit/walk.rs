@@ -49,15 +49,6 @@ pub(super) fn visit_program_exprs(program: &CoreProgram, visit: &mut dyn FnMut(&
     }
 }
 
-/// Returns whether a constructor body invokes a base constructor on `this`.
-pub(crate) fn constructor_calls_super(stmts: &[CoreStmt]) -> bool {
-    let mut found = false;
-    for_each_reachable_stmt(stmts, &mut |expr| {
-        found |= matches!(expr.kind, CoreExprKind::New { is_super: true, .. });
-    });
-    found
-}
-
 /// Returns whether an expression subtree contains an `Await` outside closures.
 pub(super) fn expr_contains_await(expr: &CoreExpr) -> bool {
     let mut found = false;
@@ -119,7 +110,7 @@ fn for_each_reachable_expr(expr: &CoreExpr, visit: &mut dyn FnMut(&CoreExpr)) {
             for_each_reachable_expr(left, visit);
             for_each_reachable_expr(right, visit);
         }
-        CoreExprKind::Call { callee, args } => {
+        CoreExprKind::Call { callee, args } | CoreExprKind::NewValue { callee, args, .. } => {
             for_each_reachable_expr(callee, visit);
             for arg in args {
                 for_each_reachable_expr(arg, visit);

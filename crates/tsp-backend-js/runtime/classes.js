@@ -60,6 +60,18 @@ function __tsp_new(Class, constructor, args) {
   return self;
 }
 
+function __tsp_new_value(Class, args, targets) {
+  if (typeof Class !== "function" || Class.__tsp_is_class !== true) {
+    __tsp_trap("value is not constructible");
+  }
+  for (const [id, constructor] of targets) {
+    if (__tsp_class_registry.get(id) === Class) {
+      return __tsp_new(Class, constructor, constructor === null ? [] : args);
+    }
+  }
+  __tsp_trap("no matching constructor for class value");
+}
+
 function __tsp_super_construct(self, DerivedClass, args, selected = null) {
   const Base = Object.getPrototypeOf(DerivedClass);
   if (Base && Base.__tsp_is_class === true) {
