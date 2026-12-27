@@ -54,6 +54,10 @@ impl IdentifierChild {
         self.0.borrow().render()
     }
 
+    pub(in crate::macro_ast) fn handle(&self) -> AstHandle {
+        Rc::clone(&self.0)
+    }
+
     pub(in crate::macro_ast) fn detach(&mut self) {
         let cloned = self.0.borrow().clone_node();
         self.0 = Rc::new(RefCell::new(cloned));

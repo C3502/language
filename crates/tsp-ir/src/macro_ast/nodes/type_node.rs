@@ -383,6 +383,28 @@ pub(in crate::macro_ast) fn optional_identifier(
     }
 }
 
+pub(in crate::macro_ast) fn type_list(
+    operation: &str,
+    value: Option<&RuntimeValue>,
+) -> Result<Vec<TypeChild>, AstError> {
+    match value {
+        None | Some(RuntimeValue::Undefined) => Ok(Vec::new()),
+        Some(RuntimeValue::Array(items)) => items
+            .borrow()
+            .iter()
+            .map(|value| TypeChild::parse(operation, value))
+            .collect(),
+        Some(_) => Err(AstError::invalid(
+            operation,
+            "expected TypeNode[] or undefined",
+        )),
+    }
+}
+
+pub(in crate::macro_ast) fn type_list_value(types: &[TypeChild]) -> RuntimeValue {
+    RuntimeValue::array(types.iter().map(TypeChild::value).collect())
+}
+
 pub(in crate::macro_ast) fn optional_bool(
     operation: &str,
     field: &str,
@@ -408,24 +430,6 @@ pub(in crate::macro_ast) fn required_bool(
         _ => Err(AstError::invalid(
             operation,
             format!("expected Boolean {field}"),
-        )),
-    }
-}
-
-pub(in crate::macro_ast) fn type_list(
-    operation: &str,
-    value: Option<&RuntimeValue>,
-) -> Result<Vec<TypeChild>, AstError> {
-    match value {
-        None | Some(RuntimeValue::Undefined) => Ok(Vec::new()),
-        Some(RuntimeValue::Array(items)) => items
-            .borrow()
-            .iter()
-            .map(|value| TypeChild::parse(operation, value))
-            .collect(),
-        Some(_) => Err(AstError::invalid(
-            operation,
-            "expected TypeNode[] or undefined",
         )),
     }
 }

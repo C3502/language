@@ -5730,3 +5730,74 @@ print([a.lastIndexOf(1, min).toString(), a.lastIndexOf(1, max).toString(), a.las
         "missing|missing|c\n||b\n-1|-1|98\n-1|-1|99\ntrue|false|true\nfalse|true|true\ntrue|false|true\n0|-1|3\n0|3|0\nabca||bc|abca|b\n-1|-1|2\n1,2,1||2\n0|-1|2\n-1|2|0|2\n"
     );
 }
+
+#[test]
+fn macro_wave10_declarations_and_import_export_codegen_js_native_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import {
+  BlockStatement,
+  ClassDeclaration,
+  ClassFieldDeclaration,
+  ExportDeclaration,
+  ExportSpecifier,
+  FunctionDeclaration,
+  Identifier,
+  ImportDeclaration,
+  ImportSpecifier,
+  IntLiteral,
+  Node,
+  ReturnStatement,
+  TypeReference
+} from "std/ast"
+
+macro build(fn: FunctionDeclaration): Node {
+  const value = FunctionDeclaration.create(
+    Identifier.create("GeneratedValue"),
+    [],
+    BlockStatement.create([ReturnStatement.create(IntLiteral.create(42))])
+  ).setReturnType(TypeReference.create(Identifier.create("Int")))
+  const box = ClassDeclaration.create(
+    Identifier.create("GeneratedBox"),
+    [ClassFieldDeclaration.create(
+      Identifier.create("value"),
+      TypeReference.create(Identifier.create("Int")),
+      IntLiteral.create(1)
+    )]
+  )
+  const imported = ImportDeclaration.create(
+    "std/math",
+    undefined,
+    undefined,
+    Identifier.create("generatedMath")
+  )
+  const namedImport = ImportDeclaration.create(
+    "std/math",
+    [ImportSpecifier.create(Identifier.create("clamp"))]
+  )
+  const exported = ExportDeclaration.create(
+    [ExportSpecifier.create(Identifier.create("clamp"), Identifier.create("bounded"))],
+    false,
+    false,
+    "std/math"
+  )
+  return quote {
+    ${imported}
+    ${namedImport}
+    ${exported}
+    ${box}
+    ${value}
+  }
+}
+
+@build
+function placeholder(): Int { return 0 }
+
+function main(): void {
+  Console.info((GeneratedValue() + generatedMath.clamp(1, 0, 1)).toString())
+}
+
+main()
+"#;
+    assert_eq!(parity_stdout(source, "macro-wave10-declarations"), "43\n");
+}

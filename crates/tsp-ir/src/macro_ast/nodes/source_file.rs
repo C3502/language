@@ -103,7 +103,41 @@ fn item_value(item: &ModuleItem, snapshot: &SourceFileSnapshot) -> RuntimeValue 
     };
     let source = snapshot.source();
     let text = source.slice(span).to_owned();
-    let mut node = AstNode::bridged_in_module(kind, text.clone(), span, source, snapshot.module());
+    let mut node = match item {
+        ModuleItem::Import(declaration) => super::super::bridge_import(
+            declaration,
+            text.clone(),
+            source,
+            snapshot.module(),
+            span.start as usize,
+        ),
+        ModuleItem::Export(declaration) => {
+            super::super::bridge_export(declaration, text.clone(), source, snapshot.module())
+        }
+        ModuleItem::ExportDefault(declaration) => super::super::bridge_export_default(
+            declaration,
+            text.clone(),
+            source,
+            snapshot.module(),
+        ),
+        ModuleItem::Statement(Statement {
+            kind: StmtKind::Decl(declaration),
+            ..
+        }) => super::super::bridge_declaration(
+            declaration,
+            text.clone(),
+            span,
+            source,
+            snapshot.module(),
+            span.start as usize,
+        )
+        .unwrap_or_else(|| {
+            AstNode::bridged_in_module(kind, text.clone(), span, source, snapshot.module())
+        }),
+        ModuleItem::Statement(_) => {
+            AstNode::bridged_in_module(kind, text.clone(), span, source, snapshot.module())
+        }
+    };
     if let ModuleItem::Statement(Statement {
         kind: StmtKind::Decl(declaration),
         ..

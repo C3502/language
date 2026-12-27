@@ -1,5 +1,208 @@
-//! `MacroDeclaration` in std/ast. Add its node-specific operations here.
+//! `MacroDeclaration`: named compile-time macro signature and optional body.
 
-use super::super::NodeOperations;
+use super::super::core::NodeState;
+use super::super::source_bridge;
+use super::super::{
+    check_arity, AstError, AstFactoryContext, AstNode, AstNodeKind, NodeOperations, RuntimeValue,
+    ValueResult,
+};
+use super::declaration::{render_type_parameters, DeclarationFlags};
+use super::identifier::IdentifierChild;
+use super::parameter::{parameter_list, parameter_list_value, ParameterChild};
+use super::statement::{
+    optional_block, type_parameter_list, type_parameter_list_value, BlockChild, TypeParameterChild,
+};
+use super::type_node::{optional_type, required_bool, TypeChild};
+use tsp_diagnostics::SourceFile;
+use tsp_sema::ModuleId;
+use tsp_syntax::ast as syntax;
 
-pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations::UNSUPPORTED;
+#[derive(Clone, Debug)]
+pub(in crate::macro_ast) struct MacroDeclarationData {
+    identifier: IdentifierChild,
+    type_parameters: Vec<TypeParameterChild>,
+    parameters: Vec<ParameterChild>,
+    return_type: Option<TypeChild>,
+    body: Option<BlockChild>,
+    is_async: bool,
+    flags: DeclarationFlags,
+}
+
+impl MacroDeclarationData {
+    pub(in crate::macro_ast) fn from_syntax(
+        syntax: &syntax::MacroDeclaration,
+        source: &SourceFile,
+        module: Option<ModuleId>,
+    ) -> Self {
+        Self {
+            identifier: source_bridge::identifier(&syntax.name, source, module),
+            type_parameters: source_bridge::type_parameters(&syntax.type_params, source, module),
+            parameters: source_bridge::parameters(&syntax.params, source, module),
+            return_type: syntax
+                .return_type
+                .as_ref()
+                .map(|ty| source_bridge::type_node(ty, source, module)),
+            body: syntax
+                .body
+                .as_ref()
+                .map(|body| source_bridge::block(body, source, module)),
+            is_async: syntax.is_async,
+            flags: DeclarationFlags {
+                is_exported: syntax.is_export,
+                is_default_export: false,
+            },
+        }
+    }
+
+    pub(in crate::macro_ast) fn render(&self) -> String {
+        let mut rendered = self.flags.render_prefix();
+        if self.is_async {
+            rendered.push_str("async ");
+        }
+        rendered.push_str("macro ");
+        rendered.push_str(&self.identifier.render());
+        rendered.push_str(&render_type_parameters(
+            &self.type_parameters,
+            TypeParameterChild::render,
+        ));
+        rendered.push('(');
+        rendered.push_str(
+            &self
+                .parameters
+                .iter()
+                .map(ParameterChild::render)
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        rendered.push(')');
+        if let Some(return_type) = &self.return_type {
+            rendered.push_str(": ");
+            rendered.push_str(&return_type.render());
+        }
+        if let Some(body) = &self.body {
+            rendered.push(' ');
+            rendered.push_str(&body.render());
+        } else {
+            rendered.push(';');
+        }
+        rendered
+    }
+
+    pub(in crate::macro_ast) fn detach(&mut self) {
+        self.identifier.detach();
+        for parameter in &mut self.type_parameters {
+            parameter.detach();
+        }
+        for parameter in &mut self.parameters {
+            parameter.detach();
+        }
+        if let Some(return_type) = &mut self.return_type {
+            return_type.detach();
+        }
+        if let Some(body) = &mut self.body {
+            body.detach();
+        }
+    }
+}
+
+pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
+    read: Some(read),
+    write: Some(write),
+    invoke: Some(invoke),
+    factory: Some(factory),
+};
+
+fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
+    const OPERATION: &str = "MacroDeclaration.create";
+    check_arity(OPERATION, args, 1, 4)?;
+    let identifier = IdentifierChild::parse(OPERATION, &args[0])?;
+    let parameters = parameter_list(OPERATION, args.get(1))?;
+    let body = optional_block(OPERATION, args.get(2))?;
+    let type_parameters = type_parameter_list(OPERATION, args.get(3))?;
+    Ok(RuntimeValue::ast(AstNode::new(
+        AstNodeKind::MacroDeclaration,
+        NodeState::MacroDeclaration(MacroDeclarationData {
+            identifier,
+            type_parameters,
+            parameters,
+            return_type: None,
+            body,
+            is_async: false,
+            flags: DeclarationFlags::default(),
+        }),
+    )))
+}
+
+fn read(node: &AstNode, member: &str) -> ValueResult {
+    let NodeState::MacroDeclaration(data) = &node.state else {
+        return Err(node.invalid(member, "not a macro declaration"));
+    };
+    if let Some(flag) = data.flags.read(member) {
+        return Ok(RuntimeValue::Bool(flag));
+    }
+    match member {
+        "isAsync" => Ok(RuntimeValue::Bool(data.is_async)),
+        "typeParameters" => Ok(type_parameter_list_value(&data.type_parameters)),
+        "parameters" => Ok(parameter_list_value(&data.parameters)),
+        _ => Err(node.unsupported(member)),
+    }
+}
+
+fn write(node: &mut AstNode, member: &str, value: RuntimeValue) -> Result<(), AstError> {
+    let operation = node.operation(member);
+    let NodeState::MacroDeclaration(data) = &mut node.state else {
+        return Err(AstError::invalid(operation, "not a macro declaration"));
+    };
+    let flag = required_bool(&operation, member, &value)?;
+    if data.flags.write(member, flag) {
+        return Ok(());
+    }
+    if member == "isAsync" {
+        data.is_async = flag;
+        return Ok(());
+    }
+    Err(AstError::unsupported(operation))
+}
+
+fn invoke(
+    node: &mut AstNode,
+    receiver: &RuntimeValue,
+    member: &str,
+    args: &[RuntimeValue],
+) -> ValueResult {
+    let operation = node.operation(member);
+    let (min, max) = match member {
+        "getIdentifier" | "getReturnType" | "getBody" => (0, 0),
+        "setIdentifier" => (1, 1),
+        "setReturnType" | "setBody" => (0, 1),
+        _ => return Err(AstError::unsupported(operation)),
+    };
+    check_arity(&operation, args, min, max)?;
+    let NodeState::MacroDeclaration(data) = &mut node.state else {
+        return Err(AstError::invalid(operation, "not a macro declaration"));
+    };
+    match member {
+        "getIdentifier" => Ok(data.identifier.value()),
+        "setIdentifier" => {
+            data.identifier = IdentifierChild::parse(&operation, &args[0])?;
+            Ok(receiver.clone())
+        }
+        "getReturnType" => Ok(data
+            .return_type
+            .as_ref()
+            .map_or(RuntimeValue::Undefined, TypeChild::value)),
+        "setReturnType" => {
+            data.return_type = optional_type(&operation, args.first())?;
+            Ok(receiver.clone())
+        }
+        "getBody" => Ok(data
+            .body
+            .as_ref()
+            .map_or(RuntimeValue::Undefined, BlockChild::value)),
+        "setBody" => {
+            data.body = optional_block(&operation, args.first())?;
+            Ok(receiver.clone())
+        }
+        _ => Err(AstError::unsupported(operation)),
+    }
+}

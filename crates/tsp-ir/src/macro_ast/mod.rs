@@ -11,6 +11,9 @@ mod error;
 mod kind;
 mod member_contract;
 mod nodes;
+mod source_bridge;
+pub(crate) use source_bridge::{declaration as bridge_declaration, export as bridge_export};
+pub(crate) use source_bridge::{export_default as bridge_export_default, import as bridge_import};
 
 use std::cell::RefCell;
 use std::collections::HashSet;

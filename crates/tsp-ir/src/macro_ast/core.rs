@@ -9,14 +9,23 @@ use tsp_sema::ModuleId;
 
 use super::member_contract::{member_kind, Member};
 use super::nodes::{
-    self, annotation::AnnotationData, class_member::ClassMemberData, diagnostic::DiagnosticData,
-    expression::ExpressionData, interface_member::InterfaceMemberData,
-    interpolation::InterpolationData, literal::LiteralData, match_arm::MatchArmData,
-    parameter::ParameterData, pattern::PatternData, qualified_name::QualifiedNameData,
-    quote_expression::QuoteData, semantic_type::SemanticTypeData, source_file::SourceFileData,
+    self, annotation::AnnotationData, annotation_declaration::AnnotationDeclarationData,
+    class_declaration::ClassDeclarationData, class_member::ClassMemberData,
+    declare_global_declaration::DeclareGlobalDeclarationData, diagnostic::DiagnosticData,
+    enum_declaration::EnumDeclarationData, enum_member::EnumMemberData,
+    export_declaration::ExportDeclarationData,
+    export_default_declaration::ExportDefaultDeclarationData,
+    export_specifier::ExportSpecifierData, expression::ExpressionData,
+    function_declaration::FunctionDeclarationData, import_declaration::ImportDeclarationData,
+    import_specifier::ImportSpecifierData, interface_declaration::InterfaceDeclarationData,
+    interface_member::InterfaceMemberData, interpolation::InterpolationData, literal::LiteralData,
+    macro_declaration::MacroDeclarationData, match_arm::MatchArmData,
+    namespace_declaration::NamespaceDeclarationData, parameter::ParameterData,
+    pattern::PatternData, qualified_name::QualifiedNameData, quote_expression::QuoteData,
+    semantic_type::SemanticTypeData, source_file::SourceFileData,
     source_position::SourcePositionData, statement::StatementData, tuple_element::TupleElementData,
-    type_checker::TypeCheckerData, type_match_arm::TypeMatchArmData, type_node::TypeNodeData,
-    type_parameter::TypeParameterData,
+    type_checker::TypeCheckerData, type_declaration::TypeDeclarationData,
+    type_match_arm::TypeMatchArmData, type_node::TypeNodeData, type_parameter::TypeParameterData,
 };
 use super::{dispatch, AstError, AstNodeKind, RuntimeValue, ValueResult};
 
@@ -114,13 +123,27 @@ pub(super) enum NodeState {
     MatchArm(MatchArmData),
     Pattern(PatternData),
     Statement(StatementData),
+    ClassDeclaration(ClassDeclarationData),
+    InterfaceDeclaration(InterfaceDeclarationData),
+    EnumDeclaration(EnumDeclarationData),
+    EnumMember(EnumMemberData),
+    TypeDeclaration(TypeDeclarationData),
+    FunctionDeclaration(FunctionDeclarationData),
+    NamespaceDeclaration(NamespaceDeclarationData),
+    AnnotationDeclaration(AnnotationDeclarationData),
+    MacroDeclaration(MacroDeclarationData),
+    DeclareGlobalDeclaration(DeclareGlobalDeclarationData),
+    ImportDeclaration(ImportDeclarationData),
+    ImportSpecifier(ImportSpecifierData),
+    ExportDeclaration(ExportDeclarationData),
+    ExportSpecifier(ExportSpecifierData),
+    ExportDefaultDeclaration(ExportDefaultDeclarationData),
     ClassMember(ClassMemberData),
     InterfaceMember(InterfaceMemberData),
     QualifiedName(QualifiedNameData),
     TypeNode(TypeNodeData),
     TupleElement(TupleElementData),
     TypeMatchArm(TypeMatchArmData),
-    FunctionDeclaration(FunctionIdentifier),
     Quote(QuoteData),
     Rendered(RenderedText),
     TypeChecker(TypeCheckerData),
@@ -134,9 +157,16 @@ pub struct AstNode {
     kind: AstNodeKind,
     pub(super) state: NodeState,
     text: String,
+    /// Exact source text and the canonical rendering it corresponds to.
+    ///
+    /// Structured nodes built from parsed source keep their original spelling
+    /// while their children are untouched. If an exposed child is mutated,
+    /// the canonical rendering differs and the macro output reflects that
+    /// mutation.
+    source_snapshot: Option<(String, String)>,
     pub(super) position: Option<SourcePositionData>,
     /// Loaded module that owns `position`, for semantic model queries.
-    source_module: Option<ModuleId>,
+    pub(super) source_module: Option<ModuleId>,
 }
 
 impl AstNode {
@@ -145,6 +175,7 @@ impl AstNode {
             kind,
             state,
             text: String::new(),
+            source_snapshot: None,
             position: None,
             source_module: None,
         }
@@ -171,6 +202,7 @@ impl AstNode {
         Self {
             kind,
             text,
+            source_snapshot: None,
             position: Some(SourcePositionData::new(span, source)),
             source_module,
             state: NodeState::Bridged,
@@ -190,11 +222,28 @@ impl AstNode {
             node.source_module = self.source_module;
             Rc::new(RefCell::new(node))
         });
-        self.state = NodeState::FunctionDeclaration(FunctionIdentifier {
+        let slot = FunctionIdentifier {
             range,
             originally_named,
             value,
-        });
+        };
+        match &mut self.state {
+            NodeState::FunctionDeclaration(data) => data.set_identifier_slot(slot),
+            _ => {
+                self.state = NodeState::FunctionDeclaration(
+                    FunctionDeclarationData::from_identifier_slot(slot),
+                );
+            }
+        }
+    }
+
+    /// Keeps an unchanged parsed spelling while still rendering later edits.
+    pub(super) fn preserve_source(&mut self, exact: String, canonical: String) {
+        self.source_snapshot = Some((exact, canonical));
+    }
+
+    pub(super) fn canonical_render(&self) -> String {
+        self.render_current()
     }
 
     /// Original byte range, when this value comes from parsed source.
@@ -208,6 +257,16 @@ impl AstNode {
 
     /// Equivalent source text. Hygiene and provenance are stored separately.
     pub fn render(&self) -> String {
+        let rendered = self.render_current();
+        if let Some((exact, canonical)) = &self.source_snapshot {
+            if &rendered == canonical {
+                return exact.clone();
+            }
+        }
+        rendered
+    }
+
+    fn render_current(&self) -> String {
         match &self.state {
             NodeState::Identifier(name) => name.clone(),
             NodeState::Literal(data) => data.render(),
@@ -219,30 +278,27 @@ impl AstNode {
             NodeState::MatchArm(data) => data.render(),
             NodeState::Pattern(data) => data.render(),
             NodeState::Statement(data) => data.render(),
+            NodeState::ClassDeclaration(data) => data.render(),
+            NodeState::InterfaceDeclaration(data) => data.render(),
+            NodeState::EnumDeclaration(data) => data.render(),
+            NodeState::EnumMember(data) => data.render(),
+            NodeState::TypeDeclaration(data) => data.render(),
+            NodeState::FunctionDeclaration(data) => data.render(&self.text),
+            NodeState::NamespaceDeclaration(data) => data.render(),
+            NodeState::AnnotationDeclaration(data) => data.render(),
+            NodeState::MacroDeclaration(data) => data.render(),
+            NodeState::DeclareGlobalDeclaration(data) => data.render(),
+            NodeState::ImportDeclaration(data) => data.render(),
+            NodeState::ImportSpecifier(data) => data.render(),
+            NodeState::ExportDeclaration(data) => data.render(),
+            NodeState::ExportSpecifier(data) => data.render(),
+            NodeState::ExportDefaultDeclaration(data) => data.render(),
             NodeState::ClassMember(data) => data.render(),
             NodeState::InterfaceMember(data) => data.render(),
             NodeState::QualifiedName(data) => data.render(),
             NodeState::TypeNode(data) => data.render(),
             NodeState::TupleElement(data) => data.render(),
             NodeState::TypeMatchArm(data) => data.render(),
-            NodeState::FunctionDeclaration(slot) => {
-                let mut text = self.text.clone();
-                let identifier = slot
-                    .value
-                    .as_ref()
-                    .map(|identifier| identifier.borrow().render());
-                if let Some(identifier) = identifier {
-                    let inserted = if slot.originally_named {
-                        identifier
-                    } else {
-                        format!(" {identifier}")
-                    };
-                    text.replace_range(slot.range.clone(), &inserted);
-                } else if slot.originally_named {
-                    text.replace_range(slot.range.clone(), "");
-                }
-                text
-            }
             NodeState::Quote(data) => data.render_text(),
             NodeState::Rendered(rendered) => rendered.text.clone(),
             NodeState::SemanticType(data) => data.display(),
@@ -263,12 +319,21 @@ impl AstNode {
     pub fn clone_node(&self) -> Self {
         let mut cloned = self.clone();
         match &mut cloned.state {
-            NodeState::FunctionDeclaration(slot) => {
-                slot.value = slot
-                    .value
-                    .as_ref()
-                    .map(|identifier| Rc::new(RefCell::new(identifier.borrow().clone_node())));
-            }
+            NodeState::ClassDeclaration(data) => data.detach(),
+            NodeState::InterfaceDeclaration(data) => data.detach(),
+            NodeState::EnumDeclaration(data) => data.detach(),
+            NodeState::EnumMember(data) => data.detach(),
+            NodeState::TypeDeclaration(data) => data.detach(),
+            NodeState::FunctionDeclaration(data) => data.detach(),
+            NodeState::NamespaceDeclaration(data) => data.detach(),
+            NodeState::AnnotationDeclaration(data) => data.detach(),
+            NodeState::MacroDeclaration(data) => data.detach(),
+            NodeState::DeclareGlobalDeclaration(data) => data.detach(),
+            NodeState::ImportDeclaration(data) => data.detach(),
+            NodeState::ImportSpecifier(data) => data.detach(),
+            NodeState::ExportDeclaration(data) => data.detach(),
+            NodeState::ExportSpecifier(data) => data.detach(),
+            NodeState::ExportDefaultDeclaration(data) => data.detach(),
             NodeState::QualifiedName(data) => data.detach(),
             NodeState::Expression(data) => data.detach(),
             NodeState::Annotation(data) => data.detach(),

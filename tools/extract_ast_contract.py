@@ -20,8 +20,111 @@ BASE_METHODS = {"getSourcePosition", "clone", "toString"}
 IMPLEMENTED_MEMBERS = {
     "Identifier": {"getName", "setName"},
     "ReadonlyIdentifier": {"getName"},
-    "FunctionDeclaration": {"getIdentifier", "setIdentifier"},
-    "ReadonlyFunctionDeclaration": {"getIdentifier"},
+    "ClassDeclaration": {
+        "getIdentifier", "setIdentifier", "isAbstract", "getExtends", "setExtends",
+        "typeParameters", "implements", "members", "annotations", "isExported",
+        "isDefaultExport",
+    },
+    "ReadonlyClassDeclaration": {
+        "getIdentifier", "isAbstract", "getExtends", "typeParameters", "implements",
+        "members", "annotations", "isExported", "isDefaultExport",
+    },
+    "InterfaceDeclaration": {
+        "getIdentifier", "setIdentifier", "typeParameters", "extends", "members",
+        "annotations", "isExported", "isDefaultExport",
+    },
+    "ReadonlyInterfaceDeclaration": {
+        "getIdentifier", "typeParameters", "extends", "members", "annotations",
+        "isExported", "isDefaultExport",
+    },
+    "EnumDeclaration": {
+        "getIdentifier", "setIdentifier", "isTagged", "typeParameters", "members",
+        "annotations", "isExported", "isDefaultExport",
+    },
+    "ReadonlyEnumDeclaration": {
+        "getIdentifier", "isTagged", "typeParameters", "members", "annotations",
+        "isExported", "isDefaultExport",
+    },
+    "EnumMember": {
+        "getIdentifier", "setIdentifier", "getInitializer", "setInitializer", "parameters",
+    },
+    "ReadonlyEnumMember": {"getIdentifier", "getInitializer", "parameters"},
+    "TypeDeclaration": {
+        "getIdentifier", "setIdentifier", "typeParameters", "getBound", "setBound",
+        "getBody", "setBody", "isExported", "isDefaultExport",
+    },
+    "ReadonlyTypeDeclaration": {
+        "getIdentifier", "typeParameters", "getBound", "getBody", "isExported",
+        "isDefaultExport",
+    },
+    "FunctionDeclaration": {
+        "getIdentifier", "setIdentifier", "isAsync", "isGenerator", "typeParameters",
+        "parameters", "getReturnType", "setReturnType", "getBody", "setBody",
+        "annotations", "isExported", "isDefaultExport",
+    },
+    "ReadonlyFunctionDeclaration": {
+        "getIdentifier", "isAsync", "isGenerator", "typeParameters", "parameters",
+        "getReturnType", "getBody", "annotations", "isExported", "isDefaultExport",
+    },
+    "NamespaceDeclaration": {
+        "getIdentifier", "setIdentifier", "statements", "isExported", "isDefaultExport",
+    },
+    "ReadonlyNamespaceDeclaration": {
+        "getIdentifier", "statements", "isExported", "isDefaultExport",
+    },
+    "AnnotationDeclaration": {
+        "getIdentifier", "setIdentifier", "parameters", "annotations", "isExported",
+        "isDefaultExport",
+    },
+    "ReadonlyAnnotationDeclaration": {
+        "getIdentifier", "parameters", "annotations", "isExported", "isDefaultExport",
+    },
+    "MacroDeclaration": {
+        "getIdentifier", "setIdentifier", "isAsync", "typeParameters", "parameters",
+        "getReturnType", "setReturnType", "getBody", "setBody", "isExported",
+        "isDefaultExport",
+    },
+    "ReadonlyMacroDeclaration": {
+        "getIdentifier", "isAsync", "typeParameters", "parameters", "getReturnType",
+        "getBody", "isExported", "isDefaultExport",
+    },
+    "DeclareGlobalDeclaration": {
+        "statements", "isExported", "isDefaultExport",
+    },
+    "ReadonlyDeclareGlobalDeclaration": {
+        "statements", "isExported", "isDefaultExport",
+    },
+    "ImportDeclaration": {
+        "getFrom", "setFrom", "isTypeOnly", "getDefaultImport", "setDefaultImport",
+        "getNamespaceImport", "setNamespaceImport", "specifiers", "annotations",
+        "isExported", "isDefaultExport",
+    },
+    "ReadonlyImportDeclaration": {
+        "getFrom", "isTypeOnly", "getDefaultImport", "getNamespaceImport", "specifiers",
+        "annotations", "isExported", "isDefaultExport",
+    },
+    "ImportSpecifier": {
+        "getImported", "setImported", "getLocal", "setLocal", "isTypeOnly",
+    },
+    "ReadonlyImportSpecifier": {"getImported", "getLocal", "isTypeOnly"},
+    "ExportDeclaration": {
+        "isTypeOnly", "isAllExport", "getFrom", "setFrom", "getNamespaceExport",
+        "setNamespaceExport", "specifiers", "isExported", "isDefaultExport",
+    },
+    "ReadonlyExportDeclaration": {
+        "isTypeOnly", "isAllExport", "getFrom", "getNamespaceExport", "specifiers",
+        "isExported", "isDefaultExport",
+    },
+    "ExportSpecifier": {
+        "getLocal", "setLocal", "getExported", "setExported", "isTypeOnly",
+    },
+    "ReadonlyExportSpecifier": {"getLocal", "getExported", "isTypeOnly"},
+    "ExportDefaultDeclaration": {
+        "getExpression", "setExpression", "isExported", "isDefaultExport",
+    },
+    "ReadonlyExportDefaultDeclaration": {
+        "getExpression", "isExported", "isDefaultExport",
+    },
     "IntLiteral": {"getValue", "setValue"},
     "ReadonlyIntLiteral": {"getValue"},
     "StringLiteral": {"getValue", "setValue"},
@@ -407,6 +510,21 @@ IMPLEMENTED_FACTORIES = {
     "CatchClause",
     "ExpressionStatement",
     "ClassFieldDeclaration",
+    "ClassDeclaration",
+    "InterfaceDeclaration",
+    "EnumDeclaration",
+    "EnumMember",
+    "TypeDeclaration",
+    "FunctionDeclaration",
+    "NamespaceDeclaration",
+    "AnnotationDeclaration",
+    "MacroDeclaration",
+    "DeclareGlobalDeclaration",
+    "ImportDeclaration",
+    "ImportSpecifier",
+    "ExportDeclaration",
+    "ExportSpecifier",
+    "ExportDefaultDeclaration",
     "ClassMethodDeclaration",
     "ClassGetterDeclaration",
     "ClassSetterDeclaration",

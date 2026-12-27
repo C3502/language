@@ -49,6 +49,21 @@ impl AnnotationData {
 pub(in crate::macro_ast) struct AnnotationChild(AstHandle);
 
 impl AnnotationChild {
+    pub(in crate::macro_ast) fn parse(
+        operation: &str,
+        value: &RuntimeValue,
+    ) -> Result<Self, AstError> {
+        let Some(handle) = value.ast_handle() else {
+            return Err(AstError::invalid(operation, "expected Annotation"));
+        };
+        let valid = handle
+            .try_borrow()
+            .is_ok_and(|node| node.kind() == AstNodeKind::Annotation);
+        valid
+            .then_some(Self(handle))
+            .ok_or_else(|| AstError::invalid(operation, "expected Annotation"))
+    }
+
     pub(in crate::macro_ast) fn value(&self) -> RuntimeValue {
         RuntimeValue::from_ast_handle(Rc::clone(&self.0))
     }
@@ -65,6 +80,24 @@ impl AnnotationChild {
 
 pub(in crate::macro_ast) fn annotation_list_value(annotations: &[AnnotationChild]) -> RuntimeValue {
     RuntimeValue::array(annotations.iter().map(AnnotationChild::value).collect())
+}
+
+pub(in crate::macro_ast) fn annotation_list(
+    operation: &str,
+    value: Option<&RuntimeValue>,
+) -> Result<Vec<AnnotationChild>, AstError> {
+    match value {
+        None | Some(RuntimeValue::Undefined) => Ok(Vec::new()),
+        Some(RuntimeValue::Array(items)) => items
+            .borrow()
+            .iter()
+            .map(|value| AnnotationChild::parse(operation, value))
+            .collect(),
+        Some(_) => Err(AstError::invalid(
+            operation,
+            "expected Annotation[] or undefined",
+        )),
+    }
 }
 
 /// Renders leading annotations in source order, each followed by one space.

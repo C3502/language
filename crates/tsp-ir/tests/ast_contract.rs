@@ -388,13 +388,15 @@ fn declared_ast_enum_values_dispatch_or_trap_by_name() {
 }
 
 #[test]
-fn unimplemented_factory_reports_named_expansion_error() {
+fn implemented_factory_executes_inside_a_macro() {
     let expression = "ClassDeclaration.create(Identifier.create(\"Example\"))";
-    let operation = "ClassDeclaration.create";
     let source = format!(
         r#"
-import {{ ClassDeclaration, Identifier, Node, useMacroContext }} from "std/ast"
-macro probe(fn: Node): Node {{ {expression}; return fn }}
+import {{ ClassDeclaration, Identifier, Node }} from "std/ast"
+macro probe(fn: Node): Node {{
+  const declaration = {expression}
+  return quote {{ ${{declaration}} ${{fn}} }}
+}}
 @probe
 function target(): Int {{ return 0 }}
 "#
@@ -402,17 +404,11 @@ function target(): Int {{ return 0 }}
     let model = SemanticModel::analyze_file("/contract.tsp", &source);
     assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());
     let expanded = expand_model(&model);
-    assert!(
-        expanded
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code.as_deref() == Some("E5002")
-                && diagnostic
-                    .message
-                    .contains(&AstError::unsupported(operation).to_string())),
-        "{operation}: {:#?}",
-        expanded.all_diagnostics()
-    );
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    let model = &expanded.model;
+    let entry = model.modules().module(model.modules().entry);
+    let source = model.sources().get(entry.source_id).text();
+    assert!(source.contains("class Example {}"), "{source}");
 }
 
 #[test]

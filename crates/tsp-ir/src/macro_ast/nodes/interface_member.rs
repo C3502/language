@@ -1,6 +1,10 @@
 //! Closed state and rendering shared by concrete interface members.
 
-use super::super::NodeOperations;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::super::core::AstHandle;
+use super::super::{AstError, AstNodeKind, NodeOperations, RuntimeValue};
 use super::interface_call_signature::InterfaceCallSignatureData;
 use super::interface_construct_signature::InterfaceConstructSignatureData;
 use super::interface_field_declaration::InterfaceFieldData;
@@ -12,6 +16,77 @@ use super::statement::TypeParameterChild;
 use super::type_node::TypeChild;
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations::UNSUPPORTED;
+
+/// A validated concrete interface member child.
+#[derive(Clone, Debug)]
+pub(in crate::macro_ast) struct InterfaceMemberChild(AstHandle);
+
+impl InterfaceMemberChild {
+    pub(in crate::macro_ast) fn parse(
+        operation: &str,
+        value: &RuntimeValue,
+    ) -> Result<Self, AstError> {
+        let Some(handle) = value.ast_handle() else {
+            return Err(AstError::invalid(operation, "expected InterfaceMember"));
+        };
+        let valid = handle
+            .try_borrow()
+            .is_ok_and(|node| is_interface_member_kind(node.kind()));
+        valid
+            .then_some(Self(handle))
+            .ok_or_else(|| AstError::invalid(operation, "expected InterfaceMember"))
+    }
+
+    pub(in crate::macro_ast) fn value(&self) -> RuntimeValue {
+        RuntimeValue::from_ast_handle(Rc::clone(&self.0))
+    }
+
+    pub(in crate::macro_ast) fn render(&self) -> String {
+        self.0.borrow().render()
+    }
+
+    pub(in crate::macro_ast) fn detach(&mut self) {
+        let cloned = self.0.borrow().clone_node();
+        self.0 = Rc::new(RefCell::new(cloned));
+    }
+}
+
+pub(in crate::macro_ast) fn interface_member_list(
+    operation: &str,
+    value: Option<&RuntimeValue>,
+) -> Result<Vec<InterfaceMemberChild>, AstError> {
+    match value {
+        None | Some(RuntimeValue::Undefined) => Ok(Vec::new()),
+        Some(RuntimeValue::Array(items)) => items
+            .borrow()
+            .iter()
+            .map(|value| InterfaceMemberChild::parse(operation, value))
+            .collect(),
+        Some(_) => Err(AstError::invalid(
+            operation,
+            "expected InterfaceMember[] or undefined",
+        )),
+    }
+}
+
+pub(in crate::macro_ast) fn interface_member_list_value(
+    members: &[InterfaceMemberChild],
+) -> RuntimeValue {
+    RuntimeValue::array(members.iter().map(InterfaceMemberChild::value).collect())
+}
+
+fn is_interface_member_kind(kind: AstNodeKind) -> bool {
+    matches!(
+        kind,
+        AstNodeKind::InterfaceMember
+            | AstNodeKind::InterfaceFieldDeclaration
+            | AstNodeKind::InterfaceMethodDeclaration
+            | AstNodeKind::InterfaceGetterDeclaration
+            | AstNodeKind::InterfaceSetterDeclaration
+            | AstNodeKind::InterfaceCallSignature
+            | AstNodeKind::InterfaceConstructSignature
+    )
+}
 
 /// The closed set of concrete interface member payloads.
 #[derive(Clone, Debug)]

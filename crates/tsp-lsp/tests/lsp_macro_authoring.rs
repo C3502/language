@@ -1767,3 +1767,57 @@ function read(box: Generated): Int { return box.value }
     assert!(before.is_string() && after.is_string());
     assert_ne!(before, after);
 }
+
+#[test]
+fn wave10_declaration_and_import_nodes_complete_and_hover() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/wave10-declarations.tsp";
+    let text = r#"import {
+  ClassDeclaration,
+  FunctionDeclaration,
+  Identifier,
+  ImportDeclaration,
+  Node
+} from "std/ast"
+macro emitDeclarations(fn: FunctionDeclaration): Node {
+  const declaration = ClassDeclaration.create(Identifier.create("Box"))
+  const members = declaration.members
+  const imported = ImportDeclaration.create("std/math")
+  imported.setFrom("std/regex")
+  imported.isTypeOnly = true
+  return fn
+}
+"#;
+    clean_open(&mut server, uri, text);
+
+    let factory = text.find("ClassDeclaration.").unwrap() + "ClassDeclaration.".len();
+    let labels = completion_labels(&mut server, uri, position_at(text, factory));
+    assert!(labels.iter().any(|label| label == "create"), "{labels:?}");
+
+    for (context, member, owner) in [
+        ("declaration.members", "members", "ClassDeclaration.members"),
+        ("imported.setFrom", "setFrom", "ImportDeclaration.setFrom"),
+        (
+            "imported.isTypeOnly",
+            "isTypeOnly",
+            "ImportDeclaration.isTypeOnly",
+        ),
+    ] {
+        let offset = text.find(context).unwrap() + context.find(member).unwrap();
+        let position = position_at(text, offset + 1);
+        let tooltip = hover(&mut server, uri, position.clone());
+        assert_eq!(tooltip["range"], range(text, offset, member.len()));
+        assert!(
+            tooltip["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(owner),
+            "{tooltip}"
+        );
+        let target = definition(&mut server, uri, position);
+        assert_eq!(
+            target["uri"],
+            path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false)
+        );
+    }
+}

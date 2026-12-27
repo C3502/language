@@ -1140,3 +1140,99 @@ function main(): Int { return seedValue() }
     assert!(source.contains("new (value: Int): seedAdder;"), "{source}");
     expect_main_int(&expanded, 42);
 }
+
+#[test]
+fn wave10_declarations_and_import_export_nodes_render_and_evaluate_in_quotes() {
+    let expanded = expand(
+        r#"
+import {
+  BlockStatement,
+  ClassDeclaration,
+  ClassFieldDeclaration,
+  ExportDeclaration,
+  ExportDefaultDeclaration,
+  ExportSpecifier,
+  FunctionDeclaration,
+  Identifier,
+  ImportDeclaration,
+  ImportSpecifier,
+  IntLiteral,
+  Node,
+  ReturnStatement,
+  TypeReference
+} from "std/ast"
+
+macro emitDeclarations(fn: FunctionDeclaration): Node {
+  const generated = FunctionDeclaration.create(
+    Identifier.create("GeneratedValue"),
+    [],
+    BlockStatement.create([ReturnStatement.create(IntLiteral.create(42))])
+  ).setReturnType(TypeReference.create(Identifier.create("Int")))
+  const box = ClassDeclaration.create(
+    Identifier.create("GeneratedBox"),
+    [ClassFieldDeclaration.create(
+      Identifier.create("value"),
+      TypeReference.create(Identifier.create("Int")),
+      IntLiteral.create(1)
+    )]
+  )
+  const imported = ImportDeclaration.create(
+    "std/math",
+    [ImportSpecifier.create(Identifier.create("clamp"))]
+  )
+  const namespaceImport = ImportDeclaration.create(
+    "std/math",
+    undefined,
+    undefined,
+    Identifier.create("generatedMath")
+  )
+  const exported = ExportDeclaration.create(
+    [ExportSpecifier.create(Identifier.create("clamp"), Identifier.create("bounded"))],
+    false,
+    false,
+    "std/math"
+  )
+  const defaultExport = ExportDefaultDeclaration.create(IntLiteral.create(7))
+  return quote {
+    ${imported}
+    ${namespaceImport}
+    ${exported}
+    ${defaultExport}
+    ${box}
+    ${generated}
+  }
+}
+
+@emitDeclarations
+function placeholder(): Int { return 0 }
+
+function main(): Int {
+  return GeneratedValue() + generatedMath.clamp(1, 0, 1)
+}
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(
+        source.contains("import { clamp } from \"std/math\";"),
+        "{source}"
+    );
+    assert!(
+        source.contains("import * as generatedMath from \"std/math\";"),
+        "{source}"
+    );
+    assert!(
+        source.contains("export { clamp as bounded } from \"std/math\";"),
+        "{source}"
+    );
+    assert!(source.contains("export default 7;"), "{source}");
+    assert!(
+        source.contains("class GeneratedBox { value: Int = 1; }"),
+        "{source}"
+    );
+    assert!(
+        source.contains("function GeneratedValue(): Int { return 42; }"),
+        "{source}"
+    );
+    expect_main_int(&expanded, 43);
+}

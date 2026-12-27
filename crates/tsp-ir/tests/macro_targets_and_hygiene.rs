@@ -118,7 +118,7 @@ function main(): Int {
 }
 
 #[test]
-fn unsupported_interface_members_are_not_dynamic_fields() {
+fn interface_members_expose_and_render_structured_target_views() {
     let expanded = expand(
         r#"
 import { InterfaceDeclaration } from "std/ast"
@@ -134,16 +134,9 @@ interface Shape {
 "#,
     );
 
-    assert!(
-        expanded.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code.as_deref() == Some("E5002")
-                && diagnostic
-                    .message
-                    .contains("UnsupportedAstOperation: `InterfaceDeclaration.members`")
-        }),
-        "{:?}",
-        expanded.all_diagnostics()
-    );
+    assert!(!expanded.has_errors(), "{:?}", expanded.all_diagnostics());
+    let source = entry_source(&expanded);
+    assert!(source.contains("width(): Int;"), "{source}");
 }
 
 #[test]

@@ -1,6 +1,10 @@
 //! Closed state, shared modifiers and rendering for concrete class members.
 
-use super::super::NodeOperations;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::super::core::AstHandle;
+use super::super::{AstError, AstNodeKind, NodeOperations, RuntimeValue};
 use super::class_constructor_declaration::ClassConstructorData;
 use super::class_field_declaration::ClassFieldData;
 use super::class_getter_declaration::ClassGetterData;
@@ -10,6 +14,75 @@ use super::parameter::AccessModifierValue;
 use super::static_block_declaration::StaticBlockData;
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations::UNSUPPORTED;
+
+/// A validated concrete class member child.
+#[derive(Clone, Debug)]
+pub(in crate::macro_ast) struct ClassMemberChild(AstHandle);
+
+impl ClassMemberChild {
+    pub(in crate::macro_ast) fn parse(
+        operation: &str,
+        value: &RuntimeValue,
+    ) -> Result<Self, AstError> {
+        let Some(handle) = value.ast_handle() else {
+            return Err(AstError::invalid(operation, "expected ClassMember"));
+        };
+        let valid = handle
+            .try_borrow()
+            .is_ok_and(|node| is_class_member_kind(node.kind()));
+        valid
+            .then_some(Self(handle))
+            .ok_or_else(|| AstError::invalid(operation, "expected ClassMember"))
+    }
+
+    pub(in crate::macro_ast) fn value(&self) -> RuntimeValue {
+        RuntimeValue::from_ast_handle(Rc::clone(&self.0))
+    }
+
+    pub(in crate::macro_ast) fn render(&self) -> String {
+        self.0.borrow().render()
+    }
+
+    pub(in crate::macro_ast) fn detach(&mut self) {
+        let cloned = self.0.borrow().clone_node();
+        self.0 = Rc::new(RefCell::new(cloned));
+    }
+}
+
+pub(in crate::macro_ast) fn class_member_list(
+    operation: &str,
+    value: Option<&RuntimeValue>,
+) -> Result<Vec<ClassMemberChild>, AstError> {
+    match value {
+        None | Some(RuntimeValue::Undefined) => Ok(Vec::new()),
+        Some(RuntimeValue::Array(items)) => items
+            .borrow()
+            .iter()
+            .map(|value| ClassMemberChild::parse(operation, value))
+            .collect(),
+        Some(_) => Err(AstError::invalid(
+            operation,
+            "expected ClassMember[] or undefined",
+        )),
+    }
+}
+
+pub(in crate::macro_ast) fn class_member_list_value(members: &[ClassMemberChild]) -> RuntimeValue {
+    RuntimeValue::array(members.iter().map(ClassMemberChild::value).collect())
+}
+
+fn is_class_member_kind(kind: AstNodeKind) -> bool {
+    matches!(
+        kind,
+        AstNodeKind::ClassMember
+            | AstNodeKind::ClassFieldDeclaration
+            | AstNodeKind::ClassMethodDeclaration
+            | AstNodeKind::ClassGetterDeclaration
+            | AstNodeKind::ClassSetterDeclaration
+            | AstNodeKind::ClassConstructorDeclaration
+            | AstNodeKind::StaticBlockDeclaration
+    )
+}
 
 /// The closed set of concrete class member payloads.
 #[derive(Clone, Debug)]

@@ -1787,49 +1787,49 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isAbstract",
           "kind": "property",
           "signature": "readonly isAbstract: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExtends",
           "kind": "method",
           "signature": "getExtends(): Optional<ReadonlyTypeNode | ReadonlyExpression>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "implements",
           "kind": "property",
           "signature": "readonly implements: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "members",
           "kind": "property",
           "signature": "readonly members: ReadonlyArray<ReadonlyClassMember>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -1839,7 +1839,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -1847,7 +1847,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -1897,63 +1897,63 @@
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isAbstract",
           "kind": "property",
           "signature": "isAbstract: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExtends",
           "kind": "method",
           "signature": "getExtends(): Optional<TypeNode | Expression>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExtends",
           "kind": "method",
           "signature": "setExtends(extendsType?: TypeNode | Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: TypeParameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "implements",
           "kind": "property",
           "signature": "readonly implements: TypeNode[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "members",
           "kind": "property",
           "signature": "readonly members: ClassMember[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: Annotation[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -1963,7 +1963,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -1971,7 +1971,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyClassDeclaration",
@@ -1979,7 +1979,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyClassDeclaration",
@@ -1987,7 +1987,7 @@
           "kind": "property",
           "signature": "readonly isAbstract: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyClassDeclaration",
@@ -1995,7 +1995,7 @@
           "kind": "method",
           "signature": "getExtends(): Optional<ReadonlyTypeNode | ReadonlyExpression>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyClassDeclaration",
@@ -2003,7 +2003,7 @@
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyClassDeclaration",
@@ -2011,7 +2011,7 @@
           "kind": "property",
           "signature": "readonly implements: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyClassDeclaration",
@@ -2019,7 +2019,7 @@
           "kind": "property",
           "signature": "readonly members: ReadonlyArray<ReadonlyClassMember>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyClassDeclaration",
@@ -2027,7 +2027,7 @@
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -2035,7 +2035,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -2043,7 +2043,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -2106,7 +2106,7 @@
       "factory": {
         "operation": "ClassDeclaration.create",
         "signature": "export function create(identifier: Identifier, members?: ClassMember[], typeParameters?: TypeParameter[], annotations?: Annotation[]): ClassDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -2120,35 +2120,35 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "extends",
           "kind": "property",
           "signature": "readonly extends: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "members",
           "kind": "property",
           "signature": "readonly members: ReadonlyArray<ReadonlyInterfaceMember>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -2158,7 +2158,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -2166,7 +2166,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -2216,42 +2216,42 @@
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: TypeParameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "extends",
           "kind": "property",
           "signature": "readonly extends: TypeNode[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "members",
           "kind": "property",
           "signature": "readonly members: InterfaceMember[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: Annotation[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -2261,7 +2261,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -2269,7 +2269,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyInterfaceDeclaration",
@@ -2277,7 +2277,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyInterfaceDeclaration",
@@ -2285,7 +2285,7 @@
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyInterfaceDeclaration",
@@ -2293,7 +2293,7 @@
           "kind": "property",
           "signature": "readonly extends: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyInterfaceDeclaration",
@@ -2301,7 +2301,7 @@
           "kind": "property",
           "signature": "readonly members: ReadonlyArray<ReadonlyInterfaceMember>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyInterfaceDeclaration",
@@ -2309,7 +2309,7 @@
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -2317,7 +2317,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -2325,7 +2325,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -2388,7 +2388,7 @@
       "factory": {
         "operation": "InterfaceDeclaration.create",
         "signature": "export function create(identifier: Identifier, members?: InterfaceMember[], typeParameters?: TypeParameter[], annotations?: Annotation[]): InterfaceDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -2402,35 +2402,35 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTagged",
           "kind": "property",
           "signature": "readonly isTagged: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "members",
           "kind": "property",
           "signature": "readonly members: ReadonlyArray<ReadonlyEnumMember>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -2440,7 +2440,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -2448,7 +2448,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -2498,42 +2498,42 @@
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTagged",
           "kind": "property",
           "signature": "isTagged: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: TypeParameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "members",
           "kind": "property",
           "signature": "readonly members: EnumMember[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: Annotation[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -2543,7 +2543,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -2551,7 +2551,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyEnumDeclaration",
@@ -2559,7 +2559,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyEnumDeclaration",
@@ -2567,7 +2567,7 @@
           "kind": "property",
           "signature": "readonly isTagged: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyEnumDeclaration",
@@ -2575,7 +2575,7 @@
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyEnumDeclaration",
@@ -2583,7 +2583,7 @@
           "kind": "property",
           "signature": "readonly members: ReadonlyArray<ReadonlyEnumMember>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyEnumDeclaration",
@@ -2591,7 +2591,7 @@
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -2599,7 +2599,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -2607,7 +2607,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -2670,7 +2670,7 @@
       "factory": {
         "operation": "EnumDeclaration.create",
         "signature": "export function create(identifier: Identifier, members?: EnumMember[], typeParameters?: TypeParameter[], annotations?: Annotation[]): EnumDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -2684,21 +2684,21 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getInitializer",
           "kind": "method",
           "signature": "getInitializer(): Optional<ReadonlyExpression>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "parameters",
           "kind": "property",
           "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -2750,35 +2750,35 @@
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getInitializer",
           "kind": "method",
           "signature": "getInitializer(): Optional<Expression>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setInitializer",
           "kind": "method",
           "signature": "setInitializer(initializer?: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "parameters",
           "kind": "property",
           "signature": "readonly parameters: Parameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -2812,7 +2812,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyEnumMember",
@@ -2820,7 +2820,7 @@
           "kind": "method",
           "signature": "getInitializer(): Optional<ReadonlyExpression>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyEnumMember",
@@ -2828,7 +2828,7 @@
           "kind": "property",
           "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Cloneable",
@@ -2867,7 +2867,7 @@
       "factory": {
         "operation": "EnumMember.create",
         "signature": "export function create(identifier: Identifier, parameters?: Parameter[], initializer?: Expression): EnumMember",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -2881,28 +2881,28 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBound",
           "kind": "method",
           "signature": "getBound(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): ReadonlyBlockStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -2912,7 +2912,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -2920,7 +2920,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -2970,49 +2970,49 @@
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: TypeParameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBound",
           "kind": "method",
           "signature": "getBound(): Optional<TypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setBound",
           "kind": "method",
           "signature": "setBound(bound?: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): BlockStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setBody",
           "kind": "method",
           "signature": "setBody(body: BlockStatement): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -3022,7 +3022,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -3030,7 +3030,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypeDeclaration",
@@ -3038,7 +3038,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypeDeclaration",
@@ -3046,7 +3046,7 @@
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypeDeclaration",
@@ -3054,7 +3054,7 @@
           "kind": "method",
           "signature": "getBound(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyTypeDeclaration",
@@ -3062,7 +3062,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyBlockStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3070,7 +3070,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3078,7 +3078,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -3141,7 +3141,7 @@
       "factory": {
         "operation": "TypeDeclaration.create",
         "signature": "export function create(identifier: Identifier, body: BlockStatement, bound?: TypeNode): TypeDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -3162,49 +3162,49 @@
           "kind": "property",
           "signature": "readonly isAsync: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isGenerator",
           "kind": "property",
           "signature": "readonly isGenerator: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "parameters",
           "kind": "property",
           "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): Optional<ReadonlyBlockStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -3214,7 +3214,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3222,7 +3222,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -3286,63 +3286,63 @@
           "kind": "property",
           "signature": "isAsync: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isGenerator",
           "kind": "property",
           "signature": "isGenerator: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: TypeParameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "parameters",
           "kind": "property",
           "signature": "readonly parameters: Parameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): Optional<TypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setReturnType",
           "kind": "method",
           "signature": "setReturnType(returnType?: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): Optional<BlockStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setBody",
           "kind": "method",
           "signature": "setBody(body?: BlockStatement): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: Annotation[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -3352,7 +3352,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -3360,7 +3360,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyFunctionDeclaration",
@@ -3376,7 +3376,7 @@
           "kind": "property",
           "signature": "readonly isAsync: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyFunctionDeclaration",
@@ -3384,7 +3384,7 @@
           "kind": "property",
           "signature": "readonly isGenerator: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyFunctionDeclaration",
@@ -3392,7 +3392,7 @@
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyFunctionDeclaration",
@@ -3400,7 +3400,7 @@
           "kind": "property",
           "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyFunctionDeclaration",
@@ -3408,7 +3408,7 @@
           "kind": "method",
           "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyFunctionDeclaration",
@@ -3416,7 +3416,7 @@
           "kind": "method",
           "signature": "getBody(): Optional<ReadonlyBlockStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyFunctionDeclaration",
@@ -3424,7 +3424,7 @@
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3432,7 +3432,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3440,7 +3440,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -3503,7 +3503,7 @@
       "factory": {
         "operation": "FunctionDeclaration.create",
         "signature": "export function create(identifier?: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[]): FunctionDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -3517,14 +3517,14 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "statements",
           "kind": "property",
           "signature": "readonly statements: ReadonlyArray<ReadonlyStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -3534,7 +3534,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3542,7 +3542,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -3592,21 +3592,21 @@
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "statements",
           "kind": "property",
           "signature": "readonly statements: Statement[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -3616,7 +3616,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -3624,7 +3624,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNamespaceDeclaration",
@@ -3632,7 +3632,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNamespaceDeclaration",
@@ -3640,7 +3640,7 @@
           "kind": "property",
           "signature": "readonly statements: ReadonlyArray<ReadonlyStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3648,7 +3648,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3656,7 +3656,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -3719,7 +3719,7 @@
       "factory": {
         "operation": "NamespaceDeclaration.create",
         "signature": "export function create(identifier: Identifier, statements?: Statement[]): NamespaceDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -3733,21 +3733,21 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "parameters",
           "kind": "property",
           "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -3757,7 +3757,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3765,7 +3765,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -3815,28 +3815,28 @@
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "parameters",
           "kind": "property",
           "signature": "readonly parameters: Parameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: Annotation[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -3846,7 +3846,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -3854,7 +3854,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyAnnotationDeclaration",
@@ -3862,7 +3862,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyAnnotationDeclaration",
@@ -3870,7 +3870,7 @@
           "kind": "property",
           "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyAnnotationDeclaration",
@@ -3878,7 +3878,7 @@
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3886,7 +3886,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -3894,7 +3894,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -3957,7 +3957,7 @@
       "factory": {
         "operation": "AnnotationDeclaration.create",
         "signature": "export function create(identifier: Identifier, parameters?: Parameter[], annotations?: Annotation[]): AnnotationDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -3971,42 +3971,42 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isAsync",
           "kind": "property",
           "signature": "readonly isAsync: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "parameters",
           "kind": "property",
           "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): Optional<ReadonlyBlockStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -4016,7 +4016,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -4024,7 +4024,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -4074,63 +4074,63 @@
           "kind": "method",
           "signature": "getIdentifier(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setIdentifier",
           "kind": "method",
           "signature": "setIdentifier(identifier: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isAsync",
           "kind": "property",
           "signature": "isAsync: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeParameters",
           "kind": "property",
           "signature": "readonly typeParameters: TypeParameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "parameters",
           "kind": "property",
           "signature": "readonly parameters: Parameter[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): Optional<TypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setReturnType",
           "kind": "method",
           "signature": "setReturnType(returnType?: TypeNode): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): Optional<BlockStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setBody",
           "kind": "method",
           "signature": "setBody(body?: BlockStatement): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -4140,7 +4140,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -4148,7 +4148,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyMacroDeclaration",
@@ -4156,7 +4156,7 @@
           "kind": "method",
           "signature": "getIdentifier(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyMacroDeclaration",
@@ -4164,7 +4164,7 @@
           "kind": "property",
           "signature": "readonly isAsync: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyMacroDeclaration",
@@ -4172,7 +4172,7 @@
           "kind": "property",
           "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyMacroDeclaration",
@@ -4180,7 +4180,7 @@
           "kind": "property",
           "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyMacroDeclaration",
@@ -4188,7 +4188,7 @@
           "kind": "method",
           "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyMacroDeclaration",
@@ -4196,7 +4196,7 @@
           "kind": "method",
           "signature": "getBody(): Optional<ReadonlyBlockStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -4204,7 +4204,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -4212,7 +4212,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -4275,7 +4275,7 @@
       "factory": {
         "operation": "MacroDeclaration.create",
         "signature": "export function create(identifier: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[]): MacroDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -4289,7 +4289,7 @@
           "kind": "property",
           "signature": "readonly statements: ReadonlyArray<ReadonlyStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -4299,7 +4299,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -4307,7 +4307,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -4357,7 +4357,7 @@
           "kind": "property",
           "signature": "readonly statements: Statement[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -4367,7 +4367,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -4375,7 +4375,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclareGlobalDeclaration",
@@ -4383,7 +4383,7 @@
           "kind": "property",
           "signature": "readonly statements: ReadonlyArray<ReadonlyStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -4391,7 +4391,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -4399,7 +4399,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -4462,7 +4462,7 @@
       "factory": {
         "operation": "DeclareGlobalDeclaration.create",
         "signature": "export function create(statements?: Statement[]): DeclareGlobalDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -4476,42 +4476,42 @@
           "kind": "method",
           "signature": "getFrom(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTypeOnly",
           "kind": "property",
           "signature": "readonly isTypeOnly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getDefaultImport",
           "kind": "method",
           "signature": "getDefaultImport(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getNamespaceImport",
           "kind": "method",
           "signature": "getNamespaceImport(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "specifiers",
           "kind": "property",
           "signature": "readonly specifiers: ReadonlyArray<ReadonlyImportSpecifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -4521,7 +4521,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -4529,7 +4529,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -4579,63 +4579,63 @@
           "kind": "method",
           "signature": "getFrom(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setFrom",
           "kind": "method",
           "signature": "setFrom(from: String): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTypeOnly",
           "kind": "property",
           "signature": "isTypeOnly: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getDefaultImport",
           "kind": "method",
           "signature": "getDefaultImport(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setDefaultImport",
           "kind": "method",
           "signature": "setDefaultImport(identifier?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getNamespaceImport",
           "kind": "method",
           "signature": "getNamespaceImport(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setNamespaceImport",
           "kind": "method",
           "signature": "setNamespaceImport(identifier?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "specifiers",
           "kind": "property",
           "signature": "readonly specifiers: ImportSpecifier[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: Annotation[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -4645,7 +4645,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -4653,7 +4653,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyImportDeclaration",
@@ -4661,7 +4661,7 @@
           "kind": "method",
           "signature": "getFrom(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyImportDeclaration",
@@ -4669,7 +4669,7 @@
           "kind": "property",
           "signature": "readonly isTypeOnly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyImportDeclaration",
@@ -4677,7 +4677,7 @@
           "kind": "method",
           "signature": "getDefaultImport(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyImportDeclaration",
@@ -4685,7 +4685,7 @@
           "kind": "method",
           "signature": "getNamespaceImport(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyImportDeclaration",
@@ -4693,7 +4693,7 @@
           "kind": "property",
           "signature": "readonly specifiers: ReadonlyArray<ReadonlyImportSpecifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyImportDeclaration",
@@ -4701,7 +4701,7 @@
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -4709,7 +4709,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -4717,7 +4717,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -4780,7 +4780,7 @@
       "factory": {
         "operation": "ImportDeclaration.create",
         "signature": "export function create(from: String, specifiers?: ImportSpecifier[], defaultImport?: Identifier, namespaceImport?: Identifier): ImportDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -4794,21 +4794,21 @@
           "kind": "method",
           "signature": "getImported(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getLocal",
           "kind": "method",
           "signature": "getLocal(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTypeOnly",
           "kind": "property",
           "signature": "readonly isTypeOnly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -4860,35 +4860,35 @@
           "kind": "method",
           "signature": "getImported(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setImported",
           "kind": "method",
           "signature": "setImported(imported: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getLocal",
           "kind": "method",
           "signature": "getLocal(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setLocal",
           "kind": "method",
           "signature": "setLocal(local?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTypeOnly",
           "kind": "property",
           "signature": "isTypeOnly: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -4922,7 +4922,7 @@
           "kind": "method",
           "signature": "getImported(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyImportSpecifier",
@@ -4930,7 +4930,7 @@
           "kind": "method",
           "signature": "getLocal(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyImportSpecifier",
@@ -4938,7 +4938,7 @@
           "kind": "property",
           "signature": "readonly isTypeOnly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Cloneable",
@@ -4977,7 +4977,7 @@
       "factory": {
         "operation": "ImportSpecifier.create",
         "signature": "export function create(imported: Identifier, local?: Identifier, isTypeOnly?: Boolean): ImportSpecifier",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -4991,35 +4991,35 @@
           "kind": "property",
           "signature": "readonly isTypeOnly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isAllExport",
           "kind": "property",
           "signature": "readonly isAllExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getFrom",
           "kind": "method",
           "signature": "getFrom(): Optional<String>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getNamespaceExport",
           "kind": "method",
           "signature": "getNamespaceExport(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "specifiers",
           "kind": "property",
           "signature": "readonly specifiers: ReadonlyArray<ReadonlyExportSpecifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -5029,7 +5029,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -5037,7 +5037,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -5087,49 +5087,49 @@
           "kind": "property",
           "signature": "isTypeOnly: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isAllExport",
           "kind": "property",
           "signature": "isAllExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getFrom",
           "kind": "method",
           "signature": "getFrom(): Optional<String>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setFrom",
           "kind": "method",
           "signature": "setFrom(from?: String): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getNamespaceExport",
           "kind": "method",
           "signature": "getNamespaceExport(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setNamespaceExport",
           "kind": "method",
           "signature": "setNamespaceExport(identifier?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "specifiers",
           "kind": "property",
           "signature": "readonly specifiers: ExportSpecifier[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -5139,7 +5139,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -5147,7 +5147,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyExportDeclaration",
@@ -5155,7 +5155,7 @@
           "kind": "property",
           "signature": "readonly isTypeOnly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyExportDeclaration",
@@ -5163,7 +5163,7 @@
           "kind": "property",
           "signature": "readonly isAllExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyExportDeclaration",
@@ -5171,7 +5171,7 @@
           "kind": "method",
           "signature": "getFrom(): Optional<String>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyExportDeclaration",
@@ -5179,7 +5179,7 @@
           "kind": "method",
           "signature": "getNamespaceExport(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyExportDeclaration",
@@ -5187,7 +5187,7 @@
           "kind": "property",
           "signature": "readonly specifiers: ReadonlyArray<ReadonlyExportSpecifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -5195,7 +5195,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -5203,7 +5203,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -5266,7 +5266,7 @@
       "factory": {
         "operation": "ExportDeclaration.create",
         "signature": "export function create(specifiers?: ExportSpecifier[], isTypeOnly?: Boolean, isAllExport?: Boolean, from?: String, namespaceExport?: Identifier): ExportDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -5280,21 +5280,21 @@
           "kind": "method",
           "signature": "getLocal(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExported",
           "kind": "method",
           "signature": "getExported(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTypeOnly",
           "kind": "property",
           "signature": "readonly isTypeOnly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -5346,35 +5346,35 @@
           "kind": "method",
           "signature": "getLocal(): Identifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setLocal",
           "kind": "method",
           "signature": "setLocal(local: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getExported",
           "kind": "method",
           "signature": "getExported(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExported",
           "kind": "method",
           "signature": "setExported(exported?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isTypeOnly",
           "kind": "property",
           "signature": "isTypeOnly: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -5408,7 +5408,7 @@
           "kind": "method",
           "signature": "getLocal(): ReadonlyIdentifier",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyExportSpecifier",
@@ -5416,7 +5416,7 @@
           "kind": "method",
           "signature": "getExported(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyExportSpecifier",
@@ -5424,7 +5424,7 @@
           "kind": "property",
           "signature": "readonly isTypeOnly: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Cloneable",
@@ -5463,7 +5463,7 @@
       "factory": {
         "operation": "ExportSpecifier.create",
         "signature": "export function create(local: Identifier, exported?: Identifier, isTypeOnly?: Boolean): ExportSpecifier",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -5477,7 +5477,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -5487,7 +5487,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -5495,7 +5495,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -5545,14 +5545,14 @@
           "kind": "method",
           "signature": "getExpression(): Expression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setExpression",
           "kind": "method",
           "signature": "setExpression(expression: Expression): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -5562,7 +5562,7 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Declaration",
@@ -5570,7 +5570,7 @@
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyExportDefaultDeclaration",
@@ -5578,7 +5578,7 @@
           "kind": "method",
           "signature": "getExpression(): ReadonlyExpression",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -5586,7 +5586,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -5594,7 +5594,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -5657,7 +5657,7 @@
       "factory": {
         "operation": "ExportDefaultDeclaration.create",
         "signature": "export function create(expression: Expression): ExportDefaultDeclaration",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -23148,77 +23148,77 @@
     {
       "operation": "ClassDeclaration.create",
       "signature": "export function create(identifier: Identifier, members?: ClassMember[], typeParameters?: TypeParameter[], annotations?: Annotation[]): ClassDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "InterfaceDeclaration.create",
       "signature": "export function create(identifier: Identifier, members?: InterfaceMember[], typeParameters?: TypeParameter[], annotations?: Annotation[]): InterfaceDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "EnumDeclaration.create",
       "signature": "export function create(identifier: Identifier, members?: EnumMember[], typeParameters?: TypeParameter[], annotations?: Annotation[]): EnumDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "EnumMember.create",
       "signature": "export function create(identifier: Identifier, parameters?: Parameter[], initializer?: Expression): EnumMember",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "TypeDeclaration.create",
       "signature": "export function create(identifier: Identifier, body: BlockStatement, bound?: TypeNode): TypeDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "FunctionDeclaration.create",
       "signature": "export function create(identifier?: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[]): FunctionDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "NamespaceDeclaration.create",
       "signature": "export function create(identifier: Identifier, statements?: Statement[]): NamespaceDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "AnnotationDeclaration.create",
       "signature": "export function create(identifier: Identifier, parameters?: Parameter[], annotations?: Annotation[]): AnnotationDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "MacroDeclaration.create",
       "signature": "export function create(identifier: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[]): MacroDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "DeclareGlobalDeclaration.create",
       "signature": "export function create(statements?: Statement[]): DeclareGlobalDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ImportDeclaration.create",
       "signature": "export function create(from: String, specifiers?: ImportSpecifier[], defaultImport?: Identifier, namespaceImport?: Identifier): ImportDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ImportSpecifier.create",
       "signature": "export function create(imported: Identifier, local?: Identifier, isTypeOnly?: Boolean): ImportSpecifier",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ExportDeclaration.create",
       "signature": "export function create(specifiers?: ExportSpecifier[], isTypeOnly?: Boolean, isAllExport?: Boolean, from?: String, namespaceExport?: Identifier): ExportDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ExportSpecifier.create",
       "signature": "export function create(local: Identifier, exported?: Identifier, isTypeOnly?: Boolean): ExportSpecifier",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ExportDefaultDeclaration.create",
       "signature": "export function create(expression: Expression): ExportDefaultDeclaration",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ClassFieldDeclaration.create",
@@ -23636,15 +23636,15 @@
     "runtimeKinds": 130,
     "readonlyInterfaces": 114,
     "factories": 103,
-    "implementedFactories": 88,
-    "unsupportedFactories": 15,
+    "implementedFactories": 103,
+    "unsupportedFactories": 0,
     "enums": 9,
     "implementedEnums": 9,
     "functions": 1,
     "implementedFunctions": 1,
     "directMemberRows": 833,
-    "implementedDirectMemberRows": 644,
+    "implementedDirectMemberRows": 792,
     "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1487
+    "implementedInheritedMemberRows": 1620
   }
 }

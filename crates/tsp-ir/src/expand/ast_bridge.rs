@@ -19,6 +19,15 @@ pub(crate) struct TargetNode<'a> {
     pub kind: Kind,
     pub span: Span,
     function_identifier: Option<&'a Ident>,
+    syntax: TargetSyntax<'a>,
+}
+
+enum TargetSyntax<'a> {
+    None,
+    Declaration(&'a Declaration),
+    Import(&'a ImportDeclaration),
+    Export(&'a ExportDeclaration),
+    ExportDefault(&'a ExportDefaultDeclaration),
 }
 
 impl<'a> TargetNode<'a> {
@@ -28,6 +37,7 @@ impl<'a> TargetNode<'a> {
             kind,
             span,
             function_identifier: None,
+            syntax: TargetSyntax::None,
         }
     }
 }
@@ -54,27 +64,33 @@ pub(crate) fn statement_target(statement: &Statement) -> TargetNode<'_> {
 }
 
 pub(crate) fn import_target(declaration: &ImportDeclaration) -> TargetNode<'_> {
-    TargetNode::new(
-        &declaration.annotations,
-        Kind::ImportDeclaration,
-        declaration.span,
-    )
+    TargetNode {
+        annotations: &declaration.annotations,
+        kind: Kind::ImportDeclaration,
+        span: declaration.span,
+        function_identifier: None,
+        syntax: TargetSyntax::Import(declaration),
+    }
 }
 
 pub(crate) fn export_target(declaration: &ExportDeclaration) -> TargetNode<'_> {
-    TargetNode::new(
-        &declaration.annotations,
-        Kind::ExportDeclaration,
-        declaration.span,
-    )
+    TargetNode {
+        annotations: &declaration.annotations,
+        kind: Kind::ExportDeclaration,
+        span: declaration.span,
+        function_identifier: None,
+        syntax: TargetSyntax::Export(declaration),
+    }
 }
 
 pub(crate) fn export_default_target(declaration: &ExportDefaultDeclaration) -> TargetNode<'_> {
-    TargetNode::new(
-        &declaration.annotations,
-        Kind::ExportDefaultDeclaration,
-        declaration.span,
-    )
+    TargetNode {
+        annotations: &declaration.annotations,
+        kind: Kind::ExportDefaultDeclaration,
+        span: declaration.span,
+        function_identifier: None,
+        syntax: TargetSyntax::ExportDefault(declaration),
+    }
 }
 
 pub(crate) fn interface_member_target(member: &InterfaceMember) -> TargetNode<'_> {
@@ -124,12 +140,13 @@ pub(crate) fn class_member_target(member: &ClassMember) -> Option<TargetNode<'_>
 }
 
 fn declaration_target(declaration: &Declaration) -> TargetNode<'_> {
-    match declaration {
+    let mut target = match declaration {
         Declaration::Function(decl) => TargetNode {
             kind: Kind::FunctionDeclaration,
             span: decl.span,
             annotations: &decl.annotations,
             function_identifier: decl.name.as_ref(),
+            syntax: TargetSyntax::None,
         },
         Declaration::Class(decl) => {
             TargetNode::new(&decl.annotations, Kind::ClassDeclaration, decl.span)
@@ -155,7 +172,9 @@ fn declaration_target(declaration: &Declaration) -> TargetNode<'_> {
         Declaration::DeclareGlobal(decl) => {
             TargetNode::new(&[], Kind::DeclareGlobalDeclaration, decl.span)
         }
-    }
+    };
+    target.syntax = TargetSyntax::Declaration(declaration);
+    target
 }
 
 /// Builds the runtime target. The source slice may include pending macro
@@ -170,13 +189,48 @@ pub(crate) fn build_target_value(
     let start = (text_start as usize).min(source.text().len());
     let end = (text_end as usize).min(source.text().len()).max(start);
     let text = source.text().get(start..end).unwrap_or_default();
-    let mut node = AstNode::bridged_in_module(
-        target.kind,
-        text.to_owned(),
-        target.span,
-        source,
-        Some(module),
-    );
+    let mut node = match target.syntax {
+        TargetSyntax::Declaration(declaration) => crate::macro_ast::bridge_declaration(
+            declaration,
+            text.to_owned(),
+            target.span,
+            source,
+            Some(module),
+            start,
+        )
+        .unwrap_or_else(|| {
+            AstNode::bridged_in_module(
+                target.kind,
+                text.to_owned(),
+                target.span,
+                source,
+                Some(module),
+            )
+        }),
+        TargetSyntax::Import(declaration) => crate::macro_ast::bridge_import(
+            declaration,
+            text.to_owned(),
+            source,
+            Some(module),
+            start,
+        ),
+        TargetSyntax::Export(declaration) => {
+            crate::macro_ast::bridge_export(declaration, text.to_owned(), source, Some(module))
+        }
+        TargetSyntax::ExportDefault(declaration) => crate::macro_ast::bridge_export_default(
+            declaration,
+            text.to_owned(),
+            source,
+            Some(module),
+        ),
+        TargetSyntax::None => AstNode::bridged_in_module(
+            target.kind,
+            text.to_owned(),
+            target.span,
+            source,
+            Some(module),
+        ),
+    };
     if target.kind == Kind::FunctionDeclaration {
         if let Some(name) = target.function_identifier {
             let name_start = name.span.start as usize;
