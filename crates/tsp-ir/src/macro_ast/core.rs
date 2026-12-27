@@ -8,7 +8,8 @@ use tsp_diagnostics::{SourceFile, Span};
 
 use super::member_contract::{member_kind, Member};
 use super::nodes::{
-    self, diagnostic::DiagnosticData, literal::LiteralData, source_position::SourcePositionData,
+    self, diagnostic::DiagnosticData, literal::LiteralData, source_file::SourceFileData,
+    source_position::SourcePositionData,
 };
 use super::{dispatch, AstError, AstNodeKind, RuntimeValue, ValueResult};
 
@@ -96,6 +97,7 @@ pub(super) enum NodeState {
     Identifier(String),
     Diagnostic(DiagnosticData),
     SourcePosition(SourcePositionData),
+    SourceFile(SourceFileData),
     Literal(LiteralData),
     FunctionDeclaration(FunctionIdentifier),
     Quote(RenderedText),
@@ -184,6 +186,7 @@ impl AstNode {
                 text
             }
             NodeState::Quote(fragment) => fragment.text.clone(),
+            NodeState::SourceFile(data) => data.source().text().to_owned(),
             _ => self.text.clone(),
         }
     }

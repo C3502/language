@@ -271,7 +271,7 @@ fn declared_ast_enum_values_dispatch_or_trap_by_name() {
 }
 
 #[test]
-fn unimplemented_factory_and_context_methods_report_named_expansion_errors() {
+fn unimplemented_factory_and_type_checker_report_named_expansion_errors() {
     for (expression, operation) in [
         (
             "ClassDeclaration.create(Identifier.create(\"Example\"))",
@@ -280,10 +280,6 @@ fn unimplemented_factory_and_context_methods_report_named_expansion_errors() {
         (
             "useMacroContext().getTypeChecker()",
             "MacroContext.getTypeChecker",
-        ),
-        (
-            "useMacroContext().getSourceFile()",
-            "MacroContext.getSourceFile",
         ),
     ] {
         let source = format!(
@@ -309,4 +305,29 @@ function target(): Int {{ return 0 }}
             expanded.all_diagnostics()
         );
     }
+}
+
+#[test]
+fn macro_context_get_source_file_returns_the_active_source() {
+    let source = r#"
+import { Diagnostic, DiagnosticSeverity, Node, useMacroContext } from "std/ast"
+macro probe(fn: Node): Node {
+  const file = useMacroContext().getSourceFile()
+  useMacroContext().report(
+    Diagnostic.create(file.getSourcePath(), DiagnosticSeverity.Info, "SF")
+  )
+  return fn
+}
+@probe
+function target(): Int { return 0 }
+"#;
+    let model = SemanticModel::analyze_file("/contract-source.tsp", source);
+    assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());
+    let expanded = expand_model(&model);
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    let [diagnostic] = expanded.diagnostics.as_slice() else {
+        panic!("{:#?}", expanded.all_diagnostics());
+    };
+    assert_eq!(diagnostic.code.as_deref(), Some("SF"));
+    assert_eq!(diagnostic.message, "/contract-source.tsp");
 }

@@ -370,6 +370,60 @@ function main(): Int {
 }
 
 #[test]
+fn macro_context_source_file_is_a_stable_snapshot_and_can_splice_a_statement() {
+    let source = r#"
+import { Node, useMacroContext } from "std/ast"
+
+macro copyMarker(fn: Node): Node {
+  const context = useMacroContext()
+  const file = context.getSourceFile()
+  const statements = file.statements
+  const marker = statements[4]
+  if (
+    file.getSourcePath() !== "/macro-source-file.tsp" ||
+    file.getSourceText() !== file.clone().toString() ||
+    statements.length !== 6 ||
+    marker.toString() !== "marker()"
+  ) {
+    return fn
+  }
+  return marker
+}
+
+@copyMarker
+function placeholder(): void {}
+function marker(): Int { return 40 }
+marker()
+function main(): Int { return 2 }
+"#;
+    let expanded = expand_file_with_target("/macro-source-file.tsp", source, HOST);
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    assert!(
+        !entry_source(&expanded).contains("@copyMarker"),
+        "{}",
+        entry_source(&expanded)
+    );
+    let entry = expanded
+        .model
+        .modules()
+        .module(expanded.model.modules().entry);
+    let marker_expressions = entry
+        .ast
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                tsp_syntax::ast::ModuleItem::Statement(statement)
+                    if matches!(statement.kind, tsp_syntax::ast::StmtKind::Expr { .. })
+            )
+        })
+        .count();
+    assert_eq!(marker_expressions, 2);
+    expect_main_int(&expanded, 2);
+}
+
+#[test]
 fn infinite_macro_recursion_hits_depth_limit() {
     let expanded = expand(
         r#"

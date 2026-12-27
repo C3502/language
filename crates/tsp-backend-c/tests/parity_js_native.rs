@@ -1751,6 +1751,47 @@ main()
     assert_eq!(linux.stdout, "2\n");
 }
 
+#[test]
+fn macro_context_source_file_codegen_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { FunctionDeclaration, Node, useMacroContext } from "std/ast"
+
+macro sourceSummary(fn: FunctionDeclaration): Node {
+  const file = useMacroContext().getSourceFile()
+  const statements = file.statements
+  const position = file.getSourcePosition()
+  const prefix = "function "
+  const name = fn.getIdentifier()?.getName() ?? ""
+  if (
+    file.getSourcePath() === "" ||
+    file.getSourceText() !== file.clone().toString() ||
+    statements.length === 0 ||
+    statements[0].toString() === "" ||
+    position === undefined
+  ) {
+    return fn
+  }
+  const summary = file.getSourceText().length + statements.length + position.getEnd()
+  return quote { ${prefix}${name}Value(): Int { return ${summary} } }
+}
+
+@sourceSummary
+function seed(): Int { return 0 }
+
+function main(): void {
+  Console.info(seedValue().toString())
+}
+
+main()
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    let output = run_js_native_parity(&model, "macro-source-file");
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(output.stderr.is_empty(), "{}", output.stderr);
+    assert!(!output.stdout.trim().is_empty());
+}
+
 // ----------------------------------------------------------------------
 // P0 parity regressions
 // ----------------------------------------------------------------------

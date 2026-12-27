@@ -33,7 +33,14 @@ IMPLEMENTED_MEMBERS = {
     "Diagnostic": {f"{verb}{field}" for verb in ("get", "set")
                    for field in ("Message", "Severity", "Code", "Node")},
     "SourcePosition": {"getStart", "getEnd", "getLine", "getColumn"},
-    "MacroContext": {"getPlatformTarget", "getArchitectureTarget", "report"},
+    "ReadonlySourceFile": {"getSourcePath", "getSourceText", "statements"},
+    "SourceFile": {"getSourcePath", "getSourceText", "statements"},
+    "MacroContext": {
+        "getSourceFile",
+        "getPlatformTarget",
+        "getArchitectureTarget",
+        "report",
+    },
 }
 IMPLEMENTED_FACTORIES = {
     "Identifier",

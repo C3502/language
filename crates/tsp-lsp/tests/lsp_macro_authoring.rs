@@ -272,6 +272,23 @@ function ordinary(): void {
 }
 
 #[test]
+fn source_file_members_resolve_after_get_source_file() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-source-file.tsp";
+    let text = r#"import { Node, useMacroContext } from "std/ast"
+macro inspect(node: Node): Node {
+  const file = useMacroContext().getSourceFile()
+  const path = file.getSourcePath()
+  const source = file.getSourceText()
+  const statements = file.statements
+  const first = statements[0].toString()
+  return node
+}
+"#;
+    clean_open(&mut server, uri, text);
+}
+
+#[test]
 fn uninvoked_raw_quotes_check_local_and_enclosing_receivers() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/quote-preview.tsp";

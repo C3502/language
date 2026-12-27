@@ -8,6 +8,7 @@ use super::super::core::NodeState;
 use super::super::{
     check_arity, has_context_method, AstError, NodeOperations, RuntimeValue, ValueResult,
 };
+use super::source_file;
 use crate::MacroHost;
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations::UNSUPPORTED;
@@ -22,6 +23,16 @@ pub(crate) fn invoke_host(
     }
     let operation = format!("MacroContext.{member}");
     match member {
+        "getSourceFile" => {
+            check_arity(&operation, args, 0, 0)?;
+            let snapshot = host.source_file().ok_or_else(|| {
+                AstError::invalid(
+                    &operation,
+                    "source file snapshot is unavailable in this macro host",
+                )
+            })?;
+            Ok(source_file::value(snapshot))
+        }
         "getPlatformTarget" => {
             check_arity(&operation, args, 0, 0)?;
             Ok(RuntimeValue::Int(host.platform_target()))
@@ -55,5 +66,25 @@ pub(crate) fn invoke_host(
             Ok(RuntimeValue::Undefined)
         }
         _ => Err(AstError::unsupported(operation)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tsp_diagnostics::{SourceId, Span};
+    use tsp_sema::CompilationTarget;
+
+    use super::*;
+
+    #[test]
+    fn get_source_file_rejects_arguments_before_checking_host_state() {
+        let mut host = MacroHost::new(CompilationTarget::host(), Span::new(SourceId(0), 0, 0));
+        assert_eq!(
+            invoke_host(&mut host, "getSourceFile", &[RuntimeValue::Int(1)]),
+            Err(AstError::invalid(
+                "MacroContext.getSourceFile",
+                "expected 0 argument(s), got 1",
+            ))
+        );
     }
 }

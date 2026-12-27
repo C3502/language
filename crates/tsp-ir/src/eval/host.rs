@@ -4,8 +4,36 @@
 //! Output: macro context target queries and reported diagnostics attached to
 //! the evaluation that produced them.
 
+use std::sync::Arc;
+
 use tsp_diagnostics::{Diagnostic, Span};
 use tsp_sema::{ArchitectureTarget, CompilationTarget, PlatformTarget};
+use tsp_syntax::ast::SourceFile as SyntaxSourceFile;
+
+/// Immutable source snapshot captured from the module being expanded.
+#[derive(Clone, Debug)]
+pub(crate) struct SourceFileSnapshot {
+    source: tsp_diagnostics::SourceFile,
+    syntax: Arc<SyntaxSourceFile>,
+}
+
+impl SourceFileSnapshot {
+    pub(crate) fn new(source: tsp_diagnostics::SourceFile, syntax: Arc<SyntaxSourceFile>) -> Self {
+        Self { source, syntax }
+    }
+
+    pub(crate) fn source(&self) -> &tsp_diagnostics::SourceFile {
+        &self.source
+    }
+
+    pub(crate) fn syntax(&self) -> &SyntaxSourceFile {
+        &self.syntax
+    }
+
+    pub(crate) fn root_span(&self) -> Span {
+        self.syntax.span
+    }
+}
 
 /// Host state available to a macro expansion running on the unified evaluator.
 pub struct MacroHost {
@@ -15,6 +43,8 @@ pub struct MacroHost {
     pub call_span: Span,
     /// Diagnostics reported through `MacroContext.report()`.
     pub diagnostics: Vec<Diagnostic>,
+    /// Source file captured for `MacroContext.getSourceFile()`.
+    pub(crate) source_file: Option<Arc<SourceFileSnapshot>>,
 }
 
 impl MacroHost {
@@ -24,7 +54,19 @@ impl MacroHost {
             target,
             call_span,
             diagnostics: Vec::new(),
+            source_file: None,
         }
+    }
+
+    /// Attaches the immutable source snapshot for one expansion.
+    pub(crate) fn with_source_file(mut self, source_file: SourceFileSnapshot) -> Self {
+        self.source_file = Some(Arc::new(source_file));
+        self
+    }
+
+    /// Returns the active source snapshot, when this host was built by expansion.
+    pub(crate) fn source_file(&self) -> Option<Arc<SourceFileSnapshot>> {
+        self.source_file.clone()
     }
 
     /// Records one diagnostic reported by the macro body.

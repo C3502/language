@@ -21,7 +21,7 @@ use super::ast_bridge::{
     interface_member_target, render_macro_result_info, statement_target, TargetNode,
 };
 use crate::eval::exec::Evaluator;
-use crate::eval::host::MacroHost;
+use crate::eval::host::{MacroHost, SourceFileSnapshot};
 use crate::lower::Lowerer;
 use crate::macro_ast::{AstFactoryContext, AstNodeKind as Kind, RenderedText};
 use crate::RuntimeValue;
@@ -459,8 +459,15 @@ pub(crate) fn evaluate_invocations(
             continue;
         };
 
+        let loaded = model.modules().module(invocation.module);
+        let source_file = SourceFileSnapshot::new(
+            model.sources().get(loaded.source_id).clone(),
+            loaded.ast.clone(),
+        );
         let mut evaluator = Evaluator::new(&program);
-        evaluator.set_macro_host(Some(MacroHost::new(target, invocation.annotation_span)));
+        evaluator.set_macro_host(Some(
+            MacroHost::new(target, invocation.annotation_span).with_source_file(source_file),
+        ));
         evaluator.set_ast_factory_context(AstFactoryContext::for_expansion(
             u64::from(invocation.annotation_span.start),
             Rc::clone(&reserved_names),

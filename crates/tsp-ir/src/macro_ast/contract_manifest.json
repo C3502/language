@@ -158,21 +158,21 @@
           "kind": "method",
           "signature": "getSourcePath(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getSourceText",
           "kind": "method",
           "signature": "getSourceText(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "statements",
           "kind": "property",
           "signature": "readonly statements: ReadonlyArray<ReadonlyStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -224,21 +224,21 @@
           "kind": "method",
           "signature": "getSourcePath(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getSourceText",
           "kind": "method",
           "signature": "getSourceText(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "statements",
           "kind": "property",
           "signature": "readonly statements: Statement[]",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -272,7 +272,7 @@
           "kind": "method",
           "signature": "getSourcePath(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlySourceFile",
@@ -280,7 +280,7 @@
           "kind": "method",
           "signature": "getSourceText(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlySourceFile",
@@ -288,7 +288,7 @@
           "kind": "property",
           "signature": "readonly statements: ReadonlyArray<ReadonlyStatement>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Cloneable",
@@ -21986,7 +21986,7 @@
           "kind": "method",
           "signature": "getSourceFile(): SourceFile",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getPlatformTarget",
@@ -23643,8 +23643,8 @@
     "functions": 1,
     "implementedFunctions": 1,
     "directMemberRows": 833,
-    "implementedDirectMemberRows": 39,
+    "implementedDirectMemberRows": 46,
     "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1254
+    "implementedInheritedMemberRows": 1257
   }
 }
