@@ -155,11 +155,25 @@ const __tsp_math = {
     const low = __tsp_i64(minimum);
     const high = __tsp_i64(maximum);
     if (low > high) __tsp_trap("random minimum is greater than maximum");
-    const range = high - low + 1n;
-    const sample = BigInt(Math.floor(Math.random() * 9007199254740992));
-    return low + (sample % range);
+    const span = high - low;
+    const full = (1n << 64n) - 1n;
+    if (span === full) return BigInt.asIntN(64, __tsp_random_u64());
+    const bound = span + 1n;
+    const modulus = 1n << 64n;
+    const threshold = (modulus - bound) % bound;
+    let sample;
+    do {
+      sample = __tsp_random_u64();
+    } while (sample < threshold);
+    return __tsp_i64(low + (sample % bound));
   },
 };
+
+function __tsp_random_u64() {
+  const high = Math.floor(Math.random() * 0x100000000);
+  const low = Math.floor(Math.random() * 0x100000000);
+  return (BigInt(high) << 32n) | BigInt(low);
+}
 
 
 Object.assign(__tsp_std, __tsp_math);

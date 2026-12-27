@@ -43,9 +43,7 @@ __tsp_promise_namespace.SettledResult = Object.freeze({
         }
       } catch (error) {
         if (!completed && iterator && typeof iterator.dispose === "function") {
-          try {
-            iterator.dispose();
-          } catch {}
+          iterator.dispose();
         }
         throw error;
       }
@@ -54,8 +52,22 @@ __tsp_promise_namespace.SettledResult = Object.freeze({
     return Array.from(values);
   }
 
+  function __tsp_collect_or_reject(values) {
+    try {
+      return { items: __tsp_collect_iterable(values) };
+    } catch (error) {
+      // Traps are interpreter aborts and must not become recoverable Promise
+      // rejections. Ordinary TSP exceptions, including iterator/next/return
+      // failures, are specified to produce an already-rejected Promise.
+      if (error && error.__tsp_trap) throw error;
+      return { rejection: __tsp_native_promise.reject(error) };
+    }
+  }
+
   __tsp_promise_namespace.all = function all(values, mode) {
-    const items = __tsp_collect_iterable(values);
+    const collected = __tsp_collect_or_reject(values);
+    if (collected.rejection) return collected.rejection;
+    const items = collected.items;
     if (mode === undefined || mode === null) return __tsp_native_promise.all(items);
     const modeValue = typeof mode === "bigint" ? mode : (mode && typeof mode === "object" ? mode.tag : 0);
     if (modeValue !== 1) return __tsp_native_promise.all(items);
@@ -67,22 +79,36 @@ __tsp_promise_namespace.SettledResult = Object.freeze({
     ));
   };
   __tsp_promise_namespace.race = function race(values) {
-    return __tsp_native_promise.race(__tsp_collect_iterable(values));
+    const collected = __tsp_collect_or_reject(values);
+    return collected.rejection || __tsp_native_promise.race(collected.items);
   };
   __tsp_promise_namespace.any = function any(values) {
-    const items = __tsp_collect_iterable(values);
+    const collected = __tsp_collect_or_reject(values);
+    if (collected.rejection) return collected.rejection;
+    const items = collected.items;
     if (typeof __tsp_native_promise.any === "function") {
       return __tsp_native_promise.any(items);
     }
+    const aggregate_error = (errors) => {
+      if (typeof AggregateError === "function") {
+        return new AggregateError(errors, "All promises were rejected");
+      }
+      const error = new Error("All promises were rejected");
+      error.name = "AggregateError";
+      error.errors = errors;
+      return error;
+    };
     return new __tsp_native_promise((resolve, reject) => {
       if (items.length === 0) {
-        reject(new Error("AggregateError: all promises were rejected"));
+        reject(aggregate_error([]));
         return;
       }
       let remaining = items.length;
-      items.forEach((value) => __tsp_native_promise.resolve(value).then(resolve, () => {
+      const errors = new Array(items.length);
+      items.forEach((value, index) => __tsp_native_promise.resolve(value).then(resolve, (reason) => {
+        errors[index] = reason;
         remaining -= 1;
-        if (remaining === 0) reject(new Error("AggregateError: all promises were rejected"));
+        if (remaining === 0) reject(aggregate_error(errors));
       }));
     });
   };

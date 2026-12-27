@@ -140,16 +140,61 @@ function __tsp_string_member(value, key) {
   }
   if (key === "concat") return (...items) => value + items.map(__tsp_str).join("");
   if (key === "split") {
-    return (separator, limit) => value.split(separator, __tsp_optional_int(limit, "limit"));
+    return (separator, limit) => {
+      let hostLimit;
+      if (limit !== undefined && limit !== null) {
+        const logicalLimit = __tsp_i64(limit);
+        if (logicalLimit === 0n) return [];
+        // Native treats negative limits as unlimited.  A positive limit above
+        // Uint32Max is also effectively unlimited for any JS string, and must
+        // not be passed through ToUint32 (which would wrap 2^32 to zero).
+        hostLimit = logicalLimit < 0n || logicalLimit > 0xffffffffn
+          ? undefined
+          : Number(logicalLimit);
+      }
+      if (separator instanceof RegExp) {
+        const clone = new RegExp(separator.source, separator.flags);
+        clone.lastIndex = 0;
+        return value.split(clone, hostLimit);
+      }
+      return value.split(separator, hostLimit);
+    };
   }
   if (key === "match") {
     return (pattern) => {
-      const result = value.match(pattern);
+      if (!(pattern instanceof RegExp)) {
+        const result = value.match(pattern);
+        return result === null ? undefined : __tsp_regexp_match(result);
+      }
+      const logical = __tsp_regexp_last_index(pattern);
+      let result;
+      if (pattern.global) {
+        const clone = new RegExp(pattern.source, pattern.flags);
+        clone.lastIndex = 0;
+        result = value.match(clone);
+        __tsp_regexp_set_last_index(pattern, 0n);
+      } else if (pattern.sticky) {
+        if (logical < 0n || logical > BigInt(value.length)) {
+          __tsp_regexp_set_last_index(pattern, 0n);
+          return undefined;
+        }
+        const clone = new RegExp(pattern.source, pattern.flags);
+        clone.lastIndex = Number(logical);
+        result = value.match(clone);
+        __tsp_regexp_set_last_index(pattern, result === null ? 0n : BigInt(clone.lastIndex));
+      } else {
+        const clone = new RegExp(pattern.source, pattern.flags);
+        clone.lastIndex = 0;
+        result = value.match(clone);
+      }
       return result === null ? undefined : __tsp_regexp_match(result);
     };
   }
   if (key === "matchAll") {
     return (pattern) => {
+      if (pattern instanceof RegExp && !pattern.global) {
+        __tsp_trap("String.matchAll expects a global RegExp");
+      }
       if (pattern instanceof RegExp && pattern.global) {
         const logical = __tsp_regexp_last_index(pattern);
         const start = logical < 0n ? 0n : logical;
@@ -170,18 +215,41 @@ function __tsp_string_member(value, key) {
       return __tsp_wrap_iterator(value.matchAll(pattern), __tsp_regexp_match);
     };
   }
-  if (key === "search") return (pattern) => BigInt(value.search(pattern));
+  if (key === "search") {
+    return (pattern) => {
+      if (!(pattern instanceof RegExp)) return BigInt(value.search(pattern));
+      // String.search must preserve the TSP logical cursor and must never
+      // expose the regexp's stale physical lastIndex to the host.
+      const clone = new RegExp(pattern.source, pattern.flags);
+      clone.lastIndex = 0;
+      return BigInt(value.search(clone));
+    };
+  }
   if (key === "normalize") return (form) => value.normalize(form);
   if (key === "toString") return () => value;
   if (key === "replace" || key === "replaceAll") {
     return (search, replacement) => {
-      if (!(search instanceof RegExp)) return value[key](search, replacement);
+      if (!(search instanceof RegExp)) {
+        if (typeof replacement !== "function") return value[key](search, replacement);
+        const literalReplacer = (match, offset, input) =>
+          replacement(match, BigInt(offset), input);
+        return value[key](search, literalReplacer);
+      }
       const global = search.global;
       const sticky = search.sticky;
+      if (key === "replaceAll" && !global) {
+        __tsp_trap("String.replaceAll expects a global RegExp");
+      }
       if (global) {
         __tsp_regexp_set_last_index(search, 0n);
+        search.lastIndex = 0;
       } else if (sticky) {
-        search.lastIndex = Number(__tsp_regexp_last_index(search));
+        const logical = __tsp_regexp_last_index(search);
+        if (logical < 0n || logical > BigInt(value.length)) {
+          __tsp_regexp_set_last_index(search, 0n);
+          return value;
+        }
+        search.lastIndex = Number(logical);
       }
       let called = false;
       const replacer = typeof replacement !== "function" ? replacement : (...args) => {

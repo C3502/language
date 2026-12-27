@@ -42,7 +42,7 @@ pub(crate) fn run_file(
 /// the atomic store runs on the main thread, so temporary directory cleanup
 /// can use the normal RAII `Drop` implementation.
 #[cfg(unix)]
-mod interrupts {
+pub(crate) mod interrupts {
     use std::os::raw::c_int;
     use std::sync::{
         atomic::{AtomicBool, AtomicI32, Ordering},
@@ -67,13 +67,13 @@ mod interrupts {
         }
     }
 
-    pub(super) struct SignalGuard {
+    pub(crate) struct SignalGuard {
         previous_int: Option<usize>,
         previous_term: Option<usize>,
     }
 
     impl SignalGuard {
-        pub(super) fn install() -> Self {
+        pub(crate) fn install() -> Self {
             INTERRUPTED.store(0, Ordering::SeqCst);
             FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))
                 .store(false, Ordering::SeqCst);
@@ -89,14 +89,14 @@ mod interrupts {
             }
         }
 
-        pub(super) fn pending(&self) -> Option<i32> {
+        pub(crate) fn pending(&self) -> Option<i32> {
             match INTERRUPTED.load(Ordering::SeqCst) {
                 0 => None,
                 signum => Some(signum),
             }
         }
 
-        pub(super) fn flag(&self) -> Option<Arc<AtomicBool>> {
+        pub(crate) fn flag(&self) -> Option<Arc<AtomicBool>> {
             FLAG.get().cloned()
         }
     }
@@ -118,7 +118,7 @@ mod interrupts {
 }
 
 #[cfg(windows)]
-mod interrupts {
+pub(crate) mod interrupts {
     use std::sync::{
         atomic::{AtomicBool, AtomicI32, Ordering},
         Arc, OnceLock,
@@ -160,12 +160,12 @@ mod interrupts {
         }
     }
 
-    pub(super) struct SignalGuard {
+    pub(crate) struct SignalGuard {
         installed: bool,
     }
 
     impl SignalGuard {
-        pub(super) fn install() -> Self {
+        pub(crate) fn install() -> Self {
             INTERRUPTED.store(0, Ordering::SeqCst);
             FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))
                 .store(false, Ordering::SeqCst);
@@ -175,14 +175,14 @@ mod interrupts {
             Self { installed }
         }
 
-        pub(super) fn pending(&self) -> Option<i32> {
+        pub(crate) fn pending(&self) -> Option<i32> {
             match INTERRUPTED.load(Ordering::SeqCst) {
                 0 => None,
                 signum => Some(signum),
             }
         }
 
-        pub(super) fn flag(&self) -> Option<Arc<AtomicBool>> {
+        pub(crate) fn flag(&self) -> Option<Arc<AtomicBool>> {
             FLAG.get().cloned()
         }
     }
@@ -200,21 +200,21 @@ mod interrupts {
 }
 
 #[cfg(not(any(unix, windows)))]
-mod interrupts {
+pub(crate) mod interrupts {
     use std::sync::{atomic::AtomicBool, Arc};
 
-    pub(super) struct SignalGuard;
+    pub(crate) struct SignalGuard;
 
     impl SignalGuard {
-        pub(super) fn install() -> Self {
+        pub(crate) fn install() -> Self {
             Self
         }
 
-        pub(super) fn pending(&self) -> Option<i32> {
+        pub(crate) fn pending(&self) -> Option<i32> {
             None
         }
 
-        pub(super) fn flag(&self) -> Option<Arc<AtomicBool>> {
+        pub(crate) fn flag(&self) -> Option<Arc<AtomicBool>> {
             None
         }
     }

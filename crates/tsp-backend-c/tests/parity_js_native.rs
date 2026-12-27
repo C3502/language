@@ -4716,3 +4716,176 @@ Console.info(A.svalue.toString() + ":" + B.readOwnS().toString())
     );
     assert_eq!(stdout, "22\n11\n8\n3:4\n");
 }
+
+#[test]
+fn round7_w3_js_native_regexp_string_promise_math_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { random } from "std/math"
+import { AbortSignal, Promise } from "std/async"
+import { Array, Generator } from "std/collections"
+
+function* broken(): Generator<Int> {
+  yield 1
+  AbortSignal.abort(Error("iterator broke")).throwIfAborted()
+}
+
+async function main(): Promise<void, Error> {
+  Console.info(RegExp.escape("a.b+c"))
+  Console.info(RegExp.escape("-"))
+  Console.info(RegExp.escape(" " + String.fromCharCode(0x0a) +
+    String.fromCharCode(0xd800) + "😀"))
+  const escaped = "[" + RegExp.escape("-") + "a]"
+  Console.info((await RegExp.parse(escaped, "v")).test("-").toString())
+
+  const global = /a/g
+  global.lastIndex = 1
+  const textA: String = "aba"
+  Console.info((textA.match(global) == undefined).toString())
+  Console.info(global.lastIndex.toString())
+  const sticky = /a/y
+  sticky.lastIndex = 1
+  const textB: String = "ba"
+  Console.info((textB.match(sticky) == undefined).toString())
+  Console.info(sticky.lastIndex.toString())
+  sticky.lastIndex = Int.getMaxValue()
+  Console.info((textB.match(sticky) == undefined).toString() + ":" + sticky.lastIndex.toString())
+  const plain = /a/
+  plain.lastIndex = Int.getMaxValue()
+  Console.info((textB.match(plain) == undefined).toString())
+  Console.info(plain.lastIndex.toString())
+
+  const offsetText = "a😀a"
+  const offsetString: String = offsetText
+  Console.info(offsetString.replace("a", (matched: String, offset: Int, input: String): String =>
+    matched + offset.toString() + ":" + input.length.toString()))
+  Console.info(offsetString.replaceAll("a", (matched: String, offset: Int, input: String): String =>
+    matched + offset.toString() + ":" + input.length.toString()).toString())
+  const csv: String = "a,b,c"
+  const pair: String = "a,b"
+  Console.info(csv.split(",", 4294967296).length.toString())
+  Console.info(pair.split(",", 0).length.toString())
+  Console.info(pair.split(",", -1).length.toString())
+
+  const allRejected: Array<Promise<Int, Error>> = [
+    Promise.reject(Error("one")),
+    Promise.reject(Error("two"))
+  ]
+  try {
+    await Promise.any(allRejected)
+  } catch (e) {
+    Console.info(e.name + ":" + e.message + ":" + e.errors.length.toString() +
+      ":" + e.errors[0].message + ":" + e.errors[1].message)
+  }
+  try {
+    await Promise.any([])
+  } catch (e) {
+    Console.info(e.name + ":" + e.message + ":" + e.errors.length.toString())
+  }
+
+  const p = Promise.any<Int>(broken())
+  Console.info("returned")
+  try { await p } catch (e) { Console.info("rejected:" + e.message) }
+
+  let sawHigh = false
+  for (let i = 0; i < 256; i = i + 1) {
+    const value = random(0, 18014398509481983)
+    if (value >= 9007199254740992) sawHigh = true
+  }
+  Console.info(sawHigh.toString())
+}
+
+await main()
+"#,
+        "round7-w3-regexp-string-promise-math",
+    );
+    assert!(stdout.contains("\\x61\\.b\\+c"));
+    assert!(stdout.contains("AggregateError:All promises were rejected:2:one:two"));
+    assert!(stdout.contains("returned\nrejected:iterator broke"));
+    assert!(stdout.ends_with("true\n"));
+}
+
+#[test]
+fn round7_w3_non_global_match_all_and_replace_all_trap_parity() {
+    let output = assert_js_native_parity_failure(
+        r#"
+import { Error } from "std"
+import { Promise } from "std/async"
+
+async function main(): Promise<void, Error> {
+  const text: String = "a"
+  try { text.matchAll(/a/) } catch (_) { }
+}
+
+await main()
+"#,
+        "round7-w3-matchall-trap",
+    );
+    assert!(output
+        .stderr
+        .contains("String.matchAll expects a global RegExp"));
+}
+
+#[test]
+fn round7_w3_string_cursor_search_split_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Error, RegExp } from "std"
+import { Promise } from "std/async"
+
+async function main(): Promise<void, Error> {
+  const text: String = "a,b"
+  const a = /a/y
+  const b = /a/y
+  b.test("a")
+  a.lastIndex = 1
+  b.lastIndex = 1
+  Console.info((text.match(a) == undefined).toString())
+  Console.info(a.lastIndex.toString() + ":" + b.lastIndex.toString())
+
+  const search: RegExp = /b/g
+  search.lastIndex = Int.getMaxValue()
+  Console.info(text.search(search).toString() + ":" + search.lastIndex.toString())
+
+  const split: RegExp = /(,)/
+  split.lastIndex = Int.getMaxValue()
+  const pieces = text.split(split, 4294967296)
+  Console.info(pieces.length.toString() + ":" + split.lastIndex.toString())
+
+  const source: RegExp = await RegExp.parse("")
+  Console.info(source.source + ":" + source.toString())
+}
+
+await main()
+"#,
+        "round7-w3-string-cursor-search-split",
+    );
+    assert!(stdout.contains("true\n"), "{stdout}");
+    assert!(stdout.contains("0:1\n"));
+    assert!(stdout.contains("2:9223372036854775807\n"));
+    assert!(stdout.contains("3:9223372036854775807\n"));
+}
+
+#[test]
+fn round7_w3_non_global_replace_all_trap_parity() {
+    let output = assert_js_native_parity_failure(
+        r#"
+import { Error } from "std"
+import { Promise } from "std/async"
+
+async function main(): Promise<void, Error> {
+  const text: String = "a"
+  try { text.replaceAll(/a/y, "!") } catch (_) { }
+}
+
+await main()
+"#,
+        "round7-w3-replaceall-trap",
+    );
+    assert!(output
+        .stderr
+        .contains("String.replaceAll expects a global RegExp"));
+}

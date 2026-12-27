@@ -144,15 +144,19 @@ jobs:
           deadline=$((SECONDS + CI_WAIT_MINUTES * 60))
           if [ -n "$REQUESTED_RUN_ID" ]; then
             while true; do
-              run="$(gh api "repos/$REPOSITORY/actions/runs/$REQUESTED_RUN_ID" \
-                --jq '[.head_sha, .status, .conclusion, .path, .event, .head_branch] | @tsv' \
+              run_json="$(gh api "repos/$REPOSITORY/actions/runs/$REQUESTED_RUN_ID" \
                 2>/dev/null || true)"
-              if [ -z "$run" ]; then
+              if [ -z "$run_json" ]; then
                 echo "::error::CI run $REQUESTED_RUN_ID was not found."
                 exit 1
               fi
 
-              IFS=$'\t' read -r head_sha status conclusion path event head_branch <<< "$run"
+              head_sha="$(jq -r '.head_sha // ""' <<<"$run_json")"
+              status="$(jq -r '.status // ""' <<<"$run_json")"
+              conclusion="$(jq -r '.conclusion // ""' <<<"$run_json")"
+              path="$(jq -r '.path // ""' <<<"$run_json")"
+              event="$(jq -r '.event // ""' <<<"$run_json")"
+              head_branch="$(jq -r '.head_branch // ""' <<<"$run_json")"
               if [ "$head_sha" != "$TARGET_SHA" ]; then
                 echo "::error::CI run $REQUESTED_RUN_ID is for $head_sha, not $TARGET_SHA."
                 exit 1
@@ -192,14 +196,19 @@ jobs:
           while true; do
             runs="$(gh api \
               "repos/$REPOSITORY/actions/workflows/$CI_WORKFLOW/runs?head_sha=$TARGET_SHA&per_page=30" \
-              --jq '.workflow_runs[] | select((.event == "push" and .head_branch == "main") or .event == "workflow_dispatch") | [.id, .status, .conclusion, .event, .head_branch] | @tsv' \
+              --jq '.workflow_runs[] | select((.event == "push" and .head_branch == "main") or .event == "workflow_dispatch") | @json' \
               2>/dev/null || true)"
 
             selected=""
             pending=""
             failed=""
             incomplete=""
-            while IFS=$'\t' read -r run_id status conclusion event head_branch; do
+            while IFS= read -r run_json; do
+              run_id="$(jq -r '.id // ""' <<<"$run_json")"
+              status="$(jq -r '.status // ""' <<<"$run_json")"
+              conclusion="$(jq -r '.conclusion // ""' <<<"$run_json")"
+              event="$(jq -r '.event // ""' <<<"$run_json")"
+              head_branch="$(jq -r '.head_branch // ""' <<<"$run_json")"
               [ -n "$run_id" ] || continue
               if [ "$status" != "completed" ]; then
                 pending="${pending:-$run_id}"

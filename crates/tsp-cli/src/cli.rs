@@ -1,7 +1,7 @@
 //! Command-line arguments and dispatch.
 
 use crate::commands::{build_file, check_file, ir_file, lex_file, parse_file};
-use crate::runner::run_file;
+use crate::runner::{interrupts, run_file};
 use clap::{Arg, ArgAction, Command};
 use std::{path::Path, process::ExitCode};
 use tsp_backend_c::NativeOptions;
@@ -152,7 +152,17 @@ pub(crate) fn run() -> ExitCode {
                 Ok(target) => target,
                 Err(code) => return code,
             };
-            build_file(
+            let signal_guard = interrupts::SignalGuard::install();
+            let mut native_options = native_options_from_args(sub);
+            if sub
+                .get_one::<String>("target")
+                .map(String::as_str)
+                .unwrap_or("js")
+                == "native"
+            {
+                native_options.interrupt = signal_guard.flag();
+            }
+            let result = build_file(
                 Path::new(file),
                 sub.get_one::<String>("target")
                     .map(String::as_str)
@@ -160,9 +170,14 @@ pub(crate) fn run() -> ExitCode {
                 sub.get_one::<String>("output").map(String::as_str),
                 sub.get_flag("emit-c"),
                 sub.get_flag("force"),
-                native_options_from_args(sub),
+                native_options,
                 target,
-            )
+            );
+            if signal_guard.pending().is_some() {
+                ExitCode::from(130)
+            } else {
+                result
+            }
         }
         "run" => {
             let target = match resolve_target(sub) {

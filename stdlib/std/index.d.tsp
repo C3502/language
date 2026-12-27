@@ -2720,10 +2720,15 @@ export class String implements Addition, Equatable, Comparable, Hashable, IndexR
   lastIndexOf(searchString: String, position?: Int): Int
 
   /**
-   * Compiles a pattern with no flags and finds its first match.
-   * @param pattern Regular-expression source, defaulting to the empty pattern.
-   * @returns The full match and its captures, or `undefined` if there is no match.
-   * @trap If `pattern` is invalid regular-expression source.
+   * Matches against a regular expression. A global expression scans from
+   * code-unit offset zero, returns the matched strings, and leaves its cursor
+   * at zero. A sticky expression starts at its logical `lastIndex`, advances
+   * it to the match end (or resets it to zero on failure), and returns the
+   * full match with captures. A plain expression starts at zero and preserves
+   * its cursor.
+   * @param pattern The regular expression to apply.
+   * @returns The global matched strings or one captured match, or `undefined`
+   * when no match exists.
    */
   match(pattern: RegExp): Optional<Array<String> | RegExp.Match>
 

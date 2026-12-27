@@ -166,6 +166,65 @@ fn native_compile_sigint_interrupts_external_compiler_promptly() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn native_build_sigint_interrupts_external_compiler_promptly() {
+    let dir = TempDir::new("sigint-build");
+    let source = dir.write("slow.tsp", HELLO_SOURCE);
+    let marker = dir.path().join("cc-started");
+    let pid_file = dir.path().join("cc-pid");
+    let cc = dir.path().join("fake-cc.sh");
+    fs::write(
+        &cc,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo fake-cc; exit 0; fi\n\
+             echo $$ > \"{}\"\necho started > \"{}\"\nexec sleep 30\n",
+            pid_file.display(),
+            marker.display()
+        ),
+    )
+    .expect("write fake compiler");
+    let mut permissions = fs::metadata(&cc).expect("stat fake compiler").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&cc, permissions).expect("chmod fake compiler");
+
+    let child = Command::new(env!("CARGO_BIN_EXE_tsp"))
+        .args(["build", as_str(&source), "--target", "native", "--force"])
+        .env("CC", as_str(&cc))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn tsp");
+    for _ in 0..100 {
+        if marker.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(marker.is_file(), "fake compiler never started");
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    assert_eq!(unsafe { kill(child.id() as i32, 2) }, 0);
+    let output = child.wait_with_output().expect("wait for tsp");
+    assert_eq!(
+        output.status.code(),
+        Some(130),
+        "stderr:\n{}",
+        text(&output.stderr)
+    );
+    let compiler_pid = fs::read_to_string(&pid_file)
+        .expect("fake compiler pid marker")
+        .trim()
+        .parse::<i32>()
+        .expect("fake compiler pid");
+    assert_ne!(
+        unsafe { kill(compiler_pid, 0) },
+        0,
+        "fake compiler survived interruption"
+    );
+}
+
 const HELLO_SOURCE: &str = r#"
 import { Console } from "std/process"
 

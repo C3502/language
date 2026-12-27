@@ -259,6 +259,7 @@ pub struct TspError {
     pub message: TspValue,
     pub cause: TspValue,
     pub stack: TspValue,
+    pub errors: TspValue,
 }
 
 #[repr(C)]

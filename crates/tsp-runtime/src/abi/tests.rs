@@ -128,10 +128,10 @@ fn remaining_abi_layouts_match_static_asserts_in_c_header() {
     assert_eq!((size_of::<TspBox>(), align_of::<TspBox>()), (40, 8));
     assert_eq!(
         (size_of::<TspBoundMethod>(), align_of::<TspBoundMethod>()),
-        (64, 8)
+        (72, 8)
     );
-    assert_eq!((size_of::<TspError>(), align_of::<TspError>()), (88, 8));
-    assert_eq!((size_of::<TspClass>(), align_of::<TspClass>()), (32, 8));
+    assert_eq!((size_of::<TspError>(), align_of::<TspError>()), (104, 8));
+    assert_eq!((size_of::<TspClass>(), align_of::<TspClass>()), (48, 8));
     assert_eq!((size_of::<TspBuiltin>(), align_of::<TspBuiltin>()), (48, 8));
     assert_eq!((size_of::<TspDate>(), align_of::<TspDate>()), (40, 8));
     assert_eq!(
