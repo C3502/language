@@ -2016,6 +2016,38 @@ fn parses_match_expressions_and_patterns() {
 }
 
 #[test]
+fn recovers_enum_pattern_after_bare_dot_without_cascading_parser_errors() {
+    let file = parse_ok(
+        r#"
+        let out = match (value) {
+          ArchitectureTarget. => "target",
+          _ => "other"
+        };
+        "#,
+    );
+    let statement = match &file.items[0] {
+        ModuleItem::Statement(statement) => statement,
+        other => panic!("expected statement, got {other:?}"),
+    };
+    let StmtKind::Variable(variable) = &statement.kind else {
+        panic!("expected variable statement");
+    };
+    let Some(expr) = variable.default.as_ref() else {
+        panic!("expected match initializer");
+    };
+    let ExprKind::Match(match_expr) = &expr.kind else {
+        panic!("expected match initializer");
+    };
+    let PatternKind::Enum { path, args } = &match_expr.arms[0].pattern.kind else {
+        panic!("expected enum pattern");
+    };
+    assert!(args.is_none());
+    assert_eq!(path.parts.len(), 2);
+    assert!(path.parts[1].name.is_empty());
+    assert!(path.parts[1].span.is_empty());
+}
+
+#[test]
 fn parses_import_expression_and_quote() {
     let expr = only_expr("import(\"./module\");");
     assert!(matches!(

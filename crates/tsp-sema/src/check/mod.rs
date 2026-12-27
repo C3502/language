@@ -33,6 +33,7 @@ use std::collections::{HashMap, HashSet};
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use tsp_syntax::ast::{Expr, TypeNode, TypeParameter};
 
+use crate::model::MemberSummary;
 use crate::module_graph::ModuleId;
 use crate::symbol::{ScopeId, SymbolId};
 use crate::ty::arena::TypeArena;
@@ -190,8 +191,12 @@ pub(crate) struct MemberLookup {
     pub(crate) write_owner: SymbolId,
     /// Signature as declared on the owner.
     pub(crate) sig: MemberSig,
-    /// Member type with receiver type arguments and `this` substituted.
-    pub(crate) ty: TypeId,
+    /// Shared semantic identity and editor metadata for this lookup.
+    ///
+    /// Type-checking still needs the access-control details above, while LSP
+    /// consumers use the same descriptor contract for declaration identity,
+    /// static policy, and enum payload metadata.
+    pub(crate) summary: MemberSummary,
 }
 
 /// Stateful checker borrowing a read-only name analysis and mutable type world.

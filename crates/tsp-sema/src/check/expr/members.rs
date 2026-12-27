@@ -172,7 +172,7 @@ impl<'a> TypeChecker<'a> {
                     ) {
                         return TypeId::ERROR;
                     }
-                    return member.ty;
+                    return member.summary.ty;
                 }
             }
         }

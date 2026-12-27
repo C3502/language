@@ -29,8 +29,8 @@ use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
     BindingPattern, ClassDeclaration, ClassMember, EnumDeclaration, Expr, FunctionDeclaration,
     Ident, ImportSpecifier, InterfaceDeclaration, InterfaceMember, MacroDeclaration,
-    NamespaceDeclaration, NodeId, Parameter, QuoteExpr, QuotePart, TypeDeclaration, TypeNode,
-    TypeParameter, VariableKind,
+    NamespaceDeclaration, NodeId, Parameter, QualifiedName, QuoteExpr, QuotePart, TypeDeclaration,
+    TypeNode, TypeParameter, VariableKind,
 };
 
 /// Which kind of declaration owns a syntax entry.
@@ -222,6 +222,16 @@ pub struct MemberSite<'a> {
     pub property: &'a Ident,
 }
 
+/// A qualified enum pattern member site such as `EnumName.Variant` in a
+/// match arm. `receiver` retains the complete qualified path before the final
+/// member, so semantic resolution can follow imported/nested namespace owners
+/// instead of reducing the site to only its penultimate identifier.
+pub struct PatternMemberSite<'a> {
+    pub receiver: &'a QualifiedName,
+    pub dot_span: Span,
+    pub member: &'a Ident,
+}
+
 /// A call expression and its callee.
 pub struct CallSite<'a> {
     pub call: &'a Expr,
@@ -249,6 +259,7 @@ pub struct RefSite {
 pub struct ModuleIndex<'a> {
     pub decls: Vec<DeclEntry<'a>>,
     pub members: Vec<MemberSite<'a>>,
+    pub pattern_members: Vec<PatternMemberSite<'a>>,
     pub calls: Vec<CallSite<'a>>,
     pub imports: Vec<ImportSite<'a>>,
     pub module_specifiers: Vec<(&'a str, Span)>,
@@ -261,6 +272,7 @@ pub struct ModuleIndex<'a> {
     pub(crate) quotes: Vec<&'a QuoteExpr>,
     quote_parts: Vec<&'a QuotePart>,
     member_receivers: Vec<&'a Expr>,
+    pattern_member_ends: Vec<u32>,
     decl_ends: Vec<u32>,
     member_ends: Vec<u32>,
     call_ends: Vec<u32>,

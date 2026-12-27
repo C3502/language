@@ -5,7 +5,7 @@ use tsp_syntax::ast::{Expr, QuotePart, SourceFile};
 
 use super::{
     span_contains, walker, CallSite, DeclEntry, DeclKind, EnclosingDeclaration, EnclosingOwner,
-    ImportSite, MemberSite, ModuleIndex,
+    ImportSite, MemberSite, ModuleIndex, PatternMemberSite,
 };
 
 impl<'a> ModuleIndex<'a> {
@@ -25,10 +25,15 @@ impl<'a> ModuleIndex<'a> {
         index.member_receivers = index.members.iter().map(|site| site.object).collect();
         index.member_receivers.sort_by_key(|expr| expr.span.end);
         index
+            .pattern_members
+            .sort_by_key(|site| (site.member.span.source.0, site.member.span.start));
+        index
             .calls
             .sort_by_key(|site| (callee_target_span(site.callee).start, site.call.span.start));
         index.decl_ends = prefix_ends(index.decls.iter().map(|entry| entry.name_span));
         index.member_ends = prefix_ends(index.members.iter().map(|site| site.property.span));
+        index.pattern_member_ends =
+            prefix_ends(index.pattern_members.iter().map(|site| site.member.span));
         index.call_ends = prefix_ends(
             index
                 .calls
@@ -109,6 +114,26 @@ impl<'a> ModuleIndex<'a> {
             .get(index)
             .copied()
             .filter(|expr| expr.span.end == end)
+    }
+
+    /// Returns the enum-pattern member whose name contains `offset`.
+    pub fn pattern_member_at(&self, offset: u32) -> Option<&PatternMemberSite<'a>> {
+        innermost_at(
+            &self.pattern_members,
+            &self.pattern_member_ends,
+            offset,
+            |site| site.member.span,
+        )
+        .filter(|site| !site.member.name.is_empty())
+    }
+
+    /// Returns the enum-pattern member whose dot contains `offset`. The
+    /// separator span may be empty for a bare dot at end of input.
+    pub(crate) fn pattern_member_dot_at(&self, offset: u32) -> Option<&PatternMemberSite<'a>> {
+        self.pattern_members
+            .iter()
+            .filter(|site| span_contains(site.dot_span, offset))
+            .min_by_key(|site| site.dot_span.len())
     }
 
     /// Returns the precise `this` keyword span containing `offset`, if any.

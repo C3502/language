@@ -4,9 +4,7 @@
 use tsp_diagnostics::{SourceId, Span};
 use tsp_sema::ty::Type;
 use tsp_sema::{ModuleId, ResolvedCall, SemanticModel, SymbolId};
-use tsp_syntax::ast::{
-    ClassDeclaration, ClassMember, EnumBody, InterfaceDeclaration, InterfaceMember,
-};
+use tsp_syntax::ast::{ClassDeclaration, ClassMember, InterfaceDeclaration, InterfaceMember};
 
 use super::entry::select_overload_entry;
 use super::find::{class_member_head, interface_member_head, select_member, AccessMode};
@@ -35,6 +33,11 @@ pub fn resolve_member_target<'a>(
             }
         }
     }
+    if let Some(site) = index.pattern_member_at(offset) {
+        let receiver = super::pattern_receiver_type(model, module_id, site.receiver)?;
+        let member = model.member_of_type(receiver, &site.member.name)?;
+        return resolve_symbol_target(model, cache, member.symbol, None);
+    }
     let site = index.member_at(offset)?;
     let property = site.property.name.as_str();
     let access_mode = if index.write_spans.contains(&site.property.span) {
@@ -43,24 +46,43 @@ pub fn resolve_member_target<'a>(
         AccessMode::Read
     };
     for (owner, is_static) in receiver_candidates(model, module_id, site.object) {
-        if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
-            let member_module = model
-                .modules()
-                .module(model.symbols().symbol(member).module);
-            let member_index = cache.get(member_module.source_id, &member_module.ast);
-            let is_accessor = member_index
-                .decl_by_span(model.symbols().symbol(member).decl_span)
-                .and_then(|entry| match entry.kind {
-                    DeclKind::ClassMember { member, .. } => Some(member),
-                    _ => None,
-                });
-            let is_getter = matches!(is_accessor, Some(ClassMember::Getter { .. }));
-            let is_setter = matches!(is_accessor, Some(ClassMember::Setter { .. }));
-            if (access_mode == AccessMode::Write && !is_getter)
-                || (access_mode == AccessMode::Read && !is_setter)
-            {
-                if let Some(target) = resolve_symbol_target(model, cache, member, None) {
-                    return Some(target);
+        if is_static {
+            let receiver = match model.types().find(&Type::Namespace(owner)) {
+                Some(receiver) => Some(receiver),
+                None => model.types().find(&Type::ConstructorOf(owner)),
+            };
+            if let Some(receiver) = receiver {
+                if let Some(member) = model.member_of_type(receiver, property) {
+                    if let Some(target) = resolve_symbol_target(model, cache, member.symbol, None) {
+                        return Some(target);
+                    }
+                }
+            }
+        }
+        // Enum variants are descriptor-backed static members. In particular,
+        // a nominal enum value must never fall back to the enum declaration
+        // namespace when resolving a member.
+        let is_enum = model.registry().enumeration(owner).is_some();
+        if !is_enum || is_static {
+            if let Some(member) = model.symbols().lookup_member_in_namespace(owner, property) {
+                let member_module = model
+                    .modules()
+                    .module(model.symbols().symbol(member).module);
+                let member_index = cache.get(member_module.source_id, &member_module.ast);
+                let is_accessor = member_index
+                    .decl_by_span(model.symbols().symbol(member).decl_span)
+                    .and_then(|entry| match entry.kind {
+                        DeclKind::ClassMember { member, .. } => Some(member),
+                        _ => None,
+                    });
+                let is_getter = matches!(is_accessor, Some(ClassMember::Getter { .. }));
+                let is_setter = matches!(is_accessor, Some(ClassMember::Setter { .. }));
+                if (access_mode == AccessMode::Write && !is_getter)
+                    || (access_mode == AccessMode::Read && !is_setter)
+                {
+                    if let Some(target) = resolve_symbol_target(model, cache, member, None) {
+                        return Some(target);
+                    }
                 }
             }
         }
@@ -182,7 +204,6 @@ fn find_member_target_cached(
             class_member_target(class, name, static_filter, overload_index, access_mode)
         }
         DeclKind::Interface(interface) => interface_member_target(interface, name, overload_index),
-        DeclKind::Enum(enumeration) => enum_member_target(enumeration, name),
         _ => None,
     };
     if let Some(name_span) = direct {
@@ -282,17 +303,4 @@ fn interface_member_target(
         }
     }
     None
-}
-
-fn enum_member_target(enumeration: &tsp_syntax::ast::EnumDeclaration, name: &str) -> Option<Span> {
-    match &enumeration.body {
-        EnumBody::Constant(members) => members
-            .iter()
-            .find(|member| member.name.name == name)
-            .map(|member| member.name.span),
-        EnumBody::Tagged(members) => members
-            .iter()
-            .find(|member| member.name.name == name)
-            .map(|member| member.name.span),
-    }
 }

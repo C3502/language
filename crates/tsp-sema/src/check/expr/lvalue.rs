@@ -209,10 +209,10 @@ impl<'a> TypeChecker<'a> {
                         ),
                     }
                 } else {
-                    found.ty
+                    found.summary.ty
                 };
                 let ty = if can_write {
-                    found.sig.write_ty.unwrap_or(found.ty)
+                    found.sig.write_ty.unwrap_or(found.summary.ty)
                 } else {
                     TypeId::ERROR
                 };

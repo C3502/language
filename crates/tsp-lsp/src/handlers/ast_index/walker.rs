@@ -9,7 +9,7 @@ use tsp_syntax::ast::{
 
 use super::{
     binding_idents, CallSite, DeclEntry, DeclKind, ImportSite, MemberSite, ModuleIndex, OwnerInfo,
-    RefSite,
+    PatternMemberSite, RefSite,
 };
 
 /// One variable binding site, grouped to keep the walker signature compact.
@@ -26,6 +26,7 @@ struct VariableSite<'a> {
 pub(super) struct Walker<'a> {
     pub(super) decls: Vec<DeclEntry<'a>>,
     pub(super) members: Vec<MemberSite<'a>>,
+    pub(super) pattern_members: Vec<PatternMemberSite<'a>>,
     pub(super) calls: Vec<CallSite<'a>>,
     pub(super) imports: Vec<ImportSite<'a>>,
     pub(super) module_specifiers: Vec<(&'a str, Span)>,
@@ -416,6 +417,16 @@ impl<'a> Walker<'a> {
                 }
             }
             PatternKind::Enum { path, args, .. } => {
+                if path.parts.len() >= 2 {
+                    let split = path.parts.len() - 1;
+                    let receiver_end = path.parts[split - 1].span.end;
+                    let member = &path.parts[split];
+                    self.pattern_members.push(PatternMemberSite {
+                        receiver: path,
+                        dot_span: Span::new(path.span.source, receiver_end, member.span.start),
+                        member,
+                    });
+                }
                 self.record_qualified_ref(pattern.id, path);
                 if let Some(args) = args {
                     for arg in args {
@@ -481,6 +492,7 @@ pub(super) fn walk_module<'a>(ast: &'a SourceFile) -> ModuleIndex<'a> {
     ModuleIndex {
         decls: walker.decls,
         members: walker.members,
+        pattern_members: walker.pattern_members,
         calls: walker.calls,
         imports: walker.imports,
         module_specifiers: walker.module_specifiers,
@@ -492,6 +504,7 @@ pub(super) fn walk_module<'a>(ast: &'a SourceFile) -> ModuleIndex<'a> {
         quotes: walker.quotes,
         quote_parts: Vec::new(),
         member_receivers: Vec::new(),
+        pattern_member_ends: Vec::new(),
         decl_ends: Vec::new(),
         member_ends: Vec::new(),
         call_ends: Vec::new(),

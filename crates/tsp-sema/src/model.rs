@@ -22,7 +22,7 @@ use tsp_syntax::ast::NodeId;
 use crate::module_graph::{DiskFs, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
 use crate::symbol::{SymbolId, SymbolKind, SymbolTable};
 use crate::target::CompilationTarget;
-use crate::ty::{NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
+use crate::ty::{CallableParam, NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
 use query::SourceQueryIndex;
 
 pub use crate::check::TypeCheckResult;
@@ -30,11 +30,26 @@ pub use crate::check::{MethodAlias, MethodKey, ResolvedCall};
 pub use crate::flow::FlowCheckResult;
 use crate::{NameAnalysis, ScopeId};
 
+/// The semantic role of one resolved member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberKind {
+    Property,
+    Method,
+    EnumMember,
+}
+
 /// Summary of one visible member exposed for completion and hover queries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberSummary {
+    /// Declaration symbol and identity of the member itself.
+    pub symbol: SymbolId,
+    /// Declaration symbol of the class, interface, enum, or namespace that
+    /// owns the member.
+    pub owner: SymbolId,
     /// Member or variant name.
     pub name: String,
+    /// Semantic member kind used to project editor completion and styling.
+    pub kind: MemberKind,
     /// Type of the member value (callable type for methods).
     pub ty: TypeId,
     /// Whether the member is accessed statically (`Type.member`).
@@ -43,6 +58,12 @@ pub struct MemberSummary {
     pub is_readonly: bool,
     /// Whether the member's type is callable.
     pub is_method: bool,
+    /// Authored declaration span for navigation and source mapping.
+    pub declaration_span: Span,
+    /// Tagged-enum payload parameters, when this member is a tagged variant.
+    pub params: Vec<CallableParam>,
+    /// Authored constant value, when this member is a constant enum variant.
+    pub constant_value: Option<String>,
 }
 
 /// Immutable semantic snapshot produced by running every analysis pass once.
@@ -305,6 +326,26 @@ fn ensure_declaration_types(analysis: &NameAnalysis, world: &mut TypeWorld) {
             }
             SymbolKind::Enum | SymbolKind::Namespace => {
                 world.arena.intern(Type::Namespace(symbol.id));
+                if symbol.kind == SymbolKind::Enum {
+                    let args = world
+                        .registry
+                        .type_params(symbol.id)
+                        .unwrap_or(&[])
+                        .iter()
+                        .map(|param| {
+                            param.default.unwrap_or_else(|| {
+                                world.arena.intern(Type::TypeParam {
+                                    symbol: param.symbol,
+                                    name: param.name.clone(),
+                                })
+                            })
+                        })
+                        .collect();
+                    world.arena.intern(Type::Nominal {
+                        symbol: symbol.id,
+                        args,
+                    });
+                }
             }
             SymbolKind::Interface | SymbolKind::TypeAlias | SymbolKind::TypeBlock => {
                 world.arena.intern(Type::Nominal {

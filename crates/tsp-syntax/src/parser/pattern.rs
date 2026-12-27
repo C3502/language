@@ -8,7 +8,9 @@
 use tsp_diagnostics::Span;
 
 use super::Parser;
-use crate::ast::{BindingPattern, FloatConstant, Literal, LiteralKind, Pattern, PatternKind};
+use crate::ast::{
+    BindingPattern, FloatConstant, Ident, Literal, LiteralKind, Pattern, PatternKind, QualifiedName,
+};
 use crate::token::{Keyword, TokenKind};
 
 impl Parser<'_> {
@@ -139,7 +141,14 @@ impl Parser<'_> {
                 }
             }
             if matches!(self.peek_kind(1), TokenKind::Dot | TokenKind::LeftParen) {
-                let path = self.parse_qualified_name();
+                // Pattern paths need to remain useful while the user is
+                // typing the member after a trailing dot.  Unlike a
+                // declaration/type qualified name, a pattern `Enum.` is a
+                // valid incomplete editor state: retain the dot and an empty
+                // final segment without emitting a parser error.  Name
+                // resolution skips that empty segment until the member is
+                // completed.
+                let path = self.parse_pattern_qualified_name();
                 let args = if self.at(TokenKind::LeftParen) {
                     self.bump();
                     Some(
@@ -179,6 +188,38 @@ impl Parser<'_> {
         }
         let span = Span::new(self.source, start, self.prev_end().max(start));
         self.placeholder_pattern(span)
+    }
+
+    /// Parses a qualified enum-pattern path with completion-friendly recovery.
+    ///
+    /// `parse_qualified_name` reports an error for a missing identifier after
+    /// every dot.  That is appropriate for completed declarations, but it
+    /// creates cascading diagnostics for an incomplete `match` arm such as
+    /// `ArchitectureTarget.`.  Keep a zero-width final segment at the dot end
+    /// so the AST/index can still expose the member completion site.
+    fn parse_pattern_qualified_name(&mut self) -> QualifiedName {
+        let first = self.expect_identifier("in qualified name");
+        let start = first.span.start;
+        let mut end = first.span.end;
+        let mut parts = vec![first];
+        while self.at(TokenKind::Dot) {
+            let dot = self.bump();
+            end = dot.span.end;
+            if let Some(part) = self.parse_identifier() {
+                end = part.span.end;
+                parts.push(part);
+            } else {
+                parts.push(Ident {
+                    name: String::new(),
+                    span: Span::new(self.source, dot.span.end, dot.span.end),
+                });
+                break;
+            }
+        }
+        QualifiedName {
+            parts,
+            span: Span::new(self.source, start, end),
+        }
     }
 
     fn parse_negative_pattern(&mut self) -> Pattern {

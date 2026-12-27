@@ -30,7 +30,7 @@ pub use check::{
     check_project, check_project_with_target, ResolvedCall, TypeCheckOutput, TypeCheckResult,
 };
 pub use flow::FlowCheckResult;
-pub use model::{MemberSummary, SemanticModel};
+pub use model::{MemberKind, MemberSummary, SemanticModel};
 
 use std::collections::HashMap;
 use std::path::Path;

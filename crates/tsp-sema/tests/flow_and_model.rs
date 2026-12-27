@@ -12,7 +12,10 @@ use std::path::Path;
 use tsp_diagnostics::{render_all, SourceId};
 use tsp_sema::flow::check_flow;
 use tsp_sema::ty::TypeId;
-use tsp_sema::{check_file, MemberSummary, MemoryFs, ResolvedCall, SemanticModel, SymbolId};
+use tsp_sema::{
+    check_file, MemberKind, MemberSummary, MemoryFs, ResolvedCall, SemanticModel, SymbolId,
+    SymbolKind,
+};
 use tsp_syntax::ast::{BindingPattern, Expr, ModuleItem, StmtKind};
 
 fn model_of(source: &str) -> SemanticModel {
@@ -957,6 +960,69 @@ fn model_members_cover_classes_interfaces_enums_and_namespaces() {
     assert_eq!(member_names(&namespace_members), vec!["add"]);
     assert!(namespace_members[0].is_static);
     assert!(namespace_members[0].is_method);
+}
+
+#[test]
+fn enum_member_descriptor_preserves_static_identity_and_tagged_payloads() {
+    let model = model_of(
+        r#"
+enum ArchitectureTarget {
+  X86 = 0,
+  Arm64 = 1
+}
+enum Shape {
+  Circle(radius: Float, label?: String),
+  Square(side: Float)
+}
+const value: ArchitectureTarget = ArchitectureTarget.X86;
+"#,
+    );
+    assert_clean(&model);
+
+    let enum_symbol = entry_symbol(&model, "ArchitectureTarget");
+    let namespace_ty = model
+        .type_of_symbol(enum_symbol)
+        .expect("enum namespace type");
+    let variants = model.members_of_type(namespace_ty);
+    assert_eq!(member_names(&variants), vec!["Arm64", "X86"]);
+    let x86 = member(&variants, "X86");
+    assert_eq!(x86.kind, MemberKind::EnumMember);
+    assert_eq!(x86.owner, enum_symbol);
+    assert_eq!(
+        model.symbols().symbol(x86.symbol).kind,
+        SymbolKind::EnumMember
+    );
+    assert_eq!(x86.constant_value.as_deref(), Some("0"));
+    assert!(x86.is_static);
+    assert!(x86.is_readonly);
+    assert_eq!(x86.declaration_span.source, entry_source_id(&model));
+
+    let value_ty = model
+        .type_of_symbol(entry_symbol(&model, "value"))
+        .expect("nominal enum value type");
+    assert_eq!(model.display_type(value_ty), "ArchitectureTarget");
+    assert!(
+        model.members_of_type(value_ty).is_empty(),
+        "nominal enum values must not expose static variants"
+    );
+
+    let shape_ty = model
+        .type_of_symbol(entry_symbol(&model, "Shape"))
+        .expect("tagged enum namespace type");
+    let shape_members = model.members_of_type(shape_ty);
+    let circle = member(&shape_members, "Circle");
+    assert_eq!(circle.kind, MemberKind::EnumMember);
+    assert!(circle.is_method, "tagged variants retain callable metadata");
+    assert_eq!(
+        circle
+            .params
+            .iter()
+            .map(|param| param.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["radius", "label"]
+    );
+    assert!(!circle.params[0].is_optional);
+    assert!(circle.params[1].is_optional);
 }
 
 #[test]

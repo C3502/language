@@ -22,8 +22,8 @@ use crate::workspace::Workspace;
 
 use scan::locate_call;
 use signatures::{
-    signatures_for_constructor, signatures_for_method, signatures_for_resolved,
-    signatures_for_symbol, ParamInfo, SignatureInfo,
+    signatures_for_constructor, signatures_for_member_summary, signatures_for_method,
+    signatures_for_resolved, signatures_for_symbol, ParamInfo, SignatureInfo,
 };
 
 /// Handles `textDocument/signatureHelp`.
@@ -117,6 +117,18 @@ fn build_response<'a>(
                 ResolvedCall::OverloadValue { .. }
                 | ResolvedCall::ConstructValue { .. }
                 | ResolvedCall::CallableValue => {}
+            }
+        }
+    }
+    if signatures.is_empty() {
+        if let Some(member) = members::resolve_member_summary(
+            model,
+            lookup.index,
+            lookup.module_id,
+            context.callee_offset,
+        ) {
+            if member.kind == tsp_sema::MemberKind::EnumMember {
+                signatures = signatures_for_member_summary(model, &member);
             }
         }
     }

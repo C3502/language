@@ -182,9 +182,20 @@ impl<'a> TypeChecker<'a> {
                 .copied()
                 .unwrap_or(TypeId::UNKNOWN),
             SymbolKind::EnumMember => {
-                // Member expressions resolve `Color.Red` through the parent
-                // enum path; a bare reference falls back to unknown.
-                TypeId::UNKNOWN
+                let owner = {
+                    let symbols = &self.analysis.symbols;
+                    symbols.iter_symbols().find_map(|candidate| {
+                        if candidate.kind != SymbolKind::Enum {
+                            return None;
+                        }
+                        let scope = symbols.scope(candidate.namespace_scope?);
+                        (scope.value_bindings.values().any(|id| *id == symbol))
+                            .then_some(candidate.id)
+                    })
+                };
+                owner
+                    .map(|owner| self.enum_instance_type(owner))
+                    .unwrap_or(TypeId::UNKNOWN)
             }
             _ => TypeId::UNKNOWN,
         }

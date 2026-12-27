@@ -139,6 +139,11 @@ pub struct EnumVariantInfo {
     pub name: String,
     pub symbol: SymbolId,
     pub payload: Vec<TypeId>,
+    /// Lowered payload parameters, preserving the authored parameter names and
+    /// optional/rest metadata for editor consumers.
+    pub params: Vec<CallableParam>,
+    /// Authored constant value, when the variant is a constant enum member.
+    pub constant_value: Option<String>,
 }
 
 /// Lowered declaration data for an `enum`.
@@ -708,26 +713,37 @@ impl<'a> TypeLowerer<'a> {
                 for member in members {
                     let symbol = self.enum_member_symbol(symbol, &member.name.name);
                     let name = member.name.name.clone();
+                    let constant_value = member.value.as_ref().map(|value| match value {
+                        tsp_syntax::ast::EnumConstantValue::Int { negative, raw } => {
+                            if *negative {
+                                format!("-{raw}")
+                            } else {
+                                raw.clone()
+                            }
+                        }
+                        tsp_syntax::ast::EnumConstantValue::String(raw) => raw.clone(),
+                    });
                     variants.push(EnumVariantInfo {
                         name,
                         symbol,
                         payload: Vec::new(),
+                        params: Vec::new(),
+                        constant_value,
                     });
                 }
             }
             EnumBody::Tagged(members) => {
                 for member in members {
                     let symbol = self.enum_member_symbol(symbol, &member.name.name);
-                    let payload = member
-                        .params
-                        .iter()
-                        .map(|p| self.lower_or_unknown(p.ty.as_ref(), &env))
-                        .collect();
+                    let params = self.lower_params(&member.params, &env);
+                    let payload = params.iter().map(|param| param.ty).collect();
                     let name = member.name.name.clone();
                     variants.push(EnumVariantInfo {
                         name,
                         symbol,
                         payload,
+                        params,
+                        constant_value: None,
                     });
                 }
             }

@@ -1,6 +1,7 @@
 //! Nominal types, protocol traversal, and member resolution.
 
 use super::{DeclRef, MemberLookup, TypeChecker};
+use crate::model::{MemberKind, MemberSummary};
 use crate::symbol::{ScopeId, SymbolId, SymbolKind};
 use crate::ty::{MemberSig, Type, TypeId};
 use std::collections::{HashMap, HashSet};
@@ -313,9 +314,9 @@ impl TypeChecker<'_> {
             }
             // Module namespaces and namespace aliases expose their exports as
             // readonly members whose types come from the exported symbols.
-            Type::Namespace(symbol) if self.world.registry.class(symbol).is_none() => {
-                self.lookup_namespace_export(symbol, name)
-            }
+            Type::Namespace(symbol) if self.world.registry.class(symbol).is_none() => self
+                .lookup_enum_member(symbol, name)
+                .or_else(|| self.lookup_namespace_export(symbol, name)),
             Type::Nominal { symbol, args } => {
                 if self.world.registry.class(symbol).is_some() {
                     let receiver = receiver_ty;
@@ -425,7 +426,16 @@ impl TypeChecker<'_> {
             owner: *owner,
             read_owner,
             write_owner,
-            ty: sig.ty,
+            summary: self.member_summary(
+                *owner,
+                name,
+                sig.ty,
+                sig.is_static,
+                sig.is_readonly(),
+                None,
+                None,
+                !sig.overloads.is_empty(),
+            ),
             sig,
         })
     }
@@ -467,8 +477,70 @@ impl TypeChecker<'_> {
                 is_abstract: false,
                 has_default: false,
             },
-            ty,
+            summary: self.member_summary(symbol, name, ty, true, !mutable, None, None, false),
         })
+    }
+
+    /// Resolves one static variant of an enum namespace. Enum variants are
+    /// readonly values of the enum's nominal type; tagged payloads are checked
+    /// separately by call resolution.
+    fn lookup_enum_member(&mut self, symbol: SymbolId, name: &str) -> Option<MemberLookup> {
+        let enum_info = self.world.registry.enumeration(symbol)?.clone();
+        let variant = enum_info
+            .variants
+            .iter()
+            .find(|variant| variant.name == name)?;
+        let ty = self.enum_instance_type(symbol);
+        Some(MemberLookup {
+            owner: symbol,
+            read_owner: symbol,
+            write_owner: symbol,
+            sig: MemberSig {
+                ty,
+                read_ty: Some(ty),
+                write_ty: None,
+                is_accessor: false,
+                read_access: tsp_syntax::ast::AccessModifier::Public,
+                write_access: tsp_syntax::ast::AccessModifier::Public,
+                read_is_abstract: false,
+                write_is_abstract: false,
+                overloads: Vec::new(),
+                is_optional: false,
+                is_static: true,
+                access: tsp_syntax::ast::AccessModifier::Public,
+                is_abstract: false,
+                has_default: false,
+            },
+            summary: self.member_summary(
+                symbol,
+                name,
+                ty,
+                true,
+                true,
+                Some(variant.params.clone()),
+                variant.constant_value.clone(),
+                !variant.params.is_empty(),
+            ),
+        })
+    }
+
+    pub(crate) fn enum_instance_type(&mut self, symbol: SymbolId) -> TypeId {
+        let params = self
+            .world
+            .registry
+            .type_params(symbol)
+            .unwrap_or(&[])
+            .to_vec();
+        let args = params
+            .iter()
+            .map(|param| {
+                self.arena_mut().intern(Type::TypeParam {
+                    symbol: param.symbol,
+                    name: param.name.clone(),
+                })
+            })
+            .collect();
+        self.arena_mut().nominal(symbol, args)
     }
 
     pub(crate) fn nominal_args(&self, ty: TypeId) -> Vec<TypeId> {
@@ -516,7 +588,16 @@ impl TypeChecker<'_> {
                         owner: interface_symbol,
                         read_owner: interface_symbol,
                         write_owner: interface_symbol,
-                        ty: sig.ty,
+                        summary: self.member_summary(
+                            interface_symbol,
+                            name,
+                            sig.ty,
+                            sig.is_static,
+                            sig.is_readonly(),
+                            None,
+                            None,
+                            !sig.overloads.is_empty(),
+                        ),
                         sig,
                     });
                 }
@@ -535,5 +616,50 @@ impl TypeChecker<'_> {
         let subst = self.nominal_subst(owner, args);
         let substituted = self.substitute_type(ty, &subst);
         self.replace_this(substituted, receiver)
+    }
+
+    /// Builds the shared semantic member descriptor consumed by editor
+    /// features. The checker retains its richer [`MemberLookup`] access
+    /// contract, but both paths now preserve the same declaration identity and
+    /// enum metadata rather than reconstructing variants in LSP code.
+    #[allow(clippy::too_many_arguments)]
+    fn member_summary(
+        &self,
+        owner: SymbolId,
+        name: &str,
+        ty: TypeId,
+        is_static: bool,
+        is_readonly: bool,
+        params: Option<Vec<crate::ty::CallableParam>>,
+        constant_value: Option<String>,
+        is_method: bool,
+    ) -> MemberSummary {
+        let symbol = self
+            .analysis
+            .symbols
+            .lookup_member_in_namespace(owner, name)
+            .unwrap_or(owner);
+        let kind = if self.analysis.symbols.symbol(symbol).kind == SymbolKind::EnumMember {
+            MemberKind::EnumMember
+        } else if is_method || crate::flow::is_callable_type(&self.world.arena, ty) {
+            MemberKind::Method
+        } else {
+            MemberKind::Property
+        };
+        let info = self.analysis.symbols.symbol(symbol);
+        MemberSummary {
+            symbol,
+            owner,
+            name: name.to_string(),
+            kind,
+            ty,
+            is_static,
+            is_readonly,
+            is_method: is_method
+                || kind == MemberKind::EnumMember && params.as_ref().is_some_and(|p| !p.is_empty()),
+            declaration_span: info.decl_span,
+            params: params.unwrap_or_default(),
+            constant_value,
+        }
     }
 }

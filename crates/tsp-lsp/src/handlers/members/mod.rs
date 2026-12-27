@@ -13,9 +13,9 @@ mod find;
 mod target;
 
 use tsp_diagnostics::{SourceId, Span};
-use tsp_sema::ty::{Type, TypeId};
+use tsp_sema::ty::{CallableParam, Type, TypeId};
 use tsp_sema::{ModuleId, SemanticModel, SymbolId};
-use tsp_syntax::ast::{Expr, ExprKind};
+use tsp_syntax::ast::{Expr, ExprKind, QualifiedName};
 
 use crate::handlers::ast_index::{DeclEntry, ModuleIndex, ModuleIndexCache};
 use crate::handlers::format;
@@ -24,6 +24,103 @@ use entry::{overload_total, select_overload_entry};
 pub(crate) use entry::entry_signature;
 pub(crate) use target::resolve_symbol_target;
 pub use target::{resolve_member_target, ResolvedMemberTarget};
+
+/// Semantic completion detail shared by member completions and signature help.
+pub(crate) fn member_detail(model: &SemanticModel, item: &tsp_sema::MemberSummary) -> String {
+    if item.kind != tsp_sema::MemberKind::EnumMember {
+        return model.display_type(item.ty);
+    }
+    let owner = &model.symbols().symbol(item.owner).name;
+    let mut detail = format!("(enum member) {owner}.{}", item.name);
+    if !item.params.is_empty() {
+        detail.push('(');
+        detail.push_str(
+            &item
+                .params
+                .iter()
+                .map(|param| {
+                    let rest = if param.is_rest { "..." } else { "" };
+                    let optional = if param.is_optional { "?" } else { "" };
+                    format!(
+                        "{rest}{}{optional}: {}",
+                        param.name,
+                        member_param_type(model, param)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        detail.push(')');
+    } else if let Some(value) = &item.constant_value {
+        detail.push_str(" = ");
+        detail.push_str(value);
+    }
+    detail
+}
+
+/// Formats the authored part of an optional payload parameter.  Lowering
+/// widens optional parameters with `undefined` for type checking, while LSP
+/// labels should retain the source-level `label?: String` spelling.
+pub(crate) fn member_param_type(model: &SemanticModel, param: &CallableParam) -> String {
+    if param.is_optional {
+        if let Type::Union(members) = model.types().get(param.ty) {
+            let authored = members
+                .iter()
+                .copied()
+                .filter(|member| *member != TypeId::UNDEFINED)
+                .map(|member| model.display_type(member))
+                .collect::<Vec<_>>();
+            if !authored.is_empty() {
+                return authored.join(" | ");
+            }
+        }
+    }
+    model.display_type(param.ty)
+}
+
+/// Resolves a member site through the semantic descriptor, including enum
+/// static policy and payload metadata.
+pub(crate) fn resolve_member_summary(
+    model: &SemanticModel,
+    index: &ModuleIndex<'_>,
+    module_id: ModuleId,
+    offset: u32,
+) -> Option<tsp_sema::MemberSummary> {
+    let site = index.member_at(offset)?;
+    let receiver = receiver_type(model, module_id, site.object)?;
+    model.member_of_type(receiver, &site.property.name)
+}
+
+/// Resolves the enum owner of a qualified pattern receiver such as
+/// `ArchitectureTarget` or `types.ArchitectureTarget`. The final path segment
+/// is the variant and is intentionally excluded from this walk.
+pub(crate) fn pattern_receiver_symbol(
+    model: &SemanticModel,
+    module: ModuleId,
+    path: &QualifiedName,
+) -> Option<SymbolId> {
+    let receiver_parts = path.parts.get(..path.parts.len().checked_sub(1)?)?;
+    let first = receiver_parts.first()?;
+    let mut symbol = receiver_symbol(model, module, first.span.start, &first.name)?;
+    for part in &receiver_parts[1..] {
+        symbol = model
+            .symbols()
+            .lookup_member_in_namespace(symbol, &part.name)?;
+    }
+    (model.symbols().symbol(symbol).kind == tsp_sema::SymbolKind::Enum).then_some(symbol)
+}
+
+/// Resolves a qualified enum-pattern receiver to its static namespace type.
+pub(crate) fn pattern_receiver_type(
+    model: &SemanticModel,
+    module: ModuleId,
+    path: &QualifiedName,
+) -> Option<TypeId> {
+    let symbol = pattern_receiver_symbol(model, module, path)?;
+    model
+        .type_of_symbol(symbol)
+        .filter(|ty| usable_receiver_type(*ty))
+}
 
 /// A declaration target found for hover or go-to-definition.
 #[derive(Clone, Debug)]

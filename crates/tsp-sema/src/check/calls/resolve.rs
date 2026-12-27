@@ -216,12 +216,12 @@ impl<'a> TypeChecker<'a> {
                                 .collect();
                             let return_type = self.arena_mut().nominal(parent, type_param_types);
                             let params: Vec<ParamSpec> = variant
-                                .payload
+                                .params
                                 .iter()
-                                .map(|&ty| ParamSpec {
-                                    ty,
-                                    is_optional: false,
-                                    is_rest: false,
+                                .map(|param| ParamSpec {
+                                    ty: param.ty,
+                                    is_optional: param.is_optional,
+                                    is_rest: param.is_rest,
                                 })
                                 .collect();
                             let candidate = Candidate {
@@ -372,7 +372,7 @@ impl<'a> TypeChecker<'a> {
                 label,
             };
         }
-        self.record_expr(callee, found.ty);
+        self.record_expr(callee, found.summary.ty);
         CalleeResolution {
             lookup: CalleeLookup::Candidates(candidates),
             optional_result,
@@ -401,7 +401,7 @@ impl<'a> TypeChecker<'a> {
             true,
         );
         if candidates.is_empty() {
-            return Some(self.candidates_from_value_type(found.ty, is_new, property.span));
+            return Some(self.candidates_from_value_type(found.summary.ty, is_new, property.span));
         }
         Some(CalleeLookup::Candidates(candidates))
     }

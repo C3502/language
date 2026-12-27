@@ -266,7 +266,13 @@ impl Resolver<'_> {
                 }
             }
             PatternKind::Enum { path, args } => {
-                self.resolve_qualified_value(path, pattern.id, scope);
+                // A trailing dot is an intentionally incomplete editor state
+                // (`Enum.`).  The parser keeps an empty final path segment so
+                // the LSP index can offer variants; do not turn that state
+                // into a missing-member diagnostic until a name is authored.
+                if path.parts.last().is_some_and(|part| !part.name.is_empty()) {
+                    self.resolve_qualified_value(path, pattern.id, scope);
+                }
                 if let Some(args) = args {
                     for arg in args {
                         self.bind_pattern(arg, scope);

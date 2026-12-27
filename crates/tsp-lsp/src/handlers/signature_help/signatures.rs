@@ -331,6 +331,46 @@ fn signature_from_entry(
     Some(build_signature(label, doc.as_ref(), params, source))
 }
 
+/// Renders a tagged enum variant's callable payload from the shared semantic
+/// member descriptor. This keeps signature-help parameters identical to the
+/// label and completion detail.
+pub(super) fn signatures_for_member_summary(
+    model: &SemanticModel,
+    member: &tsp_sema::MemberSummary,
+) -> Vec<SignatureInfo> {
+    let label = members::member_detail(model, member);
+    let parameters = member
+        .params
+        .iter()
+        .map(|param| {
+            let rest = if param.is_rest { "..." } else { "" };
+            let optional = if param.is_optional { "?" } else { "" };
+            ParamInfo {
+                name: param.name.clone(),
+                label: format!(
+                    "{rest}{}{optional}: {}",
+                    param.name,
+                    members::member_param_type(model, param)
+                ),
+                documentation: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let required = member
+        .params
+        .iter()
+        .filter(|param| !param.is_optional && !param.is_rest)
+        .count();
+    let variadic = member.params.last().is_some_and(|param| param.is_rest);
+    vec![SignatureInfo {
+        label,
+        documentation: None,
+        parameters,
+        required,
+        variadic,
+    }]
+}
+
 fn build_signature(
     label: String,
     doc: Option<&DocComment>,

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tsp_sema::{ModuleId, SemanticModel, SymbolKind};
+use tsp_sema::{MemberKind, ModuleId, SemanticModel, SymbolKind};
 
 use crate::handlers::ast_index::ModuleIndexCache;
 use crate::handlers::members;
@@ -155,12 +155,16 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
                 !is_synthetic_hygiene_name(&item.name) && matches_prefix(&item.name, &prefix_lower)
             })
             .map(|item| {
-                let kind = if item.is_method { 2 } else { 5 };
+                let kind = match item.kind {
+                    MemberKind::Method => 2,
+                    MemberKind::Property => 5,
+                    MemberKind::EnumMember => 20,
+                };
                 with_text_edit(
                     json!({
                         "label": item.name,
                         "kind": kind,
-                        "detail": member.model.display_type(item.ty),
+                        "detail": members::member_detail(member.model, &item),
                     }),
                     &item.name,
                     range,
