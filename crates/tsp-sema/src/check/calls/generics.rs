@@ -184,13 +184,14 @@ impl<'a> TypeChecker<'a> {
     pub(super) fn complete_call(&mut self, completion: CallCompletion<'_>) -> TypeId {
         let CallCompletion {
             expr,
+            span,
             candidate,
             mut subst,
             optional_result,
             is_optional,
             is_super_constructor,
         } = completion;
-        self.finalize_generics(candidate, &mut subst, expr.span);
+        self.finalize_generics(candidate, &mut subst, span);
         let mut return_type = self.refine_return_type(candidate, &subst);
         if is_super_constructor {
             return_type = TypeId::VOID;
@@ -198,11 +199,13 @@ impl<'a> TypeChecker<'a> {
         if is_optional || optional_result {
             return_type = self.arena_mut().optional(return_type);
         }
-        self.record_call(expr, candidate.kind.clone().into_resolved());
-        if let super::CallKind::Method(key) = &candidate.kind {
-            self.result
-                .resolved_methods
-                .insert((self.module, expr.id), key.clone());
+        if let Some(expr) = expr {
+            self.record_call(expr, candidate.kind.clone().into_resolved());
+            if let super::CallKind::Method(key) = &candidate.kind {
+                self.result
+                    .resolved_methods
+                    .insert((self.module, expr.id), key.clone());
+            }
         }
         return_type
     }

@@ -4,13 +4,14 @@ use crate::{module_graph::ModuleId, NameAnalysis};
 use std::collections::HashMap;
 use tsp_syntax::ast::{
     BlockStmt, ClassDeclaration, Declaration, FunctionDeclaration, InterfaceDeclaration,
-    ModuleItem, NamespaceItem, Statement, StmtKind,
+    MacroDeclaration, ModuleItem, NamespaceItem, Statement, StmtKind,
 };
 
 /// Indexed declaration references used when resolving calls and contracts.
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum DeclRef<'a> {
     Function(&'a FunctionDeclaration),
+    Macro(&'a MacroDeclaration),
     Class(&'a ClassDeclaration),
     Interface(&'a InterfaceDeclaration),
 }
@@ -90,6 +91,9 @@ fn index_declaration<'a>(
         Declaration::Interface(interface) => {
             out.insert((module, node), DeclRef::Interface(interface));
         }
+        Declaration::Macro(macro_declaration) => {
+            out.insert((module, node), DeclRef::Macro(macro_declaration));
+        }
         Declaration::Namespace(namespace) => {
             for item in &namespace.items {
                 if let NamespaceItem::Statement(statement) = item {
@@ -102,9 +106,6 @@ fn index_declaration<'a>(
                 index_statement(statement, module, out);
             }
         }
-        Declaration::Enum(_)
-        | Declaration::TypeBlock(_)
-        | Declaration::Annotation(_)
-        | Declaration::Macro(_) => {}
+        Declaration::Enum(_) | Declaration::TypeBlock(_) | Declaration::Annotation(_) => {}
     }
 }

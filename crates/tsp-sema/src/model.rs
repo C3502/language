@@ -17,7 +17,7 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use tsp_diagnostics::{Diagnostic, SourceId, SourceMap, Span};
+use tsp_diagnostics::{Diagnostic, Severity, SourceId, SourceMap, Span};
 use tsp_syntax::ast::NodeId;
 
 use crate::module_graph::{DiskFs, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
@@ -199,6 +199,28 @@ impl SemanticModel {
     /// macro: valid expansion can supply names missing from the raw model.
     pub fn has_macro_body_errors(&self, symbol: SymbolId) -> bool {
         self.checked.invalid_macro_bodies.contains(&symbol)
+    }
+
+    /// Whether semantic analysis reported an error inside this macro
+    /// invocation. Expansion uses this per-annotation query so one bad
+    /// invocation cannot disable a different valid call to the same macro.
+    pub fn has_macro_invocation_errors(&self, invocation: Span) -> bool {
+        let contains_error = |diagnostic: &Diagnostic| {
+            diagnostic.severity == Severity::Error
+                && diagnostic.labels.iter().any(|label| {
+                    label.is_primary
+                        && label.span.source == invocation.source
+                        && label.span.start >= invocation.start
+                        && label.span.end <= invocation.end
+                })
+        };
+        self.analysis
+            .diagnostics
+            .iter()
+            .chain(self.world.diagnostics.iter())
+            .chain(self.checked.diagnostics.iter())
+            .chain(self.flow.diagnostics.iter())
+            .any(contains_error)
     }
 
     /// Control-flow analysis result.

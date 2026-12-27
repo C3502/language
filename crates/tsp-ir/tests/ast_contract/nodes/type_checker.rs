@@ -154,6 +154,145 @@ class Box {
     assert_eq!(diagnostic.message, "Int");
 }
 
+#[test]
+fn declared_member_targets_without_one_type_return_undefined_and_keep_annotations() {
+    let source = r#"
+import {
+  ClassConstructorDeclaration,
+  Diagnostic,
+  DiagnosticSeverity,
+  ExportDeclaration,
+  ImportDeclaration,
+  InterfaceCallSignature,
+  InterfaceConstructSignature,
+  Node,
+  VariableStatement,
+  useMacroContext
+} from "std/ast"
+import { value } from "./dep"
+
+annotation Marker {}
+
+macro inspectConstructor(target: ClassConstructorDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  useMacroContext().report(
+    Diagnostic.create(
+      `${checker.typeOf(target) === undefined}|${checker.getAnnotations(target).length}`,
+      DiagnosticSeverity.Info,
+      "CTOR"
+    )
+  )
+  return target
+}
+
+macro inspectCall(target: InterfaceCallSignature): Node {
+  const checker = useMacroContext().getTypeChecker()
+  useMacroContext().report(
+    Diagnostic.create(
+      `${checker.typeOf(target) === undefined}|${checker.getAnnotations(target).length}`,
+      DiagnosticSeverity.Info,
+      "CALL"
+    )
+  )
+  return target
+}
+
+macro inspectConstruct(target: InterfaceConstructSignature): Node {
+  const checker = useMacroContext().getTypeChecker()
+  useMacroContext().report(
+    Diagnostic.create(
+      `${checker.typeOf(target) === undefined}|${checker.getAnnotations(target).length}`,
+      DiagnosticSeverity.Info,
+      "CONSTRUCT"
+    )
+  )
+  return target
+}
+
+macro inspectVariable(target: VariableStatement): Node {
+  const checker = useMacroContext().getTypeChecker()
+  useMacroContext().report(
+    Diagnostic.create(
+      `${checker.typeOf(target) === undefined}`,
+      DiagnosticSeverity.Info,
+      "VARIABLE"
+    )
+  )
+  return target
+}
+
+macro inspectImport(target: ImportDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  useMacroContext().report(
+    Diagnostic.create(
+      `${checker.typeOf(target) === undefined}|${checker.getAnnotations(target).length}`,
+      DiagnosticSeverity.Info,
+      "IMPORT"
+    )
+  )
+  return target
+}
+
+macro inspectExport(target: ExportDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  useMacroContext().report(
+    Diagnostic.create(
+      `${checker.typeOf(target) === undefined}|${checker.getAnnotations(target).length}`,
+      DiagnosticSeverity.Info,
+      "EXPORT"
+    )
+  )
+  return target
+}
+
+class Box {
+  @inspectConstructor
+  constructor() {}
+}
+
+interface Factory {
+  @inspectCall()
+  (): Int
+  @inspectConstruct
+  new (): Factory
+}
+
+@inspectVariable
+const [left, right] = [1, 2]
+
+@inspectImport
+@Marker
+import { helper } from "./other"
+
+@Marker
+@inspectExport
+export { value }
+"#;
+    let expanded = expand(
+        MemoryFs::new()
+            .with("/dep.tsp", "export function value(): Int { return 1 }")
+            .with("/other.tsp", "export function helper(): Int { return 2 }")
+            .with("/main.tsp", source),
+        "/main.tsp",
+    );
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    let message = |code: &str| {
+        expanded
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code.as_deref() == Some(code))
+            .unwrap_or_else(|| panic!("missing {code}: {:#?}", expanded.all_diagnostics()))
+            .message
+            .as_str()
+    };
+    assert_eq!(message("CTOR"), "true|1");
+    assert_eq!(message("CALL"), "true|1");
+    assert_eq!(message("CONSTRUCT"), "true|1");
+    assert_eq!(message("VARIABLE"), "true");
+    assert_eq!(message("IMPORT"), "true|1");
+    assert_eq!(message("EXPORT"), "true|2");
+}
+
 fn expand_memory(source: &str) -> tsp_ir::ExpandedModel {
     let model = SemanticModel::analyze_file("/member-type.tsp", source);
     assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());

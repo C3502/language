@@ -453,9 +453,9 @@ IMPLEMENTED_MEMBERS = {
         "typeParameters", "parameters", "getReturnType", "annotations",
     },
 }
-# Overloaded operations are tracked by exact normalized signature. Runtime
-# support is intentionally narrower than the union in the declaration, and
-# unsupported target shapes trap rather than fabricating a semantic answer.
+# Overloaded operations are tracked by exact normalized signature. This keeps
+# coverage attached to the individual overload instead of treating every
+# declaration with the same method name as implemented.
 IMPLEMENTED_OVERLOADS = {
     "TypeChecker": {
         "typeOf(expression:ReadonlyExpression):Optional<Type>",

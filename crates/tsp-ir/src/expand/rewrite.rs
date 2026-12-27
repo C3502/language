@@ -124,7 +124,9 @@ impl Collector<'_> {
         {
             // Leave an ill-typed invocation and its pipeline untouched. A
             // valid expansion elsewhere can still change the next model.
-            if !self.model.has_macro_body_errors(macro_symbol) {
+            if !self.model.has_macro_body_errors(macro_symbol)
+                && !self.model.has_macro_invocation_errors(annotation.span)
+            {
                 self.push_invocation(module, text, target, annotation, macro_symbol);
             }
             return true;

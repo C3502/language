@@ -191,45 +191,49 @@ fn bridged_node(kind: AstNodeKind, text: &str, start: u32, end: u32) -> RuntimeV
     ))
 }
 
-fn assert_unsupported_rows(kind: AstNodeKind) {
+fn assert_abstract_node_contract(kind: AstNodeKind) {
     let name = kind.contract_name();
-    let row = manifest()["interfaces"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["name"] == name)
-        .unwrap_or_else(|| panic!("missing manifest row for {name}"));
-    let receiver = bridged_node(kind, "", 0, 0);
-    let mut names = HashSet::new();
-    for member in row["members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(row["inherited"].as_array().unwrap())
-    {
-        let key = member["name"].as_str().unwrap();
-        if !names.insert(key) || member["status"] != "unsupported" {
-            continue;
-        }
-        let error = AstError::unsupported(format!("{name}.{key}"));
-        if member["kind"] == "method" {
-            assert_eq!(call_node(&receiver, key, &[]), Err(error), "{name}.{key}");
-        } else {
-            let handle = receiver.ast_handle().unwrap();
-            assert_eq!(
-                handle.borrow().get_member(&receiver, key),
-                Err(error.clone()),
-                "{name}.{key}"
-            );
-            if member["writable"] == true {
-                assert_eq!(
-                    handle.borrow_mut().set_member(key, RuntimeValue::Undefined),
-                    Err(error),
-                    "{name}.{key}"
-                );
-            }
-        }
-    }
+    let receiver = bridged_node(kind, "syntax", 0, 6);
+
+    assert_runtime_eq!(
+        call_node(&receiver, "toString", &[]),
+        RuntimeValue::String("syntax".into())
+    );
+    let copy = call_node(&receiver, "clone", &[]).unwrap();
+    let receiver_handle = receiver.ast_handle().unwrap();
+    let copy_handle = copy.ast_handle().unwrap();
+    assert!(
+        !std::rc::Rc::ptr_eq(&receiver_handle, &copy_handle),
+        "{name}.clone must return a detached node"
+    );
+    assert_runtime_eq!(
+        call_node(&copy, "toString", &[]),
+        RuntimeValue::String("syntax".into())
+    );
+
+    let position = call_node(&receiver, "getSourcePosition", &[]).unwrap();
+    assert_eq!(
+        position.ast_node().unwrap().kind(),
+        AstNodeKind::SourcePosition
+    );
+    assert_runtime_eq!(call_node(&position, "getStart", &[]), RuntimeValue::Int(0));
+    assert_runtime_eq!(call_node(&position, "getEnd", &[]), RuntimeValue::Int(6));
+
+    let operation = format!("{name}.toString");
+    assert_invalid(
+        call_node(&receiver, "toString", &[RuntimeValue::Int(1)]),
+        &operation,
+    );
+    assert_undeclared(
+        get_property(&receiver, "undeclaredField"),
+        name,
+        "undeclaredField",
+    );
+    assert_undeclared(
+        call_node(&receiver, "undeclaredMethod", &[]),
+        name,
+        "undeclaredMethod",
+    );
 }
 
 #[derive(Default)]

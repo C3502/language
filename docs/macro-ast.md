@@ -3,7 +3,9 @@
 [`stdlib/std/ast.d.tsp`](../stdlib/std/ast.d.tsp) is the public contract. Macro
 bodies and quote interpolations use the ordinary type checker. `fn.name` on a
 `Node` reports **E3043** on `name`, including in the LSP. A macro whose body fails
-type checking is not executed; valid invocations elsewhere can still expand.
+type checking is not executed. Invocation arguments are checked against the
+macro declaration in their lexical scope, and an invalid invocation is skipped
+without disabling a valid call to the same macro elsewhere.
 Raw `quote { ... }` text is not checked until it is emitted and re-analyzed.
 
 `Node` declares only `getSourcePosition()`, `clone()` and `toString()`. A macro
@@ -44,7 +46,7 @@ Macro declarations and the helper functions synthesized within their bodies
 are omitted from runtime output. Quote splicing carries hygiene and exact
 source origins independently of the text returned by `toString()`.
 
-## Wave 1 coverage
+## Contract coverage
 
 The [contract manifest](../crates/tsp-ir/src/macro_ast/contract_manifest.json)
 lists all interfaces, direct and inherited signatures, factories, enums and
@@ -53,23 +55,25 @@ for each descendant; the following counts are rows, not unique operations.
 
 | Contract | Implemented | Unsupported |
 | --- | ---: | ---: |
-| Factories | 2 | 101 |
-| Direct member rows | 27 | 806 |
-| Inherited member rows | 1,250 | 442 |
-| Enums | 1 | 8 |
+| Factories | 103 | 0 |
+| Direct member rows | 833 | 0 |
+| Inherited member rows | 1,692 | 0 |
+| Enums | 9 | 0 |
 | Free functions | 1 | 0 |
 
-Wave 1 implements `Identifier` and `Diagnostic`, the common syntax `Node`
-methods, `SourcePosition` getters, the `FunctionDeclaration` identifier
-getter/setter on bridged functions, `DiagnosticSeverity`, `useMacroContext`,
-and `MacroContext.getPlatformTarget`, `.getArchitectureTarget` and `.report`.
-All factories except `Identifier.create` and `Diagnostic.create` are
-unsupported. So are the remaining node-specific rows, including the
-`SourceFile` API, `QuoteExpression` body access, semantic `Type` and
-`TypeChecker` queries, `MacroContext.getSourceFile` and `.getTypeChecker`, and
-the `AccessModifier`, `VariableKind`, `UnaryOperator`, `UpdateOperator`,
-`BinaryOperator`, `AssignmentOperator`, `KeywordTypeKind` and
-`FloatConstantKind` enums.
+All forms have runtime dispatch and contract coverage: concrete declaration,
+statement, expression, type, pattern and member nodes; the abstract category
+and readonly views inherited by their descendants; `SourceFile` statements;
+`QuoteExpression`; semantic `Type` variants and `TypeChecker`; the macro
+context; every enum; and every factory. The manifest is the API-by-API source
+of truth because regeneration follows changes to `std/ast`.
+
+`UnsupportedAstOperation` is still the defensive result for a missing
+implementation or a runtime shape that does not satisfy an operation. It is
+not an expected result for any operation marked `implemented` in the current
+manifest. Tests execute concrete and inherited views in addition to checking
+the generated inventory, so a broad status-table entry cannot by itself count
+as proof that a descendant or optional target shape works.
 
 ## Extending one node
 
@@ -77,13 +81,13 @@ the `AccessModifier`, `VariableKind`, `UnaryOperator`, `UpdateOperator`,
    Register those operations through its `OPERATIONS` constant and keep
    source and child state private. Extend `clone_node` for new mutable child
    storage so copies are detached.
-2. Add positive tests in the corresponding test file. Leave unsupported-row
-   tests in place for the remaining operations. The factory inventory test
-   independently parses the declarations, enumerates every factory and
-   verifies the exact named trap for each unsupported row.
-3. Update the status tables in `tools/extract_ast_contract.py`, then regenerate
-   the manifest and dispatch tables. The generator scaffolds missing node
-   files without rewriting existing implementations or tests.
+2. Add positive, inherited-view, readonly-view and invalid-shape tests to the
+   corresponding test file. The generated inventory independently checks
+   every factory, direct row and inherited row against the manifest.
+3. Update the implemented-member and overload signature tables in
+   `tools/extract_ast_contract.py`, then regenerate the manifest and dispatch
+   tables. The generator scaffolds missing node files without rewriting
+   existing implementations or tests.
 
 ```sh
 python3 tools/extract_ast_contract.py

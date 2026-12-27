@@ -349,6 +349,12 @@ fn annotations_for_span(
             ModuleItem::Import(declaration) if declaration.span == span => {
                 return Some(declaration.annotations.clone());
             }
+            ModuleItem::Export(declaration) if declaration.span == span => {
+                return Some(declaration.annotations.clone());
+            }
+            ModuleItem::ExportDefault(declaration) if declaration.span == span => {
+                return Some(declaration.annotations.clone());
+            }
             ModuleItem::Statement(statement) => {
                 if let StmtKind::Decl(declaration) = &statement.kind {
                     if let Some(annotations) = declaration_annotations(declaration, span) {
@@ -413,15 +419,23 @@ fn declaration_annotations(declaration: &Declaration, span: Span) -> Option<Vec<
             .iter()
             .flatten()
             .find_map(|parameter| parameter_annotations(parameter, span)),
-        Declaration::Namespace(declaration) => declaration.items.iter().find_map(|item| {
-            let NamespaceItem::Statement(statement) = item else {
-                return None;
-            };
-            let StmtKind::Decl(child) = &statement.kind else {
-                return None;
-            };
-            declaration_annotations(child, span)
-        }),
+        Declaration::Namespace(declaration) => {
+            declaration.items.iter().find_map(|item| match item {
+                NamespaceItem::Statement(statement) => {
+                    let StmtKind::Decl(child) = &statement.kind else {
+                        return None;
+                    };
+                    declaration_annotations(child, span)
+                }
+                NamespaceItem::Import(declaration) if declaration.span == span => {
+                    Some(declaration.annotations.clone())
+                }
+                NamespaceItem::Export(declaration) if declaration.span == span => {
+                    Some(declaration.annotations.clone())
+                }
+                _ => None,
+            })
+        }
         Declaration::TypeBlock(_) | Declaration::DeclareGlobal(_) => None,
     }
 }
@@ -721,6 +735,26 @@ fn declared_symbol(
     span: Span,
     kind: AstNodeKind,
 ) -> Result<Option<SymbolId>, AstError> {
+    if matches!(
+        kind,
+        AstNodeKind::ImportDeclaration
+            | AstNodeKind::ExportDeclaration
+            | AstNodeKind::ExportDefaultDeclaration
+            | AstNodeKind::ClassConstructorDeclaration
+            | AstNodeKind::StaticBlockDeclaration
+            | AstNodeKind::InterfaceCallSignature
+            | AstNodeKind::InterfaceConstructSignature
+            | AstNodeKind::ClassMember
+            | AstNodeKind::InterfaceMember
+            | AstNodeKind::Declaration
+    ) {
+        // These declared targets either introduce no value/type of their own
+        // (imports, exports, constructors, and signatures) or are abstract
+        // unions rather than a runtime representation. `Optional<Type>` has a
+        // truthful answer for them: no type.
+        return Ok(None);
+    }
+
     let loaded = model.modules().module(module);
     let item = loaded.ast.items.iter().find(|item| item_span(item) == span);
     if let Some(item) = item {
@@ -867,7 +901,9 @@ fn declared_symbol(
                     [] => return Ok(None),
                     [span] => Some(*span),
                     _ => {
-                        return Err(AstError::unsupported(TYPE_OF));
+                        // Destructuring has no single semantic type. Its
+                        // declared target still has the optional answer.
+                        return Ok(None);
                     }
                 }
             }
@@ -880,17 +916,6 @@ fn declared_symbol(
         return Ok(model.symbol_at_exact_span(name_span));
     }
 
-    if matches!(
-        kind,
-        AstNodeKind::ClassConstructorDeclaration
-            | AstNodeKind::InterfaceCallSignature
-            | AstNodeKind::InterfaceConstructSignature
-            | AstNodeKind::ClassMember
-            | AstNodeKind::InterfaceMember
-            | AstNodeKind::Declaration
-    ) {
-        return Err(AstError::unsupported(TYPE_OF));
-    }
     if kind == AstNodeKind::DeclareGlobalDeclaration {
         return Ok(None);
     }
@@ -910,14 +935,10 @@ fn declared_symbol(
         (declaration.decl_span.start, declaration.decl_span.end)
     });
 
-    if matches!(
-        kind,
-        AstNodeKind::VariableStatement | AstNodeKind::Parameter
-    ) && candidates.len() > 1
-    {
+    if kind == AstNodeKind::VariableStatement && candidates.len() > 1 {
         // Destructuring can introduce several independent semantic types.
         // There is no single truthful Optional<Type> answer for the target.
-        return Err(AstError::unsupported(TYPE_OF));
+        return Ok(None);
     }
     Ok(candidates.first().copied())
 }
@@ -1090,6 +1111,9 @@ fn is_type_target_kind(kind: AstNodeKind) -> bool {
             | AstNodeKind::AnnotationDeclaration
             | AstNodeKind::MacroDeclaration
             | AstNodeKind::DeclareGlobalDeclaration
+            | AstNodeKind::ImportDeclaration
+            | AstNodeKind::ExportDeclaration
+            | AstNodeKind::ExportDefaultDeclaration
             | AstNodeKind::TypeStatement
             | AstNodeKind::VariableStatement
             | AstNodeKind::ClassMember
@@ -1098,11 +1122,14 @@ fn is_type_target_kind(kind: AstNodeKind) -> bool {
             | AstNodeKind::ClassGetterDeclaration
             | AstNodeKind::ClassSetterDeclaration
             | AstNodeKind::ClassConstructorDeclaration
+            | AstNodeKind::StaticBlockDeclaration
             | AstNodeKind::InterfaceMember
             | AstNodeKind::InterfaceFieldDeclaration
             | AstNodeKind::InterfaceMethodDeclaration
             | AstNodeKind::InterfaceGetterDeclaration
             | AstNodeKind::InterfaceSetterDeclaration
+            | AstNodeKind::InterfaceCallSignature
+            | AstNodeKind::InterfaceConstructSignature
             | AstNodeKind::Parameter
     )
 }

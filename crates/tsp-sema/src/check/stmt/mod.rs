@@ -16,7 +16,8 @@ pub(crate) use vars::block_returns;
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    BlockStmt, Expr, ExprKind, Parameter, Statement, StmtKind, TypeNode, TypeParameter,
+    Annotation, BlockStmt, Declaration, Expr, ExprKind, Parameter, Statement, StmtKind, TypeNode,
+    TypeParameter,
 };
 
 use super::{ClassContext, TypeChecker};
@@ -86,6 +87,11 @@ impl<'a> TypeChecker<'a> {
 
     /// Checks one statement.
     pub(crate) fn check_statement(&mut self, statement: &Statement) {
+        let annotations = match &statement.kind {
+            StmtKind::Decl(declaration) => declaration_annotations(declaration),
+            _ => &statement.annotations,
+        };
+        self.check_macro_annotations(annotations);
         match &statement.kind {
             StmtKind::Block(block) => self.check_block(block),
             StmtKind::Variable(variable) => self.check_variable_statement(variable),
@@ -117,6 +123,20 @@ impl<'a> TypeChecker<'a> {
         self.push_locals();
         self.check_statement(statement);
         self.pop_locals();
+    }
+}
+
+fn declaration_annotations(declaration: &Declaration) -> &[Annotation] {
+    match declaration {
+        Declaration::Class(declaration) => &declaration.annotations,
+        Declaration::Interface(declaration) => &declaration.annotations,
+        Declaration::Enum(declaration) => &declaration.annotations,
+        Declaration::TypeBlock(declaration) => &declaration.annotations,
+        Declaration::Function(declaration) => &declaration.annotations,
+        Declaration::Namespace(declaration) => &declaration.annotations,
+        Declaration::Annotation(declaration) => &declaration.annotations,
+        Declaration::Macro(declaration) => &declaration.annotations,
+        Declaration::DeclareGlobal(_) => &[],
     }
 }
 

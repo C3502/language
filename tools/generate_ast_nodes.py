@@ -195,14 +195,14 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations::UNSU
         write(TESTS / file, f'''//! Contract coverage for `{name}`.
 
 #[test]
-fn unsupported_rows_trap() {{
-    super::assert_unsupported_rows(tsp_ir::macro_ast::AstNodeKind::{variant(name)});
+fn inherited_node_contract() {{
+    super::assert_abstract_node_contract(tsp_ir::macro_ast::AstNodeKind::{variant(name)});
 }}
 ''', scaffold=True)
     runtime_mods = "\n".join(f"pub(crate) mod {module(name)};" for name in sorted(interfaces, key=module))
     test_mods = "\n".join(f"mod {module(name)};" for name in sorted(interfaces, key=module))
     write(BASE / "nodes/mod.rs", HEADER + runtime_mods + "\n")
-    write(TESTS / "mod.rs", HEADER + "use super::assert_unsupported_rows;\n\n" + test_mods + "\n")
+    write(TESTS / "mod.rs", HEADER + "use crate::assert_abstract_node_contract;\n\n" + test_mods + "\n")
     write(BASE / "kind.rs", HEADER + registry(interfaces, aliases))
     write(BASE / "dispatch.rs", HEADER + dispatch(interfaces))
     write(BASE / "member_contract.rs", HEADER + member_contract(interfaces))

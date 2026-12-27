@@ -22,10 +22,10 @@ mod values;
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::Span;
-use tsp_syntax::ast::{Argument, BlockStmt, Expr, Parameter, TypeNode, TypeParameter};
+use tsp_syntax::ast::{Annotation, Argument, BlockStmt, Expr, Parameter, TypeNode, TypeParameter};
 
 use super::{MethodKey, ResolvedCall, TypeChecker};
-use crate::symbol::SymbolId;
+use crate::symbol::{SymbolId, SymbolKind};
 use crate::ty::arena::TypeId;
 use crate::ScopeId;
 
@@ -224,7 +224,10 @@ struct CandidateSelection<'a> {
 
 /// Inputs for completing the selected call once arguments are checked.
 struct CallCompletion<'a> {
-    expr: &'a Expr,
+    /// Source expression that should receive a resolved-call entry. Macro
+    /// invocations have no expression node and therefore omit it.
+    expr: Option<&'a Expr>,
+    span: Span,
     candidate: &'a Candidate,
     subst: HashMap<SymbolId, TypeId>,
     optional_result: bool,
@@ -233,7 +236,8 @@ struct CallCompletion<'a> {
 }
 
 struct SelectedCall<'a> {
-    expr: &'a Expr,
+    expr: Option<&'a Expr>,
+    span: Span,
     candidate: Candidate,
     outcome: MatchOutcome,
     args: &'a [Argument],
@@ -246,6 +250,71 @@ struct SelectedCall<'a> {
 }
 
 impl<'a> TypeChecker<'a> {
+    /// Checks every macro annotation in `annotations` at the lexical position
+    /// where the target appears. Non-macro annotations keep their existing
+    /// resolution behavior.
+    pub(crate) fn check_macro_annotations(&mut self, annotations: &[Annotation]) {
+        for annotation in annotations {
+            let Some(symbol) = self.analysis.span_refs.get(&annotation.name.span).copied() else {
+                continue;
+            };
+            if self.analysis.symbols.symbol(symbol).kind != SymbolKind::Macro {
+                continue;
+            }
+
+            // Macro arguments describe a compile-time call. They must be
+            // checked in the target's lexical scope, but their expressions
+            // must not alter control-flow facts for the runtime target.
+            let initialized = self.initialized_snapshot();
+            let narrowed = self.narrowed_snapshot();
+            let narrowing_mutations = self.narrowing_mutations.clone();
+            self.check_macro_invocation(annotation, symbol);
+            self.restore_initialized(&initialized);
+            self.restore_narrowed(&narrowed);
+            self.narrowing_mutations = narrowing_mutations;
+        }
+    }
+
+    fn check_macro_invocation(&mut self, annotation: &Annotation, symbol: SymbolId) {
+        let args = annotation.arguments.as_deref().unwrap_or_default();
+        let CalleeLookup::Candidates(candidates) = self.macro_candidates(symbol) else {
+            self.check_arguments_untyped(args, None);
+            return;
+        };
+        let single = (candidates.len() == 1).then(|| &candidates[0]);
+        let (infos, prepared) = self.prepare_arguments(args, None, single);
+        let label = self.analysis.symbols.symbol(symbol).name.clone();
+        let Some((candidate, outcome)) = self.select_candidate(CandidateSelection {
+            candidates: &candidates,
+            infos: &infos,
+            explicit_type_args: &[],
+            args,
+            expected: None,
+            span: annotation.span,
+            label: &label,
+        }) else {
+            self.finish_untyped_arguments(args, &prepared, None);
+            return;
+        };
+        let mut argument_checks = HashMap::new();
+        self.check_selected_call(
+            SelectedCall {
+                expr: None,
+                span: annotation.span,
+                candidate,
+                outcome,
+                args,
+                trailing_closure: None,
+                infos: &infos,
+                prepared: &prepared,
+                optional_result: false,
+                is_optional: false,
+                is_super_constructor: false,
+            },
+            &mut argument_checks,
+        );
+    }
+
     /// Checks one call expression (`callee(...)`, `new C(...)`, `super(...)`).
     pub(crate) fn check_call(&mut self, site: CallSite<'_>) -> TypeId {
         let CallSite {
@@ -360,7 +429,8 @@ impl<'a> TypeChecker<'a> {
             }
             results.push(self.check_selected_call(
                 SelectedCall {
-                    expr,
+                    expr: Some(expr),
+                    span: expr.span,
                     candidate,
                     outcome,
                     args,
@@ -411,6 +481,7 @@ impl<'a> TypeChecker<'a> {
     ) -> TypeId {
         let SelectedCall {
             expr,
+            span,
             candidate,
             outcome,
             args,
@@ -511,6 +582,7 @@ impl<'a> TypeChecker<'a> {
 
         self.complete_call(CallCompletion {
             expr,
+            span,
             candidate: &candidate,
             subst,
             optional_result,

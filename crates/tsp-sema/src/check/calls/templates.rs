@@ -151,7 +151,8 @@ impl<'a> TypeChecker<'a> {
         }
 
         self.complete_call(CallCompletion {
-            expr,
+            expr: Some(expr),
+            span: expr.span,
             candidate: &candidate,
             subst,
             optional_result: false,

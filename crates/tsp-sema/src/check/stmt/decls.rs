@@ -99,8 +99,14 @@ impl<'a> TypeChecker<'a> {
         self.push_env(TypeEnv::new(scope));
         self.push_locals();
         for item in &namespace.items {
-            if let NamespaceItem::Statement(statement) = item {
-                check(self, statement);
+            match item {
+                NamespaceItem::Statement(statement) => check(self, statement),
+                NamespaceItem::Import(import) => {
+                    self.check_macro_annotations(&import.annotations);
+                }
+                NamespaceItem::Export(export) => {
+                    self.check_macro_annotations(&export.annotations);
+                }
             }
         }
         self.pop_locals();

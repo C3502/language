@@ -1,6 +1,6 @@
 //! Contract coverage for `Pattern`.
 
 #[test]
-fn unsupported_rows_trap() {
-    super::assert_unsupported_rows(tsp_ir::macro_ast::AstNodeKind::Pattern);
+fn abstract_category_preserves_the_inherited_node_contract() {
+    super::assert_abstract_node_contract(tsp_ir::macro_ast::AstNodeKind::Pattern);
 }

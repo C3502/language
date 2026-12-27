@@ -228,6 +228,50 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Builds the single callable signature used to validate macro invocation
+    /// arguments. Macro calls are annotations rather than ordinary expression
+    /// calls, so they deliberately do not participate in overload merging.
+    pub(super) fn macro_candidates(&mut self, symbol: SymbolId) -> CalleeLookup {
+        let info = self.analysis.symbols.symbol(symbol).clone();
+        let Some(node) = info.decl_node else {
+            return CalleeLookup::Unknown;
+        };
+        let Some(DeclRef::Macro(declaration)) = self.decls.get(&(info.module, node)).copied()
+        else {
+            return CalleeLookup::Unknown;
+        };
+        let base_scope = self.symbol_binding_scope(symbol);
+        let scope = self.type_scope_for_params(&declaration.type_params, base_scope);
+        let env = TypeEnv::new(scope);
+        let mut params = self.parameter_specs(&declaration.params, &env, None);
+        // Macro expansion supplies the annotated target as the implicit first
+        // argument. Annotation parentheses only contain the remaining
+        // arguments, so validate them against the remaining parameter slots.
+        if !params.is_empty() {
+            params.remove(0);
+        }
+        let return_type = self.lower_return_type(
+            declaration.return_type.as_ref(),
+            declaration.is_async,
+            &env,
+            None,
+        );
+        let generics = self.lower_generics(&declaration.type_params, &env);
+        CalleeLookup::Candidates(vec![Candidate {
+            kind: CallKind::Function {
+                symbol,
+                overload_index: 0,
+            },
+            params,
+            return_type,
+            return_template: None,
+            is_constructor: false,
+            is_async: declaration.is_async,
+            generics,
+            declared_generics: declaration.type_params.len(),
+        }])
+    }
+
     pub(super) fn collect_method_candidates(
         &mut self,
         owner: SymbolId,

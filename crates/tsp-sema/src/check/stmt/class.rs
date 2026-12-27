@@ -1,6 +1,8 @@
 //! Class and interface declaration checking.
 
-use tsp_syntax::ast::{ClassDeclaration, ClassMember, InterfaceDeclaration, InterfaceMember};
+use tsp_syntax::ast::{
+    Annotation, ClassDeclaration, ClassMember, InterfaceDeclaration, InterfaceMember,
+};
 
 use super::super::{ClassContext, TypeChecker};
 use super::BodySpec;
@@ -30,6 +32,9 @@ impl<'a> TypeChecker<'a> {
         self.check_uninitialized_instance_fields(class);
 
         for member in &class.members {
+            self.push_env(TypeEnv::new(type_scope));
+            self.check_macro_annotations(class_member_annotations(member));
+            self.pop_env();
             match member {
                 ClassMember::Field {
                     is_static,
@@ -267,6 +272,9 @@ impl<'a> TypeChecker<'a> {
             super_type: None,
         };
         for member in &interface.members {
+            self.push_env(TypeEnv::new(type_scope));
+            self.check_macro_annotations(interface_member_annotations(member));
+            self.pop_env();
             match member {
                 InterfaceMember::Method {
                     type_params,
@@ -330,5 +338,27 @@ impl<'a> TypeChecker<'a> {
                 _ => {}
             }
         }
+    }
+}
+
+fn class_member_annotations(member: &ClassMember) -> &[Annotation] {
+    match member {
+        ClassMember::Field { annotations, .. }
+        | ClassMember::Method { annotations, .. }
+        | ClassMember::Getter { annotations, .. }
+        | ClassMember::Setter { annotations, .. }
+        | ClassMember::Constructor { annotations, .. } => annotations,
+        ClassMember::StaticBlock { .. } => &[],
+    }
+}
+
+fn interface_member_annotations(member: &InterfaceMember) -> &[Annotation] {
+    match member {
+        InterfaceMember::Field { annotations, .. }
+        | InterfaceMember::Method { annotations, .. }
+        | InterfaceMember::Getter { annotations, .. }
+        | InterfaceMember::Setter { annotations, .. }
+        | InterfaceMember::CallSignature { annotations, .. }
+        | InterfaceMember::ConstructSignature { annotations, .. } => annotations,
     }
 }

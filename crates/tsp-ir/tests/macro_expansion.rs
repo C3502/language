@@ -675,6 +675,59 @@ function main(): Int {
 }
 
 #[test]
+fn ill_typed_macro_invocation_is_diagnosed_and_not_executed() {
+    let source = r#"
+import {
+  Diagnostic,
+  DiagnosticSeverity,
+  FunctionDeclaration,
+  Node,
+  useMacroContext
+} from "std/ast"
+
+macro gate(fn: FunctionDeclaration, value: Int): Node {
+  useMacroContext().report(
+    Diagnostic.create(
+      fn.getIdentifier()?.getName() ?? "missing",
+      DiagnosticSeverity.Warning,
+      "MACRO_RAN"
+    )
+  )
+  return fn
+}
+
+@gate(7)
+function valid(): Int { return 1 }
+
+@gate("wrong")
+function invalid(): Int { return 2 }
+"#;
+
+    let expanded = expand(source);
+    let diagnostics = expanded.all_diagnostics();
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("E3058")
+                && diagnostic.message.contains("no matching call to `gate`")
+        }),
+        "{diagnostics:#?}"
+    );
+
+    let executions: Vec<_> = expanded
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("MACRO_RAN"))
+        .collect();
+    assert_eq!(
+        executions.len(),
+        1,
+        "invalid invocation executed: {executions:#?}; diagnostics: {diagnostics:#?}"
+    );
+    assert_eq!(executions[0].message, "valid");
+    assert!(expanded.has_errors(), "{diagnostics:#?}");
+}
+
+#[test]
 fn macro_context_source_file_is_a_stable_snapshot_and_can_splice_a_statement() {
     let source = r#"
 import { Node, useMacroContext } from "std/ast"

@@ -104,6 +104,7 @@ impl<'a> TypeChecker<'a> {
             };
             match decl {
                 super::DeclRef::Function(function) => add(&function.type_params),
+                super::DeclRef::Macro(macro_declaration) => add(&macro_declaration.type_params),
                 super::DeclRef::Class(class) => {
                     add(&class.type_params);
                     for member in &class.members {
@@ -184,8 +185,14 @@ impl<'a> TypeChecker<'a> {
         }
         for item in &loaded.ast.items {
             match item {
-                ModuleItem::Import(_) | ModuleItem::Export(_) => {}
+                ModuleItem::Import(import) => {
+                    self.check_macro_annotations(&import.annotations);
+                }
+                ModuleItem::Export(export) => {
+                    self.check_macro_annotations(&export.annotations);
+                }
                 ModuleItem::ExportDefault(default) => {
+                    self.check_macro_annotations(&default.annotations);
                     let ty = self.synth_expr(&default.expr);
                     self.record_binding(self.symbol_at(default.span), ty);
                 }

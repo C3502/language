@@ -1,6 +1,6 @@
 //! Contract coverage for `InterfaceMember`.
 
 #[test]
-fn unsupported_rows_trap() {
-    super::assert_unsupported_rows(tsp_ir::macro_ast::AstNodeKind::InterfaceMember);
+fn abstract_category_preserves_the_inherited_node_contract() {
+    super::assert_abstract_node_contract(tsp_ir::macro_ast::AstNodeKind::InterfaceMember);
 }
