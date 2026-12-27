@@ -257,64 +257,64 @@ pub(super) fn factory_kind(owner: &str) -> Option<AstNodeKind> {
 pub(crate) fn enum_member(owner: &str, member: &str) -> Option<Result<RuntimeValue, AstError>> {
     match owner {
         "AccessModifier" => Some(match member {
-            "Public" | "Protected" | "Private" => {
-                Err(AstError::unsupported(format!("AccessModifier.{member}")))
-            }
+            "Public" => Ok(RuntimeValue::Int(0)),
+            "Protected" => Ok(RuntimeValue::Int(1)),
+            "Private" => Ok(RuntimeValue::Int(2)),
             _ => Err(AstError::undeclared("AccessModifier", member)),
         }),
         "VariableKind" => Some(match member {
-            "Let" | "Const" | "Using" => {
-                Err(AstError::unsupported(format!("VariableKind.{member}")))
-            }
+            "Let" => Ok(RuntimeValue::Int(0)),
+            "Const" => Ok(RuntimeValue::Int(1)),
+            "Using" => Ok(RuntimeValue::Int(2)),
             _ => Err(AstError::undeclared("VariableKind", member)),
         }),
         "UnaryOperator" => Some(match member {
-            "Positive" | "Negation" | "LogicalNot" | "BitwiseNot" => {
-                Err(AstError::unsupported(format!("UnaryOperator.{member}")))
-            }
+            "Positive" => Ok(RuntimeValue::Int(0)),
+            "Negation" => Ok(RuntimeValue::Int(1)),
+            "LogicalNot" => Ok(RuntimeValue::Int(2)),
+            "BitwiseNot" => Ok(RuntimeValue::Int(3)),
             _ => Err(AstError::undeclared("UnaryOperator", member)),
         }),
         "UpdateOperator" => Some(match member {
-            "Increment" | "Decrement" => {
-                Err(AstError::unsupported(format!("UpdateOperator.{member}")))
-            }
+            "Increment" => Ok(RuntimeValue::Int(0)),
+            "Decrement" => Ok(RuntimeValue::Int(1)),
             _ => Err(AstError::undeclared("UpdateOperator", member)),
         }),
         "BinaryOperator" => Some(match member {
-            "Equal" | "NotEqual" => Err(AstError::unsupported(format!("BinaryOperator.{member}"))),
+            "Equal" => Ok(RuntimeValue::Int(0)),
+            "NotEqual" => Ok(RuntimeValue::Int(1)),
             _ => Err(AstError::undeclared("BinaryOperator", member)),
         }),
         "AssignmentOperator" => Some(match member {
-            "Assign"
-            | "AddAssign"
-            | "SubtractAssign"
-            | "MultiplyAssign"
-            | "DivideAssign"
-            | "RemainderAssign"
-            | "ExponentiateAssign"
-            | "LogicalAndAssign"
-            | "LogicalOrAssign"
-            | "NullishAssign"
-            | "BitwiseAndAssign"
-            | "BitwiseOrAssign"
-            | "BitwiseXorAssign"
-            | "ShiftLeftAssign"
-            | "ShiftRightAssign"
-            | "UnsignedShiftRightAssign" => Err(AstError::unsupported(format!(
-                "AssignmentOperator.{member}"
-            ))),
+            "Assign" => Ok(RuntimeValue::Int(0)),
+            "AddAssign" => Ok(RuntimeValue::Int(1)),
+            "SubtractAssign" => Ok(RuntimeValue::Int(2)),
+            "MultiplyAssign" => Ok(RuntimeValue::Int(3)),
+            "DivideAssign" => Ok(RuntimeValue::Int(4)),
+            "RemainderAssign" => Ok(RuntimeValue::Int(5)),
+            "ExponentiateAssign" => Ok(RuntimeValue::Int(6)),
+            "LogicalAndAssign" => Ok(RuntimeValue::Int(7)),
+            "LogicalOrAssign" => Ok(RuntimeValue::Int(8)),
+            "NullishAssign" => Ok(RuntimeValue::Int(9)),
+            "BitwiseAndAssign" => Ok(RuntimeValue::Int(10)),
+            "BitwiseOrAssign" => Ok(RuntimeValue::Int(11)),
+            "BitwiseXorAssign" => Ok(RuntimeValue::Int(12)),
+            "ShiftLeftAssign" => Ok(RuntimeValue::Int(13)),
+            "ShiftRightAssign" => Ok(RuntimeValue::Int(14)),
+            "UnsignedShiftRightAssign" => Ok(RuntimeValue::Int(15)),
             _ => Err(AstError::undeclared("AssignmentOperator", member)),
         }),
         "KeywordTypeKind" => Some(match member {
-            "Unknown" | "Never" | "Void" | "This" => {
-                Err(AstError::unsupported(format!("KeywordTypeKind.{member}")))
-            }
+            "Unknown" => Ok(RuntimeValue::Int(0)),
+            "Never" => Ok(RuntimeValue::Int(1)),
+            "Void" => Ok(RuntimeValue::Int(2)),
+            "This" => Ok(RuntimeValue::Int(3)),
             _ => Err(AstError::undeclared("KeywordTypeKind", member)),
         }),
         "FloatConstantKind" => Some(match member {
-            "NaN" | "Infinity" | "NegativeInfinity" => {
-                Err(AstError::unsupported(format!("FloatConstantKind.{member}")))
-            }
+            "NaN" => Ok(RuntimeValue::Int(0)),
+            "Infinity" => Ok(RuntimeValue::Int(1)),
+            "NegativeInfinity" => Ok(RuntimeValue::Int(2)),
             _ => Err(AstError::undeclared("FloatConstantKind", member)),
         }),
         "DiagnosticSeverity" => Some(match member {

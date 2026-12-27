@@ -1574,6 +1574,69 @@ main()
 }
 
 #[test]
+fn primitive_literals_and_enums_agree_between_macro_evaluator_js_and_native() {
+    let source = r#"
+import { Console } from "std/process"
+import {
+  BinaryOperator,
+  BooleanLiteral,
+  FloatLiteral,
+  FunctionDeclaration,
+  IntLiteral,
+  Node,
+  NullLiteral,
+  StringLiteral,
+  UndefinedLiteral,
+  VariableKind
+} from "std/ast"
+
+macro build(fn: FunctionDeclaration): Node {
+  const prefix = "function "
+  const target = fn.getIdentifier()?.getName() ?? ""
+  const integer = IntLiteral.create(1).setValue(42)
+  const text = StringLiteral.create("old").setValue("quoted")
+  const enabled = BooleanLiteral.create(false).setValue(true)
+  const ratio = FloatLiteral.create(1.0).setValue(2.5)
+  const nothing = NullLiteral.create()
+  const missing = UndefinedLiteral.create()
+  const bonus =
+    BinaryOperator.NotEqual === 1 && VariableKind.Using === 2 ? 0 : 100
+  return quote {
+    ${prefix}${target}Value(): Int {
+      const actualText = ${text}
+      const actualEnabled = ${enabled}
+      const actualRatio = ${ratio}
+      const actualNothing = ${nothing}
+      const actualMissing = ${missing}
+      if (
+        actualText !== "quoted" ||
+        !actualEnabled ||
+        actualRatio !== 2.5 ||
+        actualNothing !== null ||
+        actualMissing !== undefined
+      ) {
+        return 0
+      }
+      return ${integer} + ${bonus}
+    }
+  }
+}
+
+@build
+function seed(): Int { return 0 }
+
+function main(): void {
+  Console.info(seedValue().toString())
+}
+
+main()
+"#;
+
+    let stdout = parity_stdout(source, "macro-literal-enum");
+    assert_eq!(stdout, "42\n");
+}
+
+#[test]
 fn identifier_diagnostic_and_quote_agree_between_evaluator_js_and_native() {
     let source = r#"
 import { Console } from "std/process"

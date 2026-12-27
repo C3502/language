@@ -14,7 +14,7 @@ mod target;
 
 use tsp_diagnostics::{SourceId, Span};
 use tsp_sema::ty::{CallableParam, Type, TypeId};
-use tsp_sema::{ModuleId, SemanticModel, SymbolId};
+use tsp_sema::{ModuleId, SemanticModel, SymbolId, SymbolKind};
 use tsp_syntax::ast::{Expr, ExprKind, QualifiedName};
 
 use crate::handlers::ast_index::{DeclEntry, ModuleIndex, ModuleIndexCache};
@@ -288,6 +288,21 @@ pub(crate) fn receiver_type(
     module: ModuleId,
     object: &Expr,
 ) -> Option<TypeId> {
+    if let ExprKind::Ident(ident) = &object.kind {
+        if let Some(symbol) = receiver_symbol(model, module, ident.span.start, &ident.name) {
+            let info = model.symbols().symbol(symbol);
+            if info.namespace_scope.is_some()
+                && matches!(
+                    info.kind,
+                    SymbolKind::Interface | SymbolKind::TypeAlias | SymbolKind::TypeBlock
+                )
+            {
+                if let Some(ty) = model.world().arena.find(&Type::Namespace(symbol)) {
+                    return Some(ty);
+                }
+            }
+        }
+    }
     model
         .type_of_expr(module, object.id)
         .filter(|ty| usable_receiver_type(*ty))

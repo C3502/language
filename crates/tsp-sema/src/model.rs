@@ -351,6 +351,18 @@ fn ensure_declaration_types(analysis: &NameAnalysis, world: &mut TypeWorld) {
             }
             _ => {}
         }
+        // An interface (or type alias/type block) can merge with a namespace
+        // of the same name. In expression position that name denotes the
+        // namespace value, even though `type_of_symbol` remains nominal for
+        // type positions. Keep both views available for editor queries.
+        if symbol.namespace_scope.is_some()
+            && matches!(
+                symbol.kind,
+                SymbolKind::Interface | SymbolKind::TypeAlias | SymbolKind::TypeBlock
+            )
+        {
+            world.arena.intern(Type::Namespace(symbol.id));
+        }
     }
     for module in analysis.modules.iter() {
         if let Some(symbol) = analysis.module_namespace(module.id) {

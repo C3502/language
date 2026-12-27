@@ -12540,7 +12540,7 @@
           "kind": "method",
           "signature": "getValue(): Int",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -12592,14 +12592,14 @@
           "kind": "method",
           "signature": "getValue(): Int",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setValue",
           "kind": "method",
           "signature": "setValue(value: Int): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -12609,7 +12609,7 @@
           "kind": "method",
           "signature": "getValue(): Int",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -12672,7 +12672,7 @@
       "factory": {
         "operation": "IntLiteral.create",
         "signature": "export function create(value: Int): IntLiteral",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -12686,7 +12686,7 @@
           "kind": "method",
           "signature": "getValue(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -12738,14 +12738,14 @@
           "kind": "method",
           "signature": "getValue(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setValue",
           "kind": "method",
           "signature": "setValue(value: String): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -12755,7 +12755,7 @@
           "kind": "method",
           "signature": "getValue(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -12818,7 +12818,7 @@
       "factory": {
         "operation": "StringLiteral.create",
         "signature": "export function create(value: String): StringLiteral",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -12832,7 +12832,7 @@
           "kind": "method",
           "signature": "getValue(): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -12884,14 +12884,14 @@
           "kind": "method",
           "signature": "getValue(): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setValue",
           "kind": "method",
           "signature": "setValue(value: Boolean): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -12901,7 +12901,7 @@
           "kind": "method",
           "signature": "getValue(): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -12964,7 +12964,7 @@
       "factory": {
         "operation": "BooleanLiteral.create",
         "signature": "export function create(value: Boolean): BooleanLiteral",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -12978,7 +12978,7 @@
           "kind": "method",
           "signature": "getValue(): Float",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -13030,14 +13030,14 @@
           "kind": "method",
           "signature": "getValue(): Float",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "setValue",
           "kind": "method",
           "signature": "setValue(value: Float): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -13047,7 +13047,7 @@
           "kind": "method",
           "signature": "getValue(): Float",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -13110,7 +13110,7 @@
       "factory": {
         "operation": "FloatLiteral.create",
         "signature": "export function create(value: Float): FloatLiteral",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -13400,7 +13400,7 @@
       "factory": {
         "operation": "NullLiteral.create",
         "signature": "export function create(): NullLiteral",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -13515,7 +13515,7 @@
       "factory": {
         "operation": "UndefinedLiteral.create",
         "signature": "export function create(): UndefinedLiteral",
-        "status": "unsupported"
+        "status": "implemented"
       }
     },
     {
@@ -22802,7 +22802,7 @@
           "value": 2
         }
       ],
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "name": "VariableKind",
@@ -22820,7 +22820,7 @@
           "value": 2
         }
       ],
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "name": "UnaryOperator",
@@ -22842,7 +22842,7 @@
           "value": 3
         }
       ],
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "name": "UpdateOperator",
@@ -22856,7 +22856,7 @@
           "value": 1
         }
       ],
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "name": "BinaryOperator",
@@ -22870,7 +22870,7 @@
           "value": 1
         }
       ],
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "name": "AssignmentOperator",
@@ -22940,7 +22940,7 @@
           "value": 15
         }
       ],
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "name": "KeywordTypeKind",
@@ -22962,7 +22962,7 @@
           "value": 3
         }
       ],
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "name": "FloatConstantKind",
@@ -22980,7 +22980,7 @@
           "value": 2
         }
       ],
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "name": "DiagnosticSeverity",
@@ -23358,22 +23358,22 @@
     {
       "operation": "IntLiteral.create",
       "signature": "export function create(value: Int): IntLiteral",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "StringLiteral.create",
       "signature": "export function create(value: String): StringLiteral",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "BooleanLiteral.create",
       "signature": "export function create(value: Boolean): BooleanLiteral",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "FloatLiteral.create",
       "signature": "export function create(value: Float): FloatLiteral",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "RegExpLiteral.create",
@@ -23383,12 +23383,12 @@
     {
       "operation": "NullLiteral.create",
       "signature": "export function create(): NullLiteral",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "UndefinedLiteral.create",
       "signature": "export function create(): UndefinedLiteral",
-      "status": "unsupported"
+      "status": "implemented"
     },
     {
       "operation": "ArrayLiteral.create",
@@ -23636,15 +23636,15 @@
     "runtimeKinds": 130,
     "readonlyInterfaces": 114,
     "factories": 103,
-    "implementedFactories": 2,
-    "unsupportedFactories": 101,
+    "implementedFactories": 8,
+    "unsupportedFactories": 95,
     "enums": 9,
-    "implementedEnums": 1,
+    "implementedEnums": 9,
     "functions": 1,
     "implementedFunctions": 1,
     "directMemberRows": 833,
-    "implementedDirectMemberRows": 27,
+    "implementedDirectMemberRows": 39,
     "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1250
+    "implementedInheritedMemberRows": 1254
   }
 }

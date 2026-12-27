@@ -92,6 +92,61 @@ function main(): Int {
 }
 
 #[test]
+fn primitive_literal_nodes_render_into_quotes_and_evaluate() {
+    let expanded = expand(
+        r#"
+import {
+  BooleanLiteral,
+  FloatLiteral,
+  FunctionDeclaration,
+  IntLiteral,
+  Node,
+  NullLiteral,
+  StringLiteral,
+  UndefinedLiteral
+} from "std/ast"
+
+macro emitLiterals(fn: FunctionDeclaration): Node {
+  const prefix = "function "
+  const target = fn.getIdentifier()?.getName() ?? ""
+  const integer = IntLiteral.create(1).setValue(42)
+  const text = StringLiteral.create("before").setValue("hello \"quote\"\n")
+  const enabled = BooleanLiteral.create(false).setValue(true)
+  const ratio = FloatLiteral.create(1.0).setValue(2.5)
+  const nothing = NullLiteral.create()
+  const missing = UndefinedLiteral.create()
+  return quote {
+    ${prefix}${target}(): Int {
+      const actualText = ${text}
+      const actualEnabled = ${enabled}
+      const actualRatio = ${ratio}
+      const actualNothing = ${nothing}
+      const actualMissing = ${missing}
+      if (
+        actualText !== "hello \"quote\"\n" ||
+        !actualEnabled ||
+        actualRatio !== 2.5 ||
+        actualNothing !== null ||
+        actualMissing !== undefined
+      ) {
+        return 0
+      }
+      return ${integer}
+    }
+  }
+}
+
+@emitLiterals
+function main(): Int { return 0 }
+"#,
+    );
+
+    let source = entry_source(&expanded);
+    assert!(source.contains(r#""hello \"quote\"\n""#), "{source}");
+    expect_main_int(&expanded, 42);
+}
+
+#[test]
 fn multi_node_array_splice_generates_helper_functions() {
     let expanded = expand(
         r#"

@@ -154,6 +154,66 @@ macro inspectFunction(fn: FunctionDeclaration): Node {
 }
 
 #[test]
+fn literal_factories_and_value_members_complete_and_resolve_to_std_ast() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/literals.tsp";
+    let text = r#"import { IntLiteral, Node, StringLiteral } from "std/ast"
+macro literals(node: Node): Node {
+  const integer = IntLiteral.create(1)
+  const text = StringLiteral.create("value")
+  const current = integer.getValue()
+  integer.setValue(2)
+  const replacement = text.getValue()
+  return node
+}
+"#;
+    clean_open(&mut server, uri, text);
+    for owner in ["IntLiteral.", "StringLiteral."] {
+        let offset = text.find(owner).unwrap() + owner.len();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == "create"),
+            "{owner}: {labels:?}"
+        );
+    }
+    for context in ["integer.getValue", "integer.setValue", "text.getValue"] {
+        let member = context.split_once('.').unwrap().1;
+        let offset = text.find(context).unwrap() + context.find(member).unwrap();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == member),
+            "{context}: {labels:?}"
+        );
+        let position = position_at(text, offset + 1);
+        let tooltip = hover(&mut server, uri, position.clone());
+        assert_eq!(tooltip["range"], range(text, offset, member.len()));
+        assert!(
+            tooltip["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(".{member}(")),
+            "{tooltip}"
+        );
+        let target = definition(&mut server, uri, position);
+        assert_eq!(
+            target["uri"],
+            path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false)
+        );
+        let declaration = std::fs::read_to_string(repo_stdlib().join("std/ast.d.tsp")).unwrap();
+        let line = target["range"]["start"]["line"].as_u64().unwrap() as usize;
+        assert!(
+            declaration
+                .lines()
+                .nth(line)
+                .unwrap()
+                .trim_start()
+                .starts_with(&format!("{member}(")),
+            "{context}: {target}"
+        );
+    }
+}
+
+#[test]
 fn invalid_raw_quote_is_diagnosed_only_when_expanded() {
     let mut server = server_with_stdlib();
     let raw = r#"import type { Node } from "std/ast"

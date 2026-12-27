@@ -7,7 +7,9 @@ use std::rc::Rc;
 use tsp_diagnostics::{SourceFile, Span};
 
 use super::member_contract::{member_kind, Member};
-use super::nodes::{self, diagnostic::DiagnosticData, source_position::SourcePositionData};
+use super::nodes::{
+    self, diagnostic::DiagnosticData, literal::LiteralData, source_position::SourcePositionData,
+};
 use super::{dispatch, AstError, AstNodeKind, RuntimeValue, ValueResult};
 
 pub type AstHandle = Rc<RefCell<AstNode>>;
@@ -94,6 +96,7 @@ pub(super) enum NodeState {
     Identifier(String),
     Diagnostic(DiagnosticData),
     SourcePosition(SourcePositionData),
+    Literal(LiteralData),
     FunctionDeclaration(FunctionIdentifier),
     Quote(RenderedText),
     Bridged,
@@ -161,6 +164,7 @@ impl AstNode {
     pub fn render(&self) -> String {
         match &self.state {
             NodeState::Identifier(name) => name.clone(),
+            NodeState::Literal(data) => data.render(),
             NodeState::FunctionDeclaration(slot) => {
                 let mut text = self.text.clone();
                 let identifier = slot

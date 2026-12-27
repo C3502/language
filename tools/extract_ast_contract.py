@@ -22,13 +22,40 @@ IMPLEMENTED_MEMBERS = {
     "ReadonlyIdentifier": {"getName"},
     "FunctionDeclaration": {"getIdentifier", "setIdentifier"},
     "ReadonlyFunctionDeclaration": {"getIdentifier"},
+    "IntLiteral": {"getValue", "setValue"},
+    "ReadonlyIntLiteral": {"getValue"},
+    "StringLiteral": {"getValue", "setValue"},
+    "ReadonlyStringLiteral": {"getValue"},
+    "BooleanLiteral": {"getValue", "setValue"},
+    "ReadonlyBooleanLiteral": {"getValue"},
+    "FloatLiteral": {"getValue", "setValue"},
+    "ReadonlyFloatLiteral": {"getValue"},
     "Diagnostic": {f"{verb}{field}" for verb in ("get", "set")
                    for field in ("Message", "Severity", "Code", "Node")},
     "SourcePosition": {"getStart", "getEnd", "getLine", "getColumn"},
     "MacroContext": {"getPlatformTarget", "getArchitectureTarget", "report"},
 }
-IMPLEMENTED_FACTORIES = {"Identifier", "Diagnostic"}
-IMPLEMENTED_ENUMS = {"DiagnosticSeverity"}
+IMPLEMENTED_FACTORIES = {
+    "Identifier",
+    "IntLiteral",
+    "StringLiteral",
+    "BooleanLiteral",
+    "FloatLiteral",
+    "NullLiteral",
+    "UndefinedLiteral",
+    "Diagnostic",
+}
+IMPLEMENTED_ENUMS = {
+    "AccessModifier",
+    "VariableKind",
+    "UnaryOperator",
+    "UpdateOperator",
+    "BinaryOperator",
+    "AssignmentOperator",
+    "KeywordTypeKind",
+    "FloatConstantKind",
+    "DiagnosticSeverity",
+}
 IMPLEMENTED_FUNCTIONS = {"useMacroContext"}
 
 
