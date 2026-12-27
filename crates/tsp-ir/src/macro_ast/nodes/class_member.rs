@@ -96,6 +96,17 @@ pub(in crate::macro_ast) enum ClassMemberData {
 }
 
 impl ClassMemberData {
+    pub(in crate::macro_ast) fn annotations(&self) -> &[super::annotation::AnnotationChild] {
+        match self {
+            Self::Field(data) => data.annotations(),
+            Self::Method(data) => data.annotations(),
+            Self::Getter(data) => data.annotations(),
+            Self::Setter(data) => data.annotations(),
+            Self::Constructor(data) => data.annotations(),
+            Self::StaticBlock(data) => data.annotations(),
+        }
+    }
+
     pub(in crate::macro_ast) fn render(&self) -> String {
         match self {
             Self::Field(data) => data.render(),

@@ -68,6 +68,10 @@ pub(in crate::macro_ast) struct ParameterData {
 }
 
 impl ParameterData {
+    pub(in crate::macro_ast) fn annotations(&self) -> &[AnnotationChild] {
+        &self.annotations
+    }
+
     pub(in crate::macro_ast) fn render(&self) -> String {
         let mut rendered = String::new();
         let mut prefix = Vec::new();

@@ -771,6 +771,81 @@ function main(): Int { return probeResult() }
 }
 
 #[test]
+fn macro_type_checker_covers_type_nodes_annotations_and_declaration_flags() {
+    let source = r#"
+import {
+  Diagnostic,
+  DiagnosticSeverity,
+  FunctionDeclaration,
+  Identifier,
+  Node,
+  TypeReference,
+  useMacroContext
+} from "std/ast"
+
+annotation Marker {}
+
+macro inspect(fn: FunctionDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  const returnType = fn.getReturnType()
+  const inferred = returnType === undefined ? undefined : checker.typeOf(returnType)
+  const identifier = fn.getIdentifier()
+  const resolved =
+    identifier !== undefined &&
+    checker.resolveDeclaration(identifier) !== undefined
+  const annotations = checker.getAnnotations(fn)
+  const synthetic = TypeReference.create(Identifier.create("Int"))
+  const unresolved = checker.resolveDeclaration(synthetic) === undefined
+  const initial =
+    !fn.isExported &&
+    !fn.isDefaultExport
+  fn.isExported = true
+  fn.isDefaultExport = false
+  const changed =
+    fn.isExported &&
+    !fn.isDefaultExport
+
+  if (
+    inferred?.toString() !== "Int" ||
+    !resolved ||
+    annotations.length !== 1 ||
+    !unresolved ||
+    !initial ||
+    !changed
+  ) {
+    useMacroContext().report(
+      Diagnostic.create(
+        "macro type checker contract query failed",
+        DiagnosticSeverity.Error,
+        "TYPE_CHECKER_CONTRACT"
+      )
+    )
+  }
+  return fn
+}
+
+@inspect
+@Marker
+function target(): Int { return 1 }
+"#;
+    let expanded = expand(source);
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    assert!(
+        expanded
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code.as_deref() != Some("TYPE_CHECKER_CONTRACT")),
+        "{:#?}",
+        expanded.all_diagnostics()
+    );
+    assert!(
+        entry_source(&expanded).contains("export function target(): Int"),
+        "{}",
+        entry_source(&expanded)
+    );
+}
+
+#[test]
 fn infinite_macro_recursion_hits_depth_limit() {
     let expanded = expand(
         r#"

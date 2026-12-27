@@ -52,6 +52,18 @@ impl SemanticModel {
             .copied()
     }
 
+    /// Returns the semantic type lowered for the authored type node at `span`.
+    ///
+    /// This is exact-span provenance: synthetic nodes and spans belonging to a
+    /// different module are intentionally unresolved.
+    pub fn type_of_type_span(&self, module: crate::ModuleId, span: Span) -> Option<TypeId> {
+        let module = self.analysis.modules.modules.get(module.0 as usize)?;
+        if module.source_id != span.source {
+            return None;
+        }
+        self.world.type_nodes.get(&span).copied()
+    }
+
     /// Returns the symbol mapped to an exact declaration or reference span.
     pub fn symbol_at_exact_span(&self, span: Span) -> Option<SymbolId> {
         self.source_index(span.source)

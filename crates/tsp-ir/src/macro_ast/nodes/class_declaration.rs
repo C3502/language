@@ -34,6 +34,10 @@ pub(in crate::macro_ast) struct ClassDeclarationData {
 }
 
 impl ClassDeclarationData {
+    pub(in crate::macro_ast) fn annotations(&self) -> &[AnnotationChild] {
+        &self.annotations
+    }
+
     pub(in crate::macro_ast) fn from_syntax(
         syntax: &syntax::ClassDeclaration,
         source: &SourceFile,

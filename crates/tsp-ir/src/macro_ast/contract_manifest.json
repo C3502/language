@@ -1630,14 +1630,14 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isDefaultExport",
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -1689,14 +1689,14 @@
           "kind": "property",
           "signature": "isExported: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "isDefaultExport",
           "kind": "property",
           "signature": "isDefaultExport: Boolean",
           "writable": true,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -1706,7 +1706,7 @@
           "kind": "property",
           "signature": "readonly isExported: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDeclaration",
@@ -1714,7 +1714,7 @@
           "kind": "property",
           "signature": "readonly isDefaultExport: Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -10155,7 +10155,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -10163,7 +10163,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -10230,7 +10230,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10238,7 +10238,7 @@
           "kind": "method",
           "signature": "setLabel(label?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10246,7 +10246,7 @@
           "kind": "method",
           "signature": "getBody(): Statement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10254,7 +10254,7 @@
           "kind": "method",
           "signature": "setBody(body: Statement): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyWhileStatement",
@@ -10270,7 +10270,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -10278,7 +10278,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -10365,7 +10365,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -10373,7 +10373,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -10440,7 +10440,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10448,7 +10448,7 @@
           "kind": "method",
           "signature": "setLabel(label?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10456,7 +10456,7 @@
           "kind": "method",
           "signature": "getBody(): Statement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10464,7 +10464,7 @@
           "kind": "method",
           "signature": "setBody(body: Statement): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyDoWhileStatement",
@@ -10480,7 +10480,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -10488,7 +10488,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -10589,7 +10589,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -10597,7 +10597,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -10692,7 +10692,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10700,7 +10700,7 @@
           "kind": "method",
           "signature": "setLabel(label?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10708,7 +10708,7 @@
           "kind": "method",
           "signature": "getBody(): Statement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10716,7 +10716,7 @@
           "kind": "method",
           "signature": "setBody(body: Statement): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyForStatement",
@@ -10748,7 +10748,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -10756,7 +10756,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -10850,7 +10850,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -10858,7 +10858,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -10939,7 +10939,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10947,7 +10947,7 @@
           "kind": "method",
           "signature": "setLabel(label?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10955,7 +10955,7 @@
           "kind": "method",
           "signature": "getBody(): Statement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -10963,7 +10963,7 @@
           "kind": "method",
           "signature": "setBody(body: Statement): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyForInStatement",
@@ -10987,7 +10987,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -10995,7 +10995,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -11096,7 +11096,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -11104,7 +11104,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyNode",
@@ -11192,7 +11192,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<Identifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -11200,7 +11200,7 @@
           "kind": "method",
           "signature": "setLabel(label?: Identifier): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -11208,7 +11208,7 @@
           "kind": "method",
           "signature": "getBody(): Statement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "IterationStatement",
@@ -11216,7 +11216,7 @@
           "kind": "method",
           "signature": "setBody(body: Statement): this",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyForOfStatement",
@@ -11248,7 +11248,7 @@
           "kind": "method",
           "signature": "getLabel(): Optional<ReadonlyIdentifier>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "ReadonlyIterationStatement",
@@ -11256,7 +11256,7 @@
           "kind": "method",
           "signature": "getBody(): ReadonlyStatement",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Node",
@@ -22735,7 +22735,7 @@
           "kind": "method",
           "signature": "typeOf(typeNode: ReadonlyTypeNode): Optional<Type>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeOf",
@@ -22756,14 +22756,14 @@
           "kind": "method",
           "signature": "resolveDeclaration(qualifiedName: ReadonlyQualifiedName): Optional<ReadonlyNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "resolveDeclaration",
           "kind": "method",
           "signature": "resolveDeclaration(typeReference: ReadonlyTypeReference): Optional<ReadonlyNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getImportedSourceFile",
@@ -22777,7 +22777,7 @@
           "kind": "method",
           "signature": "getAnnotations( target: | ReadonlyDeclaration | ReadonlyClassMember | ReadonlyInterfaceMember | ReadonlyParameter ): ReadonlyArray<ReadonlyAnnotation>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [],
@@ -23643,8 +23643,8 @@
     "functions": 1,
     "implementedFunctions": 1,
     "directMemberRows": 833,
-    "implementedDirectMemberRows": 825,
+    "implementedDirectMemberRows": 833,
     "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1650
+    "implementedInheritedMemberRows": 1692
   }
 }

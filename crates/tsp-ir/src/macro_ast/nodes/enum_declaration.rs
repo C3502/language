@@ -31,6 +31,10 @@ pub(in crate::macro_ast) struct EnumDeclarationData {
 }
 
 impl EnumDeclarationData {
+    pub(in crate::macro_ast) fn annotations(&self) -> &[AnnotationChild] {
+        &self.annotations
+    }
+
     pub(in crate::macro_ast) fn from_syntax(
         syntax: &syntax::EnumDeclaration,
         source: &SourceFile,

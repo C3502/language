@@ -55,6 +55,32 @@ fn manifest() -> &'static Value {
     MANIFEST.get_or_init(|| serde_json::from_str(CONTRACT_MANIFEST).unwrap())
 }
 
+#[test]
+fn manifest_reports_all_direct_and_inherited_rows_implemented() {
+    let manifest = manifest();
+    let counts = &manifest["counts"];
+    assert_eq!(counts["directMemberRows"], 833);
+    assert_eq!(counts["implementedDirectMemberRows"], 833);
+    assert_eq!(counts["inheritedMemberRows"], 1692);
+    assert_eq!(counts["implementedInheritedMemberRows"], 1692);
+    for interface in manifest["interfaces"].as_array().unwrap() {
+        for member in interface["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(interface["inherited"].as_array().unwrap())
+        {
+            assert_eq!(
+                member["status"],
+                "implemented",
+                "{}.{}",
+                interface["name"].as_str().unwrap(),
+                member["name"].as_str().unwrap()
+            );
+        }
+    }
+}
+
 fn call_node(
     receiver: &RuntimeValue,
     method: &str,

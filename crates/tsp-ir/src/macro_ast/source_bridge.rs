@@ -19,8 +19,9 @@ use super::nodes::identifier::{identifier as identifier_node, IdentifierChild};
 use super::nodes::import_specifier::{ImportSpecifierChild, ImportSpecifierData};
 use super::nodes::interface_member::InterfaceMemberChild;
 use super::nodes::parameter::ParameterChild;
+use super::nodes::qualified_name::{NameChild, QualifiedNameData};
 use super::nodes::statement::{BlockChild, StatementChild, TypeParameterChild};
-use super::nodes::type_node::{ExpressionChild, TypeChild};
+use super::nodes::type_node::{ExpressionChild, TypeChild, TypeNodeData};
 use super::{AstNode, AstNodeKind, RuntimeValue};
 
 const BRIDGE: &str = "source bridge";
@@ -88,6 +89,46 @@ pub(in crate::macro_ast) fn qualified_identifier(
     IdentifierChild::from_handle(Rc::new(RefCell::new(node)))
 }
 
+fn qualified_name(
+    value: &syntax::QualifiedName,
+    source: &SourceFile,
+    module: Option<ModuleId>,
+) -> NameChild {
+    let Some(first) = value.parts.first() else {
+        return NameChild::Identifier(identifier(
+            &syntax::Ident {
+                name: String::new(),
+                span: value.span,
+            },
+            source,
+            module,
+        ));
+    };
+    if value.parts.len() == 1 {
+        return NameChild::Identifier(identifier(first, source, module));
+    }
+    let start = first.span.start;
+    let mut left = NameChild::Identifier(identifier(first, source, module));
+    for (index, part) in value.parts.iter().enumerate().skip(1) {
+        let right = identifier(part, source, module);
+        let span = if index + 1 == value.parts.len() {
+            value.span
+        } else {
+            Span::new(value.span.source, start, part.span.end)
+        };
+        let mut node = AstNode::bridged_in_module(
+            AstNodeKind::QualifiedName,
+            source.slice(span).to_owned(),
+            span,
+            source,
+            module,
+        );
+        node.state = NodeState::QualifiedName(QualifiedNameData::new(left, right));
+        left = NameChild::QualifiedName(Rc::new(RefCell::new(node)));
+    }
+    left
+}
+
 pub(in crate::macro_ast) fn annotations(
     values: &[syntax::Annotation],
     visible_from: usize,
@@ -137,11 +178,14 @@ pub(in crate::macro_ast) fn type_node(
     source: &SourceFile,
     module: Option<ModuleId>,
 ) -> TypeChild {
-    TypeChild::from_handle(
-        BRIDGE,
-        bridged_handle(AstNodeKind::TypeNode, value.span, source, module),
-    )
-    .expect("parsed type")
+    match &value.kind {
+        syntax::TypeKind::Reference(reference) => type_reference(reference, source, module),
+        _ => TypeChild::from_handle(
+            BRIDGE,
+            bridged_handle(AstNodeKind::TypeNode, value.span, source, module),
+        )
+        .expect("parsed type"),
+    }
 }
 
 pub(in crate::macro_ast) fn type_reference(
@@ -149,11 +193,19 @@ pub(in crate::macro_ast) fn type_reference(
     source: &SourceFile,
     module: Option<ModuleId>,
 ) -> TypeChild {
-    TypeChild::from_handle(
-        BRIDGE,
-        bridged_handle(AstNodeKind::TypeReference, value.span, source, module),
-    )
-    .expect("parsed type reference")
+    let state = NodeState::TypeNode(TypeNodeData::Reference {
+        target: qualified_name(&value.name, source, module),
+        type_arguments: type_nodes(&value.type_args, source, module),
+    });
+    let node = data_node(
+        AstNodeKind::TypeReference,
+        state,
+        source.slice(value.span).to_owned(),
+        value.span,
+        source,
+        module,
+    );
+    TypeChild::from_handle(BRIDGE, Rc::new(RefCell::new(node))).expect("parsed type reference")
 }
 
 pub(in crate::macro_ast) fn type_nodes(

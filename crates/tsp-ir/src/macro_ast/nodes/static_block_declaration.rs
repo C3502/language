@@ -16,6 +16,10 @@ pub(in crate::macro_ast) struct StaticBlockData {
 }
 
 impl StaticBlockData {
+    pub(in crate::macro_ast) fn annotations(&self) -> &[AnnotationChild] {
+        &self.annotations
+    }
+
     pub(in crate::macro_ast) fn render(&self) -> String {
         let mut rendered = annotation_prefix(&self.annotations);
         rendered.push_str("static ");

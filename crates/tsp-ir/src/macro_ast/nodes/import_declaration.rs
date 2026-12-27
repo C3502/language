@@ -32,6 +32,10 @@ pub(in crate::macro_ast) struct ImportDeclarationData {
 }
 
 impl ImportDeclarationData {
+    pub(in crate::macro_ast) fn annotations(&self) -> &[AnnotationChild] {
+        &self.annotations
+    }
+
     pub(in crate::macro_ast) fn from_syntax(
         syntax: &syntax::ImportDeclaration,
         source: &SourceFile,

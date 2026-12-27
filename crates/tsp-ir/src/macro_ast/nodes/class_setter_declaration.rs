@@ -27,6 +27,10 @@ pub(in crate::macro_ast) struct ClassSetterData {
 }
 
 impl ClassSetterData {
+    pub(in crate::macro_ast) fn annotations(&self) -> &[AnnotationChild] {
+        &self.annotations
+    }
+
     pub(in crate::macro_ast) fn render(&self) -> String {
         let mut rendered = annotation_prefix(&self.annotations);
         push_access_modifier(&mut rendered, self.access_modifier);

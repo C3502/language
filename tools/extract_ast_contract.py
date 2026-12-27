@@ -49,6 +49,8 @@ IMPLEMENTED_MEMBERS = {
         "getIdentifier", "setIdentifier", "getInitializer", "setInitializer", "parameters",
     },
     "ReadonlyEnumMember": {"getIdentifier", "getInitializer", "parameters"},
+    "Declaration": {"isExported", "isDefaultExport"},
+    "ReadonlyDeclaration": {"isExported", "isDefaultExport"},
     "TypeDeclaration": {
         "getIdentifier", "setIdentifier", "typeParameters", "getBound", "setBound",
         "getBody", "setBody", "isExported", "isDefaultExport",
@@ -457,9 +459,13 @@ IMPLEMENTED_MEMBERS = {
 IMPLEMENTED_OVERLOADS = {
     "TypeChecker": {
         "typeOf(expression:ReadonlyExpression):Optional<Type>",
+        "typeOf(typeNode:ReadonlyTypeNode):Optional<Type>",
         "typeOf(target:|ReadonlyDeclaration|ReadonlyTypeStatement|ReadonlyVariableStatement|ReadonlyClassMember|ReadonlyInterfaceMember|ReadonlyParameter):Optional<Type>",
         "resolveDeclaration(identifier:ReadonlyIdentifier):Optional<ReadonlyNode>",
+        "resolveDeclaration(qualifiedName:ReadonlyQualifiedName):Optional<ReadonlyNode>",
+        "resolveDeclaration(typeReference:ReadonlyTypeReference):Optional<ReadonlyNode>",
         "getImportedSourceFile(from:String,relativeTo?:ReadonlySourceFile):Optional<ReadonlySourceFile>",
+        "getAnnotations(target:|ReadonlyDeclaration|ReadonlyClassMember|ReadonlyInterfaceMember|ReadonlyParameter):ReadonlyArray<ReadonlyAnnotation>",
     },
 }
 IMPLEMENTED_FACTORIES = {
@@ -709,9 +715,33 @@ def extract(raw: bytes) -> dict:
         if row["inheritsNode"]:
             supported = supported | BASE_METHODS
         for member in row["members"] + inherited:
-            member_status = member["name"] in supported
-            if row["name"] in IMPLEMENTED_OVERLOADS:
-                member_status = signature_key(member["signature"]) in overloads
+            if "from" in member:
+                owner = member["from"]
+                owner_supported = IMPLEMENTED_MEMBERS.get(owner, set())
+                if member["name"] in BASE_METHODS:
+                    member_status = True
+                elif owner in IMPLEMENTED_OVERLOADS:
+                    # Inherited overloads use the implementation status of the
+                    # interface that declared them, not the child interface.
+                    member_status = (
+                        signature_key(member["signature"])
+                        in IMPLEMENTED_OVERLOADS[owner]
+                    )
+                else:
+                    # Abstract protocol bases can leave an operation to the
+                    # concrete child (for example, Type.equals/compareTo).
+                    member_status = (
+                        member["name"] in owner_supported
+                        or member["name"] in supported
+                    )
+                    if row["name"] in IMPLEMENTED_OVERLOADS:
+                        member_status = member_status or (
+                            signature_key(member["signature"]) in overloads
+                        )
+            else:
+                member_status = member["name"] in supported
+                if row["name"] in IMPLEMENTED_OVERLOADS:
+                    member_status = signature_key(member["signature"]) in overloads
             member["status"] = status(member_status)
 
     readonly = sum(row["name"].split(".")[-1].startswith("Readonly") for row in interfaces)

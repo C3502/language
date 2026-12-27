@@ -4,7 +4,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use tsp_diagnostics::Span;
-use tsp_syntax::ast::{Declaration, ModuleItem, Statement, StmtKind};
+use tsp_syntax::ast::{
+    ClassMember, Declaration, InterfaceMember, ModuleItem, NamespaceItem, Parameter, Statement,
+    StmtKind,
+};
 use tsp_syntax::{lex, Keyword, TokenKind};
 
 use super::super::core::NodeState;
@@ -164,18 +167,252 @@ pub(in crate::macro_ast) fn item_value_for_span(
     snapshot: &SourceFileSnapshot,
     span: Span,
 ) -> Option<RuntimeValue> {
-    snapshot.syntax().items.iter().find_map(|item| {
-        let item_span = match item {
-            ModuleItem::Import(declaration) => declaration.span,
-            ModuleItem::Export(declaration) => declaration.span,
-            ModuleItem::ExportDefault(declaration) => declaration.span,
-            ModuleItem::Statement(statement) => statement.span,
-        };
-        (item_span.source == span.source
-            && item_span.start <= span.start
-            && span.end <= item_span.end)
-            .then(|| item_value(item, snapshot))
-    })
+    for item in &snapshot.syntax().items {
+        let outer = item_span(item);
+        if !contains(outer, span) {
+            continue;
+        }
+        if let ModuleItem::Statement(statement) = item {
+            if let StmtKind::Decl(declaration) = &statement.kind {
+                if let Some(value) = declaration_value(declaration, span, snapshot) {
+                    return Some(value);
+                }
+            }
+        }
+        return Some(item_value(item, snapshot));
+    }
+    None
+}
+
+fn contains(outer: Span, inner: Span) -> bool {
+    outer.source == inner.source && outer.start <= inner.start && inner.end <= outer.end
+}
+
+fn item_span(item: &ModuleItem) -> Span {
+    match item {
+        ModuleItem::Import(declaration) => declaration.span,
+        ModuleItem::Export(declaration) => declaration.span,
+        ModuleItem::ExportDefault(declaration) => declaration.span,
+        ModuleItem::Statement(statement) => statement.span,
+    }
+}
+
+fn bridged_value(kind: AstNodeKind, span: Span, snapshot: &SourceFileSnapshot) -> RuntimeValue {
+    let source = snapshot.source();
+    RuntimeValue::ast(AstNode::bridged_in_module(
+        kind,
+        source.slice(span).to_owned(),
+        span,
+        source,
+        snapshot.module(),
+    ))
+}
+
+fn declaration_value(
+    declaration: &Declaration,
+    span: Span,
+    snapshot: &SourceFileSnapshot,
+) -> Option<RuntimeValue> {
+    if !contains(declaration_span(declaration), span) {
+        return None;
+    }
+    match declaration {
+        Declaration::Class(class) => {
+            for member in &class.members {
+                if let Some(found) = class_member_value(member, span, snapshot) {
+                    return Some(found);
+                }
+            }
+        }
+        Declaration::Interface(interface) => {
+            for member in &interface.members {
+                if let Some(found) = interface_member_value(member, span, snapshot) {
+                    return Some(found);
+                }
+            }
+        }
+        Declaration::Enum(enumeration) => {
+            if let tsp_syntax::ast::EnumBody::Tagged(members) = &enumeration.body {
+                for member in members {
+                    for parameter in &member.params {
+                        if let Some(found) = parameter_value(parameter, span, snapshot) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+        }
+        Declaration::Function(function) => {
+            for parameter in &function.params {
+                if let Some(found) = parameter_value(parameter, span, snapshot) {
+                    return Some(found);
+                }
+            }
+        }
+        Declaration::Macro(macro_declaration) => {
+            for parameter in &macro_declaration.params {
+                if let Some(found) = parameter_value(parameter, span, snapshot) {
+                    return Some(found);
+                }
+            }
+        }
+        Declaration::Annotation(annotation) => {
+            for parameter in annotation.constructor_params.iter().flatten() {
+                if let Some(found) = parameter_value(parameter, span, snapshot) {
+                    return Some(found);
+                }
+            }
+        }
+        Declaration::Namespace(namespace) => {
+            for item in &namespace.items {
+                match item {
+                    NamespaceItem::Statement(Statement {
+                        kind: StmtKind::Decl(child),
+                        ..
+                    }) if contains(declaration_span(child), span) => {
+                        if let Some(found) = declaration_value(child, span, snapshot) {
+                            return Some(found);
+                        }
+                        let text = snapshot.source().slice(declaration_span(child)).to_owned();
+                        return super::super::bridge_declaration(
+                            child,
+                            text,
+                            declaration_span(child),
+                            snapshot.source(),
+                            snapshot.module(),
+                            declaration_span(child).start as usize,
+                        )
+                        .map(RuntimeValue::ast);
+                    }
+                    NamespaceItem::Import(import) if contains(import.span, span) => {
+                        return Some(bridged_value(
+                            AstNodeKind::ImportDeclaration,
+                            import.span,
+                            snapshot,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Declaration::TypeBlock(_) | Declaration::DeclareGlobal(_) => {}
+    }
+    let declaration_span = declaration_span(declaration);
+    let text = snapshot.source().slice(declaration_span).to_owned();
+    super::super::bridge_declaration(
+        declaration,
+        text,
+        declaration_span,
+        snapshot.source(),
+        snapshot.module(),
+        declaration_span.start as usize,
+    )
+    .map(RuntimeValue::ast)
+}
+
+fn declaration_span(declaration: &Declaration) -> Span {
+    match declaration {
+        Declaration::Class(declaration) => declaration.span,
+        Declaration::Interface(declaration) => declaration.span,
+        Declaration::Enum(declaration) => declaration.span,
+        Declaration::TypeBlock(declaration) => declaration.span,
+        Declaration::Function(declaration) => declaration.span,
+        Declaration::Namespace(declaration) => declaration.span,
+        Declaration::Annotation(declaration) => declaration.span,
+        Declaration::Macro(declaration) => declaration.span,
+        Declaration::DeclareGlobal(declaration) => declaration.span,
+    }
+}
+
+fn class_member_value(
+    member: &ClassMember,
+    span: Span,
+    snapshot: &SourceFileSnapshot,
+) -> Option<RuntimeValue> {
+    let (kind, member_span, parameters): (_, _, Vec<&Parameter>) = match member {
+        ClassMember::Field { span, .. } => (AstNodeKind::ClassFieldDeclaration, *span, vec![]),
+        ClassMember::Method { span, params, .. } => (
+            AstNodeKind::ClassMethodDeclaration,
+            *span,
+            params.iter().collect(),
+        ),
+        ClassMember::Getter { span, .. } => (AstNodeKind::ClassGetterDeclaration, *span, vec![]),
+        ClassMember::Setter { span, param, .. } => (
+            AstNodeKind::ClassSetterDeclaration,
+            *span,
+            vec![param.as_ref()],
+        ),
+        ClassMember::Constructor { span, params, .. } => (
+            AstNodeKind::ClassConstructorDeclaration,
+            *span,
+            params.iter().collect(),
+        ),
+        ClassMember::StaticBlock { span, .. } => {
+            (AstNodeKind::StaticBlockDeclaration, *span, vec![])
+        }
+    };
+    if !contains(member_span, span) {
+        return None;
+    }
+    for parameter in parameters {
+        if let Some(found) = parameter_value(parameter, span, snapshot) {
+            return Some(found);
+        }
+    }
+    Some(bridged_value(kind, member_span, snapshot))
+}
+
+fn interface_member_value(
+    member: &InterfaceMember,
+    span: Span,
+    snapshot: &SourceFileSnapshot,
+) -> Option<RuntimeValue> {
+    let (kind, member_span, parameters): (_, _, Vec<&Parameter>) = match member {
+        InterfaceMember::Field { span, .. } => {
+            (AstNodeKind::InterfaceFieldDeclaration, *span, vec![])
+        }
+        InterfaceMember::Method { span, params, .. } => (
+            AstNodeKind::InterfaceMethodDeclaration,
+            *span,
+            params.iter().collect(),
+        ),
+        InterfaceMember::Getter { span, .. } => {
+            (AstNodeKind::InterfaceGetterDeclaration, *span, vec![])
+        }
+        InterfaceMember::Setter { span, param, .. } => (
+            AstNodeKind::InterfaceSetterDeclaration,
+            *span,
+            vec![param.as_ref()],
+        ),
+        InterfaceMember::CallSignature { span, params, .. } => (
+            AstNodeKind::InterfaceCallSignature,
+            *span,
+            params.iter().collect(),
+        ),
+        InterfaceMember::ConstructSignature { span, params, .. } => (
+            AstNodeKind::InterfaceConstructSignature,
+            *span,
+            params.iter().collect(),
+        ),
+    };
+    if !contains(member_span, span) {
+        return None;
+    }
+    for parameter in parameters {
+        if let Some(found) = parameter_value(parameter, span, snapshot) {
+            return Some(found);
+        }
+    }
+    Some(bridged_value(kind, member_span, snapshot))
+}
+
+fn parameter_value(
+    parameter: &Parameter,
+    span: Span,
+    snapshot: &SourceFileSnapshot,
+) -> Option<RuntimeValue> {
+    contains(parameter.span, span)
+        .then(|| bridged_value(AstNodeKind::Parameter, parameter.span, snapshot))
 }
 
 fn statement_kind(kind: &StmtKind) -> AstNodeKind {

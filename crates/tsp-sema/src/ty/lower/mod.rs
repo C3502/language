@@ -152,6 +152,7 @@ impl<'a> TypeLowerer<'a> {
         self.depth += 1;
         let result = self.lower_inner(ty, env);
         self.depth -= 1;
+        self.world.type_nodes.entry(ty.span).or_insert(result);
         result
     }
     /// Lowers a class `extends` reference that has no enclosing [`TypeNode`].
@@ -160,7 +161,12 @@ impl<'a> TypeLowerer<'a> {
         reference: &TypeReference,
         env: &TypeEnv,
     ) -> TypeId {
-        self.lower_reference_inner(reference, None, env)
+        let result = self.lower_reference_inner(reference, None, env);
+        self.world
+            .type_nodes
+            .entry(reference.span)
+            .or_insert(result);
+        result
     }
     pub(super) fn lower_inner(&mut self, ty: &TypeNode, env: &TypeEnv) -> TypeId {
         match &ty.kind {

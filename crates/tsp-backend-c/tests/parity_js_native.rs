@@ -2250,7 +2250,9 @@ fn macro_type_checker_and_semantic_type_codegen_parity() {
     let source = r#"
 import { Console } from "std/process"
 import { Ordering } from "std/operator"
-import { FunctionDeclaration, Node, useMacroContext } from "std/ast"
+import { FunctionDeclaration, Identifier, Node, TypeReference, useMacroContext } from "std/ast"
+
+annotation Marker {}
 
 macro inspect(fn: FunctionDeclaration): Node {
   const checker = useMacroContext().getTypeChecker()
@@ -2273,11 +2275,33 @@ macro inspect(fn: FunctionDeclaration): Node {
   if (checker.getImportedSourceFile("std/ast") !== undefined) {
     result += 8
   }
+  const returnType = fn.getReturnType()
+  if (
+    returnType !== undefined &&
+    checker.typeOf(returnType)?.toString() === "Int"
+  ) {
+    result += 4
+  }
+  if (checker.getAnnotations(fn).length === 1) {
+    result += 16
+  }
+  const synthetic = TypeReference.create(Identifier.create("Int"))
+  if (checker.resolveDeclaration(synthetic) === undefined) {
+    result += 1
+  }
+  if (!fn.isExported && !fn.isDefaultExport) {
+    fn.isExported = true
+    fn.isDefaultExport = false
+    if (fn.isExported && !fn.isDefaultExport) {
+      result += 64
+    }
+  }
   const name = fn.getIdentifier()?.getName() ?? ""
   return quote { function ${name}Checked(): Int { return ${result} } }
 }
 
 @inspect
+@Marker
 function seed(): Int { return 0 }
 
 function main(): void {
@@ -2290,7 +2314,7 @@ main()
     let output = run_js_native_parity(&model, "macro-type-checker");
     assert_eq!(output.code, Some(0), "{}", output.stderr);
     assert!(output.stderr.is_empty(), "{}", output.stderr);
-    assert_eq!(output.stdout, "15\n");
+    assert_eq!(output.stdout, "100\n");
 }
 
 // ----------------------------------------------------------------------

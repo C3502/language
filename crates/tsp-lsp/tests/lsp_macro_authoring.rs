@@ -1226,11 +1226,18 @@ macro inspect(node: Node): Node {
 fn type_checker_and_semantic_type_members_complete_hover_and_resolve() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/macro-type-checker.tsp";
-    let text = r#"import { FunctionDeclaration, Node, Type, TypeChecker, useMacroContext } from "std/ast"
+    let text = r#"import { FunctionDeclaration, Identifier, Node, Type, TypeChecker, TypeReference, useMacroContext } from "std/ast"
 macro inspect(fn: FunctionDeclaration): Node {
   const checker = useMacroContext().getTypeChecker()
   const inferred: Type | undefined = checker.typeOf(fn)
   const rendered = inferred?.toString()
+  const returnType = fn.getReturnType()
+  const returnValue = returnType === undefined ? undefined : checker.typeOf(returnType)
+  const annotations = checker.getAnnotations(fn)
+  const exported = fn.isExported
+  fn.isDefaultExport = false
+  const synthetic = TypeReference.create(Identifier.create("Int"))
+  const unresolved = checker.resolveDeclaration(synthetic)
   const identifier = fn.getIdentifier()
   if (identifier === undefined) return fn
   const declaration = checker.resolveDeclaration(identifier)
@@ -1262,6 +1269,11 @@ macro inspect(fn: FunctionDeclaration): Node {
             "checker.resolveDeclaration",
             "resolveDeclaration",
             "TypeChecker.resolveDeclaration",
+        ),
+        (
+            "checker.getAnnotations",
+            "getAnnotations",
+            "TypeChecker.getAnnotations",
         ),
         ("inferred?.toString", "toString", "Type.toString"),
     ] {

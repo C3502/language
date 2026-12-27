@@ -60,28 +60,59 @@ function target(): Int { return value() }
 }
 
 #[test]
-fn unsupported_annotations_overload_traps() {
+fn type_nodes_references_annotations_and_declaration_flags_are_available_to_macros() {
     let source = r#"
-import { FunctionDeclaration, Node, TypeChecker, useMacroContext } from "std/ast"
+import {
+  Diagnostic,
+  DiagnosticSeverity,
+  FunctionDeclaration,
+  Identifier,
+  Node,
+  TypeChecker,
+  TypeReference,
+  useMacroContext
+} from "std/ast"
+annotation Marker {}
 macro probe(fn: FunctionDeclaration): Node {
   const checker: TypeChecker = useMacroContext().getTypeChecker()
-  checker.getAnnotations(fn)
+  const returnType = fn.getReturnType()
+  const inferred = returnType === undefined ? undefined : checker.typeOf(returnType)
+  const synthetic = TypeReference.create(Identifier.create("Dep"))
+  const resolved = checker.resolveDeclaration(synthetic)
+  const annotations = checker.getAnnotations(fn)
+  const exportedBefore = fn.isExported
+  const defaultBefore = fn.isDefaultExport
+  fn.isExported = true
+  fn.isDefaultExport = true
+  const exportedAfter = fn.isExported && fn.isDefaultExport
+  fn.isExported = exportedBefore
+  fn.isDefaultExport = defaultBefore
+  useMacroContext().report(
+    Diagnostic.create(
+      `${inferred?.toString() ?? "missing"}|${resolved !== undefined}|${annotations.length > 0}|${exportedBefore}|${defaultBefore}|${exportedAfter}`,
+      DiagnosticSeverity.Info,
+      "OVERLOADS"
+    )
+  )
   return fn
 }
 @probe
-function target(): Int { return 0 }
+@Marker
+function target(): Dep { return Dep.create() }
+class Dep {
+  static create(): Dep { return Dep() }
+}
 "#;
-    let model = SemanticModel::analyze_file("/unsupported-annotations.tsp", source);
+    let model = SemanticModel::analyze_file("/type-checker-overloads.tsp", source);
     assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());
     let expanded = expand_model(&model);
-    assert!(
-        expanded.all_diagnostics().iter().any(|diagnostic| {
-            diagnostic.code.as_deref() == Some("E5002")
-                && diagnostic.message.contains("TypeChecker.getAnnotations")
-        }),
-        "{:#?}",
-        expanded.all_diagnostics()
-    );
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    let diagnostic = expanded
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("OVERLOADS"))
+        .unwrap_or_else(|| panic!("{:#?}", expanded.all_diagnostics()));
+    assert_eq!(diagnostic.message, "Dep|false|true|false|false|true");
 }
 
 #[test]

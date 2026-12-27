@@ -59,6 +59,8 @@ pub struct TypeWorld {
     pub(crate) symbol_scopes: HashMap<SymbolId, ScopeId>,
     pub(crate) type_param_scopes: HashMap<SymbolId, ScopeId>,
     pub(crate) span_symbols: HashMap<Span, SymbolId>,
+    /// Semantic type lowered for each authored type-node span.
+    pub(crate) type_nodes: HashMap<Span, TypeId>,
     pub(crate) source_modules: HashMap<SourceId, ModuleId>,
     pub(crate) type_params_in_progress: HashSet<SymbolId>,
     /// Lowered bounds and defaults for type parameters that can occur inside
@@ -95,6 +97,7 @@ impl TypeWorld {
             symbol_scopes,
             type_param_scopes,
             span_symbols,
+            type_nodes: HashMap::new(),
             source_modules,
             type_params_in_progress: HashSet::new(),
             type_param_infos: HashMap::new(),

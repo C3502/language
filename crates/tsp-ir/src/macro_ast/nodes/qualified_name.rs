@@ -72,6 +72,10 @@ pub(in crate::macro_ast) struct QualifiedNameData {
 }
 
 impl QualifiedNameData {
+    pub(in crate::macro_ast) fn new(left: NameChild, right: IdentifierChild) -> Self {
+        Self { left, right }
+    }
+
     pub(in crate::macro_ast) fn render(&self) -> String {
         format!("{}.{}", self.left.render(), self.right.render())
     }

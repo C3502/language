@@ -1,9 +1,9 @@
 //! Focused position-query tests for [`SemanticModel::symbol_at`].
 
-use tsp_diagnostics::SourceId;
+use tsp_diagnostics::{SourceId, Span};
 use tsp_sema::{
-    ArchitectureTarget, CompilationTarget, EvaluationPhase, PlatformTarget, SemanticModel,
-    SymbolId, SymbolKind,
+    ArchitectureTarget, CompilationTarget, EvaluationPhase, ModuleId, PlatformTarget,
+    SemanticModel, SymbolId, SymbolKind,
 };
 
 fn host_model(source: &str) -> SemanticModel {
@@ -90,6 +90,45 @@ class TaggedVec2 extends Vec2 {
     let symbol = model.symbols().symbol(id);
     assert_eq!(symbol.name, "Vec2");
     assert_eq!(symbol.kind, SymbolKind::Class);
+}
+
+#[test]
+fn type_node_query_uses_exact_authored_span_provenance() {
+    let source = r#"
+class Box { value: Int = 1 }
+function read(value: Box): Box { return value }
+"#;
+    let model = host_model(source);
+    let source_id = entry_source_id(&model);
+    let parameter = offset_after(source, "function read(value: Box)", "Box");
+    let result = offset_after(source, "): Box", "Box");
+
+    let parameter_type = model
+        .type_of_type_span(
+            model.modules().entry,
+            Span::new(source_id, parameter, parameter + 3),
+        )
+        .expect("parameter type-node provenance");
+    let result_type = model
+        .type_of_type_span(
+            model.modules().entry,
+            Span::new(source_id, result, result + 3),
+        )
+        .expect("result type-node provenance");
+    assert_eq!(model.display_type(parameter_type), "Box");
+    assert_eq!(result_type, parameter_type);
+
+    assert_eq!(
+        model.type_of_type_span(
+            ModuleId(u32::MAX),
+            Span::new(source_id, parameter, parameter + 3),
+        ),
+        None
+    );
+    assert_eq!(
+        model.type_of_type_span(model.modules().entry, Span::new(source_id, 0, 5),),
+        None
+    );
 }
 
 #[test]

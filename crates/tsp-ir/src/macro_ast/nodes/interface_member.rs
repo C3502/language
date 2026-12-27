@@ -100,6 +100,17 @@ pub(in crate::macro_ast) enum InterfaceMemberData {
 }
 
 impl InterfaceMemberData {
+    pub(in crate::macro_ast) fn annotations(&self) -> &[super::annotation::AnnotationChild] {
+        match self {
+            Self::Field(data) => data.annotations(),
+            Self::Method(data) => data.annotations(),
+            Self::Getter(data) => data.annotations(),
+            Self::Setter(data) => data.annotations(),
+            Self::CallSignature(data) => data.annotations(),
+            Self::ConstructSignature(data) => data.annotations(),
+        }
+    }
+
     pub(in crate::macro_ast) fn render(&self) -> String {
         match self {
             Self::Field(data) => data.render(),
