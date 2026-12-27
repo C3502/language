@@ -79,7 +79,13 @@ impl<'a> TypeChecker<'a> {
             }
             Type::Nominal { symbol, args } => {
                 if let Some(info) = self.world.registry.interface(symbol).cloned() {
-                    let signatures = if is_new {
+                    // A construct-signature interface is a first-class
+                    // constructor value.  It is callable with either
+                    // `new ctor(...)` or `ctor(...)`; retain the constructor
+                    // candidate kind for the ordinary-call spelling so the
+                    // IR still allocates and initializes the class.
+                    let use_construct = is_new || info.call_signatures.is_empty();
+                    let signatures = if use_construct {
                         &info.construct_signatures
                     } else {
                         &info.call_signatures
@@ -93,7 +99,7 @@ impl<'a> TypeChecker<'a> {
                         let substituted = self.substitute_callable(signature.clone(), &subst);
                         let mut candidate =
                             self.candidate_from_callable(substituted.clone(), Some(ty));
-                        if is_new {
+                        if use_construct {
                             let signature = self.arena_mut().intern(Type::Callable(substituted));
                             candidate.kind = CallKind::ConstructValue(signature);
                         }
@@ -361,7 +367,12 @@ impl<'a> TypeChecker<'a> {
                     }
                 }
             }
-            Some(DeclRef::Interface(interface)) if !is_static => {
+            Some(DeclRef::Interface(interface))
+                if is_static
+                    == interface.members.iter().any(|member| {
+                        matches!(member, InterfaceMember::ConstructSignature { .. })
+                    }) =>
+            {
                 for member in &interface.members {
                     if let InterfaceMember::Method {
                         name: member_name,

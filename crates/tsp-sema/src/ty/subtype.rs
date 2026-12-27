@@ -13,6 +13,7 @@ use crate::ty::arena::{
 };
 use crate::ty::TypeWorld;
 use crate::SymbolId;
+use tsp_syntax::ast::AccessModifier;
 
 const MAX_DEPTH: u32 = 64;
 
@@ -295,14 +296,18 @@ impl<'a> Checker<'a> {
                     args,
                 },
             ) => {
-                let source = world.registry.constructors(*symbol);
-                let target = self.nominal_signatures(*target_symbol, true);
+                let (symbol, target_symbol, args) = (*symbol, *target_symbol, args.as_slice());
+                let Some(source) = self.constructor_contract_signatures(symbol) else {
+                    return false;
+                };
+                let target = self.nominal_signatures(target_symbol, true);
                 if target.is_empty() {
                     return false;
                 }
-                let frame = nominal_frame(world, *target_symbol, args);
+                let frame = nominal_frame(world, target_symbol, args);
                 self.with_frame(t_side, frame, |c| {
-                    c.signatures_assignable(source, 0, &target, t_side)
+                    c.signatures_assignable(&source, 0, &target, t_side)
+                        && c.class_static_members_satisfy(symbol, target_symbol, s_side, t_side)
                 })
             }
             (Type::Nominal { symbol, args }, Type::ConstructorOf(target_symbol)) => {
@@ -463,6 +468,25 @@ impl<'a> Checker<'a> {
         if source.is_async != target.is_async {
             return false;
         }
+        let Some((source_frame, target_frame)) = self.generic_callable_frames(source, target)
+        else {
+            return false;
+        };
+        self.with_frame(s_side, source_frame, |this| {
+            this.with_frame(t_side, target_frame, |this| {
+                this.generic_requirements_hold(source, s_side, target, t_side)
+                    && this.callable_body_assignable(source, s_side, target, t_side)
+            })
+        })
+    }
+
+    fn callable_body_assignable(
+        &mut self,
+        source: &CallableType,
+        s_side: u8,
+        target: &CallableType,
+        t_side: u8,
+    ) -> bool {
         let source_slots = param_slots(self.world, &source.params);
         let target_slots = param_slots(self.world, &target.params);
         let mut index = 0usize;
@@ -502,6 +526,216 @@ impl<'a> Checker<'a> {
         }
         self.sided(source.return_type, s_side, target.return_type, t_side)
     }
+
+    fn type_param_identity(&self, symbol: SymbolId) -> TypeId {
+        self.world
+            .arena
+            .find(&Type::TypeParam {
+                symbol,
+                name: String::new(),
+            })
+            .unwrap_or(TypeId::UNKNOWN)
+    }
+
+    fn generic_fallback(&self, symbol: SymbolId, frame: &HashMap<SymbolId, TypeId>) -> TypeId {
+        self.world
+            .type_param_info(symbol)
+            .and_then(|info| info.default)
+            .map(|default| {
+                // Defaults may mention earlier parameters from this same
+                // callable. Resolve them through the partial frame now that
+                // every default is represented by an existing interned type.
+                self.world.arena.substitute_lookup(default, frame)
+            })
+            .unwrap_or(TypeId::UNKNOWN)
+    }
+
+    /// Builds the alpha-renaming frames that compare two callable signatures.
+    ///
+    /// Matching generic lists share one bound parameter identity; a generic
+    /// source assigned to a concrete target is existentially instantiated by
+    /// matching its parameter and return shapes against the target. A concrete
+    /// source can never implement a generic target contract.
+    fn generic_callable_frames(
+        &self,
+        source: &CallableType,
+        target: &CallableType,
+    ) -> Option<(HashMap<SymbolId, TypeId>, HashMap<SymbolId, TypeId>)> {
+        let source_params = &source.type_params;
+        let target_params = &target.type_params;
+        let mut source_frame = HashMap::new();
+        let mut target_frame = HashMap::new();
+        if !target_params.is_empty() {
+            if source_params.len() < target_params.len() {
+                return None;
+            }
+            for (source_param, target_param) in source_params.iter().zip(target_params) {
+                let canonical = self.type_param_identity(*target_param);
+                target_frame.insert(*target_param, canonical);
+                source_frame.insert(*source_param, canonical);
+            }
+            for source_param in &source_params[target_params.len()..] {
+                let fallback = self.generic_fallback(*source_param, &source_frame);
+                source_frame.insert(*source_param, fallback);
+            }
+        } else if !source_params.is_empty() {
+            let variables: HashSet<_> = source_params.iter().copied().collect();
+            let mut inferred = HashMap::new();
+            let source_slots = param_slots(self.world, &source.params);
+            let target_slots = param_slots(self.world, &target.params);
+            for (source_slot, target_slot) in source_slots.iter().zip(&target_slots) {
+                if !self.infer_generic_type(
+                    source_slot.ty,
+                    target_slot.ty,
+                    &variables,
+                    &mut inferred,
+                ) {
+                    return None;
+                }
+            }
+            if !self.infer_generic_type(
+                source.return_type,
+                target.return_type,
+                &variables,
+                &mut inferred,
+            ) {
+                return None;
+            }
+            for source_param in source_params {
+                let fallback = self.generic_fallback(*source_param, &source_frame);
+                source_frame.insert(
+                    *source_param,
+                    inferred.get(source_param).copied().unwrap_or(fallback),
+                );
+            }
+        }
+        Some((source_frame, target_frame))
+    }
+
+    fn infer_generic_type(
+        &self,
+        source: TypeId,
+        target: TypeId,
+        variables: &HashSet<SymbolId>,
+        inferred: &mut HashMap<SymbolId, TypeId>,
+    ) -> bool {
+        // Callable inference runs while nominal frames for the containing
+        // source/target types are active. Resolve those frames before
+        // capturing an instantiation; otherwise a target such as `T` from
+        // `BoxCtor<Int>` would be recorded as the unresolved interface
+        // parameter rather than `Int`.
+        let source = self.resolve(0, source);
+        let target = self.resolve(1, target);
+        match (self.world.arena.get(source), self.world.arena.get(target)) {
+            (Type::TypeParam { symbol, .. }, _) if variables.contains(symbol) => {
+                if let Some(previous) = inferred.get(symbol) {
+                    is_equivalent(&self.world.arena, *previous, target)
+                } else {
+                    inferred.insert(*symbol, target);
+                    true
+                }
+            }
+            (
+                Type::Nominal {
+                    symbol: source_symbol,
+                    args: source_args,
+                },
+                Type::Nominal {
+                    symbol: target_symbol,
+                    args: target_args,
+                },
+            ) if source_symbol == target_symbol && source_args.len() == target_args.len() => {
+                source_args.iter().zip(target_args).all(|(source, target)| {
+                    self.infer_generic_type(*source, *target, variables, inferred)
+                })
+            }
+            (
+                Type::Tuple {
+                    elements: source_elements,
+                    ..
+                },
+                Type::Tuple {
+                    elements: target_elements,
+                    ..
+                },
+            ) if source_elements.len() == target_elements.len() => source_elements
+                .iter()
+                .zip(target_elements)
+                .all(|(source, target)| {
+                    self.infer_generic_type(source.ty, target.ty, variables, inferred)
+                }),
+            (Type::Callable(source), Type::Callable(target)) => {
+                source.params.len() == target.params.len()
+                    && source
+                        .params
+                        .iter()
+                        .zip(&target.params)
+                        .all(|(source, target)| {
+                            self.infer_generic_type(source.ty, target.ty, variables, inferred)
+                        })
+                    && self.infer_generic_type(
+                        source.return_type,
+                        target.return_type,
+                        variables,
+                        inferred,
+                    )
+            }
+            _ => true,
+        }
+    }
+
+    fn generic_requirements_hold(
+        &mut self,
+        source: &CallableType,
+        s_side: u8,
+        target: &CallableType,
+        t_side: u8,
+    ) -> bool {
+        for (source_param, target_param) in source.type_params.iter().zip(&target.type_params) {
+            let source_info = self.world.type_param_info(*source_param);
+            let target_info = self.world.type_param_info(*target_param);
+            let source_constraint = source_info.and_then(|info| info.constraint);
+            let target_constraint = target_info.and_then(|info| info.constraint);
+            match (target_constraint, source_constraint) {
+                (_, None) => {}
+                (None, Some(_)) => return false,
+                (Some(target_constraint), Some(source_constraint)) => {
+                    if !self.sided(target_constraint, t_side, source_constraint, s_side) {
+                        return false;
+                    }
+                }
+            }
+            if let (Some(source_default), Some(target_default)) = (
+                source_info.and_then(|info| info.default),
+                target_info.and_then(|info| info.default),
+            ) {
+                if !self.sided(source_default, s_side, target_default, t_side)
+                    || !self.sided(target_default, t_side, source_default, s_side)
+                {
+                    return false;
+                }
+            }
+        }
+        // Extra source parameters are not named by the target contract. They
+        // must be supplied by a default (or were inferred above), and that
+        // instantiation must satisfy the source parameter's bound.
+        for source_param in source.type_params.iter().skip(target.type_params.len()) {
+            let Some(constraint) = self
+                .world
+                .type_param_info(*source_param)
+                .and_then(|info| info.constraint)
+            else {
+                continue;
+            };
+            let instantiated = self.resolve(s_side, self.type_param_identity(*source_param));
+            if instantiated == TypeId::UNKNOWN
+                || !self.sided(instantiated, s_side, constraint, s_side)
+            {
+                return false;
+            }
+        }
+        true
+    }
     fn signatures_assignable(
         &mut self,
         source: &[CallableType],
@@ -523,6 +757,195 @@ impl<'a> Checker<'a> {
         };
         sigs.map(<[_]>::to_vec).unwrap_or_default()
     }
+    /// Constructor signatures that can actually produce a new instance from
+    /// outside the class. Abstract classes and non-public slots are excluded,
+    /// just as they are when selecting `new` targets. Class generics are
+    /// implicit parameters of every constructor value, so include them in the
+    /// signature used for alpha-renamed structural comparison.
+    fn constructor_contract_signatures(&self, class_symbol: SymbolId) -> Option<Vec<CallableType>> {
+        let info = self.world.registry.class(class_symbol)?;
+        if info.is_abstract {
+            return None;
+        }
+        let class_params: Vec<_> = info.type_params.iter().map(|param| param.symbol).collect();
+        let mut signatures = Vec::new();
+        for (index, signature) in info.constructors.iter().enumerate() {
+            let access = info
+                .constructor_access
+                .get(index)
+                .copied()
+                .unwrap_or(AccessModifier::Public);
+            if access != AccessModifier::Public {
+                continue;
+            }
+            let mut signature = signature.clone();
+            let mut type_params = class_params.clone();
+            for parameter in &signature.type_params {
+                if !type_params.contains(parameter) {
+                    type_params.push(*parameter);
+                }
+            }
+            signature.type_params = type_params;
+            signatures.push(signature);
+        }
+        (!signatures.is_empty()).then_some(signatures)
+    }
+
+    fn class_static_members_satisfy(
+        &mut self,
+        class_symbol: SymbolId,
+        target_symbol: SymbolId,
+        s_side: u8,
+        t_side: u8,
+    ) -> bool {
+        let Some(target) = self.world.registry.interface(target_symbol).cloned() else {
+            return true;
+        };
+        for (name, expected) in target.members {
+            let mut seen = HashSet::from([class_symbol]);
+            match self.class_static_member_satisfies(
+                class_symbol,
+                &name,
+                &expected,
+                s_side,
+                t_side,
+                &mut seen,
+            ) {
+                Some(true) => {}
+                Some(false) => return false,
+                None if expected.is_optional => {}
+                None => return false,
+            }
+        }
+        true
+    }
+
+    fn class_static_member_satisfies(
+        &mut self,
+        class_symbol: SymbolId,
+        name: &str,
+        expected: &crate::ty::MemberSig,
+        s_side: u8,
+        t_side: u8,
+        seen: &mut HashSet<SymbolId>,
+    ) -> Option<bool> {
+        let class = self.world.registry.class(class_symbol)?.clone();
+        if let Some(source) = class
+            .members
+            .get(name)
+            .filter(|source| source.is_static)
+            .cloned()
+        {
+            return Some(self.member_satisfies_contract(&source, expected, s_side, t_side));
+        }
+        let base = self.resolve(s_side, class.base_class?);
+        let Type::Nominal {
+            symbol: base_symbol,
+            args: base_args,
+        } = self.world.arena.get(base).clone()
+        else {
+            return None;
+        };
+        if !seen.insert(base_symbol) {
+            return None;
+        }
+        let frame = nominal_frame(self.world, base_symbol, &base_args);
+        self.with_frame(s_side, frame, |c| {
+            c.class_static_member_satisfies(base_symbol, name, expected, s_side, t_side, seen)
+        })
+    }
+
+    fn interface_static_members_satisfy(
+        &mut self,
+        source_symbol: SymbolId,
+        target_symbol: SymbolId,
+        s_side: u8,
+        t_side: u8,
+    ) -> bool {
+        let Some(target) = self.world.registry.interface(target_symbol).cloned() else {
+            return false;
+        };
+        for (name, expected) in target.members {
+            let Some(source) = self
+                .world
+                .registry
+                .interface(source_symbol)
+                .and_then(|info| info.members.get(&name))
+                .filter(|source| source.is_static)
+                .cloned()
+            else {
+                if expected.is_optional {
+                    continue;
+                }
+                return false;
+            };
+            if !self.member_satisfies_contract(&source, &expected, s_side, t_side) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn member_satisfies_contract(
+        &mut self,
+        source: &crate::ty::MemberSig,
+        expected: &crate::ty::MemberSig,
+        s_side: u8,
+        t_side: u8,
+    ) -> bool {
+        if source.is_optional && !expected.is_optional {
+            return false;
+        }
+        if !expected.overloads.is_empty() {
+            let mut source_sigs = Vec::new();
+            for method in &source.overloads {
+                if !method.is_static
+                    || method.is_abstract
+                    || method.access != AccessModifier::Public
+                {
+                    continue;
+                }
+                let Type::Callable(callable) = self.world.arena.get(method.ty) else {
+                    continue;
+                };
+                source_sigs.push(callable.clone());
+            }
+            if source_sigs.is_empty() {
+                return false;
+            }
+            let mut target_sigs = Vec::new();
+            for method in &expected.overloads {
+                let Type::Callable(callable) = self.world.arena.get(method.ty) else {
+                    return false;
+                };
+                target_sigs.push(callable.clone());
+            }
+            return !target_sigs.is_empty()
+                && self.signatures_assignable(&source_sigs, s_side, &target_sigs, t_side);
+        }
+        if let Some(target_read) = expected.read_ty {
+            let Some(source_read) = source.read_ty.filter(|_| {
+                !source.read_is_abstract && source.read_access == AccessModifier::Public
+            }) else {
+                return false;
+            };
+            if !self.sided(source_read, s_side, target_read, t_side) {
+                return false;
+            }
+        }
+        if let Some(target_write) = expected.write_ty {
+            let Some(source_write) = source.write_ty.filter(|_| {
+                !source.write_is_abstract && source.write_access == AccessModifier::Public
+            }) else {
+                return false;
+            };
+            if !self.sided(target_write, t_side, source_write, s_side) {
+                return false;
+            }
+        }
+        true
+    }
+
     fn nominal_assignable(
         &mut self,
         source_symbol: SymbolId,
@@ -554,6 +977,13 @@ impl<'a> Checker<'a> {
                 |c| {
                     c.with_frame(t_side, tf, |c| {
                         c.signatures_assignable(&source_sigs, s_side, &target_sigs, t_side)
+                            && (!constructor
+                                || c.interface_static_members_satisfy(
+                                    source_symbol,
+                                    target_symbol,
+                                    s_side,
+                                    t_side,
+                                ))
                     })
                 },
             );

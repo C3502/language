@@ -116,10 +116,7 @@ impl<'a> TypeChecker<'a> {
         expr: &Expr,
         access_receiver: Option<TypeId>,
     ) -> TypeId {
-        let static_access = matches!(
-            self.arena().get(object_ty),
-            Type::ConstructorOf(_) | Type::Namespace(_)
-        );
+        let static_access = self.is_static_member_receiver(object_ty);
         if let Some(found) = self.lookup_member(object_ty, &property.name, static_access) {
             if !self.check_member_access(
                 found.read_owner,
@@ -240,10 +237,7 @@ impl<'a> TypeChecker<'a> {
                     // receiver restriction. For instance members, protected
                     // access is only valid through the current lexical class
                     // (or a subtype), not an arbitrary base-typed value.
-                    if matches!(
-                        self.arena().get(receiver),
-                        Type::ConstructorOf(_) | Type::Namespace(_)
-                    ) {
+                    if self.is_static_member_receiver(receiver) {
                         true
                     } else {
                         let current_ty = self.classes.last().map(|c| c.this_type);

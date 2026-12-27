@@ -318,10 +318,7 @@ impl<'a> TypeChecker<'a> {
                 (object_ty, nullable_result, false)
             };
 
-        let static_access = matches!(
-            self.arena().get(receiver_ty),
-            Type::ConstructorOf(_) | Type::Namespace(_)
-        );
+        let static_access = self.is_static_member_receiver(receiver_ty);
         let Some(found) = self.lookup_member(receiver_ty, &property.name, static_access) else {
             let display = self.display(receiver_ty);
             self.error(

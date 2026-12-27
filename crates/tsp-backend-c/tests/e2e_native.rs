@@ -2033,3 +2033,25 @@ Console.info(D.fieldSuper())
         "12\n12\n10\n7\nA:7/B\n12\n1:12\n1:20\nA:100/B/C:100\nsA:20/sB/sC:20\n7:1:7\n"
     );
 }
+
+#[test]
+fn construct_signature_variables_support_ordinary_and_new_calls() {
+    let output = run_source(
+        r#"
+import { Console } from "std/process"
+class C {
+  value: Int = 0
+  constructor(value: Int) { this.value = value + 10 }
+}
+interface Ctor { new (value: Int): C }
+function take(ctor: Ctor): Int { return ctor(3).value }
+const alias: Ctor = C
+Console.info(alias(1).value.toString())
+Console.info(new alias(2).value.toString())
+Console.info(take(C).toString())
+"#,
+        "construct-signature-call",
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "11\n12\n13\n");
+}

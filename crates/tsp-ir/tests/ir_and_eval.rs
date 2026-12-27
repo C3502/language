@@ -118,6 +118,7 @@ class Base {
   foo(x: Int): String { return "int:" + x.toString(); }
   foo(x: String): String { return "str:" + x; }
 }
+
 class Sub extends Base {
   foo(x: Int): String { return "sub:" + x.toString(); }
 }
@@ -127,6 +128,30 @@ function run(): String {
 "#,
     );
     expect_string(&program, "run", vec![], "sub:1|str:ok");
+}
+
+#[test]
+fn construct_signature_variables_allocate_for_both_call_spellings() {
+    let program = lower_ok(
+        r#"
+class C {
+  value: Int = 0;
+  constructor(value: Int) { this.value = value + 10; }
+}
+interface Ctor { new (value: Int): C }
+function from_parameter(ctor: Ctor, value: Int): Int {
+  return ctor(value).value;
+}
+function run(): String {
+  const alias: Ctor = C;
+  const ordinary = alias(1).value;
+  const explicit = new alias(2).value;
+  return ordinary.toString() + "," + explicit.toString() + "," +
+    from_parameter(C, 3).toString();
+}
+"#,
+    );
+    expect_string(&program, "run", vec![], "11,12,13");
 }
 
 // ----------------------------------------------------------------------

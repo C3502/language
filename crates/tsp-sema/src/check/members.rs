@@ -270,6 +270,18 @@ impl TypeChecker<'_> {
 
     /// Looks up instance or static member `name` on a receiver type. Returned
     /// member types have receiver type arguments and `this` substituted.
+    pub(crate) fn is_static_member_receiver(&self, ty: TypeId) -> bool {
+        match self.arena().get(ty) {
+            Type::ConstructorOf(_) | Type::Namespace(_) => true,
+            Type::Nominal { symbol, .. } => self
+                .world
+                .registry
+                .interface(*symbol)
+                .is_some_and(|info| !info.construct_signatures.is_empty()),
+            _ => false,
+        }
+    }
+
     pub(crate) fn lookup_member(
         &mut self,
         receiver_ty: TypeId,
@@ -475,8 +487,9 @@ impl TypeChecker<'_> {
     ) -> Option<MemberLookup> {
         for (interface_symbol, interface_args) in self.interface_closure_with_args(symbol, args) {
             let info = self.world.registry.interface(interface_symbol)?.clone();
+            let wants_static = !info.construct_signatures.is_empty();
             if let Some(mut sig) = info.members.get(name).cloned() {
-                if !sig.is_static {
+                if sig.is_static == wants_static {
                     sig.read_ty = sig.read_ty.map(|read_ty| {
                         self.specialize_member_type(
                             read_ty,

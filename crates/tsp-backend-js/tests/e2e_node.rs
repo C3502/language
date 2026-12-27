@@ -1808,6 +1808,7 @@ import { Console } from "std/process"
 class A {
   static x: Int = 1
 }
+
 class B extends A {
   static read(): Int { return super.x }
   static write(): Int { super.x = 4; return super.x }
@@ -1818,4 +1819,25 @@ Console.info(B.write().toString())
     );
     assert!(run.success, "node failed: {}", run.stderr);
     assert_eq!(run.stdout_lines(), vec!["1", "4"]);
+}
+
+#[test]
+fn construct_signature_variables_support_ordinary_and_new_calls() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+class C {
+  value: Int = 0
+  constructor(value: Int) { this.value = value + 10 }
+}
+interface Ctor { new (value: Int): C }
+function take(ctor: Ctor): Int { return ctor(3).value }
+const alias: Ctor = C
+Console.info(alias(1).value.toString())
+Console.info(new alias(2).value.toString())
+Console.info(take(C).toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["11", "12", "13"]);
 }

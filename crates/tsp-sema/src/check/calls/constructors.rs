@@ -198,14 +198,22 @@ impl<'a> TypeChecker<'a> {
             };
             let constructors = info.constructors.clone();
             let access = info.constructor_access.clone();
+            let class_params: Vec<_> = info.type_params.iter().map(|param| param.symbol).collect();
             let mut best = None;
-            for (index, signature) in constructors.into_iter().enumerate() {
+            for (index, mut signature) in constructors.into_iter().enumerate() {
                 if access
                     .get(index)
                     .is_some_and(|access| *access != AccessModifier::Public)
                 {
                     continue;
                 }
+                let mut type_params = class_params.clone();
+                for parameter in &signature.type_params {
+                    if !type_params.contains(parameter) {
+                        type_params.push(*parameter);
+                    }
+                }
+                signature.type_params = type_params;
                 let actual = self.arena_mut().intern(Type::Callable(signature.clone()));
                 if !self.is_assignable(actual, contract) {
                     continue;

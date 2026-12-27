@@ -197,11 +197,7 @@ impl<'a> TypeLowerer<'a> {
         let scope =
             self.type_scope_for_params(&function.type_params, self.world.decl_scope(symbol));
         let env = TypeEnv::new(scope);
-        let type_params = function
-            .type_params
-            .iter()
-            .filter_map(|param| self.world.span_symbols.get(&param.name.span).copied())
-            .collect();
+        let type_params = self.record_type_params(&function.type_params, &env);
         let params = self.lower_params(&function.params, &env);
         let mut return_type = self
             .world

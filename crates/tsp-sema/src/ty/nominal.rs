@@ -27,7 +27,7 @@ pub struct TypeParamInfo {
 }
 
 impl TypeParamInfo {
-    fn new(
+    pub(crate) fn new(
         symbol: SymbolId,
         name: &str,
         constraint: Option<TypeId>,
@@ -347,13 +347,10 @@ impl<'a> TypeLowerer<'a> {
             };
             let constraint = param.constraint.as_ref().map(|ty| self.lower(ty, &env));
             let default = param.default.as_ref().map(|ty| self.lower(ty, &env));
-            lowered.push(TypeParamInfo::new(
-                id,
-                &param.name.name,
-                constraint,
-                default,
-                default.is_some(),
-            ));
+            let info =
+                TypeParamInfo::new(id, &param.name.name, constraint, default, default.is_some());
+            self.world.type_param_infos.insert(id, info.clone());
+            lowered.push(info);
         }
         if let Some(slot) = self.world.registry.params_mut(symbol) {
             *slot = lowered;
@@ -561,6 +558,10 @@ impl<'a> TypeLowerer<'a> {
     }
     fn fill_interface(&mut self, symbol: SymbolId, interface: &InterfaceDeclaration) {
         let env = self.decl_env(symbol, &interface.type_params);
+        let is_constructor_interface = interface
+            .members
+            .iter()
+            .any(|member| matches!(member, InterfaceMember::ConstructSignature { .. }));
         let mut members = HashMap::new();
         let mut call_signatures = Vec::new();
         let mut construct_signatures = Vec::new();
@@ -583,7 +584,7 @@ impl<'a> TypeLowerer<'a> {
                                 readonly: *is_readonly,
                             },
                             optional: *is_optional,
-                            is_static: false,
+                            is_static: is_constructor_interface,
                             access: AccessModifier::Public,
                             is_abstract: true,
                             has_default: false,
@@ -610,7 +611,7 @@ impl<'a> TypeLowerer<'a> {
                                 is_generator: false,
                             },
                             optional: *is_optional,
-                            is_static: false,
+                            is_static: is_constructor_interface,
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
@@ -631,7 +632,7 @@ impl<'a> TypeLowerer<'a> {
                             ty,
                             kind: MemberKind::Getter,
                             optional: false,
-                            is_static: false,
+                            is_static: is_constructor_interface,
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
@@ -652,7 +653,7 @@ impl<'a> TypeLowerer<'a> {
                             ty,
                             kind: MemberKind::Setter,
                             optional: false,
-                            is_static: false,
+                            is_static: is_constructor_interface,
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
@@ -801,11 +802,8 @@ impl<'a> TypeLowerer<'a> {
     ) -> CallableType {
         let type_scope = self.type_scope_for_params(type_params, env.scope);
         let callable_env = TypeEnv::new(type_scope);
+        let type_params = self.record_type_params(type_params, &callable_env);
         let params = self.lower_params(params, &callable_env);
-        let type_params = type_params
-            .iter()
-            .filter_map(|p| self.world.span_symbols.get(&p.name.span).copied())
-            .collect();
         CallableType {
             is_constructor: true,
             is_async: false,
@@ -824,10 +822,7 @@ impl<'a> TypeLowerer<'a> {
         parent_scope: ScopeId,
     ) -> CallableType {
         let env = TypeEnv::new(self.type_scope_for_params(type_params, parent_scope));
-        let type_params = type_params
-            .iter()
-            .filter_map(|p| self.world.span_symbols.get(&p.name.span).copied())
-            .collect();
+        let type_params = self.record_type_params(type_params, &env);
         let params = self.lower_params(params, &env);
         let return_type = self.lower_or_unknown(return_type, &env);
         CallableType {
@@ -837,6 +832,33 @@ impl<'a> TypeLowerer<'a> {
             params,
             return_type,
         }
+    }
+
+    pub(crate) fn record_type_params(
+        &mut self,
+        type_params: &[TypeParameter],
+        env: &TypeEnv,
+    ) -> Vec<SymbolId> {
+        let mut symbols = Vec::new();
+        for param in type_params {
+            let Some(symbol) = self.world.span_symbols.get(&param.name.span).copied() else {
+                continue;
+            };
+            let constraint = param.constraint.as_ref().map(|ty| self.lower(ty, env));
+            let default = param.default.as_ref().map(|ty| self.lower(ty, env));
+            self.world.type_param_infos.insert(
+                symbol,
+                TypeParamInfo::new(
+                    symbol,
+                    &param.name.name,
+                    constraint,
+                    default,
+                    default.is_some(),
+                ),
+            );
+            symbols.push(symbol);
+        }
+        symbols
     }
     pub(crate) fn lower_params(
         &mut self,

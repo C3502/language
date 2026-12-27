@@ -4918,6 +4918,27 @@ fn widened_constructor_value_parity() {
 }
 
 #[test]
+fn construct_signature_variable_call_parity() {
+    let source = r#"
+import { Console } from "std/process"
+class C {
+  value: Int = 0
+  constructor(value: Int) { this.value = value + 10 }
+}
+interface Ctor { new (value: Int): C }
+function take(ctor: Ctor): Int { return ctor(3).value }
+const alias: Ctor = C
+Console.info(alias(1).value.toString())
+Console.info(new alias(2).value.toString())
+Console.info(take(C).toString())
+"#;
+    assert_eq!(
+        parity_stdout(source, "construct-signature-call"),
+        "11\n12\n13\n"
+    );
+}
+
+#[test]
 fn empty_environment_value_parity() {
     let model = SemanticModel::analyze_file(
         "main.tsp",

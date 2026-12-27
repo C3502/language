@@ -89,6 +89,7 @@ impl<'a> TypeChecker<'a> {
                 default,
             });
         }
+        self.record_generic_infos(&specs);
         specs
     }
 
@@ -119,7 +120,27 @@ impl<'a> TypeChecker<'a> {
             }
             specs.push(spec);
         }
+        self.record_generic_infos(&specs);
         specs
+    }
+
+    fn record_generic_infos(&mut self, specs: &[GenericSpec]) {
+        for spec in specs {
+            let Some(symbol) = spec.symbol else {
+                continue;
+            };
+            let name = self.analysis.symbols.symbol(symbol).name.clone();
+            self.world.type_param_infos.insert(
+                symbol,
+                crate::ty::TypeParamInfo::new(
+                    symbol,
+                    &name,
+                    spec.constraint,
+                    spec.default,
+                    spec.default.is_some(),
+                ),
+            );
+        }
     }
 
     pub(super) fn find_type_param_decl(&self, symbol: SymbolId) -> Option<TypeParameter> {

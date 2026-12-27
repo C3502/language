@@ -316,11 +316,11 @@ impl<'a> TypeChecker<'a> {
             }
             selected.push((candidate, outcome));
         }
-        let construction = if is_new
-            && (selected.len() > 1
-                || selected
-                    .iter()
-                    .any(|(candidate, _)| matches!(candidate.kind, CallKind::ConstructValue(_))))
+        let construct_value = selected
+            .iter()
+            .any(|(candidate, _)| matches!(candidate.kind, CallKind::ConstructValue(_)));
+        let construction = if (is_new && (selected.len() > 1 || construct_value))
+            || (!is_new && construct_value)
         {
             let mut targets = std::collections::BTreeMap::new();
             for (candidate, _) in &selected {
@@ -331,13 +331,15 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             // When the union names a concrete class, prefer its exact overload.
-            for (candidate, _) in &selected {
-                if let CallKind::Constructor {
-                    class_symbol,
-                    overload_index,
-                } = candidate.kind
-                {
-                    targets.insert(class_symbol, overload_index);
+            if is_new {
+                for (candidate, _) in &selected {
+                    if let CallKind::Constructor {
+                        class_symbol,
+                        overload_index,
+                    } = candidate.kind
+                    {
+                        targets.insert(class_symbol, overload_index);
+                    }
                 }
             }
             Some(ResolvedCall::ConstructValue {

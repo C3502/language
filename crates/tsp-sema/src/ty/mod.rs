@@ -61,6 +61,10 @@ pub struct TypeWorld {
     pub(crate) span_symbols: HashMap<Span, SymbolId>,
     pub(crate) source_modules: HashMap<SourceId, ModuleId>,
     pub(crate) type_params_in_progress: HashSet<SymbolId>,
+    /// Lowered bounds and defaults for type parameters that can occur inside
+    /// callable types. `CallableType` carries the parameter identities but not
+    /// their bounds/defaults, which structural compatibility still needs.
+    pub(crate) type_param_infos: HashMap<SymbolId, TypeParamInfo>,
 }
 
 impl TypeWorld {
@@ -93,11 +97,16 @@ impl TypeWorld {
             span_symbols,
             source_modules,
             type_params_in_progress: HashSet::new(),
+            type_param_infos: HashMap::new(),
         }
     }
 
     pub fn well_known(&self) -> &WellKnownTypes {
         self.arena.well_known()
+    }
+
+    pub(crate) fn type_param_info(&self, symbol: SymbolId) -> Option<&TypeParamInfo> {
+        self.type_param_infos.get(&symbol)
     }
 
     pub(crate) fn inferred_getter_type(
