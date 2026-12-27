@@ -1685,6 +1685,74 @@ main()
 }
 
 #[test]
+fn wave8_parameter_annotation_and_expression_rendering_js_native_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import {
+  ArrayLiteral,
+  ArrowFunctionExpression,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IntLiteral,
+  Interpolation,
+  LiteralPattern,
+  MatchArm,
+  MatchExpression,
+  Node,
+  Parameter,
+  StringLiteral,
+  TemplateLiteral,
+  TypeReference,
+  WildcardPattern
+} from "std/ast"
+
+macro build(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? ""
+  const parameter = Parameter.create(
+    IdentifierPattern.create(Identifier.create("value")),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const arm = MatchArm.create(
+    LiteralPattern.create(IntLiteral.create(40)),
+    IntLiteral.create(42)
+  )
+  const fallback = MatchArm.create(WildcardPattern.create(), IntLiteral.create(0))
+  const dispatch = MatchExpression.create(
+    Identifier.create("value"),
+    [arm, fallback]
+  )
+  const compute = ArrowFunctionExpression.create([parameter], dispatch)
+  const values = ArrayLiteral.create([IntLiteral.create(40), IntLiteral.create(2)])
+  const template = TemplateLiteral.create(
+    ["result: ", ""],
+    [Interpolation.create(StringLiteral.create("ok"))]
+  )
+  return quote {
+    function ${name}Result(): Int {
+      const message = ${template}
+      const values = ${values}
+      const compute = ${compute}
+      return compute(values[0])
+    }
+  }
+}
+
+@build
+function seed(): Int { return 0 }
+
+function main(): void {
+  Console.info(seedResult().toString())
+}
+
+main()
+"#;
+
+    let stdout = parity_stdout(source, "macro-wave8-expression-nodes");
+    assert_eq!(stdout, "42\n");
+}
+
+#[test]
 fn statement_factories_and_rendering_js_native_parity() {
     let source = r#"
 import { Console } from "std/process"

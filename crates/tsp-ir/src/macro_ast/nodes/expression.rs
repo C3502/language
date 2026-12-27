@@ -3,20 +3,28 @@
 
 use super::super::core::NodeState;
 use super::super::{AstError, AstNode, AstNodeKind, NodeOperations, RuntimeValue};
+use super::array_literal::ArrayLiteralData;
+use super::arrow_function_expression::ArrowFunctionData;
+use super::await_expression::AwaitExpressionData;
+use super::generator_function_expression::GeneratorFunctionData;
 use super::identifier::IdentifierChild;
+use super::import_expression::ImportExpressionData;
+use super::match_expression::MatchExpressionData;
+use super::template_literal::TemplateLiteralData;
 use super::type_node::{children_value, ExpressionChild, TypeChild};
+use super::yield_expression::YieldExpressionData;
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations::UNSUPPORTED;
 
-const PREC_ASSIGNMENT: u8 = 1;
+pub(in crate::macro_ast) const PREC_ASSIGNMENT: u8 = 1;
 const PREC_CONDITIONAL: u8 = 2;
 const PREC_EQUALITY: u8 = 9;
 const PREC_RELATIONAL: u8 = 10;
-const PREC_UNARY: u8 = 15;
+pub(in crate::macro_ast) const PREC_UNARY: u8 = 15;
 const PREC_UPDATE: u8 = 17;
 const PREC_MEMBER: u8 = 18;
-const PREC_CALL: u8 = 19;
-const PREC_PRIMARY: u8 = 20;
+pub(in crate::macro_ast) const PREC_CALL: u8 = 19;
+pub(in crate::macro_ast) const PREC_PRIMARY: u8 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::macro_ast) enum UnaryOperatorValue {
@@ -262,6 +270,14 @@ pub(in crate::macro_ast) enum ExpressionData {
     Spread {
         expression: ExpressionChild,
     },
+    ArrayLiteral(ArrayLiteralData),
+    TemplateLiteral(TemplateLiteralData),
+    ArrowFunction(ArrowFunctionData),
+    GeneratorFunction(GeneratorFunctionData),
+    MatchExpression(MatchExpressionData),
+    Await(AwaitExpressionData),
+    Yield(YieldExpressionData),
+    Import(ImportExpressionData),
     This,
     Super,
 }
@@ -274,10 +290,19 @@ impl ExpressionData {
             Self::Binary { .. } => PREC_EQUALITY,
             Self::InstanceOf { .. } | Self::As { .. } => PREC_RELATIONAL,
             Self::Unary { .. } | Self::Spread { .. } => PREC_UNARY,
+            Self::Await(_) => PREC_UNARY,
             Self::Update { .. } => PREC_UPDATE,
             Self::Member { .. } | Self::Index { .. } => PREC_MEMBER,
             Self::Call { .. } => PREC_CALL,
-            Self::Parenthesized { .. } | Self::This | Self::Super => PREC_PRIMARY,
+            Self::TemplateLiteral(template) => template.precedence(),
+            Self::ArrowFunction(_) | Self::Yield(_) => PREC_ASSIGNMENT,
+            Self::Parenthesized { .. }
+            | Self::ArrayLiteral(_)
+            | Self::GeneratorFunction(_)
+            | Self::MatchExpression(_)
+            | Self::Import(_)
+            | Self::This
+            | Self::Super => PREC_PRIMARY,
         }
     }
 
@@ -421,6 +446,14 @@ impl ExpressionData {
                 rendered
             }
             Self::Spread { expression } => format!("...{}", expression.render()),
+            Self::ArrayLiteral(data) => data.render(),
+            Self::TemplateLiteral(data) => data.render(),
+            Self::ArrowFunction(data) => data.render(),
+            Self::GeneratorFunction(data) => data.render(),
+            Self::MatchExpression(data) => data.render(),
+            Self::Await(data) => data.render(),
+            Self::Yield(data) => data.render(),
+            Self::Import(data) => data.render(),
             Self::This => "this".into(),
             Self::Super => "super".into(),
         }
@@ -485,6 +518,14 @@ impl ExpressionData {
                     argument.detach();
                 }
             }
+            Self::ArrayLiteral(data) => data.detach(),
+            Self::TemplateLiteral(data) => data.detach(),
+            Self::ArrowFunction(data) => data.detach(),
+            Self::GeneratorFunction(data) => data.detach(),
+            Self::MatchExpression(data) => data.detach(),
+            Self::Await(data) => data.detach(),
+            Self::Yield(data) => data.detach(),
+            Self::Import(_) => {}
             Self::This | Self::Super => {}
         }
     }
@@ -493,6 +534,7 @@ impl ExpressionData {
 pub(in crate::macro_ast) fn expression_precedence(node: &AstNode) -> Option<u8> {
     match &node.state {
         NodeState::Expression(data) => Some(data.precedence()),
+        NodeState::Quote(data) => Some(data.precedence()),
         _ => None,
     }
 }

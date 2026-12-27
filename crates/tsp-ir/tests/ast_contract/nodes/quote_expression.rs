@@ -1,11 +1,97 @@
 //! Contract coverage for `QuoteExpression`.
 
+use tsp_ir::macro_ast::{AstError, AstFactoryContext, AstNodeKind};
 use tsp_ir::{eval_named, expand_model, lower_program, EvalCapabilities, RuntimeValue};
 use tsp_sema::SemanticModel;
 
 #[test]
-fn unsupported_rows_trap() {
-    super::assert_unsupported_rows(tsp_ir::macro_ast::AstNodeKind::QuoteExpression);
+fn quote_expression_factory_members_render_and_clone_detachment() {
+    let mut factory = AstFactoryContext::default();
+    let body = crate::identifier("original");
+    let node = factory
+        .create("QuoteExpression", std::slice::from_ref(&body))
+        .unwrap();
+
+    assert_eq!(
+        node.ast_node().unwrap().kind(),
+        AstNodeKind::QuoteExpression
+    );
+    assert_runtime_eq!(crate::call_node(&node, "getBody", &[]), body.clone());
+    assert_runtime_eq!(
+        crate::call_node(&node, "toString", &[]),
+        RuntimeValue::String("original".into())
+    );
+
+    let copy = crate::call_node(&node, "clone", &[]).unwrap();
+    crate::call_node(&body, "setName", &[RuntimeValue::String("changed".into())]).unwrap();
+    assert_runtime_eq!(
+        crate::call_node(&node, "toString", &[]),
+        RuntimeValue::String("changed".into())
+    );
+    assert_runtime_eq!(
+        crate::call_node(&copy, "toString", &[]),
+        RuntimeValue::String("original".into())
+    );
+
+    let arrow = crate::make_node("ArrowFunctionExpression", &[]);
+    assert_runtime_eq!(
+        crate::call_node(&node, "setBody", std::slice::from_ref(&arrow)),
+        node.clone()
+    );
+    assert_runtime_eq!(crate::call_node(&node, "getBody", &[]), arrow);
+    assert_runtime_eq!(
+        crate::call_node(&node, "toString", &[]),
+        RuntimeValue::String("() => {}".into())
+    );
+
+    let literal = crate::int_literal(7);
+    crate::call_node(&node, "setBody", std::slice::from_ref(&literal)).unwrap();
+    assert_runtime_eq!(
+        crate::call_node(&node, "toString", &[]),
+        RuntimeValue::String("7".into())
+    );
+}
+
+#[test]
+fn quote_expression_rejects_non_node_bodies_and_bad_arity() {
+    for result in [
+        crate::make_result("QuoteExpression", &[]),
+        crate::make_result(
+            "QuoteExpression",
+            &[crate::identifier("a"), crate::identifier("b")],
+        ),
+        crate::make_result("QuoteExpression", &[RuntimeValue::String("body".into())]),
+        crate::make_result("QuoteExpression", &[RuntimeValue::Int(1)]),
+    ] {
+        crate::assert_invalid(result, "QuoteExpression.create");
+    }
+
+    let node = crate::make_node("QuoteExpression", &[crate::identifier("body")]);
+    crate::assert_invalid(
+        crate::call_node(&node, "setBody", &[]),
+        "QuoteExpression.setBody",
+    );
+    crate::assert_invalid(
+        crate::call_node(
+            &node,
+            "setBody",
+            &[RuntimeValue::String("not-a-node".into())],
+        ),
+        "QuoteExpression.setBody",
+    );
+    crate::assert_invalid(
+        crate::call_node(&node, "getBody", &[RuntimeValue::Undefined]),
+        "QuoteExpression.getBody",
+    );
+    crate::assert_undeclared(
+        crate::call_node(&node, "getExpression", &[]),
+        "QuoteExpression",
+        "getExpression",
+    );
+    assert!(matches!(
+        crate::set_property(&node, "body", crate::identifier("replacement")),
+        Err(AstError::UndeclaredMember { .. })
+    ));
 }
 
 #[test]

@@ -564,6 +564,258 @@ macro patterns(node: Node): Node {
 }
 
 #[test]
+fn wave8_parameter_annotation_and_expression_members_complete_and_resolve_to_std_ast() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/wave8-macro-nodes.tsp";
+    let text = r#"import {
+  Annotation,
+  ArrayLiteral,
+  ArrowFunctionExpression,
+  AwaitExpression,
+  BlockStatement,
+  GeneratorFunctionExpression,
+  Identifier,
+  IdentifierPattern,
+  ImportExpression,
+  IntLiteral,
+  Interpolation,
+  MatchArm,
+  MatchExpression,
+  Node,
+  Parameter,
+  QuoteExpression,
+  TemplateLiteral,
+  TypeParameter,
+  TypeReference,
+  YieldExpression
+} from "std/ast"
+macro wave8(node: Node): Node {
+  const id = Identifier.create("value")
+  const ty = TypeReference.create(Identifier.create("Int"))
+  const pattern = IdentifierPattern.create(id)
+  const block = BlockStatement.create([])
+
+  const annotationNode = Annotation.create(id, [IntLiteral.create(1)])
+  annotationNode.setExpression(id)
+  const annotationNodeExpression = annotationNode.getExpression()
+  const annotationNodeArguments = annotationNode.arguments
+
+  const interpolation = Interpolation.create(IntLiteral.create(1), false)
+  interpolation.setExpression(IntLiteral.create(2))
+  interpolation.isSpread = true
+  const interpolationExpression = interpolation.getExpression()
+  const interpolationSpread = interpolation.isSpread
+
+  const parameter = Parameter.create(pattern, ty)
+  parameter.setPattern(pattern)
+  parameter.setType(ty)
+  parameter.setDefaultValue(IntLiteral.create(0))
+  parameter.setAccessModifier(undefined)
+  const parameterPattern = parameter.getPattern()
+  const parameterType = parameter.getType()
+  const parameterDefault = parameter.getDefaultValue()
+  const parameterAccess = parameter.getAccessModifier()
+  const parameterOptional = parameter.isOptional
+  const parameterRest = parameter.isRest
+  const parameterReadonly = parameter.isReadonly
+  const parameterAnnotations = parameter.annotations
+
+  const typeParameter = TypeParameter.create(id)
+  typeParameter.setIdentifier(id)
+  typeParameter.setConstraint(ty)
+  typeParameter.setDefault(ty)
+  const typeIdentifier = typeParameter.getIdentifier()
+  const constraint = typeParameter.getConstraint()
+  const defaultType = typeParameter.getDefault()
+
+  const elements = ArrayLiteral.create([IntLiteral.create(1), undefined])
+  const arrayElements = elements.elements
+  const template = TemplateLiteral.create(["", ""], [interpolation], id)
+  template.setTag(id)
+  const templateTag = template.getTag()
+  const quasis = template.quasis
+  const interpolations = template.interpolations
+
+  const arrow = ArrowFunctionExpression.create([parameter], block, [typeParameter], true)
+  arrow.isAsync = false
+  arrow.setReturnType(ty)
+  arrow.setBody(IntLiteral.create(42))
+  const arrowReturnType = arrow.getReturnType()
+  const arrowBody = arrow.getBody()
+  const arrowParameters = arrow.parameters
+  const arrowTypeParameters = arrow.typeParameters
+
+  const generator = GeneratorFunctionExpression.create([parameter], block, [typeParameter], false)
+  generator.isAsync = true
+  generator.setReturnType(ty)
+  generator.setBody(block)
+  const generatorReturnType = generator.getReturnType()
+  const generatorBody = generator.getBody()
+  const generatorParameters = generator.parameters
+  const generatorTypeParameters = generator.typeParameters
+
+  const matchArm = MatchArm.create(pattern, block, undefined)
+  matchArm.setPattern(pattern)
+  matchArm.setGuard(IntLiteral.create(1))
+  matchArm.setBody(IntLiteral.create(2))
+  const armPattern = matchArm.getPattern()
+  const armGuard = matchArm.getGuard()
+  const armBody = matchArm.getBody()
+
+  const matchExpression = MatchExpression.create(id, [matchArm])
+  matchExpression.setSubject(id)
+  const matchSubject = matchExpression.getSubject()
+  const matchArms = matchExpression.arms
+
+  const awaited = AwaitExpression.create(id)
+  awaited.setExpression(id)
+  const awaitedExpression = awaited.getExpression()
+
+  const yielded = YieldExpression.create(ty, false)
+  yielded.isDelegate = true
+  yielded.setValue(undefined)
+  const yieldedValue = yielded.getValue()
+  const yieldedDelegate = yielded.isDelegate
+
+  const imported = ImportExpression.create("std/ast")
+  imported.setFrom("std")
+  const importedFrom = imported.getFrom()
+
+  const quoted = QuoteExpression.create(node)
+  quoted.setBody(node)
+  const quoteBody = quoted.getBody()
+  return node
+}
+"#;
+    clean_open(&mut server, uri, text);
+
+    for owner in [
+        "Annotation.",
+        "Interpolation.",
+        "Parameter.",
+        "TypeParameter.",
+        "ArrayLiteral.",
+        "TemplateLiteral.",
+        "ArrowFunctionExpression.",
+        "GeneratorFunctionExpression.",
+        "MatchArm.",
+        "MatchExpression.",
+        "AwaitExpression.",
+        "YieldExpression.",
+        "ImportExpression.",
+        "QuoteExpression.",
+    ] {
+        let offset = text.find(owner).unwrap() + owner.len();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == "create"),
+            "{owner}: {labels:?}"
+        );
+    }
+
+    let declaration = std::fs::read_to_string(repo_stdlib().join("std/ast.d.tsp")).unwrap();
+    let declaration_uri = path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false);
+    for (context, member) in [
+        ("annotationNode.getExpression", "getExpression"),
+        ("annotationNode.setExpression", "setExpression"),
+        ("annotationNode.arguments", "arguments"),
+        ("interpolation.getExpression", "getExpression"),
+        ("interpolation.setExpression", "setExpression"),
+        ("interpolation.isSpread", "isSpread"),
+        ("parameter.getPattern", "getPattern"),
+        ("parameter.setPattern", "setPattern"),
+        ("parameter.getType", "getType"),
+        ("parameter.setType", "setType"),
+        ("parameter.getDefaultValue", "getDefaultValue"),
+        ("parameter.setDefaultValue", "setDefaultValue"),
+        ("parameter.getAccessModifier", "getAccessModifier"),
+        ("parameter.setAccessModifier", "setAccessModifier"),
+        ("parameter.isOptional", "isOptional"),
+        ("parameter.isRest", "isRest"),
+        ("parameter.isReadonly", "isReadonly"),
+        ("parameter.annotations", "annotations"),
+        ("typeParameter.getIdentifier", "getIdentifier"),
+        ("typeParameter.setIdentifier", "setIdentifier"),
+        ("typeParameter.getConstraint", "getConstraint"),
+        ("typeParameter.setConstraint", "setConstraint"),
+        ("typeParameter.getDefault", "getDefault"),
+        ("typeParameter.setDefault", "setDefault"),
+        ("elements.elements", "elements"),
+        ("template.getTag", "getTag"),
+        ("template.setTag", "setTag"),
+        ("template.quasis", "quasis"),
+        ("template.interpolations", "interpolations"),
+        ("arrow.getReturnType", "getReturnType"),
+        ("arrow.setReturnType", "setReturnType"),
+        ("arrow.getBody", "getBody"),
+        ("arrow.setBody", "setBody"),
+        ("arrow.isAsync", "isAsync"),
+        ("arrow.parameters", "parameters"),
+        ("arrow.typeParameters", "typeParameters"),
+        ("generator.getReturnType", "getReturnType"),
+        ("generator.setReturnType", "setReturnType"),
+        ("generator.getBody", "getBody"),
+        ("generator.setBody", "setBody"),
+        ("generator.isAsync", "isAsync"),
+        ("generator.parameters", "parameters"),
+        ("generator.typeParameters", "typeParameters"),
+        ("matchArm.getPattern", "getPattern"),
+        ("matchArm.setPattern", "setPattern"),
+        ("matchArm.getGuard", "getGuard"),
+        ("matchArm.setGuard", "setGuard"),
+        ("matchArm.getBody", "getBody"),
+        ("matchArm.setBody", "setBody"),
+        ("matchExpression.getSubject", "getSubject"),
+        ("matchExpression.setSubject", "setSubject"),
+        ("matchExpression.arms", "arms"),
+        ("awaited.getExpression", "getExpression"),
+        ("awaited.setExpression", "setExpression"),
+        ("yielded.getValue", "getValue"),
+        ("yielded.setValue", "setValue"),
+        ("yielded.isDelegate", "isDelegate"),
+        ("imported.getFrom", "getFrom"),
+        ("imported.setFrom", "setFrom"),
+        ("quoted.getBody", "getBody"),
+        ("quoted.setBody", "setBody"),
+    ] {
+        let offset = text.find(context).unwrap() + context.find('.').unwrap() + 1;
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == member),
+            "{context}: {labels:?}"
+        );
+        let position = position_at(text, offset + 1);
+        let tooltip = hover(&mut server, uri, position.clone());
+        assert_eq!(tooltip["range"], range(text, offset, member.len()));
+        assert!(
+            tooltip["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(".{member}")),
+            "{context}: {tooltip}"
+        );
+        let target = definition(&mut server, uri, position);
+        assert_eq!(target["uri"], declaration_uri);
+        let line = target["range"]["start"]["line"].as_u64().unwrap() as usize;
+        let declaration_line = declaration
+            .lines()
+            .nth(line)
+            .unwrap()
+            .trim_start()
+            .trim_start_matches("readonly ");
+        let expected_prefix = if member.starts_with("get") || member.starts_with("set") {
+            format!("{member}(")
+        } else {
+            format!("{member}:")
+        };
+        assert!(
+            declaration_line.starts_with(&expected_prefix),
+            "{context}: {target} resolved to {declaration_line:?}"
+        );
+    }
+}
+
+#[test]
 fn invalid_raw_quote_is_diagnosed_only_when_expanded() {
     let mut server = server_with_stdlib();
     let raw = r#"import type { Node } from "std/ast"

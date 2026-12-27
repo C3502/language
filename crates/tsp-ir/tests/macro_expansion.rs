@@ -492,6 +492,70 @@ function main(): Int { return seed() }
 }
 
 #[test]
+fn wave8_expression_factories_render_splice_and_evaluate_in_quotes() {
+    let expanded = expand(
+        r#"
+import {
+  ArrayLiteral,
+  ArrowFunctionExpression,
+  FunctionDeclaration,
+  Identifier,
+  IdentifierPattern,
+  IntLiteral,
+  Interpolation,
+  LiteralPattern,
+  MatchArm,
+  MatchExpression,
+  Node,
+  Parameter,
+  StringLiteral,
+  TemplateLiteral,
+  TypeReference,
+  WildcardPattern
+} from "std/ast"
+
+macro emitWave8Expression(fn: FunctionDeclaration): Node {
+  const name = fn.getIdentifier()?.getName() ?? "main"
+  const parameter = Parameter.create(
+    IdentifierPattern.create(Identifier.create("value")),
+    TypeReference.create(Identifier.create("Int"))
+  )
+  const arm = MatchArm.create(
+    LiteralPattern.create(IntLiteral.create(40)),
+    IntLiteral.create(42)
+  )
+  const fallback = MatchArm.create(WildcardPattern.create(), IntLiteral.create(0))
+  const dispatch = MatchExpression.create(
+    Identifier.create("value"),
+    [arm, fallback]
+  )
+  const compute = ArrowFunctionExpression.create([parameter], dispatch)
+  const values = ArrayLiteral.create([IntLiteral.create(40), IntLiteral.create(2)])
+  const template = TemplateLiteral.create(
+    ["result: ", ""],
+    [Interpolation.create(StringLiteral.create("ok"))]
+  )
+  return quote {
+    function ${name}(): Int {
+      const message = ${template}
+      const values = ${values}
+      const compute = ${compute}
+      return compute(values[0])
+    }
+  }
+}
+
+@emitWave8Expression
+function seed(): Int { return 0 }
+
+function main(): Int { return seed() }
+"#,
+    );
+
+    expect_main_int(&expanded, 42);
+}
+
+#[test]
 fn statement_nodes_construct_render_and_evaluate_in_quotes() {
     let expanded = expand(
         r#"

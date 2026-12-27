@@ -9,11 +9,13 @@ use tsp_sema::ModuleId;
 
 use super::member_contract::{member_kind, Member};
 use super::nodes::{
-    self, diagnostic::DiagnosticData, expression::ExpressionData, literal::LiteralData,
-    pattern::PatternData, qualified_name::QualifiedNameData, semantic_type::SemanticTypeData,
-    source_file::SourceFileData, source_position::SourcePositionData, statement::StatementData,
-    tuple_element::TupleElementData, type_checker::TypeCheckerData,
-    type_match_arm::TypeMatchArmData, type_node::TypeNodeData,
+    self, annotation::AnnotationData, diagnostic::DiagnosticData, expression::ExpressionData,
+    interpolation::InterpolationData, literal::LiteralData, match_arm::MatchArmData,
+    parameter::ParameterData, pattern::PatternData, qualified_name::QualifiedNameData,
+    quote_expression::QuoteData, semantic_type::SemanticTypeData, source_file::SourceFileData,
+    source_position::SourcePositionData, statement::StatementData, tuple_element::TupleElementData,
+    type_checker::TypeCheckerData, type_match_arm::TypeMatchArmData, type_node::TypeNodeData,
+    type_parameter::TypeParameterData,
 };
 use super::{dispatch, AstError, AstNodeKind, RuntimeValue, ValueResult};
 
@@ -104,6 +106,11 @@ pub(super) enum NodeState {
     SourceFile(SourceFileData),
     Literal(LiteralData),
     Expression(ExpressionData),
+    Interpolation(InterpolationData),
+    Annotation(AnnotationData),
+    Parameter(ParameterData),
+    TypeParameter(TypeParameterData),
+    MatchArm(MatchArmData),
     Pattern(PatternData),
     Statement(StatementData),
     QualifiedName(QualifiedNameData),
@@ -111,7 +118,8 @@ pub(super) enum NodeState {
     TupleElement(TupleElementData),
     TypeMatchArm(TypeMatchArmData),
     FunctionDeclaration(FunctionIdentifier),
-    Quote(RenderedText),
+    Quote(QuoteData),
+    Rendered(RenderedText),
     TypeChecker(TypeCheckerData),
     SemanticType(SemanticTypeData),
     Bridged,
@@ -201,6 +209,11 @@ impl AstNode {
             NodeState::Identifier(name) => name.clone(),
             NodeState::Literal(data) => data.render(),
             NodeState::Expression(data) => data.render(),
+            NodeState::Annotation(data) => data.render(),
+            NodeState::Interpolation(data) => data.render(),
+            NodeState::Parameter(data) => data.render(),
+            NodeState::TypeParameter(data) => data.render(),
+            NodeState::MatchArm(data) => data.render(),
             NodeState::Pattern(data) => data.render(),
             NodeState::Statement(data) => data.render(),
             NodeState::QualifiedName(data) => data.render(),
@@ -225,7 +238,8 @@ impl AstNode {
                 }
                 text
             }
-            NodeState::Quote(fragment) => fragment.text.clone(),
+            NodeState::Quote(data) => data.render_text(),
+            NodeState::Rendered(rendered) => rendered.text.clone(),
             NodeState::SemanticType(data) => data.display(),
             NodeState::SourceFile(data) => data.source().text().to_owned(),
             _ => self.text.clone(),
@@ -234,7 +248,8 @@ impl AstNode {
 
     pub(crate) fn render_fragment(&self) -> RenderedText {
         match &self.state {
-            NodeState::Quote(fragment) => fragment.clone(),
+            NodeState::Quote(data) => data.render(),
+            NodeState::Rendered(rendered) => rendered.clone(),
             _ => self.render().into(),
         }
     }
@@ -251,6 +266,12 @@ impl AstNode {
             }
             NodeState::QualifiedName(data) => data.detach(),
             NodeState::Expression(data) => data.detach(),
+            NodeState::Annotation(data) => data.detach(),
+            NodeState::Interpolation(data) => data.detach(),
+            NodeState::Parameter(data) => data.detach(),
+            NodeState::TypeParameter(data) => data.detach(),
+            NodeState::MatchArm(data) => data.detach(),
+            NodeState::Quote(data) => data.detach(),
             NodeState::Pattern(data) => data.detach(),
             NodeState::Statement(data) => data.detach(),
             NodeState::TypeNode(data) => data.detach(),

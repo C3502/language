@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::super::core::AstHandle;
-use super::super::{AstError, AstNodeKind, NodeOperations, RuntimeValue};
+use super::super::{AstError, AstNode, AstNodeKind, NodeOperations, RuntimeValue};
 use super::identifier::IdentifierChild;
 use super::pattern::PatternChild;
 use super::type_node::{is_type_node_kind, ExpressionChild, TypeChild};
@@ -97,6 +97,15 @@ impl StatementChild {
 pub(in crate::macro_ast) struct BlockChild(AstHandle);
 
 impl BlockChild {
+    pub(in crate::macro_ast) fn empty() -> Self {
+        Self(Rc::new(RefCell::new(AstNode::new(
+            AstNodeKind::BlockStatement,
+            super::super::core::NodeState::Statement(StatementData::Block {
+                statements: Vec::new(),
+            }),
+        ))))
+    }
+
     pub(in crate::macro_ast) fn parse(
         operation: &str,
         value: &RuntimeValue,
@@ -196,7 +205,6 @@ impl BindingChild {
 pub(in crate::macro_ast) struct TypeParameterChild(AstHandle);
 
 impl TypeParameterChild {
-    #[allow(dead_code)]
     pub(in crate::macro_ast) fn parse(
         operation: &str,
         value: &RuntimeValue,
@@ -212,12 +220,16 @@ impl TypeParameterChild {
             .ok_or_else(|| AstError::invalid(operation, "expected TypeParameter"))
     }
 
-    fn detach(&mut self) {
+    pub(in crate::macro_ast) fn render(&self) -> String {
+        self.0.borrow().render()
+    }
+
+    pub(in crate::macro_ast) fn detach(&mut self) {
         let cloned = self.0.borrow().clone_node();
         self.0 = Rc::new(RefCell::new(cloned));
     }
 
-    fn handle(&self) -> AstHandle {
+    pub(in crate::macro_ast) fn handle(&self) -> AstHandle {
         Rc::clone(&self.0)
     }
 }
@@ -317,7 +329,7 @@ impl ExpressionOrTypeChild {
         }
     }
 
-    fn render(&self) -> String {
+    pub(in crate::macro_ast) fn render(&self) -> String {
         match self {
             Self::Expression(child) => child.render(),
             Self::Type(child) => child.render(),
@@ -328,6 +340,61 @@ impl ExpressionOrTypeChild {
         match self {
             Self::Expression(child) => child.detach(),
             Self::Type(child) => child.detach(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::macro_ast) enum ExpressionOrBlockChild {
+    Expression(ExpressionChild),
+    Block(BlockChild),
+}
+
+impl ExpressionOrBlockChild {
+    pub(in crate::macro_ast) fn parse(
+        operation: &str,
+        value: &RuntimeValue,
+    ) -> Result<Self, AstError> {
+        let Some(handle) = value.ast_handle() else {
+            return Err(AstError::invalid(
+                operation,
+                "expected Expression or BlockStatement",
+            ));
+        };
+        let kind = handle
+            .try_borrow()
+            .map_err(|_| AstError::invalid(operation, "AST node is already borrowed"))?
+            .kind();
+        if super::expression::is_expression_kind(kind) {
+            ExpressionChild::parse(operation, value).map(Self::Expression)
+        } else if kind == AstNodeKind::BlockStatement {
+            BlockChild::parse(operation, value).map(Self::Block)
+        } else {
+            Err(AstError::invalid(
+                operation,
+                "expected Expression or BlockStatement",
+            ))
+        }
+    }
+
+    pub(in crate::macro_ast) fn value(&self) -> RuntimeValue {
+        match self {
+            Self::Expression(child) => child.value(),
+            Self::Block(child) => child.value(),
+        }
+    }
+
+    pub(in crate::macro_ast) fn render(&self) -> String {
+        match self {
+            Self::Expression(child) => child.render(),
+            Self::Block(child) => child.render(),
+        }
+    }
+
+    pub(in crate::macro_ast) fn detach(&mut self) {
+        match self {
+            Self::Expression(child) => child.detach(),
+            Self::Block(child) => child.detach(),
         }
     }
 }
@@ -932,6 +999,24 @@ pub(in crate::macro_ast) fn type_parameter_list_value(
     parameters: &[TypeParameterChild],
 ) -> RuntimeValue {
     handles_value(parameters.iter().map(TypeParameterChild::handle))
+}
+
+pub(in crate::macro_ast) fn type_parameter_list(
+    operation: &str,
+    value: Option<&RuntimeValue>,
+) -> Result<Vec<TypeParameterChild>, AstError> {
+    match value {
+        None | Some(RuntimeValue::Undefined) => Ok(Vec::new()),
+        Some(RuntimeValue::Array(items)) => items
+            .borrow()
+            .iter()
+            .map(|value| TypeParameterChild::parse(operation, value))
+            .collect(),
+        Some(_) => Err(AstError::invalid(
+            operation,
+            "expected TypeParameter[] or undefined",
+        )),
+    }
 }
 
 fn is_binding_pattern_kind(kind: AstNodeKind) -> bool {
