@@ -8,7 +8,7 @@ use super::super::core::NodeState;
 use super::super::{
     check_arity, has_context_method, AstError, NodeOperations, RuntimeValue, ValueResult,
 };
-use super::source_file;
+use super::{source_file, type_checker};
 use crate::MacroHost;
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations::UNSUPPORTED;
@@ -23,6 +23,16 @@ pub(crate) fn invoke_host(
     }
     let operation = format!("MacroContext.{member}");
     match member {
+        "getTypeChecker" => {
+            check_arity(&operation, args, 0, 0)?;
+            let snapshot = host.type_checker().ok_or_else(|| {
+                AstError::invalid(
+                    &operation,
+                    "semantic type-checker snapshot is unavailable in this macro host",
+                )
+            })?;
+            Ok(type_checker::value(snapshot))
+        }
         "getSourceFile" => {
             check_arity(&operation, args, 0, 0)?;
             let snapshot = host.source_file().ok_or_else(|| {
@@ -84,6 +94,18 @@ mod tests {
             Err(AstError::invalid(
                 "MacroContext.getSourceFile",
                 "expected 0 argument(s), got 1",
+            ))
+        );
+    }
+
+    #[test]
+    fn get_type_checker_reports_a_missing_legacy_snapshot() {
+        let mut host = MacroHost::new(CompilationTarget::host(), Span::new(SourceId(0), 0, 0));
+        assert_eq!(
+            invoke_host(&mut host, "getTypeChecker", &[]),
+            Err(AstError::invalid(
+                "MacroContext.getTypeChecker",
+                "semantic type-checker snapshot is unavailable in this macro host",
             ))
         );
     }

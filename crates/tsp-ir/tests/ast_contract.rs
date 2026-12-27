@@ -271,40 +271,31 @@ fn declared_ast_enum_values_dispatch_or_trap_by_name() {
 }
 
 #[test]
-fn unimplemented_factory_and_type_checker_report_named_expansion_errors() {
-    for (expression, operation) in [
-        (
-            "ClassDeclaration.create(Identifier.create(\"Example\"))",
-            "ClassDeclaration.create",
-        ),
-        (
-            "useMacroContext().getTypeChecker()",
-            "MacroContext.getTypeChecker",
-        ),
-    ] {
-        let source = format!(
-            r#"
+fn unimplemented_factory_reports_named_expansion_error() {
+    let expression = "ClassDeclaration.create(Identifier.create(\"Example\"))";
+    let operation = "ClassDeclaration.create";
+    let source = format!(
+        r#"
 import {{ ClassDeclaration, Identifier, Node, useMacroContext }} from "std/ast"
 macro probe(fn: Node): Node {{ {expression}; return fn }}
 @probe
 function target(): Int {{ return 0 }}
 "#
-        );
-        let model = SemanticModel::analyze_file("/contract.tsp", &source);
-        assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());
-        let expanded = expand_model(&model);
-        assert!(
-            expanded
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code.as_deref() == Some("E5002")
-                    && diagnostic
-                        .message
-                        .contains(&AstError::unsupported(operation).to_string())),
-            "{operation}: {:#?}",
-            expanded.all_diagnostics()
-        );
-    }
+    );
+    let model = SemanticModel::analyze_file("/contract.tsp", &source);
+    assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());
+    let expanded = expand_model(&model);
+    assert!(
+        expanded
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E5002")
+                && diagnostic
+                    .message
+                    .contains(&AstError::unsupported(operation).to_string())),
+        "{operation}: {:#?}",
+        expanded.all_diagnostics()
+    );
 }
 
 #[test]

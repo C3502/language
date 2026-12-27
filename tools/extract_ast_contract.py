@@ -36,10 +36,23 @@ IMPLEMENTED_MEMBERS = {
     "ReadonlySourceFile": {"getSourcePath", "getSourceText", "statements"},
     "SourceFile": {"getSourcePath", "getSourceText", "statements"},
     "MacroContext": {
+        "getTypeChecker",
         "getSourceFile",
         "getPlatformTarget",
         "getArchitectureTarget",
         "report",
+    },
+    "Type": {"toString", "equals", "compareTo"},
+}
+# Overloaded operations are tracked by exact normalized signature. Runtime
+# support is intentionally narrower than the union in the declaration, and
+# unsupported target shapes trap rather than fabricating a semantic answer.
+IMPLEMENTED_OVERLOADS = {
+    "TypeChecker": {
+        "typeOf(expression:ReadonlyExpression):Optional<Type>",
+        "typeOf(target:|ReadonlyDeclaration|ReadonlyTypeStatement|ReadonlyVariableStatement|ReadonlyClassMember|ReadonlyInterfaceMember|ReadonlyParameter):Optional<Type>",
+        "resolveDeclaration(identifier:ReadonlyIdentifier):Optional<ReadonlyNode>",
+        "getImportedSourceFile(from:String,relativeTo?:ReadonlySourceFile):Optional<ReadonlySourceFile>",
     },
 }
 IMPLEMENTED_FACTORIES = {
@@ -68,6 +81,10 @@ IMPLEMENTED_FUNCTIONS = {"useMacroContext"}
 
 def status(supported: bool) -> str:
     return "implemented" if supported else "unsupported"
+
+
+def signature_key(signature: str) -> str:
+    return "".join(signature.split())
 
 
 def member_rows(body: str) -> list[dict]:
@@ -185,11 +202,15 @@ def extract(raw: bytes) -> dict:
         row["inheritsNode"] = bool(visited & {"Node", "ReadonlyNode"})
         row["factory"] = factories.get(row["name"], None)
         supported = IMPLEMENTED_MEMBERS.get(row["name"], set())
+        overloads = IMPLEMENTED_OVERLOADS.get(row["name"], set())
         assert supported <= {member["name"] for member in row["members"] + inherited}, row["name"]
         if row["inheritsNode"]:
             supported = supported | BASE_METHODS
         for member in row["members"] + inherited:
-            member["status"] = status(member["name"] in supported)
+            member_status = member["name"] in supported
+            if row["name"] in IMPLEMENTED_OVERLOADS:
+                member_status = signature_key(member["signature"]) in overloads
+            member["status"] = status(member_status)
 
     readonly = sum(row["name"].split(".")[-1].startswith("Readonly") for row in interfaces)
     direct = [member for row in interfaces for member in row["members"]]

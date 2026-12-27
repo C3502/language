@@ -1,6 +1,7 @@
 //! AST node <-> [`RuntimeValue`] bridging and macro result rendering.
 
 use tsp_diagnostics::{SourceFile, Span};
+use tsp_sema::ModuleId;
 use tsp_syntax::ast::{
     Annotation, ClassMember, Declaration, ExportDeclaration, ExportDefaultDeclaration, Ident,
     ImportDeclaration, InterfaceMember, Statement, StmtKind,
@@ -161,6 +162,7 @@ fn declaration_target(declaration: &Declaration) -> TargetNode<'_> {
 /// annotations, but a function's identifier slot is restricted to its syntax.
 pub(crate) fn build_target_value(
     source: &SourceFile,
+    module: ModuleId,
     target: &TargetNode<'_>,
     text_start: u32,
     text_end: u32,
@@ -168,7 +170,13 @@ pub(crate) fn build_target_value(
     let start = (text_start as usize).min(source.text().len());
     let end = (text_end as usize).min(source.text().len()).max(start);
     let text = source.text().get(start..end).unwrap_or_default();
-    let mut node = AstNode::bridged(target.kind, text.to_owned(), target.span, source);
+    let mut node = AstNode::bridged_in_module(
+        target.kind,
+        text.to_owned(),
+        target.span,
+        source,
+        Some(module),
+    );
     if target.kind == Kind::FunctionDeclaration {
         if let Some(name) = target.function_identifier {
             let name_start = name.span.start as usize;

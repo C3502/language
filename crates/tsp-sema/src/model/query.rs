@@ -7,6 +7,7 @@
 //! and AST node on each query. The winning span is always the strictly
 //! narrowest containing span, matching the original linear scan.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tsp_diagnostics::{SourceId, Span};
@@ -33,6 +34,30 @@ impl SemanticModel {
         }
         let symbol = index.symbol_at(offset)?;
         self.type_of_symbol(symbol)
+    }
+
+    /// Returns the exact inferred expression type at `span` in `module`.
+    ///
+    /// Unlike [`Self::type_at`], this never selects a nested expression that
+    /// happens to share the span's start offset, and never substitutes a
+    /// declaration's symbol type for an expression query.
+    pub fn type_of_expr_span(&self, module: crate::ModuleId, span: Span) -> Option<TypeId> {
+        let module = self.analysis.modules.modules.get(module.0 as usize)?;
+        if module.source_id != span.source {
+            return None;
+        }
+        self.source_index(span.source)
+            .expr_types
+            .get(&span)
+            .copied()
+    }
+
+    /// Returns the symbol mapped to an exact declaration or reference span.
+    pub fn symbol_at_exact_span(&self, span: Span) -> Option<SymbolId> {
+        self.source_index(span.source)
+            .exact_symbols
+            .get(&span)
+            .copied()
     }
 
     /// Returns the cached index for `source`, building it on first use.
@@ -121,26 +146,32 @@ impl<T: Copy> SpanIndex<T> {
 pub(super) struct SourceQueryIndex {
     symbols: SpanIndex<SymbolId>,
     types: SpanIndex<TypeId>,
+    exact_symbols: HashMap<Span, SymbolId>,
+    expr_types: HashMap<Span, TypeId>,
 }
 
 impl SourceQueryIndex {
     fn build(analysis: &NameAnalysis, checked: &TypeCheckResult, source: SourceId) -> Self {
         let mut symbol_entries = Vec::new();
+        let mut exact_symbols = HashMap::new();
         let mut symbol_priority = 0u32;
         for symbol in analysis.symbols.iter_symbols() {
             if symbol.decl_span.source == source {
                 symbol_entries.push(SpanEntry::new(symbol.decl_span, symbol_priority, symbol.id));
+                exact_symbols.entry(symbol.decl_span).or_insert(symbol.id);
                 symbol_priority += 1;
             }
         }
         for (&span, &symbol) in &analysis.span_refs {
             if span.source == source {
                 symbol_entries.push(SpanEntry::new(span, symbol_priority, symbol));
+                exact_symbols.entry(span).or_insert(symbol);
                 symbol_priority += 1;
             }
         }
 
         let mut type_entries = Vec::new();
+        let mut expr_types = HashMap::new();
         let mut type_priority = 0u32;
         if let Some(module) = analysis
             .modules
@@ -155,6 +186,7 @@ impl SourceQueryIndex {
                 symbol_entries: &mut symbol_entries,
                 symbol_priority: &mut symbol_priority,
                 type_entries: &mut type_entries,
+                expr_types: &mut expr_types,
                 type_priority: &mut type_priority,
             };
             walk::walk_source_file(&mut visitor, &module.ast);
@@ -163,6 +195,8 @@ impl SourceQueryIndex {
         Self {
             symbols: SpanIndex::new(symbol_entries),
             types: SpanIndex::new(type_entries),
+            exact_symbols,
+            expr_types,
         }
     }
 
@@ -200,6 +234,7 @@ struct IndexVisitor<'a> {
     symbol_entries: &'a mut Vec<SpanEntry<SymbolId>>,
     symbol_priority: &'a mut u32,
     type_entries: &'a mut Vec<SpanEntry<TypeId>>,
+    expr_types: &'a mut HashMap<Span, TypeId>,
     type_priority: &'a mut u32,
 }
 
@@ -226,6 +261,7 @@ impl IndexVisitor<'_> {
 impl AstVisitor for IndexVisitor<'_> {
     fn expr(&mut self, expr: &Expr) {
         if let Some(&ty) = self.checked.expr_types.get(&(self.module, expr.id)) {
+            self.expr_types.entry(expr.span).or_insert(ty);
             self.consider_type(expr.span, ty);
         }
         match &expr.kind {

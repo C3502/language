@@ -319,6 +319,24 @@ fn ensure_declaration_types(analysis: &NameAnalysis, world: &mut TypeWorld) {
         match symbol.kind {
             SymbolKind::Class => {
                 world.arena.intern(Type::ConstructorOf(symbol.id));
+                let args = world
+                    .registry
+                    .type_params(symbol.id)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|param| {
+                        param.default.unwrap_or_else(|| {
+                            world.arena.intern(Type::TypeParam {
+                                symbol: param.symbol,
+                                name: param.name.clone(),
+                            })
+                        })
+                    })
+                    .collect();
+                world.arena.intern(Type::Nominal {
+                    symbol: symbol.id,
+                    args,
+                });
             }
             SymbolKind::Enum | SymbolKind::Namespace => {
                 world.arena.intern(Type::Namespace(symbol.id));

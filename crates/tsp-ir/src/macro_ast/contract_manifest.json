@@ -21979,7 +21979,7 @@
           "kind": "method",
           "signature": "getTypeChecker(): TypeChecker",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getSourceFile",
@@ -22095,7 +22095,7 @@
           "kind": "method",
           "signature": "toString(): String",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -22105,7 +22105,7 @@
           "kind": "method",
           "signature": "equals(operand: Operand): Boolean",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "from": "Comparable",
@@ -22113,7 +22113,7 @@
           "kind": "method",
           "signature": "compareTo(operand: Operand): Ordering",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         }
       ],
       "inheritsNode": false,
@@ -22728,7 +22728,7 @@
           "kind": "method",
           "signature": "typeOf(expression: ReadonlyExpression): Optional<Type>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "typeOf",
@@ -22742,14 +22742,14 @@
           "kind": "method",
           "signature": "typeOf( target: | ReadonlyDeclaration | ReadonlyTypeStatement | ReadonlyVariableStatement | ReadonlyClassMember | ReadonlyInterfaceMember | ReadonlyParameter ): Optional<Type>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "resolveDeclaration",
           "kind": "method",
           "signature": "resolveDeclaration(identifier: ReadonlyIdentifier): Optional<ReadonlyNode>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "resolveDeclaration",
@@ -22770,7 +22770,7 @@
           "kind": "method",
           "signature": "getImportedSourceFile( from: String, relativeTo?: ReadonlySourceFile ): Optional<ReadonlySourceFile>",
           "writable": false,
-          "status": "unsupported"
+          "status": "implemented"
         },
         {
           "name": "getAnnotations",
@@ -23643,8 +23643,8 @@
     "functions": 1,
     "implementedFunctions": 1,
     "directMemberRows": 833,
-    "implementedDirectMemberRows": 46,
+    "implementedDirectMemberRows": 52,
     "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1257
+    "implementedInheritedMemberRows": 1259
   }
 }

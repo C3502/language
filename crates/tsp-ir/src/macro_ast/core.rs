@@ -5,11 +5,13 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use tsp_diagnostics::{SourceFile, Span};
+use tsp_sema::ModuleId;
 
 use super::member_contract::{member_kind, Member};
 use super::nodes::{
-    self, diagnostic::DiagnosticData, literal::LiteralData, source_file::SourceFileData,
-    source_position::SourcePositionData,
+    self, diagnostic::DiagnosticData, literal::LiteralData, semantic_type::SemanticTypeData,
+    source_file::SourceFileData, source_position::SourcePositionData,
+    type_checker::TypeCheckerData,
 };
 use super::{dispatch, AstError, AstNodeKind, RuntimeValue, ValueResult};
 
@@ -101,6 +103,8 @@ pub(super) enum NodeState {
     Literal(LiteralData),
     FunctionDeclaration(FunctionIdentifier),
     Quote(RenderedText),
+    TypeChecker(TypeCheckerData),
+    SemanticType(SemanticTypeData),
     Bridged,
 }
 
@@ -111,6 +115,8 @@ pub struct AstNode {
     pub(super) state: NodeState,
     text: String,
     pub(super) position: Option<SourcePositionData>,
+    /// Loaded module that owns `position`, for semantic model queries.
+    source_module: Option<ModuleId>,
 }
 
 impl AstNode {
@@ -120,6 +126,7 @@ impl AstNode {
             state,
             text: String::new(),
             position: None,
+            source_module: None,
         }
     }
 
@@ -130,10 +137,22 @@ impl AstNode {
 
     /// Wraps a parsed target without exposing parser-only metadata as fields.
     pub fn bridged(kind: AstNodeKind, text: String, span: Span, source: &SourceFile) -> Self {
+        Self::bridged_in_module(kind, text, span, source, None)
+    }
+
+    /// Wraps parsed source with its loaded-module provenance.
+    pub(crate) fn bridged_in_module(
+        kind: AstNodeKind,
+        text: String,
+        span: Span,
+        source: &SourceFile,
+        source_module: Option<ModuleId>,
+    ) -> Self {
         Self {
             kind,
             text,
             position: Some(SourcePositionData::new(span, source)),
+            source_module,
             state: NodeState::Bridged,
         }
     }
@@ -148,6 +167,7 @@ impl AstNode {
         let value = identifier.map(|(name, span)| {
             let mut node = nodes::identifier::identifier(name);
             node.position = Some(SourcePositionData::new(span, source));
+            node.source_module = self.source_module;
             Rc::new(RefCell::new(node))
         });
         self.state = NodeState::FunctionDeclaration(FunctionIdentifier {
@@ -160,6 +180,10 @@ impl AstNode {
     /// Original byte range, when this value comes from parsed source.
     pub fn source_span(&self) -> Option<Span> {
         self.position.as_ref().map(|position| position.span)
+    }
+
+    pub(crate) fn source_module(&self) -> Option<ModuleId> {
+        self.source_module
     }
 
     /// Equivalent source text. Hygiene and provenance are stored separately.
@@ -186,6 +210,7 @@ impl AstNode {
                 text
             }
             NodeState::Quote(fragment) => fragment.text.clone(),
+            NodeState::SemanticType(data) => data.display(),
             NodeState::SourceFile(data) => data.source().text().to_owned(),
             _ => self.text.clone(),
         }

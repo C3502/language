@@ -424,6 +424,48 @@ function main(): Int { return 2 }
 }
 
 #[test]
+fn macro_type_checker_queries_render_semantic_types_into_generated_code() {
+    let source = r#"
+import { Ordering } from "std/operator"
+import { FunctionDeclaration, Node, useMacroContext } from "std/ast"
+
+macro inspect(fn: FunctionDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  const inferred = checker.typeOf(fn)
+  if (inferred === undefined) return fn
+  let result = 0
+  if (inferred.toString().length > 0) result += 1
+  const repeated = checker.typeOf(fn)
+  if (
+    repeated !== undefined &&
+    inferred.equals(repeated) &&
+    inferred.compareTo(repeated) === Ordering.Equal
+  ) {
+    result += 2
+  }
+  const identifier = fn.getIdentifier()
+  if (identifier !== undefined && checker.resolveDeclaration(identifier) !== undefined) {
+    result += 4
+  }
+  if (checker.getImportedSourceFile("std/ast") !== undefined) {
+    result += 8
+  }
+  const name = fn.getIdentifier()?.getName() ?? ""
+  return quote { function ${name}Result(): Int { return ${result} } }
+}
+
+@inspect
+function probe(): Int { return 0 }
+
+function main(): Int { return probeResult() }
+"#;
+    let expanded = expand(source);
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    assert!(entry_source(&expanded).contains("probeResult(): Int { return 15 }"));
+    expect_main_int(&expanded, 15);
+}
+
+#[test]
 fn infinite_macro_recursion_hits_depth_limit() {
     let expanded = expand(
         r#"

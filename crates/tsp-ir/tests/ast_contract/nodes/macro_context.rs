@@ -1,15 +1,14 @@
 //! Contract coverage for `MacroContext`.
 
 use tsp_ir::expand_model;
-use tsp_ir::macro_ast::AstError;
 use tsp_sema::SemanticModel;
 
 #[test]
-fn type_checker_remains_unsupported() {
+fn get_type_checker_returns_a_real_checker_in_expansion() {
     let source = r#"
-import { Node, useMacroContext } from "std/ast"
+import { Node, TypeChecker, useMacroContext } from "std/ast"
 macro probe(fn: Node): Node {
-  useMacroContext().getTypeChecker()
+  const checker: TypeChecker = useMacroContext().getTypeChecker()
   return fn
 }
 @probe
@@ -19,13 +18,8 @@ function target(): Int { return 0 }
     assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());
     let expanded = expand_model(&model);
     assert!(
-        expanded.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code.as_deref() == Some("E5002")
-                && diagnostic
-                    .message
-                    .contains(&AstError::unsupported("MacroContext.getTypeChecker").to_string())
-        }),
+        expanded.diagnostics.is_empty(),
         "{:#?}",
-        expanded.all_diagnostics()
+        expanded.diagnostics
     );
 }

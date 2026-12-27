@@ -1,6 +1,130 @@
-//! Contract coverage for `TypeChecker`.
+//! Contract coverage for semantic `TypeChecker` queries.
+
+use tsp_ir::expand_model;
+use tsp_sema::{MemoryFs, SemanticModel};
+
+fn expand(files: MemoryFs, entry: &str) -> tsp_ir::ExpandedModel {
+    let model = SemanticModel::analyze_project(entry, &files);
+    assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());
+    expand_model(&model)
+}
 
 #[test]
-fn unsupported_rows_trap() {
-    super::assert_unsupported_rows(tsp_ir::macro_ast::AstNodeKind::TypeChecker);
+fn queries_type_declaration_resolution_and_imported_source() {
+    let main = r#"
+import { Diagnostic, DiagnosticSeverity, FunctionDeclaration, Node, useMacroContext } from "std/ast"
+import { value } from "./dep"
+
+macro probe(fn: FunctionDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  const identifier = fn.getIdentifier()
+  if (identifier === undefined) return fn
+  const declaration = checker.resolveDeclaration(identifier)
+  const inferred = checker.typeOf(fn)
+  const imported = checker.getImportedSourceFile("./dep")
+  const missing = checker.getImportedSourceFile("./outside")
+  const resolved =
+    declaration?.getSourcePosition()?.getStart() ===
+    fn.getSourcePosition()?.getStart()
+  useMacroContext().report(
+    Diagnostic.create(
+      `${resolved}|${imported?.getSourcePath() ?? "missing"}|${missing === undefined}|${inferred?.toString() ?? "missing"}`,
+      DiagnosticSeverity.Info,
+      "TC"
+    )
+  )
+  return fn
+}
+
+@probe
+function target(): Int { return value() }
+"#;
+    let expanded = expand(
+        MemoryFs::new()
+            .with("/dep.tsp", "export function value(): Int { return 1 }")
+            .with("/main.tsp", main),
+        "/main.tsp",
+    );
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    let diagnostic = expanded
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("TC"))
+        .unwrap_or_else(|| panic!("{:#?}", expanded.all_diagnostics()));
+    assert!(
+        diagnostic.message.starts_with("true|/dep.tsp|true|"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(diagnostic.message.contains("Int"), "{}", diagnostic.message);
+}
+
+#[test]
+fn unsupported_annotations_overload_traps() {
+    let source = r#"
+import { FunctionDeclaration, Node, TypeChecker, useMacroContext } from "std/ast"
+macro probe(fn: FunctionDeclaration): Node {
+  const checker: TypeChecker = useMacroContext().getTypeChecker()
+  checker.getAnnotations(fn)
+  return fn
+}
+@probe
+function target(): Int { return 0 }
+"#;
+    let model = SemanticModel::analyze_file("/unsupported-annotations.tsp", source);
+    assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());
+    let expanded = expand_model(&model);
+    assert!(
+        expanded.all_diagnostics().iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("E5002")
+                && diagnostic.message.contains("TypeChecker.getAnnotations")
+        }),
+        "{:#?}",
+        expanded.all_diagnostics()
+    );
+}
+
+#[test]
+fn class_member_type_queries_use_the_semantic_member_symbol() {
+    let source = r#"
+import {
+  ClassFieldDeclaration,
+  Diagnostic,
+  DiagnosticSeverity,
+  Node,
+  useMacroContext
+} from "std/ast"
+
+macro inspect(member: ClassFieldDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  const inferred = checker.typeOf(member)
+  useMacroContext().report(
+    Diagnostic.create(
+      inferred?.toString() ?? "missing",
+      DiagnosticSeverity.Info,
+      "FIELD_TYPE"
+    )
+  )
+  return member
+}
+
+class Box {
+  @inspect
+  value: Int = 1
+}
+"#;
+    let expanded = expand_memory(source);
+    assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
+    let diagnostic = expanded
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("FIELD_TYPE"))
+        .unwrap_or_else(|| panic!("{:#?}", expanded.all_diagnostics()));
+    assert_eq!(diagnostic.message, "Int");
+}
+
+fn expand_memory(source: &str) -> tsp_ir::ExpandedModel {
+    let model = SemanticModel::analyze_file("/member-type.tsp", source);
+    assert!(model.diagnostics().is_empty(), "{:#?}", model.diagnostics());
+    expand_model(&model)
 }

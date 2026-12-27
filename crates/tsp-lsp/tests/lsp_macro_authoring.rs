@@ -289,6 +289,78 @@ macro inspect(node: Node): Node {
 }
 
 #[test]
+fn type_checker_and_semantic_type_members_complete_hover_and_resolve() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-type-checker.tsp";
+    let text = r#"import { FunctionDeclaration, Node, Type, TypeChecker, useMacroContext } from "std/ast"
+macro inspect(fn: FunctionDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  const inferred: Type | undefined = checker.typeOf(fn)
+  const rendered = inferred?.toString()
+  const identifier = fn.getIdentifier()
+  if (identifier === undefined) return fn
+  const declaration = checker.resolveDeclaration(identifier)
+  return fn
+}
+"#;
+    clean_open(&mut server, uri, text);
+    let ast_uri = path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false);
+
+    let factory = text.find(".getTypeChecker").unwrap() + 1;
+    assert_eq!(
+        completion_labels(&mut server, uri, position_at(text, factory)),
+        MEMBERS
+    );
+    assert!(
+        hover(&mut server, uri, position_at(text, factory + 2))["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("MacroContext.getTypeChecker(): TypeChecker")
+    );
+    assert_eq!(
+        definition(&mut server, uri, position_at(text, factory + 2))["uri"],
+        ast_uri
+    );
+
+    for (context, member, signature) in [
+        ("checker.typeOf", "typeOf", "TypeChecker.typeOf"),
+        (
+            "checker.resolveDeclaration",
+            "resolveDeclaration",
+            "TypeChecker.resolveDeclaration",
+        ),
+        ("inferred?.toString", "toString", "Type.toString"),
+    ] {
+        let offset = text.find(context).unwrap() + context.find(member).unwrap();
+        let labels = completion_labels(&mut server, uri, position_at(text, offset));
+        assert!(
+            labels.iter().any(|label| label == member),
+            "{context}: {labels:?}"
+        );
+        let tooltip = hover(&mut server, uri, position_at(text, offset + 1));
+        assert!(
+            tooltip["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(signature),
+            "{context}: {tooltip}"
+        );
+        let target = definition(&mut server, uri, position_at(text, offset + 1));
+        assert_eq!(target["uri"], ast_uri, "{context}: {target}");
+        let declaration = std::fs::read_to_string(repo_stdlib().join("std/ast.d.tsp")).unwrap();
+        let line = target["range"]["start"]["line"].as_u64().unwrap() as usize;
+        assert!(
+            declaration
+                .lines()
+                .nth(line)
+                .unwrap()
+                .contains(&format!("{member}(")),
+            "{context}: {target}"
+        );
+    }
+}
+
+#[test]
 fn uninvoked_raw_quotes_check_local_and_enclosing_receivers() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/quote-preview.tsp";

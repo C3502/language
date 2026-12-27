@@ -24,8 +24,12 @@ impl SourceFileData {
         self.snapshot.source()
     }
 
-    fn snapshot(&self) -> &SourceFileSnapshot {
+    pub(in crate::macro_ast) fn snapshot(&self) -> &SourceFileSnapshot {
         &self.snapshot
+    }
+
+    pub(in crate::macro_ast) fn module(&self) -> Option<tsp_sema::ModuleId> {
+        self.snapshot.module()
     }
 }
 
@@ -99,7 +103,7 @@ fn item_value(item: &ModuleItem, snapshot: &SourceFileSnapshot) -> RuntimeValue 
     };
     let source = snapshot.source();
     let text = source.slice(span).to_owned();
-    let mut node = AstNode::bridged(kind, text.clone(), span, source);
+    let mut node = AstNode::bridged_in_module(kind, text.clone(), span, source, snapshot.module());
     if let ModuleItem::Statement(Statement {
         kind: StmtKind::Decl(declaration),
         ..
@@ -120,6 +124,24 @@ fn item_value(item: &ModuleItem, snapshot: &SourceFileSnapshot) -> RuntimeValue 
         }
     }
     RuntimeValue::ast(node)
+}
+
+pub(in crate::macro_ast) fn item_value_for_span(
+    snapshot: &SourceFileSnapshot,
+    span: Span,
+) -> Option<RuntimeValue> {
+    snapshot.syntax().items.iter().find_map(|item| {
+        let item_span = match item {
+            ModuleItem::Import(declaration) => declaration.span,
+            ModuleItem::Export(declaration) => declaration.span,
+            ModuleItem::ExportDefault(declaration) => declaration.span,
+            ModuleItem::Statement(statement) => statement.span,
+        };
+        (item_span.source == span.source
+            && item_span.start <= span.start
+            && span.end <= item_span.end)
+            .then(|| item_value(item, snapshot))
+    })
 }
 
 fn statement_kind(kind: &StmtKind) -> AstNodeKind {

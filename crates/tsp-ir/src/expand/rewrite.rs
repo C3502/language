@@ -21,7 +21,7 @@ use super::ast_bridge::{
     interface_member_target, render_macro_result_info, statement_target, TargetNode,
 };
 use crate::eval::exec::Evaluator;
-use crate::eval::host::{MacroHost, SourceFileSnapshot};
+use crate::eval::host::{MacroHost, SourceFileSnapshot, TypeCheckerSnapshot};
 use crate::lower::Lowerer;
 use crate::macro_ast::{AstFactoryContext, AstNodeKind as Kind, RenderedText};
 use crate::RuntimeValue;
@@ -300,7 +300,7 @@ impl Collector<'_> {
             String::new()
         };
         let source = self.model.sources().get(target.span.source);
-        let target_value = build_target_value(source, target, text_start, rewrite_end);
+        let target_value = build_target_value(source, module, target, text_start, rewrite_end);
         let module_level = self
             .model
             .modules()
@@ -428,6 +428,7 @@ pub(crate) fn evaluate_invocations(
         .collect();
     let program = lowerer.into_program();
     let target = model.modules().target;
+    let semantic_model = std::sync::Arc::new(model.clone());
     let reserved_names = Rc::new(RefCell::new(
         model
             .symbols()
@@ -463,10 +464,14 @@ pub(crate) fn evaluate_invocations(
         let source_file = SourceFileSnapshot::new(
             model.sources().get(loaded.source_id).clone(),
             loaded.ast.clone(),
-        );
+        )
+        .with_module(invocation.module);
+        let type_checker = TypeCheckerSnapshot::new(semantic_model.clone(), invocation.module);
         let mut evaluator = Evaluator::new(&program);
         evaluator.set_macro_host(Some(
-            MacroHost::new(target, invocation.annotation_span).with_source_file(source_file),
+            MacroHost::new(target, invocation.annotation_span)
+                .with_source_file(source_file)
+                .with_type_checker(type_checker),
         ));
         evaluator.set_ast_factory_context(AstFactoryContext::for_expansion(
             u64::from(invocation.annotation_span.start),

@@ -1792,6 +1792,54 @@ main()
     assert!(!output.stdout.trim().is_empty());
 }
 
+#[test]
+fn macro_type_checker_and_semantic_type_codegen_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Ordering } from "std/operator"
+import { FunctionDeclaration, Node, useMacroContext } from "std/ast"
+
+macro inspect(fn: FunctionDeclaration): Node {
+  const checker = useMacroContext().getTypeChecker()
+  const inferred = checker.typeOf(fn)
+  const repeated = checker.typeOf(fn)
+  let result = 0
+  if (
+    inferred !== undefined &&
+    repeated !== undefined &&
+    inferred.toString().length > 0 &&
+    inferred.equals(repeated) &&
+    inferred.compareTo(repeated) === Ordering.Equal
+  ) {
+    result += 5
+  }
+  const identifier = fn.getIdentifier()
+  if (identifier !== undefined && checker.resolveDeclaration(identifier) !== undefined) {
+    result += 2
+  }
+  if (checker.getImportedSourceFile("std/ast") !== undefined) {
+    result += 8
+  }
+  const name = fn.getIdentifier()?.getName() ?? ""
+  return quote { function ${name}Checked(): Int { return ${result} } }
+}
+
+@inspect
+function seed(): Int { return 0 }
+
+function main(): void {
+  Console.info(seedChecked().toString())
+}
+
+main()
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    let output = run_js_native_parity(&model, "macro-type-checker");
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(output.stderr.is_empty(), "{}", output.stderr);
+    assert_eq!(output.stdout, "15\n");
+}
+
 // ----------------------------------------------------------------------
 // P0 parity regressions
 // ----------------------------------------------------------------------
