@@ -940,7 +940,9 @@ jobs:
 
   package-vscode:
     name: VSIX ${{ matrix.target }}
+    if: ${{ needs.resolve-runners.outputs.full_matrix == 'true' }}
     needs:
+      - resolve-runners
       - check
       - build-cli
     runs-on: ubuntu-latest

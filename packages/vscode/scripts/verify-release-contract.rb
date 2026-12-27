@@ -518,8 +518,11 @@ linux_gnu_baselines.each do |target, baseline|
 end
 
 vsix_needs = Array(vsix_job['needs'])
+error('package-vscode must need resolve-runners') unless vsix_needs.include?('resolve-runners')
 error('package-vscode must need build-cli') unless vsix_needs.include?('build-cli')
 error('package-vscode must need check') unless vsix_needs.include?('check')
+vsix_if = vsix_job['if'].to_s
+error('package-vscode must be gated by full_matrix') unless vsix_if.include?(resolved_full_matrix)
 
 platform_mapping = begin
   source = <<~'JS'

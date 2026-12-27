@@ -6,6 +6,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 use tsp_backend_c::NativeOptions;
 use tsp_diagnostics::{render_all, SourceMap};
@@ -152,7 +156,11 @@ pub(crate) fn ir_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitC
 pub(crate) fn compile_to_js(
     path: &Path,
     target: tsp_sema::CompilationTarget,
+    interrupt: Option<&Arc<AtomicBool>>,
 ) -> Result<tsp_backend_js::JsEmitOutput, ExitCode> {
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
         Ok(model) => model,
         Err(error) => {
@@ -161,6 +169,9 @@ pub(crate) fn compile_to_js(
         }
     };
 
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     let expanded = tsp_ir::expand_model(&model);
     let diagnostics = expanded.all_diagnostics();
     if expanded.has_errors() {
@@ -172,7 +183,13 @@ pub(crate) fn compile_to_js(
     }
     let model = expanded.model;
 
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     let output = tsp_backend_js::compile_model(&model);
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     if output.diagnostics.has_errors() {
         let diagnostics = output.diagnostics.clone().into_vec();
         eprintln!("{}", render_all(&diagnostics, model.sources()));
@@ -185,9 +202,19 @@ pub(crate) fn compile_to_js(
 fn compile_to_native_c(
     path: &Path,
     target: tsp_sema::CompilationTarget,
+    interrupt: Option<&Arc<AtomicBool>>,
 ) -> Result<tsp_backend_c::CEmitOutput, ExitCode> {
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     let model = analyze_for_native(path, target)?;
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     let output = tsp_backend_c::compile_model_to_c(&model);
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     if output.diagnostics.has_errors() {
         let diagnostics = output.diagnostics.clone().into_vec();
         eprintln!("{}", render_all(&diagnostics, model.sources()));
@@ -222,7 +249,35 @@ pub(crate) fn analyze_for_native(
     Ok(expanded.model)
 }
 
+fn is_interrupted(interrupt: Option<&Arc<AtomicBool>>) -> bool {
+    interrupt.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+fn write_generated_output(
+    path: &str,
+    code: &str,
+    interrupt: Option<&Arc<AtomicBool>>,
+) -> Option<ExitCode> {
+    if is_interrupted(interrupt) {
+        return Some(ExitCode::from(130));
+    }
+    let output = Path::new(path);
+    let existed = output.exists();
+    if let Err(error) = fs::write(output, code) {
+        eprintln!("error: failed to write {path}: {error}");
+        return Some(ExitCode::FAILURE);
+    }
+    if is_interrupted(interrupt) {
+        if !existed {
+            let _ = fs::remove_file(output);
+        }
+        return Some(ExitCode::from(130));
+    }
+    None
+}
+
 /// Compiles `path` to ESM JavaScript, C11 source, or a native executable.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_file(
     path: &Path,
     target: &str,
@@ -231,6 +286,7 @@ pub(crate) fn build_file(
     force: bool,
     options: NativeOptions,
     compilation_target: tsp_sema::CompilationTarget,
+    interrupt: Option<Arc<AtomicBool>>,
 ) -> ExitCode {
     match target {
         "js" => {
@@ -241,35 +297,48 @@ pub(crate) fn build_file(
             if let Err(code) = reject_native_flags_for_js(&options) {
                 return code;
             }
-            let output = match compile_to_js(path, compilation_target) {
+            let output = match compile_to_js(path, compilation_target, interrupt.as_ref()) {
                 Ok(output) => output,
                 Err(code) => return code,
             };
             match output_path {
                 Some(file) => {
-                    if let Err(error) = fs::write(file, &output.code) {
-                        eprintln!("error: failed to write {file}: {error}");
-                        return ExitCode::FAILURE;
+                    if let Some(code) =
+                        write_generated_output(file, &output.code, interrupt.as_ref())
+                    {
+                        return code;
                     }
                 }
-                None => print!("{}", output.code),
+                None => {
+                    if is_interrupted(interrupt.as_ref()) {
+                        return ExitCode::from(130);
+                    }
+                    print!("{}", output.code);
+                }
             }
             ExitCode::SUCCESS
         }
         "native" => {
             if emit_c {
-                let output = match compile_to_native_c(path, compilation_target) {
+                let output = match compile_to_native_c(path, compilation_target, interrupt.as_ref())
+                {
                     Ok(output) => output,
                     Err(code) => return code,
                 };
                 match output_path {
                     Some(file) => {
-                        if let Err(error) = fs::write(file, &output.code) {
-                            eprintln!("error: failed to write {file}: {error}");
-                            return ExitCode::FAILURE;
+                        if let Some(code) =
+                            write_generated_output(file, &output.code, interrupt.as_ref())
+                        {
+                            return code;
                         }
                     }
-                    None => print!("{}", output.code),
+                    None => {
+                        if is_interrupted(interrupt.as_ref()) {
+                            return ExitCode::from(130);
+                        }
+                        print!("{}", output.code);
+                    }
                 }
                 return ExitCode::SUCCESS;
             }
@@ -292,15 +361,31 @@ pub(crate) fn build_file(
                 );
                 return ExitCode::FAILURE;
             }
+            if is_interrupted(interrupt.as_ref()) {
+                return ExitCode::from(130);
+            }
+            let existed = binary_path.exists();
             let model = match analyze_for_native(path, compilation_target) {
                 Ok(model) => model,
                 Err(code) => return code,
             };
+            if is_interrupted(interrupt.as_ref()) {
+                return ExitCode::from(130);
+            }
             if let Err(error) =
                 tsp_backend_c::compile_model_to_binary(&model, &binary_path, &options)
             {
+                if error == "native compilation interrupted" {
+                    return ExitCode::from(130);
+                }
                 report_native_error(error);
                 return ExitCode::FAILURE;
+            }
+            if is_interrupted(interrupt.as_ref()) {
+                if !existed {
+                    let _ = fs::remove_file(&binary_path);
+                }
+                return ExitCode::from(130);
             }
             ExitCode::SUCCESS
         }

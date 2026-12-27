@@ -3,6 +3,8 @@
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -126,7 +128,7 @@ fn native_compile_sigint_interrupts_external_compiler_promptly() {
         if marker.is_file() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(marker.is_file(), "fake compiler never started");
     unsafe extern "C" {
@@ -906,4 +908,48 @@ fn node_environment_fallback_uses_unique_temp_dirs_and_maps_signals() {
         .expect("run JS through NODE fallback");
     assert_failure(&signalled, "run through signalled NODE fallback");
     assert_eq!(signalled.status.code(), Some(143));
+}
+
+#[cfg(unix)]
+#[test]
+fn js_and_c_build_sigint_do_not_publish_artifacts() {
+    let dir = TempDir::new("sigint-generated-output");
+    let mut slow_source = String::from("function main(): void {\n");
+    for index in 0..100_000 {
+        slow_source.push_str(&format!("  let value{index}: Int = {index}\n"));
+    }
+    slow_source.push_str("}\nmain()\n");
+    let source = dir.write("cancel.tsp", &slow_source);
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    for (target_args, name) in [
+        (vec!["--target", "js"], "cancel.mjs"),
+        (vec!["--target", "native", "--emit-c"], "cancel.c"),
+    ] {
+        let output = dir.path().join(name);
+        let mut args = vec!["build", as_str(&source)];
+        args.extend_from_slice(&target_args);
+        args.extend_from_slice(&["-o", as_str(&output)]);
+        let child = Command::new(env!("CARGO_BIN_EXE_tsp"))
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn cancellable build");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        assert_eq!(unsafe { kill(child.id() as i32, 2) }, 0);
+        let result = child.wait_with_output().expect("wait for cancelled build");
+        assert!(
+            result.status.code() == Some(130) || result.status.signal() == Some(2),
+            "status: {:?}, stderr: {}",
+            result.status,
+            text(&result.stderr)
+        );
+        assert!(
+            !output.exists(),
+            "cancelled build published {}",
+            output.display()
+        );
+    }
 }

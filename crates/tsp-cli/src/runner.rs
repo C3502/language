@@ -342,7 +342,7 @@ fn run_js_file(
     if let Some(code) = interrupted_exit_code(signal_guard) {
         return code;
     }
-    let output = match compile_to_js(path, target) {
+    let output = match compile_to_js(path, target, None) {
         Ok(output) => output,
         Err(code) => return code,
     };

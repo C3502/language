@@ -172,6 +172,7 @@ pub(crate) fn run() -> ExitCode {
                 sub.get_flag("force"),
                 native_options,
                 target,
+                signal_guard.flag(),
             );
             if signal_guard.pending().is_some() {
                 ExitCode::from(130)

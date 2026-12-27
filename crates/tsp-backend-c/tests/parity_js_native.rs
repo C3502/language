@@ -3311,6 +3311,40 @@ main()
 }
 
 #[test]
+fn array_mutator_huge_int_bounds_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Array } from "std/collections"
+
+function main(): void {
+  const hi: Int = 9223372036854775807
+  const lo: Int = -9223372036854775808
+  const a: Array<Int> = [1, 2, 3]
+  Console.info("spliceHi:" + a.splice(hi, hi).join(",") + "/" + a.join(","))
+  const b: Array<Int> = [1, 2, 3]
+  Console.info("spliceLo:" + b.splice(lo, hi).join(",") + "/" + b.join(","))
+  const c: Array<Int> = [1, 2, 3]
+  Console.info("toSplicedHi:" + c.toSpliced(hi, hi).join(","))
+  const d: Array<Int> = [1, 2, 3]
+  d.fill(9, lo, hi)
+  Console.info("fillBounds:" + d.join(","))
+  const e: Array<Int> = [1, 2, 3, 4]
+  e.copyWithin(hi, lo, hi)
+  Console.info("copyTargetHi:" + e.join(","))
+  const f: Array<Int> = [1, 2, 3, 4]
+  f.copyWithin(lo, hi, hi)
+  Console.info("copyStartHi:" + f.join(","))
+}
+main()
+"#;
+    let stdout = parity_stdout(source, "array-mutator-huge-int-bounds");
+    assert_eq!(
+        stdout,
+        "spliceHi:/1,2,3\nspliceLo:1,2,3/\ntoSplicedHi:1,2,3\nfillBounds:9,9,9\ncopyTargetHi:1,2,3,4\ncopyStartHi:1,2,3,4\n"
+    );
+}
+
+#[test]
 fn string_extras_and_linear_iteration_parity() {
     let source = r#"
 import { Console } from "std/process"

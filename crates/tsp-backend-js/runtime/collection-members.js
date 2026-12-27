@@ -46,18 +46,16 @@ function __tsp_array_member(array, key) {
       Array.prototype.slice.call(array, __tsp_bound(start, array.length, true), __tsp_bound(end, array.length, true))
     );
   }
-  if (key === "splice") {
-    return __tsp_cache_computed(array, "splice", () => (...args) => {
-      const converted = args.map((item, index) => (index < 2 ? __tsp_optional_int(item, "index") : item));
-      return Array.prototype.splice.apply(array, converted);
-    });
-  }
-  if (key === "toSpliced") {
-    return __tsp_cache_computed(array, "toSpliced", () => (...args) => {
+  if (key === "splice" || key === "toSpliced") {
+    return __tsp_cache_computed(array, key, () => (...args) => {
+      if (args.length === 0) return Array.prototype[key].call(array);
+      const start = __tsp_mutation_bound(args[0], array.length, "start");
       const converted = args.slice();
-      if (converted.length > 0) converted[0] = __tsp_optional_int(converted[0], "start");
-      if (converted.length > 1) converted[1] = __tsp_optional_int(converted[1], "skipCount");
-      return Array.prototype.toSpliced.apply(array, converted);
+      converted[0] = start;
+      if (converted.length > 1 && converted[1] !== undefined) {
+        converted[1] = __tsp_mutation_count(converted[1], array.length - start, "deleteCount");
+      }
+      return Array.prototype[key].apply(array, converted);
     });
   }
   if (key === "with") {
@@ -97,16 +95,21 @@ function __tsp_array_member(array, key) {
   }
   if (key === "fill") {
     return __tsp_cache_computed(array, "fill", () => (value, start, end) =>
-      Array.prototype.fill.call(array, value, __tsp_optional_int(start, "start"), __tsp_optional_int(end, "end"))
+      Array.prototype.fill.call(
+        array,
+        value,
+        __tsp_mutation_bound(start, array.length, "start"),
+        __tsp_mutation_bound(end, array.length, "end", array.length)
+      )
     );
   }
   if (key === "copyWithin") {
     return __tsp_cache_computed(array, "copyWithin", () => (target, start, end) =>
       Array.prototype.copyWithin.call(
         array,
-        __tsp_int_count(target, "target"),
-        __tsp_int_count(start, "start"),
-        __tsp_optional_int(end, "end")
+        __tsp_mutation_bound(target, array.length, "target"),
+        __tsp_mutation_bound(start, array.length, "start"),
+        __tsp_mutation_bound(end, array.length, "end", array.length)
       )
     );
   }

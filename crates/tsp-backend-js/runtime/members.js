@@ -152,6 +152,19 @@ function __tsp_optional_int(value, label) {
   return value === undefined ? undefined : __tsp_int_count(value, label);
 }
 
+// Array mutators accept logical Int positions/counts. Keep them exact as BigInt
+// until clamping against the (safe, host-sized) JavaScript array length.
+function __tsp_mutation_bound(value, length, label, defaultValue = 0) {
+  if (value === undefined) return defaultValue;
+  const index = __tsp_position(value, length, true);
+  return index <= 0n ? 0 : index >= BigInt(length) ? length : Number(index);
+}
+
+function __tsp_mutation_count(value, limit, label) {
+  const count = __tsp_position(value, 0, false);
+  return count <= 0n ? 0 : count >= BigInt(limit) ? limit : Number(count);
+}
+
 // Keep logical Int indices exact until the collection gives us a safe bound.
 function __tsp_position(value, length, relative) {
   if (typeof value === "number" && Number.isSafeInteger(value)) value = BigInt(value);
