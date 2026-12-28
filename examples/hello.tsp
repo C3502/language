@@ -423,7 +423,7 @@ function demoPlatform(): void {
 // 10. Compile-time macro -----------------------------------------------------
 // The macro receives the annotated function node, reads the active target via
 // useMacroContext(), and returns a freshly quoted helper. The annotated seed is
-// replaced by macroSeedValue(), which main() calls directly below.
+// replaced by macroSeed447(), which main() calls directly below.
 
 macro definePlatformValue(fn: FunctionDeclaration, seed: Int): Node {
   const prefix = "function "
