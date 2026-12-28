@@ -20,7 +20,10 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
     let expression = ExpressionChild::parse(OPERATION, &args[0])?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::ExpressionStatement,
-        NodeState::Statement(StatementData::Expression { expression }),
+        NodeState::Statement(StatementData::Expression {
+            expression,
+            has_semicolon: true,
+        }),
     )))
 }
 
@@ -37,7 +40,7 @@ fn invoke(
         _ => return Err(AstError::unsupported(operation)),
     };
     check_arity(&operation, args, arity, arity)?;
-    let NodeState::Statement(StatementData::Expression { expression }) = &mut node.state else {
+    let NodeState::Statement(StatementData::Expression { expression, .. }) = &mut node.state else {
         return Err(AstError::invalid(operation, "not an expression statement"));
     };
     match member {

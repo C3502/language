@@ -22,6 +22,7 @@ pub(in crate::macro_ast) struct InterfaceMethodData {
     pub(in crate::macro_ast) is_optional: bool,
     pub(in crate::macro_ast) is_async: bool,
     pub(in crate::macro_ast) is_generator: bool,
+    pub(in crate::macro_ast) is_default: bool,
     pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
@@ -32,6 +33,9 @@ impl InterfaceMethodData {
 
     pub(in crate::macro_ast) fn render(&self) -> String {
         let mut rendered = annotation_prefix(&self.annotations);
+        if self.is_default {
+            rendered.push_str("default ");
+        }
         if self.is_async {
             rendered.push_str("async ");
         }
@@ -122,6 +126,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             is_optional: false,
             is_async: false,
             is_generator: false,
+            is_default: false,
             annotations: Vec::new(),
         })),
     )))

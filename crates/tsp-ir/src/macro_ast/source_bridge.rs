@@ -1727,10 +1727,14 @@ fn statement_syntax_node(
             source,
             module,
         ),
-        syntax::StmtKind::Expr { expr, .. } => node_with_state(
+        syntax::StmtKind::Expr {
+            expr,
+            has_semicolon,
+        } => node_with_state(
             AstNodeKind::ExpressionStatement,
             NodeState::Statement(StatementData::Expression {
                 expression: expression_child(expression_syntax_node(expr, source, module)),
+                has_semicolon: *has_semicolon,
             }),
             value.span,
             source,
@@ -2373,32 +2377,30 @@ fn interface_member_node(
             return_type,
             body,
             span,
-        } => {
-            let _ = is_default;
-            node_with_state(
-                AstNodeKind::InterfaceMethodDeclaration,
-                NodeState::InterfaceMember(InterfaceMemberData::Method(
-                    super::nodes::interface_method_declaration::InterfaceMethodData {
-                        identifier: identifier(name, source, module),
-                        type_parameters: type_parameters(type_params, source, module),
-                        parameters: parameters(params, source, module),
-                        return_type: return_type
-                            .as_ref()
-                            .map(|ty| type_child(type_syntax_node(ty, source, module))),
-                        body: body
-                            .as_ref()
-                            .map(|body| block_child(block_node(body, source, module))),
-                        is_optional: *is_optional,
-                        is_async: false,
-                        is_generator: false,
-                        annotations: self::annotations(annotations, visible_from, source, module),
-                    },
-                )),
-                *span,
-                source,
-                module,
-            )
-        }
+        } => node_with_state(
+            AstNodeKind::InterfaceMethodDeclaration,
+            NodeState::InterfaceMember(InterfaceMemberData::Method(
+                super::nodes::interface_method_declaration::InterfaceMethodData {
+                    identifier: identifier(name, source, module),
+                    type_parameters: type_parameters(type_params, source, module),
+                    parameters: parameters(params, source, module),
+                    return_type: return_type
+                        .as_ref()
+                        .map(|ty| type_child(type_syntax_node(ty, source, module))),
+                    body: body
+                        .as_ref()
+                        .map(|body| block_child(block_node(body, source, module))),
+                    is_optional: *is_optional,
+                    is_async: false,
+                    is_generator: false,
+                    is_default: *is_default,
+                    annotations: self::annotations(annotations, visible_from, source, module),
+                },
+            )),
+            *span,
+            source,
+            module,
+        ),
         syntax::InterfaceMember::Getter {
             annotations,
             is_default,
@@ -2406,27 +2408,25 @@ fn interface_member_node(
             return_type,
             body,
             span,
-        } => {
-            let _ = is_default;
-            node_with_state(
-                AstNodeKind::InterfaceGetterDeclaration,
-                NodeState::InterfaceMember(InterfaceMemberData::Getter(
-                    super::nodes::interface_getter_declaration::InterfaceGetterData {
-                        identifier: identifier(name, source, module),
-                        return_type: return_type
-                            .as_ref()
-                            .map(|ty| type_child(type_syntax_node(ty, source, module))),
-                        body: body
-                            .as_ref()
-                            .map(|body| block_child(block_node(body, source, module))),
-                        annotations: self::annotations(annotations, visible_from, source, module),
-                    },
-                )),
-                *span,
-                source,
-                module,
-            )
-        }
+        } => node_with_state(
+            AstNodeKind::InterfaceGetterDeclaration,
+            NodeState::InterfaceMember(InterfaceMemberData::Getter(
+                super::nodes::interface_getter_declaration::InterfaceGetterData {
+                    identifier: identifier(name, source, module),
+                    return_type: return_type
+                        .as_ref()
+                        .map(|ty| type_child(type_syntax_node(ty, source, module))),
+                    body: body
+                        .as_ref()
+                        .map(|body| block_child(block_node(body, source, module))),
+                    is_default: *is_default,
+                    annotations: self::annotations(annotations, visible_from, source, module),
+                },
+            )),
+            *span,
+            source,
+            module,
+        ),
         syntax::InterfaceMember::Setter {
             annotations,
             is_default,
@@ -2434,25 +2434,23 @@ fn interface_member_node(
             param,
             body,
             span,
-        } => {
-            let _ = is_default;
-            node_with_state(
-                AstNodeKind::InterfaceSetterDeclaration,
-                NodeState::InterfaceMember(InterfaceMemberData::Setter(
-                    super::nodes::interface_setter_declaration::InterfaceSetterData {
-                        identifier: identifier(name, source, module),
-                        parameters: vec![parameter_child(parameter_node(param, source, module))],
-                        body: body
-                            .as_ref()
-                            .map(|body| block_child(block_node(body, source, module))),
-                        annotations: self::annotations(annotations, visible_from, source, module),
-                    },
-                )),
-                *span,
-                source,
-                module,
-            )
-        }
+        } => node_with_state(
+            AstNodeKind::InterfaceSetterDeclaration,
+            NodeState::InterfaceMember(InterfaceMemberData::Setter(
+                super::nodes::interface_setter_declaration::InterfaceSetterData {
+                    identifier: identifier(name, source, module),
+                    parameters: vec![parameter_child(parameter_node(param, source, module))],
+                    body: body
+                        .as_ref()
+                        .map(|body| block_child(block_node(body, source, module))),
+                    is_default: *is_default,
+                    annotations: self::annotations(annotations, visible_from, source, module),
+                },
+            )),
+            *span,
+            source,
+            module,
+        ),
         syntax::InterfaceMember::CallSignature {
             annotations,
             type_params,

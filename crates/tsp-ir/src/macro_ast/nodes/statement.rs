@@ -546,6 +546,7 @@ pub(in crate::macro_ast) enum StatementData {
     },
     Expression {
         expression: ExpressionChild,
+        has_semicolon: bool,
     },
 }
 
@@ -563,7 +564,7 @@ impl StatementData {
                     for (index, statement) in statements.iter().enumerate() {
                         if index > 0 {
                             let previous = statements[index - 1].trim_end();
-                            if previous.ends_with(';') || previous.ends_with('}') {
+                            if previous.ends_with(';') {
                                 rendered.push(' ');
                             } else {
                                 rendered.push('\n');
@@ -761,7 +762,16 @@ impl StatementData {
                 rendered.push_str(&body.render());
                 rendered
             }
-            Self::Expression { expression } => format!("{};", expression.render()),
+            Self::Expression {
+                expression,
+                has_semicolon,
+            } => {
+                let mut rendered = expression.render();
+                if *has_semicolon {
+                    rendered.push(';');
+                }
+                rendered
+            }
         }
     }
 
@@ -902,7 +912,7 @@ impl StatementData {
                 }
                 body.detach();
             }
-            Self::Expression { expression } => expression.detach(),
+            Self::Expression { expression, .. } => expression.detach(),
         }
     }
 }

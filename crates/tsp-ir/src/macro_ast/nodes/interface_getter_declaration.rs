@@ -16,6 +16,7 @@ pub(in crate::macro_ast) struct InterfaceGetterData {
     pub(in crate::macro_ast) identifier: IdentifierChild,
     pub(in crate::macro_ast) return_type: Option<TypeChild>,
     pub(in crate::macro_ast) body: Option<BlockChild>,
+    pub(in crate::macro_ast) is_default: bool,
     pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
@@ -26,6 +27,9 @@ impl InterfaceGetterData {
 
     pub(in crate::macro_ast) fn render(&self) -> String {
         let mut rendered = annotation_prefix(&self.annotations);
+        if self.is_default {
+            rendered.push_str("default ");
+        }
         rendered.push_str("get ");
         rendered.push_str(&self.identifier.render());
         rendered.push_str("()");
@@ -75,6 +79,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             identifier,
             return_type,
             body,
+            is_default: false,
             annotations: Vec::new(),
         })),
     )))
