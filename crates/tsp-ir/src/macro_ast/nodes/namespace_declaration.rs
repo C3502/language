@@ -25,10 +25,11 @@ impl NamespaceDeclarationData {
         syntax: &syntax::NamespaceDeclaration,
         source: &SourceFile,
         module: Option<ModuleId>,
+        visible_from: usize,
     ) -> Self {
         Self {
             identifier: source_bridge::qualified_identifier(&syntax.name, source, module),
-            statements: source_bridge::namespace_items(&syntax.items, source, module),
+            statements: source_bridge::namespace_items(&syntax.items, source, module, visible_from),
             flags: DeclarationFlags {
                 is_exported: syntax.is_export,
                 is_default_export: false,

@@ -1049,7 +1049,7 @@ fn expression_syntax_node(
             type_args,
             args,
             trailing_closure,
-        } => node_with_state(
+        } => data_node(
             AstNodeKind::CallExpression,
             NodeState::Expression(ExpressionData::Call {
                 callee: expression_child(expression_syntax_node(callee, source, module)),
@@ -1067,6 +1067,7 @@ fn expression_syntax_node(
                     .as_ref()
                     .map(|body| block_child(block_node(body, source, module))),
             }),
+            source.slice(span).to_owned(),
             span,
             source,
             module,
@@ -1187,7 +1188,7 @@ fn template_node(
             }
         }
     }
-    node_with_state(
+    data_node(
         AstNodeKind::TemplateLiteral,
         NodeState::Expression(ExpressionData::TemplateLiteral(TemplateLiteralData {
             quasis,
@@ -1196,7 +1197,9 @@ fn template_node(
                 .tag
                 .as_ref()
                 .map(|tag| expression_child(expression_syntax_node(tag, source, module))),
+            type_args: type_nodes(&value.type_args, source, module),
         })),
+        source.slice(span).to_owned(),
         span,
         source,
         module,
@@ -1527,9 +1530,9 @@ fn statement_syntax_node(
     value: &syntax::Statement,
     source: &SourceFile,
     module: Option<ModuleId>,
-    _depth: usize,
+    visible_from: usize,
 ) -> AstNode {
-    match &value.kind {
+    let mut node = match &value.kind {
         syntax::StmtKind::Block(block) => node_with_state(
             AstNodeKind::BlockStatement,
             NodeState::Statement(StatementData::Block {
@@ -1746,10 +1749,19 @@ fn statement_syntax_node(
             value.span,
             source,
             module,
-            0,
+            visible_from,
         )
         .unwrap_or_else(|| bridged_ast(statement_kind(&value.kind), value.span, source, module)),
+    };
+    if matches!(node.state, NodeState::Statement(_)) {
+        node.set_leading_annotations(annotations(
+            &value.annotations,
+            visible_from,
+            source,
+            module,
+        ));
     }
+    node
 }
 
 struct VariableSyntax<'a> {
@@ -1959,8 +1971,9 @@ fn export_syntax_node(
     exact: String,
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> AstNode {
-    export(value, exact, source, module)
+    export(value, exact, source, module, visible_from)
 }
 
 pub(in crate::macro_ast) fn block(
@@ -1992,8 +2005,9 @@ pub(crate) fn statement_target_node(
     exact: String,
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> AstNode {
-    let mut node = statement_syntax_node(value, source, module, 0);
+    let mut node = statement_syntax_node(value, source, module, visible_from);
     node.replace_exact_source(exact);
     node
 }
@@ -2066,6 +2080,7 @@ pub(in crate::macro_ast) fn namespace_items(
     values: &[syntax::NamespaceItem],
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> Vec<StatementChild> {
     values
         .iter()
@@ -2082,9 +2097,10 @@ pub(in crate::macro_ast) fn namespace_items(
                     source.slice(declaration.span).to_owned(),
                     source,
                     module,
+                    visible_from,
                 ),
                 syntax::NamespaceItem::Statement(statement) => {
-                    statement_syntax_node(statement, source, module, 0)
+                    statement_syntax_node(statement, source, module, visible_from)
                 }
             })
         })
@@ -2672,6 +2688,7 @@ pub(crate) fn declaration(
                 declaration,
                 source,
                 module,
+                visible_from,
             ),
         ),
         syntax::Declaration::Function(declaration) => {
@@ -2697,6 +2714,7 @@ pub(crate) fn declaration(
                 declaration,
                 source,
                 module,
+                visible_from,
             ),
         ),
         syntax::Declaration::Annotation(declaration) => NodeState::AnnotationDeclaration(
@@ -2712,6 +2730,7 @@ pub(crate) fn declaration(
                 declaration,
                 source,
                 module,
+                visible_from,
             ),
         ),
         syntax::Declaration::DeclareGlobal(declaration) => NodeState::DeclareGlobalDeclaration(
@@ -2722,14 +2741,29 @@ pub(crate) fn declaration(
             ),
         ),
     };
-    Some(data_node(
-        node_state_kind(&state),
-        state,
-        exact,
-        span,
-        source,
-        module,
-    ))
+    let mut node = data_node(node_state_kind(&state), state, exact, span, source, module);
+    match syntax {
+        syntax::Declaration::TypeBlock(declaration) => node.set_leading_annotations(annotations(
+            &declaration.annotations,
+            visible_from,
+            source,
+            module,
+        )),
+        syntax::Declaration::Namespace(declaration) => node.set_leading_annotations(annotations(
+            &declaration.annotations,
+            visible_from,
+            source,
+            module,
+        )),
+        syntax::Declaration::Macro(declaration) => node.set_leading_annotations(annotations(
+            &declaration.annotations,
+            visible_from,
+            source,
+            module,
+        )),
+        _ => {}
+    }
+    Some(node)
 }
 
 pub(crate) fn import(
@@ -2762,20 +2796,28 @@ pub(crate) fn export(
     exact: String,
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> AstNode {
     let state = NodeState::ExportDeclaration(
         super::nodes::export_declaration::ExportDeclarationData::from_syntax(
             syntax, source, module,
         ),
     );
-    data_node(
+    let mut node = data_node(
         AstNodeKind::ExportDeclaration,
         state,
         exact,
         syntax.span,
         source,
         module,
-    )
+    );
+    node.set_leading_annotations(annotations(
+        &syntax.annotations,
+        visible_from,
+        source,
+        module,
+    ));
+    node
 }
 
 pub(crate) fn export_default(
@@ -2783,20 +2825,28 @@ pub(crate) fn export_default(
     exact: String,
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> AstNode {
     let state = NodeState::ExportDefaultDeclaration(
         super::nodes::export_default_declaration::ExportDefaultDeclarationData::from_syntax(
             syntax, source, module,
         ),
     );
-    data_node(
+    let mut node = data_node(
         AstNodeKind::ExportDefaultDeclaration,
         state,
         exact,
         syntax.span,
         source,
         module,
-    )
+    );
+    node.set_leading_annotations(annotations(
+        &syntax.annotations,
+        visible_from,
+        source,
+        module,
+    ));
+    node
 }
 
 fn node_state_kind(state: &NodeState) -> AstNodeKind {

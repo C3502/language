@@ -110,12 +110,14 @@ fn item_value(item: &ModuleItem, snapshot: &SourceFileSnapshot) -> RuntimeValue 
             source.slice(declaration.span).to_owned(),
             source,
             snapshot.module(),
+            0,
         ),
         ModuleItem::ExportDefault(declaration) => super::super::source_bridge::export_default(
             declaration,
             source.slice(declaration.span).to_owned(),
             source,
             snapshot.module(),
+            0,
         ),
         ModuleItem::Statement(statement) => {
             super::super::source_bridge::statement_node(statement, source, snapshot.module())
@@ -269,6 +271,7 @@ fn declaration_value(
                             snapshot.source().slice(export.span).to_owned(),
                             snapshot.source(),
                             snapshot.module(),
+                            0,
                         )));
                     }
                     NamespaceItem::Statement(statement) if contains(statement.span, span) => {

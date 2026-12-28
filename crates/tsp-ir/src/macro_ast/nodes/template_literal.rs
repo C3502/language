@@ -7,13 +7,14 @@ use super::super::{
 };
 use super::expression::{ExpressionData, PREC_CALL};
 use super::interpolation::{interpolation_list, interpolation_list_value, InterpolationChild};
-use super::type_node::ExpressionChild;
+use super::type_node::{ExpressionChild, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct TemplateLiteralData {
     pub(in crate::macro_ast) quasis: Vec<String>,
     pub(in crate::macro_ast) interpolations: Vec<InterpolationChild>,
     pub(in crate::macro_ast) tag: Option<ExpressionChild>,
+    pub(in crate::macro_ast) type_args: Vec<TypeChild>,
 }
 
 impl TemplateLiteralData {
@@ -21,6 +22,18 @@ impl TemplateLiteralData {
         let mut rendered = String::new();
         if let Some(tag) = &self.tag {
             rendered.push_str(&tag.render_at(PREC_CALL));
+            if !self.type_args.is_empty() {
+                rendered.push('<');
+                rendered.push_str(
+                    &self
+                        .type_args
+                        .iter()
+                        .map(TypeChild::render)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+                rendered.push('>');
+            }
         }
         rendered.push('`');
         for (index, interpolation) in self.interpolations.iter().enumerate() {
@@ -45,6 +58,9 @@ impl TemplateLiteralData {
         }
         if let Some(tag) = &mut self.tag {
             tag.detach();
+        }
+        for type_arg in &mut self.type_args {
+            type_arg.detach();
         }
     }
 
@@ -117,6 +133,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             quasis,
             interpolations,
             tag,
+            type_args: Vec::new(),
         })),
     )))
 }

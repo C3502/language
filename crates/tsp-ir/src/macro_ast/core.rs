@@ -9,23 +9,43 @@ use tsp_sema::ModuleId;
 
 use super::member_contract::{member_kind, Member};
 use super::nodes::{
-    self, annotation::AnnotationData, annotation_declaration::AnnotationDeclarationData,
-    class_declaration::ClassDeclarationData, class_member::ClassMemberData,
-    declare_global_declaration::DeclareGlobalDeclarationData, diagnostic::DiagnosticData,
-    enum_declaration::EnumDeclarationData, enum_member::EnumMemberData,
+    self,
+    annotation::{AnnotationChild, AnnotationData},
+    annotation_declaration::AnnotationDeclarationData,
+    class_declaration::ClassDeclarationData,
+    class_member::ClassMemberData,
+    declare_global_declaration::DeclareGlobalDeclarationData,
+    diagnostic::DiagnosticData,
+    enum_declaration::EnumDeclarationData,
+    enum_member::EnumMemberData,
     export_declaration::ExportDeclarationData,
     export_default_declaration::ExportDefaultDeclarationData,
-    export_specifier::ExportSpecifierData, expression::ExpressionData,
-    function_declaration::FunctionDeclarationData, import_declaration::ImportDeclarationData,
-    import_specifier::ImportSpecifierData, interface_declaration::InterfaceDeclarationData,
-    interface_member::InterfaceMemberData, interpolation::InterpolationData, literal::LiteralData,
-    macro_declaration::MacroDeclarationData, match_arm::MatchArmData,
-    namespace_declaration::NamespaceDeclarationData, parameter::ParameterData,
-    pattern::PatternData, qualified_name::QualifiedNameData, quote_expression::QuoteData,
-    semantic_type::SemanticTypeData, source_file::SourceFileData,
-    source_position::SourcePositionData, statement::StatementData, tuple_element::TupleElementData,
-    type_checker::TypeCheckerData, type_declaration::TypeDeclarationData,
-    type_match_arm::TypeMatchArmData, type_node::TypeNodeData, type_parameter::TypeParameterData,
+    export_specifier::ExportSpecifierData,
+    expression::ExpressionData,
+    function_declaration::FunctionDeclarationData,
+    import_declaration::ImportDeclarationData,
+    import_specifier::ImportSpecifierData,
+    interface_declaration::InterfaceDeclarationData,
+    interface_member::InterfaceMemberData,
+    interpolation::InterpolationData,
+    literal::LiteralData,
+    macro_declaration::MacroDeclarationData,
+    match_arm::MatchArmData,
+    namespace_declaration::NamespaceDeclarationData,
+    parameter::ParameterData,
+    pattern::PatternData,
+    qualified_name::QualifiedNameData,
+    quote_expression::QuoteData,
+    semantic_type::SemanticTypeData,
+    source_file::SourceFileData,
+    source_position::SourcePositionData,
+    statement::StatementData,
+    tuple_element::TupleElementData,
+    type_checker::TypeCheckerData,
+    type_declaration::TypeDeclarationData,
+    type_match_arm::TypeMatchArmData,
+    type_node::TypeNodeData,
+    type_parameter::TypeParameterData,
 };
 use super::{dispatch, AstError, AstNodeKind, RuntimeValue, ValueResult};
 
@@ -167,6 +187,10 @@ pub struct AstNode {
     pub(super) position: Option<SourcePositionData>,
     /// Loaded module that owns `position`, for semantic model queries.
     pub(super) source_module: Option<ModuleId>,
+    /// Source annotations are execution metadata rather than a public field on
+    /// every AST node. They still belong to the node so a child mutation
+    /// cannot erase a later macro application while re-rendering its parent.
+    leading_annotations: Vec<AnnotationChild>,
 }
 
 impl AstNode {
@@ -178,6 +202,7 @@ impl AstNode {
             source_snapshot: None,
             position: None,
             source_module: None,
+            leading_annotations: Vec::new(),
         }
     }
 
@@ -205,8 +230,16 @@ impl AstNode {
             source_snapshot: None,
             position: Some(SourcePositionData::new(span, source)),
             source_module,
+            leading_annotations: Vec::new(),
             state: NodeState::Bridged,
         }
+    }
+
+    pub(super) fn set_leading_annotations(&mut self, annotations: Vec<AnnotationChild>) {
+        self.leading_annotations = annotations;
+        let exact = self.text.clone();
+        let canonical = self.canonical_render();
+        self.preserve_source(exact, canonical);
     }
 
     pub(crate) fn set_function_identifier_slot(
@@ -275,7 +308,7 @@ impl AstNode {
     }
 
     fn render_current(&self) -> String {
-        match &self.state {
+        let rendered = match &self.state {
             NodeState::Identifier(name) => name.clone(),
             NodeState::Literal(data) => data.render(),
             NodeState::Expression(data) => data.render(),
@@ -312,6 +345,13 @@ impl AstNode {
             NodeState::SemanticType(data) => data.display(),
             NodeState::SourceFile(data) => data.source().text().to_owned(),
             _ => self.text.clone(),
+        };
+        if self.leading_annotations.is_empty() {
+            rendered
+        } else {
+            let mut prefixed = nodes::annotation::annotation_prefix(&self.leading_annotations);
+            prefixed.push_str(&rendered);
+            prefixed
         }
     }
 
@@ -358,6 +398,9 @@ impl AstNode {
             NodeState::TupleElement(data) => data.detach(),
             NodeState::TypeMatchArm(data) => data.detach(),
             _ => {}
+        }
+        for annotation in &mut cloned.leading_annotations {
+            annotation.detach();
         }
         cloned
     }

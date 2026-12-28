@@ -28,6 +28,7 @@ impl TypeDeclarationData {
         syntax: &syntax::TypeDeclaration,
         source: &SourceFile,
         module: Option<ModuleId>,
+        _visible_from: usize,
     ) -> Self {
         Self {
             identifier: source_bridge::identifier(&syntax.name, source, module),
