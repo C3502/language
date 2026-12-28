@@ -10,8 +10,8 @@ import { Console } from "std/process"
 import { type Disposable } from "std/types"
 import { Array, Generator, IteratorResult, Map, Set } from "std/collections"
 import { Promise } from "std/async"
-import { Error, Platform, PlatformTarget } from "std"
-import { Node, useMacroContext } from "std/ast"
+import { Error, Platform, PlatformTarget, ArchitectureTarget, Architecture } from "std"
+import { Node, useMacroContext, FunctionDeclaration } from "std/ast"
 
 // 1. Numbers and strings -----------------------------------------------------
 // Int and Float never convert implicitly. Template interpolation and explicit
@@ -425,11 +425,20 @@ function demoPlatform(): void {
 // useMacroContext(), and returns a freshly quoted helper. The annotated seed is
 // replaced by macroSeedValue(), which main() calls directly below.
 
-macro definePlatformValue(fn: Node, seed: Int): Node {
+macro definePlatformValue(fn: FunctionDeclaration, seed: Int): Node {
   const prefix = "function "
-  const platform = useMacroContext().getPlatformTarget()
+  const context = useMacroContext()
+  const platform = context.getArchitectureTarget()
+
+  const line = fn.getBody()
+    ?.statements
+    ?.[0]
+    ?.getSourcePosition()
+    ?.getLine()
+    ?.toString()
+
   return quote {
-    ${prefix}${fn.name}Value(): Int { return ${seed} + ${platform} }
+    ${prefix}${fn.getIdentifier()?.getName()}${line}(): Int { return ${seed} + ${platform} }
   }
 }
 
@@ -490,7 +499,7 @@ async function main(): Promise<void> {
   demoPlatform()
 
   Console.info("=== 10. Compile-time macros ===")
-  Console.info("[10] generated=" + macroSeedValue().toString())
+  Console.info("[10] generated=" + macroSeed447().toString())
 
   await demoAsync()
   Console.info("=== done ===")
