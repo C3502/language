@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "source_revision": "1399af9f7171621f6979763d57057bfb317cbb2c",
+  "source_revision": "6a186bda2739553093734e8c6f0ea83238d3842f",
   "metrics": {
-    "test_functions": 1190,
+    "test_functions": 1185,
     "ignored_tests": 0,
-    "test_files": 227,
-    "external_test_files": 182,
+    "test_files": 249,
+    "external_test_files": 204,
     "inline_test_files": 45,
-    "test_source_lines": 73585,
+    "test_source_lines": 73215,
     "max_test_file_lines": 5887,
     "max_test_file": "crates/tsp-backend-c/tests/parity_js_native.rs",
     "historical_files": [
@@ -78,12 +78,12 @@
       "test_targets": []
     },
     "tsp-ir": {
-      "test_functions": 433,
+      "test_functions": 432,
       "ignored_tests": 0,
       "test_files": 150,
       "external_test_files": 147,
       "inline_test_files": 3,
-      "test_source_lines": 26393,
+      "test_source_lines": 26331,
       "max_test_file_lines": 1706,
       "historical_files": [
         "tests/round2_fixes.rs",
@@ -133,13 +133,13 @@
       ]
     },
     "tsp-runtime": {
-      "test_functions": 65,
+      "test_functions": 61,
       "ignored_tests": 0,
       "test_files": 22,
       "external_test_files": 1,
       "inline_test_files": 21,
-      "test_source_lines": 4725,
-      "max_test_file_lines": 517,
+      "test_source_lines": 4341,
+      "max_test_file_lines": 467,
       "historical_files": [],
       "test_targets": [
         "tests/hardening.rs"
@@ -148,11 +148,11 @@
     "tsp-sema": {
       "test_functions": 210,
       "ignored_tests": 0,
-      "test_files": 13,
-      "external_test_files": 11,
+      "test_files": 24,
+      "external_test_files": 22,
       "inline_test_files": 2,
-      "test_source_lines": 8947,
-      "max_test_file_lines": 2053,
+      "test_source_lines": 8987,
+      "max_test_file_lines": 1661,
       "historical_files": [
         "tests/round5_remediation.rs",
         "tests/round7_track1.rs",
@@ -175,11 +175,11 @@
     "tsp-syntax": {
       "test_functions": 80,
       "ignored_tests": 0,
-      "test_files": 5,
-      "external_test_files": 4,
+      "test_files": 16,
+      "external_test_files": 15,
       "inline_test_files": 1,
-      "test_source_lines": 4427,
-      "max_test_file_lines": 3010,
+      "test_source_lines": 4463,
+      "max_test_file_lines": 1059,
       "historical_files": [],
       "test_targets": [
         "tests/lexer.rs",
