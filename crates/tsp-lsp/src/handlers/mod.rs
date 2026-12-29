@@ -3,6 +3,7 @@
 pub mod ast_index;
 pub mod code_action;
 pub mod completion;
+pub(crate) mod cursor_target;
 pub mod diagnostics;
 pub mod folding;
 pub mod format;

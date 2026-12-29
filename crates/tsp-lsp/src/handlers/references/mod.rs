@@ -49,9 +49,9 @@ impl TargetGroup {
     }
 }
 
-/// Cursor target details used by `prepareRename` and `rename`.
+/// Rename target details used by `prepareRename` and `rename`.
 #[derive(Clone, Debug)]
-pub(crate) struct CursorTarget {
+pub(crate) struct RenameTarget {
     pub(crate) group: TargetGroup,
     pub(crate) cursor_range: Range,
     pub(crate) cursor_name: String,
@@ -122,7 +122,7 @@ pub(crate) fn target_at_cursor(
     workspace: &mut Workspace,
     uri: &str,
     position: Position,
-) -> Option<CursorTarget> {
+) -> Option<RenameTarget> {
     let text = workspace.text_arc(uri)?;
     let line_index = workspace
         .line_index_arc(uri)
@@ -142,7 +142,7 @@ pub(crate) fn target_at_cursor(
         .get(cursor_span.start as usize..cursor_span.end as usize)?
         .to_string();
     let group = resolve_target_group(model, &cache, module, &index, source_id, &text, offset)?;
-    Some(CursorTarget {
+    Some(RenameTarget {
         group,
         cursor_range: line_index.span_range(&text, cursor_span),
         cursor_name,

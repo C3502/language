@@ -7,8 +7,8 @@ use tsp_diagnostics::{SourceId, Span};
 use tsp_sema::{LoadedModule, SemanticModel, SymbolId};
 
 use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, ModuleIndexCache};
-use crate::handlers::macro_symbols;
-use crate::handlers::members::{self, ResolvedDecl, ResolvedMemberTarget};
+use crate::handlers::cursor_target::{resolve_cursor_target, CursorTargetFlavor, CursorTargetKind};
+use crate::handlers::members::ResolvedMemberTarget;
 
 use super::TargetGroup;
 
@@ -22,36 +22,25 @@ pub(super) fn resolve_target_group<'a>(
     text: &str,
     offset: u32,
 ) -> Option<TargetGroup> {
-    if let Some(site) = index.import_specifier_at(offset) {
-        if let Some(target) = members::resolve_import_binding_cached(
-            model,
-            cache,
-            module.id,
-            unquote(site.source),
-            &site.specifier.name.name,
-        ) {
-            if let Some(group) = group_for_resolved(model, cache, &target) {
-                return Some(group);
-            }
+    let target = resolve_cursor_target(
+        model,
+        cache,
+        module.id,
+        source_id,
+        index,
+        text,
+        offset,
+        CursorTargetFlavor::References,
+    )?;
+    match target.kind {
+        CursorTargetKind::Import { .. }
+        | CursorTargetKind::Member
+        | CursorTargetKind::Declaration => group_for_target(model, cache, &target.target),
+        CursorTargetKind::Annotation { symbol } | CursorTargetKind::Symbol { symbol } => {
+            group_for_symbol(model, cache, symbol)
         }
+        CursorTargetKind::This | CursorTargetKind::Super => None,
     }
-    if let Some(target) = members::resolve_member_target(model, cache, index, module.id, offset) {
-        if let Some(group) = group_for_target(model, cache, &target) {
-            return Some(group);
-        }
-    }
-    if let Some(entry) = index.decl_at(offset) {
-        return Some(group_for_entry(model, module, index, entry, None));
-    }
-    if let Some(annotation) = macro_symbols::annotation_at(text, source_id, offset) {
-        if let Some(symbol) = macro_symbols::annotation_symbol(model, module.id, annotation.name) {
-            if let Some(group) = group_for_symbol(model, cache, symbol) {
-                return Some(group);
-            }
-        }
-    }
-    let symbol = members::symbol_at_checked(model, index, source_id, text, offset)?;
-    group_for_symbol(model, cache, symbol)
 }
 
 /// Returns the narrowest identifier-like span containing `offset`.
@@ -108,22 +97,6 @@ fn group_for_symbol(
         spans: vec![(info.decl_span.start, info.decl_span.end)],
         is_stdlib: module.is_stdlib,
     })
-}
-
-fn group_for_resolved(
-    model: &SemanticModel,
-    cache: &ModuleIndexCache,
-    target: &ResolvedDecl,
-) -> Option<TargetGroup> {
-    let module = model
-        .modules()
-        .iter()
-        .find(|module| module.source_id == target.source_id)?;
-    let index = cache.get(module.source_id, &module.ast);
-    let entry = index
-        .decl_by_span(target.name_span)
-        .or_else(|| index.decl_at(target.name_span.start))?;
-    Some(group_for_entry(model, module, &index, entry, None))
 }
 
 fn group_for_target(
@@ -248,8 +221,4 @@ fn symbol_for_entry(
 
 fn contains_offset(span: Span, offset: u32) -> bool {
     span.start <= offset && offset < span.end
-}
-
-fn unquote(source: &str) -> &str {
-    source.trim_matches(|ch| ch == '"' || ch == '\'')
 }

@@ -14,7 +14,7 @@ use tsp_sema::{LoadedModule, SemanticModel, SymbolId};
 use tsp_syntax::ast::QuotePart;
 
 use crate::handlers::ast_index::{ModuleIndexCache, OwnedModuleIndex};
-use crate::handlers::macro_symbols;
+use crate::handlers::cursor_target::{resolve_cursor_target, CursorTargetFlavor, CursorTargetKind};
 use crate::handlers::members::{self, word_bytes, ResolvedMemberTarget};
 use crate::position::{LineIndex, Position, Range};
 use crate::workspace::Workspace;
@@ -104,91 +104,31 @@ impl<'a> Site<'a> {
     }
 
     fn entity(&self, cache: &ModuleIndexCache) -> Option<Entity<'a>> {
-        let source_id = self.module.source_id;
-        let wrap = |bytes: ByteRange<u32>| Span::new(source_id, bytes.start, bytes.end);
-        let word = || wrap(word_bytes(self.text(), self.offset));
-        let from_symbol = |symbol| members::resolve_symbol_target(self.model, cache, symbol, None);
-        let (target, kind, span) = if let Some(span) = self.index.this_span_at(self.offset) {
-            let owner = self.index.enclosing_owner_at(self.offset)?;
-            (
-                ResolvedMemberTarget {
-                    source_id,
-                    name_span: owner.name_span,
-                },
-                EntityKind::This,
-                span,
-            )
-        } else if let Some(span) = self.index.super_span_at(self.offset) {
-            let extends = self.index.enclosing_owner_at(self.offset)?.extends_span()?;
-            let symbol = self.model.symbol_at(source_id, extends.start)?;
-            (from_symbol(symbol)?, EntityKind::Reference(None), span)
-        } else if let Some(target) = members::resolve_member_target(
+        let target = resolve_cursor_target(
             self.model,
             cache,
-            &self.index,
             self.module.id,
-            self.offset,
-        ) {
-            let span = self
-                .index
-                .member_at(self.offset)
-                .map(|site| site.property.span);
-            (
-                target,
-                EntityKind::Reference(None),
-                span.unwrap_or_else(word),
-            )
-        } else if self.index.member_at(self.offset).is_some() {
-            // Never let an unresolved property bind to an unrelated bare name.
-            return None;
-        } else if let Some(entry) = self.index.decl_at(self.offset) {
-            (
-                ResolvedMemberTarget {
-                    source_id,
-                    name_span: entry.name_span,
-                },
-                EntityKind::Declaration,
-                entry.name_span,
-            )
-        } else if let Some((target, span)) = macro_symbols::annotation_at(
+            self.module.source_id,
+            &self.index,
             self.text(),
-            source_id,
             self.offset,
-        )
-        .and_then(|annotation| {
-            let symbol =
-                macro_symbols::annotation_symbol(self.model, self.module.id, annotation.name)?;
-            Some((from_symbol(symbol)?, annotation.full_span))
-        }) {
-            (target, EntityKind::Reference(None), span)
-        } else {
-            let symbol = members::symbol_at_checked(
-                self.model,
-                &self.index,
-                source_id,
-                self.text(),
-                self.offset,
-            )
-            .or_else(|| {
-                let site = self.index.import_specifier_at(self.offset)?;
-                members::import_binding_symbol(
-                    self.model,
-                    self.module.id,
-                    unquote(site.source),
-                    &site.specifier.name.name,
-                )
-            })?;
-            (
-                from_symbol(symbol)?,
-                EntityKind::Reference(Some(symbol)),
-                word(),
-            )
+            CursorTargetFlavor::SemanticPosition,
+        )?;
+        let kind = match target.kind {
+            CursorTargetKind::This => EntityKind::This,
+            CursorTargetKind::Declaration => EntityKind::Declaration,
+            CursorTargetKind::Import { symbol } | CursorTargetKind::Symbol { symbol } => {
+                EntityKind::Reference(Some(symbol))
+            }
+            CursorTargetKind::Super
+            | CursorTargetKind::Member
+            | CursorTargetKind::Annotation { .. } => EntityKind::Reference(None),
         };
         Some(Entity {
             model: self.model,
-            target,
+            target: target.target,
             kind,
-            use_span: span,
+            use_span: target.span,
             offset: self.offset,
             origin: self.origin,
         })

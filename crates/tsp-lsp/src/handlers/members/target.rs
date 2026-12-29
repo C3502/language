@@ -86,8 +86,7 @@ pub fn resolve_member_target<'a>(
                 }
             }
         }
-        let mut visited = Vec::new();
-        if let Some(target) = find_member_target_cached(
+        if let Some(target) = find_member_target(
             model,
             cache,
             owner,
@@ -95,7 +94,6 @@ pub fn resolve_member_target<'a>(
             Some(is_static),
             None,
             access_mode,
-            &mut visited,
         ) {
             return Some(target);
         }
@@ -118,19 +116,15 @@ fn resolve_call_target(
             name,
             overload_index,
         } => resolve_method_target(model, cache, *owner, name, Some(*overload_index)),
-        ResolvedCall::OperatorProtocol { protocol, method } => {
-            let mut visited = Vec::new();
-            find_member_target_cached(
-                model,
-                cache,
-                *protocol,
-                method,
-                None,
-                Some(0),
-                AccessMode::Read,
-                &mut visited,
-            )
-        }
+        ResolvedCall::OperatorProtocol { protocol, method } => find_member_target(
+            model,
+            cache,
+            *protocol,
+            method,
+            None,
+            Some(0),
+            AccessMode::Read,
+        ),
         ResolvedCall::Constructor { .. }
         | ResolvedCall::OverloadValue { .. }
         | ResolvedCall::ConstructValue { .. }
@@ -150,8 +144,7 @@ fn resolve_method_target(
             return Some(target);
         }
     }
-    let mut visited = Vec::new();
-    find_member_target_cached(
+    find_member_target(
         model,
         cache,
         owner,
@@ -159,7 +152,6 @@ fn resolve_method_target(
         None,
         overload_index,
         AccessMode::Read,
-        &mut visited,
     )
 }
 
@@ -181,7 +173,7 @@ pub(crate) fn resolve_symbol_target(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn find_member_target_cached(
+fn find_member_target(
     model: &SemanticModel,
     cache: &ModuleIndexCache,
     owner: SymbolId,
@@ -189,43 +181,28 @@ fn find_member_target_cached(
     static_filter: Option<bool>,
     overload_index: Option<usize>,
     access_mode: AccessMode,
-    visited: &mut Vec<SymbolId>,
 ) -> Option<ResolvedMemberTarget> {
-    if visited.contains(&owner) {
-        return None;
-    }
-    visited.push(owner);
-    let owner_symbol = model.symbols().symbol(owner);
-    let module = model.modules().module(owner_symbol.module);
-    let index = cache.get(module.source_id, &module.ast);
-    let entry = index.decl_by_span(owner_symbol.decl_span)?;
-    let direct = match &entry.kind {
-        DeclKind::Class(class) => {
-            class_member_target(class, name, static_filter, overload_index, access_mode)
-        }
-        DeclKind::Interface(interface) => interface_member_target(interface, name, overload_index),
-        _ => None,
-    };
-    if let Some(name_span) = direct {
-        return Some(ResolvedMemberTarget {
-            source_id: module.source_id,
-            name_span,
-        });
-    }
-    for supertype in model.registry().supertypes(owner) {
-        if let Type::Nominal { symbol, .. } = model.types().get(supertype) {
-            if let Some(target) = find_member_target_cached(
-                model,
-                cache,
-                *symbol,
-                name,
-                static_filter,
-                overload_index,
-                access_mode,
-                visited,
-            ) {
-                return Some(target);
+    // Single lookup core over the canonical, cycle-safe nominal hierarchy:
+    // the owner first, then base classes and implemented/extended interfaces.
+    for owner in model.nominal_hierarchy(owner) {
+        let owner_symbol = model.symbols().symbol(owner);
+        let module = model.modules().module(owner_symbol.module);
+        let index = cache.get(module.source_id, &module.ast);
+        let entry = index.decl_by_span(owner_symbol.decl_span)?;
+        let direct = match &entry.kind {
+            DeclKind::Class(class) => {
+                class_member_target(class, name, static_filter, overload_index, access_mode)
             }
+            DeclKind::Interface(interface) => {
+                interface_member_target(interface, name, overload_index)
+            }
+            _ => None,
+        };
+        if let Some(name_span) = direct {
+            return Some(ResolvedMemberTarget {
+                source_id: module.source_id,
+                name_span,
+            });
         }
     }
     None

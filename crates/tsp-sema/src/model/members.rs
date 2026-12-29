@@ -7,12 +7,22 @@
 use std::collections::BTreeMap;
 
 use crate::symbol::{SymbolId, SymbolKind};
-use crate::ty::query::{visit_members, MemberQuery};
+use crate::ty::query::{nominal_hierarchy, visit_members, MemberQuery};
 use crate::ty::{Type, TypeId};
 
 use super::{MemberKind, MemberSummary, SemanticModel};
 
 impl SemanticModel {
+    /// Returns `owner` followed by its transitive base classes and
+    /// implemented/extended interfaces in deterministic, cycle-safe order.
+    ///
+    /// This is the canonical nominal inheritance traversal for member and
+    /// editor lookup; callers should not re-walk
+    /// [`crate::ty::NominalRegistry::supertypes`] themselves.
+    pub fn nominal_hierarchy(&self, owner: SymbolId) -> Vec<SymbolId> {
+        nominal_hierarchy(&self.world.arena, &self.world.registry, owner)
+    }
+
     /// Lists visible members of a class, interface, enum namespace, namespace,
     /// or a union/intersection of those types, sorted by name.
     ///

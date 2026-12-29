@@ -75,6 +75,43 @@ pub fn visit_members(
     walker.visit_type(ty, 0, &mut visit);
 }
 
+/// Returns `owner` followed by its transitive nominal base classes and
+/// implemented/extended interfaces in deterministic, cycle-safe order.
+///
+/// The traversal matches [`visit_members`]: receiver first, then
+/// `NominalRegistry::supertypes` in declaration order (base class before
+/// implemented interfaces for classes, declared `extends` order for
+/// interfaces). Revisiting a type is suppressed, so cyclic declarations
+/// terminate.
+pub fn nominal_hierarchy(
+    arena: &TypeArena,
+    registry: &NominalRegistry,
+    owner: SymbolId,
+) -> Vec<SymbolId> {
+    let mut hierarchy = Vec::new();
+    let mut seen = HashSet::new();
+    visit_nominal_hierarchy(arena, registry, owner, &mut hierarchy, &mut seen);
+    hierarchy
+}
+
+fn visit_nominal_hierarchy(
+    arena: &TypeArena,
+    registry: &NominalRegistry,
+    owner: SymbolId,
+    hierarchy: &mut Vec<SymbolId>,
+    seen: &mut HashSet<SymbolId>,
+) {
+    if !seen.insert(owner) {
+        return;
+    }
+    hierarchy.push(owner);
+    for super_ty in registry.supertypes(owner) {
+        if let Type::Nominal { symbol, .. } = arena.get(super_ty) {
+            visit_nominal_hierarchy(arena, registry, *symbol, hierarchy, seen);
+        }
+    }
+}
+
 struct Walker<'a> {
     arena: &'a TypeArena,
     registry: &'a NominalRegistry,
