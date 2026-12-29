@@ -1,59 +1,27 @@
 //! Regression coverage for parser and runtime hardening limits.
-//!
-//! The public surface has two relevant entry points: the pure-Rust regular
-//! expression engine and the C ABI consumed by the backend runtime.
 
 use std::time::{Duration, Instant};
 
-use tsp_runtime::abi::{TspRtBytes, TspRtStatus};
+use tsp_runtime::core::date::{self, Components, Zone};
 use tsp_runtime::core::regexp::{escape_units, Regex, RegexError};
-
-extern "C" {
-    fn tsp_rt_regexp_exec(
-        pattern: *const u8,
-        pattern_len: usize,
-        flags: *const u8,
-        flags_len: usize,
-        text: *const u8,
-        text_len: usize,
-        start: usize,
-        sticky: bool,
-        out: *mut TspRtBytes,
-    ) -> TspRtStatus;
-    fn tsp_rt_date_from_parts(
-        year: i64,
-        month_index: i64,
-        day: i64,
-        hour: i64,
-        minute: i64,
-        second: i64,
-        millisecond: i64,
-        has_offset: bool,
-        offset_minutes: i64,
-        local_to_utc: *const std::ffi::c_void,
-        out: *mut f64,
-    ) -> TspRtStatus;
-    fn tsp_rt_date_components(
-        milliseconds: f64,
-        utc: bool,
-        local_components: Option<unsafe extern "C" fn(f64, *mut i64) -> bool>,
-        out: *mut i64,
-    ) -> TspRtStatus;
-    fn tsp_rt_free_bytes(data: *mut u8, len: usize);
-}
-
-unsafe extern "C" fn failing_local_components(_: f64, _: *mut i64) -> bool {
-    false
-}
 
 #[test]
 fn date_components_propagates_localtime_failure() {
-    let mut out = [123_i64; 8];
-    let status = unsafe {
-        tsp_rt_date_components(0.0, false, Some(failing_local_components), out.as_mut_ptr())
+    let components = Components {
+        year: 1970,
+        month_index: 0,
+        day: 1,
+        weekday: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        millisecond: 0,
     };
-    assert_ne!(status, TspRtStatus::Ok);
-    assert_eq!(out, [123_i64; 8]);
+
+    assert_eq!(
+        date::from_parts(&components, Zone::Local, |_, _, _, _, _, _| None),
+        None
+    );
 }
 
 #[test]
@@ -80,56 +48,24 @@ fn regexp_excessive_group_nesting_reports_a_parse_error() {
     ));
 }
 
-unsafe fn exec(word: &[u8], start: usize, sticky: bool) -> (TspRtStatus, Vec<i64>) {
-    let pattern = b"a";
-    let flags = b"";
-    let mut output = tsp_runtime::abi::TspRtBytes {
-        data: std::ptr::null_mut(),
-        len: 0,
-    };
-
-    let status = unsafe {
-        tsp_rt_regexp_exec(
-            pattern.as_ptr(),
-            pattern.len(),
-            flags.as_ptr(),
-            flags.len(),
-            word.as_ptr(),
-            word.len(),
-            start,
-            sticky,
-            &mut output,
-        )
-    };
-    let result = if output.data.is_null() {
-        Vec::new()
-    } else {
-        let result = unsafe { std::slice::from_raw_parts(output.data, output.len) }
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|bytes| i64::from_le_bytes(*bytes))
-            .collect::<Vec<_>>();
-        unsafe { tsp_rt_free_bytes(output.data, output.len) };
-        result
-    };
-    (status, result)
-}
-
 #[test]
-fn regexp_ffi_positions_are_utf16_code_units() {
+fn regexp_positions_are_utf16_code_units() {
     // The UTF-16 units are [0xD83D, 0xDE00, 0x0061]; `a` starts at unit 2.
-    let (status, result) = unsafe { exec("😀a".as_bytes(), 0, false) };
-    assert_eq!(status, TspRtStatus::Ok);
-    assert_eq!(&result[..4], &[1, 2, 3, 1]);
+    let regex = Regex::compile("a", "").expect("compile regexp");
+    let matched = regex.exec("😀a", 0).expect("match after surrogate pair");
+    assert_eq!((matched.start, matched.end), (2, 3));
+    assert_eq!(matched.groups, vec![Some((2, 3))]);
+    assert_eq!(matched.next_index, 3);
 
-    let (status, result) = unsafe { exec("😀a".as_bytes(), 2, true) };
-    assert_eq!(status, TspRtStatus::Ok);
-    assert_eq!(&result[..4], &[1, 2, 3, 1]);
+    let sticky = Regex::compile("a", "y").expect("compile sticky regexp");
+    let matched = sticky
+        .exec("😀a", 2)
+        .expect("sticky match at UTF-16 offset");
+    assert_eq!((matched.start, matched.end), (2, 3));
+    assert_eq!(matched.groups, vec![Some((2, 3))]);
+    assert_eq!(matched.next_index, 3);
 
-    let (status, result) = unsafe { exec("😀a".as_bytes(), 0, true) };
-    assert_eq!(status, TspRtStatus::Ok);
-    assert_eq!(&result[..4], &[0, 0, 0, 0]);
+    assert!(sticky.exec("😀a", 0).is_none());
 }
 
 #[test]
@@ -353,24 +289,21 @@ fn regexp_escape_matches_tc39_edges() {
 }
 
 #[test]
-fn date_ffi_rejects_large_day_before_integer_truncation() {
-    let mut result = 0.0_f64;
-
-    let status = unsafe {
-        tsp_rt_date_from_parts(
-            2024,
-            0,
-            (1_i64 << 32) + 1,
-            0,
-            0,
-            0,
-            0,
-            true,
-            0,
-            std::ptr::null(),
-            &mut result,
-        )
+fn date_rejects_large_day_before_integer_truncation() {
+    let components = Components {
+        year: 2024,
+        month_index: 0,
+        day: i32::MAX,
+        weekday: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        millisecond: 0,
     };
 
-    assert_eq!(status, TspRtStatus::OutOfRange);
+    assert!(!date::valid_components(&components));
+    assert_eq!(
+        date::from_parts(&components, Zone::Utc, |_, _, _, _, _, _| None),
+        None
+    );
 }

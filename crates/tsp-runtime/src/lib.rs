@@ -1,12 +1,10 @@
 //! Pure-Rust runtime shared by TSP's native backend and reusable compiler
 //! tooling.
 //!
-//! The crate deliberately has no third-party dependencies.  Its [`core`]
-//! modules contain deterministic, testable implementations of runtime
-//! operations; [`ffi`] exposes a small C ABI backed by those functions for
-//! `tsp-backend-c`'s generated C runtime.
+//! The crate deliberately has no third-party dependencies. [`core`] holds
+//! pure deterministic runtime primitives, while [`vm`] holds the Safe Rust
+//! Handle-GC VM and its `c_abi` C11 entrypoints, linked directly by
+//! `tsp-backend-c`.
 
-pub mod abi;
 pub mod core;
-pub mod ffi;
 pub mod vm;
