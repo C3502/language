@@ -27,8 +27,6 @@ pub struct NativeOptions {
     pub opt_level: u8,
     /// Enables AddressSanitizer and UndefinedBehaviorSanitizer.
     pub sanitize: bool,
-    /// Forces Boehm GC on/off; `None` probes `pkg-config bdw-gc`.
-    pub use_boehm_gc: Option<bool>,
     /// Cooperative cancellation flag polled while external compiler or Cargo
     /// subprocesses are running.
     pub interrupt: Option<Arc<AtomicBool>>,

@@ -1,0 +1,476 @@
+//! ABI types shared by the safe Rust VM and generated/native callers.
+//!
+//! The VM deliberately uses a small handle value instead of exposing the
+//! native runtime's raw heap pointers.  Raw pointers in this module are only
+//! metadata/FFI pointers; they are never stored in a [`crate::vm::heap::HeapObject`].
+
+use std::ffi::{c_char, CStr};
+use std::mem::{align_of, size_of};
+use std::ptr;
+use std::slice;
+
+use super::heap::ObjId;
+
+/// Dynamic value tags.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VmValTag {
+    Undefined = 0,
+    Null = 1,
+    Bool = 2,
+    Int = 3,
+    Float = 4,
+    Obj = 5,
+}
+
+/// A 16-byte tagged value.  Object payloads contain an [`ObjId`] in their
+/// low 32 bits.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VmValue {
+    pub tag: u32,
+    pub payload: u64,
+}
+
+impl VmValue {
+    pub const fn undefined() -> Self {
+        Self {
+            tag: VmValTag::Undefined as u32,
+            payload: 0,
+        }
+    }
+
+    pub const fn null() -> Self {
+        Self {
+            tag: VmValTag::Null as u32,
+            payload: 0,
+        }
+    }
+
+    pub const fn bool(value: bool) -> Self {
+        Self {
+            tag: VmValTag::Bool as u32,
+            payload: value as u64,
+        }
+    }
+
+    pub const fn int(value: i64) -> Self {
+        Self {
+            tag: VmValTag::Int as u32,
+            payload: value as u64,
+        }
+    }
+
+    pub const fn float(value: f64) -> Self {
+        Self {
+            tag: VmValTag::Float as u32,
+            payload: value.to_bits(),
+        }
+    }
+
+    pub const fn obj(id: ObjId) -> Self {
+        Self {
+            tag: VmValTag::Obj as u32,
+            payload: id.0 as u64,
+        }
+    }
+
+    pub const fn tag(self) -> Option<VmValTag> {
+        match self.tag {
+            0 => Some(VmValTag::Undefined),
+            1 => Some(VmValTag::Null),
+            2 => Some(VmValTag::Bool),
+            3 => Some(VmValTag::Int),
+            4 => Some(VmValTag::Float),
+            5 => Some(VmValTag::Obj),
+            _ => None,
+        }
+    }
+
+    pub const fn as_bool(self) -> Option<bool> {
+        if self.tag == VmValTag::Bool as u32 {
+            Some(self.payload != 0)
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_int(self) -> Option<i64> {
+        if self.tag == VmValTag::Int as u32 {
+            Some(self.payload as i64)
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_float(self) -> Option<f64> {
+        if self.tag == VmValTag::Float as u32 {
+            Some(f64::from_bits(self.payload))
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_obj(self) -> Option<ObjId> {
+        if self.tag == VmValTag::Obj as u32 {
+            Some(ObjId(self.payload as u32))
+        } else {
+            None
+        }
+    }
+
+    pub const fn is_undefined(self) -> bool {
+        self.tag == VmValTag::Undefined as u32
+    }
+
+    pub const fn is_null(self) -> bool {
+        self.tag == VmValTag::Null as u32
+    }
+
+    pub const fn is_nullish(self) -> bool {
+        self.is_undefined() || self.is_null()
+    }
+
+    pub const fn is_bool(self) -> bool {
+        self.tag == VmValTag::Bool as u32
+    }
+
+    pub const fn is_int(self) -> bool {
+        self.tag == VmValTag::Int as u32
+    }
+
+    pub const fn is_float(self) -> bool {
+        self.tag == VmValTag::Float as u32
+    }
+
+    pub const fn is_obj(self) -> bool {
+        self.tag == VmValTag::Obj as u32
+    }
+}
+
+/// Result used by explicit error propagation (`try`/`catch`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VmResult {
+    pub rejected: bool,
+    pub value: VmValue,
+}
+
+/// Heap object kinds.  `MethodGroup` is a Rust-only extension: the C runtime
+/// represents the same value as a bound method carrying overload slots.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VmObjKind {
+    String = 0,
+    Array = 1,
+    Tuple = 2,
+    Object = 3,
+    Enum = 4,
+    Closure = 5,
+    Box = 6,
+    BoundMethod = 7,
+    Promise = 8,
+    Map = 9,
+    Set = 10,
+    Error = 11,
+    Class = 12,
+    Builtin = 13,
+    Iterator = 14,
+    Reaction = 15,
+    Generator = 16,
+    Date = 17,
+    RegExp = 18,
+    AbortController = 19,
+    AbortSignal = 20,
+    Timer = 21,
+    AbortListener = 22,
+    MethodGroup = 23,
+}
+
+/// C-callable generated function signature.
+pub type VmFn =
+    extern "C" fn(self_val: VmValue, closure: VmValue, argc: u32, args: *const VmValue) -> VmValue;
+
+/// A linked C shadow-stack frame.
+#[repr(C)]
+#[derive(Debug)]
+pub struct VmRootFrame {
+    pub slots: *mut VmValue,
+    pub count: usize,
+    pub prev: *mut VmRootFrame,
+}
+
+impl Default for VmRootFrame {
+    fn default() -> Self {
+        Self {
+            slots: ptr::null_mut(),
+            count: 0,
+            prev: ptr::null_mut(),
+        }
+    }
+}
+
+/// One instance or static method entry in class metadata.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VmMethodEntry {
+    pub name: *const c_char,
+    pub fn_: VmFn,
+    pub min_args: u32,
+    pub max_args: u32,
+}
+
+/// One instance or static field entry in class metadata.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VmFieldEntry {
+    pub name: *const c_char,
+    pub index: u32,
+}
+
+/// Class metadata supplied by generated code.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VmClassMeta {
+    pub name: *const c_char,
+    pub type_id: u32,
+    pub parent_type_id: u32,
+    pub interfaces: *const u32,
+    pub interface_count: u32,
+    pub methods: *const VmMethodEntry,
+    pub method_count: u32,
+    pub static_methods: *const VmMethodEntry,
+    pub static_method_count: u32,
+    pub static_fields: *const VmFieldEntry,
+    pub static_field_count: u32,
+    pub static_values: *mut VmValue,
+    pub fields: *const VmFieldEntry,
+    pub field_count: u32,
+}
+
+/// Enum metadata supplied by generated code.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VmEnumMeta {
+    pub name: *const c_char,
+    pub type_id: u32,
+    pub variant_names: *const *const c_char,
+    pub variant_count: u32,
+}
+
+/// Runtime type descriptor used by `instanceof` and checked casts.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VmTypeKind {
+    Unknown = 0,
+    Int = 1,
+    Float = 2,
+    String = 3,
+    Bool = 4,
+    Null = 5,
+    Undefined = 6,
+    Class = 7,
+    Interface = 8,
+    Enum = 9,
+    Union = 10,
+    Intersection = 11,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VmTypeDesc {
+    pub kind: VmTypeKind,
+    pub type_id: u32,
+    pub name: *const c_char,
+    pub members: *const *const VmTypeDesc,
+    pub member_count: u32,
+}
+
+const _: () = {
+    assert!(size_of::<VmValue>() == 16);
+    assert!(align_of::<VmValue>() == 8);
+    assert!(size_of::<VmResult>() == 24);
+    assert!(align_of::<VmResult>() == 8);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<VmRootFrame>() == 24);
+    assert!(align_of::<VmRootFrame>() == 8);
+    assert!(size_of::<VmMethodEntry>() == 24);
+    assert!(align_of::<VmMethodEntry>() == 8);
+    assert!(size_of::<VmFieldEntry>() == 16);
+    assert!(align_of::<VmFieldEntry>() == 8);
+    assert!(size_of::<VmClassMeta>() == 104);
+    assert!(align_of::<VmClassMeta>() == 8);
+    assert!(size_of::<VmEnumMeta>() == 32);
+    assert!(align_of::<VmEnumMeta>() == 8);
+    assert!(size_of::<VmTypeDesc>() == 32);
+    assert!(align_of::<VmTypeDesc>() == 8);
+};
+
+/// Unsafe operations are kept at this one FFI boundary.  The rest of the VM
+/// only receives owned Rust values and slices from these helpers.
+pub(crate) mod boundary {
+    use super::*;
+
+    pub(crate) fn c_str_to_string(pointer: *const c_char) -> String {
+        if pointer.is_null() {
+            return String::new();
+        }
+        // Metadata pointers are supplied by generated/native code and are
+        // required to point at a NUL-terminated string.
+        unsafe { CStr::from_ptr(pointer) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    pub(crate) fn read_u32s(pointer: *const u32, count: u32) -> Vec<u32> {
+        let count = count as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+        if pointer.is_null() {
+            return vec![0; count];
+        }
+        unsafe { slice::from_raw_parts(pointer, count) }.to_vec()
+    }
+
+    pub(crate) fn read_vm_values(pointer: *const VmValue, count: u32) -> Vec<VmValue> {
+        let count = count as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+        if pointer.is_null() {
+            return vec![VmValue::undefined(); count];
+        }
+        unsafe { slice::from_raw_parts(pointer, count) }.to_vec()
+    }
+
+    pub(crate) fn read_method_entries(
+        pointer: *const VmMethodEntry,
+        count: u32,
+    ) -> Vec<VmMethodEntry> {
+        let count = count as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+        if pointer.is_null() {
+            return Vec::new();
+        }
+        unsafe { slice::from_raw_parts(pointer, count) }.to_vec()
+    }
+
+    pub(crate) fn read_field_entries(
+        pointer: *const VmFieldEntry,
+        count: u32,
+    ) -> Vec<VmFieldEntry> {
+        let count = count as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+        if pointer.is_null() {
+            return Vec::new();
+        }
+        unsafe { slice::from_raw_parts(pointer, count) }.to_vec()
+    }
+
+    pub(crate) fn read_c_str_array(pointer: *const *const c_char, count: u32) -> Vec<String> {
+        let count = count as usize;
+        if count == 0 || pointer.is_null() {
+            return Vec::new();
+        }
+        unsafe { slice::from_raw_parts(pointer, count) }
+            .iter()
+            .map(|entry| c_str_to_string(*entry))
+            .collect()
+    }
+
+    pub(crate) fn invoke_vm_fn(
+        function: VmFn,
+        self_val: VmValue,
+        closure: VmValue,
+        args: &[VmValue],
+    ) -> VmValue {
+        let pointer = if args.is_empty() {
+            ptr::null()
+        } else {
+            args.as_ptr()
+        };
+        function(self_val, closure, args.len() as u32, pointer)
+    }
+
+    #[cfg(test)]
+    pub fn with_raw_args<R>(
+        args: *const VmValue,
+        argc: u32,
+        function: impl FnOnce(&[VmValue]) -> R,
+    ) -> R {
+        let argc = argc as usize;
+        if argc == 0 {
+            return function(&[]);
+        }
+        assert!(
+            !args.is_null(),
+            "VmFn passed a null args pointer for argc > 0"
+        );
+        let args = unsafe { slice::from_raw_parts(args, argc) };
+        function(args)
+    }
+
+    pub(crate) fn visit_root_frames(mut head: *const VmRootFrame, mut visit: impl FnMut(VmValue)) {
+        while !head.is_null() {
+            let frame = unsafe { &*head };
+            if frame.count > 0 && !frame.slots.is_null() {
+                let slots = unsafe { slice::from_raw_parts(frame.slots, frame.count) };
+                for value in slots {
+                    visit(*value);
+                }
+            }
+            head = frame.prev;
+        }
+    }
+
+    pub(crate) fn link_root_frame(
+        head: &mut *mut VmRootFrame,
+        frame: &mut VmRootFrame,
+        slots: &mut [VmValue],
+    ) {
+        frame.slots = slots.as_mut_ptr();
+        frame.count = slots.len();
+        frame.prev = *head;
+        *head = frame;
+    }
+
+    pub(crate) fn unlink_root_frame(head: &mut *mut VmRootFrame, frame: &mut VmRootFrame) {
+        let target = frame as *mut VmRootFrame;
+        let mut cursor = head;
+        while !(*cursor).is_null() {
+            if *cursor == target {
+                let current = *cursor;
+                *cursor = unsafe { (*current).prev };
+                frame.slots = ptr::null_mut();
+                frame.count = 0;
+                frame.prev = ptr::null_mut();
+                return;
+            }
+            let current = *cursor;
+            cursor = unsafe { &mut (*current).prev };
+        }
+        frame.slots = ptr::null_mut();
+        frame.count = 0;
+        frame.prev = ptr::null_mut();
+    }
+
+    pub(crate) fn read_type_members(desc: &VmTypeDesc) -> Vec<VmTypeDesc> {
+        let count = desc.member_count as usize;
+        if count == 0 || desc.members.is_null() {
+            return Vec::new();
+        }
+        unsafe { slice::from_raw_parts(desc.members, count) }
+            .iter()
+            .filter(|pointer| !pointer.is_null())
+            .map(|pointer| unsafe { **pointer })
+            .collect()
+    }
+}

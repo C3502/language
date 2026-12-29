@@ -2,7 +2,7 @@
 //!
 //! Compiles a small user translation unit and links it against a precompiled
 //! runtime archive cached under the system temporary directory.  The cache key
-//! covers the compiler invocation, optimization/sanitizer/GC settings, and the
+//! covers the compiler invocation, optimization/sanitizer settings, and the
 //! embedded runtime sources, and entries are published atomically so parallel
 //! builds can share them safely.
 
@@ -528,90 +528,20 @@ impl LinkerFlavor {
     }
 }
 
-#[derive(Clone, Default)]
-struct BoehmFlags {
-    compile: Vec<String>,
-    link: Vec<String>,
-}
-
-fn detect_boehm_gc(
-    interrupt: Option<&Arc<AtomicBool>>,
-) -> Result<&'static Option<BoehmFlags>, String> {
-    static BOEHM: OnceLock<Option<BoehmFlags>> = OnceLock::new();
-    if let Some(detected) = BOEHM.get() {
-        return Ok(detected);
-    }
-    let flags = |mode| -> Result<Option<Vec<String>>, String> {
-        let mut command = Command::new("pkg-config");
-        command.args([mode, "bdw-gc"]);
-        let output = match run_command_interruptible(&mut command, interrupt, "probing Boehm GC") {
-            Ok(output) => output,
-            Err(error) if error == INTERRUPTED_MESSAGE => return Err(error),
-            Err(_) => return Ok(None),
-        };
-        Ok(output
-            .status
-            .success()
-            .then(|| split_command_spec(&String::from_utf8_lossy(&output.stdout))))
-    };
-    let detected = if let (Some(compile), Some(link)) = (flags("--cflags")?, flags("--libs")?) {
-        Some(BoehmFlags { compile, link })
-    } else {
-        let mut found = None;
-        for prefix in ["/usr", "/usr/local", "/opt/homebrew", "/opt/local"] {
-            let include = Path::new(prefix).join("include");
-            let header = include.join("gc/gc.h");
-            let library = Path::new(prefix).join("lib/libgc.so");
-            let library = library.exists()
-                || Path::new(prefix).join("lib/libgc.a").exists()
-                || Path::new(prefix).join("lib/libgc.dylib").exists();
-            if header.is_file() && library {
-                found = Some(BoehmFlags {
-                    compile: vec![format!("-I{}", include.display())],
-                    link: vec![
-                        format!("-L{}", Path::new(prefix).join("lib").display()),
-                        "-lgc".to_owned(),
-                    ],
-                });
-                break;
-            }
-        }
-        found
-    };
-    Ok(BOEHM.get_or_init(|| detected))
-}
-
 struct Toolchain {
     compiler: &'static Compiler,
     target: &'static str,
     linker: LinkerFlavor,
-    use_boehm: bool,
-    boehm_flags: BoehmFlags,
 }
 
 impl Toolchain {
     fn resolve(options: &NativeOptions) -> Result<Self, String> {
         let compiler = pick_compiler(options.interrupt.as_ref())?;
         let target = compiler_target(compiler, options.interrupt.as_ref())?;
-        let detected = detect_boehm_gc(options.interrupt.as_ref())?;
-        let (use_boehm, boehm_flags) = match options.use_boehm_gc {
-            Some(true) => (
-                true,
-                detected
-                    .clone()
-                    .ok_or_else(|| {
-                        "Boehm GC was requested, but bdw-gc headers/library were not found via pkg-config or standard paths".to_owned()
-                    })?,
-            ),
-            Some(false) => (false, BoehmFlags::default()),
-            None => (detected.is_some(), detected.clone().unwrap_or_default()),
-        };
         Ok(Self {
             compiler,
             target,
             linker: LinkerFlavor::from_target(target),
-            use_boehm,
-            boehm_flags,
         })
     }
 
@@ -637,21 +567,10 @@ impl Toolchain {
         if options.opt_level > 0 {
             command.arg(format!("-O{}", options.opt_level));
         }
-        if self.use_boehm {
-            command.arg("-DTSP_USE_BOEHM_GC");
-            command.args(&self.boehm_flags.compile);
-        }
     }
 
     fn link_runtime(&self, command: &mut Command, options: &NativeOptions, runtime_lib: &Path) {
         command.arg(runtime_lib);
-        if self.use_boehm {
-            if self.boehm_flags.link.is_empty() {
-                command.arg("-lgc");
-            } else {
-                command.args(&self.boehm_flags.link);
-            }
-        }
         self.linker.link_system_libraries(command, options);
     }
 }
@@ -753,16 +672,11 @@ fn runtime_cache_key(toolchain: &Toolchain, options: &NativeOptions) -> String {
     hash_bytes(&mut hash, toolchain.target.as_bytes());
     hash_bytes(&mut hash, &[0]);
     hash_bytes(&mut hash, &[options.opt_level, u8::from(options.sanitize)]);
-    hash_bytes(&mut hash, &[u8::from(toolchain.use_boehm)]);
     if let Some(ar) = std::env::var_os("AR") {
         hash_bytes(&mut hash, ar.to_string_lossy().as_bytes());
     }
     if let Some(deployment_target) = std::env::var_os("MACOSX_DEPLOYMENT_TARGET") {
         hash_bytes(&mut hash, deployment_target.to_string_lossy().as_bytes());
-    }
-    for flag in &toolchain.boehm_flags.compile {
-        hash_bytes(&mut hash, flag.as_bytes());
-        hash_bytes(&mut hash, &[0]);
     }
     hash_bytes(&mut hash, RUNTIME_HEADER.as_bytes());
     hash_bytes(&mut hash, RUNTIME_FFI_HEADER.as_bytes());

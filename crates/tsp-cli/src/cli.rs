@@ -202,7 +202,7 @@ pub(crate) fn run() -> ExitCode {
 }
 
 /// Native compilation flags shared by `build` and `run`.
-fn native_compile_args() -> [Arg; 3] {
+fn native_compile_args() -> [Arg; 2] {
     [
         Arg::new("opt")
             .long("opt")
@@ -210,10 +210,6 @@ fn native_compile_args() -> [Arg; 3] {
             .default_value("0")
             .value_parser(clap::value_parser!(u8).range(0..=3))
             .help("Native optimization level (0-3)"),
-        Arg::new("boehm-gc")
-            .long("boehm-gc")
-            .action(ArgAction::SetTrue)
-            .help("Force Boehm GC support when compiling for the native target"),
         Arg::new("sanitize")
             .long("sanitize")
             .action(ArgAction::SetTrue)
@@ -226,21 +222,14 @@ fn native_options_from_args(sub: &clap::ArgMatches) -> NativeOptions {
     NativeOptions {
         opt_level: *sub.get_one::<u8>("opt").unwrap_or(&0),
         sanitize: sub.get_flag("sanitize"),
-        use_boehm_gc: if sub.get_flag("boehm-gc") {
-            Some(true)
-        } else {
-            None
-        },
         interrupt: None,
     }
 }
 
 /// Reports an error when native-only flags are combined with the JS target.
 pub(crate) fn reject_native_flags_for_js(options: &NativeOptions) -> Result<(), ExitCode> {
-    if options.opt_level > 0 || options.sanitize || options.use_boehm_gc.is_some() {
-        eprintln!(
-            "error: --opt, --sanitize, and --boehm-gc are only supported with --target native"
-        );
+    if options.opt_level > 0 || options.sanitize {
+        eprintln!("error: --opt and --sanitize are only supported with --target native");
         return Err(ExitCode::FAILURE);
     }
     Ok(())

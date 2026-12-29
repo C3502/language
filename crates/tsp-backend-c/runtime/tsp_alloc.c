@@ -1,113 +1,17 @@
 /*
- * Dual-mode memory manager for the TSP native runtime.
+ * Memory manager for the TSP native runtime.
  *
- * When TSP_USE_BOEHM_GC is defined the allocator delegates to Boehm GC.
- * Otherwise it implements a small, auditable shadow-stack mark-and-sweep
- * collector: generated functions register their local/temporary value slots
- * as roots, every heap object is linked through TspHeader::gc_next, and
- * collection marks transitive object references with an explicit iterative
- * worklist before sweeping unreachable objects (including cycles).  Backing
- * buffers (arrays, maps, sets, objects, closures, generators, ...) report
- * their byte sizes so large allocations also drive the collection threshold.
- * The collector is compatible with ASan/UBSan.
+ * It implements a small, auditable shadow-stack mark-and-sweep collector:
+ * generated functions register their local/temporary value slots as roots,
+ * every heap object is linked through TspHeader::gc_next, and collection
+ * marks transitive object references with an explicit iterative worklist
+ * before sweeping unreachable objects (including cycles).  Backing buffers
+ * (arrays, maps, sets, objects, closures, generators, ...) report their byte
+ * sizes so large allocations also drive the collection threshold.  The
+ * collector is compatible with ASan/UBSan.
  */
 
 #include "tsp_runtime.h"
-
-#ifdef TSP_USE_BOEHM_GC
-
-void tsp_gc_init(void) {
-  GC_INIT();
-}
-
-void *tsp_alloc(size_t size) {
-  size_t actual = size == 0 ? 1 : size;
-  void *ptr = GC_MALLOC(actual);
-  if (ptr == NULL) {
-    tsp_trap("out of memory");
-  }
-  memset(ptr, 0, actual);
-  return ptr;
-}
-
-void tsp_gc_collect(void) {
-  GC_gcollect();
-}
-
-void tsp_gc_push_roots(TspRootFrame *frame, TspValue *slots, size_t count) {
-  (void)frame;
-  (void)slots;
-  (void)count;
-}
-
-void tsp_gc_pop_roots(TspRootFrame *frame) {
-  (void)frame;
-}
-
-void tsp_gc_add_root(TspValue *slots, size_t count) {
-  if (slots == NULL || count == 0) {
-    return;
-  }
-  GC_add_roots((void *)slots, (void *)(slots + count));
-}
-
-void tsp_gc_account_bytes(size_t bytes) {
-  (void)bytes;
-}
-
-void tsp_gc_release_bytes(size_t bytes) {
-  (void)bytes;
-}
-
-void *tsp_buf_alloc_ptrs(size_t bytes) {
-  size_t actual = bytes == 0 ? 1 : bytes;
-  void *ptr = GC_MALLOC(actual);
-  if (ptr == NULL) tsp_trap("out of memory");
-  memset(ptr, 0, actual);
-  return ptr;
-}
-void *tsp_buf_calloc_ptrs(size_t count, size_t elem_size) {
-  return tsp_buf_alloc_ptrs(tsp_size_mul(count, elem_size));
-}
-void *tsp_buf_realloc_ptrs(void *ptr, size_t bytes) {
-  void *next = GC_REALLOC(ptr, bytes == 0 ? 1 : bytes);
-  if (next == NULL) tsp_trap("out of memory");
-  return next;
-}
-void *tsp_buf_realloc_ptrs_accounted(void *ptr, size_t old_bytes,
-                                     size_t new_bytes) {
-  (void)old_bytes;
-  return tsp_buf_realloc_ptrs(ptr, new_bytes);
-}
-void tsp_buf_free_ptrs(void *ptr) { (void)ptr; }
-void tsp_buf_free_ptrs_accounted(void *ptr, size_t bytes) {
-  (void)ptr;
-  (void)bytes;
-}
-void *tsp_buf_alloc_atomic(size_t bytes) {
-  size_t actual = bytes == 0 ? 1 : bytes;
-  void *ptr = GC_MALLOC_ATOMIC(actual);
-  if (ptr == NULL) tsp_trap("out of memory");
-  memset(ptr, 0, actual);
-  return ptr;
-}
-void *tsp_buf_realloc_atomic(void *ptr, size_t bytes) {
-  void *next = GC_REALLOC(ptr, bytes == 0 ? 1 : bytes);
-  if (next == NULL) tsp_trap("out of memory");
-  return next;
-}
-void *tsp_buf_realloc_atomic_accounted(void *ptr, size_t old_bytes,
-                                       size_t new_bytes) {
-  (void)old_bytes;
-  return tsp_buf_realloc_atomic(ptr, new_bytes);
-}
-void tsp_buf_free_atomic(void *ptr) { (void)ptr; }
-void tsp_buf_free_atomic_accounted(void *ptr, size_t bytes) {
-  (void)ptr;
-  (void)bytes;
-}
-
-#else
 
 extern bool tsp_pending_error_flag;
 extern TspValue tsp_pending_error_value;
@@ -699,5 +603,3 @@ void tsp_buf_free_atomic_accounted(void *ptr, size_t bytes) {
   tsp_gc_release_bytes(bytes);
   free(ptr);
 }
-
-#endif

@@ -46,7 +46,6 @@ fn native_options() -> NativeOptions {
     NativeOptions {
         opt_level: 0,
         sanitize: true,
-        use_boehm_gc: Some(false),
         interrupt: None,
     }
 }
@@ -715,75 +714,6 @@ main()
     let output = run_source(source, "gc-cycles");
     assert_success(&output);
     assert_eq!(output.stdout, "20\ntrue\n0\n100000\n1900\n101900\n");
-}
-
-#[test]
-fn boehm_gc_branch_matches_runtime_header() {
-    let alloc_source = include_str!("../runtime/tsp_alloc.c");
-    let header = include_str!("../runtime/tsp_runtime.h");
-
-    assert!(header.contains("#ifdef TSP_USE_BOEHM_GC"));
-    assert!(header.contains("#include <gc.h>"));
-
-    let branch_start = alloc_source
-        .find("#ifdef TSP_USE_BOEHM_GC")
-        .expect("tsp_alloc.c must guard the Boehm backend");
-    let branch_end = alloc_source[branch_start..]
-        .find("#else")
-        .map(|offset| branch_start + offset)
-        .expect("Boehm branch must be delimited by #else");
-    let boehm_branch = &alloc_source[branch_start..branch_end];
-
-    assert!(alloc_source.contains("#endif"));
-
-    let signatures = [
-        "void tsp_gc_init(void)",
-        "void *tsp_alloc(size_t size)",
-        "void tsp_gc_collect(void)",
-        "void tsp_gc_push_roots(TspRootFrame *frame, TspValue *slots, size_t count)",
-        "void tsp_gc_pop_roots(TspRootFrame *frame)",
-        "void tsp_gc_add_root(TspValue *slots, size_t count)",
-    ];
-    for signature in signatures {
-        assert!(
-            boehm_branch.contains(signature),
-            "Boehm branch is missing the definition `{signature}`"
-        );
-        assert!(
-            header.contains(&format!("{signature};")),
-            "runtime header is missing the prototype `{signature};`"
-        );
-    }
-
-    assert!(boehm_branch.contains("GC_INIT();"));
-    assert!(boehm_branch.contains("GC_MALLOC("));
-    assert!(boehm_branch.contains("GC_gcollect();"));
-    assert!(!boehm_branch.contains("malloc("));
-    assert!(!boehm_branch.contains("free("));
-
-    for line in boehm_branch.lines() {
-        assert!(
-            line.len() <= 80,
-            "Boehm branch line exceeds 80 columns: {line:?}"
-        );
-        assert!(
-            !line.contains('\t'),
-            "Boehm branch line uses a tab: {line:?}"
-        );
-    }
-
-    let open_guards = alloc_source
-        .lines()
-        .filter(|line| line.trim_start().starts_with("#if"))
-        .count();
-    let close_guards = alloc_source
-        .lines()
-        .filter(|line| line.trim_start() == "#endif")
-        .count();
-    assert_eq!(
-        open_guards, close_guards,
-        "unbalanced preprocessor conditionals in tsp_alloc.c"
-    );
 }
 
 #[test]
@@ -1603,71 +1533,6 @@ await main()
         "handled rejections must not be reported:\n{}",
         output.stderr
     );
-}
-
-#[test]
-fn boehm_gc_compiles_and_runs_when_available() {
-    let available = Command::new("pkg-config")
-        .args(["--exists", "bdw-gc"])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !available {
-        eprintln!("skipping Boehm GC e2e test: pkg-config --exists bdw-gc failed");
-        return;
-    }
-
-    let source = r#"
-import { Console } from "std/process"
-import { Map } from "std/collections"
-
-function main(): void {
-  const values = new Map<Int, String>()
-  let total = 0
-  for (let i = 0; i < 500; i = i + 1) {
-    values.set(i, "value-" + i.toString())
-    total = total + (values.get(i) ?? "").length
-  }
-  Console.info(values.size.toString())
-  Console.info(total.toString())
-}
-
-main()
-"#;
-    let model = SemanticModel::analyze_file("main.tsp", source);
-    if model.has_errors() {
-        panic!(
-            "semantic errors:\n{}",
-            render_all(&model.diagnostics(), model.sources())
-        );
-    }
-    let output = compile_model_to_c(&model);
-    if output.diagnostics.has_errors() {
-        let diagnostics = output.diagnostics.clone().into_vec();
-        panic!(
-            "backend diagnostics:\n{}",
-            render_all(&diagnostics, model.sources())
-        );
-    }
-
-    let dir = TempDir::new("boehm");
-    let binary = dir
-        .path
-        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let options = NativeOptions {
-        opt_level: 0,
-        sanitize: false,
-        use_boehm_gc: Some(true),
-        interrupt: None,
-    };
-    compile_c_to_binary(&output.code, &binary, &options).expect("compile with Boehm GC enabled");
-    let run = capture(
-        Command::new(&binary)
-            .output()
-            .expect("execute Boehm GC binary"),
-    );
-    assert_success(&run);
-    assert_eq!(run.stdout, "500\n4390\n");
 }
 
 #[test]

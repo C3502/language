@@ -9,3 +9,4 @@
 pub mod abi;
 pub mod core;
 pub mod ffi;
+pub mod vm;

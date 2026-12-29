@@ -36,12 +36,11 @@ typedef struct {
 
 所有堆对象共享 `TspHeader { TspObjKind kind; uint32_t type_id; uint8_t gc_mark; TspHeader *gc_next; }`，`instanceof` 与受检查 `as` 通过静态生成的类继承链与接口表 O(1) 判定。
 
-### 2.2 内存管理与双模式 GC（告别黑盒自研 GC）
+### 2.2 内存管理（零外部依赖的 Shadow-Stack GC）
 
 `runtime/tsp_alloc.c` 仅暴露极薄接口（`tsp_gc_init` / `tsp_alloc` / `tsp_gc_collect` / `tsp_gc_push_roots` / `tsp_gc_pop_roots`）：
 
-- **生产模式（`-DTSP_USE_BOEHM_GC -lgc`）**：`driver.rs` 自动探测系统 `bdw-gc`（`pkg-config bdw-gc` 或常见库路径），存在时优先链接工业级 Boehm GC；
-- **零外部依赖回退模式（默认）**：内置约 220 行完全透明可审计的 **Shadow-Stack Mark-Sweep GC**，支持循环引用回收且 100% 兼容 AddressSanitizer / UBSan。
+- **单一纯 Rust / 纯 C 实现**：原生运行时不再依赖任何外部 C 库，所有目标共享同一套可审计的 **Shadow-Stack Mark-Sweep GC**，支持循环引用回收且 100% 兼容 AddressSanitizer / UBSan。
 
 ### 2.3 Checked 64 位整数、Trap 与异步错误流
 
@@ -56,7 +55,7 @@ crates/tsp-backend-c/
 ├── Cargo.toml                 # 依赖 tsp-diagnostics, tsp-ir, tsp-macro, tsp-sema
 ├── src/
 │   ├── lib.rs                 # emit_c / compile_native / NativeOptions
-│   ├── driver.rs              # 调用系统 cc/clang 编译链接，自动探测 bdw-gc，支持 --emit-c / -O2 / ASan
+│   ├── driver.rs              # 调用系统 cc/clang 编译链接，支持 --emit-c / -O2 / ASan
 │   └── emit/
 │       ├── mod.rs             # CEmitter 状态与 C11 组装流程
 │       ├── names.rs           # C11 关键字避让与可读标识符映射
@@ -66,7 +65,7 @@ crates/tsp-backend-c/
 │       └── expr.rs            # 全部 ~18 种 CoreExprKind
 ├── runtime/                   # 独立纯 C11 文件（Rust 用 include_str! 内嵌，支持 clangd 与直接单测）
 │   ├── tsp_runtime.h          # TspValue / TspHeader / 公共 API 声明
-│   ├── tsp_alloc.c            # Boehm GC / Shadow-Stack Mark-Sweep 双模式分配器
+│   ├── tsp_alloc.c            # Shadow-Stack Mark-Sweep 分配器
 │   ├── tsp_int_float.c        # Checked i64、位运算、f64 与格式化
 │   ├── tsp_string.c           # 不可变字符串、UTF-16 length、拼接、比较
 │   ├── tsp_object.c           # 类实例、方法分派、稳定绑定、Enum、RTTI instanceof/cast
@@ -84,4 +83,4 @@ crates/tsp-backend-c/
 | --- | --- | --- |
 | **N1** | `tsp-backend-c` 核心管线 + 核心 C Runtime（分配器、Int/Float、String、Object/Enum/Closure、Console）+ `tsp build/run --target native`（含 `--emit-c`） | `clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined` 零警告通过；跑通 Int/Float/Trap、重载、运算符协议、继承与默认方法、稳定方法绑定、标签枚举 + `match`、`using` LIFO、尾随闭包与捕获。 |
 | **N2** | `tsp_collections.c`、`tsp_promise.c`、`tsp_std.c` 补全 + `parity_js_native.rs` | 跑通 Array 越界 Trap、`for...of`、Map/Set、`async`/`await`/`Promise` + `try/catch/finally`、多模块；同一批端到端测试在 JS 与 Native 后端的 stdout 与退出码 100% 一致。 |
-| **N3** | Shadow-Stack GC 循环引用压测 + Boehm GC 开关验证 + 更新 `docs/compiler-architecture.md` | 循环引用内存回收测试通过、ASan/UBSan 零泄漏零越界、全 workspace `cargo test` + `clippy -D warnings` + `fmt --check` 全绿。 |
+| **N3** | Shadow-Stack GC 循环引用压测 + 更新 `docs/compiler-architecture.md` | 循环引用内存回收测试通过、ASan/UBSan 零泄漏零越界、全 workspace `cargo test` + `clippy -D warnings` + `fmt --check` 全绿。 |

@@ -514,18 +514,14 @@ fn build_js_writes_files_or_stdout_and_rejects_incompatible_flags() {
         text(&emit_c_with_js.stderr)
     );
 
-    for flag in [["--sanitize"].as_slice(), ["--boehm-gc"].as_slice()] {
-        let mut args = vec!["build", as_str(&source), "--target", "js"];
-        args.extend_from_slice(flag);
-        let rejected = tsp(&args);
-        assert_failure(&rejected, "build JS with native flag");
-        assert_eq!(rejected.status.code(), Some(1));
-        assert!(
-            text(&rejected.stderr).contains("only supported with --target native"),
-            "{}",
-            text(&rejected.stderr)
-        );
-    }
+    let sanitize_rejected = tsp(&["build", as_str(&source), "--target", "js", "--sanitize"]);
+    assert_failure(&sanitize_rejected, "build JS with native flag");
+    assert_eq!(sanitize_rejected.status.code(), Some(1));
+    assert!(
+        text(&sanitize_rejected.stderr).contains("only supported with --target native"),
+        "{}",
+        text(&sanitize_rejected.stderr)
+    );
 
     let opt_rejected = tsp(&["build", as_str(&source), "--target", "js", "--opt", "1"]);
     assert_failure(&opt_rejected, "build JS with --opt 1");

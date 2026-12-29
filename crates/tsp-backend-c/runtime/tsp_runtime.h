@@ -25,10 +25,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef TSP_USE_BOEHM_GC
-#include <gc.h>
-#endif
-
 typedef enum {
   TSP_VAL_UNDEFINED = 0,
   TSP_VAL_NULL,

@@ -41,13 +41,10 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
         compiler,
         target: "x86_64-unknown-linux-gnu",
         linker: LinkerFlavor::Elf,
-        use_boehm: false,
-        boehm_flags: BoehmFlags::default(),
     };
     let options = NativeOptions {
         opt_level: 0,
         sanitize: false,
-        use_boehm_gc: Some(false),
         interrupt: None,
     };
     let key = runtime_cache_key(&toolchain, &options);
@@ -65,18 +62,6 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
     assert_ne!(key, runtime_cache_key(&toolchain, &optimized));
     assert_ne!(key, runtime_cache_key(&toolchain, &sanitized));
 
-    let with_gc = Toolchain {
-        compiler,
-        target: toolchain.target,
-        linker: toolchain.linker,
-        use_boehm: true,
-        boehm_flags: BoehmFlags {
-            compile: vec!["-I/gc".to_string()],
-            ..BoehmFlags::default()
-        },
-    };
-    assert_ne!(key, runtime_cache_key(&with_gc, &options));
-
     let other_compiler: &'static Compiler = Box::leak(Box::new(Compiler {
         program: "clang".to_string(),
         leading_args: Vec::new(),
@@ -85,8 +70,6 @@ fn runtime_cache_key_covers_compiler_and_build_flags() {
         compiler: other_compiler,
         target: toolchain.target,
         linker: toolchain.linker,
-        use_boehm: false,
-        boehm_flags: BoehmFlags::default(),
     };
     assert_ne!(key, runtime_cache_key(&other_toolchain, &options));
 

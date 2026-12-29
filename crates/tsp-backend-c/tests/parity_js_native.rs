@@ -84,7 +84,6 @@ fn native_options() -> NativeOptions {
     NativeOptions {
         opt_level: 0,
         sanitize: true,
-        use_boehm_gc: Some(false),
         interrupt: None,
     }
 }

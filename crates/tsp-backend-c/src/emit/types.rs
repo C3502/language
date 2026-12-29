@@ -399,7 +399,6 @@ mod tests {
             &super::super::emit_user_program(&program),
             &native,
             &crate::NativeOptions {
-                use_boehm_gc: Some(false),
                 ..Default::default()
             },
         )
