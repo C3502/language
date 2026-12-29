@@ -165,6 +165,9 @@ pub struct VmPromise {
     pub reported: bool,
     pub value: VmValue,
     pub reactions: Vec<ObjId>,
+    pub aggregate_values: Vec<VmValue>,
+    pub aggregate_remaining: usize,
+    pub aggregate_kind: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +189,7 @@ pub struct VmGenerator {
     pub ctrl: i32,
     pub ctrl_loop: u32,
     pub dispose_requested: bool,
+    pub step: Option<super::async_rt::GeneratorStep>,
 }
 
 #[derive(Clone, Debug)]
@@ -226,10 +230,18 @@ pub struct VmTimer {
     pub sequence: u64,
     pub kind: u8,
     pub active: bool,
+    pub interval_ticks: u64,
+    pub interval_pending: Vec<VmValue>,
+    pub interval_disposed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VmReaction {
+    pub kind: u8,
+    pub index: usize,
+    pub source_rejected: bool,
+    pub original_rejected: bool,
+    pub await_done: bool,
     pub child: Option<ObjId>,
     pub aggregate: Option<ObjId>,
     pub on_fulfilled: VmValue,
@@ -498,6 +510,11 @@ impl HeapObject {
                 if let Some(id) = timer.listener {
                     output.push(id);
                 }
+                timer
+                    .interval_pending
+                    .iter()
+                    .copied()
+                    .for_each(|value| push_value_child(output, value));
             }
             Self::Reaction(reaction) => {
                 if let Some(id) = reaction.child {

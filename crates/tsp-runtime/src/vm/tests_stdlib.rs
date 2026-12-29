@@ -95,7 +95,10 @@ fn date_and_encoding() {
     );
     let bytes = stdlib::encoding_builtin("TextEncoding.encode", &[s("hi")]);
     assert_eq!(
-        primitive::as_string_bytes(stdlib::encoding_builtin("TextEncoding.decode", &[bytes])),
+        primitive::as_string_bytes(super::async_rt::await_value(stdlib::encoding_builtin(
+            "TextEncoding.decode",
+            &[bytes],
+        ))),
         Some(b"hi".to_vec())
     );
 }

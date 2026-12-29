@@ -344,6 +344,14 @@ pub fn obj_new(meta: &VmClassMeta) -> VmValue {
     }))
 }
 
+pub(crate) fn plain_object() -> VmValue {
+    alloc_object(HeapObject::Object(VmObject {
+        meta_id: 0,
+        fields: Vec::new(),
+        bound_cache: Vec::new(),
+    }))
+}
+
 pub fn array_new(items: &[VmValue]) -> VmValue {
     let _roots = RootGuard::new_many(items);
     alloc_object(HeapObject::Array(VmArray {
@@ -674,9 +682,9 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
         HeapObject::Tuple(tuple) if name == "length" => VmValue::int(tuple.items.len() as i64),
         HeapObject::Map(map) if name == "size" => VmValue::int(map.size as i64),
         HeapObject::Set(set) if name == "size" => VmValue::int(set.size as i64),
-        HeapObject::Iterator(_) | HeapObject::Generator(_) | HeapObject::Promise(_) => {
-            bound_method(value, name)
-        }
+        HeapObject::Iterator(_) => bound_method(value, name),
+        HeapObject::Generator(_) => super::async_rt::generator_member_get(value, name),
+        HeapObject::Promise(_) => super::async_rt::promise_member_get(value, name),
         HeapObject::AbortController(controller) if name == "signal" => {
             VmValue::obj(controller.signal)
         }
@@ -686,6 +694,7 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
             _ => bound_method(value, name),
         },
         HeapObject::Timer(timer) if name == "active" => VmValue::bool(timer.active),
+        HeapObject::Timer(_) => super::async_rt::timer_member_get(value, name),
         HeapObject::RegExp(_) => super::regexp::regexp_member_get(value, name),
         HeapObject::Error(error) => match name {
             "name" => error.name,
@@ -1125,6 +1134,26 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
         HeapObject::Date(_) => super::stdlib::date_call_method(receiver, name, args),
         HeapObject::String(_) => super::stdlib::string_call_method(receiver, name, args),
         HeapObject::Error(_) => super::stdlib::error_call_method(receiver, name, args),
+        HeapObject::Promise(_) => super::async_rt::promise_call_method(receiver, name, args),
+        HeapObject::Generator(_) => super::async_rt::generator_call_method(receiver, name, args),
+        HeapObject::Timer(_) => super::async_rt::timer_call_method(receiver, name, args),
+        HeapObject::AbortController(_) => match name {
+            "abort" | "dispose" => {
+                super::async_rt::abort_controller_abort(
+                    receiver,
+                    args.first().copied().unwrap_or_else(VmValue::undefined),
+                );
+                VmValue::undefined()
+            }
+            _ => trap(&format!("AbortController method not found: {name}")),
+        },
+        HeapObject::AbortSignal(_) => {
+            super::async_rt::abort_signal_call_method(receiver, name, args)
+        }
+        HeapObject::AbortListener(_) if name == "dispose" => {
+            super::async_rt::abort_listener_dispose(receiver);
+            VmValue::undefined()
+        }
         _ if receiver.is_int() || receiver.is_float() || receiver.is_bool() => {
             super::stdlib::primitive_call_method(receiver, name, args)
         }

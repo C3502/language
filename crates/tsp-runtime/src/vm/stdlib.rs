@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::core::{date, encoding, float_fmt, int_fmt, math, parse, process, string, unicode};
 
 use super::abi::{VmObjKind, VmValue};
-use super::error::trap;
+use super::error::{self, trap};
 use super::heap::{HeapObject, RootGuard, VmDate};
 use super::{alloc_object, with_heap};
 
@@ -760,10 +760,13 @@ pub fn encoding_builtin(name: &str, args: &[VmValue]) -> VmValue {
             } else {
                 encoding::Base64Alphabet::Standard
             };
-            array_bytes(
-                &encoding::base64_decode(&text, alphabet)
-                    .unwrap_or_else(|_| trap("Base64.decode: invalid base64 text")),
-            )
+            match encoding::base64_decode(&text, alphabet) {
+                Ok(bytes) => super::async_rt::promise_resolved(array_bytes(&bytes)),
+                Err(_) => super::async_rt::promise_rejected(error::std_error_new(
+                    "Error",
+                    "Base64.decode: invalid base64 text",
+                )),
+            }
         }
         "TextEncoding.encode" => {
             let bytes = encoding::utf8_encode(&string_bytes(
@@ -774,13 +777,26 @@ pub fn encoding_builtin(name: &str, args: &[VmValue]) -> VmValue {
         }
         "TextEncoding.decode" => {
             let bytes = byte_values(args.first().copied().unwrap_or_else(VmValue::undefined));
-            super::primitive::str_from_bytes(
-                &encoding::utf8_decode(&bytes)
-                    .unwrap_or_else(|_| trap("TextEncoding.decode: invalid UTF-8")),
-            )
+            match encoding::utf8_decode(&bytes) {
+                Ok(text) => {
+                    super::async_rt::promise_resolved(super::primitive::str_from_bytes(&text))
+                }
+                Err(_) => super::async_rt::promise_rejected(error::std_error_new(
+                    "Error",
+                    "TextEncoding.decode: invalid UTF-8",
+                )),
+            }
         }
         _ => trap(&format!("unknown encoding builtin: {name}")),
     }
+}
+
+pub fn promise_builtin(name: &str, args: &[VmValue]) -> VmValue {
+    super::async_rt::promise_builtin(name, args)
+}
+
+pub fn timers_builtin(name: &str, args: &[VmValue]) -> VmValue {
+    super::async_rt::timers_builtin(name, args)
 }
 fn byte_values(value: VmValue) -> Vec<u8> {
     match super::object::object_snapshot(value) {

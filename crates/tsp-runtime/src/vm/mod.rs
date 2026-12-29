@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 pub mod abi;
 pub mod array;
+pub mod async_rt;
 pub mod collections;
 pub mod error;
 pub mod heap;
@@ -20,6 +21,8 @@ pub mod stdlib;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_async;
 #[cfg(test)]
 mod tests_collections;
 #[cfg(test)]
@@ -84,6 +87,10 @@ pub struct RuntimeState {
     pub(crate) enums: BTreeMap<u32, EnumMetaInfo>,
     pub(crate) functions: Vec<VmFn>,
     pub(crate) builtins: Vec<VmBuiltinFn>,
+    pub(crate) microtasks: Vec<ObjId>,
+    pub(crate) active_timers: Vec<ObjId>,
+    pub(crate) unhandled_rejections: Vec<ObjId>,
+    pub(crate) program_args: Vec<String>,
 }
 
 impl RuntimeState {
@@ -94,6 +101,10 @@ impl RuntimeState {
             enums: BTreeMap::new(),
             functions: Vec::new(),
             builtins: Vec::new(),
+            microtasks: Vec::new(),
+            active_timers: Vec::new(),
+            unhandled_rejections: Vec::new(),
+            program_args: Vec::new(),
         }
     }
 
@@ -135,10 +146,15 @@ impl RuntimeState {
     }
 
     pub(crate) fn static_roots(&self) -> Vec<VmValue> {
-        self.classes
+        let mut roots = self
+            .classes
             .values()
             .flat_map(|class| class.static_values.iter().copied())
-            .collect()
+            .collect::<Vec<_>>();
+        roots.extend(self.microtasks.iter().copied().map(VmValue::obj));
+        roots.extend(self.active_timers.iter().copied().map(VmValue::obj));
+        roots.extend(self.unhandled_rejections.iter().copied().map(VmValue::obj));
+        roots
     }
 
     pub(crate) fn alloc_object(&mut self, object: HeapObject) -> VmValue {
