@@ -85,14 +85,14 @@ as proof that a descendant or optional target shape works.
    corresponding test file. The generated inventory independently checks
    every factory, direct row and inherited row against the manifest.
 3. Update the implemented-member and overload signature tables in
-   `tools/extract_ast_contract.py`, then regenerate the manifest and dispatch
-   tables. The generator scaffolds missing node files without rewriting
+   `crates/xtask/src/ast_contract.rs`, then regenerate the manifest and
+   dispatch tables. The generator scaffolds missing node files without rewriting
    existing implementations or tests.
 
 ```sh
-python3 tools/extract_ast_contract.py
-python3 tools/generate_ast_nodes.py
-python3 tools/extract_ast_contract.py --check
-python3 tools/generate_ast_nodes.py --check
+cargo xtask extract-ast-contract
+cargo xtask generate-ast-nodes
+cargo xtask extract-ast-contract --check
+cargo xtask generate-ast-nodes --check
 cargo test -p tsp-macro --test ast_contract
 ```

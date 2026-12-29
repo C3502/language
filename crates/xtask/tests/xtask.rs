@@ -43,3 +43,18 @@ fn workflows_and_layout_pass() {
         );
     }
 }
+
+#[test]
+fn ast_contract_commands_pass() {
+    for args in [
+        &["extract-ast-contract", "--check"][..],
+        &["generate-ast-nodes", "--check"][..],
+    ] {
+        let out = xtask(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

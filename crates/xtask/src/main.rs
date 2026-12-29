@@ -1,3 +1,5 @@
+mod ast_contract;
+mod ast_nodes;
 mod release_contract;
 mod yaml;
 use serde_json::Value;
@@ -18,6 +20,12 @@ enum Command {
         json: bool,
     },
     VerifyReleaseContract,
+    ExtractAstContract {
+        check: bool,
+    },
+    GenerateAstNodes {
+        check: bool,
+    },
 }
 fn cli() -> Command {
     use clap::{Arg, ArgAction, Command as C};
@@ -47,6 +55,14 @@ fn cli() -> Command {
                 .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)),
         )
         .subcommand(C::new("verify-release-contract"))
+        .subcommand(
+            C::new("extract-ast-contract")
+                .arg(Arg::new("check").long("check").action(ArgAction::SetTrue)),
+        )
+        .subcommand(
+            C::new("generate-ast-nodes")
+                .arg(Arg::new("check").long("check").action(ArgAction::SetTrue)),
+        )
         .get_matches();
     match m.subcommand() {
         Some(("verify-versions", x)) => Command::VerifyVersions {
@@ -59,6 +75,12 @@ fn cli() -> Command {
             json: x.get_flag("json"),
         },
         Some(("verify-release-contract", _)) => Command::VerifyReleaseContract,
+        Some(("extract-ast-contract", x)) => Command::ExtractAstContract {
+            check: x.get_flag("check"),
+        },
+        Some(("generate-ast-nodes", x)) => Command::GenerateAstNodes {
+            check: x.get_flag("check"),
+        },
         _ => unreachable!(),
     }
 }
@@ -356,6 +378,8 @@ fn main() {
             json,
         } => layout(check_baseline, write_baseline, json),
         Command::VerifyReleaseContract => release_contract::verify(&root()),
+        Command::ExtractAstContract { check } => ast_contract::run(&root(), check),
+        Command::GenerateAstNodes { check } => ast_nodes::run(&root(), check),
     };
     if let Err(e) = result {
         eprintln!("{e}");
