@@ -1,3 +1,6 @@
+mod common;
+use common::compile_model_to_c;
+
 use tsp_diagnostics::Severity;
 use tsp_sema::SemanticModel;
 
@@ -20,7 +23,7 @@ function target(): Int { return 1 }
     let model = SemanticModel::analyze_file(path, source);
     assert!(!model.has_errors(), "{:#?}", model.diagnostics());
 
-    let output = tsp_backend_c::compile_model_to_c(&model);
+    let output = compile_model_to_c(&model);
     assert!(output.diagnostics.has_errors());
     let diagnostics = output.diagnostics.into_vec();
     let diagnostic = diagnostics

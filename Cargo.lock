@@ -216,8 +216,8 @@ dependencies = [
  "tsp-backend-c",
  "tsp-backend-js",
  "tsp-diagnostics",
+ "tsp-driver",
  "tsp-ir",
- "tsp-macro",
  "tsp-sema",
  "tsp-syntax",
 ]
@@ -225,6 +225,19 @@ dependencies = [
 [[package]]
 name = "tsp-diagnostics"
 version = "0.2.0"
+
+[[package]]
+name = "tsp-driver"
+version = "0.2.0"
+dependencies = [
+ "tsp-backend-c",
+ "tsp-backend-js",
+ "tsp-diagnostics",
+ "tsp-ir",
+ "tsp-macro",
+ "tsp-sema",
+ "tsp-syntax",
+]
 
 [[package]]
 name = "tsp-ir"

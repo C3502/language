@@ -478,3 +478,10 @@ function target(): Int { return 0 }
     assert_eq!(diagnostic.code.as_deref(), Some("SF"));
     assert_eq!(diagnostic.message, "/contract-source.tsp");
 }
+
+#[test]
+fn macro_pipeline_types_live_in_tsp_driver() {
+    let model = tsp_sema::SemanticModel::analyze_file("pipeline.tsp", "let value = 1;");
+    let expanded = tsp_macro::expand_model(&model);
+    assert_eq!(expanded.model.modules().len(), model.modules().len());
+}

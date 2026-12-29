@@ -14,8 +14,8 @@ use std::sync::{
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, SourceMap};
 use tsp_sema::SemanticModel;
 
-use crate::{expand_model, has_user_macros, ExpandedModel};
 use tsp_ir::{lower_program, CoreProgram};
+use tsp_macro::{expand_model, has_user_macros, ExpandedModel};
 
 /// A cooperative cancellation result from the front end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -6,6 +6,9 @@
 //! then both programs are executed and compared byte-for-byte on stdout and
 //! exit-code success/failure.
 
+mod common;
+use common::compile_model_to_c;
+
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::ffi::OsString;
@@ -17,7 +20,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tsp_backend_c::{compile_c_to_binary, compile_model_to_c, NativeOptions};
+use tsp_backend_c::{compile_c_to_binary, NativeOptions};
 use tsp_diagnostics::render_all;
 use tsp_sema::{
     ArchitectureTarget, CompilationTarget, EvaluationPhase, PlatformTarget, SemanticModel,

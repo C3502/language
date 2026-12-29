@@ -4,13 +4,16 @@
 //! system `clang` under `-Wall -Wextra -Werror -fsanitize=address,undefined`,
 //! and executed as a real native binary.
 
+mod common;
+use common::compile_model_to_c;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tsp_backend_c::{compile_c_to_binary, compile_model_to_c, NativeOptions};
+use tsp_backend_c::{compile_c_to_binary, NativeOptions};
 use tsp_diagnostics::render_all;
 use tsp_sema::SemanticModel;
 

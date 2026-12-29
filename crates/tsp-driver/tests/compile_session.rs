@@ -3,7 +3,7 @@ use std::sync::{
     Arc,
 };
 
-use tsp_macro::{CompileError, CompileSession};
+use tsp_driver::{CompileError, CompileSession};
 use tsp_sema::SemanticModel;
 
 #[test]

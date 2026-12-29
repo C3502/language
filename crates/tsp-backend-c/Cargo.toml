@@ -12,10 +12,10 @@ publish.workspace = true
 [dependencies]
 tsp-diagnostics = { workspace = true }
 tsp-ir = { workspace = true }
-tsp-macro = { workspace = true }
 tsp-sema = { workspace = true }
 
 [dev-dependencies]
+tsp-macro = { workspace = true }
 tsp-backend-js = { workspace = true }
 
 [lints]

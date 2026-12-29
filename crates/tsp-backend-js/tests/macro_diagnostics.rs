@@ -1,6 +1,9 @@
 use tsp_diagnostics::{render_all, Severity};
 use tsp_sema::SemanticModel;
 
+mod common;
+use common::compile_model_with_macros;
+
 #[test]
 fn macro_generated_errors_resolve_against_authored_sources() {
     let path = "/macro-generated-error.tsp";
@@ -20,7 +23,7 @@ function target(): Int { return 1 }
     let model = SemanticModel::analyze_file(path, source);
     assert!(!model.has_errors(), "{:#?}", model.diagnostics());
 
-    let output = tsp_backend_js::compile_model(&model);
+    let output = compile_model_with_macros(&model);
     assert!(output.diagnostics.has_errors());
     let diagnostics = output.diagnostics.into_vec();
     let diagnostic = diagnostics

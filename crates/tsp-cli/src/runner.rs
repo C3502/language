@@ -12,7 +12,7 @@ use std::{
 };
 use tsp_backend_c::NativeOptions;
 use tsp_diagnostics::render_all;
-use tsp_macro::{CompileError, CompileSession};
+use tsp_driver::{CompileError, CompileSession};
 
 /// Compiles `path` to a temporary `.mjs` file or native executable and runs
 /// it, inheriting stdio and forwarding the child exit status.
