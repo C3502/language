@@ -113,7 +113,7 @@ fn run_js_native_parity_with_env(
     label: &str,
     env: &[(&str, Option<&OsStr>)],
 ) -> ProgramOutput {
-    if !tsp_ir::has_user_macros(model) {
+    if !tsp_macro::has_user_macros(model) {
         assert!(
             !model.has_errors(),
             "semantic errors for {label}:\n{}",
@@ -2111,7 +2111,7 @@ function result(): Int { return seedValue() }
 Console.info(result().toString())
 "#;
     let model = SemanticModel::analyze_file("main.tsp", source);
-    let expanded = tsp_ir::expand_model(&model);
+    let expanded = tsp_macro::expand_model(&model);
     assert!(!expanded.has_errors(), "{:#?}", expanded.all_diagnostics());
     let program = tsp_ir::lower_program(&expanded.model);
     for name in ["compileTimeOnly", "$arrow"] {
@@ -2123,14 +2123,14 @@ Console.info(result().toString())
             "{name} must be marked compile-time only"
         );
     }
-    let evaluated = tsp_ir::eval_named(
+    let evaluated = tsp_macro::eval_named(
         &program,
         "result",
         vec![],
-        tsp_ir::EvalCapabilities::macro_runtime(),
+        tsp_macro::EvalCapabilities::macro_runtime(),
     )
     .unwrap();
-    assert_eq!(evaluated, tsp_ir::RuntimeValue::Int(42));
+    assert_eq!(evaluated, tsp_macro::RuntimeValue::Int(42));
 
     let js = tsp_backend_js::compile_model(&model);
     let native = compile_model_to_c(&model);
@@ -5071,7 +5071,7 @@ Console.info((1.0 / sumPrecise(empty)).toString())
 fn round7_namespace_live_bindings_parity() {
     let source = concat!(
         "import { Console } from \"std/process\";\n",
-        include_str!("../../tsp-ir/tests/fixtures/round7/namespaces.tsp"),
+        include_str!("../../tsp-macro/tests/fixtures/round7/namespaces.tsp"),
         "\nConsole.info(main().toString());"
     );
     assert_eq!(parity_stdout(source, "round7-namespace"), "219\n");
@@ -5081,7 +5081,7 @@ fn round7_namespace_live_bindings_parity() {
 fn round7_imported_namespace_live_bindings_parity() {
     let source = concat!(
         "import { Console } from \"std/process\";\n",
-        include_str!("../../tsp-ir/tests/fixtures/round7/imported.tsp"),
+        include_str!("../../tsp-macro/tests/fixtures/round7/imported.tsp"),
         "\nConsole.info(main().toString());"
     );
     assert_eq!(
@@ -5090,7 +5090,7 @@ fn round7_imported_namespace_live_bindings_parity() {
                 ("main.tsp", source),
                 (
                     "exported.tsp",
-                    include_str!("../../tsp-ir/tests/fixtures/round7/exported.tsp")
+                    include_str!("../../tsp-macro/tests/fixtures/round7/exported.tsp")
                 )
             ],
             "main.tsp"
@@ -5103,7 +5103,7 @@ fn round7_imported_namespace_live_bindings_parity() {
 fn round7_first_class_overloads_parity() {
     let source = concat!(
         "import { Console } from \"std/process\";\n",
-        include_str!("../../tsp-ir/tests/fixtures/round7/overloads.tsp"),
+        include_str!("../../tsp-macro/tests/fixtures/round7/overloads.tsp"),
         "\nConsole.info(main());"
     );
     assert_eq!(
@@ -5116,7 +5116,7 @@ fn round7_first_class_overloads_parity() {
 fn round7_arrows_defaults_and_receiver_capture_parity() {
     let source = concat!(
         "import { Console } from \"std/process\";\n",
-        include_str!("../../tsp-ir/tests/fixtures/round7/arrows.tsp"),
+        include_str!("../../tsp-macro/tests/fixtures/round7/arrows.tsp"),
         "\nasync function print(): void { Console.info(await main()); }\nprint();"
     );
     assert_eq!(
@@ -5642,7 +5642,7 @@ await main()
 fn widened_constructor_value_parity() {
     let source = format!(
         "import {{ Console }} from \"std/process\"\n{}\nConsole.info(main())",
-        include_str!("../../tsp-ir/tests/fixtures/round8/construct-values.tsp")
+        include_str!("../../tsp-macro/tests/fixtures/round8/construct-values.tsp")
     );
     assert_eq!(
         parity_stdout(&source, "widened-construction"),

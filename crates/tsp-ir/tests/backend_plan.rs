@@ -1,8 +1,3 @@
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
-
 use tsp_diagnostics::{DiagnosticBag, SourceId, Span};
 use tsp_ir::{
     expr_contains_await, ClassId, CoreCapture, CoreClass, CoreConst, CoreExpr, CoreExprKind,
@@ -10,7 +5,7 @@ use tsp_ir::{
     GlobalId, LocalId, ModuleInitItem, StaticInitItem,
 };
 use tsp_sema::ty::TypeId;
-use tsp_sema::{ModuleId, SemanticModel, SymbolId};
+use tsp_sema::{ModuleId, SymbolId};
 
 fn span(start: u32) -> Span {
     Span::new(SourceId(0), start, start.saturating_add(1))
@@ -394,27 +389,4 @@ fn function_facts_cover_locals_mutable_captures_assignments_features_and_fields(
         },
         8,
     )));
-}
-
-#[test]
-fn compile_session_caches_preparation_and_honors_interrupts() {
-    let model = SemanticModel::analyze_file("pipeline.tsp", "let value = 1;");
-    let mut session = tsp_ir::CompileSession::new(&model);
-    let first = session
-        .prepare_for_codegen()
-        .expect("first preparation should succeed") as *const _;
-    let second = session
-        .prepare_for_codegen()
-        .expect("second preparation should use the cache") as *const _;
-    assert_eq!(first, second);
-    let compiled = session.compile().expect("lowering should succeed");
-    assert!(!compiled.has_errors());
-
-    let interrupt = Arc::new(AtomicBool::new(true));
-    let mut interrupted = tsp_ir::CompileSession::with_interrupt(&model, Some(&interrupt));
-    assert!(matches!(
-        interrupted.prepare_for_codegen(),
-        Err(tsp_ir::CompileError::Interrupted)
-    ));
-    assert!(interrupt.load(Ordering::SeqCst));
 }

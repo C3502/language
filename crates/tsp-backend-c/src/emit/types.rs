@@ -382,7 +382,7 @@ mod tests {
     fn overloaded_virtual_slots_run_identically_in_native_and_js() {
         let model = tsp_sema::SemanticModel::analyze_file(
             "<overloaded-methods>",
-            include_str!("../../../tsp-ir/tests/fixtures/method_overload_slots.tsp"),
+            include_str!("../../../tsp-macro/tests/fixtures/method_overload_slots.tsp"),
         );
         assert!(
             !model.has_errors(),

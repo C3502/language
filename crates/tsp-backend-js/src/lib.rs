@@ -9,7 +9,8 @@ mod emit;
 mod runtime;
 
 use tsp_diagnostics::DiagnosticBag;
-use tsp_ir::{CompileError, CompileSession, CoreProgram, PreparedModel};
+use tsp_ir::CoreProgram;
+use tsp_macro::{CompileError, CompileSession, PreparedModel};
 use tsp_sema::SemanticModel;
 
 /// Result of compiling a TSP program to JavaScript.
@@ -45,7 +46,7 @@ pub fn compile_model(model: &SemanticModel) -> JsEmitOutput {
     compile_session(CompileSession::new(model))
 }
 
-/// Emits JavaScript from a model prepared by [`tsp_ir::CompileSession`].
+/// Emits JavaScript from a model prepared by [`tsp_macro::CompileSession`].
 ///
 /// Taking ownership makes it possible for a CLI or another front end to
 /// inspect expansion diagnostics and then hand the exact same snapshot to

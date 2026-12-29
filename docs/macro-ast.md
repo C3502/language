@@ -24,11 +24,11 @@ macro inspect(fn: FunctionDeclaration): Node {
 
 | Location | Responsibility |
 | --- | --- |
-| `crates/tsp-ir/src/macro_ast/core.rs` | Shared `AstNode` and handle, source positions, cloning, rendering, and checked member dispatch. Parser-only state is not stored as dynamic properties. |
-| `crates/tsp-ir/src/macro_ast/{kind,dispatch,member_contract}.rs` | Generated runtime kinds, operation dispatch, and declared member shapes. |
-| `crates/tsp-ir/src/macro_ast/nodes/*.rs` | One operation file per non-readonly interface: declarations, statements, expressions, type nodes, patterns, class/interface members, and support and semantic types. |
-| `crates/tsp-ir/tests/ast_contract/nodes/*.rs` | Matching per-interface tests, run by `tests/ast_contract.rs`. |
-| `crates/tsp-ir/src/expand/{ast_bridge,hygiene,rewrite}.rs` | Convert parser targets, apply quote hygiene, and reparse the result with source provenance. The body of a quote is still represented as source text with separate origin ranges, not structured AST child slots. |
+| `crates/tsp-macro/src/macro_ast/core.rs` | Shared `AstNode` and handle, source positions, cloning, rendering, and checked member dispatch. Parser-only state is not stored as dynamic properties. |
+| `crates/tsp-macro/src/macro_ast/{kind,dispatch,member_contract}.rs` | Generated runtime kinds, operation dispatch, and declared member shapes. |
+| `crates/tsp-macro/src/macro_ast/nodes/*.rs` | One operation file per non-readonly interface: declarations, statements, expressions, type nodes, patterns, class/interface members, and support and semantic types. |
+| `crates/tsp-macro/tests/ast_contract/nodes/*.rs` | Matching per-interface tests, run by `tests/ast_contract.rs`. |
+| `crates/tsp-macro/src/expand/{ast_bridge,hygiene,rewrite}.rs` | Convert parser targets, apply quote hygiene, and reparse the result with source provenance. The body of a quote is still represented as source text with separate origin ranges, not structured AST child slots. |
 
 The 130 runtime-kind files include abstract interfaces (for example, `Node`
 and `Statement`) and non-syntax values (for example, `Diagnostic` and `Type`).
@@ -48,7 +48,7 @@ source origins independently of the text returned by `toString()`.
 
 ## Contract coverage
 
-The [contract manifest](../crates/tsp-ir/src/macro_ast/contract_manifest.json)
+The [contract manifest](../crates/tsp-macro/src/macro_ast/contract_manifest.json)
 lists all interfaces, direct and inherited signatures, factories, enums and
 the free function, with per-operation status. Inherited rows repeat the API
 for each descendant; the following counts are rows, not unique operations.
@@ -94,5 +94,5 @@ python3 tools/extract_ast_contract.py
 python3 tools/generate_ast_nodes.py
 python3 tools/extract_ast_contract.py --check
 python3 tools/generate_ast_nodes.py --check
-cargo test -p tsp-ir --test ast_contract
+cargo test -p tsp-macro --test ast_contract
 ```

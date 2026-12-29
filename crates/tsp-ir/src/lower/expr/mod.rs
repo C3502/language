@@ -214,9 +214,9 @@ impl Lowerer<'_> {
                     args.push(CoreExpr {
                         kind: CoreExprKind::Const(CoreConst::String(format!(
                             "{}{}{}",
-                            crate::macro_ast::RAW_START,
+                            crate::ir::RAW_START,
                             raw,
-                            crate::macro_ast::RAW_END
+                            crate::ir::RAW_END
                         ))),
                         ty: string_ty,
                         span: *raw_span,

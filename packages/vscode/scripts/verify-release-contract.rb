@@ -176,7 +176,7 @@ end
 
 rust_test_commands = job_commands(rust_test_job)
 expected_rust_test =
-  'cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-lsp ' \
+  'cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-macro -p tsp-lsp ' \
   '--all-targets --no-fail-fast'
 unless rust_test_commands.include?(expected_rust_test)
   error("rust-test must run #{expected_rust_test}")
@@ -197,8 +197,8 @@ else
 end
 
 rust_perf_commands = job_commands(rust_perf_job)
-unless rust_perf_commands.include?('cargo test --release --test perf_regression -- --nocapture')
-  error('rust-perf must run cargo test --release --test perf_regression -- --nocapture')
+unless rust_perf_commands.include?('cargo test -p tsp-macro --release --test perf_regression -- --nocapture')
+  error('rust-perf must run cargo test -p tsp-macro --release --test perf_regression -- --nocapture')
 end
 
 backends_entries = backends_job.dig('strategy', 'matrix', 'include') || []
@@ -231,6 +231,7 @@ end
   crates/tsp-syntax/Cargo.toml
   crates/tsp-sema/Cargo.toml
   crates/tsp-ir/Cargo.toml
+  crates/tsp-macro/Cargo.toml
   crates/tsp-backend-js/Cargo.toml
   crates/tsp-backend-c/Cargo.toml
   crates/tsp-lsp/Cargo.toml

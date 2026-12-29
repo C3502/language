@@ -15,7 +15,7 @@ use std::{
 };
 use tsp_backend_c::NativeOptions;
 use tsp_diagnostics::{render_all, SourceMap};
-use tsp_ir::{CompileError, CompileSession, PreparedModel};
+use tsp_macro::{CompileError, CompileSession, PreparedModel};
 
 pub(crate) fn lex_file(path: &Path) -> ExitCode {
     let text = match fs::read_to_string(path) {

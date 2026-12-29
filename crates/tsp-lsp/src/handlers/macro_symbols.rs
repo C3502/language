@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 use tsp_diagnostics::{SourceId, Span};
-use tsp_ir::ExpandedModel;
+use tsp_macro::ExpandedModel;
 use tsp_sema::{ModuleId, SemanticModel, SymbolId, SymbolKind};
 
 use crate::handlers::members::is_word_byte;

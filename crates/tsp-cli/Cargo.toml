@@ -20,6 +20,7 @@ tsp-backend-c = { workspace = true }
 tsp-backend-js = { workspace = true }
 tsp-diagnostics = { workspace = true }
 tsp-ir = { workspace = true }
+tsp-macro = { workspace = true }
 tsp-sema = { workspace = true }
 tsp-syntax = { workspace = true }
 

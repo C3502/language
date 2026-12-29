@@ -1,12 +1,12 @@
 # TSP Native 后端架构规划（`tsp-backend-c`）
 
 > 本文定义 TSP 原生后端（CLI 入口：`--target native`）的目标架构、运行时契约与分阶段验收门禁。
-> 与 [`compiler-architecture.md`](compiler-architecture.md) 保持完全一致：后端只消费 `tsp_ir::CoreProgram`，绝不回查 AST，绝不重复实现语言去糖。
+> 与 [`compiler-architecture.md`](compiler-architecture.md) 保持完全一致：后端只消费 `tsp_ir::CoreProgram`，编译期宏通过 `tsp_macro` 统一准备，绝不回查 AST，绝不重复实现语言去糖。
 
 ## 1. 选型结论：Core IR → 可读 C11 Target
 
 - **可读可调试**：支持 `tsp build <file> --target native --emit-c` 直接输出整洁缩进的 C11 代码；调试阶段直接打开 `clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined` 捕获越界、悬空指针与未定义行为。
-- **零重型 Rust 依赖**：`crates/tsp-backend-c` 只依赖 `tsp-diagnostics`、`tsp-ir`、`tsp-sema`；目标平台代码生成与 `-O2` 优化全部交由系统 `cc`/`clang`。
+- **零重型 Rust 依赖**：`crates/tsp-backend-c` 的发射器只消费 `tsp-diagnostics`、`tsp-ir`、`tsp-sema`；外层编译入口额外依赖 `tsp-macro` 统一处理编译期宏。目标平台代码生成与 `-O2` 优化全部交由系统 `cc`/`clang`。
 - **不锁死未来**：由于所有语言糖均在 `tsp-ir` 去糖完毕，未来如需增加 `tsp-backend-cranelift`（零外部 C 编译器分发或 JIT），可与 `tsp-backend-c` 并行共存而无需修改前端与 IR。
 
 ## 2. 核心运行时设计
@@ -53,7 +53,7 @@ typedef struct {
 
 ```text
 crates/tsp-backend-c/
-├── Cargo.toml                 # 仅依赖 tsp-diagnostics, tsp-ir, tsp-sema
+├── Cargo.toml                 # 依赖 tsp-diagnostics, tsp-ir, tsp-macro, tsp-sema
 ├── src/
 │   ├── lib.rs                 # emit_c / compile_native / NativeOptions
 │   ├── driver.rs              # 调用系统 cc/clang 编译链接，自动探测 bdw-gc，支持 --emit-c / -O2 / ASan

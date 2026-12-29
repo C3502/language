@@ -1,21 +1,21 @@
 {
   "schema_version": 1,
-  "source_revision": "6a186bda2739553093734e8c6f0ea83238d3842f",
+  "source_revision": "9a86f6064d7fc7e256dd8195d4b30ff65b24c25b",
   "metrics": {
-    "test_functions": 1185,
+    "test_functions": 1204,
     "ignored_tests": 0,
-    "test_files": 249,
-    "external_test_files": 204,
-    "inline_test_files": 45,
-    "test_source_lines": 73215,
+    "test_files": 253,
+    "external_test_files": 207,
+    "inline_test_files": 46,
+    "test_source_lines": 75565,
     "max_test_file_lines": 5887,
     "max_test_file": "crates/tsp-backend-c/tests/parity_js_native.rs",
     "historical_files": [
-      "crates/tsp-ir/tests/round2_fixes.rs",
-      "crates/tsp-ir/tests/round5_remediation.rs",
-      "crates/tsp-ir/tests/round7_track1.rs",
-      "crates/tsp-ir/tests/round8_wave1.rs",
-      "crates/tsp-ir/tests/wave2b_macros.rs",
+      "crates/tsp-macro/tests/round2_fixes.rs",
+      "crates/tsp-macro/tests/round5_remediation.rs",
+      "crates/tsp-macro/tests/round7_track1.rs",
+      "crates/tsp-macro/tests/round8_wave1.rs",
+      "crates/tsp-macro/tests/wave2b_macros.rs",
       "crates/tsp-sema/tests/round5_remediation.rs",
       "crates/tsp-sema/tests/round7_track1.rs",
       "crates/tsp-sema/tests/round9_track1.rs"
@@ -23,12 +23,12 @@
   },
   "packages": {
     "tsp-backend-c": {
-      "test_functions": 161,
+      "test_functions": 162,
       "ignored_tests": 0,
       "test_files": 8,
       "external_test_files": 4,
       "inline_test_files": 4,
-      "test_source_lines": 10370,
+      "test_source_lines": 10410,
       "max_test_file_lines": 5887,
       "historical_files": [],
       "test_targets": [
@@ -54,12 +54,12 @@
       ]
     },
     "tsp-cli": {
-      "test_functions": 13,
+      "test_functions": 15,
       "ignored_tests": 0,
-      "test_files": 1,
+      "test_files": 2,
       "external_test_files": 1,
-      "inline_test_files": 0,
-      "test_source_lines": 987,
+      "inline_test_files": 1,
+      "test_source_lines": 1565,
       "max_test_file_lines": 987,
       "historical_files": [],
       "test_targets": [
@@ -78,36 +78,16 @@
       "test_targets": []
     },
     "tsp-ir": {
-      "test_functions": 432,
+      "test_functions": 4,
       "ignored_tests": 0,
-      "test_files": 150,
-      "external_test_files": 147,
-      "inline_test_files": 3,
-      "test_source_lines": 26331,
-      "max_test_file_lines": 1706,
-      "historical_files": [
-        "tests/round2_fixes.rs",
-        "tests/round5_remediation.rs",
-        "tests/round7_track1.rs",
-        "tests/round8_wave1.rs",
-        "tests/wave2b_macros.rs"
-      ],
+      "test_files": 1,
+      "external_test_files": 1,
+      "inline_test_files": 0,
+      "test_source_lines": 392,
+      "max_test_file_lines": 392,
+      "historical_files": [],
       "test_targets": [
-        "tests/ast_contract.rs",
-        "tests/eval_reference_and_builtins.rs",
-        "tests/ir_and_eval.rs",
-        "tests/macro_expansion.rs",
-        "tests/macro_targets_and_hygiene.rs",
-        "tests/macro_wave14.rs",
-        "tests/macro_wave16.rs",
-        "tests/macro_wave17.rs",
-        "tests/macro_wave18.rs",
-        "tests/perf_regression.rs",
-        "tests/round2_fixes.rs",
-        "tests/round5_remediation.rs",
-        "tests/round7_track1.rs",
-        "tests/round8_wave1.rs",
-        "tests/wave2b_macros.rs"
+        "tests/backend_plan.rs"
       ]
     },
     "tsp-lsp": {
@@ -116,7 +96,7 @@
       "test_files": 21,
       "external_test_files": 11,
       "inline_test_files": 10,
-      "test_source_lines": 14607,
+      "test_source_lines": 14740,
       "max_test_file_lines": 2257,
       "historical_files": [],
       "test_targets": [
@@ -132,14 +112,49 @@
         "tests/perf_regression.rs"
       ]
     },
+    "tsp-macro": {
+      "test_functions": 437,
+      "ignored_tests": 0,
+      "test_files": 152,
+      "external_test_files": 149,
+      "inline_test_files": 3,
+      "test_source_lines": 27081,
+      "max_test_file_lines": 1706,
+      "historical_files": [
+        "tests/round2_fixes.rs",
+        "tests/round5_remediation.rs",
+        "tests/round7_track1.rs",
+        "tests/round8_wave1.rs",
+        "tests/wave2b_macros.rs"
+      ],
+      "test_targets": [
+        "tests/ast_contract.rs",
+        "tests/compile_session.rs",
+        "tests/eval_reference_and_builtins.rs",
+        "tests/ir_and_eval.rs",
+        "tests/macro_ast_roundtrip.rs",
+        "tests/macro_expansion.rs",
+        "tests/macro_targets_and_hygiene.rs",
+        "tests/macro_wave14.rs",
+        "tests/macro_wave16.rs",
+        "tests/macro_wave17.rs",
+        "tests/macro_wave18.rs",
+        "tests/perf_regression.rs",
+        "tests/round2_fixes.rs",
+        "tests/round5_remediation.rs",
+        "tests/round7_track1.rs",
+        "tests/round8_wave1.rs",
+        "tests/wave2b_macros.rs"
+      ]
+    },
     "tsp-runtime": {
-      "test_functions": 61,
+      "test_functions": 65,
       "ignored_tests": 0,
       "test_files": 22,
       "external_test_files": 1,
       "inline_test_files": 21,
-      "test_source_lines": 4341,
-      "max_test_file_lines": 467,
+      "test_source_lines": 4725,
+      "max_test_file_lines": 517,
       "historical_files": [],
       "test_targets": [
         "tests/hardening.rs"
@@ -173,12 +188,12 @@
       ]
     },
     "tsp-syntax": {
-      "test_functions": 80,
+      "test_functions": 83,
       "ignored_tests": 0,
       "test_files": 16,
       "external_test_files": 15,
       "inline_test_files": 1,
-      "test_source_lines": 4463,
+      "test_source_lines": 4536,
       "max_test_file_lines": 1059,
       "historical_files": [],
       "test_targets": [

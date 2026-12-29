@@ -1,0 +1,23 @@
+[package]
+name = "tsp-macro"
+
+version.workspace = true
+
+edition.workspace = true
+
+rust-version.workspace = true
+
+publish.workspace = true
+
+[dependencies]
+tsp-diagnostics = { workspace = true }
+tsp-syntax = { workspace = true }
+tsp-sema = { workspace = true }
+tsp-ir = { workspace = true }
+tsp-runtime = { path = "../tsp-runtime" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true }

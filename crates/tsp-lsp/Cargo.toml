@@ -20,7 +20,7 @@ path = "src/bin/tsp-lsp.rs"
 [dependencies]
 serde_json = { workspace = true }
 tsp-diagnostics = { workspace = true }
-tsp-ir = { workspace = true }
+tsp-macro = { workspace = true }
 tsp-sema = { workspace = true }
 tsp-syntax = { workspace = true }
 

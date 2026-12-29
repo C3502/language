@@ -386,7 +386,8 @@ CI 产物：它按精确提交 SHA 选择成功的 `CI.yml` 运行（`push` 到 
 - `crates/tsp-syntax`：词法分析器、token、AST、解析器与解析期本地校验。
 - `crates/tsp-sema`：符号表、名称解析、类型系统与类型检查、标准库身份表、模块图、
   目标筛选以及引用/符号查询。
-- `crates/tsp-ir`：Core IR、宏展开与编译期求值、降级与可读打印。
+- `crates/tsp-ir`：纯 Core IR、统一降级与可读打印。
+- `crates/tsp-macro`：宏 AST 契约、编译期求值、宏展开与编译流水线。
 - `crates/tsp-backend-js`：消费脱糖后的 Core IR，输出可运行的 Node.js ES module。
 - `crates/tsp-backend-c`：消费 Core IR，输出 C11 源码并驱动原生编译。
 - `crates/tsp-lsp`：LSP 协议 framing、UTF-16 位置转换、工作区缓存、请求处理器、
@@ -404,10 +405,11 @@ CI 产物：它按精确提交 SHA 选择成功的 `CI.yml` 运行（`push` 到 
 - `crates/tsp-sema/tests`：`name_resolution.rs`、`type_check.rs`、`type_system.rs`、
   `flow_and_model.rs`、`symbol_at_queries.rs`、`target_filtering.rs` 与
   `perf_regression.rs` 覆盖名称解析、类型检查、控制流建模、目标筛选与符号查询。
-- `crates/tsp-ir/tests`：`ir_and_eval.rs`、`macro_expansion.rs`、
+- `crates/tsp-ir/tests`：`backend_plan.rs` 覆盖纯 Core IR 后端计划与 lowering 边界。
+- `crates/tsp-macro/tests`：`ir_and_eval.rs`、`macro_expansion.rs`、
   `macro_targets_and_hygiene.rs`、`eval_reference_and_builtins.rs` 与
-  `perf_regression.rs` 覆盖 Core IR、宏展开、编译期求值与卫生性。
-  `ast_contract.rs` 与 `ast_contract/nodes/` 覆盖逐节点的 `std/ast` 契约；
+  `perf_regression.rs` 覆盖宏展开、编译期求值、Core IR 集成与卫生性；
+  `ast_contract.rs` 与 `ast_contract/nodes/` 覆盖逐节点的 `std/ast` 契约。
   实现布局与覆盖清单见 [Macro AST runtime](docs/macro-ast.md)。
 - `crates/tsp-backend-c/tests/parity_js_native.rs` 与 `e2e_native.rs` 覆盖 JS/C11
   差分一致性与原生端到端执行；`crates/tsp-backend-js/tests/e2e_node.rs` 覆盖

@@ -2,7 +2,7 @@
 //!
 //! Input: values produced by the single lowering pass (`crate::lower`).
 //! Output: an immutable [`CoreProgram`] consumed by every backend and by the
-//! unified evaluator in `crate::eval`.
+//! compile-time evaluator in the separate `tsp-macro` crate.
 //!
 //! The IR deliberately contains no surface-only constructs: `using`,
 //! `for...of`, `match`, `do...while`, compound assignment, template literals,
@@ -75,7 +75,15 @@ pub const PROMISE_SETTLED_RESULT_ENUM: EnumId = EnumId(u32::MAX - 7);
 /// Synthetic enum identity for `SettleMode`.
 pub const SETTLE_MODE_ENUM: EnumId = EnumId(u32::MAX - 8);
 
-/// A complete lowered program ready for any backend or the evaluator.
+/// Internal sentinel used to carry a raw macro quote argument through Core IR.
+#[doc(hidden)]
+pub const RAW_START: char = '\u{E000}';
+
+/// Internal sentinel used to terminate a raw macro quote argument in Core IR.
+#[doc(hidden)]
+pub const RAW_END: char = '\u{E001}';
+
+/// A complete lowered program ready for any backend or the compile-time evaluator.
 #[derive(Clone, Debug)]
 pub struct CoreProgram {
     /// Module that owns program entry semantics.

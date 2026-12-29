@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tsp_diagnostics::SourceId;
-use tsp_ir::ExpandedModel;
+use tsp_macro::ExpandedModel;
 use tsp_sema::{ModuleId, ResolvedCall, SemanticModel};
 use tsp_syntax::ast::{Expr, ExprKind};
 

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use tsp_ir::ExpandedModel;
+use tsp_macro::ExpandedModel;
 use tsp_sema::SemanticModel;
 
 use crate::handlers::ast_index::ModuleIndex;

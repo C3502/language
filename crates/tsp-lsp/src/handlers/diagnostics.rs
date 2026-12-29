@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tsp_diagnostics::{Diagnostic, Severity, SourceId, Span};
-use tsp_ir::{map_expanded_offset, ExpandedModel, ExpansionSpanMapping};
+use tsp_macro::{map_expanded_offset, ExpandedModel, ExpansionSpanMapping};
 use tsp_sema::SemanticModel;
 
 use crate::position::{LineIndex, Position, Range};

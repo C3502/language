@@ -230,7 +230,7 @@ jobs:
         run: python3 tools/check_rust_test_layout.py --check-baseline docs/rust-test-baseline.json
 
       - name: Test Rust core and LSP
-        run: cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-lsp --all-targets --no-fail-fast
+        run: cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-macro -p tsp-lsp --all-targets --no-fail-fast
 
   rust-coverage:
     name: Rust coverage
@@ -297,7 +297,7 @@ jobs:
           prefix-key: rust-perf
 
       - name: Run performance regression tests
-        run: cargo test --release --test perf_regression -- --nocapture
+        run: cargo test -p tsp-macro --release --test perf_regression -- --nocapture
 
   msrv:
     name: Rust 1.95 MSRV

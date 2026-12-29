@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tsp_ir::ExpandedModel;
+use tsp_macro::ExpandedModel;
 use tsp_sema::ty::{LiteralTypeValue, Type, TypeId};
 use tsp_sema::{ModuleId, SemanticModel};
 use tsp_syntax::ast::{BindingPattern, ExprKind, VariableKind};

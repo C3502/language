@@ -8,8 +8,8 @@ use std::ops::Range as ByteRange;
 use std::sync::{Arc, OnceLock};
 
 use tsp_diagnostics::Span;
-use tsp_ir::expand::ExpansionQuoteMapping;
-use tsp_ir::{ExpandedModel, ExpansionSpanMapping};
+use tsp_macro::expand::ExpansionQuoteMapping;
+use tsp_macro::{ExpandedModel, ExpansionSpanMapping};
 use tsp_sema::{LoadedModule, SemanticModel, SymbolId};
 use tsp_syntax::ast::QuotePart;
 

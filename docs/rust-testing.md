@@ -44,7 +44,7 @@ crates/<crate>/tests/<capability>/*.rs
 
 ### Contract tests
 
-契约测试单独标记。`tsp-ir` 的 `ast_contract` 由生成器维护，生成的逐节点文件不与普通
+契约测试单独标记。`tsp-macro` 的 `ast_contract` 由生成器维护，生成的逐节点文件不与普通
 人工测试合并，也不使用普通文件长度作为质量判断。
 
 ### E2E / protocol / backend tests

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use tsp_ir::ExpandedModel;
+use tsp_macro::ExpandedModel;
 use tsp_sema::{CompilationTarget, SemanticModel};
 
 use crate::handlers::ast_index::ModuleIndexCache;
@@ -402,8 +402,8 @@ impl Workspace {
         }
         if !self.expanded.contains_key(&path) {
             let compiler = self.models.get(&path)?;
-            let expanded = tsp_ir::has_user_macros(&compiler.model)
-                .then(|| tsp_ir::expand_model(&compiler.model));
+            let expanded = tsp_macro::has_user_macros(&compiler.model)
+                .then(|| tsp_macro::expand_model(&compiler.model));
             // A rewrite can remove imports. The evaluation that performed
             // it still depended on the original graph as well as the final one.
             let mut deps = compiler.deps.clone();

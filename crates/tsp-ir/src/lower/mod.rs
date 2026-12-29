@@ -215,6 +215,25 @@ pub fn lower_program(model: &SemanticModel) -> CoreProgram {
     lowerer.program
 }
 
+/// Lowers standalone expressions using the same expansion-only lowering state
+/// as the macro evaluator.
+///
+/// This narrow bridge keeps [`Lowerer`] private to the IR crate while allowing
+/// the macro crate to prepare annotation arguments without duplicating
+/// lowering semantics.
+#[doc(hidden)]
+pub fn lower_standalone_exprs(
+    model: &SemanticModel,
+    expressions: &[(ModuleId, &Expr)],
+) -> (CoreProgram, Vec<CoreExpr>) {
+    let mut lowerer = Lowerer::for_expansion(model);
+    let lowered = expressions
+        .iter()
+        .map(|(module, expr)| lowerer.lower_standalone_expr(*module, expr))
+        .collect();
+    (lowerer.into_program(), lowered)
+}
+
 impl<'a> Lowerer<'a> {
     pub(crate) fn new(model: &'a SemanticModel) -> Self {
         let graph = model.modules();

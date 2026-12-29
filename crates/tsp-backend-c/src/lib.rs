@@ -1,7 +1,9 @@
 //! C11 native backend for TSP.
 //!
-//! Consumes only [`tsp_ir::CoreProgram`] and emits clean, human-readable C11
-//! paired with a modular C11 runtime compiled by the host C compiler (`cc`/`clang`).
+//! The emitter consumes only [`tsp_ir::CoreProgram`] and emits clean,
+//! human-readable C11 paired with a modular C11 runtime compiled by the host C
+//! compiler (`cc`/`clang`). Model entry points use `tsp-macro` to prepare
+//! compile-time expansion before lowering to that Core IR.
 
 mod driver;
 mod emit;
@@ -12,7 +14,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use tsp_diagnostics::{render_all, DiagnosticBag};
-use tsp_ir::{CompileError, CompileSession, CoreProgram};
+use tsp_ir::CoreProgram;
+use tsp_macro::{CompileError, CompileSession};
 use tsp_sema::SemanticModel;
 
 pub use driver::compile_c_to_binary;
@@ -125,7 +128,7 @@ pub fn compile_source_to_binary(
     options: &NativeOptions,
 ) -> Result<(), String> {
     let model = SemanticModel::analyze_file("<native>", source);
-    if !tsp_ir::has_user_macros(&model) && model.has_errors() {
+    if !tsp_macro::has_user_macros(&model) && model.has_errors() {
         return Err(render_all(&model.diagnostics(), model.sources()));
     }
     compile_model_to_binary(&model, output_bin, options)

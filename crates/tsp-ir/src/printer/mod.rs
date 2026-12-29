@@ -7,12 +7,14 @@ use std::fmt::Write;
 
 use tsp_sema::ty::TypeId;
 
-use crate::eval::value::format_float;
+mod float;
+
 use crate::ir::{
     CoreBinaryOp, CoreClass, CoreConst, CoreEnum, CoreExpr, CoreExprKind, CoreFunction, CoreGlobal,
     CoreProgram, CoreUnaryOp, RuntimeTypeDesc,
 };
 use expr::format_const;
+use float::format_float;
 use stmts::format_stmts;
 
 /// Formats a whole Core IR program as readable, indented text.

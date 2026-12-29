@@ -193,6 +193,7 @@ dependencies = [
  "tsp-backend-js",
  "tsp-diagnostics",
  "tsp-ir",
+ "tsp-macro",
  "tsp-sema",
 ]
 
@@ -202,6 +203,7 @@ version = "0.2.0"
 dependencies = [
  "tsp-diagnostics",
  "tsp-ir",
+ "tsp-macro",
  "tsp-sema",
 ]
 
@@ -215,6 +217,7 @@ dependencies = [
  "tsp-backend-js",
  "tsp-diagnostics",
  "tsp-ir",
+ "tsp-macro",
  "tsp-sema",
  "tsp-syntax",
 ]
@@ -227,9 +230,7 @@ version = "0.2.0"
 name = "tsp-ir"
 version = "0.2.0"
 dependencies = [
- "serde_json",
  "tsp-diagnostics",
- "tsp-runtime",
  "tsp-sema",
  "tsp-syntax",
 ]
@@ -240,7 +241,19 @@ version = "0.2.0"
 dependencies = [
  "serde_json",
  "tsp-diagnostics",
+ "tsp-macro",
+ "tsp-sema",
+ "tsp-syntax",
+]
+
+[[package]]
+name = "tsp-macro"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "tsp-diagnostics",
  "tsp-ir",
+ "tsp-runtime",
  "tsp-sema",
  "tsp-syntax",
 ]

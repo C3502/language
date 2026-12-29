@@ -15,7 +15,7 @@ import re
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 STDLIB = ROOT / "stdlib/std"
 SOURCE = STDLIB / "ast.d.tsp"
-MANIFEST = ROOT / "crates/tsp-ir/src/macro_ast/contract_manifest.json"
+MANIFEST = ROOT / "crates/tsp-macro/src/macro_ast/contract_manifest.json"
 BASE_METHODS = {"getSourcePosition", "clone", "toString"}
 IMPLEMENTED_MEMBERS = {
     "Identifier": {"getName", "setName"},

@@ -4,6 +4,7 @@ members = [
   "crates/tsp-syntax",
   "crates/tsp-sema",
   "crates/tsp-ir",
+  "crates/tsp-macro",
   "crates/tsp-backend-js",
   "crates/tsp-backend-c",
   "crates/tsp-runtime",
@@ -24,6 +25,7 @@ tsp-diagnostics = { path = "crates/tsp-diagnostics" }
 tsp-syntax = { path = "crates/tsp-syntax" }
 tsp-sema = { path = "crates/tsp-sema" }
 tsp-ir = { path = "crates/tsp-ir" }
+tsp-macro = { path = "crates/tsp-macro" }
 tsp-backend-js = { path = "crates/tsp-backend-js" }
 tsp-backend-c = { path = "crates/tsp-backend-c" }
 unicode-ident = "1.0"

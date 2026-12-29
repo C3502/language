@@ -9,7 +9,7 @@ Rust 语言服务器。
 - `packages/vscode` 负责 VS Code 集成和扩展生命周期。
 - `packages/language-server` 只负责启动并代理 `crates/tsp-lsp`。
 - `crates/tsp-lsp` 是唯一的 LSP 协议和编辑器分析实现，底层复用
-  `crates/tsp-syntax`、`crates/tsp-sema`、`crates/tsp-ir` 与
+  `crates/tsp-syntax`、`crates/tsp-sema`、`crates/tsp-ir`、`crates/tsp-macro` 与
   `crates/tsp-diagnostics`。
 
 ## 开发
