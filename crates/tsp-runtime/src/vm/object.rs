@@ -583,6 +583,9 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
     if value.is_nullish() {
         trap("cannot read a member of null or undefined");
     }
+    if value.is_int() || value.is_float() || value.is_bool() {
+        return super::stdlib::primitive_member_get(value, name);
+    }
     if name == "__tsp_for_in_keys" {
         return super::collections::for_in_keys(value);
     }
@@ -642,6 +645,8 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
             }))
         }
         HeapObject::String(string) if name == "length" => VmValue::int(string.utf16_len as i64),
+        HeapObject::String(_) => super::stdlib::string_member_get(value, name),
+        HeapObject::Date(_) => super::stdlib::date_member_get(value, name),
         HeapObject::Array(array) => {
             if name == "length" {
                 return VmValue::int(array.items.len() as i64);
@@ -688,7 +693,7 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
             "cause" => error.cause,
             "stack" => error.stack,
             "errors" => error.errors,
-            _ => bound_method(value, name),
+            _ => super::stdlib::error_member_get(value, name),
         },
         _ => bound_method(value, name),
     }
@@ -1064,6 +1069,9 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
     if receiver.is_nullish() {
         trap("cannot call a method on null or undefined");
     }
+    if receiver.is_int() || receiver.is_float() || receiver.is_bool() {
+        return super::stdlib::primitive_call_method(receiver, name, args);
+    }
     if name == "__tsp_for_in_keys" {
         return super::collections::for_in_keys(receiver);
     }
@@ -1113,6 +1121,12 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
             } else {
                 super::regexp::regexp_call_method(receiver, name, args)
             }
+        }
+        HeapObject::Date(_) => super::stdlib::date_call_method(receiver, name, args),
+        HeapObject::String(_) => super::stdlib::string_call_method(receiver, name, args),
+        HeapObject::Error(_) => super::stdlib::error_call_method(receiver, name, args),
+        _ if receiver.is_int() || receiver.is_float() || receiver.is_bool() => {
+            super::stdlib::primitive_call_method(receiver, name, args)
         }
         HeapObject::Array(_)
         | HeapObject::Tuple(_)

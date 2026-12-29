@@ -16,11 +16,14 @@ pub mod json;
 pub mod object;
 pub mod primitive;
 pub mod regexp;
+pub mod stdlib;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_collections;
+#[cfg(test)]
+mod tests_stdlib;
 
 pub use abi::{
     VmClassMeta, VmEnumMeta, VmFieldEntry, VmFn, VmMethodEntry, VmObjKind, VmResult, VmRootFrame,
