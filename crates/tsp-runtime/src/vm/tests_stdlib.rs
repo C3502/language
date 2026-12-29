@@ -128,3 +128,18 @@ fn process_arguments_and_error_dispatch_are_handle_safe() {
         Some(b"Error: boom".to_vec())
     );
 }
+
+#[test]
+fn error_to_string_member_is_a_callable_bound_method() {
+    reset_runtime_for_tests();
+    let error = super::error::std_error_new("Error", "boom");
+    let method = object::member_get(error, "toString");
+    assert!(matches!(
+        object::object_snapshot(method),
+        Some(super::HeapObject::BoundMethod(_))
+    ));
+    assert_eq!(
+        primitive::as_string_bytes(object::call_value(method, &[])),
+        Some(b"Error: boom".to_vec())
+    );
+}

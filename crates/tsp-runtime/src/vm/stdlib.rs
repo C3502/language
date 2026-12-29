@@ -1281,7 +1281,7 @@ pub fn call_regexp_builtin(name: &str, args: &[VmValue]) -> VmValue {
     super::regexp::call_regexp_builtin(name, args)
 }
 pub fn error_member_get(receiver: VmValue, name: &str) -> VmValue {
-    super::object::member_get(receiver, name)
+    super::object::bound_method(receiver, name)
 }
 pub fn error_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
     if name == "toString" {
