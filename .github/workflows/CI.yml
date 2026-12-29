@@ -232,6 +232,57 @@ jobs:
       - name: Test Rust core and LSP
         run: cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-lsp --all-targets --no-fail-fast
 
+  rust-coverage:
+    name: Rust coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: rust-coverage
+
+      - name: Ensure clang
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Generate HTML coverage report
+        run: |
+          cargo llvm-cov \
+            --locked \
+            --workspace \
+            --all-targets \
+            --no-fail-fast \
+            --html \
+            --output-dir target/llvm-cov
+
+      - name: Upload HTML coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-coverage-report
+          path: target/llvm-cov/html
+          if-no-files-found: error
+          retention-days: 14
+
   rust-perf:
     name: Rust performance regressions
     runs-on: ubuntu-latest

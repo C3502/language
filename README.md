@@ -274,6 +274,24 @@ cargo run -p tsp-cli -- build examples/hello.tsp --target native -o /tmp/hello
 cargo run -p tsp-cli -- run examples/hello.tsp --target js
 ```
 
+本地查看 Rust 覆盖率报告需要先安装 `cargo-llvm-cov`，并确保当前 Rust 工具链包含
+`llvm-tools-preview`：
+
+```bash
+rustup component add llvm-tools-preview
+cargo install cargo-llvm-cov --locked
+pnpm exec vp run rust:coverage
+```
+
+`rust:coverage` 会运行 workspace 的 Rust 测试、生成
+`target/llvm-cov/html/`，然后启动本地 HTTP 服务。默认访问
+`http://127.0.0.1:4173/`；可以用 `COVERAGE_PORT=4174 pnpm exec vp run rust:coverage`
+更换端口。只生成 HTML 而不启动服务时使用：
+
+```bash
+pnpm exec vp run rust:coverage:generate
+```
+
 `tsp` 命令使用 `clap` 提供 `lex`、`parse`、`check`、`ir`、`build` 和 `run` 子命令：
 `lex` 打印 token 流；`parse` 默认输出简洁摘要，加 `--debug-ast` 输出完整 `Debug`
 格式 AST；`check` 串联词法、解析、语义检查与 Core IR 降级并输出带错误码、阶段和

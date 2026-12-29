@@ -92,6 +92,7 @@ required_ci_jobs = %w[
   check
   rust-lint
   rust-test
+  rust-coverage
   rust-perf
   msrv
   backends
@@ -179,6 +180,20 @@ expected_rust_test =
   '--all-targets --no-fail-fast'
 unless rust_test_commands.include?(expected_rust_test)
   error("rust-test must run #{expected_rust_test}")
+end
+
+rust_coverage_job = require_job(jobs['rust-coverage'], 'rust-coverage')
+rust_coverage_upload = step_named(rust_coverage_job, 'Upload HTML coverage report')
+if rust_coverage_upload
+  upload_with = rust_coverage_upload['with'] || {}
+  error('rust-coverage artifact name must be rust-coverage-report') unless
+    upload_with['name'] == 'rust-coverage-report'
+  error('rust-coverage artifact path must upload the HTML report') unless
+    upload_with['path'] == 'target/llvm-cov/html'
+  error('rust-coverage upload must fail when the artifact is missing') unless
+    upload_with['if-no-files-found'] == 'error'
+else
+  error('rust-coverage must contain an Upload HTML coverage report step')
 end
 
 rust_perf_commands = job_commands(rust_perf_job)
@@ -667,6 +682,7 @@ jobs.each do |job_name, job|
 
     artifact_name = step.dig('with', 'name').to_s
     next if artifact_name.start_with?('tsp-cli-', 'vsix-')
+    next if job_name == 'rust-coverage' && artifact_name == 'rust-coverage-report'
 
     error("CI job #{job_name} uploads unexpected artifact #{artifact_name.inspect}")
   end

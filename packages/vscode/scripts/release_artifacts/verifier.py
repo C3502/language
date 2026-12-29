@@ -28,6 +28,8 @@ from .tools import (
     staged_release_assets,
 )
 
+KNOWN_NON_RELEASE_ARTIFACTS = frozenset({"rust-coverage-report"})
+
 
 class Verifier(ArchiveChecks, FormatChecks):
     """Aggregate every release artifact check and collect its errors."""
@@ -145,7 +147,7 @@ class Verifier(ArchiveChecks, FormatChecks):
         }
         actual = {entry.name for entry in root.iterdir() if entry.is_dir()}
         missing = sorted(expected - actual)
-        unexpected = sorted(actual - expected)
+        unexpected = sorted(actual - expected - KNOWN_NON_RELEASE_ARTIFACTS)
         if missing:
             self.error(f"downloaded artifacts: missing directories: {', '.join(missing)}")
         if unexpected:

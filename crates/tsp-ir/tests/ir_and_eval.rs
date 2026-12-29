@@ -273,6 +273,68 @@ function infinityValue(): Float { return 1.0 / 0.0; }
     );
 }
 
+#[test]
+fn numeric_instance_methods_cover_conversions_arithmetic_and_traps() {
+    let program = lower_ok(
+        r#"
+function integerMethods(): String {
+  const value: Int = 255;
+  const other: Int = 10;
+  return value.toString(16) + "|" +
+    value.toFloat().toString() + "|" +
+    value.add(other).toString() + "|" +
+    value.subtract(other).toString() + "|" +
+    value.multiply(other).toString() + "|" +
+    value.divide(other).toString() + "|" +
+    value.remainder(other).toString();
+}
+
+function floatMethods(): String {
+  const value: Float = 7.5;
+  const other: Float = 2.0;
+  return value.toString() + "|" +
+    value.add(other).toString() + "|" +
+    value.subtract(other).toString() + "|" +
+    value.multiply(other).toString() + "|" +
+    value.divide(other).toString() + "|" +
+    value.remainder(other).toString();
+}
+
+function invalidIntRadix(): String {
+  const value: Int = 1;
+  return value.toString(1);
+}
+
+function invalidFloatRadix(): String {
+  const value: Float = 1.5;
+  return value.toString(37);
+}
+
+function integerDivideByZero(): Int {
+  const value: Int = 1;
+  return value.divide(0);
+}
+
+function integerOverflow(): Int {
+  const value: Int = 9223372036854775807;
+  return value.add(1);
+}
+"#,
+    );
+
+    expect_string(
+        &program,
+        "integerMethods",
+        vec![],
+        "ff|255|265|245|2550|25|5",
+    );
+    expect_string(&program, "floatMethods", vec![], "7.5|9.5|5.5|15|3.75|1.5");
+    assert!(expect_trap(&program, "invalidIntRadix", vec![]).contains("radix"));
+    assert!(expect_trap(&program, "invalidFloatRadix", vec![]).contains("radix"));
+    assert!(expect_trap(&program, "integerDivideByZero", vec![]).contains("division"));
+    assert!(expect_trap(&program, "integerOverflow", vec![]).contains("overflow"));
+}
+
 // ----------------------------------------------------------------------
 // 4. Match desugaring
 // ----------------------------------------------------------------------

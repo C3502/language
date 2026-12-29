@@ -44,6 +44,15 @@ export default defineConfig({
       },
       'rust:clippy': 'cargo clippy --workspace --all-targets -- -D warnings',
       'rust:test': 'cargo test --workspace --all-targets --no-fail-fast',
+      'rust:coverage:generate': {
+        command:
+          'cargo llvm-cov --locked --workspace --all-targets --no-fail-fast --html --output-dir target/llvm-cov',
+        cache: false,
+      },
+      'rust:coverage': {
+        command: 'node tools/coverage-server.mjs',
+        cache: false,
+      },
       'vscode:build': 'vp run tsp-vscode#build',
       'vscode:check': 'vp run tsp-vscode#check',
       'vscode:prepare': [

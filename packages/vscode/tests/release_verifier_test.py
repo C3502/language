@@ -13,7 +13,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = PACKAGE_ROOT / "scripts" / "verify-release-artifacts.py"
 
@@ -23,6 +22,8 @@ if spec is None or spec.loader is None:
 release_artifacts = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = release_artifacts
 spec.loader.exec_module(release_artifacts)
+
+from release_artifacts.tools import cli_filename, lsp_filename  # noqa: E402
 
 
 class ReleaseVerifierTest(unittest.TestCase):
@@ -310,6 +311,49 @@ class ReleaseVerifierTest(unittest.TestCase):
             ),
             verifier.errors,
         )
+
+    def test_downloaded_ignores_coverage_but_rejects_other_unexpected_artifacts(self) -> None:
+        manifest = self.verifier().load_manifest()
+
+        def populate(root: Path, extra: str) -> None:
+            for artifact in manifest["cli"]:
+                target = artifact.removeprefix("tsp-cli-")
+                directory = root / artifact
+                (directory / "lib").mkdir(parents=True)
+                for name in (
+                    cli_filename(target),
+                    lsp_filename(target),
+                    release_artifacts.runtime_member(target),
+                ):
+                    (directory / name).touch()
+            for artifact in manifest["vsix"]:
+                directory = root / artifact
+                directory.mkdir(parents=True)
+                (directory / f"{artifact.removeprefix('vsix-')}.vsix").touch()
+            (root / extra).mkdir()
+
+        for extra, expected_error in (
+            ("rust-coverage-report", None),
+            ("unrelated-artifact", "unexpected directories: unrelated-artifact"),
+        ):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                populate(root, extra)
+                verifier = self.verifier()
+                with (
+                    mock.patch.object(verifier, "verify_binary"),
+                    mock.patch.object(verifier, "verify_runtime_archive"),
+                    mock.patch.object(verifier, "verify_vsix"),
+                ):
+                    verifier.verify_downloaded(root)
+
+            if expected_error is None:
+                self.assertEqual(verifier.errors, [])
+            else:
+                self.assertTrue(
+                    any(expected_error in error for error in verifier.errors),
+                    verifier.errors,
+                )
 
     @staticmethod
     def digest(value: bytes) -> str:
