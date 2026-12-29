@@ -53,6 +53,8 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
     steps:
+      - uses: dtolnay/rust-toolchain@stable
+
       - name: Checkout release tag
         uses: actions/checkout@v7
         with:
@@ -81,7 +83,7 @@ jobs:
 
       - name: Validate release contract
         run: |
-          ruby packages/vscode/scripts/verify-release-contract.rb
+          cargo xtask verify-release-contract
           python3 packages/vscode/scripts/verify-release-artifacts.py --validate-manifest
 
       - name: Validate tag and package versions
@@ -103,7 +105,7 @@ jobs:
             echo "workflow_dispatch requires a tag via the \"tag\" input or by selecting a tag ref." >&2
             exit 1
           fi
-          version="$(python3 packages/vscode/scripts/verify-versions.py \
+          version="$(cargo xtask verify-versions \
             --tag "$tag" --print-version)"
           core_version="${version%%+*}"
           if [[ "$core_version" == *-* ]]; then

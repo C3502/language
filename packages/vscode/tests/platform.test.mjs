@@ -215,7 +215,7 @@ it('release artifact manifest matches CI platform matrices', () => {
     .map(entry => `vsix-${entry.target}`)
     .sort()
 
-  assert.deepEqual(Object.keys(releaseArtifacts).sort(), ['cli', 'vsix'])
+  assert.deepEqual(Object.keys(releaseArtifacts).sort(), ['cli', 'vsix', 'vscode_targets'].sort())
   assertArtifactSet(releaseArtifacts.cli, expectedCli, 'CLI', 25)
   assertArtifactSet(releaseArtifacts.vsix, expectedVsix, 'VSIX', 9)
 })

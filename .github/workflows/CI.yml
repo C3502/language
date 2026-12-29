@@ -132,6 +132,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: dtolnay/rust-toolchain@stable
+
       - name: Lint workflows
         run: |
           docker run --rm \
@@ -140,13 +142,13 @@ jobs:
             rhysd/actionlint:1.7.12 -color
 
       - name: Validate release contract
-        run: ruby packages/vscode/scripts/verify-release-contract.rb
+        run: cargo xtask verify-release-contract
 
       - name: Validate artifact manifest
         run: python3 packages/vscode/scripts/verify-release-artifacts.py --validate-manifest
 
       - name: Verify manifest versions
-        run: python3 packages/vscode/scripts/verify-versions.py
+        run: cargo xtask verify-versions
 
   check:
     name: Check
@@ -227,7 +229,7 @@ jobs:
           prefix-key: rust-test
 
       - name: Check Rust test layout
-        run: python3 tools/check_rust_test_layout.py --check-baseline docs/rust-test-baseline.json
+        run: cargo xtask check-test-layout --check-baseline docs/rust-test-baseline.json
 
       - name: Test Rust core and LSP
         run: cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-macro -p tsp-lsp --all-targets --no-fail-fast

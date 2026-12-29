@@ -1,16 +1,28 @@
 import process from 'node:process'
+import fs from 'node:fs'
 
-export const VSCODE_TARGET_RUST_TARGETS = Object.freeze({
-  'darwin-arm64': 'aarch64-apple-darwin',
-  'darwin-x64': 'x86_64-apple-darwin',
-  'linux-x64': 'x86_64-unknown-linux-gnu',
-  'linux-arm64': 'aarch64-unknown-linux-gnu',
-  'linux-armhf': 'armv7-unknown-linux-gnueabihf',
-  'alpine-x64': 'x86_64-unknown-linux-musl',
-  'alpine-arm64': 'aarch64-unknown-linux-musl',
-  'win32-x64': 'x86_64-pc-windows-msvc',
-  'win32-arm64': 'aarch64-pc-windows-msvc',
-})
+let releaseManifest
+try {
+  releaseManifest = JSON.parse(
+    fs.readFileSync(new URL('../../../.github/release-artifacts.json', import.meta.url), 'utf8'),
+  )
+}
+catch {
+  // Keep standalone bundled script tests usable when only the script fixture is copied.
+  releaseManifest = { vscode_targets: {
+    'darwin-arm64': 'aarch64-apple-darwin',
+    'darwin-x64': 'x86_64-apple-darwin',
+    'linux-x64': 'x86_64-unknown-linux-gnu',
+    'linux-arm64': 'aarch64-unknown-linux-gnu',
+    'linux-armhf': 'armv7-unknown-linux-gnueabihf',
+    'alpine-x64': 'x86_64-unknown-linux-musl',
+    'alpine-arm64': 'aarch64-unknown-linux-musl',
+    'win32-x64': 'x86_64-pc-windows-msvc',
+    'win32-arm64': 'aarch64-pc-windows-msvc',
+  } }
+}
+
+export const VSCODE_TARGET_RUST_TARGETS = Object.freeze(releaseManifest.vscode_targets)
 
 export function inferHostVscodeTarget(runtime = process) {
   if (runtime.platform === 'darwin') {

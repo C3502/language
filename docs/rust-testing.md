@@ -11,7 +11,7 @@
   类型、模式、错误恢复和验证等能力拆分到 `tests/parser/`。
 - `crates/tsp-sema/tests/type_check.rs` 保留为薄入口，按操作符、字面量、类、调用、
   协议、上下文推断、初始化、流程收窄和类型级行为拆分到 `tests/type_check/`。
-- `tools/check_rust_test_layout.py` 和 `docs/rust-test-baseline.json` 提供测试数量、
+- `cargo xtask check-test-layout` 和 `docs/rust-test-baseline.json` 提供测试数量、
   文件布局和 ignored 测试的非回归检查。
 
 其余后端、LSP、IR 契约和历史批次文件继续按后续批次迁移；本轮不改变它们的测试语义。
@@ -111,20 +111,20 @@ fn parser_rejects_trailing_comma_in_type_match_arms() {
 运行测试布局 inventory：
 
 ```bash
-python3 tools/check_rust_test_layout.py
+cargo xtask check-test-layout
 ```
 
 生成或更新当前基线：
 
 ```bash
-python3 tools/check_rust_test_layout.py \
+cargo xtask check-test-layout \
   --write-baseline docs/rust-test-baseline.json
 ```
 
 检查重构没有减少测试函数、增加 ignored 测试或减少外部测试文件：
 
 ```bash
-python3 tools/check_rust_test_layout.py \
+cargo xtask check-test-layout \
   --check-baseline docs/rust-test-baseline.json
 ```
 

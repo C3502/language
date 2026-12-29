@@ -10,6 +10,7 @@ members = [
   "crates/tsp-runtime",
   "crates/tsp-lsp",
   "crates/tsp-cli",
+  "crates/xtask",
 ]
 resolver = "2"
 

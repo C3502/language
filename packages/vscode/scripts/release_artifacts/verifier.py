@@ -44,7 +44,7 @@ class Verifier(ArchiveChecks, FormatChecks):
             self.error(f"{self.manifest_path}: root must be an object")
             return {}
 
-        expected_keys = {"cli", "vsix"}
+        expected_keys = {"cli", "vsix", "vscode_targets"}
         if set(manifest) != expected_keys:
             self.error(
                 f"{self.manifest_path}: expected keys {sorted(expected_keys)}, "
@@ -72,6 +72,18 @@ class Verifier(ArchiveChecks, FormatChecks):
                     or len(name) == len(prefix)
                 ):
                     self.error(f"{kind}: invalid artifact name {name!r}")
+
+        targets = manifest.get("vscode_targets")
+        if not isinstance(targets, dict):
+            self.error("vscode_targets: must be a JSON object")
+        else:
+            if len(targets) != 9:
+                self.error(f"vscode_targets: expected 9 entries, got {len(targets)}")
+            if len(set(targets)) != len(targets):
+                self.error("vscode_targets: target names must be unique")
+            for target, rust_target in targets.items():
+                if not isinstance(target, str) or not isinstance(rust_target, str) or not target or not rust_target:
+                    self.error(f"vscode_targets: invalid mapping {target!r}: {rust_target!r}")
 
         return manifest
 
