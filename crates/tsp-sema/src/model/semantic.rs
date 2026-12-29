@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use tsp_syntax::ast::AccessModifier;
 
 use crate::symbol::SymbolId;
+use crate::ty::query::{visit_members, MemberQuery};
 use crate::ty::{LiteralTypeValue, Type, TypeId};
 
 use super::SemanticModel;
@@ -148,7 +149,22 @@ impl SemanticModel {
     /// Lists declared, inherited, static and private members by name.
     pub fn semantic_members_of_type(&self, ty: TypeId) -> Vec<SemanticMember> {
         let mut members = BTreeMap::new();
-        self.collect_semantic_members(ty, &mut members, 0);
+        visit_members(
+            &self.world.arena,
+            &self.world.registry,
+            ty,
+            MemberQuery::ALL_READ,
+            |member| {
+                self.insert_semantic_member(
+                    member.owner,
+                    member.name,
+                    member.signature,
+                    member.ty,
+                    &mut members,
+                );
+                true
+            },
+        );
         members.into_values().collect()
     }
 
@@ -181,87 +197,36 @@ impl SemanticModel {
         .map(|_| self.analysis.symbols.symbol(symbol).name.clone())
     }
 
-    fn collect_semantic_members(
-        &self,
-        ty: TypeId,
-        out: &mut BTreeMap<String, SemanticMember>,
-        depth: u32,
-    ) {
-        if depth > 24 {
-            return;
-        }
-        let arena = &self.world.arena;
-        let registry = &self.world.registry;
-        match arena.get(ty) {
-            Type::Nominal { symbol, args } => {
-                let symbol = *symbol;
-                let args = args.clone();
-                if let Some(class) = registry.class(symbol) {
-                    let subst = crate::flow::type_param_subst(registry, symbol, &args);
-                    self.insert_semantic_members(symbol, &class.members, &subst, out);
-                    for base in registry.supertypes(symbol) {
-                        self.collect_semantic_members(
-                            arena.substitute_lookup(base, &subst),
-                            out,
-                            depth + 1,
-                        );
-                    }
-                } else if let Some(interface) = registry.interface(symbol) {
-                    let subst = crate::flow::type_param_subst(registry, symbol, &args);
-                    self.insert_semantic_members(symbol, &interface.members, &subst, out);
-                    for base in &interface.extends {
-                        self.collect_semantic_members(
-                            arena.substitute_lookup(*base, &subst),
-                            out,
-                            depth + 1,
-                        );
-                    }
-                }
-            }
-            Type::Union(members) | Type::Intersection(members) => {
-                for member in members {
-                    self.collect_semantic_members(*member, out, depth + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn insert_semantic_members(
+    fn insert_semantic_member(
         &self,
         owner: SymbolId,
-        members: &std::collections::HashMap<String, crate::ty::MemberSig>,
-        subst: &std::collections::HashMap<SymbolId, TypeId>,
+        name: &str,
+        signature: &crate::ty::MemberSig,
+        ty: TypeId,
         out: &mut BTreeMap<String, SemanticMember>,
     ) {
-        for (name, signature) in members {
-            if out.contains_key(name) {
-                continue;
-            }
-            let ty = self
-                .world
-                .arena
-                .substitute_lookup(signature.read_ty.unwrap_or(signature.ty), subst);
-            let symbol = self
-                .analysis
-                .symbols
-                .lookup_member_in_namespace(owner, name);
-            let is_method = !signature.overloads.is_empty()
-                || crate::flow::is_callable_type(&self.world.arena, ty);
-            out.insert(
-                name.clone(),
-                SemanticMember {
-                    symbol,
-                    name: name.clone(),
-                    ty,
-                    access: signature.access,
-                    is_static: signature.is_static,
-                    is_readonly: signature.is_readonly(),
-                    is_optional: signature.is_optional,
-                    is_method,
-                },
-            );
+        if out.contains_key(name) {
+            return;
         }
+        let symbol = self
+            .analysis
+            .symbols
+            .lookup_member_in_namespace(owner, name);
+        let is_method =
+            !signature.overloads.is_empty() || crate::flow::is_callable_type(&self.world.arena, ty);
+        out.insert(
+            name.to_string(),
+            SemanticMember {
+                symbol,
+                name: name.to_string(),
+                ty,
+                access: signature.access,
+                is_static: signature.is_static,
+                is_readonly: signature.is_readonly(),
+                is_optional: signature.is_optional,
+                is_method,
+            },
+        );
     }
 }
 

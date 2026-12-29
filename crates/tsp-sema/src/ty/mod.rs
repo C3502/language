@@ -12,6 +12,7 @@ pub mod arena;
 pub mod compute;
 pub mod lower;
 pub mod nominal;
+pub mod query;
 pub mod subtype;
 
 pub use arena::{

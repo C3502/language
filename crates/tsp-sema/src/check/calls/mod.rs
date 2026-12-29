@@ -381,6 +381,10 @@ impl<'a> TypeChecker<'a> {
             trailing_closure,
             expected,
         } = site;
+        // Every call gets a semantic resolution, including rejected or
+        // dynamically callable calls. Concrete resolutions below overwrite
+        // this marker before the result is consumed by IR lowering.
+        self.record_call(expr, ResolvedCall::CallableValue);
         let resolution = self.resolve_callee(callee, is_new, is_optional);
         let CalleeResolution {
             lookup,

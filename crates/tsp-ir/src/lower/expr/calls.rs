@@ -19,16 +19,6 @@ pub(super) struct CallSite<'a> {
     pub(super) span: &'a Span,
 }
 
-/// Fallback call-lowering context when no resolved call was recorded.
-struct CallFallbackSite<'a> {
-    ctx: &'a mut FnCtx,
-    callee: &'a Expr,
-    is_optional: bool,
-    args: Vec<CoreExpr>,
-    ty: TypeId,
-    span: &'a Span,
-}
-
 impl Lowerer<'_> {
     pub(crate) fn maybe_hoist(
         &self,
@@ -176,6 +166,60 @@ impl Lowerer<'_> {
                     {
                         return self.call_function_expr(func, core_args, ty, span);
                     }
+                    let mut target = callee;
+                    while let ExprKind::Paren(inner) = &target.kind {
+                        target = inner;
+                    }
+                    if let ExprKind::Member {
+                        object, property, ..
+                    } = &target.kind
+                    {
+                        if self.namespace_member(ctx, object, property).is_some() {
+                            let value = self.lower_expr(ctx, callee);
+                            return self.call_value(
+                                ctx,
+                                ValueCall {
+                                    value,
+                                    projection: None,
+                                    optional: is_optional || optional_member(callee),
+                                    args: core_args,
+                                    ty,
+                                    span: *span,
+                                },
+                            );
+                        }
+                    }
+                    if let Some(kind) = self.std_builtin_for(symbol) {
+                        if let ExprKind::Member {
+                            object,
+                            property,
+                            optional,
+                        } = &target.kind
+                        {
+                            return CoreExpr {
+                                kind: CoreExprKind::CallMethod {
+                                    object: Box::new(self.lower_expr(ctx, object)),
+                                    method: property.name.clone(),
+                                    optional: *optional || is_optional,
+                                    args: core_args,
+                                },
+                                ty,
+                                span: *span,
+                            };
+                        }
+                        return CoreExpr {
+                            kind: CoreExprKind::Call {
+                                callee: Box::new(CoreExpr {
+                                    kind,
+                                    ty: TypeId::UNKNOWN,
+                                    span: *span,
+                                }),
+                                args: core_args,
+                            },
+                            ty,
+                            span: *span,
+                        };
+                    }
                 }
                 ResolvedCall::Method { name, .. } => {
                     let mut member = callee;
@@ -314,125 +358,30 @@ impl Lowerer<'_> {
                         },
                     );
                 }
-                ResolvedCall::CallableValue => {}
-            }
-        }
-        self.lower_call_fallback(CallFallbackSite {
-            ctx,
-            callee,
-            is_optional,
-            args: core_args,
-            ty,
-            span,
-        })
-    }
-
-    /// Fallback call lowering for callees without a recorded resolution (for
-    /// example code in modules other than the analyzed entry module).
-    fn lower_call_fallback(&mut self, site: CallFallbackSite<'_>) -> CoreExpr {
-        let CallFallbackSite {
-            ctx,
-            callee,
-            is_optional,
-            args,
-            ty,
-            span,
-        } = site;
-        match &callee.kind {
-            ExprKind::Paren(inner) => self.lower_call_fallback(CallFallbackSite {
-                ctx,
-                callee: inner,
-                is_optional,
-                args,
-                ty,
-                span,
-            }),
-            ExprKind::Member {
-                object,
-                property,
-                optional,
-            } => {
-                if self.namespace_member(ctx, object, property).is_some() {
+                ResolvedCall::CallableValue => {
                     let value = self.lower_expr(ctx, callee);
                     return self.call_value(
                         ctx,
                         ValueCall {
                             value,
                             projection: None,
-                            optional: *optional || is_optional,
-                            args,
+                            optional: is_optional || optional_member(callee),
+                            args: core_args,
                             ty,
                             span: *span,
                         },
                     );
                 }
-                let object_expr = self.lower_expr(ctx, object);
-                CoreExpr {
-                    kind: CoreExprKind::CallMethod {
-                        object: Box::new(object_expr),
-                        method: property.name.clone(),
-                        optional: *optional || is_optional,
-                        args,
-                    },
-                    ty,
-                    span: *span,
-                }
             }
-            ExprKind::Ident(ident) => {
-                if let Some(symbol) = self.lookup_ident_symbol(ctx.module, callee.id, &ident.name) {
-                    if let Some(class_id) = self.class_ids.get(&symbol).copied() {
-                        let ctor = self.ctor_funcs.get(&(symbol, 0)).copied();
-                        return CoreExpr {
-                            kind: CoreExprKind::New {
-                                class: class_id,
-                                ctor,
-                                is_super: false,
-                                args,
-                            },
-                            ty,
-                            span: *span,
-                        };
-                    }
-                    if let Some(kind) = self.std_builtin_for(symbol) {
-                        let builtin = CoreExpr {
-                            kind,
-                            ty: TypeId::UNKNOWN,
-                            span: *span,
-                        };
-                        return CoreExpr {
-                            kind: CoreExprKind::Call {
-                                callee: Box::new(builtin),
-                                args,
-                            },
-                            ty,
-                            span: *span,
-                        };
-                    }
-                    if let Some(func) = self.function_for_symbol(symbol) {
-                        return self.call_function_expr(func, args, ty, span);
-                    }
-                }
-                let callee_expr = self.lower_expr(ctx, callee);
-                CoreExpr {
-                    kind: CoreExprKind::Call {
-                        callee: Box::new(callee_expr),
-                        args,
-                    },
-                    ty,
-                    span: *span,
-                }
-            }
-            _ => {
-                let callee_expr = self.lower_expr(ctx, callee);
-                CoreExpr {
-                    kind: CoreExprKind::Call {
-                        callee: Box::new(callee_expr),
-                        args,
-                    },
-                    ty,
-                    span: *span,
-                }
-            }
+        }
+        let callee = self.lower_expr(ctx, callee);
+        CoreExpr {
+            kind: CoreExprKind::Call {
+                callee: Box::new(callee),
+                args: core_args,
+            },
+            ty,
+            span: *span,
         }
     }
 

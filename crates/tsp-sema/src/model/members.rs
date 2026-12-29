@@ -6,9 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use tsp_syntax::ast::AccessModifier;
-
 use crate::symbol::{SymbolId, SymbolKind};
+use crate::ty::query::{visit_members, MemberQuery};
 use crate::ty::{Type, TypeId};
 
 use super::{MemberKind, MemberSummary, SemanticModel};
@@ -21,7 +20,31 @@ impl SemanticModel {
     /// static members of the enum namespace and are not instance properties.
     pub fn members_of_type(&self, ty: TypeId) -> Vec<MemberSummary> {
         let mut members = BTreeMap::new();
-        self.collect_members(ty, &mut members, 0);
+        visit_members(
+            &self.world.arena,
+            &self.world.registry,
+            ty,
+            MemberQuery {
+                filter: crate::ty::query::MemberFilter::Receiver,
+                ..MemberQuery::INSTANCE_PUBLIC_RAW
+            },
+            |member| {
+                self.insert_nominal_member(
+                    &mut members,
+                    member.owner,
+                    member.name,
+                    member.ty,
+                    member.is_static,
+                    member.signature.is_readonly(),
+                );
+                true
+            },
+        );
+        if matches!(self.world.arena.get(ty), Type::Namespace(_)) {
+            if let Type::Namespace(symbol) = self.world.arena.get(ty) {
+                self.collect_namespace_members(*symbol, &mut members);
+            }
+        }
         members.into_values().collect()
     }
 
@@ -31,71 +54,6 @@ impl SemanticModel {
         self.members_of_type(ty)
             .into_iter()
             .find(|member| member.name == name)
-    }
-
-    fn collect_members(&self, ty: TypeId, out: &mut BTreeMap<String, MemberSummary>, depth: u32) {
-        if depth > 24 {
-            return;
-        }
-        let arena = &self.world.arena;
-        let registry = &self.world.registry;
-        match arena.get(ty) {
-            Type::Nominal { symbol, args } => {
-                let symbol = *symbol;
-                let args = args.clone();
-                if let Some(class) = registry.class(symbol) {
-                    let subst = crate::flow::type_param_subst(registry, symbol, &args);
-                    for (name, sig) in &class.members {
-                        if sig.is_static || sig.access == AccessModifier::Private {
-                            continue;
-                        }
-                        let member_ty = arena.substitute_lookup(sig.ty, &subst);
-                        self.insert_nominal_member(
-                            out,
-                            symbol,
-                            name,
-                            member_ty,
-                            false,
-                            sig.is_readonly(),
-                        );
-                    }
-                    for super_ty in registry.supertypes(symbol) {
-                        let super_ty = arena.substitute_lookup(super_ty, &subst);
-                        self.collect_members(super_ty, out, depth + 1);
-                    }
-                } else if let Some(interface) = registry.interface(symbol) {
-                    let subst = crate::flow::type_param_subst(registry, symbol, &args);
-                    for (name, sig) in &interface.members {
-                        if sig.is_static || sig.access == AccessModifier::Private {
-                            continue;
-                        }
-                        let member_ty = arena.substitute_lookup(sig.ty, &subst);
-                        self.insert_nominal_member(
-                            out,
-                            symbol,
-                            name,
-                            member_ty,
-                            false,
-                            sig.is_readonly(),
-                        );
-                    }
-                    for extends in &interface.extends {
-                        let super_ty = arena.substitute_lookup(*extends, &subst);
-                        self.collect_members(super_ty, out, depth + 1);
-                    }
-                }
-                // Enum variants are static members of `Type::Namespace(enum)`.
-                // They deliberately do not appear on `Type::Nominal(enum)`.
-            }
-            Type::ConstructorOf(symbol) => self.collect_static_members(*symbol, out, depth),
-            Type::Namespace(symbol) => self.collect_namespace_members(*symbol, out),
-            Type::Union(members) | Type::Intersection(members) => {
-                for &member in members {
-                    self.collect_members(member, out, depth + 1);
-                }
-            }
-            _ => {}
-        }
     }
 
     fn insert_nominal_member(
@@ -136,39 +94,6 @@ impl SemanticModel {
                 constant_value: None,
             },
         );
-    }
-
-    fn collect_static_members(
-        &self,
-        symbol: SymbolId,
-        out: &mut BTreeMap<String, MemberSummary>,
-        depth: u32,
-    ) {
-        if depth > 24 {
-            return;
-        }
-        let registry = &self.world.registry;
-        let arena = &self.world.arena;
-        let Some(class) = registry.class(symbol) else {
-            return;
-        };
-        let subst = crate::flow::type_param_subst(registry, symbol, &[]);
-        for (name, sig) in &class.members {
-            if !sig.is_static || sig.access == AccessModifier::Private {
-                continue;
-            }
-            let member_ty = arena.substitute_lookup(sig.ty, &subst);
-            self.insert_nominal_member(out, symbol, name, member_ty, true, sig.is_readonly());
-        }
-        if let Some(base) = class.base_class {
-            if let Type::Nominal {
-                symbol: base_symbol,
-                ..
-            } = arena.get(base)
-            {
-                self.collect_static_members(*base_symbol, out, depth + 1);
-            }
-        }
     }
 
     fn collect_namespace_members(

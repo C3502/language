@@ -7,10 +7,10 @@
 
 use tsp_syntax::ast::Expr;
 
-use crate::symbol::SymbolId;
+use crate::ty::query::{visit_members, MemberQuery};
 use crate::ty::{Type, TypeArena, TypeId};
 
-use super::super::{non_nullish_members, type_param_subst};
+use super::super::non_nullish_members;
 use super::DisposalChecker;
 
 impl DisposalChecker<'_, '_> {
@@ -126,33 +126,28 @@ impl DisposalChecker<'_, '_> {
         }
     }
 
-    /// Resolves a member type through a nominal type's inheritance chain.
-    pub(super) fn lookup_member(&self, ty: TypeId, name: &str, depth: u32) -> Option<TypeId> {
-        if depth > 64 {
-            return None;
-        }
-        let arena = self.context.arena();
-        match arena.get(ty) {
-            Type::Nominal { symbol, args } => {
-                let symbol: SymbolId = *symbol;
-                let args = args.clone();
-                let subst = type_param_subst(self.context.registry(), symbol, &args);
-                if let Some(member) = self.context.registry().member(symbol, name) {
-                    return Some(arena.substitute_lookup(member.ty, &subst));
+    /// Resolves a member type through the canonical nominal inheritance chain.
+    pub(super) fn lookup_member(&self, ty: TypeId, name: &str, _depth: u32) -> Option<TypeId> {
+        let mut found = None;
+        visit_members(
+            self.context.arena(),
+            self.context.registry(),
+            ty,
+            MemberQuery {
+                filter: crate::ty::query::MemberFilter::All,
+                include_private: true,
+                ..MemberQuery::INSTANCE_PUBLIC_RAW
+            },
+            |member| {
+                if member.name == name {
+                    found = Some(member.ty);
+                    false
+                } else {
+                    true
                 }
-                for super_type in self.context.registry().supertypes(symbol) {
-                    let super_type = arena.substitute_lookup(super_type, &subst);
-                    if let Some(found) = self.lookup_member(super_type, name, depth + 1) {
-                        return Some(found);
-                    }
-                }
-                None
-            }
-            Type::Intersection(members) | Type::Union(members) => members
-                .iter()
-                .find_map(|member| self.lookup_member(*member, name, depth + 1)),
-            _ => None,
-        }
+            },
+        );
+        found
     }
 }
 

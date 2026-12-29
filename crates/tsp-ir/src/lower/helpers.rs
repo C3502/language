@@ -103,84 +103,10 @@ impl Lowerer<'_> {
     }
 
     pub(crate) fn expr_type(&self, module: ModuleId, expr: &tsp_syntax::ast::Expr) -> TypeId {
-        if let Some(ty) = self.model.type_of_expr(module, expr.id) {
-            if ty != TypeId::ERROR {
-                return ty;
-            }
-        }
-        self.infer_expr_type(module, expr)
-    }
-
-    pub(crate) fn infer_expr_type(&self, module: ModuleId, expr: &tsp_syntax::ast::Expr) -> TypeId {
-        use tsp_syntax::ast::{ExprKind, LiteralKind};
-        match &expr.kind {
-            ExprKind::Literal(literal) => match &literal.kind {
-                LiteralKind::Int(_) => self.int_type(),
-                LiteralKind::Float(_) => self.float_type(),
-                LiteralKind::String(_) => self.string_type(),
-                LiteralKind::Boolean(_) => self.bool_type(),
-                LiteralKind::Null => TypeId::NULL,
-                LiteralKind::Undefined => TypeId::UNDEFINED,
-                LiteralKind::RegExp { .. } => TypeId::UNKNOWN,
-            },
-            ExprKind::Paren(inner) => self.infer_expr_type(module, inner),
-            ExprKind::Array(_) | ExprKind::Template(_) => TypeId::UNKNOWN,
-            ExprKind::Unary { operand, .. } => self.infer_expr_type(module, operand),
-            ExprKind::Binary { op, left, right } => {
-                use tsp_syntax::ast::BinaryOp;
-                let left_ty = self.infer_expr_type(module, left);
-                let right_ty = self.infer_expr_type(module, right);
-                match op {
-                    BinaryOp::Equal
-                    | BinaryOp::NotEqual
-                    | BinaryOp::StrictEqual
-                    | BinaryOp::StrictNotEqual
-                    | BinaryOp::LessThan
-                    | BinaryOp::LessThanOrEqual
-                    | BinaryOp::GreaterThan
-                    | BinaryOp::GreaterThanOrEqual => self.bool_type(),
-                    BinaryOp::Add => {
-                        if self.is_string_type(left_ty) || self.is_string_type(right_ty) {
-                            self.string_type()
-                        } else if self.is_float_type(left_ty) || self.is_float_type(right_ty) {
-                            self.float_type()
-                        } else {
-                            self.int_type()
-                        }
-                    }
-                    _ => {
-                        if self.is_float_type(left_ty) || self.is_float_type(right_ty) {
-                            self.float_type()
-                        } else {
-                            self.int_type()
-                        }
-                    }
-                }
-            }
-            ExprKind::Assign { left, .. } => self.infer_expr_type(module, left),
-            ExprKind::Conditional {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                let then_ty = self.infer_expr_type(module, then_branch);
-                if then_ty != TypeId::UNKNOWN {
-                    then_ty
-                } else {
-                    self.infer_expr_type(module, else_branch)
-                }
-            }
-            ExprKind::InstanceOf { .. } => self.bool_type(),
-            ExprKind::Await(inner) => self.infer_expr_type(module, inner),
-            ExprKind::Member { .. } | ExprKind::Index { .. } => TypeId::UNKNOWN,
-            ExprKind::Ident(ident) => {
-                let symbol = self.lookup_ident_symbol(module, expr.id, &ident.name);
-                symbol
-                    .and_then(|symbol| self.model.type_of_symbol(symbol))
-                    .unwrap_or(TypeId::UNKNOWN)
-            }
-            _ => TypeId::UNKNOWN,
-        }
+        self.model
+            .type_of_expr(module, expr.id)
+            .filter(|ty| *ty != TypeId::ERROR)
+            .unwrap_or(TypeId::UNKNOWN)
     }
 
     pub(crate) fn lookup_ident_symbol(
