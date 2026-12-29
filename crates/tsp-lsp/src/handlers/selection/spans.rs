@@ -2,442 +2,277 @@
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    ArrowBody, BlockStmt, ClassMember, Declaration, Expr, ExprKind, ForTarget, InterfaceMember,
-    MatchArmBody, ModuleItem, NamespaceItem, SourceFile, Statement, StmtKind,
+    ClassMember, Declaration, Expr, ExprKind, InterfaceMember, ModuleItem, NamespaceItem,
+    SourceFile, Statement, StmtKind,
 };
+use tsp_syntax::visit::{self, Visitor};
 
 pub(super) fn collect_module_spans(ast: &SourceFile, out: &mut Vec<Span>) {
-    out.push(ast.span);
-    for item in &ast.items {
+    let mut visitor = SelectionVisitor { out };
+    visitor.visit_source_file(ast);
+}
+
+struct SelectionVisitor<'a> {
+    out: &'a mut Vec<Span>,
+}
+
+impl<'a> Visitor<'a> for SelectionVisitor<'a> {
+    fn visit_source_file(&mut self, file: &'a SourceFile) {
+        self.out.push(file.span);
+        for item in &file.items {
+            self.visit_module_item(item);
+        }
+    }
+
+    fn visit_module_item(&mut self, item: &'a ModuleItem) {
         match item {
-            ModuleItem::Import(declaration) => out.push(declaration.span),
-            ModuleItem::Export(declaration) => {
-                out.push(declaration.span);
-                match &declaration.kind {
+            ModuleItem::Import(item) => self.out.push(item.span),
+            ModuleItem::Export(item) => {
+                self.out.push(item.span);
+                match &item.kind {
                     tsp_syntax::ast::ExportKind::Named(specifiers, source) => {
                         for specifier in specifiers {
-                            out.push(specifier.span);
-                            out.push(specifier.name.span);
+                            self.out.push(specifier.span);
+                            self.out.push(specifier.name.span);
                             if let Some(alias) = &specifier.alias {
-                                out.push(alias.span);
+                                self.out.push(alias.span);
                             }
                         }
                         if source.is_some() {
-                            out.push(declaration.span);
+                            self.out.push(item.span);
                         }
                     }
                     tsp_syntax::ast::ExportKind::All(alias, _) => {
                         if let Some(alias) = alias {
-                            out.push(alias.span);
+                            self.out.push(alias.span);
                         }
                     }
                 }
             }
-            ModuleItem::ExportDefault(default) => {
-                out.push(default.span);
-                collect_expr(&default.expr, out);
+            ModuleItem::ExportDefault(item) => {
+                self.out.push(item.span);
+                self.visit_expr(&item.expr);
             }
-            ModuleItem::Statement(statement) => collect_statement(statement, out),
+            ModuleItem::Statement(statement) => self.visit_statement(statement),
         }
     }
-}
 
-fn collect_statement(statement: &Statement, out: &mut Vec<Span>) {
-    out.push(statement.span);
-    match &statement.kind {
-        StmtKind::Block(block) => collect_block(block, out),
-        StmtKind::Variable(variable) => {
-            out.push(variable.span);
-            if let Some(default) = &variable.default {
-                collect_expr(default, out);
+    fn visit_statement(&mut self, statement: &'a Statement) {
+        self.out.push(statement.span);
+        match &statement.kind {
+            StmtKind::Variable(item) => self.out.push(item.span),
+            StmtKind::TypeAlias(item) => {
+                self.out.push(item.span);
+                self.out.push(item.name.span);
             }
-        }
-        StmtKind::TypeAlias(alias) => {
-            out.push(alias.span);
-            out.push(alias.name.span);
-        }
-        StmtKind::If(if_stmt) => {
-            out.push(if_stmt.span);
-            collect_expr(&if_stmt.condition, out);
-            collect_statement(&if_stmt.then_branch, out);
-            if let Some(else_branch) = &if_stmt.else_branch {
-                collect_statement(else_branch, out);
-            }
-        }
-        StmtKind::While(while_stmt) => {
-            out.push(while_stmt.span);
-            collect_expr(&while_stmt.condition, out);
-            collect_statement(&while_stmt.body, out);
-        }
-        StmtKind::DoWhile(do_while) => {
-            out.push(do_while.span);
-            collect_statement(&do_while.body, out);
-            collect_expr(&do_while.condition, out);
-        }
-        StmtKind::For(for_stmt) => {
-            out.push(for_stmt.span);
-            if let Some(condition) = &for_stmt.condition {
-                collect_expr(condition, out);
-            }
-            if let Some(update) = &for_stmt.update {
-                collect_expr(update, out);
-            }
-            collect_statement(&for_stmt.body, out);
-        }
-        StmtKind::ForIn(for_in) => {
-            out.push(for_in.span);
-            collect_for_target(&for_in.target, out);
-            collect_expr(&for_in.iterable, out);
-            collect_statement(&for_in.body, out);
-        }
-        StmtKind::ForOf(for_of) => {
-            out.push(for_of.span);
-            collect_for_target(&for_of.target, out);
-            collect_expr(&for_of.iterable, out);
-            collect_statement(&for_of.body, out);
-        }
-        StmtKind::Return(return_stmt) => {
-            out.push(return_stmt.span);
-            if let Some(tsp_syntax::ast::ReturnValue::Expr(expr)) = &return_stmt.value {
-                collect_expr(expr, out);
-            }
-        }
-        StmtKind::Break(_) | StmtKind::Continue(_) => {}
-        StmtKind::Try(try_stmt) => {
-            out.push(try_stmt.span);
-            collect_block(&try_stmt.body, out);
-            for catch in &try_stmt.catches {
-                out.push(catch.span);
-                if let Some(pattern) = &catch.pattern {
-                    out.push(pattern.span);
+            StmtKind::Try(item) => {
+                self.out.push(item.span);
+                self.visit_block(&item.body);
+                for catch in &item.catches {
+                    self.out.push(catch.span);
+                    if let Some(pattern) = &catch.pattern {
+                        self.out.push(pattern.span);
+                    }
+                    if let Some(guard) = &catch.guard {
+                        self.visit_expr(guard);
+                    }
+                    self.visit_block(&catch.body);
                 }
-                if let Some(guard) = &catch.guard {
-                    collect_expr(guard, out);
+                if let Some(finally) = &item.finally {
+                    self.visit_block(finally);
                 }
-                collect_block(&catch.body, out);
+                return;
             }
-            if let Some(finally) = &try_stmt.finally {
-                collect_block(finally, out);
-            }
+            _ => {}
         }
-        StmtKind::Expr { expr, .. } => collect_expr(expr, out),
-        StmtKind::Decl(declaration) => collect_declaration(declaration, out),
+        visit::walk_statement(self, statement);
     }
-}
 
-fn collect_for_target(target: &ForTarget, out: &mut Vec<Span>) {
-    match target {
-        ForTarget::Variable(variable) => {
-            out.push(variable.span);
-            if let Some(default) = &variable.default {
-                collect_expr(default, out);
-            }
-        }
-        ForTarget::Expr(expr) => collect_expr(expr, out),
+    fn visit_block(&mut self, block: &'a tsp_syntax::ast::BlockStmt) {
+        self.out.push(block.span);
+        visit::walk_block(self, block);
     }
-}
 
-fn collect_block(block: &BlockStmt, out: &mut Vec<Span>) {
-    out.push(block.span);
-    for statement in &block.statements {
-        collect_statement(statement, out);
-    }
-}
-
-fn collect_declaration(declaration: &Declaration, out: &mut Vec<Span>) {
-    match declaration {
-        Declaration::Class(class) => {
-            out.push(class.span);
-            if let Some(name) = &class.name {
-                out.push(name.span);
-            }
-            for member in &class.members {
-                collect_class_member(member, out);
-            }
-        }
-        Declaration::Interface(interface) => {
-            out.push(interface.span);
-            out.push(interface.name.span);
-            for member in &interface.members {
-                collect_interface_member(member, out);
-            }
-        }
-        Declaration::Enum(enumeration) => {
-            out.push(enumeration.span);
-            out.push(enumeration.name.span);
-        }
-        Declaration::TypeBlock(type_declaration) => {
-            out.push(type_declaration.span);
-            out.push(type_declaration.name.span);
-            out.push(type_declaration.block.span);
-        }
-        Declaration::Function(function) => {
-            out.push(function.span);
-            if let Some(name) = &function.name {
-                out.push(name.span);
-            }
-            for param in &function.params {
-                out.push(param.span);
-            }
-            if let Some(body) = &function.body {
-                collect_block(body, out);
-            }
-        }
-        Declaration::Namespace(namespace) => {
-            out.push(namespace.span);
-            for part in &namespace.name.parts {
-                out.push(part.span);
-            }
-            for item in &namespace.items {
-                match item {
-                    NamespaceItem::Statement(statement) => collect_statement(statement, out),
-                    NamespaceItem::Import(declaration) => out.push(declaration.span),
-                    NamespaceItem::Export(declaration) => out.push(declaration.span),
+    fn visit_declaration(&mut self, declaration: &'a Declaration) {
+        match declaration {
+            Declaration::Class(item) => {
+                self.out.push(item.span);
+                if let Some(name) = &item.name {
+                    self.out.push(name.span);
                 }
             }
-        }
-        Declaration::Annotation(annotation) => {
-            out.push(annotation.span);
-            out.push(annotation.name.span);
-        }
-        Declaration::Macro(mac) => {
-            out.push(mac.span);
-            out.push(mac.name.span);
-            for param in &mac.params {
-                out.push(param.span);
+            Declaration::Interface(item) => {
+                self.out.push(item.span);
+                self.out.push(item.name.span);
             }
-            if let Some(body) = &mac.body {
-                collect_block(body, out);
+            Declaration::Enum(item) => {
+                self.out.push(item.span);
+                self.out.push(item.name.span);
             }
-        }
-        Declaration::DeclareGlobal(global) => {
-            out.push(global.span);
-            for statement in &global.statements {
-                collect_statement(statement, out);
+            Declaration::TypeBlock(item) => {
+                self.out.push(item.span);
+                self.out.push(item.name.span);
+                self.out.push(item.block.span);
             }
+            Declaration::Function(item) => {
+                self.out.push(item.span);
+                if let Some(name) = &item.name {
+                    self.out.push(name.span);
+                }
+                for param in &item.params {
+                    self.out.push(param.span);
+                }
+            }
+            Declaration::Namespace(item) => {
+                self.out.push(item.span);
+                for part in &item.name.parts {
+                    self.out.push(part.span);
+                }
+            }
+            Declaration::Annotation(item) => {
+                self.out.push(item.span);
+                self.out.push(item.name.span);
+            }
+            Declaration::Macro(item) => {
+                self.out.push(item.span);
+                self.out.push(item.name.span);
+                for param in &item.params {
+                    self.out.push(param.span);
+                }
+            }
+            Declaration::DeclareGlobal(item) => self.out.push(item.span),
         }
+        visit::walk_declaration(self, declaration);
     }
-}
 
-fn collect_class_member(member: &ClassMember, out: &mut Vec<Span>) {
-    match member {
-        ClassMember::Field {
-            span,
-            name,
-            default,
-            ..
-        } => {
-            out.push(*span);
-            out.push(name.span);
-            if let Some(default) = default {
-                collect_expr(default, out);
+    fn visit_class_member(&mut self, member: &'a ClassMember) {
+        match member {
+            ClassMember::Field { span, name, .. } => {
+                self.out.push(*span);
+                self.out.push(name.span);
             }
+            ClassMember::Method {
+                span, name, params, ..
+            } => {
+                self.out.push(*span);
+                self.out.push(name.span);
+                for param in params {
+                    self.out.push(param.span);
+                }
+            }
+            ClassMember::Getter { span, name, .. } => {
+                self.out.push(*span);
+                self.out.push(name.span);
+            }
+            ClassMember::Setter {
+                span, name, param, ..
+            } => {
+                self.out.push(*span);
+                self.out.push(name.span);
+                self.out.push(param.span);
+            }
+            ClassMember::Constructor { span, params, .. } => {
+                self.out.push(*span);
+                for param in params {
+                    self.out.push(param.span);
+                }
+            }
+            ClassMember::StaticBlock { span, .. } => self.out.push(*span),
         }
-        ClassMember::Method {
-            span,
-            name,
-            params,
-            body,
-            ..
-        } => {
-            out.push(*span);
-            out.push(name.span);
-            for param in params {
-                out.push(param.span);
-            }
-            if let Some(body) = body {
-                collect_block(body, out);
-            }
-        }
-        ClassMember::Getter {
-            span, name, body, ..
-        } => {
-            out.push(*span);
-            out.push(name.span);
-            if let Some(body) = body {
-                collect_block(body, out);
-            }
-        }
-        ClassMember::Setter {
-            span,
-            name,
-            param,
-            body,
-            ..
-        } => {
-            out.push(*span);
-            out.push(name.span);
-            out.push(param.span);
-            if let Some(body) = body {
-                collect_block(body, out);
-            }
-        }
-        ClassMember::Constructor {
-            span, params, body, ..
-        } => {
-            out.push(*span);
-            for param in params {
-                out.push(param.span);
-            }
-            if let Some(body) = body {
-                collect_block(body, out);
-            }
-        }
-        ClassMember::StaticBlock { span, body } => {
-            out.push(*span);
-            collect_block(body, out);
-        }
+        visit::walk_class_member(self, member);
     }
-}
 
-fn collect_interface_member(member: &InterfaceMember, out: &mut Vec<Span>) {
-    match member {
-        InterfaceMember::Field { name, span, .. } => {
-            out.push(*span);
-            out.push(name.span);
-        }
-        InterfaceMember::Method {
-            span,
-            name,
-            params,
-            body,
-            ..
-        } => {
-            out.push(*span);
-            out.push(name.span);
-            for param in params {
-                out.push(param.span);
+    fn visit_interface_member(&mut self, member: &'a InterfaceMember) {
+        match member {
+            InterfaceMember::Field { name, span, .. } => {
+                self.out.push(*span);
+                self.out.push(name.span);
             }
-            if let Some(body) = body {
-                collect_block(body, out);
+            InterfaceMember::Method {
+                span, name, params, ..
+            } => {
+                self.out.push(*span);
+                self.out.push(name.span);
+                for param in params {
+                    self.out.push(param.span);
+                }
             }
-        }
-        InterfaceMember::Getter {
-            span, name, body, ..
-        } => {
-            out.push(*span);
-            out.push(name.span);
-            if let Some(body) = body {
-                collect_block(body, out);
+            InterfaceMember::Getter { span, name, .. } => {
+                self.out.push(*span);
+                self.out.push(name.span);
             }
-        }
-        InterfaceMember::Setter {
-            span,
-            name,
-            param,
-            body,
-            ..
-        } => {
-            out.push(*span);
-            out.push(name.span);
-            out.push(param.span);
-            if let Some(body) = body {
-                collect_block(body, out);
+            InterfaceMember::Setter {
+                span, name, param, ..
+            } => {
+                self.out.push(*span);
+                self.out.push(name.span);
+                self.out.push(param.span);
             }
-        }
-        InterfaceMember::CallSignature { span, params, .. }
-        | InterfaceMember::ConstructSignature { span, params, .. } => {
-            out.push(*span);
-            for param in params {
-                out.push(param.span);
-            }
-        }
-    }
-}
-
-fn collect_expr(expr: &Expr, out: &mut Vec<Span>) {
-    out.push(expr.span);
-    match &expr.kind {
-        ExprKind::Literal(_) | ExprKind::This | ExprKind::Super | ExprKind::Import(_) => {}
-        ExprKind::Ident(_) => {}
-        ExprKind::Paren(inner) | ExprKind::Await(inner) => collect_expr(inner, out),
-        ExprKind::Array(elements) => {
-            for element in elements.iter().flatten() {
-                collect_expr(&element.expr, out);
-            }
-        }
-        ExprKind::Template(template) => {
-            if let Some(tag) = &template.tag {
-                collect_expr(tag, out);
-            }
-            for part in &template.parts {
-                if let tsp_syntax::ast::TemplatePart::Interpolation(interpolation) = part {
-                    collect_expr(&interpolation.expr, out);
+            InterfaceMember::CallSignature { span, params, .. }
+            | InterfaceMember::ConstructSignature { span, params, .. } => {
+                self.out.push(*span);
+                for param in params {
+                    self.out.push(param.span);
                 }
             }
         }
-        ExprKind::Unary { operand, .. } | ExprKind::Update { operand, .. } => {
-            collect_expr(operand, out);
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Assign { left, right, .. } => {
-            collect_expr(left, out);
-            collect_expr(right, out);
-        }
-        ExprKind::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            collect_expr(condition, out);
-            collect_expr(then_branch, out);
-            collect_expr(else_branch, out);
-        }
-        ExprKind::InstanceOf { expr: inner, .. } | ExprKind::As { expr: inner, .. } => {
-            collect_expr(inner, out);
-        }
-        ExprKind::Yield { value, .. } => match value {
-            Some(tsp_syntax::ast::YieldValue::Expr(inner)) => collect_expr(inner, out),
-            Some(tsp_syntax::ast::YieldValue::Type(_)) | None => {}
-        },
-        ExprKind::Member {
-            object, property, ..
-        } => {
-            out.push(property.span);
-            collect_expr(object, out);
-        }
-        ExprKind::Index { object, index, .. } => {
-            collect_expr(object, out);
-            collect_expr(index, out);
-        }
-        ExprKind::Call {
-            callee,
-            args,
-            trailing_closure,
-            ..
-        } => {
-            collect_expr(callee, out);
-            for argument in args {
-                out.push(argument.span);
-                collect_expr(&argument.expr, out);
-            }
-            if let Some(closure) = trailing_closure {
-                collect_block(closure, out);
-            }
-        }
-        ExprKind::ArrowFunction(arrow) => match &arrow.body {
-            ArrowBody::Block(block) => collect_block(block, out),
-            ArrowBody::Expr(inner) => collect_expr(inner, out),
-        },
-        ExprKind::GeneratorFunction(generator) => collect_block(&generator.body, out),
-        ExprKind::Match(match_expr) => {
-            collect_expr(&match_expr.scrutinee, out);
-            for arm in &match_expr.arms {
-                out.push(arm.span);
-                if let Some(guard) = &arm.guard {
-                    collect_expr(guard, out);
-                }
-                match &arm.body {
-                    MatchArmBody::Block(block) => collect_block(block, out),
-                    MatchArmBody::Expr(inner) => collect_expr(inner, out),
-                }
-            }
-        }
-        ExprKind::Quote(quote) => {
-            for part in &quote.parts {
-                if let tsp_syntax::ast::QuotePart::Interpolation(interpolation) = part {
-                    collect_expr(&interpolation.expr, out);
-                }
-            }
+        visit::walk_interface_member(self, member);
+    }
+
+    fn visit_namespace_item(&mut self, item: &'a NamespaceItem) {
+        match item {
+            NamespaceItem::Import(item) => self.out.push(item.span),
+            NamespaceItem::Export(item) => self.out.push(item.span),
+            NamespaceItem::Statement(item) => self.visit_statement(item),
         }
     }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        self.out.push(expr.span);
+        match &expr.kind {
+            ExprKind::Member {
+                property, object, ..
+            } => {
+                self.out.push(property.span);
+                self.visit_expr(object);
+            }
+            ExprKind::Call {
+                callee,
+                args,
+                trailing_closure,
+                ..
+            } => {
+                self.visit_expr(callee);
+                for argument in args {
+                    self.out.push(argument.span);
+                    self.visit_expr(&argument.expr);
+                }
+                if let Some(closure) = trailing_closure {
+                    self.visit_block(closure);
+                }
+            }
+            ExprKind::Match(item) => {
+                self.visit_expr(&item.scrutinee);
+                for arm in &item.arms {
+                    self.out.push(arm.span);
+                    if let Some(guard) = &arm.guard {
+                        self.visit_expr(guard);
+                    }
+                    match &arm.body {
+                        tsp_syntax::ast::MatchArmBody::Block(block) => self.visit_block(block),
+                        tsp_syntax::ast::MatchArmBody::Expr(expr) => self.visit_expr(expr),
+                    }
+                }
+            }
+            _ => visit::walk_expr(self, expr),
+        }
+    }
+
+    fn visit_param(&mut self, _param: &'a tsp_syntax::ast::Parameter) {}
+    fn visit_pattern(&mut self, _pattern: &'a tsp_syntax::ast::Pattern) {}
+    fn visit_binding_pattern(&mut self, _pattern: &'a tsp_syntax::ast::BindingPattern) {}
+    fn visit_type_node(&mut self, _node: &'a tsp_syntax::ast::TypeNode) {}
+    fn visit_type_block_member(&mut self, _member: &'a tsp_syntax::ast::TypeBlockItem) {}
+    fn visit_decorator(&mut self, _decorator: &'a tsp_syntax::ast::Annotation) {}
+    fn visit_ident(&mut self, _ident: &'a tsp_syntax::ast::Ident) {}
 }

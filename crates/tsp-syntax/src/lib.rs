@@ -9,6 +9,7 @@ pub mod ast;
 pub mod lexer;
 pub mod parser;
 pub mod token;
+pub mod visit;
 
 mod string;
 pub use string::{decode_string_literal, decode_template_text};

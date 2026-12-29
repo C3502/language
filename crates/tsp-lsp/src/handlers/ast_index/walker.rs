@@ -2,10 +2,10 @@
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    ArrowBody, ArrowFnParams, AssignOp, BindingPattern, ExportKind, Expr, ExprKind, Ident,
-    ImportDeclaration, MatchArmBody, ModuleItem, Pattern, PatternKind, QuoteExpr, QuotePart,
-    SourceFile, Statement, StmtKind, TemplatePart, TypeNode, VariableKind, YieldValue,
+    AssignOp, BindingPattern, ExportKind, Expr, ExprKind, Ident, ImportDeclaration, ModuleItem,
+    Pattern, PatternKind, QuoteExpr, SourceFile, Statement, StmtKind, TypeNode, VariableKind,
 };
+use tsp_syntax::visit::{self, Visitor};
 
 use super::{
     binding_idents, CallSite, DeclEntry, DeclKind, ImportSite, MemberSite, ModuleIndex, OwnerInfo,
@@ -226,156 +226,7 @@ impl<'a> Walker<'a> {
     }
 
     pub(super) fn expr(&mut self, expr: &'a Expr) {
-        match &expr.kind {
-            ExprKind::Literal(_) | ExprKind::Import(_) => {}
-            ExprKind::This => self.this_spans.push(expr.span),
-            ExprKind::Super => self.super_spans.push(expr.span),
-            ExprKind::Ident(ident) => self.record_ref(expr.id, ident.span),
-            ExprKind::Paren(inner) | ExprKind::Await(inner) => self.expr(inner),
-            ExprKind::Array(elements) => {
-                for element in elements.iter().flatten() {
-                    self.expr(&element.expr);
-                }
-            }
-            ExprKind::Template(template) => {
-                if let Some(tag) = &template.tag {
-                    self.expr(tag);
-                }
-                for arg in &template.type_args {
-                    self.ty(arg);
-                }
-                for part in &template.parts {
-                    if let TemplatePart::Interpolation(interpolation) = part {
-                        self.expr(&interpolation.expr);
-                    }
-                }
-            }
-            ExprKind::Unary { operand, .. } => {
-                self.expr(operand);
-            }
-            ExprKind::Update { operand, .. } => {
-                self.record_write_target(operand);
-                self.expr(operand);
-            }
-            ExprKind::Binary { left, right, .. } => {
-                self.expr(left);
-                self.expr(right);
-            }
-            // The parser represents both simple and compound assignments as
-            // `ExprKind::Assign`; keep the complete operator list explicit so
-            // member accesses such as `obj.value += 1` are write sites too.
-            ExprKind::Assign { op, left, right } => {
-                if is_write_assignment(*op) {
-                    self.record_write_target(left);
-                }
-                self.expr(left);
-                self.expr(right);
-            }
-            ExprKind::Conditional {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                self.expr(condition);
-                self.expr(then_branch);
-                self.expr(else_branch);
-            }
-            ExprKind::InstanceOf { expr: inner, ty } | ExprKind::As { expr: inner, ty } => {
-                self.expr(inner);
-                self.ty(ty);
-            }
-            ExprKind::Yield { value, .. } => match value {
-                Some(YieldValue::Expr(inner)) => self.expr(inner),
-                Some(YieldValue::Type(ty)) => self.ty(ty),
-                None => {}
-            },
-            ExprKind::Member {
-                object, property, ..
-            } => {
-                self.record_ref(expr.id, property.span);
-                self.members.push(MemberSite { object, property });
-                self.expr(object);
-            }
-            ExprKind::Index { object, index, .. } => {
-                self.expr(object);
-                self.expr(index);
-            }
-            ExprKind::Call {
-                callee,
-                type_args,
-                args,
-                trailing_closure,
-                ..
-            } => {
-                self.calls.push(CallSite { call: expr, callee });
-                self.expr(callee);
-                for arg in type_args {
-                    self.ty(arg);
-                }
-                for argument in args {
-                    self.expr(&argument.expr);
-                }
-                if let Some(closure) = trailing_closure {
-                    self.block(closure);
-                }
-            }
-            ExprKind::ArrowFunction(arrow) => {
-                match &arrow.params {
-                    ArrowFnParams::Ident(_) => {}
-                    ArrowFnParams::List {
-                        type_params,
-                        params,
-                    } => {
-                        for param in type_params {
-                            self.record_type_parameter(param, "<arrow>");
-                        }
-                        for param in params {
-                            self.parameter(param);
-                        }
-                    }
-                }
-                if let Some(return_type) = &arrow.return_type {
-                    self.ty(return_type);
-                }
-                match &arrow.body {
-                    ArrowBody::Block(block) => self.block(block),
-                    ArrowBody::Expr(inner) => self.expr(inner),
-                }
-            }
-            ExprKind::GeneratorFunction(generator) => {
-                for param in &generator.type_params {
-                    self.record_type_parameter(param, "<generator>");
-                }
-                for param in &generator.params {
-                    self.parameter(param);
-                }
-                if let Some(return_type) = &generator.return_type {
-                    self.ty(return_type);
-                }
-                self.block(&generator.body);
-            }
-            ExprKind::Match(match_expr) => {
-                self.expr(&match_expr.scrutinee);
-                for arm in &match_expr.arms {
-                    self.pattern(&arm.pattern);
-                    if let Some(guard) = &arm.guard {
-                        self.expr(guard);
-                    }
-                    match &arm.body {
-                        MatchArmBody::Block(block) => self.block(block),
-                        MatchArmBody::Expr(inner) => self.expr(inner),
-                    }
-                }
-            }
-            ExprKind::Quote(quote) => {
-                self.quotes.push(quote);
-                for part in &quote.parts {
-                    if let QuotePart::Interpolation(interpolation) = part {
-                        self.expr(&interpolation.expr);
-                    }
-                }
-            }
-        }
+        self.visit_expr(expr);
     }
 
     fn record_write_target(&mut self, expr: &'a Expr) {
@@ -458,6 +309,107 @@ impl<'a> Walker<'a> {
             owner: OwnerInfo::none(),
             kind: DeclKind::PatternBinding { is_mutable, ty },
         });
+    }
+}
+
+impl<'a> Visitor<'a> for Walker<'a> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match &expr.kind {
+            ExprKind::This => self.this_spans.push(expr.span),
+            ExprKind::Super => self.super_spans.push(expr.span),
+            ExprKind::Ident(ident) => self.record_ref(expr.id, ident.span),
+            ExprKind::Update { operand, .. } => self.record_write_target(operand),
+            ExprKind::Assign { op, left, .. } if is_write_assignment(*op) => {
+                self.record_write_target(left);
+            }
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                self.record_ref(expr.id, property.span);
+                self.members.push(MemberSite { object, property });
+            }
+            ExprKind::Call { callee, .. } => self.calls.push(CallSite { call: expr, callee }),
+            ExprKind::ArrowFunction(arrow) => {
+                if let tsp_syntax::ast::ArrowFnParams::List { type_params, .. } = &arrow.params {
+                    for param in type_params {
+                        self.record_type_parameter(param, "<arrow>");
+                    }
+                }
+            }
+            ExprKind::GeneratorFunction(generator) => {
+                for param in &generator.type_params {
+                    self.record_type_parameter(param, "<generator>");
+                }
+            }
+            ExprKind::Quote(quote) => self.quotes.push(quote),
+            _ => {}
+        }
+        visit::walk_expr(self, expr);
+    }
+
+    fn visit_pattern(&mut self, pattern: &'a Pattern) {
+        match &pattern.kind {
+            PatternKind::Type {
+                is_mutable,
+                name,
+                ty,
+            } => {
+                self.record_ref(pattern.id, name.span);
+                self.push_pattern_binding(pattern, name, *is_mutable, Some(ty));
+            }
+            PatternKind::Enum { path, .. } => {
+                if path.parts.len() >= 2 {
+                    let split = path.parts.len() - 1;
+                    let receiver_end = path.parts[split - 1].span.end;
+                    let member = &path.parts[split];
+                    self.pattern_members.push(PatternMemberSite {
+                        receiver: path,
+                        dot_span: Span::new(path.span.source, receiver_end, member.span.start),
+                        member,
+                    });
+                }
+                self.record_qualified_ref(pattern.id, path);
+            }
+            PatternKind::Ident { is_mutable, name } => {
+                self.record_ref(pattern.id, name.span);
+                self.push_pattern_binding(pattern, name, *is_mutable, None);
+            }
+            PatternKind::Or(_)
+            | PatternKind::Wildcard
+            | PatternKind::Literal(_)
+            | PatternKind::FloatConstant(_)
+            | PatternKind::Array { .. } => {}
+        }
+        visit::walk_pattern(self, pattern);
+    }
+
+    fn visit_type_node(&mut self, ty: &'a TypeNode) {
+        match &ty.kind {
+            tsp_syntax::ast::TypeKind::Reference(reference) => {
+                self.record_qualified_ref(ty.id, &reference.name)
+            }
+            tsp_syntax::ast::TypeKind::TypeQuery(tsp_syntax::ast::TypeQuery::QualifiedName(
+                name,
+            )) => self.record_qualified_ref(ty.id, name),
+            tsp_syntax::ast::TypeKind::Keyword(tsp_syntax::ast::KeywordType::This) => {
+                self.this_spans.push(ty.span)
+            }
+            tsp_syntax::ast::TypeKind::Infer { name, .. } => self.record_ref(ty.id, name.span),
+            _ => {}
+        }
+        visit::walk_type_node(self, ty);
+    }
+
+    fn visit_block(&mut self, block: &'a tsp_syntax::ast::BlockStmt) {
+        self.block(block);
+    }
+
+    fn visit_statement(&mut self, statement: &'a Statement) {
+        self.statement(statement, &OwnerInfo::none(), false);
+    }
+
+    fn visit_param(&mut self, param: &'a tsp_syntax::ast::Parameter) {
+        self.parameter(param);
     }
 }
 
