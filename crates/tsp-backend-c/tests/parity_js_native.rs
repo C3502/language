@@ -7,7 +7,7 @@
 //! exit-code success/failure.
 
 mod common;
-use common::compile_model_to_c;
+use common::{compile_model_to_c, compile_model_to_js};
 
 use std::ffi::OsStr;
 #[cfg(unix)]
@@ -125,7 +125,7 @@ fn run_js_native_parity_with_env(
 
     let dir = TempDir::new(label);
 
-    let js = tsp_backend_js::compile_model(model);
+    let js = compile_model_to_js(model);
     if js.diagnostics.has_errors() {
         let diagnostics = js.diagnostics.clone().into_vec();
         panic!(
@@ -2134,7 +2134,7 @@ Console.info(result().toString())
     .unwrap();
     assert_eq!(evaluated, tsp_macro::RuntimeValue::Int(42));
 
-    let js = tsp_backend_js::compile_model(&model);
+    let js = compile_model_to_js(&model);
     let native = compile_model_to_c(&model);
     for (diagnostics, code) in [
         (&js.diagnostics, &js.code),
