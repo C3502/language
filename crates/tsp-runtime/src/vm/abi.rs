@@ -9,6 +9,8 @@ use std::mem::{align_of, size_of};
 use std::ptr;
 use std::slice;
 
+use crate::core::date;
+
 use super::heap::ObjId;
 
 /// Dynamic value tags.
@@ -474,5 +476,133 @@ pub(crate) mod boundary {
             .filter(|pointer| !pointer.is_null())
             .map(|pointer| unsafe { **pointer })
             .collect()
+    }
+
+    pub(crate) fn visit_external_roots(
+        roots: &[(*mut VmValue, usize)],
+        mut visit: impl FnMut(VmValue),
+    ) {
+        for &(slots, count) in roots {
+            if !slots.is_null() {
+                // SAFETY: external roots are registered by the C ABI with a
+                // live pointer and count, and are only read during GC.
+                let values = unsafe { slice::from_raw_parts(slots, count) };
+                for value in values.iter().copied() {
+                    visit(value);
+                }
+            }
+        }
+    }
+}
+
+/// Platform-specific operations that must cross a small, audited FFI boundary.
+pub(crate) mod platform {
+    use super::*;
+
+    #[cfg(unix)]
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct HostTm {
+        sec: i32,
+        min: i32,
+        hour: i32,
+        mday: i32,
+        mon: i32,
+        year: i32,
+        wday: i32,
+        yday: i32,
+        isdst: i32,
+        gmtoff: i64,
+        zone: *const u8,
+    }
+
+    #[cfg(unix)]
+    unsafe extern "C" {
+        fn localtime_r(time: *const i64, result: *mut HostTm) -> *mut HostTm;
+        fn mktime(time: *mut HostTm) -> i64;
+    }
+
+    pub(crate) fn local_components(milliseconds: f64) -> Option<date::Components> {
+        #[cfg(unix)]
+        {
+            let seconds = (milliseconds / 1000.0).floor() as i64;
+            let mut tm = HostTm::default();
+            if unsafe { localtime_r(&seconds, &mut tm) }.is_null() {
+                return None;
+            }
+            Some(date::Components {
+                year: i64::from(tm.year) + 1900,
+                month_index: tm.mon,
+                day: tm.mday,
+                weekday: (tm.wday + 6) % 7,
+                hour: tm.hour,
+                minute: tm.min,
+                second: tm.sec,
+                millisecond: (milliseconds - (seconds as f64) * 1000.0) as i32,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(date::utc_components(milliseconds))
+        }
+    }
+
+    pub(crate) fn local_offset_minutes(milliseconds: f64) -> i64 {
+        #[cfg(not(unix))]
+        let _ = milliseconds;
+        #[cfg(unix)]
+        {
+            let seconds = (milliseconds / 1000.0).floor() as i64;
+            let mut tm = HostTm::default();
+            if !unsafe { localtime_r(&seconds, &mut tm) }.is_null() {
+                return tm.gmtoff / 60;
+            }
+        }
+        0
+    }
+
+    pub(crate) fn local_from_parts(components: &date::Components) -> Option<f64> {
+        #[cfg(unix)]
+        {
+            let mut tm = HostTm {
+                sec: components.second,
+                min: components.minute,
+                hour: components.hour,
+                mday: components.day,
+                mon: components.month_index,
+                year: i32::try_from(components.year - 1900).ok()?,
+                isdst: -1,
+                ..HostTm::default()
+            };
+            let seconds = unsafe { mktime(&mut tm) };
+            if seconds == -1 && components.year != 1969 {
+                return None;
+            }
+            Some(seconds as f64 * 1000.0 + f64::from(components.millisecond))
+        }
+        #[cfg(not(unix))]
+        {
+            Some(date::utc_milliseconds(components))
+        }
+    }
+
+    pub(crate) fn configure_stdio() {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            unsafe extern "C" {
+                fn __acrt_iob_func(index: u32) -> *mut core::ffi::c_void;
+                fn _setmode(fd: i32, mode: i32) -> i32;
+                fn _fileno(stream: *mut core::ffi::c_void) -> i32;
+            }
+            const O_BINARY: i32 = 0x800;
+            unsafe {
+                let stdout = std::io::stdout();
+                let stderr = std::io::stderr();
+                let _ = (stdout.as_raw_handle(), stderr.as_raw_handle());
+                let _ = _setmode(_fileno(__acrt_iob_func(1)), O_BINARY);
+                let _ = _setmode(_fileno(__acrt_iob_func(2)), O_BINARY);
+            }
+        }
     }
 }

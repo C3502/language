@@ -753,16 +753,9 @@ impl Heap {
         for value in self.global_roots.iter().copied() {
             mark_value(&mut self.slots, &mut work, value);
         }
-        for (slots, count) in self.external_roots.iter().copied() {
-            if !slots.is_null() {
-                // SAFETY: external roots are registered by the C ABI with a
-                // live pointer and count, and are only read during GC.
-                let values = unsafe { std::slice::from_raw_parts(slots, count) };
-                for value in values.iter().copied() {
-                    mark_value(&mut self.slots, &mut work, value);
-                }
-            }
-        }
+        abi::boundary::visit_external_roots(&self.external_roots, |value| {
+            mark_value(&mut self.slots, &mut work, value);
+        });
         if let Some(value) = self.pending_error {
             mark_value(&mut self.slots, &mut work, value);
         }

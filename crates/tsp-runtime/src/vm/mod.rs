@@ -8,25 +8,39 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 pub mod abi;
+#[forbid(unsafe_code)]
 pub mod array;
+#[forbid(unsafe_code)]
 pub mod async_rt;
 pub mod c_abi;
+#[forbid(unsafe_code)]
 pub mod collections;
+#[forbid(unsafe_code)]
 pub mod error;
+#[forbid(unsafe_code)]
 pub mod heap;
+#[forbid(unsafe_code)]
 pub mod json;
+#[forbid(unsafe_code)]
 pub mod object;
+#[forbid(unsafe_code)]
 pub mod primitive;
+#[forbid(unsafe_code)]
 pub mod regexp;
+#[forbid(unsafe_code)]
 pub mod stdlib;
 
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests;
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_async;
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_collections;
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_stdlib;
 
 pub use abi::{

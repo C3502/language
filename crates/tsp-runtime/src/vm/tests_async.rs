@@ -10,8 +10,10 @@ extern "C" fn add_one(
     _argc: u32,
     args: *const VmValue,
 ) -> VmValue {
-    let value = unsafe { args.read() };
-    VmValue::int(value.as_int().unwrap_or_default() + 1)
+    super::abi::boundary::with_raw_args(args, 1, |args| {
+        let value = args[0];
+        VmValue::int(value.as_int().unwrap_or_default() + 1)
+    })
 }
 
 extern "C" fn no_op(
