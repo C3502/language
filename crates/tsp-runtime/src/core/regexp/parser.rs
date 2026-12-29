@@ -13,6 +13,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) unicode: bool,
     pub(crate) unicode_sets: bool,
     pub(crate) names: HashMap<String, Vec<usize>>,
+    pub(crate) group_names: Vec<(String, usize)>,
     name_paths: HashMap<String, Vec<Vec<usize>>>,
     branch_path: Vec<usize>,
 }
@@ -28,6 +29,7 @@ impl<'a> Parser<'a> {
             unicode,
             unicode_sets,
             names: HashMap::new(),
+            group_names: Vec::new(),
             name_paths: HashMap::new(),
             branch_path: Vec::new(),
         }
@@ -273,6 +275,7 @@ impl<'a> Parser<'a> {
                             }
                             slots.push(captured);
                             paths.push(current);
+                            self.group_names.push((group_name.clone(), captured));
                             index = Some(captured);
                             name = Some(group_name);
                         }

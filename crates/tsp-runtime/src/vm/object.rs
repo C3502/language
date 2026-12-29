@@ -17,7 +17,7 @@ fn class_meta(meta_id: u32) -> Option<ClassMeta> {
     with_runtime(|runtime| runtime.classes.get(&meta_id).cloned())
 }
 
-fn meta_chain(start: u32) -> Vec<ClassMeta> {
+pub(crate) fn meta_chain(start: u32) -> Vec<ClassMeta> {
     let mut result = Vec::new();
     let mut current = start;
     let mut visited = BTreeSet::new();
@@ -31,7 +31,12 @@ fn meta_chain(start: u32) -> Vec<ClassMeta> {
     result
 }
 
-fn find_method(start: u32, name: &str, argc: usize, is_static: bool) -> Option<MethodMeta> {
+pub(crate) fn find_method(
+    start: u32,
+    name: &str,
+    argc: usize,
+    is_static: bool,
+) -> Option<MethodMeta> {
     meta_chain(start).into_iter().find_map(|meta| {
         let entries = if is_static {
             meta.static_methods
@@ -44,7 +49,7 @@ fn find_method(start: u32, name: &str, argc: usize, is_static: bool) -> Option<M
     })
 }
 
-fn has_method(start: u32, name: &str, is_static: bool) -> bool {
+pub(crate) fn has_method(start: u32, name: &str, is_static: bool) -> bool {
     meta_chain(start).into_iter().any(|meta| {
         let entries = if is_static {
             meta.static_methods
@@ -99,12 +104,21 @@ fn find_class_field(class_value: &VmClass, name: &str) -> Option<usize> {
         .position(|field| field.name == name)
 }
 
-fn object_snapshot(value: VmValue) -> Option<HeapObject> {
+pub(crate) fn object_snapshot(value: VmValue) -> Option<HeapObject> {
     let id = value.as_obj()?;
     with_heap(|heap| heap.object(id).cloned())
 }
 
-fn invoke_fn(fn_index: u32, self_val: VmValue, args: &[VmValue]) -> VmValue {
+pub(crate) fn object_field_names(value: VmValue) -> Vec<String> {
+    match object_snapshot(value) {
+        Some(HeapObject::Object(object)) => {
+            object.fields.into_iter().map(|field| field.name).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn invoke_fn(fn_index: u32, self_val: VmValue, args: &[VmValue]) -> VmValue {
     let function = with_runtime(|runtime| runtime.function(fn_index))
         .unwrap_or_else(|| trap("invalid VM function handle"));
     let mut rooted = Vec::with_capacity(args.len() + 1);
@@ -114,7 +128,7 @@ fn invoke_fn(fn_index: u32, self_val: VmValue, args: &[VmValue]) -> VmValue {
     abi::boundary::invoke_vm_fn(function, self_val, VmValue::undefined(), args)
 }
 
-fn invoke_fn_with_closure(
+pub(crate) fn invoke_fn_with_closure(
     fn_index: u32,
     self_val: VmValue,
     closure: VmValue,
@@ -272,6 +286,45 @@ pub fn register_enum_meta(meta: &VmEnumMeta) -> u32 {
         runtime.enums.insert(meta.type_id, info);
         meta.type_id
     })
+}
+
+/// Register enum metadata without requiring a raw C metadata table.  Standard
+/// library values are created by the safe VM itself and therefore keep owned
+/// names/variant strings.
+pub(crate) fn register_enum_meta_owned(name: &str, type_id: u32, variants: &[&str]) -> u32 {
+    with_runtime(|runtime| {
+        runtime.enums.insert(
+            type_id,
+            EnumMetaInfo {
+                name: name.to_owned(),
+                type_id,
+                variants: variants
+                    .iter()
+                    .map(|variant| (*variant).to_owned())
+                    .collect(),
+            },
+        );
+        type_id
+    })
+}
+
+pub(crate) fn enum_new_owned(
+    name: &str,
+    type_id: u32,
+    variants: &[&str],
+    variant: u32,
+    payload: &[VmValue],
+) -> VmValue {
+    register_enum_meta_owned(name, type_id, variants);
+    if variant >= variants.len() as u32 {
+        trap("invalid enum variant");
+    }
+    let _roots = RootGuard::new_many(payload);
+    alloc_object(HeapObject::Enum(VmEnum {
+        meta_id: type_id,
+        variant,
+        payload: payload.to_vec(),
+    }))
 }
 
 pub fn class_new(meta: &VmClassMeta) -> VmValue {
@@ -530,6 +583,9 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
     if value.is_nullish() {
         trap("cannot read a member of null or undefined");
     }
+    if name == "__tsp_for_in_keys" {
+        return super::collections::for_in_keys(value);
+    }
     let Some(object) = object_snapshot(value) else {
         return VmValue::undefined();
     };
@@ -625,34 +681,7 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
             _ => bound_method(value, name),
         },
         HeapObject::Timer(timer) if name == "active" => VmValue::bool(timer.active),
-        HeapObject::RegExp(regexp) => {
-            if name == "source" {
-                return regexp.source;
-            }
-            if name == "flags" {
-                return regexp.flags;
-            }
-            if name == "lastIndex" {
-                return VmValue::int(regexp.last_index);
-            }
-            let flags = super::primitive::as_string_bytes(regexp.flags).unwrap_or_default();
-            let flag = match name {
-                "global" => Some(b'g'),
-                "ignoreCase" => Some(b'i'),
-                "multiline" => Some(b'm'),
-                "dotAll" => Some(b's'),
-                "unicode" => Some(b'u'),
-                "sticky" => Some(b'y'),
-                "hasIndices" => Some(b'd'),
-                "unicodeSets" => Some(b'v'),
-                _ => None,
-            };
-            if let Some(flag) = flag {
-                VmValue::bool(flags.contains(&flag))
-            } else {
-                bound_method(value, name)
-            }
-        }
+        HeapObject::RegExp(_) => super::regexp::regexp_member_get(value, name),
         HeapObject::Error(error) => match name {
             "name" => error.name,
             "message" => error.message,
@@ -769,16 +798,7 @@ pub fn member_set(value: VmValue, name: &str, new_value: VmValue) {
             }
             trap("member is not writable");
         }
-        HeapObject::RegExp(_) if name == "lastIndex" && new_value.is_int() => {
-            let id = value.as_obj().expect("regexp handle");
-            let _ = with_heap(|heap| {
-                heap.with_object_mut(id, |object| {
-                    if let HeapObject::RegExp(regexp) = object {
-                        regexp.last_index = new_value.as_int().unwrap_or_default();
-                    }
-                })
-            });
-        }
+        HeapObject::RegExp(_) => super::regexp::regexp_member_set(value, name, new_value),
         _ => trap("member is not writable"),
     }
 }
@@ -1006,9 +1026,16 @@ pub fn call_value(callee: VmValue, args: &[VmValue]) -> VmValue {
         HeapObject::Builtin(builtin) => {
             let function = with_runtime(|runtime| runtime.builtin(builtin.fn_index))
                 .unwrap_or_else(|| trap("invalid VM builtin handle"));
-            let name = builtin.member.as_deref().unwrap_or(&builtin.name);
-            let _roots = RootGuard::new_many(args);
-            function(name, args)
+            let mut name = builtin.name;
+            if let Some(member) = builtin.member {
+                name.push('.');
+                name.push_str(&member);
+            }
+            let mut rooted = Vec::with_capacity(args.len() + 1);
+            rooted.push(callee);
+            rooted.extend_from_slice(args);
+            let _roots = RootGuard::new_many(&rooted);
+            function(&name, args)
         }
         HeapObject::Class(_) => {
             if find_method(
@@ -1037,6 +1064,9 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
     if receiver.is_nullish() {
         trap("cannot call a method on null or undefined");
     }
+    if name == "__tsp_for_in_keys" {
+        return super::collections::for_in_keys(receiver);
+    }
     let Some(object) = object_snapshot(receiver) else {
         trap(&format!("method not found: {name}"));
     };
@@ -1064,8 +1094,38 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
         HeapObject::Builtin(builtin) => {
             let function = with_runtime(|runtime| runtime.builtin(builtin.fn_index))
                 .unwrap_or_else(|| trap("invalid VM builtin handle"));
-            let _roots = RootGuard::new_many(args);
-            function(name, args)
+            let mut full_name = builtin.name;
+            if let Some(member) = builtin.member {
+                full_name.push('.');
+                full_name.push_str(&member);
+            }
+            full_name.push('.');
+            full_name.push_str(name);
+            let mut rooted = Vec::with_capacity(args.len() + 1);
+            rooted.push(receiver);
+            rooted.extend_from_slice(args);
+            let _roots = RootGuard::new_many(&rooted);
+            function(&full_name, args)
+        }
+        HeapObject::RegExp(_) => {
+            if name == "equals" && args.len() == 1 {
+                VmValue::bool(super::primitive::eq(receiver, args[0]))
+            } else {
+                super::regexp::regexp_call_method(receiver, name, args)
+            }
+        }
+        HeapObject::Array(_)
+        | HeapObject::Tuple(_)
+        | HeapObject::Map(_)
+        | HeapObject::Set(_)
+        | HeapObject::Iterator(_) => {
+            if name == "toString" {
+                super::primitive::to_string(receiver)
+            } else if name == "equals" && args.len() == 1 {
+                VmValue::bool(super::primitive::eq(receiver, args[0]))
+            } else {
+                super::collections::call_collection_method(receiver, name, args)
+            }
         }
         _ if name == "toString" => super::primitive::to_string(receiver),
         _ if name == "equals" && args.len() == 1 => {

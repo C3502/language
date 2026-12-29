@@ -14,6 +14,7 @@ pub struct Regex {
     pub(crate) expr: Expr,
     pub flags: Flags,
     pub(crate) captures: usize,
+    pub(crate) group_names: Vec<(String, usize)>,
 }
 
 #[derive(Clone)]
@@ -61,7 +62,12 @@ impl Regex {
             expr,
             flags,
             captures: parser.captures,
+            group_names: parser.group_names,
         })
+    }
+
+    pub(crate) fn named_groups(&self) -> &[(String, usize)] {
+        &self.group_names
     }
 
     pub fn source(&self, original: &str) -> String {

@@ -288,7 +288,7 @@ fn eq_objects(left: VmValue, right: VmValue) -> bool {
     }
 }
 
-fn cmp(left: VmValue, right: VmValue) -> (i32, bool) {
+pub(crate) fn cmp_for_sort(left: VmValue, right: VmValue) -> (i32, bool) {
     if let (Some(left), Some(right)) = (left.as_int(), right.as_int()) {
         return (ordering_to_i32(left.cmp(&right)), false);
     }
@@ -326,7 +326,7 @@ fn cmp(left: VmValue, right: VmValue) -> (i32, bool) {
         if let Some(result) = result.as_int() {
             return (result.signum() as i32, false);
         }
-        return ordering_comparison(result);
+        return ordering_comparison_for_sort(result);
     }
     trap("values are not comparable")
 }
@@ -339,7 +339,7 @@ fn ordering_to_i32(ordering: Ordering) -> i32 {
     }
 }
 
-fn ordering_comparison(value: VmValue) -> (i32, bool) {
+pub(crate) fn ordering_comparison_for_sort(value: VmValue) -> (i32, bool) {
     let Some(HeapObject::Enum(enumeration)) = object_snapshot(value) else {
         trap("compareTo must return an Ordering value")
     };
@@ -364,22 +364,22 @@ fn ordering_comparison(value: VmValue) -> (i32, bool) {
 }
 
 pub fn lt(left: VmValue, right: VmValue) -> VmValue {
-    let (order, unordered) = cmp(left, right);
+    let (order, unordered) = cmp_for_sort(left, right);
     VmValue::bool(!unordered && order < 0)
 }
 
 pub fn le(left: VmValue, right: VmValue) -> VmValue {
-    let (order, unordered) = cmp(left, right);
+    let (order, unordered) = cmp_for_sort(left, right);
     VmValue::bool(!unordered && order <= 0)
 }
 
 pub fn gt(left: VmValue, right: VmValue) -> VmValue {
-    let (order, unordered) = cmp(left, right);
+    let (order, unordered) = cmp_for_sort(left, right);
     VmValue::bool(!unordered && order > 0)
 }
 
 pub fn ge(left: VmValue, right: VmValue) -> VmValue {
-    let (order, unordered) = cmp(left, right);
+    let (order, unordered) = cmp_for_sort(left, right);
     VmValue::bool(!unordered && order >= 0)
 }
 

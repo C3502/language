@@ -145,6 +145,10 @@ pub struct VmIterator {
     pub mode: u8,
     pub aux: VmValue,
     pub done: bool,
+    /// Rust-only iterator modes.  `0..3` are the collection modes used by
+    /// the C-compatible surface (values/keys/entries); higher values are
+    /// reserved for protocol iterators implemented by the safe VM.
+    pub custom: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,7 +228,7 @@ pub struct VmTimer {
     pub active: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VmReaction {
     pub child: Option<ObjId>,
     pub aggregate: Option<ObjId>,

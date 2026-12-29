@@ -8,13 +8,19 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 pub mod abi;
+pub mod array;
+pub mod collections;
 pub mod error;
 pub mod heap;
+pub mod json;
 pub mod object;
 pub mod primitive;
+pub mod regexp;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_collections;
 
 pub use abi::{
     VmClassMeta, VmEnumMeta, VmFieldEntry, VmFn, VmMethodEntry, VmObjKind, VmResult, VmRootFrame,
