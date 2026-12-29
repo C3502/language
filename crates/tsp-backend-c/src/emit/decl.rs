@@ -35,7 +35,7 @@ pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> Stri
     if let Some(receiver) = func.lexical_receiver {
         let slot = emitter.alloc_temp();
         emitter.line(&format!(
-            "slots[{slot}] = closure->captures[{}];",
+            "slots[{slot}] = tsp_closure_capture(closure, {});",
             func.captures.len()
         ));
         emitter.self_override = Some(format!("slots[{slot}]"));
@@ -51,7 +51,7 @@ pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> Stri
 
     for (index, capture) in func.captures.iter().enumerate() {
         emitter.line(&format!(
-            "if (closure != NULL) {{ slots[{}] = closure->captures[{index}]; }}",
+            "if (closure.tag == TSP_VAL_OBJ) {{ slots[{}] = tsp_closure_capture(closure, {index}); }}",
             capture.local.0
         ));
     }
@@ -129,7 +129,10 @@ pub(crate) fn emit_class_init(emitter: &mut CEmitter, class: &CoreClass) -> Stri
             static_fields.len()
         ));
         emitter.indent += 1;
-        emitter.line(&format!("tsp_static_{}[i] = tsp_undefined();", class.id.0));
+        emitter.line(&format!(
+            "tsp_static_set(tsp_class_meta_{}.type_id, i, tsp_undefined());",
+            class.id.0
+        ));
         emitter.indent -= 1;
         emitter.line("}");
     }
@@ -161,7 +164,7 @@ pub(crate) fn emit_class_static_initializer(
             let temp = emitter.alloc_temp();
             emitter.emit_expr(default, temp);
             emitter.line(&format!(
-                "tsp_static_{}[{index}] = slots[{temp}];",
+                "tsp_static_set(tsp_class_meta_{}.type_id, {index}u, slots[{temp}]);",
                 class.id.0
             ));
         }
@@ -202,7 +205,7 @@ pub(crate) fn emit_module_init(
                 class_id, ordinal, ..
             } => {
                 emitter.line(&format!(
-                    "tsp_init_class_{}_static_{}(tsp_class_values[{}], NULL, 0, NULL);",
+                    "tsp_init_class_{}_static_{}(tsp_class_values[{}], tsp_undefined(), 0, NULL);",
                     class_id.0, ordinal, class_id.0
                 ));
             }
@@ -220,13 +223,13 @@ pub(crate) fn emit_forward_declarations(emitter: &CEmitter) -> String {
             continue;
         }
         out.push_str(&format!(
-            "TspValue {}(TspValue self, TspClosure *closure, uint32_t argc, TspValue *args);\n",
+            "TspValue {}(TspValue self, TspValue closure, uint32_t argc, TspValue *args);\n",
             emitter.func_c_name(func.id)
         ));
     }
     for class in &emitter.program.classes {
         out.push_str(&format!(
-            "TspValue tsp_init_class_{}(TspValue self, TspClosure *closure, uint32_t argc, TspValue *args);\n",
+            "TspValue tsp_init_class_{}(TspValue self, TspValue closure, uint32_t argc, TspValue *args);\n",
             class.id.0
         ));
         let static_count = emitter
@@ -235,14 +238,14 @@ pub(crate) fn emit_forward_declarations(emitter: &CEmitter) -> String {
             .map_or(0, |plan| plan.static_initializers.len());
         for ordinal in 0..static_count {
             out.push_str(&format!(
-                "TspValue tsp_init_class_{}_static_{}(TspValue self, TspClosure *closure, uint32_t argc, TspValue *args);\n",
+                "TspValue tsp_init_class_{}_static_{}(TspValue self, TspValue closure, uint32_t argc, TspValue *args);\n",
                 class.id.0, ordinal
             ));
         }
     }
     for index in 0..emitter.program.modules.len() {
         out.push_str(&format!(
-            "TspValue tsp_init_module_{index}(TspValue self, TspClosure *closure, uint32_t argc, TspValue *args);\n"
+            "TspValue tsp_init_module_{index}(TspValue self, TspValue closure, uint32_t argc, TspValue *args);\n"
         ));
     }
     out
@@ -270,7 +273,7 @@ pub(crate) fn emit_main(emitter: &CEmitter) -> String {
         let static_count = class.fields.iter().filter(|field| field.is_static).count();
         if static_count > 0 {
             out.push_str(&format!(
-                "  for (size_t i = 0; i < {static_count}u; i++) {{\n    tsp_static_{}[i] = tsp_undefined();\n  }}\n",
+                "  for (size_t i = 0; i < {static_count}u; i++) {{\n    tsp_static_set(tsp_class_meta_{}.type_id, i, tsp_undefined());\n  }}\n",
                 class.id.0
             ));
         }
@@ -304,13 +307,13 @@ pub(crate) fn emit_main(emitter: &CEmitter) -> String {
     }
     for id in &emitter.plan.class_order {
         out.push_str(&format!(
-            "  tsp_init_class_{}(tsp_undefined(), NULL, 0, NULL);\n",
+            "  tsp_init_class_{}(tsp_undefined(), tsp_undefined(), 0, NULL);\n",
             id.0
         ));
     }
     for index in &emitter.plan.module_order {
         out.push_str(&format!(
-            "  if (!tsp_error_pending()) {{\n    tsp_init_module_{index}(tsp_undefined(), NULL, 0, NULL);\n  }}\n"
+            "  if (!tsp_error_pending()) {{\n    tsp_init_module_{index}(tsp_undefined(), tsp_undefined(), 0, NULL);\n  }}\n"
         ));
     }
     out.push_str("  return tsp_finish_program();\n}\n");

@@ -107,6 +107,7 @@ pub struct VmClass {
 #[derive(Clone, Debug)]
 pub struct VmBuiltin {
     pub fn_index: u32,
+    pub c_call: Option<extern "C" fn(*const std::ffi::c_char, u32, *const VmValue) -> VmValue>,
     pub name: String,
     pub member: Option<String>,
 }
@@ -642,6 +643,7 @@ pub struct Heap {
     pub(crate) slots: Vec<Option<HeapSlot>>,
     pub(crate) free_list: Vec<u32>,
     pub(crate) global_roots: Vec<VmValue>,
+    pub(crate) external_roots: Vec<(*mut VmValue, usize)>,
     pub(crate) root_frame_head: *mut VmRootFrame,
     pub(crate) pending_error: Option<VmValue>,
     pub(crate) live_count: usize,
@@ -663,6 +665,7 @@ impl Heap {
             slots: Vec::new(),
             free_list: Vec::new(),
             global_roots: Vec::new(),
+            external_roots: Vec::new(),
             root_frame_head: std::ptr::null_mut(),
             pending_error: None,
             live_count: 0,
@@ -749,6 +752,16 @@ impl Heap {
         let mut work = Vec::new();
         for value in self.global_roots.iter().copied() {
             mark_value(&mut self.slots, &mut work, value);
+        }
+        for (slots, count) in self.external_roots.iter().copied() {
+            if !slots.is_null() {
+                // SAFETY: external roots are registered by the C ABI with a
+                // live pointer and count, and are only read during GC.
+                let values = unsafe { std::slice::from_raw_parts(slots, count) };
+                for value in values.iter().copied() {
+                    mark_value(&mut self.slots, &mut work, value);
+                }
+            }
         }
         if let Some(value) = self.pending_error {
             mark_value(&mut self.slots, &mut work, value);

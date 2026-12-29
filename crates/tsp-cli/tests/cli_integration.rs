@@ -201,7 +201,7 @@ fn native_build_sigint_interrupts_external_compiler_promptly() {
         if marker.is_file() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(marker.is_file(), "fake compiler never started");
     unsafe extern "C" {
@@ -540,7 +540,7 @@ fn build_native_emits_c_binaries_with_overwrite_protection_and_flags() {
         emitted.contains("int main(int argc, char **argv)"),
         "{emitted}"
     );
-    assert!(emitted.contains("tsp_process_builtin"), "{emitted}");
+    assert!(emitted.contains("tsp_console_info"), "{emitted}");
 
     let c_path = dir.path().join("hello.c");
     let emit_file = tsp(&[
@@ -555,7 +555,7 @@ fn build_native_emits_c_binaries_with_overwrite_protection_and_flags() {
     assert_success(&emit_file, "native --emit-c file");
     let c_source = fs::read_to_string(&c_path).expect("read emitted C");
     assert!(c_source.contains("int main(int argc, char **argv)"));
-    assert!(c_source.contains("tsp_process_builtin"));
+    assert!(c_source.contains("tsp_console_info"));
 
     let binary = dir
         .path()

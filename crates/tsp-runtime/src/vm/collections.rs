@@ -538,7 +538,11 @@ pub fn iterable_to_array(value: VmValue) -> VmValue {
         let iterator = iterator_new(value, ITERATOR_MODE_VALUES);
         let _roots = RootGuard::new_many(&[value, result, iterator]);
         loop {
-            let step = iterator_next(iterator);
+            let step = if primitive::is_obj_kind(iterator, VmObjKind::Generator) {
+                super::async_rt::generator_next(iterator)
+            } else {
+                iterator_next(iterator)
+            };
             if error_pending() {
                 return VmValue::undefined();
             }
@@ -553,13 +557,16 @@ pub fn iterable_to_array(value: VmValue) -> VmValue {
     if primitive::is_obj_kind(value, VmObjKind::Map)
         || primitive::is_obj_kind(value, VmObjKind::Set)
         || primitive::is_obj_kind(value, VmObjKind::Iterator)
+        || primitive::is_obj_kind(value, VmObjKind::Generator)
     {
         let mode = if primitive::is_obj_kind(value, VmObjKind::Map) {
             ITERATOR_MODE_ENTRIES
         } else {
             ITERATOR_MODE_VALUES
         };
-        let iterator = if primitive::is_obj_kind(value, VmObjKind::Iterator) {
+        let iterator = if primitive::is_obj_kind(value, VmObjKind::Iterator)
+            || primitive::is_obj_kind(value, VmObjKind::Generator)
+        {
             value
         } else {
             iterator_new(value, mode)
@@ -567,7 +574,11 @@ pub fn iterable_to_array(value: VmValue) -> VmValue {
         let result = array::array_new(&[]);
         let _roots = RootGuard::new_many(&[value, iterator, result]);
         loop {
-            let step = iterator_next(iterator);
+            let step = if primitive::is_obj_kind(iterator, VmObjKind::Generator) {
+                super::async_rt::generator_next(iterator)
+            } else {
+                iterator_next(iterator)
+            };
             if error_pending() {
                 return VmValue::undefined();
             }

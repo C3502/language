@@ -179,6 +179,7 @@ impl CEmitter<'_> {
         dest: usize,
     ) {
         let table = self.alloc_temp();
+        let slot_count = slots.len();
         let slots = slots
             .iter()
             .map(|slot| c_string_literal(slot))
@@ -215,7 +216,10 @@ impl CEmitter<'_> {
         } else {
             "tsp_get_method_group"
         };
-        let group = format!("{helper}({receiver}, {base}, overloads_{table})");
+        let group = format!(
+            "{helper}({receiver}, {base}, overloads_{table}, {})",
+            slot_count
+        );
         let value = if optional {
             format!("tsp_is_nullish({receiver}) ? tsp_undefined() : {group}")
         } else {

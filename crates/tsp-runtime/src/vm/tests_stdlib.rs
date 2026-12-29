@@ -36,7 +36,11 @@ fn string_utf16_and_callbacks() {
 fn primitive_math_and_formatting() {
     reset_runtime_for_tests();
     assert_eq!(
-        stdlib::primitive_builtin("Int.parse", &[s("ff"), VmValue::int(16)]).as_int(),
+        super::async_rt::await_value(stdlib::primitive_builtin(
+            "Int.parse",
+            &[s("ff"), VmValue::int(16)],
+        ))
+        .as_int(),
         Some(255)
     );
     assert_eq!(
@@ -75,10 +79,19 @@ fn primitive_math_and_formatting() {
 #[test]
 fn date_and_encoding() {
     reset_runtime_for_tests();
-    let date = stdlib::date_builtin(
+    let date = super::async_rt::await_value(stdlib::date_builtin(
         "Date.create",
-        &[VmValue::int(2024), VmValue::int(2), VmValue::int(29)],
-    );
+        &[
+            VmValue::int(2024),
+            VmValue::int(2),
+            VmValue::int(29),
+            VmValue::int(0),
+            VmValue::int(0),
+            VmValue::int(0),
+            VmValue::int(0),
+            VmValue::int(0),
+        ],
+    ));
     assert_eq!(
         primitive::as_string_bytes(stdlib::date_call_method(date, "toIsoString", &[])),
         Some(b"2024-02-29T00:00:00.000Z".to_vec())

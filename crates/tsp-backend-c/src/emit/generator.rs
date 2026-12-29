@@ -74,7 +74,7 @@ pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunctio
     emitter.begin_function(locals, boxed, capture_locals, role, None);
     for (index, capture) in func.captures.iter().enumerate() {
         emitter.line(&format!(
-            "if (closure != NULL) {{ slots[{}] = closure->captures[{index}]; }}",
+            "if (closure.tag == TSP_VAL_OBJ) {{ slots[{}] = tsp_closure_capture(closure, {index}); }}",
             capture.local.0
         ));
     }
@@ -121,17 +121,17 @@ pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunctio
     ));
     emitter.line("{");
     emitter.indent += 1;
-    emitter.line(&format!(
-        "TspGenerator *tsp_gen = (TspGenerator *)slots[{gen_slot}].as.obj;"
-    ));
-    emitter.line("(void)tsp_gen;");
     for capture in &func.captures {
         let slot = capture.local.0;
-        emitter.line(&format!("tsp_gen->slots[{slot}] = slots[{slot}];"));
+        emitter.line(&format!(
+            "tsp_generator_set_slot(slots[{gen_slot}], {slot}u, slots[{slot}]);"
+        ));
     }
     for param in &func.params {
         let slot = param.local.0;
-        emitter.line(&format!("tsp_gen->slots[{slot}] = slots[{slot}];"));
+        emitter.line(&format!(
+            "tsp_generator_set_slot(slots[{gen_slot}], {slot}u, slots[{slot}]);"
+        ));
     }
     emitter.indent -= 1;
     emitter.line("}");

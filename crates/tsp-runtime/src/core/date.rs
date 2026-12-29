@@ -291,7 +291,7 @@ pub fn utc_components(milliseconds: f64) -> Components {
         days -= 1;
     }
     let (year, month, day) = civil_from_days(days);
-    let mut weekday = (days + 4) % 7;
+    let mut weekday = (days + 3) % 7;
     if weekday < 0 {
         weekday += 7;
     }

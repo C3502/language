@@ -32,56 +32,6 @@ fn split_command_spec_handles_multiple_words_and_quotes() {
 }
 
 #[test]
-fn runtime_cache_key_covers_compiler_and_build_flags() {
-    let compiler: &'static Compiler = Box::leak(Box::new(Compiler {
-        program: "ccache".to_string(),
-        leading_args: vec!["clang".to_string()],
-    }));
-    let toolchain = Toolchain {
-        compiler,
-        target: "x86_64-unknown-linux-gnu",
-        linker: LinkerFlavor::Elf,
-    };
-    let options = NativeOptions {
-        opt_level: 0,
-        sanitize: false,
-        interrupt: None,
-    };
-    let key = runtime_cache_key(&toolchain, &options);
-    assert_eq!(key.len(), 16);
-    assert_eq!(key, runtime_cache_key(&toolchain, &options));
-
-    let optimized = NativeOptions {
-        opt_level: 2,
-        ..options.clone()
-    };
-    let sanitized = NativeOptions {
-        sanitize: true,
-        ..options.clone()
-    };
-    assert_ne!(key, runtime_cache_key(&toolchain, &optimized));
-    assert_ne!(key, runtime_cache_key(&toolchain, &sanitized));
-
-    let other_compiler: &'static Compiler = Box::leak(Box::new(Compiler {
-        program: "clang".to_string(),
-        leading_args: Vec::new(),
-    }));
-    let other_toolchain = Toolchain {
-        compiler: other_compiler,
-        target: toolchain.target,
-        linker: toolchain.linker,
-    };
-    assert_ne!(key, runtime_cache_key(&other_toolchain, &options));
-
-    let other_target = Toolchain {
-        target: "x86_64-pc-windows-msvc",
-        linker: LinkerFlavor::WindowsMsvc,
-        ..toolchain
-    };
-    assert_ne!(key, runtime_cache_key(&other_target, &options));
-}
-
-#[test]
 fn windows_link_flags_follow_the_compiler_target() {
     let link = |triple, sanitize| {
         let mut command = Command::new("clang");
@@ -122,21 +72,6 @@ fn windows_link_flags_follow_the_compiler_target() {
     assert_eq!(
         LinkerFlavor::Darwin.rust_target("x86_64-apple-darwin"),
         Some("x86_64-apple-darwin".to_owned())
-    );
-}
-
-#[test]
-fn archivers_use_native_output_syntax() {
-    let archive = Path::new("some directory/tsp.lib");
-    let command = archiver_command(Path::new("llvm-ar"), archive, false);
-    assert_eq!(
-        command.get_args().collect::<Vec<_>>(),
-        ["rcs", "some directory/tsp.lib"]
-    );
-    let command = archiver_command(Path::new("lib.exe"), archive, true);
-    assert_eq!(
-        command.get_args().collect::<Vec<_>>(),
-        ["/NOLOGO", "/OUT:some directory/tsp.lib"]
     );
 }
 

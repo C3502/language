@@ -419,14 +419,18 @@ fn splice(receiver: VmValue, args: &[VmValue], copy: bool) -> VmValue {
             .map(|index| normalize_index(index, old.len()))
             .unwrap_or_else(|| trap("splice start must be an Int")),
     };
-    let remove = match args.get(1) {
-        None => old.len() - start,
-        Some(value) if value.is_nullish() => 0,
-        Some(value) => value
-            .as_int()
-            .map(|count| count.max(0) as usize)
-            .unwrap_or_else(|| trap("splice count must be an Int"))
-            .min(old.len() - start),
+    let remove = if args.is_empty() {
+        0
+    } else {
+        match args.get(1) {
+            None => old.len() - start,
+            Some(value) if value.is_nullish() => 0,
+            Some(value) => value
+                .as_int()
+                .map(|count| count.max(0) as usize)
+                .unwrap_or_else(|| trap("splice count must be an Int"))
+                .min(old.len() - start),
+        }
     };
     let mut roots = RootGuard::new_many(&[receiver]);
     for value in args.iter().copied().skip(2) {

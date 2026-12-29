@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 pub mod abi;
 pub mod array;
 pub mod async_rt;
+pub mod c_abi;
 pub mod collections;
 pub mod error;
 pub mod heap;

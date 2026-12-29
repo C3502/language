@@ -560,6 +560,19 @@ pub fn builtin_new(name: &str, function: VmBuiltinFn) -> VmValue {
     let fn_index = with_runtime(|runtime| runtime.register_builtin(function));
     alloc_object(HeapObject::Builtin(super::heap::VmBuiltin {
         fn_index,
+        c_call: None,
+        name: name.to_owned(),
+        member: None,
+    }))
+}
+
+pub fn builtin_new_c(
+    name: &str,
+    function: extern "C" fn(*const std::ffi::c_char, u32, *const VmValue) -> VmValue,
+) -> VmValue {
+    alloc_object(HeapObject::Builtin(super::heap::VmBuiltin {
+        fn_index: 0,
+        c_call: Some(function),
         name: name.to_owned(),
         member: None,
     }))
@@ -648,6 +661,7 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
             let fn_index = builtin.fn_index;
             alloc_object(HeapObject::Builtin(super::heap::VmBuiltin {
                 fn_index,
+                c_call: builtin.c_call,
                 name: builtin.name,
                 member: Some(name.to_owned()),
             }))
@@ -1038,8 +1052,6 @@ pub fn call_value(callee: VmValue, args: &[VmValue]) -> VmValue {
             }
         }
         HeapObject::Builtin(builtin) => {
-            let function = with_runtime(|runtime| runtime.builtin(builtin.fn_index))
-                .unwrap_or_else(|| trap("invalid VM builtin handle"));
             let mut name = builtin.name;
             if let Some(member) = builtin.member {
                 name.push('.');
@@ -1049,7 +1061,14 @@ pub fn call_value(callee: VmValue, args: &[VmValue]) -> VmValue {
             rooted.push(callee);
             rooted.extend_from_slice(args);
             let _roots = RootGuard::new_many(&rooted);
-            function(&name, args)
+            if let Some(function) = builtin.c_call {
+                let cname = std::ffi::CString::new(name).unwrap_or_default();
+                function(cname.as_ptr(), args.len() as u32, args.as_ptr())
+            } else {
+                let function = with_runtime(|runtime| runtime.builtin(builtin.fn_index))
+                    .unwrap_or_else(|| trap("invalid VM builtin handle"));
+                function(&name, args)
+            }
         }
         HeapObject::Class(_) => {
             if find_method(
@@ -1109,8 +1128,6 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
             invoke_fn(method.fn_index, receiver, args)
         }
         HeapObject::Builtin(builtin) => {
-            let function = with_runtime(|runtime| runtime.builtin(builtin.fn_index))
-                .unwrap_or_else(|| trap("invalid VM builtin handle"));
             let mut full_name = builtin.name;
             if let Some(member) = builtin.member {
                 full_name.push('.');
@@ -1122,7 +1139,14 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
             rooted.push(receiver);
             rooted.extend_from_slice(args);
             let _roots = RootGuard::new_many(&rooted);
-            function(&full_name, args)
+            if let Some(function) = builtin.c_call {
+                let cname = std::ffi::CString::new(full_name).unwrap_or_default();
+                function(cname.as_ptr(), args.len() as u32, args.as_ptr())
+            } else {
+                let function = with_runtime(|runtime| runtime.builtin(builtin.fn_index))
+                    .unwrap_or_else(|| trap("invalid VM builtin handle"));
+                function(&full_name, args)
+            }
         }
         HeapObject::RegExp(_) => {
             if name == "equals" && args.len() == 1 {

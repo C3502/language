@@ -19,7 +19,7 @@ impl CEmitter<'_> {
             let pointer = args_pointer(count, base);
             let function = self.func_c_name(*func);
             self.line(&format!(
-                "slots[{dest}] = {function}(tsp_undefined(), NULL, {}u, {pointer});",
+                "slots[{dest}] = {function}(tsp_undefined(), tsp_undefined(), {}u, {pointer});",
                 count as u32
             ));
             return;
@@ -145,7 +145,7 @@ impl CEmitter<'_> {
         }
         let pointer = args_pointer(args.len(), base);
         self.line(&format!("if (!tsp_is_obj_kind(slots[{receiver}], TSP_OBJ_CLASS)) tsp_trap(\"value is not constructible\");"));
-        self.line(&format!("switch (slots[{receiver}].as.obj->type_id) {{"));
+        self.line(&format!("switch (tsp_obj_type_id(slots[{receiver}])) {{"));
         for (class, ctor) in targets {
             self.line(&format!("case {}u: {{", self.class_type_id(*class)));
             self.indent += 1;
@@ -180,7 +180,7 @@ impl CEmitter<'_> {
         if let Some(ctor) = ctor {
             let function = self.func_c_name(ctor);
             self.line(&format!(
-                "{function}({receiver}, NULL, {}u, {pointer});",
+                "{function}({receiver}, tsp_undefined(), {}u, {pointer});",
                 count as u32
             ));
             return;
@@ -268,7 +268,7 @@ impl CEmitter<'_> {
             }
             self.indent += 1;
             self.line(&format!(
-                "{function}({receiver}, NULL, {argc_expr}, {args_expr});"
+                "{function}({receiver}, tsp_undefined(), {argc_expr}, {args_expr});"
             ));
             self.indent -= 1;
         }
@@ -311,7 +311,7 @@ impl CEmitter<'_> {
         if let Some(ctor) = selected {
             let function = self.func_c_name(ctor);
             self.line(&format!(
-                "{function}({receiver}, NULL, {}u, {pointer});",
+                "{function}({receiver}, tsp_undefined(), {}u, {pointer});",
                 count as u32
             ));
             return;
@@ -362,7 +362,7 @@ impl CEmitter<'_> {
         if let Some(ctor) = ctor {
             let function = self.func_c_name(ctor);
             self.line(&format!(
-                "{function}({receiver}, NULL, {}u, {pointer});",
+                "{function}({receiver}, tsp_undefined(), {}u, {pointer});",
                 count as u32
             ));
         } else {

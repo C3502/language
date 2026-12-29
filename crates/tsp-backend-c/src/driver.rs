@@ -6,9 +6,7 @@
 //! embedded runtime sources, and entries are published atomically so parallel
 //! builds can share them safely.
 
-use std::ffi::OsString;
 use std::fs;
-use std::io::ErrorKind;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -149,7 +147,7 @@ fn assign_windows_job(child: &std::process::Child) -> Option<WindowsJob> {
     }
 }
 
-use crate::emit::{runtime_header_bundle, RUNTIME_FFI_HEADER, RUNTIME_FILES, RUNTIME_HEADER};
+use crate::emit::runtime_header_bundle;
 use crate::runtime_lib::locate_or_build_runtime_lib;
 use crate::NativeOptions;
 
@@ -659,198 +657,6 @@ pub(crate) fn hash_bytes(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
-fn runtime_cache_key(toolchain: &Toolchain, options: &NativeOptions) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    hash_bytes(&mut hash, toolchain.compiler.program.as_bytes());
-    hash_bytes(&mut hash, &[0]);
-    for arg in &toolchain.compiler.leading_args {
-        hash_bytes(&mut hash, arg.as_bytes());
-        hash_bytes(&mut hash, &[0]);
-    }
-    hash_bytes(&mut hash, std::env::consts::OS.as_bytes());
-    hash_bytes(&mut hash, std::env::consts::ARCH.as_bytes());
-    hash_bytes(&mut hash, toolchain.target.as_bytes());
-    hash_bytes(&mut hash, &[0]);
-    hash_bytes(&mut hash, &[options.opt_level, u8::from(options.sanitize)]);
-    if let Some(ar) = std::env::var_os("AR") {
-        hash_bytes(&mut hash, ar.to_string_lossy().as_bytes());
-    }
-    if let Some(deployment_target) = std::env::var_os("MACOSX_DEPLOYMENT_TARGET") {
-        hash_bytes(&mut hash, deployment_target.to_string_lossy().as_bytes());
-    }
-    hash_bytes(&mut hash, RUNTIME_HEADER.as_bytes());
-    hash_bytes(&mut hash, RUNTIME_FFI_HEADER.as_bytes());
-    for (name, source) in RUNTIME_FILES {
-        hash_bytes(&mut hash, name.as_bytes());
-        hash_bytes(&mut hash, &[0]);
-        hash_bytes(&mut hash, source.as_bytes());
-        hash_bytes(&mut hash, &[0]);
-    }
-    format!("{hash:016x}")
-}
-
-enum RuntimeObjects {
-    Archive(PathBuf),
-    Loose {
-        objects: Vec<PathBuf>,
-        _temp: TempDirGuard,
-    },
-}
-
-impl RuntimeObjects {
-    fn add_to(&self, command: &mut Command) {
-        match self {
-            Self::Archive(archive) => command.arg(archive),
-            Self::Loose { objects, .. } => command.args(objects),
-        };
-    }
-}
-
-fn archiver_command(program: &Path, archive: &Path, msvc: bool) -> Command {
-    let mut command = Command::new(program);
-    if msvc {
-        let mut output = OsString::from("/OUT:");
-        output.push(archive);
-        command.arg("/NOLOGO").arg(output);
-    } else {
-        command.arg("rcs").arg(archive);
-    }
-    command
-}
-
-fn create_runtime_archive(
-    linker: LinkerFlavor,
-    archive: &Path,
-    objects: &[PathBuf],
-    interrupt: Option<&Arc<AtomicBool>>,
-) -> Result<bool, String> {
-    let configured = std::env::var_os("AR").filter(|ar| !ar.is_empty());
-    let mut candidates = vec![PathBuf::from("llvm-ar"), PathBuf::from("ar")];
-    if linker == LinkerFlavor::WindowsMsvc {
-        candidates.push(PathBuf::from("lib.exe"));
-    }
-    if let Some(ar) = configured {
-        candidates.insert(0, ar.into());
-    }
-    let mut first_failure = None;
-    for candidate in candidates {
-        let msvc = candidate
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name.eq_ignore_ascii_case("lib") || name.eq_ignore_ascii_case("llvm-lib")
-            });
-        let mut command = archiver_command(&candidate, archive, msvc);
-        command.args(objects);
-        let failure = match run_command_interruptible(
-            &mut command,
-            interrupt,
-            &format!("failed to invoke archiver {candidate:?}"),
-        ) {
-            Ok(output) if output.status.success() => return Ok(true),
-            // Some toolchain shims report command-not-found as exit 127.
-            Ok(output) if output.status.code() == Some(127) => continue,
-            Ok(output) => format!(
-                "archiver {candidate:?} failed with status {}: {}{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr),
-                String::from_utf8_lossy(&output.stdout)
-            ),
-            Err(error)
-                if error.contains("os error 2")
-                    || error.contains("No such file")
-                    || error.contains("not found")
-                    || error.contains("cannot find") =>
-            {
-                continue;
-            }
-            Err(error) => error,
-        };
-        first_failure.get_or_insert(failure);
-        // A failed archiver may have left a partial archive that the next
-        // candidate would try to update instead of recreating.
-        if let Err(error) = fs::remove_file(archive) {
-            if error.kind() != ErrorKind::NotFound {
-                return Err(format!("failed to remove {}: {error}", archive.display()));
-            }
-        }
-    }
-    first_failure.map_or(Ok(false), Err)
-}
-
-fn compile_runtime_archive(
-    toolchain: &Toolchain,
-    options: &NativeOptions,
-) -> Result<RuntimeObjects, String> {
-    let cache_dir = std::env::temp_dir().join("tsp-runtime-cache");
-    fs::create_dir_all(&cache_dir)
-        .map_err(|error| format!("failed to create {}: {error}", cache_dir.display()))?;
-    let key = runtime_cache_key(toolchain, options);
-    let suffix = if toolchain.linker == LinkerFlavor::WindowsMsvc {
-        "lib"
-    } else {
-        "a"
-    };
-    let cached = cache_dir.join(format!("libtsp_c_runtime-{key}.{suffix}"));
-    if cached.is_file() {
-        return Ok(RuntimeObjects::Archive(cached));
-    }
-
-    // Put the staging directory beside the cache entry so publishing is atomic
-    // even when multiple compiler processes populate the same cache key.
-    let temp = TempDirGuard::create_in(&cache_dir, "runtime-build")?;
-    write_source(&temp.path.join("tsp_runtime.h"), RUNTIME_HEADER)?;
-    write_source(&temp.path.join("tsp_runtime_ffi.h"), RUNTIME_FFI_HEADER)?;
-    let mut objects = Vec::with_capacity(RUNTIME_FILES.len());
-    for (name, source) in RUNTIME_FILES {
-        let source_path = temp.path.join(name);
-        let object_path = source_path.with_extension("o");
-        write_source(&source_path, source)?;
-        let mut command = toolchain.compiler.command();
-        toolchain.apply_flags(&mut command, options);
-        command
-            .arg("-c")
-            .arg(&source_path)
-            .arg("-o")
-            .arg(&object_path);
-        invoke_compiler(
-            &mut command,
-            toolchain.compiler,
-            &format!("compiling {name}"),
-            options.interrupt.as_ref(),
-        )?;
-        objects.push(object_path);
-    }
-
-    let archive = temp.path.join(format!("runtime.{suffix}"));
-    if !create_runtime_archive(
-        toolchain.linker,
-        &archive,
-        &objects,
-        options.interrupt.as_ref(),
-    )? {
-        if toolchain.linker.is_windows() {
-            return Ok(RuntimeObjects::Loose {
-                objects,
-                _temp: temp,
-            });
-        }
-        return Err("no archiver found; set AR or install llvm-ar or ar".to_string());
-    }
-    match fs::rename(&archive, &cached) {
-        Ok(()) => Ok(RuntimeObjects::Archive(cached)),
-        Err(_) if cached.is_file() => Ok(RuntimeObjects::Archive(cached)),
-        Err(error) => Err(format!(
-            "failed to publish runtime archive {}: {error}",
-            cached.display()
-        )),
-    }
-}
-
-fn write_source(path: &Path, source: &str) -> Result<(), String> {
-    fs::write(path, source).map_err(|error| format!("failed to write {}: {error}", path.display()))
-}
-
 /// Compiles a self-contained C11 translation unit to a native executable.
 pub fn compile_c_to_binary(
     c_source: &str,
@@ -887,7 +693,6 @@ pub fn compile_user_source_to_binary(
     options: &NativeOptions,
 ) -> Result<(), String> {
     let toolchain = Toolchain::resolve(options)?;
-    let runtime_archive = compile_runtime_archive(&toolchain, options)?;
     let runtime_target = toolchain.linker.rust_target(toolchain.target);
     let runtime_lib =
         locate_or_build_runtime_lib(runtime_target.as_deref(), options.interrupt.as_ref())?;
@@ -903,7 +708,6 @@ pub fn compile_user_source_to_binary(
     let mut command = toolchain.compiler.command();
     toolchain.apply_flags(&mut command, options);
     command.arg("-I").arg(&temp.path).arg(&source_path);
-    runtime_archive.add_to(&mut command);
     command.arg("-o").arg(output_bin);
     toolchain.link_runtime(&mut command, options, &runtime_lib);
     invoke_compiler(

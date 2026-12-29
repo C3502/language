@@ -2,7 +2,9 @@
 //!
 //! This module intentionally contains no FFI shims.  Every operation delegates
 //! to the portable `core` implementation and uses VM handles for heap values.
+#![allow(clippy::needless_return)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::core::{date, encoding, float_fmt, int_fmt, math, parse, process, string, unicode};
@@ -11,6 +13,93 @@ use super::abi::{VmObjKind, VmValue};
 use super::error::{self, trap};
 use super::heap::{HeapObject, RootGuard, VmDate};
 use super::{alloc_object, with_heap};
+
+#[cfg(unix)]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct HostTm {
+    sec: i32,
+    min: i32,
+    hour: i32,
+    mday: i32,
+    mon: i32,
+    year: i32,
+    wday: i32,
+    yday: i32,
+    isdst: i32,
+    gmtoff: i64,
+    zone: *const u8,
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn localtime_r(time: *const i64, result: *mut HostTm) -> *mut HostTm;
+    fn mktime(time: *mut HostTm) -> i64;
+}
+
+fn local_date_components(milliseconds: f64) -> Option<date::Components> {
+    #[cfg(unix)]
+    {
+        let seconds = (milliseconds / 1000.0).floor() as i64;
+        let mut tm = HostTm::default();
+        if unsafe { localtime_r(&seconds, &mut tm) }.is_null() {
+            return None;
+        }
+        return Some(date::Components {
+            year: i64::from(tm.year) + 1900,
+            month_index: tm.mon,
+            day: tm.mday,
+            weekday: (tm.wday + 6) % 7,
+            hour: tm.hour,
+            minute: tm.min,
+            second: tm.sec,
+            millisecond: (milliseconds - (seconds as f64) * 1000.0) as i32,
+        });
+    }
+    #[cfg(not(unix))]
+    {
+        Some(date::utc_components(milliseconds))
+    }
+}
+
+fn local_offset_minutes(milliseconds: f64) -> i64 {
+    #[cfg(not(unix))]
+    let _ = milliseconds;
+    #[cfg(unix)]
+    {
+        let seconds = (milliseconds / 1000.0).floor() as i64;
+        let mut tm = HostTm::default();
+        if !unsafe { localtime_r(&seconds, &mut tm) }.is_null() {
+            return tm.gmtoff / 60;
+        }
+    }
+    0
+}
+
+fn local_milliseconds(components: &date::Components) -> Option<f64> {
+    #[cfg(unix)]
+    {
+        let mut tm = HostTm {
+            sec: components.second,
+            min: components.minute,
+            hour: components.hour,
+            mday: components.day,
+            mon: components.month_index,
+            year: i32::try_from(components.year - 1900).ok()?,
+            isdst: -1,
+            ..HostTm::default()
+        };
+        let seconds = unsafe { mktime(&mut tm) };
+        if seconds == -1 && components.year != 1969 {
+            return None;
+        }
+        return Some(seconds as f64 * 1000.0 + f64::from(components.millisecond));
+    }
+    #[cfg(not(unix))]
+    {
+        Some(date::utc_milliseconds(components))
+    }
+}
 
 pub const ITERATOR_RESULT: u32 = 0xFFFF_FFF0;
 pub const JSON_VALUE: u32 = 0xFFFF_FFE0;
@@ -85,6 +174,15 @@ fn ordering(left: std::cmp::Ordering) -> VmValue {
         &[],
     )
 }
+fn unordered() -> VmValue {
+    super::collections::standard_enum(
+        "Ordering",
+        ORDERING,
+        &["Less", "Equal", "Greater", "Unordered"],
+        3,
+        &[],
+    )
+}
 fn callable(value: VmValue) -> bool {
     matches!(
         value
@@ -109,6 +207,24 @@ pub fn string_member_get(receiver: VmValue, name: &str) -> VmValue {
 fn replace_callback(receiver: VmValue, search: VmValue, callback: VmValue, all: bool) -> VmValue {
     let source_len = super::primitive::str_utf16_len(receiver) as i64;
     let needle_len = super::primitive::str_utf16_len(search) as i64;
+    if all && needle_len == 0 {
+        let mut output = super::primitive::str_from_str("");
+        let mut roots = RootGuard::new_many(&[receiver, search, callback, output]);
+        for index in 0..=source_len {
+            let matched = super::primitive::str_from_str("");
+            roots.push(matched);
+            let replacement =
+                super::object::call_value(callback, &[matched, VmValue::int(index), receiver]);
+            let replacement = super::primitive::to_string(replacement);
+            output = super::primitive::str_concat(output, replacement);
+            if index < source_len {
+                let unit = super::primitive::str_slice_units(receiver, index, index + 1);
+                output = super::primitive::str_concat(output, unit);
+            }
+            roots.set(3, output);
+        }
+        return output;
+    }
     let mut cursor = 0i64;
     let mut output = super::primitive::str_from_str("");
     let mut replaced = false;
@@ -419,8 +535,21 @@ fn primitive_to_string(value: VmValue, args: &[VmValue]) -> VmValue {
             &int_fmt::to_string_radix(value.as_int().unwrap(), radix)
                 .unwrap_or_else(|| trap("toString radix out of range")),
         )
+    } else if value.is_float() {
+        let value = value.as_float().unwrap();
+        if let Some(radix) = args.first().and_then(|v| v.as_int()) {
+            if !(2..=36).contains(&radix) {
+                trap("toString radix out of range");
+            }
+            super::primitive::str_from_str(
+                &float_fmt::to_string_radix(value, radix as u32)
+                    .unwrap_or_else(|_| trap("toString radix out of range")),
+            )
+        } else {
+            super::primitive::str_from_str(&float_fmt::to_string(value))
+        }
     } else {
-        super::primitive::str_from_str(&float_fmt::to_string(value.as_float().unwrap()))
+        super::primitive::to_string(value)
     }
 }
 pub fn primitive_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
@@ -433,15 +562,15 @@ pub fn primitive_call_method(receiver: VmValue, name: &str, args: &[VmValue]) ->
         ),
         "compareTo" => {
             let other = args.first().copied().unwrap_or_else(VmValue::undefined);
-            ordering(
-                number(receiver)
-                    .partial_cmp(&number(other))
-                    .unwrap_or(std::cmp::Ordering::Equal),
-            )
+            let left = number(receiver);
+            let right = number(other);
+            left.partial_cmp(&right).map_or_else(unordered, ordering)
         }
         "hashCode" => {
             if receiver.is_int() {
                 receiver
+            } else if let Some(value) = receiver.as_bool() {
+                VmValue::int(if value { 1 } else { 0 })
             } else {
                 VmValue::int(super::primitive::float_hash_code(number(receiver)))
             }
@@ -520,6 +649,13 @@ pub fn primitive_builtin(name: &str, args: &[VmValue]) -> VmValue {
             }
             super::primitive::str_from_utf16_units(&units)
         }
+        "Array.from" => {
+            if let Some(value) = args.first().copied() {
+                super::collections::iterable_to_array(value)
+            } else {
+                super::array::array_new(&[])
+            }
+        }
         "Int" => VmValue::int(args.first().map_or(0, |v| {
             v.as_int()
                 .or_else(|| v.as_float().map(|x| x as i64))
@@ -531,22 +667,53 @@ pub fn primitive_builtin(name: &str, args: &[VmValue]) -> VmValue {
         "String" => {
             super::primitive::to_string(args.first().copied().unwrap_or_else(VmValue::undefined))
         }
-        "Int.parse" => parse::int(
-            &string_bytes(string_arg(args, 0, "Int.parse expects a String"), "String"),
-            args.get(1).and_then(|v| v.as_int()).unwrap_or(10),
-        )
-        .map(VmValue::int)
-        .unwrap_or_else(|_| super::error::std_error_new("Error", "invalid Int text")),
-        "Float.parse" => parse::float(&string_bytes(
-            string_arg(args, 0, "Float.parse expects a String"),
-            "String",
-        ))
-        .map(VmValue::float)
-        .unwrap_or_else(|_| super::error::std_error_new("Error", "invalid Float text")),
+        "Error" => super::error::std_error_create(args),
+        "Int.parse" => {
+            let radix = args.get(1).and_then(|v| v.as_int()).unwrap_or(10);
+            if !(2..=36).contains(&radix) {
+                trap("Int.parse radix out of range");
+            }
+            let Some(value) = args
+                .first()
+                .copied()
+                .filter(|value| super::primitive::is_string(*value))
+            else {
+                return super::async_rt::promise_rejected(super::error::std_error_new(
+                    "Error",
+                    "Int.parse expects a String",
+                ));
+            };
+            match parse::int(&string_bytes(value, "String"), radix) {
+                Ok(value) => super::async_rt::promise_resolved(VmValue::int(value)),
+                Err(_) => super::async_rt::promise_rejected(super::error::std_error_new(
+                    "Error",
+                    "invalid Int text",
+                )),
+            }
+        }
+        "Float.parse" => {
+            let Some(value) = args
+                .first()
+                .copied()
+                .filter(|value| super::primitive::is_string(*value))
+            else {
+                return super::async_rt::promise_rejected(super::error::std_error_new(
+                    "Error",
+                    "Float.parse expects a String",
+                ));
+            };
+            match parse::float(&string_bytes(value, "String")) {
+                Ok(value) => super::async_rt::promise_resolved(VmValue::float(value)),
+                Err(_) => super::async_rt::promise_rejected(super::error::std_error_new(
+                    "Error",
+                    "invalid Float text",
+                )),
+            }
+        }
         "Int.getMinValue" => VmValue::int(i64::MIN),
         "Int.getMaxValue" => VmValue::int(i64::MAX),
         "Float.getEpsilon" => VmValue::float(f64::EPSILON),
-        "Float.getMinValue" => VmValue::float(f64::MIN_POSITIVE),
+        "Float.getMinValue" => VmValue::float(f64::from_bits(1)),
         "Float.getMaxValue" => VmValue::float(f64::MAX),
         "Float.getNaN" => VmValue::float(f64::NAN),
         "Float.getPositiveInfinity" => VmValue::float(f64::INFINITY),
@@ -556,8 +723,114 @@ pub fn primitive_builtin(name: &str, args: &[VmValue]) -> VmValue {
 }
 
 pub fn math_call(name: &str, args: &[VmValue]) -> VmValue {
+    let name = match name {
+        "getEulerNumber" => "Math.E",
+        "getNaturalLogarithmOf2" => "Math.LN2",
+        "getNaturalLogarithmOf10" => "Math.LN10",
+        "getLogarithm2OfE" => "Math.LOG2E",
+        "getLogarithm10OfE" => "Math.LOG10E",
+        "getSquareRootOf2" => "Math.SQRT2",
+        "getSquareRootOfHalf" => "Math.SQRT1_2",
+        "abs" => "Math.abs",
+        "ceil" => "Math.ceil",
+        "trunc" => "Math.trunc",
+        "truncate" => "Math.trunc",
+        "cubeRoot" => "Math.cbrt",
+        "hypotenuse" => "Math.hypot",
+        "exponential" => "Math.exp",
+        "exponentialMinusOne" => "Math.expm1",
+        "naturalLogarithm" => "Math.log",
+        "naturalLogarithmOnePlus" => "Math.log1p",
+        "logarithm2" => "Math.log2",
+        "logarithm10" => "Math.log10",
+        "sine" => "Math.sin",
+        "cosine" => "Math.cos",
+        "tangent" => "Math.tan",
+        "arcSine" => "Math.asin",
+        "arcCosine" => "Math.acos",
+        "arcTangent" => "Math.atan",
+        "arcTangent2" => "Math.atan2",
+        "hyperbolicSine" => "Math.sinh",
+        "hyperbolicCosine" => "Math.cosh",
+        "hyperbolicTangent" => "Math.tanh",
+        "inverseHyperbolicSine" => "Math.asinh",
+        "inverseHyperbolicCosine" => "Math.acosh",
+        "inverseHyperbolicTangent" => "Math.atanh",
+        "sign" => "Math.sign",
+        "sqrt" => "Math.sqrt",
+        "cbrt" => "Math.cbrt",
+        "pow" => "Math.pow",
+        "power" => "Math.pow",
+        "exp" => "Math.exp",
+        "expm1" => "Math.expm1",
+        "log" => "Math.log",
+        "log10" => "Math.log10",
+        "log2" => "Math.log2",
+        "log1p" => "Math.log1p",
+        "sin" => "Math.sin",
+        "cos" => "Math.cos",
+        "tan" => "Math.tan",
+        "asin" => "Math.asin",
+        "acos" => "Math.acos",
+        "atan" => "Math.atan",
+        "atan2" => "Math.atan2",
+        "sinh" => "Math.sinh",
+        "cosh" => "Math.cosh",
+        "tanh" => "Math.tanh",
+        "asinh" => "Math.asinh",
+        "acosh" => "Math.acosh",
+        "atanh" => "Math.atanh",
+        "hypot" => "Math.hypot",
+        "min" => "Math.min",
+        "max" => "Math.max",
+        "imul" => "Math.imul",
+        "clz32" => "Math.clz32",
+        "fround" => "Math.fround",
+        "sumPrecise" => "Math.sumPrecise",
+        _ => name,
+    };
     let n = |i| number(args.get(i).copied().unwrap_or_else(VmValue::undefined));
+    static RANDOM_STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+    let random64 = || {
+        let mut state = RANDOM_STATE.load(Ordering::Relaxed);
+        loop {
+            let mut next = state ^ (state << 13);
+            next ^= next >> 7;
+            next ^= next << 17;
+            match RANDOM_STATE.compare_exchange_weak(
+                state,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break next,
+                Err(actual) => state = actual,
+            }
+        }
+    };
     match name {
+        "getPi" => VmValue::float(std::f64::consts::PI),
+        "absolute" => VmValue::float(math::absolute(n(0))),
+        "floor" => VmValue::float(math::floor(n(0))),
+        "ceiling" => VmValue::float(math::ceiling(n(0))),
+        "round" => VmValue::float(math::round(n(0))),
+        "squareRoot" => VmValue::float(math::square_root(n(0))),
+        "minimum" => args
+            .iter()
+            .map(|v| number(*v))
+            .reduce(math::minimum)
+            .map(VmValue::float)
+            .unwrap_or(VmValue::float(f64::INFINITY)),
+        "maximum" => args
+            .iter()
+            .map(|v| number(*v))
+            .reduce(math::maximum)
+            .map(VmValue::float)
+            .unwrap_or(VmValue::float(f64::NEG_INFINITY)),
+        "clamp" => VmValue::float(
+            math::clamp(n(0), n(1), n(2))
+                .unwrap_or_else(|_| trap("Math.clamp lower bound exceeds upper bound")),
+        ),
         "Math.PI" => VmValue::float(std::f64::consts::PI),
         "Math.E" => VmValue::float(std::f64::consts::E),
         "Math.LN2" => VmValue::float(std::f64::consts::LN_2),
@@ -628,14 +901,38 @@ pub fn math_call(name: &str, args: &[VmValue]) -> VmValue {
             "Math.clz32 expects Int",
         ))),
         "Math.fround" => VmValue::float((n(0) as f32) as f64),
-        "Math.sumPrecise" => VmValue::float(math::sum_precise(
-            &args.iter().map(|v| number(*v)).collect::<Vec<_>>(),
-        )),
-        "Math.random" => {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos() as u64);
-            VmValue::float(((now >> 11) as f64) / ((1u64 << 53) as f64))
+        "Math.sumPrecise" => {
+            let values =
+                if args.len() == 1 && super::primitive::is_obj_kind(args[0], VmObjKind::Array) {
+                    super::array::items_snapshot(args[0])
+                } else {
+                    args.to_vec()
+                };
+            VmValue::float(math::sum_precise(
+                &values.iter().map(|v| number(*v)).collect::<Vec<_>>(),
+            ))
+        }
+        "random" | "Math.random" if args.is_empty() => {
+            VmValue::float((random64() >> 11) as f64 / ((1u64 << 53) as f64))
+        }
+        "random" if args.len() >= 2 => {
+            let low = int_arg(args[0], "random expects two Int arguments");
+            let high = int_arg(args[1], "random expects two Int arguments");
+            if low > high {
+                trap("random minimum is greater than maximum");
+            }
+            let span = (high as u64).wrapping_sub(low as u64);
+            if span == u64::MAX {
+                VmValue::int(random64() as i64)
+            } else {
+                let bound = span + 1;
+                let threshold = (0u64.wrapping_sub(bound)) % bound;
+                let mut sample = random64();
+                while sample < threshold {
+                    sample = random64();
+                }
+                VmValue::int((low as u64).wrapping_add(sample % bound) as i64)
+            }
         }
         _ => trap(&format!("unknown Math builtin: {name}")),
     }
@@ -680,35 +977,50 @@ pub fn date_builtin(name: &str, args: &[VmValue]) -> VmValue {
             false,
         ),
         "Date.parse" => {
-            let parsed = date::parse_iso(&string_bytes(
-                string_arg(args, 0, "Date.parse expects a String"),
-                "String",
-            ))
-            .unwrap_or_else(|| trap("Date.parse: invalid date"));
-            date_new(
-                date::resolve(parsed, |y, m, d, h, mi, s| {
-                    Some(date::utc_milliseconds(&date::Components {
-                        year: y,
-                        month_index: m,
-                        day: d,
-                        weekday: 0,
-                        hour: h,
-                        minute: mi,
-                        second: s,
-                        millisecond: 0,
-                    }))
+            let text = string_bytes(string_arg(args, 0, "Date.parse expects a String"), "String");
+            let Some(parsed) = date::parse_iso(&text) else {
+                return super::async_rt::promise_rejected(error::std_error_new(
+                    "Error",
+                    &format!(
+                        "Date.parse: invalid date \"{}\"",
+                        String::from_utf8_lossy(&text)
+                    ),
+                ));
+            };
+            date::resolve(parsed, |y, m, d, h, mi, s| {
+                local_milliseconds(&date::Components {
+                    year: y,
+                    month_index: m,
+                    day: d,
+                    weekday: 0,
+                    hour: h,
+                    minute: mi,
+                    second: s,
+                    millisecond: 0,
                 })
-                .unwrap_or_else(|| trap("invalid Date")),
-                false,
-            )
+            })
+            .map(|value| super::async_rt::promise_resolved(date_new(value, false)))
+            .unwrap_or_else(|| {
+                super::async_rt::promise_rejected(error::std_error_new(
+                    "Error",
+                    "Date.parse: invalid date",
+                ))
+            })
         }
         "Date.create" => {
             let year = int_arg(args[0], "Date.create year");
             let month = args[1]
                 .as_int()
                 .map(|v| v - 1)
+                .or_else(|| super::object::enum_tag(args[1]).as_int())
                 .unwrap_or_else(|| trap("Date.create month must be Int"));
             let day = int_arg(args[2], "Date.create day");
+            if !(i32::MIN as i64..=i32::MAX as i64).contains(&day) {
+                return super::async_rt::promise_rejected(error::std_error_new(
+                    "Error",
+                    "Date.create: invalid calendar date",
+                ));
+            }
             let c = date::Components {
                 year,
                 month_index: month as i32,
@@ -720,9 +1032,18 @@ pub fn date_builtin(name: &str, args: &[VmValue]) -> VmValue {
                 millisecond: args.get(6).map_or(0, |v| int_arg(*v, "millisecond")) as i32,
             };
             if !date::valid_components(&c) {
-                trap("Date.create: invalid calendar date")
+                return super::async_rt::promise_rejected(error::std_error_new(
+                    "Error",
+                    "Date.create: invalid calendar date",
+                ));
             }
-            date_new(date::utc_milliseconds(&c), false)
+            let milliseconds = if args.get(7).is_some_and(|value| !value.is_nullish()) {
+                date::utc_milliseconds(&c)
+                    - int_arg(args[7], "Date.create offsetMinutes") as f64 * 60_000.0
+            } else {
+                local_milliseconds(&c).unwrap_or_else(|| trap("invalid Date"))
+            };
+            super::async_rt::promise_resolved(date_new(milliseconds, false))
         }
         _ => trap(&format!("unknown Date builtin: {name}")),
     }
@@ -730,20 +1051,76 @@ pub fn date_builtin(name: &str, args: &[VmValue]) -> VmValue {
 pub fn date_member_get(receiver: VmValue, name: &str) -> VmValue {
     super::object::bound_method(receiver, name)
 }
+
+fn derived_date(receiver: &VmDate, components: date::Components, offset: Option<i64>) -> VmValue {
+    if !date::valid_components(&components) {
+        return super::async_rt::promise_rejected(error::std_error_new(
+            "Error",
+            "Date: invalid calendar date",
+        ));
+    }
+    let milliseconds = match offset {
+        Some(minutes) => date::utc_milliseconds(&components) - minutes as f64 * 60_000.0,
+        None if receiver.utc => date::utc_milliseconds(&components),
+        None => {
+            local_milliseconds(&components).unwrap_or_else(|| trap("Date: invalid calendar date"))
+        }
+    };
+    super::async_rt::promise_resolved(date_new(milliseconds, receiver.utc))
+}
+
 pub fn date_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
     let d = date_value(receiver);
-    let c = date::utc_components(d.milliseconds);
-    match name { "getTimestamp"|"hashCode" => VmValue::int(date::checked_timestamp(d.milliseconds).unwrap_or_else(|| trap("Date timestamp is outside Int range"))), "toString"|"toIsoString" => super::primitive::str_from_str(&date::format_iso(d.milliseconds)), "toUtc" => date_new(d.milliseconds,true), "toLocal" => date_new(d.milliseconds,false), "addMilliseconds" => date_new(d.milliseconds + int_arg(args.first().copied().unwrap_or_else(VmValue::undefined),"addMilliseconds") as f64,d.utc), "equals" => VmValue::bool(args.first().is_some_and(|v| matches!(super::object::object_snapshot(*v),Some(HeapObject::Date(o)) if o.milliseconds==d.milliseconds))), "compareTo" => { let o=date_value(args.first().copied().unwrap_or_else(VmValue::undefined)); ordering(d.milliseconds.partial_cmp(&o.milliseconds).unwrap_or(std::cmp::Ordering::Equal)) }, "getYear"=>VmValue::int(c.year), "getMonth"=>super::collections::standard_enum("Month",MONTH,&["January","February","March","April","May","June","July","August","September","October","November","December"],c.month_index as u32,&[]), "getDay"=>VmValue::int(c.day as i64), "getWeekday"=>super::collections::standard_enum("Weekday",WEEKDAY,&["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"],c.weekday as u32,&[]), "getHour"=>VmValue::int(c.hour as i64), "getMinute"=>VmValue::int(c.minute as i64), "getSecond"=>VmValue::int(c.second as i64), "getMillisecond"=>VmValue::int(c.millisecond as i64), _=>trap(&format!("Date method not found: {name}")) }
+    let c = if d.utc {
+        date::utc_components(d.milliseconds)
+    } else {
+        local_date_components(d.milliseconds).unwrap_or_else(|| trap("invalid Date"))
+    };
+    match name {
+        "getTimestamp"|"hashCode" => VmValue::int(date::checked_timestamp(d.milliseconds).unwrap_or_else(|| trap("Date timestamp is outside Int range"))),
+        "toString"|"toIsoString" => super::primitive::str_from_str(&date::format_iso(d.milliseconds)),
+        "toUtc" => date_new(d.milliseconds,true), "toLocal" => date_new(d.milliseconds,false),
+        "addMilliseconds" => date_new(d.milliseconds + int_arg(args.first().copied().unwrap_or_else(VmValue::undefined),"addMilliseconds") as f64,d.utc),
+        "getTimezoneOffsetMinutes" => VmValue::int(-local_offset_minutes(d.milliseconds)),
+        "withYear"|"withMonth"|"withDay"|"withHour"|"withMinute"|"withSecond"|"withMillisecond" => {
+            let mut updated = c;
+            let value = args.first().copied().unwrap_or_else(VmValue::undefined);
+            match name {
+                "withYear" => updated.year = int_arg(value, "withYear"),
+                "withMonth" => updated.month_index = super::object::enum_tag(value).as_int().unwrap_or_else(|| trap("withMonth expects a Month")) as i32,
+                "withDay" => updated.day = int_arg(value, "withDay") as i32,
+                "withHour" => updated.hour = int_arg(value, "withHour") as i32,
+                "withMinute" => updated.minute = int_arg(value, "withMinute") as i32,
+                "withSecond" => updated.second = int_arg(value, "withSecond") as i32,
+                "withMillisecond" => updated.millisecond = int_arg(value, "withMillisecond") as i32,
+                _ => {}
+            }
+            derived_date(&d, updated, None)
+        },
+        "equals" => VmValue::bool(args.first().is_some_and(|v| matches!(super::object::object_snapshot(*v),Some(HeapObject::Date(o)) if o.milliseconds==d.milliseconds))),
+        "compareTo" => { let o=date_value(args.first().copied().unwrap_or_else(VmValue::undefined)); ordering(d.milliseconds.partial_cmp(&o.milliseconds).unwrap_or(std::cmp::Ordering::Equal)) },
+        "getYear"=>VmValue::int(c.year), "getMonth"=>super::collections::standard_enum("Month",MONTH,&["January","February","March","April","May","June","July","August","September","October","November","December"],c.month_index as u32,&[]),
+        "getDay"=>VmValue::int(c.day as i64), "getWeekday"=>super::collections::standard_enum("Weekday",WEEKDAY,&["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"],c.weekday as u32,&[]),
+        "getHour"=>VmValue::int(c.hour as i64), "getMinute"=>VmValue::int(c.minute as i64), "getSecond"=>VmValue::int(c.second as i64), "getMillisecond"=>VmValue::int(c.millisecond as i64),
+        _=>trap(&format!("Date method not found: {name}"))
+    }
 }
 
 pub fn encoding_builtin(name: &str, args: &[VmValue]) -> VmValue {
+    let url_safe = |value: Option<VmValue>| {
+        value.and_then(|value| {
+            value
+                .as_int()
+                .or_else(|| super::object::enum_tag(value).as_int())
+        }) == Some(1)
+    };
     match name {
         "Base64.encode" => {
             let bytes = args
                 .first()
                 .map(|v| byte_values(*v))
                 .unwrap_or_else(|| trap("Base64.encode expects a byte array"));
-            let alphabet = if args.get(1).is_some_and(|v| v.as_int() == Some(1)) {
+            let alphabet = if url_safe(args.get(1).copied()) {
                 encoding::Base64Alphabet::UrlSafe
             } else {
                 encoding::Base64Alphabet::Standard
@@ -755,7 +1132,7 @@ pub fn encoding_builtin(name: &str, args: &[VmValue]) -> VmValue {
                 string_arg(args, 0, "Base64.decode expects a String"),
                 "String",
             );
-            let alphabet = if args.get(1).is_some_and(|v| v.as_int() == Some(1)) {
+            let alphabet = if url_safe(args.get(1).copied()) {
                 encoding::Base64Alphabet::UrlSafe
             } else {
                 encoding::Base64Alphabet::Standard
@@ -826,7 +1203,7 @@ pub fn console_info(args: &[VmValue]) -> VmValue {
     println!(
         "{}",
         args.iter()
-            .map(|v| String::from_utf8_lossy(&super::primitive::value_to_string(*v)).into_owned())
+            .map(|v| display_text(&super::primitive::value_to_string(*v)))
             .collect::<Vec<_>>()
             .join(" ")
     );
@@ -837,12 +1214,22 @@ pub fn console_error(args: &[VmValue]) -> VmValue {
     eprintln!(
         "{}",
         args.iter()
-            .map(|v| String::from_utf8_lossy(&super::primitive::value_to_string(*v)).into_owned())
+            .map(|v| display_text(&super::primitive::value_to_string(*v)))
             .collect::<Vec<_>>()
             .join(" ")
     );
     let _ = process::flush_stderr();
     VmValue::undefined()
+}
+
+fn display_text(bytes: &[u8]) -> String {
+    crate::core::wtf8::decode(bytes)
+        .into_iter()
+        .map(|unit| match unit {
+            crate::core::wtf8::CodeUnit::Scalar(value) => value,
+            crate::core::wtf8::CodeUnit::Surrogate(_) => '\u{FFFD}',
+        })
+        .collect()
 }
 pub fn console_call(name: &str, args: &[VmValue]) -> VmValue {
     if name.ends_with("error") {
@@ -906,6 +1293,8 @@ pub fn error_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmV
         let m = super::primitive::to_string(e.message);
         if super::primitive::str_utf16_len(n) == 0 {
             m
+        } else if super::primitive::str_utf16_len(m) == 0 {
+            n
         } else {
             super::primitive::str_concat(
                 super::primitive::str_concat(n, super::primitive::str_from_str(": ")),

@@ -22,9 +22,7 @@ use tsp_sema::SymbolId;
 
 pub(crate) use names::{c_float_literal, c_ident, c_int_literal, c_string_literal};
 use runtime::runtime_bundle;
-pub(crate) use runtime::{
-    runtime_header_bundle, RUNTIME_FFI_HEADER, RUNTIME_FILES, RUNTIME_HEADER,
-};
+pub(crate) use runtime::runtime_header_bundle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FuncRole {
@@ -356,7 +354,7 @@ impl<'a> CEmitter<'a> {
         let body = std::mem::take(&mut self.out);
         let mut code = String::new();
         code.push_str(&format!(
-            "TspValue {name}(TspValue self, TspClosure *closure, uint32_t argc, TspValue *args) {{\n"
+            "TspValue {name}(TspValue self, TspValue closure, uint32_t argc, TspValue *args) {{\n"
         ));
         code.push_str("  (void)self;\n");
         code.push_str("  (void)closure;\n");

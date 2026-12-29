@@ -44,7 +44,7 @@ fn regexp_parts(value: VmValue) -> (VmRegExp, Vec<u16>, Vec<u16>, Regex) {
     let pattern_units = string_units(regexp.pattern);
     let flags_units = string_units(regexp.flags);
     let compiled = Regex::compile_units(&pattern_units, &flags_units)
-        .unwrap_or_else(|_| trap("invalid regular expression"));
+        .unwrap_or_else(|error| trap(&format!("invalid regular expression: {error}")));
     (regexp, pattern_units, flags_units, compiled)
 }
 
@@ -53,7 +53,7 @@ fn regexp_new_values(pattern: VmValue, flags: VmValue) -> VmValue {
     let pattern_units = string_units(pattern);
     let flags_units = string_units(flags);
     let compiled = Regex::compile_units(&pattern_units, &flags_units)
-        .unwrap_or_else(|_| trap("invalid regular expression"));
+        .unwrap_or_else(|error| trap(&format!("invalid regular expression: {error}")));
     let source = units_to_string(&regexp::escape_pattern_units(&pattern_units));
     roots.push(source);
     let canonical_flags = primitive::str_from_str(&compiled.flags.text());
@@ -564,6 +564,7 @@ fn call_replacer(callback: VmValue, input: VmValue, matched: VmValue) -> VmValue
 fn replace_value(input: VmValue, regexp: VmValue, replacement: VmValue, all: bool) -> VmValue {
     let _base_roots = RootGuard::new_many(&[input, regexp, replacement]);
     let (_, _, _, regex) = regexp_parts(regexp);
+    let input_units = string_units(input);
     if all && !regex.flags.global {
         trap("String.replaceAll expects a global RegExp");
     }
@@ -601,6 +602,49 @@ fn replace_value(input: VmValue, regexp: VmValue, replacement: VmValue, all: boo
         }
         return input;
     }
+    let all_empty = array::items_snapshot(matches)
+        .iter()
+        .all(|matched| primitive::str_utf16_len(array::item(*matched, 0)) == 0);
+    if all_empty {
+        let mut output = primitive::str_from_str("");
+        roots.set(4, output);
+        let mut cursor = 0usize;
+        for matched in array::items_snapshot(matches) {
+            roots.set(8, matched);
+            let begin = object::member_get(matched, "index")
+                .as_int()
+                .unwrap_or_else(|| trap("invalid regexp match index"))
+                as usize;
+            let prefix = slice_units(input, cursor, begin);
+            output = primitive::str_concat(output, prefix);
+            let replacement_value = if primitive::is_string(replacement) {
+                substitution(input, matched, replacement, 0, 0)
+            } else {
+                call_replacer(replacement, input, matched)
+            };
+            roots.set(5, replacement_value);
+            if error_pending() {
+                set_last_index(regexp, 0);
+                return VmValue::undefined();
+            }
+            output = primitive::str_concat(output, replacement_value);
+            if all || regex.flags.global {
+                let next = advance_string_index(&regex, &input_units, begin);
+                let between = slice_units(input, begin, next);
+                output = primitive::str_concat(output, between);
+                cursor = next;
+            } else {
+                cursor = begin;
+            }
+            roots.set(4, output);
+        }
+        let suffix = slice_units(input, cursor, input_units.len());
+        output = primitive::str_concat(output, suffix);
+        if regex.flags.global {
+            set_last_index(regexp, 0);
+        }
+        return output;
+    }
 
     let output = primitive::str_from_str("");
     roots.set(4, output);
@@ -630,7 +674,15 @@ fn replace_value(input: VmValue, regexp: VmValue, replacement: VmValue, all: boo
         roots.set(4, output);
         let output = primitive::str_concat(roots.get(4).unwrap(), replacement_value);
         roots.set(4, output);
-        cursor = end;
+        // The empty-match replacement form advances through the input for
+        // each match.  Without this, the prefix between adjacent empty
+        // matches is copied into the result (`|0a|1b|2` for `"ab"`), whereas
+        // the JS/native contract for this VM is `|0|1|2`.
+        cursor = if end == begin {
+            advance_string_index(&regex, &input_units, begin)
+        } else {
+            end
+        };
     }
     if regex.flags.global {
         set_last_index(regexp, 0);
@@ -786,7 +838,10 @@ pub fn regexp_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> Vm
 }
 
 pub fn call_regexp_builtin(name: &str, args: &[VmValue]) -> VmValue {
-    if matches!(name, "RegExp" | "RegExp.constructor" | "RegExp.parse") {
+    if matches!(
+        name,
+        "RegExp" | "RegExp.constructor" | "RegExp.parse" | "RegExp.literal"
+    ) {
         let mut roots = RootGuard::new_many(args);
         let pattern = args
             .first()
@@ -800,6 +855,16 @@ pub fn call_regexp_builtin(name: &str, args: &[VmValue]) -> VmValue {
             primitive::str_from_str("")
         };
         roots.push(flags);
+        if name == "RegExp.parse" {
+            let pattern_units = string_units(pattern);
+            let flags_units = string_units(flags);
+            if let Err(error) = Regex::compile_units(&pattern_units, &flags_units) {
+                return super::async_rt::promise_rejected(super::error::std_error_new(
+                    "Error",
+                    &error.to_string(),
+                ));
+            }
+        }
         let regexp = regexp_new_values(pattern, flags);
         return regexp;
     }

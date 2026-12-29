@@ -23,6 +23,7 @@ const REACTION_ANY: u8 = 4;
 const REACTION_RACE: u8 = 5;
 const REACTION_ADOPT: u8 = 6;
 const REACTION_FINALLY_FORWARD: u8 = 7;
+const REACTION_AWAIT: u8 = 8;
 static TIMER_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub const PROMISE_SETTLED_RESULT: u32 = super::stdlib::PROMISE_SETTLED_RESULT;
@@ -36,6 +37,8 @@ pub struct VmGeneratorFrame {
     pub ctrl: i32,
     pub ctrl_loop: u32,
     pub slots: *mut VmValue,
+    pub self_val: VmValue,
+    pub dispose_requested: bool,
 }
 
 /// Safe generator step callback. `done` is set by the callback when it returns.
@@ -223,6 +226,16 @@ fn run_reaction(id: ObjId) {
         return;
     };
     let source = reaction.source_value;
+    if reaction.kind == REACTION_AWAIT {
+        let _ = with_heap(|heap| {
+            heap.with_object_mut(id, |object| {
+                if let HeapObject::Reaction(reaction) = object {
+                    reaction.await_done = true;
+                }
+            })
+        });
+        return;
+    }
     if reaction.kind == REACTION_ADOPT || reaction.kind == REACTION_FINALLY_FORWARD {
         settle_child_from_reaction(&reaction, source);
         return;
@@ -283,8 +296,12 @@ fn run_reaction(id: ObjId) {
         });
         if finished {
             if reaction.kind == REACTION_ANY {
+                let _roots = RootGuard::new_many(&[aggregate, reaction.source_value]);
                 let error = error::std_error_new("AggregateError", "All promises were rejected");
-                super::object::member_set(error, "errors", super::array::array_new(&result_values));
+                let errors = super::array::array_new(&result_values);
+                let _error_root = RootGuard::new(error);
+                let _errors_root = RootGuard::new(errors);
+                super::object::member_set(error, "errors", errors);
                 set_promise(aggregate, VmPromiseState::Rejected, error);
             } else {
                 set_promise(
@@ -383,13 +400,17 @@ pub fn promise_resolved(value: VmValue) -> VmValue {
     if is_promise(value) {
         return value;
     }
+    let _value_root = RootGuard::new(value);
     let promise = promise_new();
+    let _promise_root = RootGuard::new(promise);
     set_promise(promise, VmPromiseState::Fulfilled, value);
     promise
 }
 
 pub fn promise_rejected(reason: VmValue) -> VmValue {
+    let _reason_root = RootGuard::new(reason);
     let promise = promise_new();
+    let _promise_root = RootGuard::new(promise);
     set_promise(promise, VmPromiseState::Rejected, reason);
     promise
 }
@@ -501,6 +522,9 @@ fn iterable_values(value: VmValue) -> Option<Vec<VmValue>> {
         return None;
     }
     let array = collections::iterable_to_array(value);
+    if error_pending() {
+        return None;
+    }
     super::array::items_snapshot(array).into()
 }
 
@@ -514,10 +538,16 @@ fn combinator(value: VmValue, kind: u8) -> VmValue {
     let aggregate = promise_new();
     if items.is_empty() {
         return match kind {
-            REACTION_ANY => promise_rejected(error::std_error_new(
-                "AggregateError",
-                "All promises were rejected",
-            )),
+            REACTION_ANY => {
+                let _aggregate_root = RootGuard::new(aggregate);
+                let error = error::std_error_new("AggregateError", "All promises were rejected");
+                let _error_root = RootGuard::new(error);
+                let errors = super::array::array_new(&[]);
+                let _errors_root = RootGuard::new(errors);
+                super::object::member_set(error, "errors", errors);
+                set_promise(aggregate, VmPromiseState::Rejected, error);
+                aggregate
+            }
             _ => {
                 set_promise(
                     aggregate,
@@ -608,18 +638,23 @@ pub fn promise_with_resolvers() -> VmValue {
     record
 }
 
+fn step_microtask() -> bool {
+    let id = with_runtime(|runtime| {
+        if runtime.microtasks.is_empty() {
+            None
+        } else {
+            Some(runtime.microtasks.remove(0))
+        }
+    });
+    let Some(id) = id else {
+        return false;
+    };
+    run_reaction(id);
+    true
+}
+
 pub fn drain_jobs() {
-    loop {
-        let id = with_runtime(|runtime| {
-            if runtime.microtasks.is_empty() {
-                None
-            } else {
-                Some(runtime.microtasks.remove(0))
-            }
-        });
-        let Some(id) = id else { break };
-        run_reaction(id);
-    }
+    while step_microtask() {}
 }
 
 pub fn report_rejections() -> bool {
@@ -674,23 +709,48 @@ pub fn async_return(value: VmValue) -> VmValue {
 
 pub fn await_value(value: VmValue) -> VmValue {
     let promise = promise_resolved(value);
+    // The awaited promise and its eventual value must remain live while
+    // draining jobs.  A reaction may allocate enough temporary objects to
+    // trigger GC before this function returns the snapshot below.
+    let _roots = RootGuard::new_many(&[promise, value]);
+    let reaction = alloc_object(HeapObject::Reaction(VmReaction {
+        kind: REACTION_AWAIT,
+        index: 0,
+        source_rejected: false,
+        original_rejected: false,
+        await_done: false,
+        child: None,
+        aggregate: None,
+        on_fulfilled: VmValue::undefined(),
+        on_rejected: VmValue::undefined(),
+        callback: VmValue::undefined(),
+        source_value: VmValue::undefined(),
+        original_value: VmValue::undefined(),
+        next: None,
+    }));
+    let _reaction_root = RootGuard::new(reaction);
+    attach(promise, reaction);
     loop {
-        let state = promise_snapshot(promise);
-        if state.state != VmPromiseState::Pending {
-            if state.state == VmPromiseState::Rejected {
-                error::raise(state.value);
-                return VmValue::undefined();
-            }
-            return state.value;
+        let done = with_heap(|heap| match reaction.as_obj() {
+            Some(id) => match heap.object(id) {
+                Some(HeapObject::Reaction(reaction)) => reaction.await_done,
+                _ => false,
+            },
+            None => false,
+        });
+        if done {
+            break;
         }
-        drain_jobs();
-        if promise_snapshot(promise).state != VmPromiseState::Pending {
-            continue;
-        }
-        if !step_timer_jobs() {
+        if !step_microtask() && !step_timer_jobs() {
             trap("await on an unresolved Promise");
         }
     }
+    let state = promise_snapshot(promise);
+    if state.state == VmPromiseState::Rejected {
+        error::raise(state.value);
+        return VmValue::undefined();
+    }
+    state.value
 }
 
 pub fn generator_new(step: GeneratorStep, slot_count: usize, self_val: VmValue) -> VmValue {
@@ -700,6 +760,8 @@ pub fn generator_new(step: GeneratorStep, slot_count: usize, self_val: VmValue) 
         ctrl: 0,
         ctrl_loop: 0,
         slots: slots.as_mut_ptr(),
+        self_val,
+        dispose_requested: false,
     };
     let _ = frame;
     let _root = RootGuard::new(self_val);
@@ -762,6 +824,8 @@ pub fn generator_next(value: VmValue) -> VmValue {
         ctrl: snapshot.ctrl,
         ctrl_loop: snapshot.ctrl_loop,
         slots: slots.as_mut_ptr(),
+        self_val: snapshot.self_val,
+        dispose_requested: snapshot.dispose_requested,
     };
     with_heap(|heap| {
         let _ = heap.with_object_mut(id, |object| {
@@ -778,6 +842,7 @@ pub fn generator_next(value: VmValue) -> VmValue {
                 generator.state = frame.state;
                 generator.ctrl = frame.ctrl;
                 generator.ctrl_loop = frame.ctrl_loop;
+                generator.dispose_requested = frame.dispose_requested;
                 generator.slots = slots;
                 generator.status = if callback_failed {
                     VmGeneratorStatus::Completed
@@ -822,6 +887,8 @@ pub fn generator_dispose(value: VmValue) -> VmValue {
                 ctrl: snapshot.ctrl,
                 ctrl_loop: snapshot.ctrl_loop,
                 slots: slots.as_mut_ptr(),
+                self_val: snapshot.self_val,
+                dispose_requested: true,
             };
             with_heap(|heap| {
                 let _ = heap.with_object_mut(id, |object| {
@@ -839,6 +906,7 @@ pub fn generator_dispose(value: VmValue) -> VmValue {
                         generator.state = frame.state;
                         generator.ctrl = frame.ctrl;
                         generator.ctrl_loop = frame.ctrl_loop;
+                        generator.dispose_requested = frame.dispose_requested;
                         generator.slots = slots;
                         generator.status = VmGeneratorStatus::Disposed;
                     }
@@ -1276,7 +1344,7 @@ pub fn timer_member_get(receiver: VmValue, name: &str) -> VmValue {
 
 pub fn timer_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
     match name {
-        "dispose" => {
+        "dispose" | "__tsp_dispose_if_present" => {
             timer_dispose(receiver);
             VmValue::undefined()
         }

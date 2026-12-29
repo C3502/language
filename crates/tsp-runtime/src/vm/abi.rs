@@ -258,6 +258,8 @@ pub struct VmEnumMeta {
     pub variant_count: u32,
 }
 
+unsafe impl Sync for VmEnumMeta {}
+
 /// Runtime type descriptor used by `instanceof` and checked casts.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

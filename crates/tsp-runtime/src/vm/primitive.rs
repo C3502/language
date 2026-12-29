@@ -19,9 +19,19 @@ pub(crate) fn reset_format_state() {
 }
 
 fn expect_int(value: VmValue) -> i64 {
-    value
-        .as_int()
-        .unwrap_or_else(|| trap("expected an Int value"))
+    if let Some(value) = value.as_int() {
+        return value;
+    }
+    if let Some(value) = value.as_float() {
+        if value.is_finite()
+            && value.fract() == 0.0
+            && value >= i64::MIN as f64
+            && value <= i64::MAX as f64
+        {
+            return value as i64;
+        }
+    }
+    trap("expected an Int value")
 }
 
 fn expect_double(value: VmValue) -> f64 {
@@ -265,6 +275,11 @@ fn eq_objects(left: VmValue, right: VmValue) -> bool {
         (HeapObject::String(_), HeapObject::String(_)) => str_eq(left, right),
         (HeapObject::Date(left), HeapObject::Date(right)) => {
             left.milliseconds == right.milliseconds
+        }
+        (HeapObject::Builtin(left), HeapObject::Builtin(right))
+            if left.name == "Process" && right.name == "Process" =>
+        {
+            true
         }
         (HeapObject::Enum(left_enum), HeapObject::Enum(right_enum)) => {
             if left_enum.meta_id != right_enum.meta_id
