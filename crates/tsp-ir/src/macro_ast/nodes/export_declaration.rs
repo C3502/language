@@ -38,13 +38,13 @@ impl ExportDeclarationData {
             syntax::ExportKind::Named(specifiers, from) => (
                 source_bridge::export_specifiers(specifiers, source, module),
                 false,
-                from.clone(),
+                from.as_deref().map(tsp_syntax::decode_string_literal),
                 None,
             ),
             syntax::ExportKind::All(namespace, from) => (
                 Vec::new(),
                 true,
-                Some(from.clone()),
+                Some(tsp_syntax::decode_string_literal(from)),
                 namespace
                     .as_ref()
                     .map(|namespace| source_bridge::identifier(namespace, source, module)),

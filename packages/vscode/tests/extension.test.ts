@@ -400,6 +400,75 @@ describe('language server lifecycle', () => {
     await deactivateExtension()
   })
 
+  it('forwards live compilation target changes without restarting the client', async () => {
+    const client: LanguageClientLike = {
+      sendNotification: vi.fn(async () => {}),
+      setTrace: vi.fn(async () => {}),
+      start: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+    }
+    let target = {
+      architecture: 'x64',
+      evaluation: 'runtime',
+      platform: 'windows',
+    }
+    const platform: ExtensionPlatform = {
+      createClient: vi.fn(async () => ({
+        client,
+        description: 'test server',
+      })),
+      isTspConfig: () => false,
+      notifyWatchedFile: vi.fn(async uri => ({ uri: uri.toString() })),
+      readCompilationTarget: vi.fn(async () => target),
+      shouldRestartForConfiguration: () => false,
+    }
+    const context = {
+      extensionPath: os.tmpdir(),
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext
+
+    await activateExtension(context, platform)
+    const listener = (mocks.onDidChangeConfiguration.mock.calls[0] as
+      | unknown[]
+      | undefined)?.[0] as
+      | ((event: { affectsConfiguration(section: string): boolean }) => void)
+      | undefined
+    expect(listener).toBeDefined()
+
+    const changes = [
+      {
+        section: 'tsp.platform',
+        next: { architecture: 'x64', evaluation: 'runtime', platform: 'linux' },
+      },
+      {
+        section: 'tsp.architecture',
+        next: { architecture: 'arm64', evaluation: 'runtime', platform: 'linux' },
+      },
+      {
+        section: 'tsp.evaluation',
+        next: { architecture: 'arm64', evaluation: '', platform: 'linux' },
+      },
+    ]
+    for (const change of changes) {
+      target = change.next
+      listener?.({
+        affectsConfiguration: section => section === change.section,
+      })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+
+    expect(client.sendNotification).toHaveBeenCalledTimes(3)
+    for (const [index, change] of changes.entries()) {
+      expect(client.sendNotification).toHaveBeenNthCalledWith(
+        index + 1,
+        'workspace/didChangeConfiguration',
+        { settings: { tsp: change.next } },
+      )
+    }
+    expect(platform.createClient).toHaveBeenCalledTimes(1)
+    await deactivateExtension()
+  })
+
   it('does not publish a client when deactivated during an in-flight start', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => {

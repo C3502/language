@@ -87,6 +87,34 @@ fn parses_variable_statements_and_exports() {
 }
 
 #[test]
+fn parses_variable_and_type_exports_inside_a_block() {
+    let file = parse_ok(
+        r#"
+        {
+            export let local = 1;
+            export type Local = Int;
+        }
+        "#,
+    );
+    let block = match &file.items[0] {
+        ModuleItem::Statement(Statement {
+            kind: StmtKind::Block(block),
+            ..
+        }) => block,
+        other => panic!("expected a block statement, got {other:?}"),
+    };
+    assert_eq!(block.statements.len(), 2);
+    assert!(matches!(
+        &block.statements[0].kind,
+        StmtKind::Variable(variable) if variable.is_export
+    ));
+    assert!(matches!(
+        &block.statements[1].kind,
+        StmtKind::TypeAlias(alias) if alias.is_export
+    ));
+}
+
+#[test]
 fn parses_control_flow_statements() {
     let file = parse_ok(
         r#"

@@ -1,6 +1,6 @@
 //! Shared storage, source rendering and checked dispatch for AST values.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -50,6 +50,37 @@ use super::nodes::{
 use super::{dispatch, AstError, AstNodeKind, RuntimeValue, ValueResult};
 
 pub type AstHandle = Rc<RefCell<AstNode>>;
+
+thread_local! {
+    /// Nesting depth for renders that must ignore source snapshots everywhere.
+    ///
+    /// AST renderers call [`AstNode::render`] recursively through their typed
+    /// children. A thread-local guard lets the public deep-render entry point
+    /// switch that whole tree to canonical rendering without threading a flag
+    /// through every node-specific renderer.
+    static DEEP_CANONICAL_RENDER_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+struct DeepCanonicalRenderGuard;
+
+impl DeepCanonicalRenderGuard {
+    fn enter() -> Self {
+        DEEP_CANONICAL_RENDER_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for DeepCanonicalRenderGuard {
+    fn drop(&mut self) {
+        DEEP_CANONICAL_RENDER_DEPTH.with(|depth| {
+            depth.set(depth.get().saturating_sub(1));
+        });
+    }
+}
+
+fn deep_canonical_render_active() -> bool {
+    DEEP_CANONICAL_RENDER_DEPTH.with(|depth| depth.get() != 0)
+}
 
 /// A byte-for-byte copy of source text at an offset in a rendered fragment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +208,13 @@ pub struct AstNode {
     kind: AstNodeKind,
     pub(super) state: NodeState,
     text: String,
+    /// Original literal token spelling for source-backed primitive literals.
+    ///
+    /// This is deliberately internal: the public `std/ast` contract exposes
+    /// decoded values, while canonical source rendering must still retain
+    /// spellings such as `0x2a`, `1.5e3`, and single-quoted strings until the
+    /// literal is mutated.
+    pub(super) literal_source: Option<String>,
     /// Exact source text and the canonical rendering it corresponds to.
     ///
     /// Structured nodes built from parsed source keep their original spelling
@@ -187,6 +225,14 @@ pub struct AstNode {
     pub(super) position: Option<SourcePositionData>,
     /// Loaded module that owns `position`, for semantic model queries.
     pub(super) source_module: Option<ModuleId>,
+    /// Parser mode used for source-backed interface member rendering.
+    ///
+    /// In implementation files the parser normalizes a method/accessor with a
+    /// body to `is_default = true`, even though the `default` keyword is not
+    /// legal there. Keeping the source mode out of the public AST state lets
+    /// canonical rendering reproduce that parser-normalized tree without
+    /// emitting an invalid keyword.
+    source_is_declaration_file: bool,
     /// Source annotations are execution metadata rather than a public field on
     /// every AST node. They still belong to the node so a child mutation
     /// cannot erase a later macro application while re-rendering its parent.
@@ -199,9 +245,11 @@ impl AstNode {
             kind,
             state,
             text: String::new(),
+            literal_source: None,
             source_snapshot: None,
             position: None,
             source_module: None,
+            source_is_declaration_file: false,
             leading_annotations: Vec::new(),
         }
     }
@@ -227,9 +275,11 @@ impl AstNode {
         Self {
             kind,
             text,
+            literal_source: None,
             source_snapshot: None,
             position: Some(SourcePositionData::new(span, source)),
             source_module,
+            source_is_declaration_file: source.path().ends_with(".d.tsp"),
             leading_annotations: Vec::new(),
             state: NodeState::Bridged,
         }
@@ -287,6 +337,14 @@ impl AstNode {
         self.render_current()
     }
 
+    pub(super) fn clear_literal_source(&mut self) {
+        self.literal_source = None;
+    }
+
+    pub(super) fn set_literal_source(&mut self, source: String) {
+        self.literal_source = Some(source);
+    }
+
     /// Original byte range, when this value comes from parsed source.
     pub fn source_span(&self) -> Option<Span> {
         self.position.as_ref().map(|position| position.span)
@@ -299,6 +357,9 @@ impl AstNode {
     /// Equivalent source text. Hygiene and provenance are stored separately.
     pub fn render(&self) -> String {
         let rendered = self.render_current();
+        if deep_canonical_render_active() {
+            return rendered;
+        }
         if let Some((exact, canonical)) = &self.source_snapshot {
             if &rendered == canonical {
                 return exact.clone();
@@ -310,7 +371,7 @@ impl AstNode {
     fn render_current(&self) -> String {
         let rendered = match &self.state {
             NodeState::Identifier(name) => name.clone(),
-            NodeState::Literal(data) => data.render(),
+            NodeState::Literal(data) => data.render_with_source(self.literal_source.as_deref()),
             NodeState::Expression(data) => data.render(),
             NodeState::Annotation(data) => data.render(),
             NodeState::Interpolation(data) => data.render(),
@@ -324,6 +385,9 @@ impl AstNode {
             NodeState::EnumDeclaration(data) => data.render(),
             NodeState::EnumMember(data) => data.render(),
             NodeState::TypeDeclaration(data) => data.render(),
+            NodeState::FunctionDeclaration(data) if deep_canonical_render_active() => {
+                data.render_canonical()
+            }
             NodeState::FunctionDeclaration(data) => data.render(&self.text),
             NodeState::NamespaceDeclaration(data) => data.render(),
             NodeState::AnnotationDeclaration(data) => data.render(),
@@ -335,16 +399,22 @@ impl AstNode {
             NodeState::ExportSpecifier(data) => data.render(),
             NodeState::ExportDefaultDeclaration(data) => data.render(),
             NodeState::ClassMember(data) => data.render(),
-            NodeState::InterfaceMember(data) => data.render(),
+            NodeState::InterfaceMember(data) => data.render(self.source_is_declaration_file),
             NodeState::QualifiedName(data) => data.render(),
-            NodeState::TypeNode(data) => data.render(),
+            NodeState::TypeNode(data) => data.render_with_source(self.literal_source.as_deref()),
             NodeState::TupleElement(data) => data.render(),
             NodeState::TypeMatchArm(data) => data.render(),
             NodeState::Quote(data) => data.render_text(),
             NodeState::Rendered(rendered) => rendered.text.clone(),
             NodeState::SemanticType(data) => data.display(),
             NodeState::SourceFile(data) => data.source().text().to_owned(),
-            _ => self.text.clone(),
+            // Bridged nodes are deliberately opaque only when the public AST
+            // contract has no concrete state for the syntax they represent.
+            // Their raw slice is still the only lossless rendering available.
+            NodeState::Bridged => self.text.clone(),
+            NodeState::TypeChecker(_) => self.text.clone(),
+            NodeState::Diagnostic(_) => self.text.clone(),
+            NodeState::SourcePosition(_) => self.text.clone(),
         };
         if self.leading_annotations.is_empty() {
             rendered
@@ -353,6 +423,17 @@ impl AstNode {
             prefixed.push_str(&rendered);
             prefixed
         }
+    }
+
+    /// Renders this node and every typed descendant from current state.
+    ///
+    /// Source-backed nodes normally retain their original spelling while no
+    /// exposed child has changed. This entry point intentionally bypasses that
+    /// optimization for the entire materialized tree, making syntax drops in
+    /// source bridging observable in round-trip tests.
+    pub fn render_canonical_deep(&self) -> String {
+        let _guard = DeepCanonicalRenderGuard::enter();
+        self.render_current()
     }
 
     pub(crate) fn render_fragment(&self) -> RenderedText {

@@ -31,9 +31,9 @@ impl InterfaceMethodData {
         &self.annotations
     }
 
-    pub(in crate::macro_ast) fn render(&self) -> String {
+    pub(in crate::macro_ast) fn render(&self, declaration_file: bool) -> String {
         let mut rendered = annotation_prefix(&self.annotations);
-        if self.is_default {
+        if self.is_default && (declaration_file || self.body.is_none()) {
             rendered.push_str("default ");
         }
         if self.is_async {

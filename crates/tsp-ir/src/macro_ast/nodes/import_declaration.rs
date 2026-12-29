@@ -45,7 +45,7 @@ impl ImportDeclarationData {
         let clause = syntax.clause.as_ref();
         let named = clause.and_then(|clause| clause.named.as_deref());
         Self {
-            from: syntax.source.clone(),
+            from: tsp_syntax::decode_string_literal(&syntax.source),
             specifiers: named.map_or_else(Vec::new, |specifiers| {
                 source_bridge::import_specifiers(specifiers, source, module)
             }),

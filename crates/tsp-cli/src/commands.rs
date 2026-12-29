@@ -241,7 +241,7 @@ fn compile_to_native_c(
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
-    let model = analyze_for_native(path, target)?;
+    let model = analyze_for_native(path, target, interrupt)?;
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
@@ -262,7 +262,11 @@ fn compile_to_native_c(
 pub(crate) fn analyze_for_native(
     path: &Path,
     target: tsp_sema::CompilationTarget,
+    interrupt: Option<&Arc<AtomicBool>>,
 ) -> Result<tsp_sema::SemanticModel, ExitCode> {
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
         Ok(model) => model,
         Err(error) => {
@@ -271,7 +275,13 @@ pub(crate) fn analyze_for_native(
         }
     };
 
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     let expanded = tsp_ir::expand_model(&model);
+    if is_interrupted(interrupt) {
+        return Err(ExitCode::from(130));
+    }
     let semantic_diagnostics = expanded.model.diagnostics();
     if expanded.has_errors() {
         eprintln!(
@@ -411,7 +421,7 @@ pub(crate) fn build_file(
                 return ExitCode::from(130);
             }
             let existed = binary_path.exists();
-            let model = match analyze_for_native(path, compilation_target) {
+            let model = match analyze_for_native(path, compilation_target, interrupt.as_ref()) {
                 Ok(model) => model,
                 Err(code) => return code,
             };
@@ -482,5 +492,33 @@ fn statement_summary(kind: &tsp_syntax::ast::StmtKind) -> &'static str {
         StmtKind::Continue(_) => "continue statement",
         StmtKind::Try(_) => "try statement",
         StmtKind::Expr { .. } => "expression statement",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn pre_set_interrupt_aborts_javascript_front_end() {
+        let interrupt = Arc::new(AtomicBool::new(true));
+        let result = compile_to_js(
+            Path::new("missing-for-interrupt-test.tsp"),
+            tsp_sema::CompilationTarget::host(),
+            Some(&interrupt),
+        );
+        assert!(matches!(result, Err(code) if code == ExitCode::from(130)));
+    }
+
+    #[test]
+    fn pre_set_interrupt_aborts_native_front_end() {
+        let interrupt = Arc::new(AtomicBool::new(true));
+        let result = analyze_for_native(
+            Path::new("missing-for-interrupt-test.tsp"),
+            tsp_sema::CompilationTarget::host(),
+            Some(&interrupt),
+        );
+        assert!(matches!(result, Err(code) if code == ExitCode::from(130)));
     }
 }

@@ -342,7 +342,8 @@ fn run_js_file(
     if let Some(code) = interrupted_exit_code(signal_guard) {
         return code;
     }
-    let output = match compile_to_js(path, target, None) {
+    let interrupt = signal_guard.flag();
+    let output = match compile_to_js(path, target, interrupt.as_ref()) {
         Ok(output) => output,
         Err(code) => return code,
     };
@@ -394,7 +395,11 @@ fn run_native_file(
     if let Some(code) = interrupted_exit_code(signal_guard) {
         return code;
     }
-    let model = match analyze_for_native(path, target) {
+    let interrupt = signal_guard.flag();
+    if options.interrupt.is_none() {
+        options.interrupt = interrupt.clone();
+    }
+    let model = match analyze_for_native(path, target, options.interrupt.as_ref()) {
         Ok(model) => model,
         Err(code) => return code,
     };
@@ -410,9 +415,6 @@ fn run_native_file(
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     if let Some(code) = interrupted_exit_code(signal_guard) {
         return code;
-    }
-    if options.interrupt.is_none() {
-        options.interrupt = signal_guard.flag();
     }
     let compile_result = tsp_backend_c::compile_model_to_binary(&model, &temp_path, &options);
     if let Some(code) = interrupted_exit_code(signal_guard) {

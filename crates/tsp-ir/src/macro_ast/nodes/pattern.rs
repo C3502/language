@@ -30,6 +30,11 @@ pub(in crate::macro_ast) enum PatternData {
     },
     Or {
         patterns: Vec<PatternChild>,
+        /// Source syntax uses a parenthesized `||` expression, while the
+        /// public factory's historical `toString()` contract uses ` | `.
+        /// Keep this distinction internal so source bridging is lossless
+        /// without changing the public AST contract.
+        source_syntax: bool,
     },
     Array {
         elements: Vec<Option<PatternChild>>,
@@ -71,11 +76,22 @@ impl PatternData {
                 ),
                 None => type_node.render(),
             },
-            Self::Or { patterns } => patterns
-                .iter()
-                .map(PatternChild::render)
-                .collect::<Vec<_>>()
-                .join(" | "),
+            Self::Or {
+                patterns,
+                source_syntax,
+            } => {
+                let separator = if *source_syntax { " || " } else { " | " };
+                let rendered = patterns
+                    .iter()
+                    .map(PatternChild::render)
+                    .collect::<Vec<_>>()
+                    .join(separator);
+                if *source_syntax {
+                    format!("({rendered})")
+                } else {
+                    rendered
+                }
+            }
             Self::Array { elements, rest } => {
                 let mut rendered = String::from("[");
                 for (index, element) in elements.iter().enumerate() {
@@ -139,7 +155,7 @@ impl PatternData {
                     identifier.detach();
                 }
             }
-            Self::Or { patterns } => {
+            Self::Or { patterns, .. } => {
                 for pattern in patterns {
                     pattern.detach();
                 }

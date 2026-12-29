@@ -56,6 +56,7 @@ impl Parser<'_> {
             return self.finish_statement(annotations, StmtKind::Block(block), start);
         }
         if self.at_keyword(Keyword::Export) {
+            self.bump();
             return self.parse_exported_statement(annotations, start);
         }
         if self.at_keyword(Keyword::Declare) {

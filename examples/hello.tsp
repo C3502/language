@@ -438,7 +438,9 @@ macro definePlatformValue(fn: FunctionDeclaration, seed: Int): Node {
     ?.toString()
 
   return quote {
-    ${prefix}${fn.getIdentifier()?.getName()}${line}(): Int { return ${seed} + ${platform} }
+    ${prefix}${fn.getIdentifier()?.getName()}${line}(): Int {
+      return ${seed} + ${platform}
+    }
   }
 }
 
@@ -499,7 +501,7 @@ async function main(): Promise<void> {
   demoPlatform()
 
   Console.info("=== 10. Compile-time macros ===")
-  Console.info("[10] generated=" + macroSeed447().toString())
+  Console.info("[10] generated=" + macroSeed449().toString())
 
   await demoAsync()
   Console.info("=== done ===")

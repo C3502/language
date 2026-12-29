@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use serde_json::{json, Value};
-use tsp_sema::{ArchitectureTarget, EvaluationPhase, PlatformTarget};
+use tsp_sema::{ArchitectureTarget, CompilationTarget, EvaluationPhase, PlatformTarget};
 
 use crate::handlers::{
     code_action, completion, diagnostics, folding, highlight, inlay_hint, links, navigation,
@@ -53,6 +53,7 @@ impl BoundedTombstones {
 /// Stateful LSP server that routes JSON-RPC messages to semantic handlers.
 pub struct LspServer {
     workspace: Workspace,
+    default_target: CompilationTarget,
     semantic_tokens: semantic_tokens::SemanticTokensStore,
     client_document_changes: bool,
     shutdown_requested: bool,
@@ -74,8 +75,11 @@ impl LspServer {
 
     /// Creates a server whose workspace knows a local standard-library dir.
     pub fn with_stdlib_dir(stdlib_dir: Option<std::path::PathBuf>) -> Self {
+        let workspace = Workspace::with_stdlib_dir(stdlib_dir);
+        let default_target = workspace.target();
         Self {
-            workspace: Workspace::with_stdlib_dir(stdlib_dir),
+            workspace,
+            default_target,
             semantic_tokens: semantic_tokens::SemanticTokensStore::new(),
             client_document_changes: false,
             shutdown_requested: false,
@@ -302,7 +306,7 @@ impl LspServer {
                     .pointer("/capabilities/workspace/workspaceEdit/documentChanges")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                apply_target_settings(&mut self.workspace, &params);
+                self.apply_target_settings(&params);
                 respond(id, initialize_result())
             }
             "initialized" => Vec::new(),
@@ -320,7 +324,7 @@ impl LspServer {
             "textDocument/didSave" => self.did_save(&params),
             "workspace/didChangeWatchedFiles" => self.did_change_watched_files(&params),
             "workspace/didChangeConfiguration" => {
-                apply_target_settings(&mut self.workspace, &params);
+                self.apply_target_settings(&params);
                 self.republish_open_diagnostics()
             }
             "tsp/setVirtualFile" => {
@@ -450,6 +454,10 @@ impl LspServer {
             .iter()
             .filter_map(|uri| diagnostics::publish_diagnostics(&mut self.workspace, uri))
             .collect()
+    }
+
+    fn apply_target_settings(&mut self, value: &Value) {
+        apply_target_settings(&mut self.workspace, self.default_target, value);
     }
 
     fn target_is_desynchronized(&self, params: &Value) -> bool {
@@ -709,7 +717,13 @@ fn initialize_result() -> Value {
 ///
 /// Accepts both `{ "tsp": { ... } }` and a flat options object so the same
 /// parser serves `initializationOptions` and `didChangeConfiguration`.
-fn apply_target_settings(workspace: &mut Workspace, value: &Value) {
+/// Empty strings and null values restore the corresponding startup default;
+/// invalid non-empty values leave the current field unchanged.
+fn apply_target_settings(
+    workspace: &mut Workspace,
+    default_target: CompilationTarget,
+    value: &Value,
+) {
     let settings = match value.get("initializationOptions") {
         Some(options) if options.is_object() => options,
         _ => value,
@@ -726,22 +740,43 @@ fn apply_target_settings(workspace: &mut Workspace, value: &Value) {
         return;
     }
     let mut target = workspace.target();
-    if let Some(platform) = config.get("platform").and_then(Value::as_str) {
-        if let Some(parsed) = PlatformTarget::parse(platform) {
-            target.platform = parsed;
-        }
-    }
-    if let Some(architecture) = config.get("architecture").and_then(Value::as_str) {
-        if let Some(parsed) = ArchitectureTarget::parse(architecture) {
-            target.architecture = parsed;
-        }
-    }
-    if let Some(evaluation) = config.get("evaluation").and_then(Value::as_str) {
-        if let Some(parsed) = EvaluationPhase::parse(evaluation) {
-            target.evaluation = parsed;
-        }
-    }
+    apply_target_field(
+        config.get("platform"),
+        &mut target.platform,
+        default_target.platform,
+        PlatformTarget::parse,
+    );
+    apply_target_field(
+        config.get("architecture"),
+        &mut target.architecture,
+        default_target.architecture,
+        ArchitectureTarget::parse,
+    );
+    apply_target_field(
+        config.get("evaluation"),
+        &mut target.evaluation,
+        default_target.evaluation,
+        EvaluationPhase::parse,
+    );
     workspace.set_target(target);
+}
+
+fn apply_target_field<T: Copy>(
+    value: Option<&Value>,
+    current: &mut T,
+    default: T,
+    parse: impl Fn(&str) -> Option<T>,
+) {
+    match value {
+        Some(Value::Null) => *current = default,
+        Some(Value::String(value)) if value.trim().is_empty() => *current = default,
+        Some(Value::String(value)) => {
+            if let Some(parsed) = parse(value) {
+                *current = parsed;
+            }
+        }
+        _ => {}
+    }
 }
 
 fn respond(id: Option<Value>, result: Value) -> Vec<Value> {

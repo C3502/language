@@ -68,7 +68,10 @@ static TspValue tsp_json_build_value(TspJsonReader *reader) {
   size_t stack_bytes = tsp_size_mul(sizeof(TspJsonBuildFrame), MAX_DEPTH);
   TspJsonBuildFrame *stack = (TspJsonBuildFrame *)tsp_buf_alloc_atomic(
       stack_bytes);
-  size_t root_count = tsp_size_add(tsp_size_mul(MAX_DEPTH, 2u), 1u);
+  // A value at depth MAX_DEPTH can still be attached to its parent.  The
+  // object branch uses both slots for that depth, so indices 0..=2049 are
+  // reachable when MAX_DEPTH is 1024.
+  size_t root_count = tsp_size_mul(MAX_DEPTH + 1u, 2u);
   size_t roots_bytes = tsp_size_mul(root_count, sizeof(TspValue));
   TspValue *roots = (TspValue *)tsp_buf_calloc_ptrs(root_count,
                                                    sizeof(TspValue));

@@ -647,7 +647,7 @@ Console.info(\"hello\");
 }
 
 #[test]
-fn did_change_configuration_switches_target_platform_diagnostics() {
+fn did_change_configuration_updates_and_clears_target_diagnostics() {
     let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib_dir()));
     initialize_with_options(&mut server, json!({ "platform": "windows" }));
     assert_eq!(
@@ -692,7 +692,15 @@ let value: Int = onlyWindows();
     let notifications = notify(
         &mut server,
         "workspace/didChangeConfiguration",
-        json!({ "settings": { "tsp": { "platform": "macos" } } }),
+        json!({
+            "settings": {
+                "tsp": {
+                    "platform": "linux",
+                    "architecture": "x64",
+                    "evaluation": "runtime",
+                },
+            },
+        }),
     );
     let published: Vec<Value> = notifications
         .into_iter()
@@ -705,7 +713,15 @@ let value: Int = onlyWindows();
     );
     assert_eq!(
         server.workspace().target().platform,
-        tsp_sema::PlatformTarget::MacOS
+        tsp_sema::PlatformTarget::Linux
+    );
+    assert_eq!(
+        server.workspace().target().architecture,
+        tsp_sema::ArchitectureTarget::X64
+    );
+    assert_eq!(
+        server.workspace().target().evaluation,
+        tsp_sema::EvaluationPhase::Runtime
     );
 
     let by_uri = |uri: &str| -> Value {
@@ -740,5 +756,72 @@ let value: Int = onlyWindows();
             .iter()
             .any(|message| message.contains("cannot find name `onlyWindows`")),
         "missing onlyWindows diagnostic after platform switch: {other_after}"
+    );
+
+    let invalid_notifications = notify(
+        &mut server,
+        "workspace/didChangeConfiguration",
+        json!({
+            "settings": {
+                "tsp": {
+                    "platform": "not-a-platform",
+                    "architecture": "not-an-architecture",
+                    "evaluation": "not-an-evaluation",
+                },
+            },
+        }),
+    );
+    assert_eq!(
+        server.workspace().target(),
+        tsp_sema::CompilationTarget {
+            platform: tsp_sema::PlatformTarget::Linux,
+            architecture: tsp_sema::ArchitectureTarget::X64,
+            evaluation: tsp_sema::EvaluationPhase::Runtime,
+        }
+    );
+    assert_eq!(
+        invalid_notifications
+            .iter()
+            .filter(
+                |message| message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+            )
+            .count(),
+        2
+    );
+
+    let clear_notifications = notify(
+        &mut server,
+        "workspace/didChangeConfiguration",
+        json!({
+            "settings": {
+                "tsp": {
+                    "platform": "",
+                    "architecture": null,
+                    "evaluation": null,
+                },
+            },
+        }),
+    );
+    let default_target = tsp_sema::CompilationTarget::host();
+    assert_eq!(server.workspace().target(), default_target);
+    let clear_published: Vec<&Value> = clear_notifications
+        .iter()
+        .filter(|message| message.get("method") == Some(&json!("textDocument/publishDiagnostics")))
+        .collect();
+    assert_eq!(clear_published.len(), 2);
+    let main_after_clear = clear_published
+        .iter()
+        .find(|message| message["params"]["uri"] == main_uri)
+        .expect("missing cleared diagnostics for main document");
+    let main_has_windows_error = main_after_clear["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter_map(|diagnostic| diagnostic["message"].as_str())
+        .any(|message| message.contains("cannot find name `windowsOnly`"));
+    assert_eq!(
+        main_has_windows_error,
+        default_target.platform != tsp_sema::PlatformTarget::Windows,
+        "diagnostics did not reflect the cleared host target: {main_after_clear}"
     );
 }

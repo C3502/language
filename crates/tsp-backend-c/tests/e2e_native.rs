@@ -1151,6 +1151,46 @@ await main()
 }
 
 #[test]
+fn native_json_depth_boundary_is_safe_under_shadow_gc() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise } from "std/async"
+import { Json, JsonValue } from "std/encoding"
+
+async function main(): Promise<void, Error> {
+  let valid: String = "{\"a\":1}"
+  let i = 0
+  while (i < 1023) {
+    valid = "[" + valid + "]"
+    i = i + 1
+  }
+  const parsed: JsonValue = await Json.parse(valid)
+  const round: String = await Json.stringify(parsed)
+  Console.info((round == valid).toString())
+
+  let tooDeep: String = "{\"a\":1}"
+  i = 0
+  while (i < 1024) {
+    tooDeep = "[" + tooDeep + "]"
+    i = i + 1
+  }
+  try {
+    const rejected: JsonValue = await Json.parse(tooDeep)
+    Console.info("unexpected")
+  } catch (e) {
+    Console.info("too-deep-rejected")
+  }
+}
+
+await main()
+"#;
+    let output = run_source(source, "native-json-depth-boundary");
+    assert_success(&output);
+    assert_eq!(output.stdout, "true\ntoo-deep-rejected\n");
+}
+
+#[test]
 fn native_regexp_match_metadata_uses_utf16_indices() {
     let source = r#"
 import { Console } from "std/process"

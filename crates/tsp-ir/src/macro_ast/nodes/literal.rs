@@ -12,10 +12,18 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations::UNSU
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) enum LiteralData {
     Int(i64),
+    /// A numeric token outside the runtime `Int` range. It remains typed as an
+    /// integer literal for rendering, but cannot expose a lossless `getValue`.
+    RawInt(String),
     String(String),
     Boolean(bool),
     Float(f64),
-    RegExp { pattern: String, flags: String },
+    /// A numeric token that the runtime cannot represent as an IEEE-754 value.
+    RawFloat(String),
+    RegExp {
+        pattern: String,
+        flags: String,
+    },
     Null,
     Undefined,
 }
@@ -24,6 +32,7 @@ impl LiteralData {
     pub(in crate::macro_ast) fn render(&self) -> String {
         match self {
             Self::Int(value) => value.to_string(),
+            Self::RawInt(value) | Self::RawFloat(value) => value.clone(),
             Self::String(value) => render_string(value),
             Self::Boolean(value) => value.to_string(),
             Self::Float(value) => render_float(*value),
@@ -31,6 +40,10 @@ impl LiteralData {
             Self::Null => "null".into(),
             Self::Undefined => "undefined".into(),
         }
+    }
+
+    pub(in crate::macro_ast) fn render_with_source(&self, source: Option<&str>) -> String {
+        source.map_or_else(|| self.render(), str::to_owned)
     }
 }
 
@@ -101,6 +114,12 @@ pub(super) fn invoke(
     if member == "getValue" {
         return Ok(match data {
             LiteralData::Int(value) => RuntimeValue::Int(*value),
+            LiteralData::RawInt(_) | LiteralData::RawFloat(_) => {
+                return Err(AstError::invalid(
+                    operation,
+                    "this numeric literal is outside the runtime value range",
+                ));
+            }
             LiteralData::String(value) => RuntimeValue::String(value.clone()),
             LiteralData::Boolean(value) => RuntimeValue::Bool(*value),
             LiteralData::Float(value) => RuntimeValue::Float(*value),
@@ -113,19 +132,36 @@ pub(super) fn invoke(
         });
     }
     let value = &args[0];
-    match (data, value) {
-        (LiteralData::Int(old), RuntimeValue::Int(new)) => *old = *new,
-        (LiteralData::String(old), RuntimeValue::String(new)) => old.clone_from(new),
-        (LiteralData::Boolean(old), RuntimeValue::Bool(new)) => *old = *new,
-        (LiteralData::Float(old), RuntimeValue::Float(new)) => *old = *new,
-        (LiteralData::RegExp { .. } | LiteralData::Null | LiteralData::Undefined, _) => {
-            return Err(AstError::invalid(
-                operation,
-                "this literal does not declare setValue",
-            ));
-        }
-        _ => return Err(AstError::invalid(operation, "value has the wrong type")),
+    match value {
+        RuntimeValue::Int(new) => match data {
+            LiteralData::Int(old) => *old = *new,
+            LiteralData::RawInt(_) => *data = LiteralData::Int(*new),
+            _ => return Err(AstError::invalid(operation, "value has the wrong type")),
+        },
+        RuntimeValue::Float(new) => match data {
+            LiteralData::Float(old) => *old = *new,
+            LiteralData::RawFloat(_) => *data = LiteralData::Float(*new),
+            _ => return Err(AstError::invalid(operation, "value has the wrong type")),
+        },
+        RuntimeValue::String(new) => match data {
+            LiteralData::String(old) => old.clone_from(new),
+            _ => return Err(AstError::invalid(operation, "value has the wrong type")),
+        },
+        RuntimeValue::Bool(new) => match data {
+            LiteralData::Boolean(old) => *old = *new,
+            _ => return Err(AstError::invalid(operation, "value has the wrong type")),
+        },
+        _ => match data {
+            LiteralData::RegExp { .. } | LiteralData::Null | LiteralData::Undefined => {
+                return Err(AstError::invalid(
+                    operation,
+                    "this literal does not declare setValue",
+                ));
+            }
+            _ => return Err(AstError::invalid(operation, "value has the wrong type")),
+        },
     }
+    node.clear_literal_source();
     Ok(receiver.clone())
 }
 

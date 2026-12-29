@@ -289,15 +289,14 @@ fn declaration_value(
     }
     let declaration_span = declaration_span(declaration);
     let text = snapshot.source().slice(declaration_span).to_owned();
-    super::super::bridge_declaration(
+    Some(RuntimeValue::ast(super::super::bridge_declaration(
         declaration,
         text,
         declaration_span,
         snapshot.source(),
         snapshot.module(),
         declaration_span.start as usize,
-    )
-    .map(RuntimeValue::ast)
+    )))
 }
 
 fn declaration_span(declaration: &Declaration) -> Span {

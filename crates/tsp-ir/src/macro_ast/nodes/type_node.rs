@@ -132,6 +132,13 @@ pub(in crate::macro_ast) enum TypeNodeData {
         is_readonly: bool,
     },
     Literal(LiteralTypeValue),
+    /// Source-only literal type forms that are not represented by the public
+    /// `std/ast LiteralType` contract (`null` and `undefined`).
+    SpecialLiteral(SpecialLiteralTypeValue),
+    /// A source-only wildcard used as a type-match pattern. The public
+    /// contract has no wildcard type subtype, but keeping it typed prevents
+    /// its spelling from depending on an opaque source slice.
+    Wildcard,
     Keyword(KeywordTypeValue),
     Query {
         expression: ExpressionChild,
@@ -155,6 +162,11 @@ pub(in crate::macro_ast) enum TypeNodeData {
         else_type: TypeChild,
     },
     Parenthesized {
+        type_node: TypeChild,
+    },
+    /// Internal fallback for parser-accepted `readonly` forms that do not
+    /// have a dedicated public subtype. The nested type stays structured.
+    Readonly {
         type_node: TypeChild,
     },
 }
@@ -182,7 +194,7 @@ impl TypeNodeData {
                     element.detach();
                 }
             }
-            Self::Literal(_) | Self::Keyword(_) => {}
+            Self::Literal(_) | Self::SpecialLiteral(_) | Self::Wildcard | Self::Keyword(_) => {}
             Self::Query { expression } => expression.detach(),
             Self::IndexedAccess {
                 object_type,
@@ -217,11 +229,11 @@ impl TypeNodeData {
                 then_type.detach();
                 else_type.detach();
             }
-            Self::Parenthesized { type_node } => type_node.detach(),
+            Self::Parenthesized { type_node } | Self::Readonly { type_node } => type_node.detach(),
         }
     }
 
-    pub(in crate::macro_ast) fn render(&self) -> String {
+    pub(in crate::macro_ast) fn render_with_source(&self, source: Option<&str>) -> String {
         match self {
             Self::Reference {
                 target,
@@ -263,7 +275,9 @@ impl TypeNodeData {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Self::Literal(value) => value.render(),
+            Self::Literal(value) => source.map_or_else(|| value.render(), str::to_owned),
+            Self::SpecialLiteral(value) => value.render().to_owned(),
+            Self::Wildcard => "_".into(),
             Self::Keyword(value) => value.render(),
             Self::Query { expression } => format!("typeof {}", expression.render()),
             Self::IndexedAccess {
@@ -306,6 +320,7 @@ impl TypeNodeData {
                 else_type.render()
             ),
             Self::Parenthesized { type_node } => format!("({})", type_node.render()),
+            Self::Readonly { type_node } => format!("readonly {}", type_node.render()),
         }
     }
 
@@ -328,13 +343,31 @@ impl TypeNodeData {
             Self::Reference { .. }
             | Self::Tuple { .. }
             | Self::Literal(_)
+            | Self::SpecialLiteral(_)
+            | Self::Wildcard
             | Self::Keyword(_)
             | Self::Query { .. }
             | Self::Infer {
                 constraint: None, ..
             }
             | Self::Match { .. }
-            | Self::Parenthesized { .. } => PREC_PRIMARY,
+            | Self::Parenthesized { .. }
+            | Self::Readonly { .. } => PREC_PRIMARY,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::macro_ast) enum SpecialLiteralTypeValue {
+    Null,
+    Undefined,
+}
+
+impl SpecialLiteralTypeValue {
+    fn render(self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::Undefined => "undefined",
         }
     }
 }

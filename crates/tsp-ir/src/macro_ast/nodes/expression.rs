@@ -21,6 +21,10 @@ pub(in crate::macro_ast) const PREC_ASSIGNMENT: u8 = 1;
 const PREC_CONDITIONAL: u8 = 2;
 const PREC_EQUALITY: u8 = 9;
 const PREC_RELATIONAL: u8 = 10;
+const PREC_SHIFT: u8 = 11;
+const PREC_ADDITIVE: u8 = 12;
+const PREC_MULTIPLICATIVE: u8 = 13;
+const PREC_EXPONENT: u8 = 14;
 pub(in crate::macro_ast) const PREC_UNARY: u8 = 15;
 const PREC_UPDATE: u8 = 17;
 const PREC_MEMBER: u8 = 18;
@@ -75,6 +79,82 @@ impl BinaryOperatorValue {
             (Self::NotEqual, false) => "!=",
             (Self::NotEqual, true) => "!==",
         }
+    }
+}
+
+/// Binary operators that are present in the syntax AST but intentionally are
+/// not part of the public `std/ast BinaryOperator` enum. Keeping these source
+/// nodes structured preserves both operands for canonical rendering and
+/// clone detachment without expanding the public contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::macro_ast) enum SourceBinaryOperator {
+    LessThan,
+    LessThanOrEqual,
+    GreaterThan,
+    GreaterThanOrEqual,
+    ShiftLeft,
+    ShiftRight,
+    ShiftRightUnsigned,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    Exponent,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+    LogicalAnd,
+    LogicalOr,
+    NullishCoalescing,
+}
+
+impl SourceBinaryOperator {
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::LessThan => "<",
+            Self::LessThanOrEqual => "<=",
+            Self::GreaterThan => ">",
+            Self::GreaterThanOrEqual => ">=",
+            Self::ShiftLeft => "<<",
+            Self::ShiftRight => ">>",
+            Self::ShiftRightUnsigned => ">>>",
+            Self::Add => "+",
+            Self::Subtract => "-",
+            Self::Multiply => "*",
+            Self::Divide => "/",
+            Self::Remainder => "%",
+            Self::Exponent => "**",
+            Self::BitwiseAnd => "&",
+            Self::BitwiseOr => "|",
+            Self::BitwiseXor => "^",
+            Self::LogicalAnd => "&&",
+            Self::LogicalOr => "||",
+            Self::NullishCoalescing => "??",
+        }
+    }
+
+    fn precedence(self) -> u8 {
+        match self {
+            Self::NullishCoalescing => 3,
+            Self::LogicalOr => 4,
+            Self::LogicalAnd => 5,
+            Self::BitwiseOr => 6,
+            Self::BitwiseXor => 7,
+            Self::BitwiseAnd => 8,
+            Self::LessThan
+            | Self::LessThanOrEqual
+            | Self::GreaterThan
+            | Self::GreaterThanOrEqual => PREC_RELATIONAL,
+            Self::ShiftLeft | Self::ShiftRight | Self::ShiftRightUnsigned => PREC_SHIFT,
+            Self::Add | Self::Subtract => PREC_ADDITIVE,
+            Self::Multiply | Self::Divide | Self::Remainder => PREC_MULTIPLICATIVE,
+            Self::Exponent => PREC_EXPONENT,
+        }
+    }
+
+    fn is_right_associative(self) -> bool {
+        matches!(self, Self::Exponent)
     }
 }
 
@@ -232,6 +312,11 @@ pub(in crate::macro_ast) enum ExpressionData {
         right: ExpressionChild,
         is_strict: bool,
     },
+    SourceBinary {
+        left: ExpressionChild,
+        operator: SourceBinaryOperator,
+        right: ExpressionChild,
+    },
     Assignment {
         target: ExpressionChild,
         operator: AssignmentOperatorValue,
@@ -289,6 +374,7 @@ impl ExpressionData {
             Self::Assignment { .. } => PREC_ASSIGNMENT,
             Self::Conditional { .. } => PREC_CONDITIONAL,
             Self::Binary { .. } => PREC_EQUALITY,
+            Self::SourceBinary { operator, .. } => operator.precedence(),
             Self::InstanceOf { .. } | Self::As { .. } => PREC_RELATIONAL,
             Self::Unary { .. } | Self::Spread { .. } => PREC_UNARY,
             Self::Await(_) => PREC_UNARY,
@@ -349,6 +435,24 @@ impl ExpressionData {
                 operator.symbol(*is_strict),
                 right.render_at(PREC_EQUALITY + 1)
             ),
+            Self::SourceBinary {
+                left,
+                operator,
+                right,
+            } => {
+                let precedence = operator.precedence();
+                let (left_minimum, right_minimum) = if operator.is_right_associative() {
+                    (precedence + 1, precedence)
+                } else {
+                    (precedence, precedence + 1)
+                };
+                format!(
+                    "{} {} {}",
+                    left.render_at(left_minimum),
+                    operator.symbol(),
+                    right.render_at(right_minimum)
+                )
+            }
             Self::Assignment {
                 target,
                 operator,
@@ -468,7 +572,7 @@ impl ExpressionData {
             }
             Self::Unary { expression, .. } => expression.detach(),
             Self::Update { expression, .. } => expression.detach(),
-            Self::Binary { left, right, .. } => {
+            Self::Binary { left, right, .. } | Self::SourceBinary { left, right, .. } => {
                 left.detach();
                 right.detach();
             }

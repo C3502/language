@@ -20,6 +20,11 @@ pub(in crate::macro_ast) struct ArrowFunctionData {
     pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
     pub(in crate::macro_ast) return_type: Option<TypeChild>,
     pub(in crate::macro_ast) is_async: bool,
+    /// Parser-only spelling for the `x => x` form. The public AST exposes a
+    /// parameter list, so factories and edits use the canonical `(x) => x`
+    /// form; source bridging keeps this bit to preserve the parser's
+    /// `ArrowFnParams::Ident` variant during a deep round trip.
+    pub(in crate::macro_ast) is_single_identifier: bool,
 }
 
 impl ArrowFunctionData {
@@ -40,16 +45,20 @@ impl ArrowFunctionData {
             );
             rendered.push('>');
         }
-        rendered.push('(');
-        rendered.push_str(
-            &self
-                .parameters
-                .iter()
-                .map(ParameterChild::render)
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
-        rendered.push(')');
+        if self.is_single_identifier && self.parameters.len() == 1 {
+            rendered.push_str(&self.parameters[0].render());
+        } else {
+            rendered.push('(');
+            rendered.push_str(
+                &self
+                    .parameters
+                    .iter()
+                    .map(ParameterChild::render)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            rendered.push(')');
+        }
         if let Some(return_type) = &self.return_type {
             rendered.push_str(": ");
             rendered.push_str(&return_type.render());
@@ -98,6 +107,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             type_parameters,
             return_type: None,
             is_async,
+            is_single_identifier: false,
         })),
     )))
 }

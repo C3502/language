@@ -111,12 +111,12 @@ impl InterfaceMemberData {
         }
     }
 
-    pub(in crate::macro_ast) fn render(&self) -> String {
+    pub(in crate::macro_ast) fn render(&self, declaration_file: bool) -> String {
         match self {
             Self::Field(data) => data.render(),
-            Self::Method(data) => data.render(),
-            Self::Getter(data) => data.render(),
-            Self::Setter(data) => data.render(),
+            Self::Method(data) => data.render(declaration_file),
+            Self::Getter(data) => data.render(declaration_file),
+            Self::Setter(data) => data.render(declaration_file),
             Self::CallSignature(data) => data.render(),
             Self::ConstructSignature(data) => data.render(),
         }

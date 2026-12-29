@@ -11,7 +11,11 @@ use super::type_node::TypeNodeData;
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) enum LiteralTypeValue {
     Int(i64),
+    /// A numeric literal not representable by the public runtime value type.
+    RawInt(String),
     Float(f64),
+    /// A numeric literal not representable by the public runtime value type.
+    RawFloat(String),
     String(String),
     Boolean(bool),
 }
@@ -30,18 +34,23 @@ impl LiteralTypeValue {
         }
     }
 
-    fn value(&self) -> RuntimeValue {
+    fn value(&self) -> Result<RuntimeValue, AstError> {
         match self {
-            Self::Int(value) => RuntimeValue::Int(*value),
-            Self::Float(value) => RuntimeValue::Float(*value),
-            Self::String(value) => RuntimeValue::String(value.clone()),
-            Self::Boolean(value) => RuntimeValue::Bool(*value),
+            Self::Int(value) => Ok(RuntimeValue::Int(*value)),
+            Self::RawInt(_) | Self::RawFloat(_) => Err(AstError::invalid(
+                "LiteralType.getValue",
+                "this numeric literal is outside the runtime value range",
+            )),
+            Self::Float(value) => Ok(RuntimeValue::Float(*value)),
+            Self::String(value) => Ok(RuntimeValue::String(value.clone())),
+            Self::Boolean(value) => Ok(RuntimeValue::Bool(*value)),
         }
     }
 
     pub(in crate::macro_ast) fn render(&self) -> String {
         match self {
             Self::Int(value) => value.to_string(),
+            Self::RawInt(value) | Self::RawFloat(value) => value.clone(),
             Self::Float(value) => render_float(*value),
             Self::String(value) => render_string(value),
             Self::Boolean(value) => value.to_string(),
@@ -82,9 +91,10 @@ fn invoke(
         return Err(AstError::invalid(operation, "not a literal type"));
     };
     match member {
-        "getValue" => Ok(value.value()),
+        "getValue" => value.value(),
         "setValue" => {
             *value = LiteralTypeValue::from_runtime(&operation, &args[0])?;
+            node.clear_literal_source();
             Ok(receiver.clone())
         }
         _ => Err(AstError::unsupported(operation)),

@@ -134,6 +134,51 @@ fn pratt_precedence_and_associativity() {
 }
 
 #[test]
+fn parses_exponentiation_right_associatively_without_diagnostics() {
+    let result = parse_raw("2 ** 3 ** 2;");
+    assert!(
+        !result.diagnostics.has_errors(),
+        "unexpected diagnostics:\n{}",
+        render_messages(&result)
+    );
+
+    let statement = &result.file.items[0];
+    let ModuleItem::Statement(statement) = statement else {
+        panic!("expected an expression statement");
+    };
+    let StmtKind::Expr { expr, .. } = &statement.kind else {
+        panic!("expected an expression");
+    };
+    let (op, left, right) = binary(expr);
+    assert_eq!(*op, BinaryOp::Exponent);
+    assert!(matches!(left.kind, ExprKind::Literal(_)));
+    assert!(matches!(
+        right.kind,
+        ExprKind::Binary {
+            op: BinaryOp::Exponent,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn deeply_right_associative_exponentiation_reports_depth_limit() {
+    let source = format!("let x = {};", ["1"; 5_000].join(" ** "));
+    let result = parse_raw(&source);
+
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code.as_deref() == Some("E1103"))
+            .count(),
+        1,
+        "expected one E1103 diagnostic, got:\n{}",
+        render_messages(&result)
+    );
+}
+
+#[test]
 fn parses_relational_instanceof_and_as() {
     let expr = only_expr("a instanceof T;");
     match &expr.kind {

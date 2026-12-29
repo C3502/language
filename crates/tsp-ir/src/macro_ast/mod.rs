@@ -12,6 +12,8 @@ mod kind;
 mod member_contract;
 mod nodes;
 mod source_bridge;
+#[doc(hidden)]
+pub use source_bridge::bridge_module_items;
 pub(crate) use source_bridge::{
     class_member_target_node as bridge_class_member,
     interface_member_target_node as bridge_interface_member,

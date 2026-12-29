@@ -51,13 +51,31 @@ impl QuoteNode {
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) enum QuoteData {
     Fragment(RenderedText),
+    /// A quote expression parsed from source.
+    ///
+    /// Quote expressions are not exposed as a public list of parts in
+    /// `std/ast`, but their interpolation expressions still need to remain
+    /// typed so canonical rendering and clone detachment do not silently
+    /// discard them. Raw parts intentionally retain their authored bytes:
+    /// unlike a template quasi, quote raw text is syntax, not a decoded string
+    /// value.
+    Source {
+        parts: Vec<QuotePartData>,
+    },
     Constructed(QuoteNode),
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::macro_ast) enum QuotePartData {
+    Raw(RenderedText),
+    Interpolation(super::interpolation::InterpolationData),
 }
 
 impl QuoteData {
     pub(in crate::macro_ast) fn render(&self) -> RenderedText {
         match self {
             Self::Fragment(rendered) => rendered.clone(),
+            Self::Source { parts } => render_parts(parts),
             Self::Constructed(body) => body.render_fragment(),
         }
     }
@@ -65,22 +83,47 @@ impl QuoteData {
     pub(in crate::macro_ast) fn render_text(&self) -> String {
         match self {
             Self::Fragment(rendered) => rendered.text.clone(),
+            Self::Source { parts } => {
+                let body = render_parts(parts);
+                format!("quote {{ {} }}", body.text)
+            }
             Self::Constructed(body) => body.render(),
         }
     }
 
     pub(in crate::macro_ast) fn precedence(&self) -> u8 {
         match self {
-            Self::Fragment(_) => super::expression::PREC_ASSIGNMENT,
+            Self::Fragment(_) | Self::Source { .. } => super::expression::PREC_PRIMARY,
             Self::Constructed(body) => body.precedence(),
         }
     }
 
     pub(in crate::macro_ast) fn detach(&mut self) {
-        if let Self::Constructed(body) = self {
-            body.detach();
+        match self {
+            Self::Fragment(_) => {}
+            Self::Source { parts } => {
+                for part in parts {
+                    if let QuotePartData::Interpolation(interpolation) = part {
+                        interpolation.detach();
+                    }
+                }
+            }
+            Self::Constructed(body) => body.detach(),
         }
     }
+}
+
+fn render_parts(parts: &[QuotePartData]) -> RenderedText {
+    let mut rendered = RenderedText::default();
+    for part in parts {
+        match part {
+            QuotePartData::Raw(raw) => rendered.append(raw.clone()),
+            QuotePartData::Interpolation(interpolation) => {
+                rendered.append(RenderedText::from(interpolation.render()))
+            }
+        }
+    }
+    rendered
 }
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
@@ -128,6 +171,10 @@ fn invoke(
             QuoteData::Fragment(rendered) => RuntimeValue::ast(AstNode::new(
                 AstNodeKind::Node,
                 NodeState::Rendered(rendered.clone()),
+            )),
+            QuoteData::Source { parts } => RuntimeValue::ast(AstNode::new(
+                AstNodeKind::Node,
+                NodeState::Rendered(render_parts(parts)),
             )),
         }),
         "setBody" => {

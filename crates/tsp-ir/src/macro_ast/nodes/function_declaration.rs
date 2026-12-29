@@ -117,6 +117,14 @@ impl FunctionDeclarationData {
             }
         }
 
+        self.render_structured()
+    }
+
+    pub(in crate::macro_ast) fn render_canonical(&self) -> String {
+        self.render_structured()
+    }
+
+    fn render_structured(&self) -> String {
         let mut rendered = annotation_prefix(&self.annotations);
         rendered.push_str(&self.flags.render_prefix());
         if self.is_async {

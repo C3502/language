@@ -213,6 +213,13 @@ export async function activateExtension(
       if (platform?.shouldRestartForConfiguration(event)) {
         void restartServer(context)
       }
+      if (
+        event.affectsConfiguration('tsp.platform')
+        || event.affectsConfiguration('tsp.architecture')
+        || event.affectsConfiguration('tsp.evaluation')
+      ) {
+        if (activeClient) void refreshConfiguration(activeClient)
+      }
       if (event.affectsConfiguration('tsp.trace.server')) {
         void updateTraceLevel(activeClient)
       }

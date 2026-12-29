@@ -203,16 +203,26 @@ impl BindingChild {
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct LoopBinding {
-    binding: BindingChild,
+    target: LoopBindingTarget,
     kind: Option<VariableKindValue>,
     is_await: bool,
     type_node: Option<TypeChild>,
 }
 
+#[derive(Clone, Debug)]
+enum LoopBindingTarget {
+    Pattern(BindingChild),
+    /// `for (obj.key in/of items)` is valid syntax, but the public
+    /// `LoopBinding` contract only exposes a binding pattern. Keep the full
+    /// expression typed internally so canonical rendering and child detachment
+    /// remain lossless.
+    Expression(ExpressionChild),
+}
+
 impl LoopBinding {
     pub(in crate::macro_ast) fn plain(binding: BindingChild) -> Self {
         Self {
-            binding,
+            target: LoopBindingTarget::Pattern(binding),
             kind: None,
             is_await: false,
             type_node: None,
@@ -226,7 +236,7 @@ impl LoopBinding {
         type_node: Option<TypeChild>,
     ) -> Self {
         Self {
-            binding,
+            target: LoopBindingTarget::Pattern(binding),
             kind: Some(kind),
             is_await,
             type_node,
@@ -241,11 +251,14 @@ impl LoopBinding {
     }
 
     pub(in crate::macro_ast) fn value(&self) -> RuntimeValue {
-        self.binding.value()
+        match &self.target {
+            LoopBindingTarget::Pattern(binding) => binding.value(),
+            LoopBindingTarget::Expression(expression) => expression.value(),
+        }
     }
 
     pub(in crate::macro_ast) fn set_binding(&mut self, binding: BindingChild) {
-        self.binding = binding;
+        self.target = LoopBindingTarget::Pattern(binding);
     }
 
     fn render(&self) -> String {
@@ -257,7 +270,10 @@ impl LoopBinding {
             rendered.push_str(kind.keyword());
             rendered.push(' ');
         }
-        rendered.push_str(&self.binding.render());
+        match &self.target {
+            LoopBindingTarget::Pattern(binding) => rendered.push_str(&binding.render()),
+            LoopBindingTarget::Expression(expression) => rendered.push_str(&expression.render()),
+        }
         if let Some(type_node) = &self.type_node {
             rendered.push_str(": ");
             rendered.push_str(&type_node.render());
@@ -266,9 +282,21 @@ impl LoopBinding {
     }
 
     pub(in crate::macro_ast) fn detach(&mut self) {
-        self.binding.detach();
+        match &mut self.target {
+            LoopBindingTarget::Pattern(binding) => binding.detach(),
+            LoopBindingTarget::Expression(expression) => expression.detach(),
+        }
         if let Some(type_node) = &mut self.type_node {
             type_node.detach();
+        }
+    }
+
+    pub(in crate::macro_ast) fn expression(expression: ExpressionChild) -> Self {
+        Self {
+            target: LoopBindingTarget::Expression(expression),
+            kind: None,
+            is_await: false,
+            type_node: None,
         }
     }
 }
@@ -548,6 +576,18 @@ pub(in crate::macro_ast) enum StatementData {
         expression: ExpressionChild,
         has_semicolon: bool,
     },
+    /// Internal type-computation items. They are represented as generic
+    /// statements because `std/ast` has no public subtype for type-level
+    /// `match`, `yield`, or a block tail.
+    TypeMatch {
+        type_match: TypeChild,
+    },
+    TypeYield {
+        type_node: TypeChild,
+    },
+    TypeTail {
+        type_node: TypeChild,
+    },
 }
 
 impl StatementData {
@@ -772,6 +812,9 @@ impl StatementData {
                 }
                 rendered
             }
+            Self::TypeMatch { type_match } => type_match.render(),
+            Self::TypeYield { type_node } => format!("yield {};", type_node.render()),
+            Self::TypeTail { type_node } => type_node.render(),
         }
     }
 
@@ -913,6 +956,8 @@ impl StatementData {
                 body.detach();
             }
             Self::Expression { expression, .. } => expression.detach(),
+            Self::TypeMatch { type_match } => type_match.detach(),
+            Self::TypeYield { type_node } | Self::TypeTail { type_node } => type_node.detach(),
         }
     }
 }

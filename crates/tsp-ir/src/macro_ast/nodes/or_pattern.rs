@@ -18,12 +18,19 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
     let patterns = pattern_list(OPERATION, args.first())?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::OrPattern,
-        NodeState::Pattern(PatternData::Or { patterns }),
+        NodeState::Pattern(PatternData::Or {
+            patterns,
+            source_syntax: false,
+        }),
     )))
 }
 
 fn read(node: &AstNode, member: &str) -> ValueResult {
-    let NodeState::Pattern(PatternData::Or { patterns }) = &node.state else {
+    let NodeState::Pattern(PatternData::Or {
+        patterns,
+        source_syntax: _,
+    }) = &node.state
+    else {
         return Err(node.invalid(member, "not an or pattern"));
     };
     match member {

@@ -217,6 +217,15 @@ _Static_assert(offsetof(TspResult, value) == 8, "TspResult.value");
 TSP_STATIC_ASSERT_LAYOUT(TspRtBytes, 16, 8);
 _Static_assert(offsetof(TspRtBytes, data) == 0, "TspRtBytes.data");
 _Static_assert(offsetof(TspRtBytes, len) == 8, "TspRtBytes.len");
+TSP_STATIC_ASSERT_LAYOUT(TspRtJsonOutcome, 40, 8);
+_Static_assert(offsetof(TspRtJsonOutcome, bytes) == 0,
+               "TspRtJsonOutcome.bytes");
+_Static_assert(offsetof(TspRtJsonOutcome, error) == 16,
+               "TspRtJsonOutcome.error");
+_Static_assert(offsetof(TspRtJsonOutcome, error_len) == 24,
+               "TspRtJsonOutcome.error_len");
+_Static_assert(offsetof(TspRtJsonOutcome, error_position) == 32,
+               "TspRtJsonOutcome.error_position");
 _Static_assert(sizeof(TspFn) == sizeof(void *), "TspFn size");
 _Static_assert(_Alignof(TspFn) == _Alignof(void *), "TspFn alignment");
 TSP_STATIC_ASSERT_LAYOUT(TspMethodEntry, 24, 8);

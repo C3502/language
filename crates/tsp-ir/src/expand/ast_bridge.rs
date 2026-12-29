@@ -218,16 +218,7 @@ pub(crate) fn build_target_value(
             source,
             Some(module),
             start,
-        )
-        .unwrap_or_else(|| {
-            AstNode::bridged_in_module(
-                target.kind,
-                text.to_owned(),
-                target.span,
-                source,
-                Some(module),
-            )
-        }),
+        ),
         TargetSyntax::Statement(statement) => crate::macro_ast::bridge_statement(
             statement,
             text.to_owned(),

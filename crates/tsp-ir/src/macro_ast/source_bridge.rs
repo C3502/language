@@ -20,8 +20,8 @@ use super::nodes::await_expression::AwaitExpressionData;
 use super::nodes::class_member::{ClassMemberChild, ClassMemberData};
 use super::nodes::export_specifier::{ExportSpecifierChild, ExportSpecifierData};
 use super::nodes::expression::{
-    AssignmentOperatorValue, BinaryOperatorValue, ExpressionData, UnaryOperatorValue,
-    UpdateOperatorValue,
+    AssignmentOperatorValue, BinaryOperatorValue, ExpressionData, SourceBinaryOperator,
+    UnaryOperatorValue, UpdateOperatorValue,
 };
 use super::nodes::generator_function_expression::GeneratorFunctionData;
 use super::nodes::identifier::{identifier as identifier_node, IdentifierChild};
@@ -37,7 +37,7 @@ use super::nodes::match_expression::MatchExpressionData;
 use super::nodes::parameter::{AccessModifierValue, ParameterChild, ParameterData};
 use super::nodes::pattern::{PatternChild, PatternData};
 use super::nodes::qualified_name::{NameChild, QualifiedNameData};
-use super::nodes::quote_expression::QuoteData;
+use super::nodes::quote_expression::{QuoteData, QuotePartData};
 use super::nodes::statement::{
     BindingChild, BlockChild, CatchChild, ExpressionOrBlockChild, ExpressionOrTypeChild,
     LoopBinding, StatementChild, StatementData, StatementOrExpressionChild, TypeParameterChild,
@@ -46,20 +46,54 @@ use super::nodes::statement::{
 use super::nodes::template_literal::TemplateLiteralData;
 use super::nodes::tuple_element::{TupleElementChild, TupleElementData};
 use super::nodes::type_match_arm::{TypeMatchArmChild, TypeMatchArmData};
-use super::nodes::type_node::{ExpressionChild, TypeChild, TypeNodeData};
+use super::nodes::type_node::{ExpressionChild, SpecialLiteralTypeValue, TypeChild, TypeNodeData};
 use super::nodes::type_parameter::TypeParameterData;
 use super::nodes::yield_expression::YieldExpressionData;
 use super::{AstNode, AstNodeKind, RuntimeValue};
 
 const BRIDGE: &str = "source bridge";
 
-fn bridged_ast(
-    kind: AstNodeKind,
-    span: Span,
-    source: &SourceFile,
-    module: Option<ModuleId>,
-) -> AstNode {
-    AstNode::bridged_in_module(kind, source.slice(span).to_owned(), span, source, module)
+/// Materializes every top-level module item into the typed macro AST runtime.
+///
+/// This is intentionally small and source-map based so integration tests can
+/// exercise the same bridge used by macro expansion without constructing a
+/// semantic model. `render_canonical_deep` on each returned node bypasses the
+/// exact-source optimization recursively.
+#[doc(hidden)]
+pub fn bridge_module_items(file: &syntax::SourceFile, source: &SourceFile) -> Vec<AstNode> {
+    file.items
+        .iter()
+        .map(|item| match item {
+            syntax::ModuleItem::Import(declaration) => import(
+                declaration,
+                source.slice(declaration.span).to_owned(),
+                source,
+                None,
+                0,
+            ),
+            syntax::ModuleItem::Export(declaration) => export(
+                declaration,
+                source.slice(declaration.span).to_owned(),
+                source,
+                None,
+                0,
+            ),
+            syntax::ModuleItem::ExportDefault(declaration) => export_default(
+                declaration,
+                source.slice(declaration.span).to_owned(),
+                source,
+                None,
+                0,
+            ),
+            syntax::ModuleItem::Statement(statement) => statement_target_node(
+                statement,
+                source.slice(statement.span).to_owned(),
+                source,
+                None,
+                0,
+            ),
+        })
+        .collect()
 }
 
 fn node_with_state(
@@ -429,7 +463,35 @@ fn type_syntax_node(
                 source,
                 module,
             ),
-            _ => bridged_ast(AstNodeKind::TypeNode, value.span, source, module),
+            // The parser currently accepts `readonly` only on arrays and
+            // tuples. Every other variant remains named explicitly below so a
+            // future parser expansion cannot silently become an opaque raw
+            // node.
+            syntax::TypeKind::Conditional {
+                check: _,
+                extends: _,
+                true_type: _,
+                false_type: _,
+            } => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::Union(_) => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::Intersection(_) => {
+                readonly_type_node(inner, value.span, source, module)
+            }
+            syntax::TypeKind::Readonly(_) => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::IndexedAccess {
+                object: _,
+                index: _,
+            } => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::Reference(_) => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::Literal(_) => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::Keyword(_) => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::TypeQuery(_) => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::Infer {
+                name: _,
+                constraint: _,
+            } => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::Match(_) => readonly_type_node(inner, value.span, source, module),
+            syntax::TypeKind::Paren(_) => readonly_type_node(inner, value.span, source, module),
         },
         syntax::TypeKind::Array(element) => node_with_state(
             AstNodeKind::ArrayType,
@@ -467,7 +529,6 @@ fn type_syntax_node(
         ),
         syntax::TypeKind::Literal(literal) => {
             literal_type_node(literal, value.span, source, module)
-                .unwrap_or_else(|| bridged_ast(AstNodeKind::TypeNode, value.span, source, module))
         }
         syntax::TypeKind::Keyword(keyword) => node_with_state(
             AstNodeKind::KeywordType,
@@ -489,7 +550,7 @@ fn type_syntax_node(
                 syntax::TypeQuery::Import(from) => expression_child(node_with_state(
                     AstNodeKind::ImportExpression,
                     NodeState::Expression(ExpressionData::Import(ImportExpressionData {
-                        from: from.clone(),
+                        from: tsp_syntax::decode_string_literal(from),
                     })),
                     value.span,
                     source,
@@ -529,37 +590,95 @@ fn type_syntax_node(
     }
 }
 
+fn readonly_type_node(
+    inner: &syntax::TypeNode,
+    span: Span,
+    source: &SourceFile,
+    module: Option<ModuleId>,
+) -> AstNode {
+    node_with_state(
+        AstNodeKind::TypeNode,
+        NodeState::TypeNode(TypeNodeData::Readonly {
+            type_node: type_child(type_syntax_node(inner, source, module)),
+        }),
+        span,
+        source,
+        module,
+    )
+}
+
 fn literal_type_node(
     value: &syntax::LiteralType,
     span: Span,
     source: &SourceFile,
     module: Option<ModuleId>,
-) -> Option<AstNode> {
+) -> AstNode {
     let literal = match value {
-        syntax::LiteralType::Int { negative, raw, .. } => LiteralTypeValue::Int(
-            crate::lower::support::parse_signed_int_literal(raw, *negative)?,
+        syntax::LiteralType::Int {
+            negative,
+            raw,
+            span: _,
+        } => crate::lower::support::parse_signed_int_literal(raw, *negative).map_or_else(
+            || {
+                let raw = if *negative {
+                    format!("-{raw}")
+                } else {
+                    raw.clone()
+                };
+                LiteralTypeValue::RawInt(raw)
+            },
+            LiteralTypeValue::Int,
         ),
-        syntax::LiteralType::Float { negative, raw, .. } => {
+        syntax::LiteralType::Float {
+            negative,
+            raw,
+            span: _,
+        } => {
             let raw = if *negative {
                 format!("-{raw}")
             } else {
                 raw.clone()
             };
-            LiteralTypeValue::Float(crate::lower::support::parse_float_literal(&raw)?)
+            crate::lower::support::parse_float_literal(&raw).map_or(
+                LiteralTypeValue::RawFloat(raw.clone()),
+                LiteralTypeValue::Float,
+            )
         }
-        syntax::LiteralType::String { raw, .. } => {
+        syntax::LiteralType::String { raw, span: _ } => {
             LiteralTypeValue::String(tsp_syntax::decode_string_literal(raw))
         }
-        syntax::LiteralType::Boolean { value, .. } => LiteralTypeValue::Boolean(*value),
-        syntax::LiteralType::Null(_) | syntax::LiteralType::Undefined(_) => return None,
+        syntax::LiteralType::Boolean { value, span: _ } => LiteralTypeValue::Boolean(*value),
+        syntax::LiteralType::Null(_) => {
+            return node_with_state(
+                AstNodeKind::TypeNode,
+                NodeState::TypeNode(TypeNodeData::SpecialLiteral(SpecialLiteralTypeValue::Null)),
+                span,
+                source,
+                module,
+            );
+        }
+        syntax::LiteralType::Undefined(_) => {
+            return node_with_state(
+                AstNodeKind::TypeNode,
+                NodeState::TypeNode(TypeNodeData::SpecialLiteral(
+                    SpecialLiteralTypeValue::Undefined,
+                )),
+                span,
+                source,
+                module,
+            );
+        }
     };
-    Some(node_with_state(
+    let mut node = node_with_state(
         AstNodeKind::LiteralType,
         NodeState::TypeNode(TypeNodeData::Literal(literal)),
         span,
         source,
         module,
-    ))
+    );
+    node.set_literal_source(source.slice(span).to_owned());
+    node.preserve_source(source.slice(span).to_owned(), node.canonical_render());
+    node
 }
 
 fn type_match_node(
@@ -592,18 +711,8 @@ fn type_match_arm_node(
     let pattern = match &value.pattern {
         syntax::TypeMatchPattern::Type(ty) => type_child(type_syntax_node(ty, source, module)),
         syntax::TypeMatchPattern::Wildcard(span) => type_child(node_with_state(
-            AstNodeKind::TypeReference,
-            NodeState::TypeNode(TypeNodeData::Reference {
-                target: NameChild::Identifier(identifier(
-                    &syntax::Ident {
-                        name: "_".into(),
-                        span: *span,
-                    },
-                    source,
-                    module,
-                )),
-                type_arguments: Vec::new(),
-            }),
+            AstNodeKind::TypeNode,
+            NodeState::TypeNode(TypeNodeData::Wildcard),
             *span,
             source,
             module,
@@ -649,26 +758,33 @@ fn type_match_block_node(
             syntax::TypeMatchBlockItem::Return(statement) => {
                 statement_child(return_statement_node(statement, source, module))
             }
-            syntax::TypeMatchBlockItem::Match(match_type) => statement_child(bridged_ast(
+            syntax::TypeMatchBlockItem::Match(match_type) => statement_child(node_with_state(
                 AstNodeKind::Statement,
+                NodeState::Statement(StatementData::TypeMatch {
+                    type_match: type_child(type_match_node(match_type, source, module)),
+                }),
                 match_type.span,
                 source,
                 module,
             )),
-            syntax::TypeMatchBlockItem::Yield { span, .. } => {
-                statement_child(bridged_ast(AstNodeKind::Statement, *span, source, module))
-            }
+            syntax::TypeMatchBlockItem::Yield { ty, span } => statement_child(node_with_state(
+                AstNodeKind::Statement,
+                NodeState::Statement(StatementData::TypeYield {
+                    type_node: type_child(type_syntax_node(ty, source, module)),
+                }),
+                *span,
+                source,
+                module,
+            )),
         })
         .collect::<Vec<_>>();
     if let Some(tail) = &value.tail {
-        let tail_span = Span::new(
-            value.span.source,
-            tail.span.start,
-            value.span.end.saturating_sub(1),
-        );
-        statements.push(statement_child(bridged_ast(
+        statements.push(statement_child(node_with_state(
             AstNodeKind::Statement,
-            tail_span,
+            NodeState::Statement(StatementData::TypeTail {
+                type_node: type_child(type_syntax_node(tail, source, module)),
+            }),
+            tail.span,
             source,
             module,
         )));
@@ -739,6 +855,27 @@ fn spread_node(
     )
 }
 
+fn source_binary_node(
+    operator: SourceBinaryOperator,
+    left: ExpressionChild,
+    right: ExpressionChild,
+    span: Span,
+    source: &SourceFile,
+    module: Option<ModuleId>,
+) -> AstNode {
+    node_with_state(
+        AstNodeKind::BinaryExpression,
+        NodeState::Expression(ExpressionData::SourceBinary {
+            left,
+            operator,
+            right,
+        }),
+        span,
+        source,
+        module,
+    )
+}
+
 fn literal_expression_node(
     value: &syntax::Literal,
     source: &SourceFile,
@@ -747,11 +884,13 @@ fn literal_expression_node(
     let (kind, data) = match &value.kind {
         syntax::LiteralKind::Int(raw) => (
             AstNodeKind::IntLiteral,
-            LiteralData::Int(crate::lower::support::parse_int_literal(raw).unwrap_or(0)),
+            crate::lower::support::parse_int_literal(raw)
+                .map_or_else(|| LiteralData::RawInt(raw.clone()), LiteralData::Int),
         ),
         syntax::LiteralKind::Float(raw) => (
             AstNodeKind::FloatLiteral,
-            LiteralData::Float(crate::lower::support::parse_float_literal(raw).unwrap_or(0.0)),
+            crate::lower::support::parse_float_literal(raw)
+                .map_or_else(|| LiteralData::RawFloat(raw.clone()), LiteralData::Float),
         ),
         syntax::LiteralKind::String(raw) => (
             AstNodeKind::StringLiteral,
@@ -770,7 +909,11 @@ fn literal_expression_node(
         syntax::LiteralKind::Null => (AstNodeKind::NullLiteral, LiteralData::Null),
         syntax::LiteralKind::Undefined => (AstNodeKind::UndefinedLiteral, LiteralData::Undefined),
     };
-    node_with_state(kind, NodeState::Literal(data), value.span, source, module)
+    let exact = source.slice(value.span).to_owned();
+    let mut node = node_with_state(kind, NodeState::Literal(data), value.span, source, module);
+    node.set_literal_source(exact.clone());
+    node.preserve_source(exact, node.canonical_render());
+    node
 }
 
 fn expression_from_qualified_name(
@@ -907,30 +1050,205 @@ fn expression_syntax_node(
             module,
         ),
         syntax::ExprKind::Binary { op, left, right } => {
-            let operator = match op {
-                syntax::BinaryOp::Equal => Some((BinaryOperatorValue::Equal, false)),
-                syntax::BinaryOp::NotEqual => Some((BinaryOperatorValue::NotEqual, false)),
-                syntax::BinaryOp::StrictEqual => Some((BinaryOperatorValue::Equal, true)),
-                syntax::BinaryOp::StrictNotEqual => Some((BinaryOperatorValue::NotEqual, true)),
-                _ => None,
-            };
-            operator.map_or_else(
-                || bridged_ast(AstNodeKind::Expression, span, source, module),
-                |(operator, is_strict)| {
-                    node_with_state(
-                        AstNodeKind::BinaryExpression,
-                        NodeState::Expression(ExpressionData::Binary {
-                            left: expression_child(expression_syntax_node(left, source, module)),
-                            operator,
-                            right: expression_child(expression_syntax_node(right, source, module)),
-                            is_strict,
-                        }),
-                        span,
-                        source,
-                        module,
-                    )
-                },
-            )
+            let left = expression_child(expression_syntax_node(left, source, module));
+            let right = expression_child(expression_syntax_node(right, source, module));
+            match op {
+                syntax::BinaryOp::Equal => node_with_state(
+                    AstNodeKind::BinaryExpression,
+                    NodeState::Expression(ExpressionData::Binary {
+                        left,
+                        operator: BinaryOperatorValue::Equal,
+                        right,
+                        is_strict: false,
+                    }),
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::NotEqual => node_with_state(
+                    AstNodeKind::BinaryExpression,
+                    NodeState::Expression(ExpressionData::Binary {
+                        left,
+                        operator: BinaryOperatorValue::NotEqual,
+                        right,
+                        is_strict: false,
+                    }),
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::StrictEqual => node_with_state(
+                    AstNodeKind::BinaryExpression,
+                    NodeState::Expression(ExpressionData::Binary {
+                        left,
+                        operator: BinaryOperatorValue::Equal,
+                        right,
+                        is_strict: true,
+                    }),
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::StrictNotEqual => node_with_state(
+                    AstNodeKind::BinaryExpression,
+                    NodeState::Expression(ExpressionData::Binary {
+                        left,
+                        operator: BinaryOperatorValue::NotEqual,
+                        right,
+                        is_strict: true,
+                    }),
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::LessThan => source_binary_node(
+                    SourceBinaryOperator::LessThan,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::LessThanOrEqual => source_binary_node(
+                    SourceBinaryOperator::LessThanOrEqual,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::GreaterThan => source_binary_node(
+                    SourceBinaryOperator::GreaterThan,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::GreaterThanOrEqual => source_binary_node(
+                    SourceBinaryOperator::GreaterThanOrEqual,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::ShiftLeft => source_binary_node(
+                    SourceBinaryOperator::ShiftLeft,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::ShiftRight => source_binary_node(
+                    SourceBinaryOperator::ShiftRight,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::ShiftRightUnsigned => source_binary_node(
+                    SourceBinaryOperator::ShiftRightUnsigned,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::Add => {
+                    source_binary_node(SourceBinaryOperator::Add, left, right, span, source, module)
+                }
+                syntax::BinaryOp::Subtract => source_binary_node(
+                    SourceBinaryOperator::Subtract,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::Multiply => source_binary_node(
+                    SourceBinaryOperator::Multiply,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::Divide => source_binary_node(
+                    SourceBinaryOperator::Divide,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::Remainder => source_binary_node(
+                    SourceBinaryOperator::Remainder,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::Exponent => source_binary_node(
+                    SourceBinaryOperator::Exponent,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::BitwiseAnd => source_binary_node(
+                    SourceBinaryOperator::BitwiseAnd,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::BitwiseOr => source_binary_node(
+                    SourceBinaryOperator::BitwiseOr,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::BitwiseXor => source_binary_node(
+                    SourceBinaryOperator::BitwiseXor,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::LogicalAnd => source_binary_node(
+                    SourceBinaryOperator::LogicalAnd,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::LogicalOr => source_binary_node(
+                    SourceBinaryOperator::LogicalOr,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+                syntax::BinaryOp::NullishCoalescing => source_binary_node(
+                    SourceBinaryOperator::NullishCoalescing,
+                    left,
+                    right,
+                    span,
+                    source,
+                    module,
+                ),
+            }
         }
         syntax::ExprKind::Assign { op, left, right } => node_with_state(
             AstNodeKind::AssignmentExpression,
@@ -1119,17 +1437,28 @@ fn expression_syntax_node(
             module,
         ),
         syntax::ExprKind::Quote(quote) => {
-            let text = source.slice(quote.span);
-            let body = text
-                .find('{')
-                .and_then(|start| {
-                    text.rfind('}')
-                        .and_then(|end| (start < end).then(|| text[start + 1..end].to_owned()))
+            let parts = quote
+                .parts
+                .iter()
+                .map(|part| match part {
+                    syntax::QuotePart::Raw(raw) => {
+                        QuotePartData::Raw(super::RenderedText::from(source.slice(*raw).to_owned()))
+                    }
+                    syntax::QuotePart::Interpolation(interpolation) => {
+                        QuotePartData::Interpolation(InterpolationData {
+                            expression: expression_child(expression_syntax_node(
+                                &interpolation.expr,
+                                source,
+                                module,
+                            )),
+                            is_spread: interpolation.is_spread,
+                        })
+                    }
                 })
-                .unwrap_or_default();
+                .collect();
             node_with_state(
                 AstNodeKind::QuoteExpression,
-                NodeState::Quote(QuoteData::Fragment(super::RenderedText::from(body))),
+                NodeState::Quote(QuoteData::Source { parts }),
                 quote.span,
                 source,
                 module,
@@ -1168,15 +1497,21 @@ fn template_node(
     module: Option<ModuleId>,
 ) -> AstNode {
     let mut quasis = vec![String::new()];
+    let mut raw_quasis = vec![String::new()];
     let mut interpolations = Vec::new();
     for part in &value.parts {
         match part {
             syntax::TemplatePart::Raw(raw) => {
-                let decoded = tsp_syntax::decode_template_text(source.slice(*raw));
+                let raw_text = source.slice(*raw);
+                let decoded = tsp_syntax::decode_template_text(raw_text);
                 quasis
                     .last_mut()
                     .expect("template has an initial quasi")
                     .push_str(&decoded);
+                raw_quasis
+                    .last_mut()
+                    .expect("template has an initial raw quasi")
+                    .push_str(raw_text);
             }
             syntax::TemplatePart::Interpolation(interpolation) => {
                 interpolations.push(interpolation_child(interpolation_node(
@@ -1185,6 +1520,7 @@ fn template_node(
                     module,
                 )));
                 quasis.push(String::new());
+                raw_quasis.push(String::new());
             }
         }
     }
@@ -1192,6 +1528,7 @@ fn template_node(
         AstNodeKind::TemplateLiteral,
         NodeState::Expression(ExpressionData::TemplateLiteral(TemplateLiteralData {
             quasis,
+            raw_quasis: Some(raw_quasis),
             interpolations,
             tag: value
                 .tag
@@ -1233,7 +1570,7 @@ fn arrow_function_node(
     source: &SourceFile,
     module: Option<ModuleId>,
 ) -> AstNode {
-    let (parameters, type_parameters_value) = match &value.params {
+    let (parameters, type_parameters_value, is_single_identifier) = match &value.params {
         syntax::ArrowFnParams::Ident(name) => {
             let pattern = binding_pattern_node(
                 &syntax::BindingPattern::Ident {
@@ -1260,7 +1597,7 @@ fn arrow_function_node(
                 source,
                 module,
             );
-            (vec![parameter_child(parameter)], Vec::new())
+            (vec![parameter_child(parameter)], Vec::new(), true)
         }
         syntax::ArrowFnParams::List {
             type_params,
@@ -1268,6 +1605,7 @@ fn arrow_function_node(
         } => (
             parameters(params, source, module),
             type_parameters(type_params, source, module),
+            false,
         ),
     };
     let body = match &value.body {
@@ -1289,6 +1627,7 @@ fn arrow_function_node(
                 .as_ref()
                 .map(|ty| type_child(type_syntax_node(ty, source, module))),
             is_async: value.is_async,
+            is_single_identifier,
         })),
         span,
         source,
@@ -1392,6 +1731,7 @@ fn pattern_syntax_node(
                     .iter()
                     .map(|pattern| pattern_child(pattern_syntax_node(pattern, source, module)))
                     .collect(),
+                source_syntax: true,
             }),
             value.span,
             source,
@@ -1750,8 +2090,7 @@ fn statement_syntax_node(
             source,
             module,
             visible_from,
-        )
-        .unwrap_or_else(|| bridged_ast(statement_kind(&value.kind), value.span, source, module)),
+        ),
     };
     if matches!(node.state, NodeState::Statement(_)) {
         node.set_leading_annotations(annotations(
@@ -1849,23 +2188,78 @@ fn loop_binding(
                 .as_deref()
                 .map(|ty| type_child(type_syntax_node(ty, source, module))),
         ),
-        syntax::ForTarget::Expr(expression) => LoopBinding::plain(match &expression.kind {
-            syntax::ExprKind::Ident(name) => binding_child(binding_pattern_node(
-                &syntax::BindingPattern::Ident {
-                    is_mutable: false,
-                    name: name.clone(),
-                    span: expression.span,
-                },
-                source,
-                module,
+        syntax::ForTarget::Expr(expression) => match &expression.kind {
+            syntax::ExprKind::Ident(name) => {
+                LoopBinding::plain(binding_child(binding_pattern_node(
+                    &syntax::BindingPattern::Ident {
+                        is_mutable: false,
+                        name: name.clone(),
+                        span: expression.span,
+                    },
+                    source,
+                    module,
+                )))
+            }
+            syntax::ExprKind::Literal(_)
+            | syntax::ExprKind::This
+            | syntax::ExprKind::Super
+            | syntax::ExprKind::Paren(_)
+            | syntax::ExprKind::Array(_)
+            | syntax::ExprKind::Template(_)
+            | syntax::ExprKind::Unary { op: _, operand: _ }
+            | syntax::ExprKind::Update {
+                op: _,
+                prefix: _,
+                operand: _,
+            }
+            | syntax::ExprKind::Binary {
+                op: _,
+                left: _,
+                right: _,
+            }
+            | syntax::ExprKind::Assign {
+                op: _,
+                left: _,
+                right: _,
+            }
+            | syntax::ExprKind::Conditional {
+                condition: _,
+                then_branch: _,
+                else_branch: _,
+            }
+            | syntax::ExprKind::InstanceOf { expr: _, ty: _ }
+            | syntax::ExprKind::As { expr: _, ty: _ }
+            | syntax::ExprKind::Await(_)
+            | syntax::ExprKind::Yield {
+                delegate: _,
+                value: _,
+            }
+            | syntax::ExprKind::Member {
+                object: _,
+                property: _,
+                optional: _,
+            }
+            | syntax::ExprKind::Index {
+                object: _,
+                index: _,
+                optional: _,
+            }
+            | syntax::ExprKind::Call {
+                callee: _,
+                is_new: _,
+                is_optional: _,
+                type_args: _,
+                args: _,
+                trailing_closure: _,
+            }
+            | syntax::ExprKind::ArrowFunction(_)
+            | syntax::ExprKind::GeneratorFunction(_)
+            | syntax::ExprKind::Match(_)
+            | syntax::ExprKind::Import(_)
+            | syntax::ExprKind::Quote(_) => LoopBinding::expression(expression_child(
+                expression_syntax_node(expression, source, module),
             )),
-            _ => binding_child(bridged_ast(
-                AstNodeKind::BindingPattern,
-                expression.span,
-                source,
-                module,
-            )),
-        }),
+        },
     }
 }
 
@@ -1962,8 +2356,9 @@ fn import_syntax_node(
     exact: String,
     source: &SourceFile,
     module: Option<ModuleId>,
+    visible_from: usize,
 ) -> AstNode {
-    import(value, exact, source, module, value.span.start as usize)
+    import(value, exact, source, module, visible_from)
 }
 
 fn export_syntax_node(
@@ -2050,9 +2445,15 @@ pub(in crate::macro_ast) fn type_block_node(
                 syntax::TypeBlockItem::Return(statement) => {
                     return_statement_node(statement, source, module)
                 }
-                syntax::TypeBlockItem::Match(match_type) => {
-                    bridged_ast(AstNodeKind::Statement, match_type.span, source, module)
-                }
+                syntax::TypeBlockItem::Match(match_type) => node_with_state(
+                    AstNodeKind::Statement,
+                    NodeState::Statement(StatementData::TypeMatch {
+                        type_match: type_child(type_match_node(match_type, source, module)),
+                    }),
+                    match_type.span,
+                    source,
+                    module,
+                ),
             })
         })
         .collect();
@@ -2091,6 +2492,7 @@ pub(in crate::macro_ast) fn namespace_items(
                     source.slice(declaration.span).to_owned(),
                     source,
                     module,
+                    visible_from,
                 ),
                 syntax::NamespaceItem::Export(declaration) => export_syntax_node(
                     declaration,
@@ -2574,7 +2976,7 @@ pub(in crate::macro_ast) fn initializer(
 ) -> Option<ExpressionChild> {
     let text = source.slice(span);
     let (_, expression_text) = text.split_once('=')?;
-    let expression_text = expression_text.trim_end_matches(',').trim_end();
+    let expression_text = expression_text.trim().trim_end_matches(',').trim();
     if expression_text.trim().is_empty() {
         return None;
     }
@@ -2587,8 +2989,9 @@ pub(in crate::macro_ast) fn initializer(
     let (kind, literal) = match value {
         syntax::EnumConstantValue::Int { negative, raw } => (
             AstNodeKind::IntLiteral,
-            LiteralData::Int(
-                crate::lower::support::parse_signed_int_literal(raw, *negative).unwrap_or(0),
+            crate::lower::support::parse_signed_int_literal(raw, *negative).map_or_else(
+                || LiteralData::RawInt(expression_text.to_owned()),
+                LiteralData::Int,
             ),
         ),
         syntax::EnumConstantValue::String(raw) => (
@@ -2596,43 +2999,17 @@ pub(in crate::macro_ast) fn initializer(
             LiteralData::String(tsp_syntax::decode_string_literal(raw)),
         ),
     };
-    Some(expression_child(node_with_state(
+    let exact = source.slice(expression_span).to_owned();
+    let mut node = node_with_state(
         kind,
         NodeState::Literal(literal),
         expression_span,
         source,
         module,
-    )))
-}
-
-fn statement_kind(kind: &syntax::StmtKind) -> AstNodeKind {
-    match kind {
-        syntax::StmtKind::Block(_) => AstNodeKind::BlockStatement,
-        syntax::StmtKind::Variable(_) => AstNodeKind::VariableStatement,
-        syntax::StmtKind::TypeAlias(_) => AstNodeKind::TypeStatement,
-        syntax::StmtKind::If(_) => AstNodeKind::IfStatement,
-        syntax::StmtKind::While(_) => AstNodeKind::WhileStatement,
-        syntax::StmtKind::DoWhile(_) => AstNodeKind::DoWhileStatement,
-        syntax::StmtKind::For(_) => AstNodeKind::ForStatement,
-        syntax::StmtKind::ForIn(_) => AstNodeKind::ForInStatement,
-        syntax::StmtKind::ForOf(_) => AstNodeKind::ForOfStatement,
-        syntax::StmtKind::Return(_) => AstNodeKind::ReturnStatement,
-        syntax::StmtKind::Break(_) => AstNodeKind::BreakStatement,
-        syntax::StmtKind::Continue(_) => AstNodeKind::ContinueStatement,
-        syntax::StmtKind::Try(_) => AstNodeKind::TryStatement,
-        syntax::StmtKind::Expr { .. } => AstNodeKind::ExpressionStatement,
-        syntax::StmtKind::Decl(declaration) => match declaration.as_ref() {
-            syntax::Declaration::Class(_) => AstNodeKind::ClassDeclaration,
-            syntax::Declaration::Interface(_) => AstNodeKind::InterfaceDeclaration,
-            syntax::Declaration::Enum(_) => AstNodeKind::EnumDeclaration,
-            syntax::Declaration::TypeBlock(_) => AstNodeKind::TypeDeclaration,
-            syntax::Declaration::Function(_) => AstNodeKind::FunctionDeclaration,
-            syntax::Declaration::Namespace(_) => AstNodeKind::NamespaceDeclaration,
-            syntax::Declaration::Annotation(_) => AstNodeKind::AnnotationDeclaration,
-            syntax::Declaration::Macro(_) => AstNodeKind::MacroDeclaration,
-            syntax::Declaration::DeclareGlobal(_) => AstNodeKind::DeclareGlobalDeclaration,
-        },
-    }
+    );
+    node.set_literal_source(exact.clone());
+    node.preserve_source(exact, node.canonical_render());
+    Some(expression_child(node))
 }
 
 pub(in crate::macro_ast) fn data_node(
@@ -2657,7 +3034,7 @@ pub(crate) fn declaration(
     source: &SourceFile,
     module: Option<ModuleId>,
     visible_from: usize,
-) -> Option<AstNode> {
+) -> AstNode {
     let state = match syntax {
         syntax::Declaration::Class(declaration) => NodeState::ClassDeclaration(
             super::nodes::class_declaration::ClassDeclarationData::from_syntax(
@@ -2707,7 +3084,7 @@ pub(crate) fn declaration(
                     visible_from,
                 ),
             );
-            return Some(node);
+            return node;
         }
         syntax::Declaration::Namespace(declaration) => NodeState::NamespaceDeclaration(
             super::nodes::namespace_declaration::NamespaceDeclarationData::from_syntax(
@@ -2741,8 +3118,25 @@ pub(crate) fn declaration(
             ),
         ),
     };
-    let mut node = data_node(node_state_kind(&state), state, exact, span, source, module);
+    let kind = match syntax {
+        syntax::Declaration::Class(_) => AstNodeKind::ClassDeclaration,
+        syntax::Declaration::Interface(_) => AstNodeKind::InterfaceDeclaration,
+        syntax::Declaration::Enum(_) => AstNodeKind::EnumDeclaration,
+        syntax::Declaration::TypeBlock(_) => AstNodeKind::TypeDeclaration,
+        syntax::Declaration::Function(_) => unreachable!("function declarations return above"),
+        syntax::Declaration::Namespace(_) => AstNodeKind::NamespaceDeclaration,
+        syntax::Declaration::Annotation(_) => AstNodeKind::AnnotationDeclaration,
+        syntax::Declaration::Macro(_) => AstNodeKind::MacroDeclaration,
+        syntax::Declaration::DeclareGlobal(_) => AstNodeKind::DeclareGlobalDeclaration,
+    };
+    let mut node = data_node(kind, state, exact, span, source, module);
     match syntax {
+        syntax::Declaration::Class(_)
+        | syntax::Declaration::Interface(_)
+        | syntax::Declaration::Enum(_)
+        | syntax::Declaration::Function(_)
+        | syntax::Declaration::Annotation(_)
+        | syntax::Declaration::DeclareGlobal(_) => {}
         syntax::Declaration::TypeBlock(declaration) => node.set_leading_annotations(annotations(
             &declaration.annotations,
             visible_from,
@@ -2761,9 +3155,8 @@ pub(crate) fn declaration(
             source,
             module,
         )),
-        _ => {}
     }
-    Some(node)
+    node
 }
 
 pub(crate) fn import(
@@ -2847,22 +3240,4 @@ pub(crate) fn export_default(
         module,
     ));
     node
-}
-
-fn node_state_kind(state: &NodeState) -> AstNodeKind {
-    match state {
-        NodeState::ClassDeclaration(_) => AstNodeKind::ClassDeclaration,
-        NodeState::InterfaceDeclaration(_) => AstNodeKind::InterfaceDeclaration,
-        NodeState::EnumDeclaration(_) => AstNodeKind::EnumDeclaration,
-        NodeState::TypeDeclaration(_) => AstNodeKind::TypeDeclaration,
-        NodeState::FunctionDeclaration(_) => AstNodeKind::FunctionDeclaration,
-        NodeState::NamespaceDeclaration(_) => AstNodeKind::NamespaceDeclaration,
-        NodeState::AnnotationDeclaration(_) => AstNodeKind::AnnotationDeclaration,
-        NodeState::MacroDeclaration(_) => AstNodeKind::MacroDeclaration,
-        NodeState::DeclareGlobalDeclaration(_) => AstNodeKind::DeclareGlobalDeclaration,
-        NodeState::ImportDeclaration(_) => AstNodeKind::ImportDeclaration,
-        NodeState::ExportDeclaration(_) => AstNodeKind::ExportDeclaration,
-        NodeState::ExportDefaultDeclaration(_) => AstNodeKind::ExportDefaultDeclaration,
-        _ => unreachable!("declaration bridge state"),
-    }
 }

@@ -12,6 +12,10 @@ use super::type_node::{ExpressionChild, TypeChild};
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct TemplateLiteralData {
     pub(in crate::macro_ast) quasis: Vec<String>,
+    /// Source-backed raw quasi bytes. The public `quasis` values remain
+    /// decoded, but deep canonical rendering must not rewrite authored escape
+    /// spellings before a mutation occurs.
+    pub(in crate::macro_ast) raw_quasis: Option<Vec<String>>,
     pub(in crate::macro_ast) interpolations: Vec<InterpolationChild>,
     pub(in crate::macro_ast) tag: Option<ExpressionChild>,
     pub(in crate::macro_ast) type_args: Vec<TypeChild>,
@@ -38,15 +42,41 @@ impl TemplateLiteralData {
         rendered.push('`');
         for (index, interpolation) in self.interpolations.iter().enumerate() {
             if let Some(quasi) = self.quasis.get(index) {
-                push_quasi(&mut rendered, quasi);
+                push_quasi(
+                    &mut rendered,
+                    quasi,
+                    self.raw_quasis
+                        .as_ref()
+                        .and_then(|quasis| quasis.get(index))
+                        .map(String::as_str),
+                );
             }
             rendered.push_str(&interpolation.render());
         }
         if let Some(quasi) = self.quasis.get(self.interpolations.len()) {
-            push_quasi(&mut rendered, quasi);
+            push_quasi(
+                &mut rendered,
+                quasi,
+                self.raw_quasis
+                    .as_ref()
+                    .and_then(|quasis| quasis.get(self.interpolations.len()))
+                    .map(String::as_str),
+            );
         }
-        for quasi in self.quasis.iter().skip(self.interpolations.len() + 1) {
-            push_quasi(&mut rendered, quasi);
+        for (index, quasi) in self
+            .quasis
+            .iter()
+            .enumerate()
+            .skip(self.interpolations.len() + 1)
+        {
+            push_quasi(
+                &mut rendered,
+                quasi,
+                self.raw_quasis
+                    .as_ref()
+                    .and_then(|quasis| quasis.get(index))
+                    .map(String::as_str),
+            );
         }
         rendered.push('`');
         rendered
@@ -73,7 +103,11 @@ impl TemplateLiteralData {
     }
 }
 
-fn push_quasi(rendered: &mut String, quasi: &str) {
+fn push_quasi(rendered: &mut String, quasi: &str, raw: Option<&str>) {
+    if let Some(raw) = raw {
+        rendered.push_str(raw);
+        return;
+    }
     let mut characters = quasi.chars().peekable();
     while let Some(character) = characters.next() {
         match character {
@@ -131,6 +165,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
         AstNodeKind::TemplateLiteral,
         NodeState::Expression(ExpressionData::TemplateLiteral(TemplateLiteralData {
             quasis,
+            raw_quasis: None,
             interpolations,
             tag,
             type_args: Vec::new(),

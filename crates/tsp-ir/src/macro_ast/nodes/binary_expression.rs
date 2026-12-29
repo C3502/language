@@ -34,25 +34,39 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
 }
 
 fn read(node: &AstNode, member: &str) -> ValueResult {
-    let NodeState::Expression(ExpressionData::Binary { is_strict, .. }) = &node.state else {
+    let NodeState::Expression(data) = &node.state else {
         return Err(node.invalid(member, "not a binary expression"));
     };
     match member {
-        "isStrict" => Ok(RuntimeValue::Bool(*is_strict)),
+        "isStrict" => match data {
+            ExpressionData::Binary { is_strict, .. } => Ok(RuntimeValue::Bool(*is_strict)),
+            ExpressionData::SourceBinary { .. } => Err(AstError::invalid(
+                node.operation(member),
+                "source binary operator is not an equality comparison",
+            )),
+            _ => Err(node.invalid(member, "not a binary expression")),
+        },
         _ => Err(node.unsupported(member)),
     }
 }
 
 fn write(node: &mut AstNode, member: &str, value: RuntimeValue) -> Result<(), AstError> {
     let operation = node.operation(member);
-    let NodeState::Expression(ExpressionData::Binary { is_strict, .. }) = &mut node.state else {
+    let NodeState::Expression(data) = &mut node.state else {
         return Err(AstError::invalid(operation, "not a binary expression"));
     };
     match member {
-        "isStrict" => {
-            *is_strict = required_bool(&operation, "isStrict", &value)?;
-            Ok(())
-        }
+        "isStrict" => match data {
+            ExpressionData::Binary { is_strict, .. } => {
+                *is_strict = required_bool(&operation, "isStrict", &value)?;
+                Ok(())
+            }
+            ExpressionData::SourceBinary { .. } => Err(AstError::invalid(
+                operation,
+                "source binary operator is not an equality comparison",
+            )),
+            _ => Err(AstError::invalid(operation, "not a binary expression")),
+        },
         _ => Err(AstError::unsupported(operation)),
     }
 }
@@ -70,31 +84,55 @@ fn invoke(
         _ => return Err(AstError::unsupported(operation)),
     };
     check_arity(&operation, args, min, max)?;
-    let NodeState::Expression(ExpressionData::Binary {
-        left,
-        operator,
-        right,
-        ..
-    }) = &mut node.state
-    else {
+    let NodeState::Expression(data) = &mut node.state else {
         return Err(AstError::invalid(operation, "not a binary expression"));
     };
     match member {
-        "getLeft" => Ok(left.value()),
-        "setLeft" => {
-            *left = ExpressionChild::parse(&operation, &args[0])?;
-            Ok(receiver.clone())
-        }
-        "getOperator" => Ok(RuntimeValue::Int(*operator as i64)),
-        "setOperator" => {
-            *operator = binary_operator(&operation, &args[0])?;
-            Ok(receiver.clone())
-        }
-        "getRight" => Ok(right.value()),
-        "setRight" => {
-            *right = ExpressionChild::parse(&operation, &args[0])?;
-            Ok(receiver.clone())
-        }
+        "getLeft" => match data {
+            ExpressionData::Binary { left, .. } | ExpressionData::SourceBinary { left, .. } => {
+                Ok(left.value())
+            }
+            _ => Err(AstError::invalid(operation, "not a binary expression")),
+        },
+        "setLeft" => match data {
+            ExpressionData::Binary { left, .. } | ExpressionData::SourceBinary { left, .. } => {
+                *left = ExpressionChild::parse(&operation, &args[0])?;
+                Ok(receiver.clone())
+            }
+            _ => Err(AstError::invalid(operation, "not a binary expression")),
+        },
+        "getOperator" => match data {
+            ExpressionData::Binary { operator, .. } => Ok(RuntimeValue::Int(*operator as i64)),
+            ExpressionData::SourceBinary { .. } => Err(AstError::invalid(
+                operation,
+                "source binary operator is not declared by std/ast",
+            )),
+            _ => Err(AstError::invalid(operation, "not a binary expression")),
+        },
+        "setOperator" => match data {
+            ExpressionData::Binary { operator, .. } => {
+                *operator = binary_operator(&operation, &args[0])?;
+                Ok(receiver.clone())
+            }
+            ExpressionData::SourceBinary { .. } => Err(AstError::invalid(
+                operation,
+                "source binary operator is not declared by std/ast",
+            )),
+            _ => Err(AstError::invalid(operation, "not a binary expression")),
+        },
+        "getRight" => match data {
+            ExpressionData::Binary { right, .. } | ExpressionData::SourceBinary { right, .. } => {
+                Ok(right.value())
+            }
+            _ => Err(AstError::invalid(operation, "not a binary expression")),
+        },
+        "setRight" => match data {
+            ExpressionData::Binary { right, .. } | ExpressionData::SourceBinary { right, .. } => {
+                *right = ExpressionChild::parse(&operation, &args[0])?;
+                Ok(receiver.clone())
+            }
+            _ => Err(AstError::invalid(operation, "not a binary expression")),
+        },
         _ => Err(AstError::unsupported(operation)),
     }
 }

@@ -239,7 +239,14 @@ impl Parser<'_> {
                 break;
             }
             self.bump();
-            let right = self.parse_binary_expression(right_bp);
+            let right = if right_bp == left_bp {
+                let Some(_guard) = self.enter_nesting() else {
+                    return self.placeholder_expr(self.current().span);
+                };
+                self.parse_binary_expression(right_bp)
+            } else {
+                self.parse_binary_expression(right_bp)
+            };
             let span = Span::new(
                 self.source,
                 left.span.start,
