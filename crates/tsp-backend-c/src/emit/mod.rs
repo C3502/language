@@ -8,7 +8,6 @@
 
 mod decl;
 mod expr;
-mod facts;
 mod generator;
 mod names;
 mod rtti;
@@ -18,7 +17,7 @@ mod types;
 
 use std::collections::{HashMap, HashSet};
 
-use tsp_ir::{ClassId, CoreFunction, CoreProgram, EnumId, FuncId, LocalId, LoopId};
+use tsp_ir::{BackendPlan, ClassId, CoreFunction, CoreProgram, EnumId, FuncId, LocalId, LoopId};
 use tsp_sema::SymbolId;
 
 pub(crate) use names::{c_float_literal, c_ident, c_int_literal, c_string_literal};
@@ -89,7 +88,7 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) type_descs: Vec<TypeDescEntry>,
     pub(crate) next_type_id: u32,
     pub(crate) func_roles: HashMap<FuncId, FuncRole>,
-    pub(crate) closure_funcs: HashSet<FuncId>,
+    pub(crate) plan: BackendPlan,
 }
 
 pub fn emit_program(program: &CoreProgram) -> String {
@@ -133,7 +132,7 @@ impl<'a> CEmitter<'a> {
             type_descs: Vec::new(),
             next_type_id: 1,
             func_roles: HashMap::new(),
-            closure_funcs: HashSet::new(),
+            plan: program.backend_plan(),
         };
         emitter.assign_type_ids();
         emitter.assign_interface_ids();
@@ -164,47 +163,13 @@ impl<'a> CEmitter<'a> {
                 self.func_roles.entry(method.func).or_insert(role);
             }
         }
-        for func in &self.program.functions {
-            if !func.captures.is_empty() {
-                self.closure_funcs.insert(func.id);
-            }
-        }
-        for func in &self.program.functions {
-            let mut found = HashSet::new();
-            facts::collect_make_closures_in_stmts(&func.body, &mut found);
-            for param in &func.params {
-                if let Some(default) = &param.default {
-                    facts::collect_make_closures_in_expr(default, &mut found);
-                }
-            }
-            self.closure_funcs.extend(found);
-        }
-        for module in &self.program.modules {
-            let mut found = HashSet::new();
-            facts::collect_make_closures_in_stmts(&module.init_stmts, &mut found);
-            self.closure_funcs.extend(found);
-        }
-        for class in &self.program.classes {
-            for field in &class.fields {
-                if let Some(default) = &field.default {
-                    let mut found = HashSet::new();
-                    facts::collect_make_closures_in_expr(default, &mut found);
-                    self.closure_funcs.extend(found);
-                }
-            }
-            for block in &class.static_blocks {
-                let mut found = HashSet::new();
-                facts::collect_make_closures_in_stmts(block, &mut found);
-                self.closure_funcs.extend(found);
-            }
-        }
     }
 
     pub(crate) fn role_of(&self, func: &CoreFunction) -> FuncRole {
         if let Some(role) = self.func_roles.get(&func.id) {
             return *role;
         }
-        if self.closure_funcs.contains(&func.id) {
+        if self.plan.closure_functions.contains(&func.id) || !func.captures.is_empty() {
             FuncRole::Closure
         } else {
             FuncRole::Plain
@@ -254,10 +219,12 @@ impl<'a> CEmitter<'a> {
             let code = decl::emit_class_init(&mut self, class);
             functions_code.push_str(&code);
             functions_code.push('\n');
-            for (ordinal, (_, initializer)) in decl::ordered_static_initializers(class)
-                .into_iter()
-                .enumerate()
-            {
+            let initializers = self
+                .plan
+                .class(class.id)
+                .map(|plan| plan.static_initializers.clone())
+                .unwrap_or_default();
+            for (ordinal, initializer) in initializers.into_iter().enumerate() {
                 let code =
                     decl::emit_class_static_initializer(&mut self, class, ordinal, &initializer);
                 functions_code.push_str(&code);

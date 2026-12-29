@@ -1,7 +1,7 @@
 //! Temporary build outputs and child process execution.
 
 use crate::cli::reject_native_flags_for_js;
-use crate::commands::{analyze_for_native, compile_to_js};
+use crate::commands::{analyze_prepared_for_native, compile_to_js};
 use crate::diagnostics::report_native_error;
 use std::{
     fs,
@@ -11,6 +11,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tsp_backend_c::NativeOptions;
+use tsp_diagnostics::render_all;
+use tsp_ir::{CompileError, CompileSession};
 
 /// Compiles `path` to a temporary `.mjs` file or native executable and runs
 /// it, inheriting stdio and forwarding the child exit status.
@@ -399,8 +401,8 @@ fn run_native_file(
     if options.interrupt.is_none() {
         options.interrupt = interrupt.clone();
     }
-    let model = match analyze_for_native(path, target, options.interrupt.as_ref()) {
-        Ok(model) => model,
+    let prepared = match analyze_prepared_for_native(path, target, options.interrupt.as_ref()) {
+        Ok(prepared) => prepared,
         Err(code) => return code,
     };
     let temp_dir = match TempRunDir::create() {
@@ -416,7 +418,26 @@ fn run_native_file(
     if let Some(code) = interrupted_exit_code(signal_guard) {
         return code;
     }
-    let compile_result = tsp_backend_c::compile_model_to_binary(&model, &temp_path, &options);
+    let session =
+        CompileSession::from_prepared_with_interrupt(prepared, options.interrupt.as_ref());
+    let compiled = match session.compile() {
+        Ok(compiled) => compiled,
+        Err(CompileError::Interrupted) => {
+            return interrupted_exit_code(signal_guard).unwrap_or(ExitCode::from(130));
+        }
+    };
+    if compiled.lowering_diagnostics.has_errors() {
+        eprintln!(
+            "{}",
+            render_all(
+                &compiled.lowering_diagnostics.clone().into_vec(),
+                compiled.codegen_sources(),
+            )
+        );
+        return ExitCode::FAILURE;
+    }
+    let compile_result =
+        tsp_backend_c::compile_program_to_binary(&compiled.program, &temp_path, &options);
     if let Some(code) = interrupted_exit_code(signal_guard) {
         return code;
     }

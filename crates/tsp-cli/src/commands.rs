@@ -15,6 +15,7 @@ use std::{
 };
 use tsp_backend_c::NativeOptions;
 use tsp_diagnostics::{render_all, SourceMap};
+use tsp_ir::{CompileError, CompileSession, PreparedModel};
 
 pub(crate) fn lex_file(path: &Path) -> ExitCode {
     let text = match fs::read_to_string(path) {
@@ -97,31 +98,54 @@ pub(crate) fn check_file(path: &Path, target: tsp_sema::CompilationTarget, json:
         Err(error) => return report_read_error(path, &error, json),
     };
 
-    let expanded = tsp_ir::expand_model(&model);
-    let mut semantic_diagnostics = expanded.model.diagnostics();
+    let mut session = CompileSession::new(&model);
+    session
+        .prepare_for_codegen()
+        .expect("an interrupt-free compile session cannot be interrupted");
+    let prepared = session
+        .prepared()
+        .expect("prepare_for_codegen caches the prepared model");
+    let has_errors = prepared.has_errors();
     let summary = format!(
         "checked {}: {} module(s), {} symbol(s), {} expression(s)",
         path.display(),
-        expanded.model.modules().len(),
-        expanded.model.symbols().symbol_count(),
-        expanded.model.checked().expr_types.len()
+        prepared.model().modules().len(),
+        prepared.model().symbols().symbol_count(),
+        prepared.model().checked().expr_types.len()
     );
-    if !expanded.has_errors() {
-        let program = tsp_ir::lower_program(&expanded.model);
-        for diagnostic in program.diagnostics.iter() {
-            if !expanded.diagnostics.contains(diagnostic)
+    if !has_errors {
+        let compiled = session
+            .compile()
+            .expect("an interrupt-free compile session cannot be interrupted");
+        let prepared = &compiled.prepared;
+        let mut semantic_diagnostics = prepared.model_diagnostics();
+        for diagnostic in compiled.lowering_diagnostics_in_model_coordinates.iter() {
+            if !prepared.expansion_diagnostics().contains(diagnostic)
                 && !semantic_diagnostics.contains(diagnostic)
             {
                 semantic_diagnostics.push(diagnostic.clone());
             }
         }
+        return finish_check(
+            path,
+            json,
+            &[
+                (prepared.expansion_diagnostics(), prepared.raw_sources()),
+                (semantic_diagnostics.as_slice(), prepared.model().sources()),
+            ],
+            &summary,
+        );
     }
+    let prepared = session
+        .prepared()
+        .expect("prepare_for_codegen caches the prepared model");
+    let semantic_diagnostics = prepared.model_diagnostics();
     finish_check(
         path,
         json,
         &[
-            (expanded.diagnostics.as_slice(), expanded.raw_sources()),
-            (semantic_diagnostics.as_slice(), expanded.model.sources()),
+            (prepared.expansion_diagnostics(), prepared.raw_sources()),
+            (semantic_diagnostics.as_slice(), prepared.model().sources()),
         ],
         &summary,
     )
@@ -137,39 +161,51 @@ pub(crate) fn ir_file(path: &Path, target: tsp_sema::CompilationTarget) -> ExitC
         }
     };
 
-    let expanded = tsp_ir::expand_model(&model);
-    let mut semantic_diagnostics = expanded.model.diagnostics();
-    if expanded.has_errors() {
+    let mut session = CompileSession::new(&model);
+    session
+        .prepare_for_codegen()
+        .expect("an interrupt-free compile session cannot be interrupted");
+    let prepared = session
+        .prepared()
+        .expect("prepare_for_codegen caches the prepared model");
+    let has_errors = prepared.has_errors();
+    let semantic_diagnostics = prepared.model_diagnostics();
+    if has_errors {
         eprintln!(
             "{}",
             render_diagnostic_parts(&[
-                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
-                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+                (prepared.expansion_diagnostics(), prepared.raw_sources(),),
+                (semantic_diagnostics.as_slice(), prepared.model().sources()),
             ])
         );
         return ExitCode::FAILURE;
     }
 
-    let program = tsp_ir::lower_program(&expanded.model);
-    for diagnostic in program.diagnostics.iter() {
-        if !expanded.diagnostics.contains(diagnostic) && !semantic_diagnostics.contains(diagnostic)
+    let compiled = session
+        .compile()
+        .expect("an interrupt-free compile session cannot be interrupted");
+    let prepared = &compiled.prepared;
+    let mut semantic_diagnostics = prepared.model_diagnostics();
+    for diagnostic in compiled.lowering_diagnostics_in_model_coordinates.iter() {
+        if !prepared.expansion_diagnostics().contains(diagnostic)
+            && !semantic_diagnostics.contains(diagnostic)
         {
             semantic_diagnostics.push(diagnostic.clone());
         }
     }
-    if !expanded.diagnostics.is_empty() || !semantic_diagnostics.is_empty() {
+    if !prepared.expansion_diagnostics().is_empty() || !semantic_diagnostics.is_empty() {
         eprintln!(
             "{}",
             render_diagnostic_parts(&[
-                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
-                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+                (prepared.expansion_diagnostics(), prepared.raw_sources(),),
+                (semantic_diagnostics.as_slice(), prepared.model().sources()),
             ])
         );
     }
-    if program.diagnostics.has_errors() {
+    if compiled.diagnostics.has_errors() {
         return ExitCode::FAILURE;
     }
-    print!("{}", tsp_ir::format_program(&program));
+    print!("{}", tsp_ir::format_program(&compiled.program));
     ExitCode::SUCCESS
 }
 
@@ -183,50 +219,23 @@ pub(crate) fn compile_to_js(
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
-    let model = match tsp_sema::SemanticModel::analyze_disk_file_with_target(path, target) {
-        Ok(model) => model,
-        Err(error) => {
-            eprintln!("error: failed to read {}: {error}", path.display());
-            return Err(ExitCode::FAILURE);
-        }
-    };
-
+    let prepared = analyze_prepared_for_native(path, target, interrupt)?;
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
-    let expanded = tsp_ir::expand_model(&model);
-    let semantic_diagnostics = expanded.model.diagnostics();
-    if expanded.has_errors() {
-        eprintln!(
-            "{}",
-            render_diagnostic_parts(&[
-                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
-                (semantic_diagnostics.as_slice(), expanded.model.sources()),
-            ])
-        );
-        return Err(ExitCode::FAILURE);
-    }
-    if !expanded.diagnostics.is_empty() {
-        eprintln!(
-            "{}",
-            render_diagnostic_parts(&[
-                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
-                (semantic_diagnostics.as_slice(), expanded.model.sources()),
-            ])
-        );
-    }
-    let model = expanded.model;
-
+    let session = CompileSession::from_prepared_with_interrupt(prepared, interrupt);
+    let compiled = session
+        .compile()
+        .map_err(|CompileError::Interrupted| ExitCode::from(130))?;
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
-    let output = tsp_backend_js::compile_model(&model);
-    if is_interrupted(interrupt) {
-        return Err(ExitCode::from(130));
-    }
+    let model = compiled.model().clone();
+    let mut output = tsp_backend_js::emit_program_with_model(&compiled.program, &model);
+    output.diagnostics = compiled.lowering_diagnostics.clone();
     if output.diagnostics.has_errors() {
         let diagnostics = output.diagnostics.clone().into_vec();
-        eprintln!("{}", render_all(&diagnostics, model.sources()));
+        eprintln!("{}", render_all(&diagnostics, compiled.codegen_sources()));
         return Err(ExitCode::FAILURE);
     }
     Ok(output)
@@ -241,17 +250,22 @@ fn compile_to_native_c(
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
-    let model = analyze_for_native(path, target, interrupt)?;
+    let prepared = analyze_prepared_for_native(path, target, interrupt)?;
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
-    let output = tsp_backend_c::compile_model_to_c(&model);
+    let session = CompileSession::from_prepared_with_interrupt(prepared, interrupt);
+    let compiled = session
+        .compile()
+        .map_err(|CompileError::Interrupted| ExitCode::from(130))?;
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
+    let mut output = tsp_backend_c::emit_program(&compiled.program);
+    output.diagnostics = compiled.lowering_diagnostics.clone();
     if output.diagnostics.has_errors() {
         let diagnostics = output.diagnostics.clone().into_vec();
-        eprintln!("{}", render_all(&diagnostics, model.sources()));
+        eprintln!("{}", render_all(&diagnostics, compiled.codegen_sources()));
         return Err(ExitCode::FAILURE);
     }
     Ok(output)
@@ -259,11 +273,22 @@ fn compile_to_native_c(
 
 /// Runs analysis, macro expansion, and semantic checks for the native
 /// backends, reporting diagnostics and returning the usable semantic model.
+#[allow(dead_code)]
 pub(crate) fn analyze_for_native(
     path: &Path,
     target: tsp_sema::CompilationTarget,
     interrupt: Option<&Arc<AtomicBool>>,
 ) -> Result<tsp_sema::SemanticModel, ExitCode> {
+    analyze_prepared_for_native(path, target, interrupt).map(PreparedModel::into_model)
+}
+
+/// Runs analysis and macro expansion once, returning the prepared model so a
+/// caller can lower it without repeating macro expansion.
+pub(crate) fn analyze_prepared_for_native(
+    path: &Path,
+    target: tsp_sema::CompilationTarget,
+    interrupt: Option<&Arc<AtomicBool>>,
+) -> Result<PreparedModel, ExitCode> {
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
@@ -278,31 +303,48 @@ pub(crate) fn analyze_for_native(
     if is_interrupted(interrupt) {
         return Err(ExitCode::from(130));
     }
-    let expanded = tsp_ir::expand_model(&model);
-    if is_interrupted(interrupt) {
-        return Err(ExitCode::from(130));
-    }
-    let semantic_diagnostics = expanded.model.diagnostics();
-    if expanded.has_errors() {
+    prepare_model(model, interrupt)
+}
+
+fn prepare_model(
+    model: tsp_sema::SemanticModel,
+    interrupt: Option<&Arc<AtomicBool>>,
+) -> Result<PreparedModel, ExitCode> {
+    let mut session = CompileSession::with_interrupt(&model, interrupt);
+    session
+        .prepare_for_codegen()
+        .map_err(|CompileError::Interrupted| ExitCode::from(130))?;
+    let prepared = session
+        .prepared()
+        .expect("prepare_for_codegen caches the prepared model");
+    if prepared.has_errors() {
         eprintln!(
             "{}",
             render_diagnostic_parts(&[
-                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
-                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+                (prepared.expansion_diagnostics(), prepared.raw_sources(),),
+                (
+                    prepared.model_diagnostics().as_slice(),
+                    prepared.model().sources(),
+                ),
             ])
         );
         return Err(ExitCode::FAILURE);
     }
-    if !expanded.diagnostics.is_empty() {
+    if !prepared.expansion_diagnostics().is_empty() {
         eprintln!(
             "{}",
             render_diagnostic_parts(&[
-                (expanded.diagnostics.as_slice(), expanded.raw_sources()),
-                (semantic_diagnostics.as_slice(), expanded.model.sources()),
+                (prepared.expansion_diagnostics(), prepared.raw_sources(),),
+                (
+                    prepared.model_diagnostics().as_slice(),
+                    prepared.model().sources(),
+                ),
             ])
         );
     }
-    Ok(expanded.model)
+    Ok(session
+        .into_prepared()
+        .expect("prepare_for_codegen caches the prepared model"))
 }
 
 fn is_interrupted(interrupt: Option<&Arc<AtomicBool>>) -> bool {
@@ -421,15 +463,27 @@ pub(crate) fn build_file(
                 return ExitCode::from(130);
             }
             let existed = binary_path.exists();
-            let model = match analyze_for_native(path, compilation_target, interrupt.as_ref()) {
-                Ok(model) => model,
-                Err(code) => return code,
+            let prepared =
+                match analyze_prepared_for_native(path, compilation_target, interrupt.as_ref()) {
+                    Ok(prepared) => prepared,
+                    Err(code) => return code,
+                };
+            let session =
+                CompileSession::from_prepared_with_interrupt(prepared, interrupt.as_ref());
+            let compiled = match session.compile() {
+                Ok(compiled) => compiled,
+                Err(CompileError::Interrupted) => return ExitCode::from(130),
             };
+            if compiled.lowering_diagnostics.has_errors() {
+                let diagnostics = compiled.lowering_diagnostics.clone().into_vec();
+                eprintln!("{}", render_all(&diagnostics, compiled.codegen_sources()));
+                return ExitCode::FAILURE;
+            }
             if is_interrupted(interrupt.as_ref()) {
                 return ExitCode::from(130);
             }
             if let Err(error) =
-                tsp_backend_c::compile_model_to_binary(&model, &binary_path, &options)
+                tsp_backend_c::compile_program_to_binary(&compiled.program, &binary_path, &options)
             {
                 if error == "native compilation interrupted" {
                     return ExitCode::from(130);

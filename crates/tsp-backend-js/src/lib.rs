@@ -9,7 +9,7 @@ mod emit;
 mod runtime;
 
 use tsp_diagnostics::DiagnosticBag;
-use tsp_ir::ir::CoreProgram;
+use tsp_ir::{CompileError, CompileSession, CoreProgram, PreparedModel};
 use tsp_sema::SemanticModel;
 
 /// Result of compiling a TSP program to JavaScript.
@@ -28,37 +28,65 @@ pub fn emit_program(program: &CoreProgram) -> JsEmitOutput {
     }
 }
 
+/// Emits an already lowered program while retaining the semantic model used
+/// for runtime feature classification.
+pub fn emit_program_with_model(program: &CoreProgram, model: &SemanticModel) -> JsEmitOutput {
+    JsEmitOutput {
+        code: emit::emit_program(program, Some(model)),
+        diagnostics: program.diagnostics.clone(),
+    }
+}
+
 /// Lowers `model` to Core IR and emits ESM JavaScript for it.
 ///
 /// If `model` declares user macros, compile-time expansion runs first and the
 /// emitted module is produced from the expanded semantic model.
 pub fn compile_model(model: &SemanticModel) -> JsEmitOutput {
-    if tsp_ir::has_user_macros(model) {
-        let expanded = tsp_ir::expand_model(model);
-        if expanded.has_errors() {
-            let mut diagnostics = DiagnosticBag::new();
-            diagnostics.extend(expanded.all_diagnostics_in_raw_coordinates());
+    compile_session(CompileSession::new(model))
+}
+
+/// Emits JavaScript from a model prepared by [`tsp_ir::CompileSession`].
+///
+/// Taking ownership makes it possible for a CLI or another front end to
+/// inspect expansion diagnostics and then hand the exact same snapshot to
+/// this backend without expanding it again.
+pub fn compile_prepared_model(prepared: PreparedModel) -> JsEmitOutput {
+    compile_session(CompileSession::from_prepared(prepared))
+}
+
+fn compile_session(mut session: CompileSession) -> JsEmitOutput {
+    let prepared = match session.prepare_for_codegen() {
+        Ok(prepared) => prepared,
+        Err(CompileError::Interrupted) => {
+            // This helper is used by the legacy public API, which has no
+            // interrupt parameter. The session constructors above therefore
+            // cannot observe interruption here.
             return JsEmitOutput {
                 code: String::new(),
-                diagnostics,
+                diagnostics: DiagnosticBag::new(),
             };
         }
-        let program = tsp_ir::lower_program(&expanded.model);
-        let mut output = JsEmitOutput {
-            code: emit::emit_program(&program, Some(&expanded.model)),
-            diagnostics: program.diagnostics.clone(),
-        };
+    };
+    if prepared.had_user_macros() && prepared.has_errors() {
         let mut diagnostics = DiagnosticBag::new();
-        let lowering_diagnostics = std::mem::take(&mut output.diagnostics);
-        let lowering_diagnostics = expanded.map_diagnostics_to_raw(lowering_diagnostics.into_vec());
-        diagnostics.extend(expanded.diagnostics);
-        diagnostics.extend(lowering_diagnostics);
-        output.diagnostics = diagnostics;
-        return output;
+        diagnostics.extend(prepared.all_diagnostics_in_raw_coordinates());
+        return JsEmitOutput {
+            code: String::new(),
+            diagnostics,
+        };
     }
-    let program = tsp_ir::lower_program(model);
+
+    let compiled = match session.compile() {
+        Ok(compiled) => compiled,
+        Err(CompileError::Interrupted) => {
+            return JsEmitOutput {
+                code: String::new(),
+                diagnostics: DiagnosticBag::new(),
+            };
+        }
+    };
     JsEmitOutput {
-        code: emit::emit_program(&program, Some(model)),
-        diagnostics: program.diagnostics.clone(),
+        code: emit::emit_program(&compiled.program, Some(compiled.model())),
+        diagnostics: compiled.diagnostics,
     }
 }

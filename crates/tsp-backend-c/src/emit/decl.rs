@@ -3,13 +3,8 @@
 
 use std::collections::HashSet;
 
-use tsp_ir::{ClassId, CoreClass, CoreExpr, CoreFunction, CoreModule, CoreProgram, CoreStmt};
-
-use super::facts::{
-    collect_mutable_captures_in_expr, collect_mutable_captures_in_stmts, locals_of_function,
-    visit_expr, visit_stmts, LocalCollector,
-};
 use super::{CEmitter, FuncRole};
+use tsp_ir::{CoreClass, CoreFunction, CoreModule, ModuleInitItem, StaticInitItem};
 
 pub(crate) fn arity_bounds(func: &CoreFunction) -> (u32, u32) {
     let mut min_args = 0u32;
@@ -34,22 +29,9 @@ pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> Stri
         return super::generator::emit_generator_function(emitter, func);
     }
     let role = emitter.role_of(func);
-    let locals = locals_of_function(func);
-    let mut boxed = HashSet::new();
-    for capture in &func.captures {
-        if capture.mutable {
-            boxed.insert(capture.local);
-        }
-    }
-    let program = emitter.program;
-    for param in &func.params {
-        if let Some(default) = &param.default {
-            collect_mutable_captures_in_expr(program, default, &mut boxed);
-        }
-    }
-    collect_mutable_captures_in_stmts(program, &func.body, &mut boxed);
+    let facts = emitter.plan.function(func.id).cloned().unwrap_or_default();
     let capture_locals = func.captures.iter().map(|capture| capture.local).collect();
-    emitter.begin_function(locals, boxed, capture_locals, role, None);
+    emitter.begin_function(facts.locals, facts.boxed_locals, capture_locals, role, None);
     if let Some(receiver) = func.lexical_receiver {
         let slot = emitter.alloc_temp();
         emitter.line(&format!(
@@ -155,124 +137,27 @@ pub(crate) fn emit_class_init(emitter: &mut CEmitter, class: &CoreClass) -> Stri
     emitter.finish_function(&name)
 }
 
-#[derive(Clone)]
-pub(crate) enum StaticInitializer {
-    Field { index: u32, default: CoreExpr },
-    Block(Vec<CoreStmt>),
-}
-
-enum ModuleInitializer {
-    Global(tsp_ir::GlobalId),
-    Class { class_id: ClassId, ordinal: usize },
-    Stmt(Box<CoreStmt>),
-}
-
-pub(crate) fn ordered_static_initializers(class: &CoreClass) -> Vec<(u32, StaticInitializer)> {
-    let mut result = Vec::new();
-    for (index, field) in class
-        .fields
-        .iter()
-        .filter(|field| field.is_static)
-        .enumerate()
-    {
-        let index = index as u32;
-        if let Some(default) = &field.default {
-            result.push((
-                default.span.start,
-                StaticInitializer::Field {
-                    index,
-                    default: default.clone(),
-                },
-            ));
-        }
-    }
-    for block in &class.static_blocks {
-        if let Some(start) = block_start(block) {
-            result.push((start, StaticInitializer::Block(block.clone())));
-        }
-    }
-    result.sort_by_key(|(start, _)| *start);
-    result
-}
-
-fn block_start(block: &[CoreStmt]) -> Option<u32> {
-    block.iter().filter_map(stmt_start).min()
-}
-
-fn stmt_start(stmt: &CoreStmt) -> Option<u32> {
-    match stmt {
-        CoreStmt::Let { init, .. } => init.as_ref().map(|expr| expr.span.start),
-        CoreStmt::Assign { value, .. } | CoreStmt::Expr(value) => Some(value.span.start),
-        CoreStmt::Block(stmts) => block_start(stmts),
-        CoreStmt::If {
-            cond,
-            then_branch,
-            else_branch,
-        } => [
-            Some(cond.span.start),
-            block_start(then_branch),
-            block_start(else_branch),
-        ]
-        .into_iter()
-        .flatten()
-        .min(),
-        CoreStmt::Loop {
-            cond, body, step, ..
-        } => cond
-            .as_ref()
-            .map(|expr| expr.span.start)
-            .into_iter()
-            .chain(block_start(body))
-            .chain(block_start(step))
-            .min(),
-        CoreStmt::Break(_) | CoreStmt::Continue(_) => None,
-        CoreStmt::Try {
-            body,
-            catch_body,
-            finally_body,
-            ..
-        } => [
-            block_start(body),
-            block_start(catch_body),
-            block_start(finally_body),
-        ]
-        .into_iter()
-        .flatten()
-        .min(),
-        CoreStmt::Return(value) => value.as_ref().map(|expr| expr.span.start),
-        CoreStmt::Trap { span, .. } => Some(span.start),
-    }
-}
-
 pub(crate) fn emit_class_static_initializer(
     emitter: &mut CEmitter,
     class: &CoreClass,
     ordinal: usize,
-    initializer: &StaticInitializer,
+    initializer: &StaticInitItem,
 ) -> String {
-    let mut locals = 0usize;
-    let mut boxed = HashSet::new();
-    match initializer {
-        StaticInitializer::Field { default, .. } => {
-            let mut collector = LocalCollector { max: &mut locals };
-            visit_expr(default, &mut collector);
-            collect_mutable_captures_in_expr(emitter.program, default, &mut boxed);
-        }
-        StaticInitializer::Block(stmts) => {
-            let mut collector = LocalCollector { max: &mut locals };
-            visit_stmts(stmts, &mut collector);
-            collect_mutable_captures_in_stmts(emitter.program, stmts, &mut boxed);
-        }
-    }
+    let facts = emitter
+        .plan
+        .class(class.id)
+        .and_then(|plan| plan.static_initializer_facts.get(ordinal))
+        .cloned()
+        .unwrap_or_default();
     emitter.begin_function(
-        locals,
-        boxed,
+        facts.locals,
+        facts.boxed_locals,
         HashSet::new(),
         FuncRole::StaticMethod(class.id),
         Some(format!("tsp_class_values[{}]", class.id.0)),
     );
     match initializer {
-        StaticInitializer::Field { index, default } => {
+        StaticInitItem::Field { index, default, .. } => {
             let temp = emitter.alloc_temp();
             emitter.emit_expr(default, temp);
             emitter.line(&format!(
@@ -280,7 +165,7 @@ pub(crate) fn emit_class_static_initializer(
                 class.id.0
             ));
         }
-        StaticInitializer::Block(stmts) => {
+        StaticInitItem::Block { stmts, .. } => {
             for stmt in stmts {
                 emitter.emit_stmt(stmt);
             }
@@ -291,96 +176,21 @@ pub(crate) fn emit_class_static_initializer(
 
 pub(crate) fn emit_module_init(
     emitter: &mut CEmitter,
-    module: &CoreModule,
+    _module: &CoreModule,
     index: usize,
 ) -> String {
-    let mut locals = 0usize;
-    {
-        let mut collector = LocalCollector { max: &mut locals };
-        visit_stmts(&module.init_stmts, &mut collector);
-    }
-    let mut items = Vec::new();
-    let mut sequence = 0usize;
-    for global_id in &module.globals {
-        let Some(global) = emitter.program.global(*global_id) else {
-            continue;
-        };
-        if let Some(init) = &global.init {
-            let mut collector = LocalCollector { max: &mut locals };
-            visit_expr(init, &mut collector);
-            items.push((
-                init.span.start,
-                sequence,
-                ModuleInitializer::Global(global.id),
-            ));
-            sequence += 1;
-        }
-    }
-    for class_id in &module.classes {
-        let Some(class) = emitter.program.class(*class_id) else {
-            continue;
-        };
-        for (ordinal, (start, initializer)) in
-            ordered_static_initializers(class).into_iter().enumerate()
-        {
-            match &initializer {
-                StaticInitializer::Field { default, .. } => {
-                    let mut collector = LocalCollector { max: &mut locals };
-                    visit_expr(default, &mut collector);
-                }
-                StaticInitializer::Block(stmts) => {
-                    let mut collector = LocalCollector { max: &mut locals };
-                    visit_stmts(stmts, &mut collector);
-                }
-            }
-            items.push((
-                start,
-                sequence,
-                ModuleInitializer::Class {
-                    class_id: class.id,
-                    ordinal,
-                },
-            ));
-            sequence += 1;
-        }
-    }
-    for stmt in &module.init_stmts {
-        items.push((
-            stmt_start(stmt).unwrap_or(u32::MAX),
-            sequence,
-            ModuleInitializer::Stmt(Box::new(stmt.clone())),
-        ));
-        sequence += 1;
-    }
-    items.sort_by_key(|(start, sequence, _)| (*start, *sequence));
-    let mut boxed = HashSet::new();
-    collect_mutable_captures_in_stmts(emitter.program, &module.init_stmts, &mut boxed);
-    for global_id in &module.globals {
-        if let Some(global) = emitter.program.global(*global_id) {
-            if let Some(init) = &global.init {
-                collect_mutable_captures_in_expr(emitter.program, init, &mut boxed);
-            }
-        }
-    }
-    for class_id in &module.classes {
-        if let Some(class) = emitter.program.class(*class_id) {
-            for (_, initializer) in ordered_static_initializers(class) {
-                match &initializer {
-                    StaticInitializer::Field { default, .. } => {
-                        collect_mutable_captures_in_expr(emitter.program, default, &mut boxed);
-                    }
-                    StaticInitializer::Block(stmts) => {
-                        collect_mutable_captures_in_stmts(emitter.program, stmts, &mut boxed);
-                    }
-                }
-            }
-        }
-    }
-    emitter.begin_function(locals, boxed, HashSet::new(), FuncRole::Plain, None);
-    for (_, _, item) in items {
+    let plan = emitter.plan.module(index).cloned().unwrap_or_default();
+    emitter.begin_function(
+        plan.facts.locals,
+        plan.facts.boxed_locals,
+        HashSet::new(),
+        FuncRole::Plain,
+        None,
+    );
+    for item in plan.init_items {
         match item {
-            ModuleInitializer::Global(global_id) => {
-                let Some(global) = emitter.program.global(global_id) else {
+            ModuleInitItem::Global { global, .. } => {
+                let Some(global) = emitter.program.global(global) else {
                     continue;
                 };
                 let Some(init) = &global.init else { continue };
@@ -388,7 +198,7 @@ pub(crate) fn emit_module_init(
                 emitter.emit_expr(init, temp);
                 emitter.line(&format!("tsp_globals[{}] = slots[{temp}];", global.id.0));
             }
-            ModuleInitializer::Class {
+            ModuleInitItem::Class {
                 class_id, ordinal, ..
             } => {
                 emitter.line(&format!(
@@ -396,7 +206,7 @@ pub(crate) fn emit_module_init(
                     class_id.0, ordinal, class_id.0
                 ));
             }
-            ModuleInitializer::Stmt(stmt) => emitter.emit_stmt(&stmt),
+            ModuleInitItem::Stmt { stmt, .. } => emitter.emit_stmt(stmt.as_ref()),
         }
     }
     let name = format!("tsp_init_module_{index}");
@@ -419,7 +229,11 @@ pub(crate) fn emit_forward_declarations(emitter: &CEmitter) -> String {
             "TspValue tsp_init_class_{}(TspValue self, TspClosure *closure, uint32_t argc, TspValue *args);\n",
             class.id.0
         ));
-        for (ordinal, _) in ordered_static_initializers(class).iter().enumerate() {
+        let static_count = emitter
+            .plan
+            .class(class.id)
+            .map_or(0, |plan| plan.static_initializers.len());
+        for ordinal in 0..static_count {
             out.push_str(&format!(
                 "TspValue tsp_init_class_{}_static_{}(TspValue self, TspClosure *closure, uint32_t argc, TspValue *args);\n",
                 class.id.0, ordinal
@@ -432,78 +246,6 @@ pub(crate) fn emit_forward_declarations(emitter: &CEmitter) -> String {
         ));
     }
     out
-}
-
-fn class_init_order(classes: &[CoreClass]) -> Vec<ClassId> {
-    fn visit(
-        id: ClassId,
-        classes: &[CoreClass],
-        visiting: &mut HashSet<ClassId>,
-        visited: &mut HashSet<ClassId>,
-        ordered: &mut Vec<ClassId>,
-    ) {
-        if visited.contains(&id) || !visiting.insert(id) {
-            return;
-        }
-        if let Some(class) = classes.get(id.0 as usize).filter(|class| class.id == id) {
-            if let Some(base) = class.base {
-                visit(base, classes, visiting, visited, ordered);
-            }
-        }
-        visiting.remove(&id);
-        visited.insert(id);
-        ordered.push(id);
-    }
-
-    let mut ordered = Vec::new();
-    let mut visiting = HashSet::new();
-    let mut visited = HashSet::new();
-    for class in classes {
-        visit(class.id, classes, &mut visiting, &mut visited, &mut ordered);
-    }
-    ordered
-}
-
-/// Computes module initialization order: imported modules before importers,
-/// starting from the entry module, with a visited set to stay cycle-safe.
-/// Mirrors `module_init_order` in the JavaScript backend.
-fn module_init_order(program: &CoreProgram) -> Vec<usize> {
-    fn visit(program: &CoreProgram, index: usize, visited: &mut [bool], ordered: &mut Vec<usize>) {
-        if visited[index] {
-            return;
-        }
-        visited[index] = true;
-        let module = &program.modules[index];
-        if !module.is_stdlib {
-            for import in &module.imports {
-                let Some(dependency) = &import.module else {
-                    continue;
-                };
-                if let Some(dependency_index) = program
-                    .modules
-                    .iter()
-                    .position(|candidate| &candidate.id == dependency)
-                {
-                    visit(program, dependency_index, visited, ordered);
-                }
-            }
-        }
-        ordered.push(index);
-    }
-
-    let mut ordered = Vec::new();
-    let mut visited = vec![false; program.modules.len()];
-    if let Some(entry) = program
-        .modules
-        .iter()
-        .position(|module| module.id == program.entry)
-    {
-        visit(program, entry, &mut visited, &mut ordered);
-    }
-    for index in 0..program.modules.len() {
-        visit(program, index, &mut visited, &mut ordered);
-    }
-    ordered
 }
 
 pub(crate) fn emit_main(emitter: &CEmitter) -> String {
@@ -560,13 +302,13 @@ pub(crate) fn emit_main(emitter: &CEmitter) -> String {
             class.id.0
         ));
     }
-    for id in class_init_order(&emitter.program.classes) {
+    for id in &emitter.plan.class_order {
         out.push_str(&format!(
             "  tsp_init_class_{}(tsp_undefined(), NULL, 0, NULL);\n",
             id.0
         ));
     }
-    for index in module_init_order(emitter.program) {
+    for index in &emitter.plan.module_order {
         out.push_str(&format!(
             "  if (!tsp_error_pending()) {{\n    tsp_init_module_{index}(tsp_undefined(), NULL, 0, NULL);\n  }}\n"
         ));

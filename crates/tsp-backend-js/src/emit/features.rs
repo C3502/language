@@ -4,11 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use tsp_ir::{CoreBinaryOp, CoreExpr, CoreExprKind, CoreProgram};
+use tsp_ir::{visit_program_exprs, CoreBinaryOp, CoreExpr, CoreExprKind, CoreProgram};
 use tsp_sema::ty::{Type, TypeId};
 use tsp_sema::SemanticModel;
 
-use super::walk::visit_program_exprs;
 use crate::runtime::{Section, SECTIONS};
 
 #[derive(Default)]
@@ -34,7 +33,9 @@ impl RuntimeFeatures {
         }
         visit_program_exprs(program, &mut |expr| {
             match &expr.kind {
-                CoreExprKind::StdBuiltin { module, name } => features.builtin(module, name),
+                CoreExprKind::StdBuiltin { module, name } => {
+                    features.builtin(module.as_str(), name.as_str())
+                }
                 CoreExprKind::Binary {
                     op: CoreBinaryOp::Lt | CoreBinaryOp::Le | CoreBinaryOp::Gt | CoreBinaryOp::Ge,
                     ..
@@ -53,7 +54,7 @@ impl RuntimeFeatures {
                 | CoreExprKind::MemberGet { object, .. }
                     if !matches!(object.kind, CoreExprKind::StdBuiltin { .. }) =>
                 {
-                    match receiver_category(model, object) {
+                    match receiver_category(model, object.as_ref()) {
                         ReceiverKind::Class => features.require(Classes),
                         ReceiverKind::Collection => features.require(CollectionMembers),
                         ReceiverKind::Primitive => features.require(PrimitiveMembers),

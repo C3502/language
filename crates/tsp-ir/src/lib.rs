@@ -12,6 +12,7 @@ pub mod ir;
 pub mod lower;
 #[doc(hidden)] // Internal runtime, exposed for the per-node integration tests.
 pub mod macro_ast;
+pub mod pipeline;
 pub mod printer;
 
 pub use eval::capabilities::EvalCapabilities;
@@ -24,4 +25,5 @@ pub use expand::{
 };
 pub use ir::*;
 pub use lower::lower_program;
+pub use pipeline::{CompileError, CompileSession, CompiledProgram, PreparedModel};
 pub use printer::format_program;

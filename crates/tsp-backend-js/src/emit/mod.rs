@@ -6,17 +6,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tsp_ir::ir::{ClassId, CoreProgram, CoreStmt, EnumId, FuncId, GlobalId, LocalId};
+use tsp_ir::{BackendPlan, ClassId, CoreProgram, EnumId, FuncId, GlobalId, LocalId};
 use tsp_sema::SemanticModel;
 use tsp_sema::SymbolId;
 
 use crate::runtime::emit_runtime;
 
-mod assignments;
 mod decl;
 mod expr;
 pub(crate) mod features;
-mod walk;
 
 mod names;
 mod stmt;
@@ -47,7 +45,7 @@ pub(crate) struct JsEmitter<'a> {
     pub(crate) names: ProgramNames,
     pub(crate) interface_ids: Vec<SymbolId>,
     pub(crate) method_owners: HashMap<FuncId, MethodOwner>,
-    pub(crate) module_order: Vec<usize>,
+    pub(crate) plan: BackendPlan,
     pub(crate) scopes: Vec<stmt::LocalScope>,
     pub(crate) assigned_locals: HashSet<LocalId>,
 }
@@ -72,9 +70,8 @@ impl<'a> JsEmitter<'a> {
                 );
             }
         }
-        let closure_funcs = walk::collect_closures(program);
-        let names = ProgramNames::build(program, &class_owned, &closure_funcs);
-        let module_order = module_init_order(program);
+        let plan = program.backend_plan();
+        let names = ProgramNames::build(program, &class_owned, &plan.closure_functions);
 
         let mut interface_ids = Vec::new();
         for class in &program.classes {
@@ -99,7 +96,7 @@ impl<'a> JsEmitter<'a> {
             names,
             interface_ids,
             method_owners,
-            module_order,
+            plan,
             scopes,
             assigned_locals: HashSet::new(),
         }
@@ -121,19 +118,49 @@ impl<'a> JsEmitter<'a> {
         decl::emit_entry_exports(self);
     }
 
-    /// Rescans `stmts` for assigned locals before emitting a new function
-    /// body, so bindings that lowering rewrites (such as compiler-generated
-    /// catch flags) are declared with `let` even when marked immutable.
-    pub(crate) fn begin_body(&mut self, stmts: &[CoreStmt]) {
+    /// Installs the precomputed assigned-local facts for a function body.
+    pub(crate) fn begin_function_body(&mut self, function: FuncId) {
         self.assigned_locals.clear();
-        self.note_body(stmts);
+        if let Some(facts) = self.plan.function(function) {
+            self.assigned_locals
+                .extend(facts.assigned_locals.iter().copied());
+        }
     }
 
-    /// Adds every local assigned by `stmts` (including inline closure bodies)
-    /// to the current body's assigned-local set.
-    pub(crate) fn note_body(&mut self, stmts: &[CoreStmt]) {
-        self.assigned_locals
-            .extend(assignments::collect_assigned_locals(self.program, stmts));
+    /// Extends the current assigned-local set with an inline closure body.
+    ///
+    /// Closure emission is nested inside its parent expression. The previous
+    /// emitter deliberately retained the parent's assignments and added the
+    /// closure body assignments, so declarations in the closure use the same
+    /// `let`/`const` decisions without losing the surrounding scan.
+    pub(crate) fn extend_function_body(&mut self, function: FuncId) {
+        if let Some(facts) = self.plan.function(function) {
+            self.assigned_locals
+                .extend(facts.assigned_locals.iter().copied());
+        }
+    }
+
+    /// Installs the precomputed assigned-local facts for a module body.
+    pub(crate) fn begin_module_body(&mut self, module: usize) {
+        self.assigned_locals.clear();
+        if let Some(facts) = self.plan.module(module).map(|plan| &plan.body_facts) {
+            self.assigned_locals
+                .extend(facts.assigned_locals.iter().copied());
+        }
+    }
+
+    /// Installs the precomputed assigned-local facts for one class static
+    /// initializer.
+    pub(crate) fn begin_static_initializer(&mut self, class: ClassId, ordinal: usize) {
+        self.assigned_locals.clear();
+        if let Some(facts) = self
+            .plan
+            .class(class)
+            .and_then(|plan| plan.static_initializer_facts.get(ordinal))
+        {
+            self.assigned_locals
+                .extend(facts.assigned_locals.iter().copied());
+        }
     }
 
     /// Returns whether `local` is assigned anywhere in the current body.
@@ -249,45 +276,4 @@ impl<'a> JsEmitter<'a> {
             .iter()
             .any(|class| class.constructors.contains(&id))
     }
-}
-
-/// Computes module initialization order: imported modules before importers,
-/// starting from the entry module.
-pub(crate) fn module_init_order(program: &CoreProgram) -> Vec<usize> {
-    let mut order = Vec::new();
-    let mut visited = vec![false; program.modules.len()];
-    if let Some(entry) = program
-        .modules
-        .iter()
-        .position(|module| module.id == program.entry)
-    {
-        visit_module(program, entry, &mut visited, &mut order);
-    }
-    for index in 0..program.modules.len() {
-        visit_module(program, index, &mut visited, &mut order);
-    }
-    order
-}
-
-fn visit_module(program: &CoreProgram, index: usize, visited: &mut [bool], order: &mut Vec<usize>) {
-    if visited[index] {
-        return;
-    }
-    visited[index] = true;
-    let module = &program.modules[index];
-    if !module.is_stdlib {
-        for import in &module.imports {
-            let Some(dependency) = &import.module else {
-                continue;
-            };
-            if let Some(dependency_index) = program
-                .modules
-                .iter()
-                .position(|candidate| &candidate.id == dependency)
-            {
-                visit_module(program, dependency_index, visited, order);
-            }
-        }
-    }
-    order.push(index);
 }

@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use tsp_diagnostics::{render_all, DiagnosticBag};
-use tsp_ir::CoreProgram;
+use tsp_ir::{CompileError, CompileSession, CoreProgram};
 use tsp_sema::SemanticModel;
 
 pub use driver::compile_c_to_binary;
@@ -50,26 +50,24 @@ pub fn emit_program(program: &CoreProgram) -> CEmitOutput {
 }
 
 fn lower_model(model: &SemanticModel) -> (Option<CoreProgram>, DiagnosticBag) {
-    if tsp_ir::has_user_macros(model) {
-        let expanded = tsp_ir::expand_model(model);
+    lower_session(CompileSession::new(model))
+        .expect("a compile session without an interrupt cannot be interrupted")
+}
+
+fn lower_session(
+    mut session: CompileSession,
+) -> Result<(Option<CoreProgram>, DiagnosticBag), CompileError> {
+    let prepared = session.prepare_for_codegen()?;
+    let has_user_macros = prepared.had_user_macros();
+    if has_user_macros && prepared.has_errors() {
         let mut diagnostics = DiagnosticBag::new();
-        if expanded.has_errors() {
-            diagnostics.extend(expanded.all_diagnostics_in_raw_coordinates());
-            return (None, diagnostics);
-        }
-        let program = tsp_ir::lower_program(&expanded.model);
-        let lowering_diagnostics =
-            expanded.map_diagnostics_to_raw(program.diagnostics.clone().into_vec());
-        diagnostics.extend(expanded.diagnostics);
-        diagnostics.extend(lowering_diagnostics);
-        return (Some(program), diagnostics);
+        diagnostics.extend(prepared.all_diagnostics_in_raw_coordinates());
+        return Ok((None, diagnostics));
     }
-    let program = tsp_ir::lower_program(model);
-    let mut diagnostics = program.diagnostics.clone();
-    if model.has_errors() {
-        diagnostics.extend(model.diagnostics());
-    }
-    (Some(program), diagnostics)
+
+    let compiled = session.compile()?;
+    let diagnostics = compiled.c_codegen_diagnostics();
+    Ok((Some(compiled.program), diagnostics))
 }
 
 /// Lowers a checked semantic model and emits its C11 translation unit.
@@ -99,11 +97,24 @@ pub fn compile_model_to_binary(
     {
         return Err(driver::INTERRUPTED_MESSAGE.to_owned());
     }
-    let (program, diagnostics) = lower_model(model);
+    let (program, diagnostics) = lower_session(CompileSession::with_interrupt(
+        model,
+        options.interrupt.as_ref(),
+    ))
+    .map_err(|_| driver::INTERRUPTED_MESSAGE.to_owned())?;
     let Some(program) = program.filter(|_| !diagnostics.has_errors()) else {
         return Err(render_all(&diagnostics.into_vec(), model.sources()));
     };
-    let user_source = emit::emit_user_program(&program);
+    compile_program_to_binary(&program, output_bin, options)
+}
+
+/// Compiles an already lowered Core program to a native executable.
+pub fn compile_program_to_binary(
+    program: &CoreProgram,
+    output_bin: &Path,
+    options: &NativeOptions,
+) -> Result<(), String> {
+    let user_source = emit::emit_user_program(program);
     driver::compile_user_source_to_binary(&user_source, output_bin, options)
 }
 

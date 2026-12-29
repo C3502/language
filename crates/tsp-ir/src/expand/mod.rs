@@ -82,6 +82,7 @@ pub fn map_expanded_offset(mappings: &[ExpansionSpanMapping], offset: u32, is_en
 }
 
 /// Result of running compile-time macro expansion on a semantic model.
+#[derive(Clone)]
 pub struct ExpandedModel {
     /// Final semantic model after every macro rewrite has been re-analyzed.
     pub model: SemanticModel,

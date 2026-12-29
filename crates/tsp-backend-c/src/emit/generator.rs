@@ -14,27 +14,13 @@ use std::collections::HashSet;
 
 use tsp_ir::{CoreExpr, CoreFunction};
 
-use super::facts::{
-    collect_mutable_captures_in_expr, collect_mutable_captures_in_stmts, locals_of_function,
-};
 use super::{CEmitter, ControlFrame};
 
 pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunction) -> String {
     let role = emitter.role_of(func);
-    let locals = locals_of_function(func);
-    let mut boxed = HashSet::new();
-    for capture in &func.captures {
-        if capture.mutable {
-            boxed.insert(capture.local);
-        }
-    }
-    let program = emitter.program;
-    for param in &func.params {
-        if let Some(default) = &param.default {
-            collect_mutable_captures_in_expr(program, default, &mut boxed);
-        }
-    }
-    collect_mutable_captures_in_stmts(program, &func.body, &mut boxed);
+    let facts = emitter.plan.function(func.id).cloned().unwrap_or_default();
+    let locals = facts.locals;
+    let boxed = facts.boxed_locals;
     let capture_locals: HashSet<_> = func.captures.iter().map(|capture| capture.local).collect();
 
     let fn_name = emitter.func_c_name(func.id);

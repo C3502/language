@@ -12,9 +12,7 @@ use tsp_ir::ir::{
 
 use super::names::{const_to_js, js_string_literal, property_access};
 use super::stmt::LocalScope;
-use super::walk::{
-    expr_contains_await, expr_contains_yield, stmts_contain_await, stmts_contain_yield,
-};
+use tsp_ir::{expr_contains_await, expr_contains_yield, stmts_contain_await, stmts_contain_yield};
 
 use super::JsEmitter;
 
@@ -324,7 +322,7 @@ impl JsEmitter<'_> {
             self.declare_capture(capture.local, outer_name);
         }
 
-        self.note_body(&function.body);
+        self.extend_function_body(function.id);
         let params = self.emit_params(&function.params);
         let indent_before = self.indent;
         self.indent += 1;

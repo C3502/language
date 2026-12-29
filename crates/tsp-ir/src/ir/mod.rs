@@ -95,6 +95,15 @@ pub struct CoreProgram {
 }
 
 impl CoreProgram {
+    /// Builds the backend-facing ordering and fact plan for this program.
+    ///
+    /// The plan is intentionally owned by the IR crate so every runtime
+    /// backend observes the same module/class ordering, initializer recovery,
+    /// and closure/local facts.
+    pub fn backend_plan(&self) -> BackendPlan {
+        BackendPlan::build(self)
+    }
+
     /// Finds a lowered module by its semantic module identity.
     pub fn module(&self, id: ModuleId) -> Option<&CoreModule> {
         self.modules.iter().find(|module| module.id == id)
@@ -406,7 +415,9 @@ pub struct CoreGlobal {
 
 /// Assignment target of [`CoreStmt::Assign`].
 mod expr;
+mod plan;
 mod stmt;
 
 pub use expr::*;
+pub use plan::*;
 pub use stmt::*;
