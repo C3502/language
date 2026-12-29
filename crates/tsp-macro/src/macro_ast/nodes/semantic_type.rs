@@ -7,7 +7,7 @@ use tsp_sema::model::{SemanticMember, SemanticTypeShape};
 use tsp_sema::ty::{is_assignable, is_equivalent, LiteralTypeValue, TypeId};
 use tsp_syntax::ast as syntax;
 
-use super::super::core::NodeState;
+use super::super::core::{HostState, NodeState};
 use super::super::{
     check_arity, AstError, AstNode, AstNodeKind, NodeOperations, RuntimeValue, ValueResult,
 };
@@ -86,7 +86,11 @@ fn semantic_value(
 ) -> RuntimeValue {
     RuntimeValue::ast(AstNode::new(
         kind,
-        NodeState::SemanticType(SemanticTypeData { snapshot, ty, view }),
+        NodeState::Host(HostState::SemanticType(SemanticTypeData {
+            snapshot,
+            ty,
+            view,
+        })),
     ))
 }
 
@@ -106,7 +110,7 @@ fn shape_kind(shape: &SemanticTypeShape) -> AstNodeKind {
 }
 
 fn read(node: &AstNode, member: &str) -> ValueResult {
-    let NodeState::SemanticType(data) = &node.state else {
+    let NodeState::Host(HostState::SemanticType(data)) = &node.state else {
         return Err(node.invalid(member, "not a semantic type"));
     };
     if let Some(described) = data.member() {
@@ -166,7 +170,7 @@ fn invoke_subtype(
         _ => return Err(AstError::unsupported(operation)),
     };
     check_arity(&operation, args, arity, arity)?;
-    let NodeState::SemanticType(data) = &node.state else {
+    let NodeState::Host(HostState::SemanticType(data)) = &node.state else {
         return Err(node.invalid(member, "not a semantic type"));
     };
     let snapshot = &data.snapshot;
@@ -407,7 +411,7 @@ fn invoke(
     }
     let expected = usize::from(member != "toString");
     check_arity(&operation, args, expected, expected)?;
-    let NodeState::SemanticType(receiver) = &node.state else {
+    let NodeState::Host(HostState::SemanticType(receiver)) = &node.state else {
         return Err(node.invalid(member, "not a semantic type"));
     };
     if member == "toString" {
@@ -425,7 +429,7 @@ fn invoke(
             None => return Err(AstError::invalid(&operation, "expected Type")),
         }
     };
-    let NodeState::SemanticType(operand) = &operand_node.state else {
+    let NodeState::Host(HostState::SemanticType(operand)) = &operand_node.state else {
         return Err(AstError::invalid(&operation, "expected Type"));
     };
     if operand_node.kind() == AstNodeKind::TypeMember

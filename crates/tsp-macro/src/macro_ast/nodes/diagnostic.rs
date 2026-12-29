@@ -2,7 +2,7 @@
 
 use tsp_diagnostics::Severity;
 
-use super::super::core::NodeState;
+use super::super::core::{HostState, NodeState};
 use super::super::{
     check_arity, AstError, AstFactoryContext, AstNode, AstNodeKind, NodeOperations, RuntimeValue,
     ValueResult,
@@ -36,12 +36,12 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
     let node = optional_node(OPERATION, args.get(3))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::Diagnostic,
-        NodeState::Diagnostic(DiagnosticData {
+        NodeState::Host(HostState::Diagnostic(DiagnosticData {
             message: message.clone(),
             severity,
             code,
             node,
-        }),
+        })),
     )))
 }
 
@@ -59,7 +59,7 @@ fn invoke(
         _ => return Err(AstError::unsupported(operation)),
     };
     check_arity(&operation, args, min, max)?;
-    let NodeState::Diagnostic(data) = &mut node.state else {
+    let NodeState::Host(HostState::Diagnostic(data)) = &mut node.state else {
         return Err(AstError::invalid(operation, "not a diagnostic"));
     };
     match member {

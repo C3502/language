@@ -200,7 +200,10 @@ def main() -> None:
     stale: list[pathlib.Path] = []
 
     def write(file: pathlib.Path, content: str, *, scaffold: bool = False) -> None:
-        if scaffold and file.exists():
+        if scaffold and (
+            file.exists()
+            or (file.with_suffix("").is_dir() and (file.with_suffix("") / "mod.rs").exists())
+        ):
             return
         content = subprocess.check_output(["rustfmt", "--edition", "2021", "--emit", "stdout"],
                                           input=content, cwd=ROOT, text=True)

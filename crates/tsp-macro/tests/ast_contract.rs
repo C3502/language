@@ -346,8 +346,17 @@ fn per_node_test_tree_mirrors_the_runtime_and_readonly_aliases_resolve() {
     fn files(directory: &Path) -> BTreeSet<String> {
         std::fs::read_dir(directory)
             .unwrap()
-            .map(|file| file.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.ends_with(".rs") && name != "mod.rs")
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name().into_string().ok()?;
+                if name.ends_with(".rs") && name != "mod.rs" {
+                    return Some(name);
+                }
+                if entry.file_type().ok()?.is_dir() && entry.path().join("mod.rs").is_file() {
+                    return Some(format!("{name}.rs"));
+                }
+                None
+            })
             .collect()
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

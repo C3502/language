@@ -53,6 +53,64 @@ use super::{AstNode, AstNodeKind, RuntimeValue};
 
 const BRIDGE: &str = "source bridge";
 
+pub(crate) fn statement_kind(kind: &syntax::StmtKind) -> AstNodeKind {
+    match kind {
+        syntax::StmtKind::Block(_) => AstNodeKind::BlockStatement,
+        syntax::StmtKind::Variable(_) => AstNodeKind::VariableStatement,
+        syntax::StmtKind::TypeAlias(_) => AstNodeKind::TypeStatement,
+        syntax::StmtKind::If(_) => AstNodeKind::IfStatement,
+        syntax::StmtKind::While(_) => AstNodeKind::WhileStatement,
+        syntax::StmtKind::DoWhile(_) => AstNodeKind::DoWhileStatement,
+        syntax::StmtKind::For(_) => AstNodeKind::ForStatement,
+        syntax::StmtKind::ForIn(_) => AstNodeKind::ForInStatement,
+        syntax::StmtKind::ForOf(_) => AstNodeKind::ForOfStatement,
+        syntax::StmtKind::Return(_) => AstNodeKind::ReturnStatement,
+        syntax::StmtKind::Break(_) => AstNodeKind::BreakStatement,
+        syntax::StmtKind::Continue(_) => AstNodeKind::ContinueStatement,
+        syntax::StmtKind::Try(_) => AstNodeKind::TryStatement,
+        syntax::StmtKind::Expr { .. } => AstNodeKind::ExpressionStatement,
+        syntax::StmtKind::Decl(_) => AstNodeKind::Declaration,
+    }
+}
+
+pub(crate) fn declaration_kind(declaration: &syntax::Declaration) -> AstNodeKind {
+    match declaration {
+        syntax::Declaration::Class(_) => AstNodeKind::ClassDeclaration,
+        syntax::Declaration::Interface(_) => AstNodeKind::InterfaceDeclaration,
+        syntax::Declaration::Enum(_) => AstNodeKind::EnumDeclaration,
+        syntax::Declaration::TypeBlock(_) => AstNodeKind::TypeDeclaration,
+        syntax::Declaration::Function(_) => AstNodeKind::FunctionDeclaration,
+        syntax::Declaration::Namespace(_) => AstNodeKind::NamespaceDeclaration,
+        syntax::Declaration::Annotation(_) => AstNodeKind::AnnotationDeclaration,
+        syntax::Declaration::Macro(_) => AstNodeKind::MacroDeclaration,
+        syntax::Declaration::DeclareGlobal(_) => AstNodeKind::DeclareGlobalDeclaration,
+    }
+}
+
+pub(crate) fn class_member_kind(member: &syntax::ClassMember) -> Option<AstNodeKind> {
+    Some(match member {
+        syntax::ClassMember::Field { .. } => AstNodeKind::ClassFieldDeclaration,
+        syntax::ClassMember::Method { .. } => AstNodeKind::ClassMethodDeclaration,
+        syntax::ClassMember::Getter { .. } => AstNodeKind::ClassGetterDeclaration,
+        syntax::ClassMember::Setter { .. } => AstNodeKind::ClassSetterDeclaration,
+        syntax::ClassMember::Constructor { .. } => AstNodeKind::ClassConstructorDeclaration,
+        syntax::ClassMember::StaticBlock { .. } => return None,
+    })
+}
+
+pub(crate) fn interface_member_kind(member: &syntax::InterfaceMember) -> AstNodeKind {
+    match member {
+        syntax::InterfaceMember::Field { .. } => AstNodeKind::InterfaceFieldDeclaration,
+        syntax::InterfaceMember::Method { .. } => AstNodeKind::InterfaceMethodDeclaration,
+        syntax::InterfaceMember::Getter { .. } => AstNodeKind::InterfaceGetterDeclaration,
+        syntax::InterfaceMember::Setter { .. } => AstNodeKind::InterfaceSetterDeclaration,
+        syntax::InterfaceMember::CallSignature { .. } => AstNodeKind::InterfaceCallSignature,
+        syntax::InterfaceMember::ConstructSignature { .. } => {
+            AstNodeKind::InterfaceConstructSignature
+        }
+    }
+}
+
 /// Materializes every top-level module item into the typed macro AST runtime.
 ///
 /// This is intentionally small and source-map based so integration tests can

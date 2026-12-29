@@ -158,12 +158,19 @@ pub(super) struct FunctionIdentifier {
     pub(super) value: Option<AstHandle>,
 }
 
+/// Non-syntax values owned by the compile-time macro host.
+#[derive(Clone, Debug)]
+pub(super) enum HostState {
+    Diagnostic(DiagnosticData),
+    SourcePosition(SourcePositionData),
+    TypeChecker(TypeCheckerData),
+    SemanticType(SemanticTypeData),
+}
+
 /// Node-specific state is closed; it never participates in generic field lookup.
 #[derive(Clone, Debug)]
 pub(super) enum NodeState {
     Identifier(String),
-    Diagnostic(DiagnosticData),
-    SourcePosition(SourcePositionData),
     SourceFile(SourceFileData),
     Literal(LiteralData),
     Expression(ExpressionData),
@@ -197,8 +204,7 @@ pub(super) enum NodeState {
     TypeMatchArm(TypeMatchArmData),
     Quote(QuoteData),
     Rendered(RenderedText),
-    TypeChecker(TypeCheckerData),
-    SemanticType(SemanticTypeData),
+    Host(HostState),
     Bridged,
 }
 
@@ -406,15 +412,15 @@ impl AstNode {
             NodeState::TypeMatchArm(data) => data.render(),
             NodeState::Quote(data) => data.render_text(),
             NodeState::Rendered(rendered) => rendered.text.clone(),
-            NodeState::SemanticType(data) => data.display(),
+            NodeState::Host(HostState::SemanticType(data)) => data.display(),
             NodeState::SourceFile(data) => data.source().text().to_owned(),
             // Bridged nodes are deliberately opaque only when the public AST
             // contract has no concrete state for the syntax they represent.
             // Their raw slice is still the only lossless rendering available.
             NodeState::Bridged => self.text.clone(),
-            NodeState::TypeChecker(_) => self.text.clone(),
-            NodeState::Diagnostic(_) => self.text.clone(),
-            NodeState::SourcePosition(_) => self.text.clone(),
+            NodeState::Host(HostState::TypeChecker(_)) => self.text.clone(),
+            NodeState::Host(HostState::Diagnostic(_)) => self.text.clone(),
+            NodeState::Host(HostState::SourcePosition(_)) => self.text.clone(),
         };
         if self.leading_annotations.is_empty() {
             rendered

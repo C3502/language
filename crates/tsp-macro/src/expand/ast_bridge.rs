@@ -4,12 +4,12 @@ use tsp_diagnostics::{SourceFile, Span};
 use tsp_sema::ModuleId;
 use tsp_syntax::ast::{
     Annotation, ClassMember, Declaration, ExportDeclaration, ExportDefaultDeclaration, Ident,
-    ImportDeclaration, InterfaceMember, Statement, StmtKind,
+    ImportDeclaration, InterfaceMember, Statement,
 };
 use tsp_syntax::{lex, Keyword, TokenKind};
 
 use crate::eval::value::InternalState;
-use crate::macro_ast::{AstNode, AstNodeKind as Kind, RenderedText};
+use crate::macro_ast::{AstNodeKind as Kind, RenderedText};
 use crate::RuntimeValue;
 
 /// One annotatable parser target. Only bridged operations collect node-specific
@@ -23,7 +23,6 @@ pub(crate) struct TargetNode<'a> {
 }
 
 enum TargetSyntax<'a> {
-    None,
     Declaration(&'a Declaration),
     Statement(&'a Statement),
     ClassMember(&'a ClassMember),
@@ -33,39 +32,13 @@ enum TargetSyntax<'a> {
     ExportDefault(&'a ExportDefaultDeclaration),
 }
 
-impl<'a> TargetNode<'a> {
-    fn new(annotations: &'a [Annotation], kind: Kind, span: Span) -> Self {
-        Self {
-            annotations,
-            kind,
-            span,
-            function_identifier: None,
-            syntax: TargetSyntax::None,
-        }
-    }
-}
-
 pub(crate) fn statement_target(statement: &Statement) -> TargetNode<'_> {
-    let kind = match &statement.kind {
-        StmtKind::Block(_) => Kind::BlockStatement,
-        StmtKind::Variable(_) => Kind::VariableStatement,
-        StmtKind::TypeAlias(_) => Kind::TypeStatement,
-        StmtKind::If(_) => Kind::IfStatement,
-        StmtKind::While(_) => Kind::WhileStatement,
-        StmtKind::DoWhile(_) => Kind::DoWhileStatement,
-        StmtKind::For(_) => Kind::ForStatement,
-        StmtKind::ForIn(_) => Kind::ForInStatement,
-        StmtKind::ForOf(_) => Kind::ForOfStatement,
-        StmtKind::Return(_) => Kind::ReturnStatement,
-        StmtKind::Break(_) => Kind::BreakStatement,
-        StmtKind::Continue(_) => Kind::ContinueStatement,
-        StmtKind::Try(_) => Kind::TryStatement,
-        StmtKind::Expr { .. } => Kind::ExpressionStatement,
-        StmtKind::Decl(declaration) => return declaration_target(declaration),
-    };
+    if let tsp_syntax::ast::StmtKind::Decl(declaration) = &statement.kind {
+        return declaration_target(declaration);
+    }
     TargetNode {
         annotations: &statement.annotations,
-        kind,
+        kind: crate::macro_ast::statement_kind(&statement.kind),
         span: statement.span,
         function_identifier: None,
         syntax: TargetSyntax::Statement(statement),
@@ -103,29 +76,29 @@ pub(crate) fn export_default_target(declaration: &ExportDefaultDeclaration) -> T
 }
 
 pub(crate) fn interface_member_target(member: &InterfaceMember) -> TargetNode<'_> {
-    let (kind, annotations, span) = match member {
+    let (annotations, span) = match member {
         InterfaceMember::Field {
             annotations, span, ..
-        } => (Kind::InterfaceFieldDeclaration, annotations, span),
-        InterfaceMember::Method {
+        }
+        | InterfaceMember::Method {
             annotations, span, ..
-        } => (Kind::InterfaceMethodDeclaration, annotations, span),
-        InterfaceMember::Getter {
+        }
+        | InterfaceMember::Getter {
             annotations, span, ..
-        } => (Kind::InterfaceGetterDeclaration, annotations, span),
-        InterfaceMember::Setter {
+        }
+        | InterfaceMember::Setter {
             annotations, span, ..
-        } => (Kind::InterfaceSetterDeclaration, annotations, span),
-        InterfaceMember::CallSignature {
+        }
+        | InterfaceMember::CallSignature {
             annotations, span, ..
-        } => (Kind::InterfaceCallSignature, annotations, span),
-        InterfaceMember::ConstructSignature {
+        }
+        | InterfaceMember::ConstructSignature {
             annotations, span, ..
-        } => (Kind::InterfaceConstructSignature, annotations, span),
+        } => (annotations, span),
     };
     TargetNode {
         annotations,
-        kind,
+        kind: crate::macro_ast::interface_member_kind(member),
         span: *span,
         function_identifier: None,
         syntax: TargetSyntax::InterfaceMember(member),
@@ -133,22 +106,23 @@ pub(crate) fn interface_member_target(member: &InterfaceMember) -> TargetNode<'_
 }
 
 pub(crate) fn class_member_target(member: &ClassMember) -> Option<TargetNode<'_>> {
-    let (kind, annotations, span) = match member {
+    let kind = crate::macro_ast::class_member_kind(member)?;
+    let (annotations, span) = match member {
         ClassMember::Field {
             annotations, span, ..
-        } => (Kind::ClassFieldDeclaration, annotations, span),
-        ClassMember::Method {
+        }
+        | ClassMember::Method {
             annotations, span, ..
-        } => (Kind::ClassMethodDeclaration, annotations, span),
-        ClassMember::Getter {
+        }
+        | ClassMember::Getter {
             annotations, span, ..
-        } => (Kind::ClassGetterDeclaration, annotations, span),
-        ClassMember::Setter {
+        }
+        | ClassMember::Setter {
             annotations, span, ..
-        } => (Kind::ClassSetterDeclaration, annotations, span),
-        ClassMember::Constructor {
+        }
+        | ClassMember::Constructor {
             annotations, span, ..
-        } => (Kind::ClassConstructorDeclaration, annotations, span),
+        } => (annotations, span),
         ClassMember::StaticBlock { .. } => return None,
     };
     Some(TargetNode {
@@ -161,41 +135,24 @@ pub(crate) fn class_member_target(member: &ClassMember) -> Option<TargetNode<'_>
 }
 
 fn declaration_target(declaration: &Declaration) -> TargetNode<'_> {
-    let mut target = match declaration {
-        Declaration::Function(decl) => TargetNode {
-            kind: Kind::FunctionDeclaration,
-            span: decl.span,
-            annotations: &decl.annotations,
-            function_identifier: decl.name.as_ref(),
-            syntax: TargetSyntax::None,
-        },
-        Declaration::Class(decl) => {
-            TargetNode::new(&decl.annotations, Kind::ClassDeclaration, decl.span)
-        }
-        Declaration::Interface(decl) => {
-            TargetNode::new(&decl.annotations, Kind::InterfaceDeclaration, decl.span)
-        }
-        Declaration::Enum(decl) => {
-            TargetNode::new(&decl.annotations, Kind::EnumDeclaration, decl.span)
-        }
-        Declaration::TypeBlock(decl) => {
-            TargetNode::new(&decl.annotations, Kind::TypeDeclaration, decl.span)
-        }
-        Declaration::Namespace(decl) => {
-            TargetNode::new(&decl.annotations, Kind::NamespaceDeclaration, decl.span)
-        }
-        Declaration::Annotation(decl) => {
-            TargetNode::new(&decl.annotations, Kind::AnnotationDeclaration, decl.span)
-        }
-        Declaration::Macro(decl) => {
-            TargetNode::new(&decl.annotations, Kind::MacroDeclaration, decl.span)
-        }
-        Declaration::DeclareGlobal(decl) => {
-            TargetNode::new(&[], Kind::DeclareGlobalDeclaration, decl.span)
-        }
+    let (annotations, span, function_identifier) = match declaration {
+        Declaration::Function(decl) => (&decl.annotations[..], decl.span, decl.name.as_ref()),
+        Declaration::Class(decl) => (&decl.annotations[..], decl.span, None),
+        Declaration::Interface(decl) => (&decl.annotations[..], decl.span, None),
+        Declaration::Enum(decl) => (&decl.annotations[..], decl.span, None),
+        Declaration::TypeBlock(decl) => (&decl.annotations[..], decl.span, None),
+        Declaration::Namespace(decl) => (&decl.annotations[..], decl.span, None),
+        Declaration::Annotation(decl) => (&decl.annotations[..], decl.span, None),
+        Declaration::Macro(decl) => (&decl.annotations[..], decl.span, None),
+        Declaration::DeclareGlobal(decl) => (&[][..], decl.span, None),
     };
-    target.syntax = TargetSyntax::Declaration(declaration);
-    target
+    TargetNode {
+        annotations,
+        kind: crate::macro_ast::declaration_kind(declaration),
+        span,
+        function_identifier,
+        syntax: TargetSyntax::Declaration(declaration),
+    }
 }
 
 /// Builds the runtime target. The source slice may include pending macro
@@ -260,13 +217,6 @@ pub(crate) fn build_target_value(
             source,
             Some(module),
             start,
-        ),
-        TargetSyntax::None => AstNode::bridged_in_module(
-            target.kind,
-            text.to_owned(),
-            target.span,
-            source,
-            Some(module),
         ),
     };
     if target.kind == Kind::FunctionDeclaration {

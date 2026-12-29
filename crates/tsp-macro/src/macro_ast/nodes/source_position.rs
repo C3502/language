@@ -2,7 +2,7 @@
 
 use tsp_diagnostics::{LineCol, SourceFile, Span};
 
-use super::super::core::NodeState;
+use super::super::core::{HostState, NodeState};
 use super::super::{check_arity, AstNode, AstNodeKind, NodeOperations, RuntimeValue, ValueResult};
 
 #[derive(Clone, Debug)]
@@ -27,7 +27,7 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 pub(in crate::macro_ast) fn value(position: &SourcePositionData) -> RuntimeValue {
     RuntimeValue::ast(AstNode::new(
         AstNodeKind::SourcePosition,
-        NodeState::SourcePosition(position.clone()),
+        NodeState::Host(HostState::SourcePosition(position.clone())),
     ))
 }
 
@@ -38,7 +38,7 @@ fn invoke(
     args: &[RuntimeValue],
 ) -> ValueResult {
     check_arity(&node.operation(member), args, 0, 0)?;
-    let NodeState::SourcePosition(position) = &node.state else {
+    let NodeState::Host(HostState::SourcePosition(position)) = &node.state else {
         return Err(node.invalid(member, "not a source position"));
     };
     let number = match member {

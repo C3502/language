@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use tsp_diagnostics::{Diagnostic, Label};
 
-use super::super::core::NodeState;
+use super::super::core::{HostState, NodeState};
 use super::super::{
     check_arity, has_context_method, AstError, NodeOperations, RuntimeValue, ValueResult,
 };
@@ -54,7 +54,9 @@ pub(crate) fn invoke_host(
         "report" => {
             check_arity(&operation, args, 1, 1)?;
             let diagnostic = args[0].ast_node();
-            let Some(NodeState::Diagnostic(diagnostic)) = diagnostic.map(|node| node.state) else {
+            let Some(NodeState::Host(HostState::Diagnostic(diagnostic))) =
+                diagnostic.map(|node| node.state)
+            else {
                 return Err(AstError::invalid(operation, "expected Diagnostic"));
             };
             let span = diagnostic
