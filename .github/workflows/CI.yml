@@ -141,6 +141,12 @@ jobs:
             -w /repo \
             rhysd/actionlint:1.7.12 -color
 
+      - name: Validate AST contract extraction
+        run: cargo xtask extract-ast-contract --check
+
+      - name: Validate AST node generation
+        run: cargo xtask generate-ast-nodes --check
+
       - name: Validate release contract
         run: cargo xtask verify-release-contract
 
@@ -229,10 +235,10 @@ jobs:
           prefix-key: rust-test
 
       - name: Check Rust test layout
-        run: cargo xtask check-test-layout --check-baseline docs/rust-test-baseline.json
+        run: cargo xtask check-test-layout --check-baseline .github/rust-test-baseline.json
 
       - name: Test Rust core and LSP
-        run: cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-macro -p tsp-lsp --all-targets --no-fail-fast
+        run: cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-macro -p tsp-driver -p xtask -p tsp-lsp --all-targets --no-fail-fast
 
   rust-coverage:
     name: Rust coverage

@@ -91,6 +91,8 @@ pub fn verify(root: &Path) -> Result<(), String> {
         [
             "rhysd/actionlint",
             "cargo xtask verify-release-contract",
+            "cargo xtask extract-ast-contract --check",
+            "cargo xtask generate-ast-nodes --check",
             "verify-release-artifacts.py --validate-manifest",
             "cargo xtask verify-versions",
         ]
@@ -124,7 +126,8 @@ pub fn verify(root: &Path) -> Result<(), String> {
     );
     has(
         &commands(need_job(jm, "rust-test", &mut e)),
-        ["cargo xtask check-test-layout --check-baseline docs/rust-test-baseline.json"].as_slice(),
+        ["cargo xtask check-test-layout --check-baseline .github/rust-test-baseline.json"]
+            .as_slice(),
         &mut e,
         "rust-test",
     );

@@ -32,7 +32,7 @@ fn workflows_and_layout_pass() {
         &[
             "check-test-layout",
             "--check-baseline",
-            "docs/rust-test-baseline.json",
+            ".github/rust-test-baseline.json",
         ][..],
     ] {
         let out = xtask(args);

@@ -3,7 +3,7 @@
 //! `contract_manifest.json` inventories the declarations. Generated registry
 //! tables resolve a runtime kind and its operations; `nodes/` owns one file
 //! per non-readonly interface. Readonly views share storage with their peer,
-//! but expose only the API permitted by static checking. See `docs/macro-ast.md`.
+//! but expose only the API permitted by static checking.
 
 mod core;
 mod dispatch;
