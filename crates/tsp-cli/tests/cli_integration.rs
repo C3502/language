@@ -116,7 +116,6 @@ fn native_compile_sigint_interrupts_external_compiler_promptly() {
     permissions.set_mode(0o755);
     fs::set_permissions(&cc, permissions).expect("chmod fake compiler");
 
-    let started = Instant::now();
     let child = Command::new(env!("CARGO_BIN_EXE_tsp"))
         .args(["run", as_str(&source), "--target", "native"])
         .env("CC", as_str(&cc))
@@ -134,6 +133,7 @@ fn native_compile_sigint_interrupts_external_compiler_promptly() {
     unsafe extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
     }
+    let started = Instant::now();
     let sent = unsafe { kill(child.id() as i32, 2) };
     assert_eq!(sent, 0, "failed to send SIGINT");
     let output = child.wait_with_output().expect("wait for tsp");
@@ -586,19 +586,19 @@ fn build_native_emits_c_binaries_with_overwrite_protection_and_flags() {
         .filter(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            name.starts_with("libtsp_c_runtime-")
+            (name.starts_with("libtsp_runtime-") || name.starts_with("tsp_runtime-"))
                 && (name.ends_with(".a") || name.ends_with(".lib"))
         })
         .any(|entry| {
             let bytes = fs::read(entry.path()).expect("read runtime archive");
             bytes.starts_with(b"!<arch>\n")
-                && [b"tsp_console.o".as_slice(), b"tsp_entry.o", b"tsp_date.o"]
-                    .iter()
-                    .all(|member| bytes.windows(member.len()).any(|window| window == *member))
+                && bytes
+                    .windows(b"tsp_runtime".len())
+                    .any(|window| window == b"tsp_runtime")
         });
     assert!(
         contains_runtime_archive,
-        "expected a modular runtime archive in {}",
+        "expected a Rust runtime archive in {}",
         cache_dir.display()
     );
 

@@ -285,7 +285,7 @@ pub fn string_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> Vm
                 .first()
                 .is_some_and(|v| crate::vm::primitive::is_obj_kind(*v, VmObjKind::RegExp))
             {
-                return crate::vm::regexp::regexp_call_method(
+                return crate::vm::object::regexp_call_method(
                     args[0],
                     "split",
                     &[receiver, args.get(1).copied().unwrap_or(VmValue::int(-1))],
@@ -305,7 +305,7 @@ pub fn string_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> Vm
             let repl = args.get(1).copied().unwrap_or_else(VmValue::undefined);
             let all = name == "replaceAll";
             if crate::vm::primitive::is_obj_kind(search, VmObjKind::RegExp) {
-                return crate::vm::regexp::regexp_call_method(search, name, &[receiver, repl]);
+                return crate::vm::object::regexp_call_method(search, name, &[receiver, repl]);
             }
             if callable(repl) {
                 replace_callback(receiver, search, repl, all)
@@ -323,7 +323,7 @@ pub fn string_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> Vm
         }
         "match" | "search" | "matchAll" => {
             let re = args.first().copied().unwrap_or_else(VmValue::undefined);
-            crate::vm::regexp::regexp_call_method(re, name, &[receiver])
+            crate::vm::object::regexp_call_method(re, name, &[receiver])
         }
         _ => trap(&format!("String method not found: {name}")),
     }

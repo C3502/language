@@ -516,18 +516,101 @@ pub(crate) mod platform {
         zone: *const u8,
     }
 
+    #[cfg(windows)]
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct HostTm {
+        sec: i32,
+        min: i32,
+        hour: i32,
+        mday: i32,
+        mon: i32,
+        year: i32,
+        wday: i32,
+        yday: i32,
+        isdst: i32,
+    }
+
     #[cfg(unix)]
     unsafe extern "C" {
         fn localtime_r(time: *const i64, result: *mut HostTm) -> *mut HostTm;
         fn mktime(time: *mut HostTm) -> i64;
     }
 
+    #[cfg(windows)]
+    unsafe extern "C" {
+        fn localtime_s(result: *mut HostTm, time: *const i64) -> i32;
+        fn _mktime64(time: *mut HostTm) -> i64;
+    }
+
+    #[cfg(any(unix, windows))]
+    fn host_localtime(seconds: i64, result: &mut HostTm) -> bool {
+        unsafe {
+            #[cfg(unix)]
+            {
+                !localtime_r(&seconds, result).is_null()
+            }
+            #[cfg(windows)]
+            {
+                localtime_s(result, &seconds) == 0
+            }
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    fn host_mktime(time: &mut HostTm) -> i64 {
+        unsafe {
+            #[cfg(unix)]
+            {
+                mktime(time)
+            }
+            #[cfg(windows)]
+            {
+                _mktime64(time)
+            }
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    fn host_tm(components: &date::Components) -> Option<HostTm> {
+        let year = i32::try_from(components.year - 1900).ok()?;
+        Some(HostTm {
+            sec: components.second,
+            min: components.minute,
+            hour: components.hour,
+            mday: components.day,
+            mon: components.month_index,
+            year,
+            ..HostTm::default()
+        })
+    }
+
+    #[cfg(any(unix, windows))]
+    fn matches_local(seconds: i64, wall: &HostTm) -> bool {
+        let mut actual = HostTm::default();
+        host_localtime(seconds, &mut actual)
+            && wall.year == actual.year
+            && wall.mon == actual.mon
+            && wall.mday == actual.mday
+            && wall.hour == actual.hour
+            && wall.min == actual.min
+            && wall.sec == actual.sec
+    }
+
+    #[cfg(any(unix, windows))]
+    fn probe_local(wall: &HostTm, isdst: i32) -> Option<i64> {
+        let mut probe = *wall;
+        probe.isdst = isdst;
+        let seconds = host_mktime(&mut probe);
+        matches_local(seconds, wall).then_some(seconds)
+    }
+
     pub(crate) fn local_components(milliseconds: f64) -> Option<date::Components> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let seconds = (milliseconds / 1000.0).floor() as i64;
             let mut tm = HostTm::default();
-            if unsafe { localtime_r(&seconds, &mut tm) }.is_null() {
+            if !host_localtime(seconds, &mut tm) {
                 return None;
             }
             Some(date::Components {
@@ -541,46 +624,60 @@ pub(crate) mod platform {
                 millisecond: (milliseconds - (seconds as f64) * 1000.0) as i32,
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             Some(date::utc_components(milliseconds))
         }
     }
 
     pub(crate) fn local_offset_minutes(milliseconds: f64) -> i64 {
-        #[cfg(not(unix))]
-        let _ = milliseconds;
         #[cfg(unix)]
         {
             let seconds = (milliseconds / 1000.0).floor() as i64;
             let mut tm = HostTm::default();
-            if !unsafe { localtime_r(&seconds, &mut tm) }.is_null() {
+            if host_localtime(seconds, &mut tm) {
                 return tm.gmtoff / 60;
             }
+            0
         }
-        0
+        #[cfg(windows)]
+        {
+            let Some(local) = local_components(milliseconds) else {
+                return 0;
+            };
+            ((date::utc_milliseconds(&local) - milliseconds) / 60_000.0).round() as i64
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = milliseconds;
+            0
+        }
     }
 
     pub(crate) fn local_from_parts(components: &date::Components) -> Option<f64> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
-            let mut tm = HostTm {
-                sec: components.second,
-                min: components.minute,
-                hour: components.hour,
-                mday: components.day,
-                mon: components.month_index,
-                year: i32::try_from(components.year - 1900).ok()?,
-                isdst: -1,
-                ..HostTm::default()
+            let wall = host_tm(components)?;
+            /* An overlap can represent two instants; match JS by taking the earlier one. */
+            let dst = probe_local(&wall, 1);
+            let standard = probe_local(&wall, 0);
+            let seconds = match (dst, standard) {
+                (Some(dst), Some(standard)) => dst.min(standard),
+                (Some(seconds), None) | (None, Some(seconds)) => seconds,
+                (None, None) => {
+                    /* Let the host normalize nonexistent local times in a spring-forward gap. */
+                    let mut probe = wall;
+                    probe.isdst = -1;
+                    let seconds = host_mktime(&mut probe);
+                    if seconds == -1 && !matches_local(seconds, &probe) {
+                        return None;
+                    }
+                    seconds
+                }
             };
-            let seconds = unsafe { mktime(&mut tm) };
-            if seconds == -1 && components.year != 1969 {
-                return None;
-            }
             Some(seconds as f64 * 1000.0 + f64::from(components.millisecond))
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             Some(date::utc_milliseconds(components))
         }
@@ -595,13 +692,17 @@ pub(crate) mod platform {
                 fn _setmode(fd: i32, mode: i32) -> i32;
                 fn _fileno(stream: *mut core::ffi::c_void) -> i32;
             }
-            const O_BINARY: i32 = 0x800;
+            const O_BINARY: i32 = 0x8000;
             unsafe {
                 let stdout = std::io::stdout();
                 let stderr = std::io::stderr();
                 let _ = (stdout.as_raw_handle(), stderr.as_raw_handle());
-                let _ = _setmode(_fileno(__acrt_iob_func(1)), O_BINARY);
-                let _ = _setmode(_fileno(__acrt_iob_func(2)), O_BINARY);
+                for index in [1u32, 2u32] {
+                    let fd = _fileno(__acrt_iob_func(index));
+                    if fd >= 0 {
+                        let _ = _setmode(fd, O_BINARY);
+                    }
+                }
             }
         }
     }

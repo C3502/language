@@ -125,6 +125,8 @@ mod console_process;
 mod date_impl;
 #[path = "encoding.rs"]
 mod encoding_impl;
+#[path = "math.rs"]
+mod math_impl;
 #[path = "primitive.rs"]
 mod primitive_impl;
 #[path = "string.rs"]
@@ -133,5 +135,6 @@ mod string_impl;
 pub(crate) use console_process::*;
 pub(crate) use date_impl::*;
 pub(crate) use encoding_impl::*;
+pub(crate) use math_impl::*;
 pub(crate) use primitive_impl::*;
 pub(crate) use string_impl::*;

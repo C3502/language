@@ -1,12 +1,5 @@
 use super::*;
 
-pub fn promise_builtin(name: &str, args: &[VmValue]) -> VmValue {
-    crate::vm::async_rt::promise_builtin(name, args)
-}
-
-pub fn timers_builtin(name: &str, args: &[VmValue]) -> VmValue {
-    crate::vm::async_rt::timers_builtin(name, args)
-}
 pub fn console_info(args: &[VmValue]) -> VmValue {
     println!(
         "{}",
@@ -81,15 +74,6 @@ pub fn builtin_member(value: VmValue, name: &str) -> VmValue {
 #[allow(dead_code)]
 pub fn std_builtin(name: &str, _call: crate::vm::VmBuiltinFn) -> VmValue {
     crate::vm::object::builtin_new(name, _call)
-}
-pub fn collections_builtin(name: &str, args: &[VmValue]) -> VmValue {
-    crate::vm::collections::collections_builtin(name, args)
-}
-pub fn call_json_builtin(name: &str, args: &[VmValue]) -> VmValue {
-    crate::vm::json::call_json_builtin(name, args)
-}
-pub fn call_regexp_builtin(name: &str, args: &[VmValue]) -> VmValue {
-    crate::vm::regexp::call_regexp_builtin(name, args)
 }
 pub fn error_member_get(receiver: VmValue, name: &str) -> VmValue {
     crate::vm::object::bound_method(receiver, name)

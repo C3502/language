@@ -56,6 +56,7 @@ pub fn await_value(value: VmValue) -> VmValue {
 }
 
 pub fn generator_new(step: GeneratorStep, slot_count: usize, self_val: VmValue) -> VmValue {
+    crate::vm::object::install_generator_hooks(generator_member_get, generator_call_method);
     let mut slots = vec![VmValue::undefined(); slot_count];
     let frame = VmGeneratorFrame {
         state: 0,

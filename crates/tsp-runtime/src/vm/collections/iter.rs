@@ -101,7 +101,7 @@ pub fn iterator_next(iterator: VmValue) -> VmValue {
         return iterator_result(false, VmValue::undefined());
     }
     if snapshot.custom == ITERATOR_MODE_MATCH_ALL {
-        let result = crate::vm::regexp::match_all_next(snapshot.source, snapshot.aux);
+        let result = crate::vm::object::regexp_match_all_next(snapshot.source, snapshot.aux);
         if error_pending() {
             return VmValue::undefined();
         }

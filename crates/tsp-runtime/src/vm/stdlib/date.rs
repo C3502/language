@@ -1,6 +1,7 @@
 use super::*;
 
 pub fn date_new(milliseconds: f64, utc: bool) -> VmValue {
+    crate::vm::object::install_date_hooks(date_member_get, date_call_method);
     alloc_object(HeapObject::Date(VmDate { milliseconds, utc }))
 }
 fn date_value(value: VmValue) -> VmDate {

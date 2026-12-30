@@ -5,6 +5,7 @@
 //! in the safe Rust VM.
 #![allow(clippy::missing_safety_doc, clippy::missing_transmute_annotations)]
 
+use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::slice;
 
@@ -19,6 +20,16 @@ use super::stdlib;
 use super::{with_heap, with_runtime};
 
 type CCallback = extern "C" fn(*const c_char, u32, *const VmValue) -> VmValue;
+
+pub mod date;
+pub mod encoding;
+pub mod json;
+pub mod math;
+pub mod primitives;
+pub mod process;
+pub mod promise;
+pub mod regexp;
+pub mod timers;
 
 fn c_trap(message: &str) -> ! {
     eprintln!("Trap: {message}");
@@ -40,6 +51,25 @@ fn vals(args: *const VmValue, count: u32) -> &'static [VmValue] {
     } else {
         unsafe { slice::from_raw_parts(args, count as usize) }
     }
+}
+
+thread_local! {
+    static TRANSIENT_CSTRS: RefCell<Vec<CString>> = const { RefCell::new(Vec::new()) };
+}
+
+fn transient_cstr(text: Vec<u8>) -> *const c_char {
+    let value = CString::new(text).unwrap_or_default();
+    TRANSIENT_CSTRS.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        pool.push(value);
+        pool.last()
+            .expect("transient C string was just pushed")
+            .as_ptr()
+    })
+}
+
+fn clear_transient_cstrs() {
+    TRANSIENT_CSTRS.with(|pool| pool.borrow_mut().clear());
 }
 
 #[no_mangle]
@@ -206,9 +236,7 @@ pub extern "C" fn tsp_str_char_code_at(a: VmValue, i: i64) -> bool {
 }
 #[no_mangle]
 pub extern "C" fn tsp_value_to_cstr(a: VmValue) -> *const c_char {
-    let text = primitive::value_to_string(a);
-    let c = CString::new(text).unwrap_or_default();
-    Box::leak(c.into_boxed_c_str()).as_ptr()
+    transient_cstr(primitive::value_to_string(a))
 }
 
 #[no_mangle]
@@ -397,63 +425,6 @@ pub unsafe extern "C" fn tsp_std_builtin(name: *const c_char, call: CCallback) -
 pub unsafe extern "C" fn tsp_builtin_member(v: VmValue, n: *const c_char) -> VmValue {
     stdlib::builtin_member(v, &cstr(n))
 }
-fn call_builtin(name: &str, a: &[VmValue]) -> VmValue {
-    if name == "Console.info" {
-        return stdlib::console_info(a);
-    }
-    if name == "Console.error" {
-        return stdlib::console_error(a);
-    }
-    if name == "Console.warn" {
-        return stdlib::console_error(a);
-    }
-    if name.starts_with("Math.") {
-        return stdlib::math_call(name, a);
-    }
-    if name.starts_with("Process.") {
-        return stdlib::process_call(name, a);
-    }
-    if name.starts_with("Date.") {
-        return stdlib::date_builtin(name, a);
-    }
-    if name.starts_with("Timer.") {
-        return stdlib::timers_builtin(name, a);
-    }
-    if name.starts_with("Promise.") {
-        return stdlib::promise_builtin(name, a);
-    }
-    if name.starts_with("Json.") {
-        return stdlib::call_json_builtin(name, a);
-    }
-    if name.starts_with("RegExp.") {
-        return stdlib::call_regexp_builtin(name, a);
-    }
-    if name.starts_with("Collections.") {
-        return stdlib::collections_builtin(name, a);
-    }
-    if name.starts_with("Encoding.") {
-        return stdlib::encoding_builtin(name, a);
-    }
-    if name.starts_with("Int.")
-        || name.starts_with("Float.")
-        || name.starts_with("String.")
-        || name.starts_with("Error.")
-    {
-        return stdlib::primitive_builtin(name, a);
-    }
-    if name == "Error" {
-        return error::std_error_create(a);
-    }
-    stdlib::primitive_builtin(name, a)
-}
-#[no_mangle]
-pub unsafe extern "C" fn tsp_call_builtin_name(
-    name: *const c_char,
-    n: u32,
-    a: *const VmValue,
-) -> VmValue {
-    call_builtin(&cstr(name), vals(a, n))
-}
 #[no_mangle]
 pub extern "C" fn tsp_console_info(n: u32, a: *const VmValue) -> VmValue {
     stdlib::console_info(vals(a, n))
@@ -467,95 +438,12 @@ pub unsafe extern "C" fn tsp_console_call(nm: *const c_char, n: u32, a: *const V
     stdlib::console_call(&cstr(nm), vals(a, n))
 }
 #[no_mangle]
-pub unsafe extern "C" fn tsp_math_call(nm: *const c_char, n: u32, a: *const VmValue) -> VmValue {
-    stdlib::math_call(&cstr(nm), vals(a, n))
-}
-#[no_mangle]
-pub extern "C" fn tsp_process_call(nm: *const c_char, n: u32, a: *const VmValue) -> VmValue {
-    let name = cstr(nm);
-    if name == "Process.getCurrentProcess" {
-        return object::builtin_new_c("Process", tsp_process_call);
-    }
-    stdlib::process_call(&name, vals(a, n))
-}
-#[no_mangle]
-pub unsafe extern "C" fn tsp_primitive_builtin(
-    nm: *const c_char,
-    n: u32,
-    a: *const VmValue,
-) -> VmValue {
-    stdlib::primitive_builtin(&cstr(nm), vals(a, n))
-}
-#[no_mangle]
 pub unsafe extern "C" fn tsp_collections_builtin(
     nm: *const c_char,
     n: u32,
     a: *const VmValue,
 ) -> VmValue {
-    stdlib::collections_builtin(&cstr(nm), vals(a, n))
-}
-#[no_mangle]
-pub unsafe extern "C" fn tsp_call_json_builtin(
-    nm: *const c_char,
-    n: u32,
-    a: *const VmValue,
-) -> VmValue {
-    stdlib::call_json_builtin(&cstr(nm), vals(a, n))
-}
-#[no_mangle]
-pub unsafe extern "C" fn tsp_call_regexp_builtin(
-    nm: *const c_char,
-    n: u32,
-    a: *const VmValue,
-) -> VmValue {
-    stdlib::call_regexp_builtin(&cstr(nm), vals(a, n))
-}
-#[no_mangle]
-pub unsafe extern "C" fn tsp_date_builtin(nm: *const c_char, n: u32, a: *const VmValue) -> VmValue {
-    stdlib::date_builtin(&cstr(nm), vals(a, n))
-}
-#[no_mangle]
-pub unsafe extern "C" fn tsp_encoding_builtin(
-    nm: *const c_char,
-    n: u32,
-    a: *const VmValue,
-) -> VmValue {
-    stdlib::encoding_builtin(&cstr(nm), vals(a, n))
-}
-#[no_mangle]
-pub unsafe extern "C" fn tsp_timers_builtin(
-    nm: *const c_char,
-    n: u32,
-    a: *const VmValue,
-) -> VmValue {
-    stdlib::timers_builtin(&cstr(nm), vals(a, n))
-}
-#[no_mangle]
-pub unsafe extern "C" fn tsp_promise_builtin(
-    nm: *const c_char,
-    n: u32,
-    a: *const VmValue,
-) -> VmValue {
-    stdlib::promise_builtin(&cstr(nm), vals(a, n))
-}
-#[no_mangle]
-pub unsafe extern "C" fn tsp_regexp_literal(
-    p: *const c_char,
-    n: usize,
-    f: *const c_char,
-) -> VmValue {
-    let pattern = if p.is_null() {
-        String::new()
-    } else {
-        String::from_utf8_lossy(slice::from_raw_parts(p.cast(), n)).into_owned()
-    };
-    stdlib::call_regexp_builtin(
-        "RegExp.literal",
-        &[
-            primitive::str_from_str(&pattern),
-            primitive::str_from_str(&cstr(f)),
-        ],
-    )
+    collections::collections_builtin(&cstr(nm), vals(a, n))
 }
 
 #[no_mangle]
@@ -680,7 +568,9 @@ pub unsafe extern "C" fn tsp_init_program(argc: i32, argv: *const *const c_char)
 }
 #[no_mangle]
 pub extern "C" fn tsp_finish_program() -> i32 {
-    async_rt::finish_program()
+    let status = async_rt::finish_program();
+    clear_transient_cstrs();
+    status
 }
 #[no_mangle]
 pub extern "C" fn tsp_static_set(type_id: u32, index: u32, value: VmValue) {

@@ -58,12 +58,12 @@ fn regexp_new_values(pattern: VmValue, flags: VmValue) -> VmValue {
     roots.push(source);
     let canonical_flags = primitive::str_from_str(&compiled.flags.text());
     roots.push(canonical_flags);
-    let regexp = alloc_object(HeapObject::RegExp(VmRegExp {
+    let regexp = alloc_regexp(VmRegExp {
         pattern,
         source,
         flags: canonical_flags,
         last_index: 0,
-    }));
+    });
     roots.push(regexp);
     regexp
 }
@@ -698,6 +698,16 @@ fn replace_value(input: VmValue, regexp: VmValue, replacement: VmValue, all: boo
 fn clone_regexp(value: VmValue) -> VmValue {
     let regexp = expect_regexp(value);
     let _roots = RootGuard::new_many(&[value, regexp.pattern, regexp.source, regexp.flags]);
+    alloc_regexp(regexp)
+}
+
+fn alloc_regexp(regexp: VmRegExp) -> VmValue {
+    object::install_regexp_hooks(
+        regexp_member_get,
+        regexp_member_set,
+        regexp_call_method,
+        match_all_next,
+    );
     alloc_object(HeapObject::RegExp(regexp))
 }
 

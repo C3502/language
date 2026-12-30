@@ -104,7 +104,10 @@ pub fn member_set(value: VmValue, name: &str, new_value: VmValue) {
             }
             trap("member is not writable");
         }
-        HeapObject::RegExp(_) => crate::vm::regexp::regexp_member_set(value, name, new_value),
+        HeapObject::RegExp(_) => match REGEXP_HOOKS.get().and_then(|hooks| hooks.member_set) {
+            Some(hook) => hook(value, name, new_value),
+            None => trap("member is not writable"),
+        },
         _ => trap("member is not writable"),
     }
 }

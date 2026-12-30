@@ -2,6 +2,7 @@
 #![allow(unused_imports)]
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use super::abi::{self, VmClassMeta, VmEnumMeta, VmFn, VmObjKind, VmTypeDesc, VmTypeKind, VmValue};
 use super::error::trap;
@@ -262,6 +263,86 @@ pub fn static_method_group(
     bind_method(receiver, None, base, Some(slots), true)
 }
 
+/// Type-specific hooks installed lazily by optional runtime modules.
+pub type OptionalMemberGet = fn(VmValue, &str) -> VmValue;
+pub type OptionalMemberSet = fn(VmValue, &str, VmValue);
+pub type OptionalCallMethod = fn(VmValue, &str, &[VmValue]) -> VmValue;
+pub type OptionalMatchAllNext = fn(VmValue, VmValue) -> VmValue;
+
+#[derive(Clone, Copy)]
+pub struct OptionalTypeHooks {
+    pub member_get: Option<OptionalMemberGet>,
+    pub member_set: Option<OptionalMemberSet>,
+    pub call_method: Option<OptionalCallMethod>,
+}
+
+static DATE_HOOKS: OnceLock<OptionalTypeHooks> = OnceLock::new();
+static REGEXP_HOOKS: OnceLock<OptionalTypeHooks> = OnceLock::new();
+static PROMISE_HOOKS: OnceLock<OptionalTypeHooks> = OnceLock::new();
+static TIMER_HOOKS: OnceLock<OptionalTypeHooks> = OnceLock::new();
+static GENERATOR_HOOKS: OnceLock<OptionalTypeHooks> = OnceLock::new();
+static REGEXP_MATCH_ALL: OnceLock<OptionalMatchAllNext> = OnceLock::new();
+
+pub fn install_date_hooks(member_get: OptionalMemberGet, call_method: OptionalCallMethod) {
+    let _ = DATE_HOOKS.set(OptionalTypeHooks {
+        member_get: Some(member_get),
+        member_set: None,
+        call_method: Some(call_method),
+    });
+}
+
+pub fn install_regexp_hooks(
+    member_get: OptionalMemberGet,
+    member_set: OptionalMemberSet,
+    call_method: OptionalCallMethod,
+    match_all_next: OptionalMatchAllNext,
+) {
+    let _ = REGEXP_MATCH_ALL.set(match_all_next);
+    let _ = REGEXP_HOOKS.set(OptionalTypeHooks {
+        member_get: Some(member_get),
+        member_set: Some(member_set),
+        call_method: Some(call_method),
+    });
+}
+
+pub fn regexp_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
+    match REGEXP_HOOKS.get().and_then(|hooks| hooks.call_method) {
+        Some(hook) => hook(receiver, name, args),
+        None => trap(&format!("method not found: {name}")),
+    }
+}
+
+pub fn regexp_match_all_next(source: VmValue, regexp: VmValue) -> VmValue {
+    match REGEXP_MATCH_ALL.get() {
+        Some(hook) => hook(source, regexp),
+        None => trap("RegExp iterator is unavailable"),
+    }
+}
+
+pub fn install_promise_hooks(member_get: OptionalMemberGet, call_method: OptionalCallMethod) {
+    let _ = PROMISE_HOOKS.set(OptionalTypeHooks {
+        member_get: Some(member_get),
+        member_set: None,
+        call_method: Some(call_method),
+    });
+}
+
+pub fn install_timer_hooks(member_get: OptionalMemberGet, call_method: OptionalCallMethod) {
+    let _ = TIMER_HOOKS.set(OptionalTypeHooks {
+        member_get: Some(member_get),
+        member_set: None,
+        call_method: Some(call_method),
+    });
+}
+
+pub fn install_generator_hooks(member_get: OptionalMemberGet, call_method: OptionalCallMethod) {
+    let _ = GENERATOR_HOOKS.set(OptionalTypeHooks {
+        member_get: Some(member_get),
+        member_set: None,
+        call_method: Some(call_method),
+    });
+}
+
 pub fn member_get(value: VmValue, name: &str) -> VmValue {
     if value.is_nullish() {
         trap("cannot read a member of null or undefined");
@@ -330,7 +411,10 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
         }
         HeapObject::String(string) if name == "length" => VmValue::int(string.utf16_len as i64),
         HeapObject::String(_) => super::stdlib::string_member_get(value, name),
-        HeapObject::Date(_) => super::stdlib::date_member_get(value, name),
+        HeapObject::Date(_) => DATE_HOOKS
+            .get()
+            .and_then(|hooks| hooks.member_get)
+            .map_or_else(|| bound_method(value, name), |hook| hook(value, name)),
         HeapObject::Array(array) => {
             if name == "length" {
                 return VmValue::int(array.items.len() as i64);
@@ -359,8 +443,14 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
         HeapObject::Map(map) if name == "size" => VmValue::int(map.size as i64),
         HeapObject::Set(set) if name == "size" => VmValue::int(set.size as i64),
         HeapObject::Iterator(_) => bound_method(value, name),
-        HeapObject::Generator(_) => super::async_rt::generator_member_get(value, name),
-        HeapObject::Promise(_) => super::async_rt::promise_member_get(value, name),
+        HeapObject::Generator(_) => GENERATOR_HOOKS
+            .get()
+            .and_then(|hooks| hooks.member_get)
+            .map_or_else(|| bound_method(value, name), |hook| hook(value, name)),
+        HeapObject::Promise(_) => PROMISE_HOOKS
+            .get()
+            .and_then(|hooks| hooks.member_get)
+            .map_or_else(|| bound_method(value, name), |hook| hook(value, name)),
         HeapObject::AbortController(controller) if name == "signal" => {
             VmValue::obj(controller.signal)
         }
@@ -370,8 +460,14 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
             _ => bound_method(value, name),
         },
         HeapObject::Timer(timer) if name == "active" => VmValue::bool(timer.active),
-        HeapObject::Timer(_) => super::async_rt::timer_member_get(value, name),
-        HeapObject::RegExp(_) => super::regexp::regexp_member_get(value, name),
+        HeapObject::Timer(_) => TIMER_HOOKS
+            .get()
+            .and_then(|hooks| hooks.member_get)
+            .map_or_else(|| bound_method(value, name), |hook| hook(value, name)),
+        HeapObject::RegExp(_) => REGEXP_HOOKS
+            .get()
+            .and_then(|hooks| hooks.member_get)
+            .map_or_else(|| bound_method(value, name), |hook| hook(value, name)),
         HeapObject::Error(error) => match name {
             "name" => error.name,
             "message" => error.message,
@@ -443,15 +539,29 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
             if name == "equals" && args.len() == 1 {
                 VmValue::bool(super::primitive::eq(receiver, args[0]))
             } else {
-                super::regexp::regexp_call_method(receiver, name, args)
+                regexp_call_method(receiver, name, args)
             }
         }
-        HeapObject::Date(_) => super::stdlib::date_call_method(receiver, name, args),
+        HeapObject::Date(_) => match DATE_HOOKS.get().and_then(|hooks| hooks.call_method) {
+            Some(hook) => hook(receiver, name, args),
+            None => trap(&format!("method not found: {name}")),
+        },
         HeapObject::String(_) => super::stdlib::string_call_method(receiver, name, args),
         HeapObject::Error(_) => super::stdlib::error_call_method(receiver, name, args),
-        HeapObject::Promise(_) => super::async_rt::promise_call_method(receiver, name, args),
-        HeapObject::Generator(_) => super::async_rt::generator_call_method(receiver, name, args),
-        HeapObject::Timer(_) => super::async_rt::timer_call_method(receiver, name, args),
+        HeapObject::Promise(_) => match PROMISE_HOOKS.get().and_then(|hooks| hooks.call_method) {
+            Some(hook) => hook(receiver, name, args),
+            None => trap(&format!("method not found: {name}")),
+        },
+        HeapObject::Generator(_) => {
+            match GENERATOR_HOOKS.get().and_then(|hooks| hooks.call_method) {
+                Some(hook) => hook(receiver, name, args),
+                None => trap(&format!("method not found: {name}")),
+            }
+        }
+        HeapObject::Timer(_) => match TIMER_HOOKS.get().and_then(|hooks| hooks.call_method) {
+            Some(hook) => hook(receiver, name, args),
+            None => trap(&format!("method not found: {name}")),
+        },
         HeapObject::AbortController(_) => match name {
             "abort" | "dispose" => {
                 super::async_rt::abort_controller_abort(
