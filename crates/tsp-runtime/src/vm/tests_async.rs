@@ -126,7 +126,8 @@ fn generator_yield_return_and_dispose() {
             VmValue::int(22)
         }
     }
-    let generator = async_rt::generator_new(step, 0, VmValue::undefined());
+    let generator =
+        async_rt::generator_new(async_rt::GeneratorStep::Rust(step), 0, VmValue::undefined());
     let first = async_rt::generator_next(generator);
     assert_eq!(iterator_value(first).1.as_int(), Some(11));
     let second = async_rt::generator_next(generator);

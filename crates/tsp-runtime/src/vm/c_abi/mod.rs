@@ -3,14 +3,16 @@
 //! This is intentionally a very small translation layer: generated C only
 //! sees opaque 16-byte values, while all object ownership and dispatch remain
 //! in the safe Rust VM.
-#![allow(clippy::missing_safety_doc, clippy::missing_transmute_annotations)]
+#![allow(clippy::missing_safety_doc)]
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::slice;
 
-use super::abi::{VmClassMeta, VmEnumMeta, VmFn, VmResult, VmRootFrame, VmValue};
-use super::async_rt::{self, GeneratorStep, VmGeneratorFrame};
+use super::abi::{
+    VmClassMeta, VmEnumMeta, VmFn, VmGeneratorStep, VmObjKind, VmResult, VmRootFrame, VmValue,
+};
+use super::async_rt::{self, GeneratorStep};
 use super::collections;
 use super::error;
 use super::heap::HeapObject;
@@ -260,7 +262,7 @@ pub extern "C" fn tsp_obj_type_id(value: VmValue) -> u32 {
 }
 #[no_mangle]
 pub extern "C" fn tsp_is_obj_kind(value: VmValue, kind: u32) -> bool {
-    primitive::is_obj_kind(value, unsafe { std::mem::transmute(kind) })
+    VmObjKind::from_u32(kind).is_some_and(|kind| primitive::is_obj_kind(value, kind))
 }
 #[no_mangle]
 pub extern "C" fn tsp_box_new(v: VmValue) -> VmValue {
@@ -488,12 +490,11 @@ pub extern "C" fn tsp_drain_microtasks() {
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_generator_new(
-    step: extern "C" fn(*mut VmGeneratorFrame, *mut bool) -> VmValue,
+    step: VmGeneratorStep,
     slots: u32,
     self_val: VmValue,
 ) -> VmValue {
-    let step: GeneratorStep = std::mem::transmute(step);
-    async_rt::generator_new(step, slots as usize, self_val)
+    async_rt::generator_new(GeneratorStep::C(step), slots as usize, self_val)
 }
 #[no_mangle]
 pub extern "C" fn tsp_generator_next(v: VmValue) -> VmValue {

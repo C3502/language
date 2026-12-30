@@ -189,9 +189,56 @@ pub enum VmObjKind {
     MethodGroup = 23,
 }
 
+impl VmObjKind {
+    pub const fn from_u32(value: u32) -> Option<Self> {
+        Some(match value {
+            0 => Self::String,
+            1 => Self::Array,
+            2 => Self::Tuple,
+            3 => Self::Object,
+            4 => Self::Enum,
+            5 => Self::Closure,
+            6 => Self::Box,
+            7 => Self::BoundMethod,
+            8 => Self::Promise,
+            9 => Self::Map,
+            10 => Self::Set,
+            11 => Self::Error,
+            12 => Self::Class,
+            13 => Self::Builtin,
+            14 => Self::Iterator,
+            15 => Self::Reaction,
+            16 => Self::Generator,
+            17 => Self::Date,
+            18 => Self::RegExp,
+            19 => Self::AbortController,
+            20 => Self::AbortSignal,
+            21 => Self::Timer,
+            22 => Self::AbortListener,
+            23 => Self::MethodGroup,
+            _ => return None,
+        })
+    }
+}
+
 /// C-callable generated function signature.
 pub type VmFn =
     extern "C" fn(self_val: VmValue, closure: VmValue, argc: u32, args: *const VmValue) -> VmValue;
+
+/// ABI-shaped generator frame used by generated state-machine adapters.
+#[repr(C)]
+#[derive(Debug)]
+pub struct VmGeneratorFrame {
+    pub state: i32,
+    pub ctrl: i32,
+    pub ctrl_loop: u32,
+    pub slots: *mut VmValue,
+    pub self_val: VmValue,
+    pub dispose_requested: bool,
+}
+
+/// C-callable generated generator step signature.
+pub type VmGeneratorStep = extern "C" fn(*mut VmGeneratorFrame, *mut bool) -> VmValue;
 
 /// A linked C shadow-stack frame.
 #[repr(C)]
@@ -311,6 +358,8 @@ const _: () = {
     assert!(align_of::<VmEnumMeta>() == 8);
     assert!(size_of::<VmTypeDesc>() == 32);
     assert!(align_of::<VmTypeDesc>() == 8);
+    assert!(size_of::<VmGeneratorFrame>() == 48);
+    assert!(align_of::<VmGeneratorFrame>() == 8);
 };
 
 /// Unsafe operations are kept at this one FFI boundary.  The rest of the VM
@@ -402,6 +451,14 @@ pub(crate) mod boundary {
             args.as_ptr()
         };
         function(self_val, closure, args.len() as u32, pointer)
+    }
+
+    pub fn invoke_generator_step(
+        step: VmGeneratorStep,
+        frame: &mut VmGeneratorFrame,
+        done: &mut bool,
+    ) -> VmValue {
+        step(frame as *mut VmGeneratorFrame, done as *mut bool)
     }
 
     #[cfg(test)]

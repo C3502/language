@@ -7,7 +7,7 @@ use crate::core::timer;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-use super::abi::{VmObjKind, VmValue};
+use super::abi::{self, VmGeneratorStep, VmObjKind, VmValue};
 use super::collections;
 use super::error::{self, error_pending, trap};
 use super::heap::{
@@ -47,19 +47,23 @@ pub const PROMISE_SETTLED_RESULT: u32 = super::stdlib::PROMISE_SETTLED_RESULT;
 pub const SETTLE_MODE: u32 = super::stdlib::SETTLE_MODE;
 pub const ITERATOR_RESULT: u32 = super::stdlib::ITERATOR_RESULT;
 
-/// ABI-shaped generator frame used by generated state-machine adapters.
-#[repr(C)]
-pub struct VmGeneratorFrame {
-    pub state: i32,
-    pub ctrl: i32,
-    pub ctrl_loop: u32,
-    pub slots: *mut VmValue,
-    pub self_val: VmValue,
-    pub dispose_requested: bool,
+pub use super::abi::VmGeneratorFrame;
+
+/// Generator step callback. `done` is set by the callback when it returns.
+#[derive(Clone, Copy, Debug)]
+pub enum GeneratorStep {
+    Rust(fn(&mut VmGeneratorFrame, &mut bool) -> VmValue),
+    C(VmGeneratorStep),
 }
 
-/// Safe generator step callback. `done` is set by the callback when it returns.
-pub type GeneratorStep = fn(&mut VmGeneratorFrame, &mut bool) -> VmValue;
+impl GeneratorStep {
+    pub fn call(self, frame: &mut VmGeneratorFrame, done: &mut bool) -> VmValue {
+        match self {
+            Self::Rust(step) => step(frame, done),
+            Self::C(step) => abi::boundary::invoke_generator_step(step, frame, done),
+        }
+    }
+}
 fn is_callable(value: VmValue) -> bool {
     matches!(
         value

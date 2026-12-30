@@ -137,7 +137,7 @@ pub fn generator_next(value: VmValue) -> VmValue {
             }
         });
     });
-    let result = step(&mut frame, &mut done);
+    let result = step.call(&mut frame, &mut done);
     let callback_failed = error_pending();
     with_heap(|heap| {
         let _ = heap.with_object_mut(id, |object| {
@@ -202,7 +202,7 @@ pub fn generator_dispose(value: VmValue) -> VmValue {
                 });
             });
             let mut done = false;
-            let _ = step(&mut frame, &mut done);
+            let _ = step.call(&mut frame, &mut done);
             with_heap(|heap| {
                 let _ = heap.with_object_mut(id, |object| {
                     if let HeapObject::Generator(generator) = object {
