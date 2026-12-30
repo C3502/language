@@ -264,23 +264,24 @@ pub fn path_to_string(path: &Path) -> String {
     canonicalize_path(&path.to_string_lossy().replace('\\', "/"))
 }
 
-/// Normalizes a manifest dependency path to a `/`-separated relative path.
+/// Normalizes a CLI dependency path (relative or absolute, with native or `/`
+/// separators) to a `/`-separated relative path for `tsp.json`.
 pub fn normalize_dependency_path(root: &Path, path: &str) -> Result<String, String> {
     if path.is_empty() {
         return Err("dependency path must not be empty".to_string());
     }
-    if path.contains('\\') {
-        return Err(format!(
-            "path `{path}` must be a relative path using `/` separators"
-        ));
-    }
     let candidate = Path::new(path);
-    let target = if candidate.is_absolute() {
-        std::fs::canonicalize(candidate).unwrap_or_else(|_| absolute_path(candidate))
+    let (base, target) = if candidate.is_absolute() {
+        let base = std::fs::canonicalize(root).unwrap_or_else(|_| absolute_path(root));
+        let target = std::fs::canonicalize(candidate).unwrap_or_else(|_| absolute_path(candidate));
+        (base, target)
     } else {
-        normalize_lexical_path(&root.join(candidate))
+        let normalized_rel = path.replace('\\', "/");
+        let base = absolute_path(root);
+        let target = normalize_lexical_path(&base.join(&normalized_rel));
+        (base, target)
     };
-    let relative = relative_posix_path(root, &target);
+    let relative = relative_posix_path(&base, &target);
     if relative == "." {
         Ok("./".to_string())
     } else if relative.starts_with("../") {
