@@ -1,6 +1,7 @@
 use super::*;
 
 pub fn timer_new(delay_ms: f64, callback: VmValue, kind: u8, signal: Option<VmValue>) -> VmValue {
+    register_timer_step_hook(step_timer_jobs);
     crate::vm::object::install_timer_hooks(timer_member_get, timer_call_method);
     let promise = if kind == 0 || kind == 1 {
         promise_new()

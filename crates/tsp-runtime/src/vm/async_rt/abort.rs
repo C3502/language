@@ -1,6 +1,7 @@
 use super::*;
 
 pub fn abort_signal_new() -> VmValue {
+    crate::vm::object::install_abort_signal_hook(abort_signal_call_method);
     alloc_object(HeapObject::AbortSignal(VmAbortSignal {
         reason: VmValue::undefined(),
         listeners: Vec::new(),

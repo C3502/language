@@ -163,6 +163,7 @@ pub(super) fn run_reaction(id: ObjId) {
 }
 
 pub fn promise_new() -> VmValue {
+    register_promise_finish_hooks(drain_jobs, report_rejections);
     crate::vm::object::install_promise_hooks(super::promise_member_get, super::promise_call_method);
     alloc_object(HeapObject::Promise(VmPromise {
         state: VmPromiseState::Pending,

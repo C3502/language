@@ -43,7 +43,7 @@ pub fn await_value(value: VmValue) -> VmValue {
         if done {
             break;
         }
-        if !step_microtask() && !step_timer_jobs() {
+        if !step_microtask() && !try_step_timer_jobs() {
             trap("await on an unresolved Promise");
         }
     }

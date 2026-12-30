@@ -487,11 +487,6 @@ pub extern "C" fn tsp_drain_microtasks() {
     async_rt::drain_jobs()
 }
 #[no_mangle]
-pub extern "C" fn tsp_step_timer_jobs() -> bool {
-    async_rt::step_timer_jobs()
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn tsp_generator_new(
     step: extern "C" fn(*mut VmGeneratorFrame, *mut bool) -> VmValue,
     slots: u32,

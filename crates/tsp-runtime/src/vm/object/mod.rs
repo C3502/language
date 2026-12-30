@@ -282,6 +282,7 @@ static PROMISE_HOOKS: OnceLock<OptionalTypeHooks> = OnceLock::new();
 static TIMER_HOOKS: OnceLock<OptionalTypeHooks> = OnceLock::new();
 static GENERATOR_HOOKS: OnceLock<OptionalTypeHooks> = OnceLock::new();
 static REGEXP_MATCH_ALL: OnceLock<OptionalMatchAllNext> = OnceLock::new();
+static ABORT_SIGNAL_HOOK: OnceLock<OptionalCallMethod> = OnceLock::new();
 
 pub fn install_date_hooks(member_get: OptionalMemberGet, call_method: OptionalCallMethod) {
     let _ = DATE_HOOKS.set(OptionalTypeHooks {
@@ -341,6 +342,10 @@ pub fn install_generator_hooks(member_get: OptionalMemberGet, call_method: Optio
         member_set: None,
         call_method: Some(call_method),
     });
+}
+
+pub fn install_abort_signal_hook(call_method: OptionalCallMethod) {
+    let _ = ABORT_SIGNAL_HOOK.set(call_method);
 }
 
 pub fn member_get(value: VmValue, name: &str) -> VmValue {
@@ -572,9 +577,10 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
             }
             _ => trap(&format!("AbortController method not found: {name}")),
         },
-        HeapObject::AbortSignal(_) => {
-            super::async_rt::abort_signal_call_method(receiver, name, args)
-        }
+        HeapObject::AbortSignal(_) => match ABORT_SIGNAL_HOOK.get() {
+            Some(hook) => hook(receiver, name, args),
+            None => trap(&format!("AbortSignal method not found: {name}")),
+        },
         HeapObject::AbortListener(_) if name == "dispose" => {
             super::async_rt::abort_listener_dispose(receiver);
             VmValue::undefined()

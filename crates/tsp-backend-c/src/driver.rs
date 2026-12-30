@@ -516,6 +516,7 @@ impl LinkerFlavor {
             Self::WindowsGnu | Self::Elf => {
                 if self == Self::Elf {
                     command.args(["-lm", "-lpthread", "-ldl"]);
+                    command.arg("-Wl,--exclude-libs,ALL");
                 }
                 command.arg("-Wl,--gc-sections");
                 if options.opt_level > 0 && !options.sanitize {

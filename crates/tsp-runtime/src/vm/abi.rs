@@ -539,7 +539,7 @@ pub(crate) mod platform {
 
     #[cfg(windows)]
     unsafe extern "C" {
-        fn localtime_s(result: *mut HostTm, time: *const i64) -> i32;
+        fn _localtime64_s(result: *mut HostTm, time: *const i64) -> i32;
         fn _mktime64(time: *mut HostTm) -> i64;
     }
 
@@ -552,7 +552,7 @@ pub(crate) mod platform {
             }
             #[cfg(windows)]
             {
-                localtime_s(result, &seconds) == 0
+                _localtime64_s(result, &seconds) == 0
             }
         }
     }

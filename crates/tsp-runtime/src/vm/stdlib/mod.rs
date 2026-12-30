@@ -129,6 +129,7 @@ mod encoding_impl;
 mod math_impl;
 #[path = "primitive.rs"]
 mod primitive_impl;
+mod program_args;
 #[path = "string.rs"]
 mod string_impl;
 
@@ -137,4 +138,5 @@ pub(crate) use date_impl::*;
 pub(crate) use encoding_impl::*;
 pub(crate) use math_impl::*;
 pub(crate) use primitive_impl::*;
+pub(crate) use program_args::set_program_args;
 pub(crate) use string_impl::*;

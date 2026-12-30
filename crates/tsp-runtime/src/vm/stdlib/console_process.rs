@@ -41,9 +41,7 @@ pub fn console_call(name: &str, args: &[VmValue]) -> VmValue {
 }
 pub fn process_call(name: &str, args: &[VmValue]) -> VmValue {
     match name {
-        "Process.getArguments" | "Process.args" => {
-            PROGRAM_ARGS.with(|a| crate::vm::array::array_new(&a.borrow()))
-        }
+        "Process.getArguments" | "Process.args" => super::program_args::get_program_args(),
         "Process.getEnvironmentVariable" => process::environment(&String::from_utf8_lossy(
             &string_bytes(string_arg(args, 0, "environment name"), "String"),
         ))
@@ -57,15 +55,6 @@ pub fn process_call(name: &str, args: &[VmValue]) -> VmValue {
         "Process.exit" => process::exit(args.first().and_then(|v| v.as_int()).unwrap_or(0) as i32),
         _ => trap(&format!("unknown Process builtin: {name}")),
     }
-}
-thread_local! {static PROGRAM_ARGS: std::cell::RefCell<Vec<VmValue>>=const{std::cell::RefCell::new(Vec::new())};}
-pub fn set_program_args(args: &[String]) {
-    PROGRAM_ARGS.with(|a| {
-        *a.borrow_mut() = args
-            .iter()
-            .map(|v| crate::vm::primitive::str_from_str(v))
-            .collect()
-    });
 }
 
 pub fn builtin_member(value: VmValue, name: &str) -> VmValue {

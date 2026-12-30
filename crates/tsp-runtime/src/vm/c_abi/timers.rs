@@ -8,3 +8,8 @@ pub unsafe extern "C" fn tsp_timers_builtin(
 ) -> VmValue {
     async_rt::timers_builtin(&cstr(nm), vals(a, n))
 }
+
+#[no_mangle]
+pub extern "C" fn tsp_step_timer_jobs() -> bool {
+    async_rt::try_step_timer_jobs()
+}

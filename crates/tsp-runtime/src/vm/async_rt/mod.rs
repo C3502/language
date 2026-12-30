@@ -5,6 +5,7 @@
 
 use crate::core::timer;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use super::abi::{VmObjKind, VmValue};
 use super::collections;
@@ -25,6 +26,22 @@ const REACTION_ADOPT: u8 = 6;
 const REACTION_FINALLY_FORWARD: u8 = 7;
 const REACTION_AWAIT: u8 = 8;
 static TIMER_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+type TimerStepHook = fn() -> bool;
+type PromiseFinishHooks = (fn(), fn() -> bool);
+static TIMER_STEP_HOOK: OnceLock<TimerStepHook> = OnceLock::new();
+static PROMISE_FINISH_HOOKS: OnceLock<PromiseFinishHooks> = OnceLock::new();
+
+pub fn register_timer_step_hook(hook: fn() -> bool) {
+    let _ = TIMER_STEP_HOOK.set(hook);
+}
+
+pub fn try_step_timer_jobs() -> bool {
+    TIMER_STEP_HOOK.get().is_some_and(|hook| hook())
+}
+
+pub fn register_promise_finish_hooks(drain: fn(), report: fn() -> bool) {
+    let _ = PROMISE_FINISH_HOOKS.set((drain, report));
+}
 
 pub const PROMISE_SETTLED_RESULT: u32 = super::stdlib::PROMISE_SETTLED_RESULT;
 pub const SETTLE_MODE: u32 = super::stdlib::SETTLE_MODE;
@@ -315,8 +332,10 @@ pub fn init_program(args: &[String]) {
 
 pub fn finish_program() -> i32 {
     loop {
-        drain_jobs();
-        if !step_timer_jobs() {
+        if let Some((drain, _)) = PROMISE_FINISH_HOOKS.get() {
+            drain();
+        }
+        if !try_step_timer_jobs() {
             break;
         }
     }
@@ -337,7 +356,11 @@ pub fn finish_program() -> i32 {
         );
         return 1;
     }
-    i32::from(report_rejections())
+    i32::from(
+        PROMISE_FINISH_HOOKS
+            .get()
+            .is_some_and(|(_, report)| report()),
+    )
 }
 
 mod abort;
