@@ -765,41 +765,45 @@ async function verifyModernLanguageFeatures(workspaceFolder) {
   }
   log(`selection range chain received: ${chain.length} nested ranges`)
 
-  const links = await waitForResult(
-    () => vscode.commands.executeCommand('vscode.executeLinkProvider', uri),
+  const relativeImportPosition = positionOfText(document, './modern-providers-dep.tsp')
+  const relativeDefinitions = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeDefinitionProvider',
+      uri,
+      relativeImportPosition,
+    ),
     result =>
-      Array.isArray(result)
-      && result.some(link =>
-        link.target
-        && path.basename(link.target.fsPath) === 'modern-providers-dep.tsp',
-      )
-      && result.some(link =>
-        link.target
-        && link.target.fsPath.endsWith(
-          path.join('stdlib', 'std', 'process.d.tsp'),
-        ),
+      definitionLocations(result).some(location =>
+        path.basename(location.uri.fsPath) === 'modern-providers-dep.tsp',
       ),
-    'document links for relative and stdlib imports',
+    'definition for relative import specifier',
   )
-  const relativeLink = links.find(link =>
-    link.target
-    && path.basename(link.target.fsPath) === 'modern-providers-dep.tsp',
-  )
-  assert.ok(relativeLink, 'Relative module link was not returned.')
   assert.ok(
-    document.getText(relativeLink.range).includes('./modern-providers-dep.tsp'),
-    'Relative link should cover the module specifier.',
+    definitionLocations(relativeDefinitions).some(location =>
+      path.basename(location.uri.fsPath) === 'modern-providers-dep.tsp',
+    ),
+    'Relative module definition was not returned.',
   )
-  const stdlibLink = links.find(link =>
-    link.target
-    && link.target.fsPath.endsWith(path.join('stdlib', 'std', 'process.d.tsp')),
+  const stdlibImportPosition = positionOfText(document, 'std/process')
+  const stdlibDefinitions = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeDefinitionProvider',
+      uri,
+      stdlibImportPosition,
+    ),
+    result =>
+      definitionLocations(result).some(location =>
+        location.uri.fsPath.endsWith(path.join('stdlib', 'std', 'process.d.tsp')),
+      ),
+    'definition for stdlib import specifier',
   )
-  assert.ok(stdlibLink, 'Standard library link was not returned.')
   assert.ok(
-    document.getText(stdlibLink.range).includes('std/process'),
-    'Standard library link should cover the module specifier.',
+    definitionLocations(stdlibDefinitions).some(location =>
+      location.uri.fsPath.endsWith(path.join('stdlib', 'std', 'process.d.tsp')),
+    ),
+    'Standard library module definition was not returned.',
   )
-  log('document links received: ./modern-providers-dep.tsp and std/process')
+  log('module specifier definitions received: ./modern-providers-dep.tsp and std/process')
 
   const shapeParameter = positionOfText(document, 'shape: Shape')
   const typeDefinitions = await waitForResult(
