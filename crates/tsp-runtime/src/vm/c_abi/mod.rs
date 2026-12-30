@@ -6,7 +6,9 @@
 #![allow(clippy::missing_safety_doc)]
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ffi::{c_char, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
 use super::abi::{
@@ -38,6 +40,23 @@ fn c_trap(message: &str) -> ! {
     std::process::exit(1)
 }
 
+/// Keep Rust panics inside the C ABI boundary and report traps through the
+/// runtime's existing pending-error protocol.
+pub(crate) fn c_abi_guard<T>(default: T, function: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(function)) {
+        Ok(value) => value,
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<error::TrapPayload>()
+                .map(|payload| payload.0.as_str())
+                .unwrap_or("panic in tsp-runtime C ABI");
+            let runtime_error = error::std_error_new("RuntimeError", message);
+            error::raise(runtime_error);
+            default
+        }
+    }
+}
+
 fn cstr(value: *const c_char) -> String {
     if value.is_null() {
         String::new()
@@ -55,16 +74,34 @@ fn vals(args: *const VmValue, count: u32) -> &'static [VmValue] {
     }
 }
 
+const TRANSIENT_CSTR_CAPACITY: usize = 256;
+
 thread_local! {
-    static TRANSIENT_CSTRS: RefCell<Vec<CString>> = const { RefCell::new(Vec::new()) };
+    static TRANSIENT_CSTRS: RefCell<VecDeque<CString>> = const { RefCell::new(VecDeque::new()) };
 }
 
 fn transient_cstr(text: Vec<u8>) -> *const c_char {
-    let value = CString::new(text).unwrap_or_default();
+    let value = CString::new(text).unwrap_or_else(|error| {
+        CString::new(
+            error
+                .into_vec()
+                .into_iter()
+                .take_while(|byte| *byte != 0)
+                .collect::<Vec<_>>(),
+        )
+        .expect("NUL bytes were removed")
+    });
     TRANSIENT_CSTRS.with(|pool| {
         let mut pool = pool.borrow_mut();
-        pool.push(value);
-        pool.last()
+        let capacity = pool.capacity();
+        if capacity < TRANSIENT_CSTR_CAPACITY {
+            pool.reserve(TRANSIENT_CSTR_CAPACITY - capacity);
+        }
+        if pool.len() == TRANSIENT_CSTR_CAPACITY {
+            pool.pop_front();
+        }
+        pool.push_back(value);
+        pool.back()
             .expect("transient C string was just pushed")
             .as_ptr()
     })
@@ -76,87 +113,87 @@ fn clear_transient_cstrs() {
 
 #[no_mangle]
 pub extern "C" fn tsp_iadd(a: VmValue, b: VmValue) -> VmValue {
-    primitive::iadd(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::iadd(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_isub(a: VmValue, b: VmValue) -> VmValue {
-    primitive::isub(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::isub(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_imul(a: VmValue, b: VmValue) -> VmValue {
-    primitive::imul(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::imul(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_idiv(a: VmValue, b: VmValue) -> VmValue {
-    primitive::idiv(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::idiv(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_irem(a: VmValue, b: VmValue) -> VmValue {
-    primitive::irem(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::irem(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_ipow(a: VmValue, b: VmValue) -> VmValue {
-    primitive::ipow(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::ipow(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_ineg(a: VmValue) -> VmValue {
-    primitive::ineg(a)
+    c_abi_guard(VmValue::undefined(), || primitive::ineg(a))
 }
 #[no_mangle]
 pub extern "C" fn tsp_bitand(a: VmValue, b: VmValue) -> VmValue {
-    primitive::bitand(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::bitand(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_bitor(a: VmValue, b: VmValue) -> VmValue {
-    primitive::bitor(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::bitor(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_bitxor(a: VmValue, b: VmValue) -> VmValue {
-    primitive::bitxor(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::bitxor(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_bitnot(a: VmValue) -> VmValue {
-    primitive::bitnot(a)
+    c_abi_guard(VmValue::undefined(), || primitive::bitnot(a))
 }
 #[no_mangle]
 pub extern "C" fn tsp_shl(a: VmValue, b: VmValue) -> VmValue {
-    primitive::shl(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::shl(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_shr(a: VmValue, b: VmValue) -> VmValue {
-    primitive::shr(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::shr(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_ushr(a: VmValue, b: VmValue) -> VmValue {
-    primitive::ushr(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::ushr(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_fadd(a: VmValue, b: VmValue) -> VmValue {
-    primitive::fadd(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::fadd(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_fsub(a: VmValue, b: VmValue) -> VmValue {
-    primitive::fsub(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::fsub(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_fmul(a: VmValue, b: VmValue) -> VmValue {
-    primitive::fmul(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::fmul(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_fdiv(a: VmValue, b: VmValue) -> VmValue {
-    primitive::fdiv(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::fdiv(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_frem(a: VmValue, b: VmValue) -> VmValue {
-    primitive::frem(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::frem(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_fpow(a: VmValue, b: VmValue) -> VmValue {
-    primitive::fpow(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::fpow(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_fneg(a: VmValue) -> VmValue {
-    primitive::fneg(a)
+    c_abi_guard(VmValue::undefined(), || primitive::fneg(a))
 }
 #[no_mangle]
 pub extern "C" fn tsp_truthy(a: VmValue) -> bool {
@@ -168,32 +205,40 @@ pub extern "C" fn tsp_eq(a: VmValue, b: VmValue) -> bool {
 }
 #[no_mangle]
 pub extern "C" fn tsp_lt(a: VmValue, b: VmValue) -> VmValue {
-    primitive::lt(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::lt(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_le(a: VmValue, b: VmValue) -> VmValue {
-    primitive::le(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::le(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_gt(a: VmValue, b: VmValue) -> VmValue {
-    primitive::gt(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::gt(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_ge(a: VmValue, b: VmValue) -> VmValue {
-    primitive::ge(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::ge(a, b))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn tsp_instanceof(v: VmValue, d: *const super::abi::VmTypeDesc) -> bool {
-    object::instanceof(v, &*d)
+    if d.is_null() {
+        return false;
+    }
+    c_abi_guard(false, || unsafe { object::instanceof(v, &*d) })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_checked_cast(v: VmValue, d: *const super::abi::VmTypeDesc) -> VmValue {
-    object::checked_cast(v, &*d)
+    if d.is_null() {
+        return VmValue::undefined();
+    }
+    c_abi_guard(VmValue::undefined(), || unsafe {
+        object::checked_cast(v, &*d)
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_to_string(a: VmValue) -> VmValue {
-    primitive::to_string(a)
+    c_abi_guard(VmValue::undefined(), || primitive::to_string(a))
 }
 #[no_mangle]
 pub extern "C" fn tsp_str_from_literal(p: *const c_char, n: usize) -> VmValue {
@@ -202,15 +247,15 @@ pub extern "C" fn tsp_str_from_literal(p: *const c_char, n: usize) -> VmValue {
     } else {
         unsafe { slice::from_raw_parts(p.cast::<u8>(), n) }
     };
-    primitive::str_from_bytes(bytes)
+    c_abi_guard(VmValue::undefined(), || primitive::str_from_bytes(bytes))
 }
 #[no_mangle]
 pub extern "C" fn tsp_str_from_cstr(p: *const c_char) -> VmValue {
-    primitive::str_from_str(&cstr(p))
+    c_abi_guard(VmValue::undefined(), || primitive::str_from_str(&cstr(p)))
 }
 #[no_mangle]
 pub extern "C" fn tsp_str_concat(a: VmValue, b: VmValue) -> VmValue {
-    primitive::str_concat(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::str_concat(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_str_eq(a: VmValue, b: VmValue) -> bool {
@@ -218,40 +263,53 @@ pub extern "C" fn tsp_str_eq(a: VmValue, b: VmValue) -> bool {
 }
 #[no_mangle]
 pub extern "C" fn tsp_str_cmp(a: VmValue, b: VmValue) -> i32 {
-    primitive::str_cmp(a, b)
+    c_abi_guard(0, || primitive::str_cmp(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_str_index(a: VmValue, b: VmValue) -> VmValue {
-    primitive::str_index(a, b)
+    c_abi_guard(VmValue::undefined(), || primitive::str_index(a, b))
 }
 #[no_mangle]
 pub extern "C" fn tsp_str_slice_units(a: VmValue, s: i64, e: i64) -> VmValue {
-    primitive::str_slice_units(a, s, e)
+    c_abi_guard(VmValue::undefined(), || primitive::str_slice_units(a, s, e))
 }
 #[no_mangle]
 pub extern "C" fn tsp_str_code_point_count(a: VmValue) -> usize {
-    primitive::str_code_point_count(a)
+    c_abi_guard(0, || primitive::str_code_point_count(a))
 }
 #[no_mangle]
 pub extern "C" fn tsp_str_char_code_at(a: VmValue, i: i64) -> bool {
-    primitive::str_char_code_at(a, i).is_some()
+    c_abi_guard(false, || primitive::str_char_code_at(a, i).is_some())
 }
 #[no_mangle]
 pub extern "C" fn tsp_value_to_cstr(a: VmValue) -> *const c_char {
-    transient_cstr(primitive::value_to_string(a))
+    c_abi_guard(std::ptr::null(), || {
+        transient_cstr(primitive::value_to_string(a))
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn tsp_register_class_meta(meta: *const VmClassMeta) -> u32 {
-    object::register_class_meta(&*meta)
+    if meta.is_null() {
+        return 0;
+    }
+    c_abi_guard(0, || unsafe { object::register_class_meta(&*meta) })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_obj_new(meta: *const VmClassMeta) -> VmValue {
-    object::obj_new(&*meta)
+    if meta.is_null() {
+        return VmValue::undefined();
+    }
+    c_abi_guard(VmValue::undefined(), || unsafe { object::obj_new(&*meta) })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_class_new(meta: *const VmClassMeta) -> VmValue {
-    object::class_new(&*meta)
+    if meta.is_null() {
+        return VmValue::undefined();
+    }
+    c_abi_guard(VmValue::undefined(), || unsafe {
+        object::class_new(&*meta)
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_obj_type_id(value: VmValue) -> u32 {
@@ -262,31 +320,33 @@ pub extern "C" fn tsp_obj_type_id(value: VmValue) -> u32 {
 }
 #[no_mangle]
 pub extern "C" fn tsp_is_obj_kind(value: VmValue, kind: u32) -> bool {
-    VmObjKind::from_u32(kind).is_some_and(|kind| primitive::is_obj_kind(value, kind))
+    VmObjKind::try_from(kind).is_ok_and(|kind| primitive::is_obj_kind(value, kind))
 }
 #[no_mangle]
 pub extern "C" fn tsp_box_new(v: VmValue) -> VmValue {
-    object::box_new(v)
+    c_abi_guard(VmValue::undefined(), || object::box_new(v))
 }
 #[no_mangle]
 pub extern "C" fn tsp_box_get(v: VmValue) -> VmValue {
-    object::box_get(v)
+    c_abi_guard(VmValue::undefined(), || object::box_get(v))
 }
 #[no_mangle]
 pub extern "C" fn tsp_box_set(v: VmValue, n: VmValue) {
-    object::box_set(v, n)
+    c_abi_guard((), || object::box_set(v, n))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_closure_new(f: VmFn, n: u32, caps: *const VmValue) -> VmValue {
-    object::closure_new(f, vals(caps, n))
+    c_abi_guard(VmValue::undefined(), || {
+        object::closure_new(f, vals(caps, n))
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_closure_capture(v: VmValue, i: u32) -> VmValue {
-    object::closure_capture(v, i)
+    c_abi_guard(VmValue::undefined(), || object::closure_capture(v, i))
 }
 #[no_mangle]
 pub extern "C" fn tsp_call_value(v: VmValue, n: u32, a: *const VmValue) -> VmValue {
-    object::call_value(v, vals(a, n))
+    c_abi_guard(VmValue::undefined(), || object::call_value(v, vals(a, n)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_call_method(
@@ -295,7 +355,9 @@ pub unsafe extern "C" fn tsp_call_method(
     n: u32,
     a: *const VmValue,
 ) -> VmValue {
-    object::call_method(v, &cstr(name), vals(a, n))
+    c_abi_guard(VmValue::undefined(), || {
+        object::call_method(v, &cstr(name), vals(a, n))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_call_super_method(
@@ -305,15 +367,20 @@ pub unsafe extern "C" fn tsp_call_super_method(
     n: u32,
     a: *const VmValue,
 ) -> VmValue {
-    object::call_super_method(v, &*meta, &cstr(name), vals(a, n))
+    if meta.is_null() {
+        return VmValue::undefined();
+    }
+    c_abi_guard(VmValue::undefined(), || unsafe {
+        object::call_super_method(v, &*meta, &cstr(name), vals(a, n))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_member_get(v: VmValue, n: *const c_char) -> VmValue {
-    object::member_get(v, &cstr(n))
+    c_abi_guard(VmValue::undefined(), || object::member_get(v, &cstr(n)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_member_set(v: VmValue, n: *const c_char, x: VmValue) {
-    object::member_set(v, &cstr(n), x)
+    c_abi_guard((), || object::member_set(v, &cstr(n), x))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_member_get_super(
@@ -321,7 +388,12 @@ pub unsafe extern "C" fn tsp_member_get_super(
     m: *const VmClassMeta,
     n: *const c_char,
 ) -> VmValue {
-    object::member_get_super(v, &*m, &cstr(n))
+    if m.is_null() {
+        return VmValue::undefined();
+    }
+    c_abi_guard(VmValue::undefined(), || unsafe {
+        object::member_get_super(v, &*m, &cstr(n))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_member_set_super(
@@ -330,7 +402,12 @@ pub unsafe extern "C" fn tsp_member_set_super(
     n: *const c_char,
     x: VmValue,
 ) {
-    object::member_set_super(v, &*m, &cstr(n), x)
+    if m.is_null() {
+        return;
+    }
+    c_abi_guard((), || unsafe {
+        object::member_set_super(v, &*m, &cstr(n), x)
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_get_method_group(
@@ -346,7 +423,9 @@ pub unsafe extern "C" fn tsp_get_method_group(
     };
     let owned: Vec<String> = names.iter().map(|p| cstr(*p)).collect();
     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-    object::method_group(v, if m.is_null() { None } else { Some(&*m) }, &refs)
+    c_abi_guard(VmValue::undefined(), || unsafe {
+        object::method_group(v, if m.is_null() { None } else { Some(&*m) }, &refs)
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_get_static_method_group(
@@ -362,15 +441,17 @@ pub unsafe extern "C" fn tsp_get_static_method_group(
     };
     let owned: Vec<String> = names.iter().map(|p| cstr(*p)).collect();
     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-    object::static_method_group(v, if m.is_null() { None } else { Some(&*m) }, &refs)
+    c_abi_guard(VmValue::undefined(), || unsafe {
+        object::static_method_group(v, if m.is_null() { None } else { Some(&*m) }, &refs)
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_index_get(v: VmValue, i: VmValue) -> VmValue {
-    object::index_get(v, i)
+    c_abi_guard(VmValue::undefined(), || object::index_get(v, i))
 }
 #[no_mangle]
 pub extern "C" fn tsp_index_set(v: VmValue, i: VmValue, x: VmValue) {
-    object::index_set(v, i, x)
+    c_abi_guard((), || object::index_set(v, i, x))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_enum_new(
@@ -379,27 +460,32 @@ pub unsafe extern "C" fn tsp_enum_new(
     n: u32,
     p: *const VmValue,
 ) -> VmValue {
-    object::enum_new(&*m, variant, vals(p, n))
+    if m.is_null() {
+        return VmValue::undefined();
+    }
+    c_abi_guard(VmValue::undefined(), || unsafe {
+        object::enum_new(&*m, variant, vals(p, n))
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_enum_tag(v: VmValue) -> VmValue {
-    object::enum_tag(v)
+    c_abi_guard(VmValue::undefined(), || object::enum_tag(v))
 }
 #[no_mangle]
 pub extern "C" fn tsp_enum_field(v: VmValue, i: u32) -> VmValue {
-    object::enum_field(v, i)
+    c_abi_guard(VmValue::undefined(), || object::enum_field(v, i))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_array_new(n: u32, p: *const VmValue) -> VmValue {
-    object::array_new(vals(p, n))
+    c_abi_guard(VmValue::undefined(), || object::array_new(vals(p, n)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_tuple_new(n: u32, p: *const VmValue, ro: bool) -> VmValue {
-    object::tuple_new(vals(p, n), ro)
+    c_abi_guard(VmValue::undefined(), || object::tuple_new(vals(p, n), ro))
 }
 #[no_mangle]
 pub extern "C" fn tsp_for_in_keys(v: VmValue) -> VmValue {
-    collections::for_in_keys(v)
+    c_abi_guard(VmValue::undefined(), || collections::for_in_keys(v))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_call_collection_method(
@@ -408,36 +494,42 @@ pub unsafe extern "C" fn tsp_call_collection_method(
     argc: u32,
     a: *mut VmValue,
 ) -> VmValue {
-    collections::call_collection_method(v, &cstr(n), vals(a, argc))
+    c_abi_guard(VmValue::undefined(), || {
+        collections::call_collection_method(v, &cstr(n), vals(a, argc))
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_map_new(n: u32, a: *const VmValue) -> VmValue {
-    collections::map_new(vals(a, n))
+    c_abi_guard(VmValue::undefined(), || collections::map_new(vals(a, n)))
 }
 #[no_mangle]
 pub extern "C" fn tsp_set_new(n: u32, a: *const VmValue) -> VmValue {
-    collections::set_new(vals(a, n))
+    c_abi_guard(VmValue::undefined(), || collections::set_new(vals(a, n)))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn tsp_std_builtin(name: *const c_char, call: CCallback) -> VmValue {
-    object::builtin_new_c(&cstr(name), call)
+    c_abi_guard(VmValue::undefined(), || {
+        object::builtin_new_c(&cstr(name), call)
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_builtin_member(v: VmValue, n: *const c_char) -> VmValue {
-    stdlib::builtin_member(v, &cstr(n))
+    c_abi_guard(VmValue::undefined(), || stdlib::builtin_member(v, &cstr(n)))
 }
 #[no_mangle]
 pub extern "C" fn tsp_console_info(n: u32, a: *const VmValue) -> VmValue {
-    stdlib::console_info(vals(a, n))
+    c_abi_guard(VmValue::undefined(), || stdlib::console_info(vals(a, n)))
 }
 #[no_mangle]
 pub extern "C" fn tsp_console_error(n: u32, a: *const VmValue) -> VmValue {
-    stdlib::console_error(vals(a, n))
+    c_abi_guard(VmValue::undefined(), || stdlib::console_error(vals(a, n)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_console_call(nm: *const c_char, n: u32, a: *const VmValue) -> VmValue {
-    stdlib::console_call(&cstr(nm), vals(a, n))
+    c_abi_guard(VmValue::undefined(), || {
+        stdlib::console_call(&cstr(nm), vals(a, n))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_collections_builtin(
@@ -445,7 +537,9 @@ pub unsafe extern "C" fn tsp_collections_builtin(
     n: u32,
     a: *const VmValue,
 ) -> VmValue {
-    collections::collections_builtin(&cstr(nm), vals(a, n))
+    c_abi_guard(VmValue::undefined(), || {
+        collections::collections_builtin(&cstr(nm), vals(a, n))
+    })
 }
 
 #[no_mangle]
@@ -454,7 +548,9 @@ pub extern "C" fn tsp_raise(v: VmValue) {
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_std_error_new(name: *const c_char, message: *const c_char) -> VmValue {
-    error::std_error_new(&cstr(name), &cstr(message))
+    c_abi_guard(VmValue::undefined(), || {
+        error::std_error_new(&cstr(name), &cstr(message))
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_error_pending() -> bool {
@@ -466,27 +562,27 @@ pub extern "C" fn tsp_try_take() -> VmResult {
 }
 #[no_mangle]
 pub extern "C" fn tsp_await(v: VmValue) -> VmValue {
-    async_rt::await_value(v)
+    c_abi_guard(VmValue::undefined(), || async_rt::await_value(v))
 }
 #[no_mangle]
 pub extern "C" fn tsp_async_return(v: VmValue) -> VmValue {
-    async_rt::async_return(v)
+    c_abi_guard(VmValue::undefined(), || async_rt::async_return(v))
 }
 #[no_mangle]
 pub extern "C" fn tsp_promise_resolved(v: VmValue) -> VmValue {
-    async_rt::promise_resolved(v)
+    c_abi_guard(VmValue::undefined(), || async_rt::promise_resolved(v))
 }
 #[no_mangle]
 pub extern "C" fn tsp_promise_rejected(v: VmValue) -> VmValue {
-    async_rt::promise_rejected(v)
+    c_abi_guard(VmValue::undefined(), || async_rt::promise_rejected(v))
 }
 #[no_mangle]
 pub extern "C" fn tsp_promise_pending() -> VmValue {
-    async_rt::promise_new()
+    c_abi_guard(VmValue::undefined(), async_rt::promise_new)
 }
 #[no_mangle]
 pub extern "C" fn tsp_drain_microtasks() {
-    async_rt::drain_jobs()
+    c_abi_guard((), async_rt::drain_jobs)
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_generator_new(
@@ -494,19 +590,23 @@ pub unsafe extern "C" fn tsp_generator_new(
     slots: u32,
     self_val: VmValue,
 ) -> VmValue {
-    async_rt::generator_new(GeneratorStep::C(step), slots as usize, self_val)
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::generator_new(GeneratorStep::C(step), slots as usize, self_val)
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_generator_next(v: VmValue) -> VmValue {
-    async_rt::generator_next(v)
+    c_abi_guard(VmValue::undefined(), || async_rt::generator_next(v))
 }
 #[no_mangle]
 pub extern "C" fn tsp_generator_dispose(v: VmValue) -> VmValue {
-    async_rt::generator_dispose(v)
+    c_abi_guard(VmValue::undefined(), || async_rt::generator_dispose(v))
 }
 #[no_mangle]
 pub extern "C" fn tsp_generator_iterator(v: VmValue) -> VmValue {
-    async_rt::generator_member_get(v, "iterator")
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::generator_member_get(v, "iterator")
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_generator_set_slot(v: VmValue, i: u32, x: VmValue) {
@@ -539,14 +639,30 @@ pub unsafe extern "C" fn tsp_gc_push_roots(
     slots: *mut VmValue,
     count: usize,
 ) {
+    if frame.is_null() {
+        return;
+    }
+    if count == 0 {
+        super::push_roots(&mut *frame, &mut []);
+        return;
+    }
+    if slots.is_null() {
+        return;
+    }
     super::push_roots(&mut *frame, slice::from_raw_parts_mut(slots, count));
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_gc_pop_roots(frame: *mut VmRootFrame) {
+    if frame.is_null() {
+        return;
+    }
     super::pop_roots(&mut *frame);
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_gc_add_root(slots: *mut VmValue, count: usize) {
+    if count == 0 || slots.is_null() {
+        return;
+    }
     with_runtime(|r| r.heap.external_roots.push((slots, count)));
 }
 #[no_mangle]
@@ -564,9 +680,11 @@ pub unsafe extern "C" fn tsp_init_program(argc: i32, argv: *const *const c_char)
 }
 #[no_mangle]
 pub extern "C" fn tsp_finish_program() -> i32 {
-    let status = async_rt::finish_program();
-    clear_transient_cstrs();
-    status
+    c_abi_guard(-1, || {
+        let status = async_rt::finish_program();
+        clear_transient_cstrs();
+        status
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_static_set(type_id: u32, index: u32, value: VmValue) {

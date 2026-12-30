@@ -7,24 +7,51 @@ use super::helpers::*;
 use super::*;
 use tsp_ir::ir::DispatchType;
 
+fn initializer_signal(error: &EvalError) -> Signal {
+    Signal::Error(error.clone())
+}
+
 impl Evaluator<'_> {
     // ------------------------------------------------------------------
     // Classes, instances, and methods
     // ------------------------------------------------------------------
 
     pub(super) fn ensure_class_static(&mut self, class: ClassId) -> EvalResult<()> {
-        if !self.initialized_classes.insert(class) {
+        if self.initialized_classes.contains(&class) {
             return Ok(());
+        }
+        if let Some(error) = self.failed_classes.get(&class) {
+            return Err(initializer_signal(error));
+        }
+        if !self.initializing_classes.insert(class) {
+            return Err(Signal::Error(EvalError::Trap(format!(
+                "cyclic initialization of class {}",
+                class.0
+            ))));
         }
         let program = self.program;
         let Some(core) = program.class(class) else {
+            self.initializing_classes.remove(&class);
             return Ok(());
         };
-        let this = RuntimeValue::class_ref(class);
-        let mut frame = Frame::new(this);
-        for block in &core.static_blocks {
-            self.exec_stmts(&mut frame, block)?;
+        if let Some(base) = core.base {
+            self.ensure_class_static(base)?;
         }
+        let this = self.class_ref(class);
+        let mut frame = Frame::new(this);
+        let result: EvalResult<()> = (|| {
+            for block in &core.static_blocks {
+                self.exec_stmts(&mut frame, block)?;
+            }
+            Ok(())
+        })();
+        self.initializing_classes.remove(&class);
+        if let Err(signal) = result {
+            self.failed_classes
+                .insert(class, signal_error(signal.clone()));
+            return Err(signal);
+        }
+        self.initialized_classes.insert(class);
         Ok(())
     }
 
@@ -324,33 +351,46 @@ impl Evaluator<'_> {
         ))))
     }
 
-    pub(super) fn static_field(&mut self, class: ClassId, name: &str) -> Option<RuntimeValue> {
-        let program = self.program;
-        let core = program.class(class)?;
-        let field = core
-            .fields
-            .iter()
-            .find(|field| field.is_static && field.name == name)?;
-        let holder = RuntimeValue::class_ref(class);
-        if let RuntimeValue::Object(handle) = &holder {
-            if let InternalState::ClassRef { statics } = &handle.borrow().internal {
-                if let Some(value) = statics.get(name) {
-                    return Some(value.clone());
+    pub(super) fn static_field(
+        &mut self,
+        class: ClassId,
+        name: &str,
+    ) -> EvalResult<Option<RuntimeValue>> {
+        let mut current = Some(class);
+        while let Some(id) = current {
+            self.ensure_class_static(id)?;
+            let Some(core) = self.program.class(id) else {
+                break;
+            };
+            if let Some(field) = core
+                .fields
+                .iter()
+                .find(|field| field.is_static && field.name == name)
+            {
+                let holder = self.class_ref(id);
+                if let RuntimeValue::Object(handle) = &holder {
+                    if let InternalState::ClassRef { statics } = &handle.borrow().internal {
+                        if let Some(value) = statics.get(name) {
+                            return Ok(Some(value.clone()));
+                        }
+                    }
                 }
+                let value = if let Some(default) = &field.default {
+                    let mut frame = Frame::new(holder.clone());
+                    self.eval_expr(&mut frame, default)?
+                } else {
+                    RuntimeValue::Undefined
+                };
+                if let RuntimeValue::Object(handle) = &holder {
+                    if let InternalState::ClassRef { statics } = &mut handle.borrow_mut().internal {
+                        statics.insert(name.to_string(), value.clone());
+                    }
+                }
+                return Ok(Some(value));
             }
+            current = core.base;
         }
-        let value = if let Some(default) = &field.default {
-            let mut frame = Frame::new(holder.clone());
-            self.eval_expr(&mut frame, default).ok()?
-        } else {
-            RuntimeValue::Undefined
-        };
-        if let RuntimeValue::Object(handle) = &holder {
-            if let InternalState::ClassRef { statics } = &mut handle.borrow_mut().internal {
-                statics.insert(name.to_string(), value.clone());
-            }
-        }
-        Some(value)
+        Ok(None)
     }
 
     pub(super) fn super_value(&self, this: &RuntimeValue, owner: Option<ClassId>) -> RuntimeValue {

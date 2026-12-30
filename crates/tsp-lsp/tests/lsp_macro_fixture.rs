@@ -1,6 +1,6 @@
 //! Synthetic fixture tests for user macros, annotations, and generic enums.
 //!
-//! These cover language-server behaviour that `examples/hello.tsp` does not
+//! These cover language-server behaviour that `tools/fixtures/showcase.tsp` does not
 //! exercise directly: `macro withSeed`, `annotation Marker`, `enum Maybe<T>`,
 //! and `Maybe.Some` member access.
 

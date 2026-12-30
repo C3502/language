@@ -82,6 +82,11 @@ impl<'a> TypeChecker<'a> {
         match &expr.kind {
             ExprKind::Paren(inner) => self.mark_initialized(inner),
             ExprKind::Ident(ident) => self.set_local_initialized(&ident.name, true),
+            ExprKind::Array(elements) => {
+                for element in elements.iter().flatten() {
+                    self.mark_initialized(&element.expr);
+                }
+            }
             _ => {}
         }
     }
@@ -134,9 +139,17 @@ impl<'a> TypeChecker<'a> {
             ExprKind::Member {
                 object,
                 property,
-                optional: _,
+                optional,
             } => {
                 let object_ty = self.synth_expr(object);
+                if *optional {
+                    self.error(
+                        "E3046",
+                        "optional-chain member access is not writable",
+                        expr.span,
+                    );
+                    return Lvalue::new(TypeId::ERROR, false);
+                }
                 if object_ty == TypeId::ERROR || object_ty == TypeId::UNKNOWN {
                     self.record_expr(expr, object_ty);
                     return Lvalue::new(object_ty, false);
@@ -223,8 +236,21 @@ impl<'a> TypeChecker<'a> {
                     mutable: found.sig.write_ty.is_some() || readonly_constructor_write,
                 }
             }
-            ExprKind::Index { object, index, .. } => {
+            ExprKind::Index {
+                object,
+                index,
+                optional,
+            } => {
                 let object_ty = self.synth_expr(object);
+                if *optional {
+                    self.synth_expr(index);
+                    self.error(
+                        "E3046",
+                        "optional-chain index access is not writable",
+                        expr.span,
+                    );
+                    return Lvalue::new(TypeId::ERROR, false);
+                }
                 if object_ty == TypeId::ERROR || object_ty == TypeId::UNKNOWN {
                     self.synth_expr(index);
                     self.record_expr(expr, object_ty);
@@ -311,6 +337,34 @@ impl<'a> TypeChecker<'a> {
                         Lvalue::new(ty, writable)
                     }
                 }
+            }
+            ExprKind::Array(elements) => {
+                let mut element_types = Vec::new();
+                for element in elements.iter().flatten() {
+                    let lvalue = self.check_lvalue_access(&element.expr, needs_read);
+                    if !lvalue.mutable && lvalue.ty != TypeId::ERROR {
+                        let display = self.display(lvalue.ty);
+                        self.error(
+                            "E3046",
+                            format!("cannot assign to immutable value of type `{display}`"),
+                            element.expr.span,
+                        );
+                    }
+                    let element_ty = if element.is_spread {
+                        self.arena().array_element(lvalue.ty).unwrap_or(lvalue.ty)
+                    } else {
+                        lvalue.ty
+                    };
+                    element_types.push(element_ty);
+                }
+                let element_ty = if element_types.is_empty() {
+                    TypeId::UNKNOWN
+                } else {
+                    self.arena_mut().union(&element_types)
+                };
+                let ty = self.arena_mut().array(element_ty, false);
+                self.record_expr(expr, ty);
+                Lvalue::new(ty, true)
             }
             _ => {
                 let ty = self.synth_expr(expr);

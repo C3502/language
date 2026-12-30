@@ -20,12 +20,12 @@ pub(super) fn entry(module: &str, name: &str) -> &'static str {
     }
 }
 
-pub(super) fn call(module: &str, name: &str, count: usize, args: &str) -> String {
+pub(super) fn call(module: &str, name: &str, count: &str, args: &str) -> String {
     match name {
-        "Console.info" | "Console.log" => format!("tsp_console_info({count}u, {args})"),
-        "Console.warn" | "Console.error" => format!("tsp_console_error({count}u, {args})"),
+        "Console.info" | "Console.log" => format!("tsp_console_info({count}, {args})"),
+        "Console.warn" | "Console.error" => format!("tsp_console_error({count}, {args})"),
         _ => format!(
-            "{}({}, {count}u, {args})",
+            "{}({}, {count}, {args})",
             entry(module, name),
             c_string_literal(name)
         ),

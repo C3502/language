@@ -375,14 +375,23 @@ impl<'a> TypeChecker<'a> {
             };
         }
         let owner_args = self.owner_args_for_receiver(receiver_ty, found.owner);
+        let this_receiver = if is_super_member {
+            self.classes
+                .last()
+                .map(|context| context.this_type)
+                .unwrap_or(receiver_ty)
+        } else {
+            receiver_ty
+        };
         let candidates = self.collect_method_candidates(
             found.owner,
             owner_args,
             receiver_ty,
+            this_receiver,
             &property.name,
             static_access,
         );
-        let read_ty = found.sig.read_ty.unwrap_or(TypeId::ERROR);
+        let read_ty = self.replace_this(found.sig.read_ty.unwrap_or(TypeId::ERROR), this_receiver);
         let callee_ty = if optional_result {
             self.arena_mut().optional(read_ty)
         } else {
@@ -426,6 +435,7 @@ impl<'a> TypeChecker<'a> {
         let candidates = self.collect_method_candidates(
             found.owner,
             owner_args,
+            static_receiver,
             static_receiver,
             &property.name,
             true,

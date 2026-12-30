@@ -221,6 +221,14 @@ impl VmObjKind {
     }
 }
 
+impl TryFrom<u32> for VmObjKind {
+    type Error = ();
+
+    fn try_from(value: u32) -> Result<Self, ()> {
+        Self::from_u32(value).ok_or(())
+    }
+}
+
 /// C-callable generated function signature.
 pub type VmFn =
     extern "C" fn(self_val: VmValue, closure: VmValue, argc: u32, args: *const VmValue) -> VmValue;
@@ -540,7 +548,7 @@ pub(crate) mod boundary {
         mut visit: impl FnMut(VmValue),
     ) {
         for &(slots, count) in roots {
-            if !slots.is_null() {
+            if count != 0 && !slots.is_null() {
                 // SAFETY: external roots are registered by the C ABI with a
                 // live pointer and count, and are only read during GC.
                 let values = unsafe { slice::from_raw_parts(slots, count) };

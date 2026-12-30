@@ -469,6 +469,19 @@ impl Parser<'_> {
         }
     }
 
+    fn reject_invalid_loop_target(&mut self, target: &ForTarget, kind: &'static str) {
+        if let ForTarget::Expr(expr) = target {
+            if !super::expr::is_valid_assignment_target(expr) {
+                self.error(
+                    expr.span,
+                    format!(
+                        "invalid `for...{kind}` target; expected an identifier, member access, or index access"
+                    ),
+                );
+            }
+        }
+    }
+
     fn parse_for_statement(
         &mut self,
         label: Option<Ident>,
@@ -496,6 +509,7 @@ impl Parser<'_> {
 
         if let Some(target) = first {
             if self.at_keyword(Keyword::In) {
+                self.reject_invalid_loop_target(&target, "in");
                 self.bump();
                 self.reject_loop_initializer(
                     &target,
@@ -537,6 +551,7 @@ impl Parser<'_> {
                 };
             }
             if self.at_keyword(Keyword::Of) {
+                self.reject_invalid_loop_target(&target, "of");
                 self.bump();
                 self.reject_loop_initializer(
                     &target,

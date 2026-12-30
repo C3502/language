@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use serde_json::{json, Value};
+use tsp_sema::package::ExportEntry;
 
 use super::{matches_prefix, with_text_edit};
 use crate::position::LineIndex;
@@ -22,6 +23,12 @@ pub(super) fn module_specifier_completions(
     let prefix_lower = prefix.to_lowercase();
     let mut seen = HashSet::new();
     let mut items = Vec::new();
+    if prefix.starts_with('#') {
+        private_import_completions(workspace, path, &prefix_lower, range, &mut seen, &mut items);
+    }
+    if prefix.starts_with('@') {
+        package_import_completions(workspace, path, &prefix_lower, range, &mut seen, &mut items);
+    }
     for &specifier in tsp_sema::stdlib::all_std_specifiers() {
         if matches_prefix(specifier, &prefix_lower) && seen.insert(specifier.to_string()) {
             items.push(with_text_edit(
@@ -51,9 +58,152 @@ pub(super) fn module_specifier_completions(
     Some(items)
 }
 
+fn private_import_completions(
+    workspace: &Workspace,
+    path: &str,
+    prefix_lower: &str,
+    range: crate::position::Range,
+    seen: &mut HashSet<String>,
+    items: &mut Vec<Value>,
+) {
+    let Some((_, manifest)) = workspace.package_context_for_path(path) else {
+        return;
+    };
+    for alias in manifest.imports.keys() {
+        let insertion = alias
+            .find('*')
+            .map_or(alias.as_str(), |index| &alias[..index]);
+        push_module_completion(
+            items,
+            seen,
+            alias,
+            insertion,
+            "private import alias",
+            prefix_lower,
+            range,
+        );
+    }
+}
+
+fn package_import_completions(
+    workspace: &Workspace,
+    path: &str,
+    prefix_lower: &str,
+    range: crate::position::Range,
+    seen: &mut HashSet<String>,
+    items: &mut Vec<Value>,
+) {
+    let graph = workspace.package_graph_for_path(path);
+    let Some(current) = graph.package_for_path(path) else {
+        return;
+    };
+
+    if let Some(name) = current.manifest.name.as_deref() {
+        if !current.manifest.exports.is_empty() {
+            push_package_exports(
+                items,
+                seen,
+                name,
+                &current.manifest.exports,
+                "package self-reference",
+                prefix_lower,
+                range,
+            );
+        }
+    }
+
+    for name in current
+        .manifest
+        .dependencies
+        .keys()
+        .chain(current.manifest.dev_dependencies.keys())
+    {
+        push_module_completion(
+            items,
+            seen,
+            name,
+            name,
+            "declared dependency",
+            prefix_lower,
+            range,
+        );
+        let target = graph
+            .dependency_root(&current.root, name)
+            .and_then(|root| graph.packages.get(root));
+        if let Some(target) = target {
+            if !target.manifest.exports.is_empty() {
+                push_package_exports(
+                    items,
+                    seen,
+                    name,
+                    &target.manifest.exports,
+                    "declared dependency export",
+                    prefix_lower,
+                    range,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_package_exports(
+    items: &mut Vec<Value>,
+    seen: &mut HashSet<String>,
+    package: &str,
+    exports: &std::collections::BTreeMap<String, ExportEntry>,
+    detail: &str,
+    prefix_lower: &str,
+    range: crate::position::Range,
+) {
+    for key in exports.keys() {
+        let specifier = if key == "." {
+            package.to_string()
+        } else if let Some(subpath) = key.strip_prefix("./") {
+            let concrete_prefix = subpath.split('*').next().unwrap_or(subpath);
+            format!("{package}/{concrete_prefix}")
+        } else {
+            continue;
+        };
+        push_module_completion(
+            items,
+            seen,
+            &specifier,
+            &specifier,
+            detail,
+            prefix_lower,
+            range,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_module_completion(
+    items: &mut Vec<Value>,
+    seen: &mut HashSet<String>,
+    label: &str,
+    insertion: &str,
+    detail: &str,
+    prefix_lower: &str,
+    range: crate::position::Range,
+) {
+    if !matches_prefix(insertion, prefix_lower) && !matches_prefix(label, prefix_lower) {
+        return;
+    }
+    if !seen.insert(insertion.to_string()) {
+        return;
+    }
+    let item = json!({
+        "label": label,
+        "kind": 17,
+        "detail": detail,
+    });
+    items.push(with_text_edit(item, insertion, range));
+}
+
 /// Detects a module specifier string following `from` and returns the string
 /// content range plus the typed prefix before the cursor.
-fn module_specifier_at(text: &str, offset: u32) -> Option<(usize, usize, &str)> {
+pub(super) fn module_specifier_at(text: &str, offset: u32) -> Option<(usize, usize, &str)> {
     let bytes = text.as_bytes();
     let cursor = (offset as usize).min(bytes.len());
     if !text.is_char_boundary(cursor) {

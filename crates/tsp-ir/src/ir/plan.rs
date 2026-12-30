@@ -403,6 +403,9 @@ fn module_init_order(program: &CoreProgram) -> Vec<usize> {
         let module = &program.modules[index];
         if !module.is_stdlib {
             for import in &module.imports {
+                if import.is_type_only {
+                    continue;
+                }
                 let Some(dependency) = &import.module else {
                     continue;
                 };
@@ -426,9 +429,6 @@ fn module_init_order(program: &CoreProgram) -> Vec<usize> {
         .position(|module| module.id == program.entry)
     {
         visit(program, entry, &mut visited, &mut ordered);
-    }
-    for index in 0..program.modules.len() {
-        visit(program, index, &mut visited, &mut ordered);
     }
     ordered
 }
@@ -478,6 +478,7 @@ fn stmt_start(stmt: &CoreStmt) -> Option<u32> {
         .flatten()
         .min(),
         CoreStmt::Return(value) => value.as_ref().map(|expr| expr.span.start),
+        CoreStmt::Throw(value) => Some(value.span.start),
         CoreStmt::Trap { span, .. } => Some(span.start),
     }
 }
@@ -705,6 +706,7 @@ fn visit_stmt(stmt: &CoreStmt, visitor: &mut dyn FactVisitor) {
                 visit_expr(value, visitor);
             }
         }
+        CoreStmt::Throw(value) => visit_expr(value, visitor),
         CoreStmt::Trap { .. } => {}
     }
 }
@@ -730,6 +732,7 @@ fn visit_expr(expr: &CoreExpr, visitor: &mut dyn FactVisitor) {
                 visit_expr(arg, visitor);
             }
         }
+        CoreExprKind::Spread { value, .. } => visit_expr(value, visitor),
         CoreExprKind::CallMethod { object, args, .. } => {
             visit_expr(object, visitor);
             for arg in args {
@@ -817,6 +820,7 @@ fn visit_reachable_expr(expr: &CoreExpr, visit: &mut dyn FnMut(&CoreExpr)) {
                 visit_reachable_expr(arg, visit);
             }
         }
+        CoreExprKind::Spread { value, .. } => visit_reachable_expr(value, visit),
         CoreExprKind::CallMethod { object, args, .. } => {
             visit_reachable_expr(object, visit);
             for arg in args {
@@ -932,6 +936,7 @@ fn visit_reachable_stmts(stmts: &[CoreStmt], visit: &mut dyn FnMut(&CoreExpr)) {
                     visit_reachable_expr(value, visit);
                 }
             }
+            CoreStmt::Throw(value) => visit_reachable_expr(value, visit),
             CoreStmt::Trap { .. } => {}
         }
     }
@@ -1055,6 +1060,7 @@ impl AssignmentScan<'_> {
                     self.expr(value, aliases);
                 }
             }
+            CoreStmt::Throw(value) => self.expr(value, aliases),
             CoreStmt::Trap { .. } => {}
         }
     }
@@ -1080,6 +1086,7 @@ impl AssignmentScan<'_> {
                     self.expr(arg, aliases);
                 }
             }
+            CoreExprKind::Spread { value, .. } => self.expr(value, aliases),
             CoreExprKind::CallMethod { object, args, .. } => {
                 self.expr(object, aliases);
                 for arg in args {

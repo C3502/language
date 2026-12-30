@@ -300,6 +300,59 @@ pub fn call_collection_method(receiver: VmValue, method: &str, args: &[VmValue])
 pub fn collections_builtin(name: &str, args: &[VmValue]) -> VmValue {
     match name {
         "Map" | "Map.constructor" => map_new(args),
+        "Map.groupBy" => {
+            let items = args.first().copied().unwrap_or_else(VmValue::undefined);
+            let callback = args
+                .get(1)
+                .copied()
+                .unwrap_or_else(|| trap("Map.groupBy expects a callback"));
+            let result = map_new(&[]);
+            let mut roots = RootGuard::new_many(&[
+                items,
+                callback,
+                VmValue::undefined(),
+                result,
+                VmValue::undefined(),
+                VmValue::undefined(),
+            ]);
+            let source = iterable_to_array(items);
+            if error_pending() {
+                return VmValue::undefined();
+            }
+            roots.set(2, source);
+            let source = roots.get(2).unwrap_or(source);
+            let result = roots.get(3).unwrap_or(result);
+            for (index, item) in array::items_snapshot(source).into_iter().enumerate() {
+                let key = object::call_value(
+                    roots.get(1).unwrap_or(callback),
+                    &[item, VmValue::int(index as i64)],
+                );
+                if error_pending() {
+                    return VmValue::undefined();
+                }
+                roots.set(4, key);
+                let key = roots.get(4).unwrap_or(key);
+                if let Some(entry_index) = map_find(result, key).flatten() {
+                    let bucket = map_entries(result)
+                        .0
+                        .get(entry_index)
+                        .filter(|entry| entry.alive)
+                        .map(|entry| entry.value)
+                        .unwrap_or_else(VmValue::undefined);
+                    roots.set(5, bucket);
+                    array::array_push(roots.get(5).unwrap_or(bucket), &[item]);
+                } else if error_pending() {
+                    return VmValue::undefined();
+                } else {
+                    let bucket = array::array_new(&[item]);
+                    roots.set(5, bucket);
+                    if !map_insert(result, key, bucket) || error_pending() {
+                        return VmValue::undefined();
+                    }
+                }
+            }
+            result
+        }
         "Set" | "Set.constructor" => set_new(args),
         _ => trap("unknown collection constructor"),
     }

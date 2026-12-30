@@ -52,6 +52,12 @@
         "configuration": "./language-configuration.json"
       }
     ],
+    "jsonValidation": [
+      {
+        "fileMatch": "tsp.json",
+        "url": "./schemas/tsp.schema.json"
+      }
+    ],
     "grammars": [
       {
         "language": "tsp",

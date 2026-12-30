@@ -53,6 +53,12 @@ impl CEmitter<'_> {
                 finally_body,
             ),
             CoreStmt::Return(value) => self.emit_return(value.as_ref()),
+            CoreStmt::Throw(value) => {
+                let temp = self.alloc_temp();
+                self.emit_expr(value, temp);
+                self.line(&format!("tsp_raise(slots[{temp}]);"));
+                self.emit_pending_jump();
+            }
             CoreStmt::Trap { message, .. } => {
                 self.line(&format!("tsp_trap({});", c_string_literal(message)));
             }
@@ -61,22 +67,7 @@ impl CEmitter<'_> {
 
     fn emit_let(&mut self, local: LocalId, init: Option<&CoreExpr>) {
         let is_boxed = self.boxed_locals.contains(&local);
-        let is_capture = self.capture_locals.contains(&local);
-        if is_boxed && is_capture {
-            match init {
-                Some(expr) => {
-                    let temp = self.alloc_temp();
-                    self.emit_expr(expr, temp);
-                    self.line(&format!("tsp_box_set(slots[{}], slots[{temp}]);", local.0));
-                }
-                None => {
-                    self.line(&format!(
-                        "tsp_box_set(slots[{}], tsp_undefined());",
-                        local.0
-                    ));
-                }
-            }
-        } else if is_boxed {
+        if is_boxed {
             match init {
                 Some(expr) => {
                     let temp = self.alloc_temp();
@@ -130,6 +121,7 @@ impl CEmitter<'_> {
                         base.0,
                         c_string_literal(member)
                     ));
+                    self.emit_pending_jump();
                     return;
                 }
                 let object_temp = self.alloc_temp();
@@ -140,6 +132,7 @@ impl CEmitter<'_> {
                     "tsp_member_set(slots[{object_temp}], {}, slots[{value_temp}]);",
                     c_string_literal(member)
                 ));
+                self.emit_pending_jump();
             }
             CoreTarget::Index { object, index } => {
                 let object_temp = self.alloc_temp();
@@ -151,6 +144,7 @@ impl CEmitter<'_> {
                 self.line(&format!(
                     "tsp_index_set(slots[{object_temp}], slots[{index_temp}], slots[{value_temp}]);"
                 ));
+                self.emit_pending_jump();
             }
         }
     }

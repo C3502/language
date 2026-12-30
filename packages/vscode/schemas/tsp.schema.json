@@ -1,0 +1,380 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "JSON Schema for TSP package manifests (`tsp.json`). Keep in sync with language-design.md 1.19.1-1.19.6 and crates/tsp-sema/src/package/manifest.rs.",
+  "title": "TSP Package Manifest",
+  "description": "Manifest for a TSP package or workspace (`tsp.json`). Top-level `targets` is not supported; configure `build.target` instead.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema reference used by editors, for example a relative path to `tsp.schema.json`."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^@(?!std/)[a-z0-9][a-z0-9._-]*/(?!std$)[a-z0-9][a-z0-9._-]*$",
+      "description": "Package name in `@scope/name` form. Each segment uses lowercase letters, digits, `-`, `_`, and `.`, starts with a letter or digit, and may not use the reserved `std` name."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$",
+      "description": "Package version in strict SemVer format (`major.minor.patch`, with optional prerelease and build metadata)."
+    },
+    "private": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether this package is private. Defaults to `false`. Private packages may omit `version` and `exports`."
+    },
+    "description": {
+      "type": "string",
+      "description": "Human-readable package description."
+    },
+    "license": {
+      "type": "string",
+      "description": "Package license identifier (for example `MIT`)."
+    },
+    "tsp": {
+      "type": "string",
+      "pattern": "^\\s*(?:\\*|(?:>=|<=|>|<|=|\\^|~)?\\s*(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?)?)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)(?:\\s+(?:\\*|(?:>=|<=|>|<|=|\\^|~)?\\s*(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?)?)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?))*\\s*$",
+      "description": "SemVer range of compatible TSP compiler versions (for example `>=0.1.66 <0.2.0`). Supports `*`, exact versions, `^`, `~`, `>`, `>=`, `<`, `<=`, `=`, and whitespace-separated intersections."
+    },
+    "exports": {
+      "type": "object",
+      "description": "Public entry points and subpaths exposed to other packages. Keys are `.` or `./...` and contain at most one `*` wildcard. A key containing `*` must target paths containing exactly one `*`; a key without `*` must target paths without `*`.",
+      "patternProperties": {
+        "^(?:\\.|\\.\\/(?!$)(?!\\.\\.(?:\\/|$))(?![\\s\\S]*\\/\\.\\.(?:\\/|$))(?![\\s\\S]*\\*)[\\s\\S]+)$": {
+          "$ref": "#/definitions/exportEntryNoStar"
+        },
+        "^(?:\\.\\/(?!$)(?!\\.\\.(?:\\/|$))(?![\\s\\S]*\\/\\.\\.(?:\\/|$))(?=[\\s\\S]*\\*)(?![\\s\\S]*\\*[\\s\\S]*\\*)[\\s\\S]+)$": {
+          "$ref": "#/definitions/exportEntryOneStar"
+        }
+      },
+      "additionalProperties": false
+    },
+    "imports": {
+      "type": "object",
+      "description": "Private package-internal import aliases. Keys must start with `#` and contain at most one `*` wildcard. A key containing `*` must target a path containing exactly one `*`; a key without `*` must target a path without `*`.",
+      "patternProperties": {
+        "^#(?!$)(?![\\s\\S]*\\*)[\\s\\S]+$": {
+          "$ref": "#/definitions/relativePathNoStar"
+        },
+        "^#(?!$)(?=[\\s\\S]*\\*)(?![\\s\\S]*\\*[\\s\\S]*\\*)[\\s\\S]+$": {
+          "$ref": "#/definitions/relativePathOneStar"
+        }
+      },
+      "additionalProperties": false
+    },
+    "bin": {
+      "type": "object",
+      "description": "Executable command names mapped to relative `.tsp` implementation files. Command names must be non-empty and contain no whitespace.",
+      "patternProperties": {
+        "^\\S+$": {
+          "$ref": "#/definitions/binTarget"
+        }
+      },
+      "additionalProperties": false
+    },
+    "build": {
+      "description": "Build configuration (`BuildConfig`) or an array of build configurations (`BuildConfig[]`). Replaces the unsupported top-level `targets` field.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/buildConfig"
+        },
+        {
+          "type": "array",
+          "description": "Multiple build configurations, for example to build a library and a CLI with different targets.",
+          "items": {
+            "$ref": "#/definitions/buildConfig"
+          }
+        }
+      ]
+    },
+    "dependencies": {
+      "type": "object",
+      "description": "Runtime dependencies keyed by `@scope/name` package names. Passed on to downstream consumers.",
+      "patternProperties": {
+        "^@(?!std/)[a-z0-9][a-z0-9._-]*/(?!std$)[a-z0-9][a-z0-9._-]*$": {
+          "$ref": "#/definitions/dependencySpec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "devDependencies": {
+      "type": "object",
+      "description": "Development-only dependencies keyed by `@scope/name` package names. Resolved for development, tests, and builds, but not passed on to downstream consumers.",
+      "patternProperties": {
+        "^@(?!std/)[a-z0-9][a-z0-9._-]*/(?!std$)[a-z0-9][a-z0-9._-]*$": {
+          "$ref": "#/definitions/dependencySpec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "workspace": {
+      "$ref": "#/definitions/workspace"
+    },
+    "targets": {
+      "description": "Deprecated: top-level `targets` is not supported and is rejected; use `build.target` instead.",
+      "doNotSuggest": true,
+      "not": {}
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "not": {
+          "anyOf": [
+            {
+              "properties": {
+                "private": {
+                  "const": true
+                }
+              },
+              "required": [
+                "private"
+              ]
+            },
+            {
+              "required": [
+                "workspace"
+              ],
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "name"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "version"
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "then": {
+        "required": [
+          "name",
+          "version"
+        ]
+      }
+    }
+  ],
+  "definitions": {
+    "relativePathNoStar": {
+      "type": "string",
+      "pattern": "^(?:\\./|\\.\\./)(?![\\s\\S]*\\*)[^\\\\]*$",
+      "description": "Relative path starting with `./` or `../`, using `/` separators, without a `*` wildcard."
+    },
+    "relativePathOneStar": {
+      "type": "string",
+      "pattern": "^(?:\\./|\\.\\./)(?=[\\s\\S]*\\*)(?![\\s\\S]*\\*[\\s\\S]*\\*)[^\\\\]*$",
+      "description": "Relative path starting with `./` or `../`, using `/` separators, with exactly one `*` wildcard."
+    },
+    "exportEntryNoStar": {
+      "description": "Export entry for a key without `*`: a relative target path without `*`, or a layered object with `types` and/or `source` relative paths without `*`.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/relativePathNoStar"
+        },
+        {
+          "type": "object",
+          "description": "Layered export with `types` and/or `source` targets without `*`; at least one is required.",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "types": {
+              "$ref": "#/definitions/relativePathNoStar"
+            },
+            "source": {
+              "$ref": "#/definitions/relativePathNoStar"
+            }
+          }
+        }
+      ]
+    },
+    "exportEntryOneStar": {
+      "description": "Export entry for a key with one `*`: a relative target path containing exactly one `*`, or a layered object with `types` and/or `source` relative paths containing exactly one `*`.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/relativePathOneStar"
+        },
+        {
+          "type": "object",
+          "description": "Layered export with `types` and/or `source` targets containing exactly one `*`; at least one is required.",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "types": {
+              "$ref": "#/definitions/relativePathOneStar"
+            },
+            "source": {
+              "$ref": "#/definitions/relativePathOneStar"
+            }
+          }
+        }
+      ]
+    },
+    "binTarget": {
+      "type": "string",
+      "pattern": "^(?:\\./|\\.\\./)(?![\\s\\S]*\\.d\\.tsp$)[^\\\\]*\\.tsp$",
+      "description": "Relative path to a `.tsp` implementation file. Declaration files (`.d.tsp`) are not executable entries."
+    },
+    "buildConfig": {
+      "type": "object",
+      "description": "One build configuration.",
+      "additionalProperties": false,
+      "required": [
+        "entry"
+      ],
+      "properties": {
+        "entry": {
+          "description": "Build entry points: a single path, a non-empty array of paths, or a map of output names to paths.",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "dtsp": {
+          "type": "boolean",
+          "default": false,
+          "description": "When `true`, generate `.d.tsp` declaration files for the entries in `outDir` with `@Implementation` links. Defaults to `false`."
+        },
+        "outDir": {
+          "type": "string",
+          "minLength": 1,
+          "default": "dist",
+          "description": "Output directory for build artifacts. Defaults to `dist`."
+        },
+        "target": {
+          "description": "Compilation target or non-empty list of unique compilation targets. Defaults to `js`.",
+          "default": "js",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "js",
+                "native"
+              ]
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "js",
+                  "native"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "dependencySpec": {
+      "description": "Dependency source: a Registry SemVer range string, a local `path`, a `workspace` member, or a `git` source.",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^\\s*(?:\\*|(?:>=|<=|>|<|=|\\^|~)?\\s*(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?)?)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)(?:\\s+(?:\\*|(?:>=|<=|>|<|=|\\^|~)?\\s*(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?)?)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?))*\\s*$",
+          "description": "Registry dependency with a SemVer version range (for example `^1.0.0`)."
+        },
+        {
+          "type": "object",
+          "description": "Local dependency at a relative or filesystem `path`.",
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Dependency on a member of the current workspace.",
+          "additionalProperties": false,
+          "required": [
+            "workspace"
+          ],
+          "properties": {
+            "workspace": {
+              "type": "boolean",
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Git dependency with an optional `rev`, `tag`, or `branch`.",
+          "additionalProperties": false,
+          "required": [
+            "git"
+          ],
+          "properties": {
+            "git": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rev": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "workspace": {
+      "type": "object",
+      "description": "Workspace configuration. A virtual workspace manifest may omit `name` and `version`.",
+      "additionalProperties": false,
+      "required": [
+        "members"
+      ],
+      "properties": {
+        "members": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Non-empty member path patterns (for example `packages/*`)."
+        }
+      }
+    }
+  }
+}

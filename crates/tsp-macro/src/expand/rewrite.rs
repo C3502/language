@@ -125,7 +125,9 @@ impl Collector<'_> {
         {
             // Leave an ill-typed invocation and its pipeline untouched. A
             // valid expansion elsewhere can still change the next model.
-            if !self.model.has_macro_body_errors(macro_symbol)
+            if !self
+                .model
+                .has_macro_body_errors(macro_implementation_symbol(self.model, macro_symbol))
                 && !self.model.has_macro_invocation_errors(annotation.span)
             {
                 self.push_invocation(module, text, target, annotation, macro_symbol);
@@ -460,7 +462,8 @@ pub(crate) fn evaluate_invocations(
     let mut source_files: HashMap<ModuleId, Arc<SourceFileSnapshot>> = HashMap::new();
     for (invocation, arg_exprs) in invocations.into_iter().zip(lowered_args) {
         let path = model.modules().module(invocation.module).path.clone();
-        let Some(&func_id) = macro_functions.get(&invocation.macro_symbol) else {
+        let implementation_symbol = macro_implementation_symbol(model, invocation.macro_symbol);
+        let Some(&func_id) = macro_functions.get(&implementation_symbol) else {
             diagnostics.push(
                 Diagnostic::error("macro has no implementation body")
                     .with_code("E5002")
@@ -553,7 +556,7 @@ pub(crate) fn evaluate_invocations(
                     );
                     edits.push(removal_edit(&invocation, path));
                 } else {
-                    let def_module = model.symbols().symbol(invocation.macro_symbol).module;
+                    let def_module = model.symbols().symbol(implementation_symbol).module;
                     let target_path = model.modules().module(invocation.module).path.clone();
                     let def_path = model.modules().module(def_module).path.clone();
                     let hygienized = super::hygiene::hygienize(
@@ -635,6 +638,22 @@ pub(crate) fn evaluate_invocations(
         }
     }
     edits
+}
+
+/// Follows a declaration-file macro symbol to the `.tsp` implementation body.
+///
+/// Type checking deliberately keeps call sites bound to the contract symbol.
+/// Macro expansion is a Layer-2 operation, so evaluation and hygiene use the
+/// linked implementation symbol instead.
+fn macro_implementation_symbol(model: &SemanticModel, symbol: SymbolId) -> SymbolId {
+    let mut current = symbol;
+    while let Some(link) = model.implementation_for_symbol(current) {
+        if link.target_symbol == current {
+            break;
+        }
+        current = link.target_symbol;
+    }
+    current
 }
 
 fn module_texts_for_edit<'a>(model: &'a SemanticModel, path: &str) -> Option<&'a str> {

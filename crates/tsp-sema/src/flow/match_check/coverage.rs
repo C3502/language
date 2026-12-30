@@ -140,6 +140,7 @@ fn units_for_type(context: &FlowContext<'_>, ty: TypeId, depth: u32) -> Option<V
     }
     let arena = context.arena();
     match arena.get(ty) {
+        Type::Never => Some(Vec::new()),
         Type::Union(members) => {
             let mut units = Vec::new();
             for &member in members {

@@ -214,6 +214,15 @@ fn collect_parameter_hints(request: ParameterHintRequest<'_, '_>) {
             let Some(name) = name else {
                 continue;
             };
+            // Match the editor convention used by TypeScript-like inlay
+            // hints: `add(left)` already communicates the parameter name and
+            // should not become `left: left`.
+            if matches!(
+                &argument.expr.kind,
+                ExprKind::Ident(identifier) if identifier.name == *name
+            ) {
+                continue;
+            }
             let position = line_index.position(text, argument.span.start);
             hints.push((
                 position,

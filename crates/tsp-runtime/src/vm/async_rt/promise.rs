@@ -117,6 +117,7 @@ pub(super) fn run_reaction(id: ObjId) {
         if error_pending() {
             set_promise(child, VmPromiseState::Rejected, error::try_take().value);
         } else if is_promise(result) {
+            let _roots = RootGuard::new_many(&[child, result, source]);
             let forward = alloc_object(HeapObject::Reaction(VmReaction {
                 kind: REACTION_FINALLY_FORWARD,
                 index: 0,
@@ -205,7 +206,13 @@ pub fn promise_reject(receiver: VmValue, reason: VmValue) {
 }
 
 pub fn promise_then(receiver: VmValue, args: &[VmValue]) -> VmValue {
+    let _input_roots = RootGuard::new_many(
+        &std::iter::once(receiver)
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>(),
+    );
     let child = promise_new();
+    let _child_root = RootGuard::new(child);
     let reaction = alloc_object(HeapObject::Reaction(VmReaction {
         kind: REACTION_THEN,
         index: 0,
@@ -247,7 +254,13 @@ pub fn promise_catch(receiver: VmValue, args: &[VmValue]) -> VmValue {
 }
 
 pub fn promise_finally(receiver: VmValue, args: &[VmValue]) -> VmValue {
+    let _input_roots = RootGuard::new_many(
+        &std::iter::once(receiver)
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>(),
+    );
     let child = promise_new();
+    let _child_root = RootGuard::new(child);
     let reaction = alloc_object(HeapObject::Reaction(VmReaction {
         kind: REACTION_FINALLY,
         index: 0,
@@ -310,12 +323,14 @@ pub(super) fn iterable_values(value: VmValue) -> Option<Vec<VmValue>> {
 }
 
 fn combinator(value: VmValue, kind: u8) -> VmValue {
+    let _value_root = RootGuard::new(value);
     let Some(items) = iterable_values(value) else {
         if error_pending() {
             return promise_rejected(error::try_take().value);
         }
         return promise_rejected(error::std_error_new("TypeError", "value is not iterable"));
     };
+    let _items_root = RootGuard::new_many(&items);
     let aggregate = promise_new();
     if items.is_empty() {
         return match kind {
@@ -353,6 +368,7 @@ fn combinator(value: VmValue, kind: u8) -> VmValue {
     let mut roots = RootGuard::new_many(&[aggregate]);
     for (index, item) in items.into_iter().enumerate() {
         let promise = promise_resolved(item);
+        roots.push(promise);
         let reaction = alloc_object(HeapObject::Reaction(VmReaction {
             kind,
             index,
@@ -368,7 +384,7 @@ fn combinator(value: VmValue, kind: u8) -> VmValue {
             original_value: VmValue::undefined(),
             next: None,
         }));
-        roots.push(promise);
+        roots.push(reaction);
         attach(promise, reaction);
     }
     aggregate

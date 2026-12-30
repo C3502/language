@@ -238,7 +238,7 @@ jobs:
         run: cargo xtask check-test-layout --check-baseline .github/rust-test-baseline.json
 
       - name: Test Rust core and LSP
-        run: cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-sema -p tsp-ir -p tsp-macro -p tsp-driver -p xtask -p tsp-lsp --all-targets --no-fail-fast
+        run: cargo test -p tsp-diagnostics -p tsp-syntax -p tsp-pkg -p tsp-sema -p tsp-ir -p tsp-macro -p tsp-driver -p tsp-backend-dtsp -p xtask -p tsp-lsp --all-targets --no-fail-fast
 
   rust-coverage:
     name: Rust coverage
@@ -738,9 +738,9 @@ jobs:
           version="$("$binary" --version)"
           test -n "$version"
           printf '%s\n' "$version"
-          "$binary" parse examples/hello.tsp >/dev/null
-          "$binary" check examples/hello.tsp >/dev/null
-          "$binary" ir examples/hello.tsp >/dev/null
+          "$binary" parse examples/01-basics/numbers-and-strings.tsp >/dev/null
+          "$binary" check examples/01-basics/numbers-and-strings.tsp >/dev/null
+          "$binary" ir examples/01-basics/numbers-and-strings.tsp >/dev/null
 
       - name: Smoke CLI on Unix absolute paths
         if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.test && runner.os != 'Windows') }}
@@ -914,9 +914,9 @@ jobs:
           version="$(dist/tsp-universal-apple-darwin --version)"
           test -n "$version"
           printf '%s\n' "$version"
-          dist/tsp-universal-apple-darwin parse examples/hello.tsp >/dev/null
-          dist/tsp-universal-apple-darwin check examples/hello.tsp >/dev/null
-          dist/tsp-universal-apple-darwin ir examples/hello.tsp >/dev/null
+          dist/tsp-universal-apple-darwin parse examples/01-basics/numbers-and-strings.tsp >/dev/null
+          dist/tsp-universal-apple-darwin check examples/01-basics/numbers-and-strings.tsp >/dev/null
+          dist/tsp-universal-apple-darwin ir examples/01-basics/numbers-and-strings.tsp >/dev/null
 
       - name: Smoke universal CLI absolute paths
         run: |

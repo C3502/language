@@ -102,8 +102,13 @@ impl Resolver<'_> {
         body: Option<&BlockStmt>,
     ) {
         let saved_loops = std::mem::take(&mut self.loop_stack);
-        let function_scope = self.symbols.add_scope(Some(parent), ScopeKind::Function);
-        let type_scope = self.resolve_type_params(type_params, function_scope);
+        // Generic names are visible from the function body, parameters, and
+        // return type.  Keep the type-parameter scope outside the value scope
+        // so the latter can resolve its enclosing type names.
+        let type_scope = self.resolve_type_params(type_params, parent);
+        let function_scope = self
+            .symbols
+            .add_scope(Some(type_scope), ScopeKind::Function);
         self.resolve_parameters(params, function_scope, type_scope);
         if let Some(return_type) = return_type {
             self.resolve_type(return_type, type_scope);

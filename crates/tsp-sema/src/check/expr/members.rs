@@ -422,20 +422,29 @@ impl<'a> TypeChecker<'a> {
             return TypeId::ERROR;
         }
         let index = value as usize;
+        let rest_pos = elements.iter().position(|element| element.is_rest);
         let fixed = elements.iter().filter(|element| !element.is_rest).count();
-        let rest = elements.iter().find(|element| element.is_rest);
-        if index < elements.len() && !elements[index].is_rest {
-            let ty = elements[index].ty;
-            // Ensure the fixed element is within the declared fixed range.
-            if index < fixed || rest.is_none() {
-                return ty;
+        if rest_pos.is_none_or(|rest_pos| index < rest_pos) {
+            if let Some(element) = elements.get(index) {
+                if !element.is_rest {
+                    return element.ty;
+                }
             }
         }
-        if index < fixed {
-            return elements[index].ty;
-        }
-        if let Some(rest) = rest {
-            return self.arena().array_element(rest.ty).unwrap_or(rest.ty);
+        if let Some(rest_pos) = rest_pos {
+            if index >= rest_pos {
+                let mut possible = Vec::new();
+                if let Some(rest) = elements.get(rest_pos) {
+                    possible.push(self.arena().array_element(rest.ty).unwrap_or(rest.ty));
+                }
+                possible.extend(
+                    elements[rest_pos + 1..]
+                        .iter()
+                        .filter(|element| !element.is_rest)
+                        .map(|element| element.ty),
+                );
+                return self.arena_mut().union(&possible);
+            }
         }
         self.error(
             "E3045",

@@ -187,6 +187,12 @@ impl<'a> FlowContext<'a> {
         &self.world.registry
     }
 
+    pub(crate) fn type_param_constraint(&self, symbol: SymbolId) -> Option<TypeId> {
+        self.world
+            .type_param_info(symbol)
+            .and_then(|info| info.constraint)
+    }
+
     /// Returns the inferred type of an expression, when recorded.
     pub(crate) fn expr_type(&self, expr: &Expr) -> Option<TypeId> {
         let module = self.module_by_source.get(&expr.span.source)?;

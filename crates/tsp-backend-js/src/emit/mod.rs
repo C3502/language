@@ -116,6 +116,12 @@ impl<'a> JsEmitter<'a> {
         decl::emit_global_declarations(self);
         decl::emit_modules(self);
         decl::emit_entry_exports(self);
+        debug_assert!(
+            self.scopes
+                .iter()
+                .all(|scope| scope.optional_temps.is_empty()),
+            "optional-chain temporaries leaked past emission"
+        );
     }
 
     /// Installs the precomputed assigned-local facts for a function body.
@@ -198,6 +204,23 @@ impl<'a> JsEmitter<'a> {
         body(self);
         std::mem::swap(&mut self.out, &mut buffer);
         buffer
+    }
+
+    pub(crate) fn capture_body_with_optional_temps(
+        &mut self,
+        body: impl FnOnce(&mut Self),
+    ) -> String {
+        let rendered = self.capture_lines(body);
+        let temps = self.take_optional_temps();
+        if temps.is_empty() {
+            return rendered;
+        }
+        format!(
+            "{}let {};\n{}",
+            "  ".repeat(self.indent),
+            temps.join(", "),
+            rendered
+        )
     }
 
     pub(crate) fn class_name(&self, id: ClassId) -> String {

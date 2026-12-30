@@ -64,6 +64,7 @@ impl CEmitter<'_> {
                 self.emit_binary(*op, left, right, dest);
             }
             CoreExprKind::Call { callee, args } => self.emit_call(callee, args, dest),
+            CoreExprKind::Spread { value, .. } => self.emit_expr(value, dest),
             CoreExprKind::CallMethod {
                 object,
                 method,
@@ -132,6 +133,7 @@ impl CEmitter<'_> {
             CoreExprKind::EnumTag(value) => {
                 self.emit_expr(value, dest);
                 self.line(&format!("slots[{dest}] = tsp_enum_tag(slots[{dest}]);"));
+                self.emit_pending_jump();
             }
             CoreExprKind::EnumField { value, index } => {
                 self.emit_expr(value, dest);
@@ -139,6 +141,7 @@ impl CEmitter<'_> {
                     "slots[{dest}] = tsp_enum_field(slots[{dest}], {}u);",
                     *index as u32
                 ));
+                self.emit_pending_jump();
             }
             CoreExprKind::InstanceOf { value, target } => {
                 let desc = self.intern_type_desc(target);
@@ -153,6 +156,7 @@ impl CEmitter<'_> {
                 self.line(&format!(
                     "slots[{dest}] = tsp_checked_cast(slots[{dest}], &tsp_type_{desc});"
                 ));
+                self.emit_pending_jump();
             }
             CoreExprKind::Await(value) => {
                 self.emit_expr(value, dest);

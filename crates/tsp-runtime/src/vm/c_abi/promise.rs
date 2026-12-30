@@ -6,5 +6,7 @@ pub unsafe extern "C" fn tsp_promise_builtin(
     n: u32,
     a: *const VmValue,
 ) -> VmValue {
-    async_rt::promise_builtin(&cstr(nm), vals(a, n))
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::promise_builtin(&cstr(nm), vals(a, n))
+    })
 }

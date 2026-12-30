@@ -1,5 +1,7 @@
 //! Variable declarations, binding patterns, and return-path helpers.
 
+use std::collections::BTreeMap;
+
 use tsp_syntax::ast::{
     BindingPattern, BlockStmt, Expr, Pattern, PatternKind, QualifiedName, Statement, StmtKind,
     VariableDeclaration, VariableKind, VariableStmt,
@@ -182,24 +184,51 @@ impl<'a> TypeChecker<'a> {
 
     /// Binds the variables introduced by a match or catch `Pattern`.
     pub(crate) fn bind_pattern(&mut self, pattern: &Pattern, ty: TypeId) {
+        let mut bindings = BTreeMap::new();
+        self.collect_pattern_bindings(pattern, ty, &mut bindings);
+        for (name, (symbol, types, mutable)) in bindings {
+            let ty = self.arena_mut().union(&types);
+            self.record_binding(symbol, ty);
+            self.bind_local(
+                &name,
+                LocalBinding {
+                    symbol,
+                    ty,
+                    mutable,
+                    initialized: true,
+                },
+            );
+        }
+    }
+
+    /// Collect pattern bindings before installing them in the local frame.
+    ///
+    /// In an or-pattern, each alternative is a possible source of the same
+    /// binding.  The binding therefore has the union of all alternative
+    /// types, rather than the type of whichever alternative happened to be
+    /// visited last.
+    fn collect_pattern_bindings(
+        &mut self,
+        pattern: &Pattern,
+        ty: TypeId,
+        bindings: &mut BTreeMap<String, (Option<crate::symbol::SymbolId>, Vec<TypeId>, bool)>,
+    ) {
         match &pattern.kind {
             PatternKind::Or(alternatives) => {
                 for alternative in alternatives {
-                    self.bind_pattern(alternative, ty);
+                    self.collect_pattern_bindings(alternative, ty, bindings);
                 }
             }
             PatternKind::Ident { is_mutable, name } => {
-                let symbol = self.symbol_at(name.span);
-                self.record_binding(symbol, ty);
-                self.bind_local(
-                    &name.name,
-                    LocalBinding {
-                        symbol,
-                        ty,
-                        mutable: *is_mutable,
-                        initialized: true,
-                    },
-                );
+                let entry = bindings
+                    .entry(name.name.clone())
+                    .or_insert_with(|| (self.symbol_at(name.span), Vec::new(), false));
+                entry.1.push(ty);
+                if entry.1.len() == 1 {
+                    entry.2 = *is_mutable;
+                } else if entry.2 != *is_mutable {
+                    entry.2 = false;
+                }
             }
             PatternKind::Wildcard | PatternKind::Literal(_) | PatternKind::FloatConstant(_) => {}
             PatternKind::Type {
@@ -208,29 +237,33 @@ impl<'a> TypeChecker<'a> {
                 ty: type_node,
             } => {
                 let bound = self.lower_type(type_node);
-                let symbol = self.symbol_at(name.span);
-                self.record_binding(symbol, bound);
-                self.bind_local(
-                    &name.name,
-                    LocalBinding {
-                        symbol,
-                        ty: bound,
-                        mutable: *is_mutable,
-                        initialized: true,
-                    },
-                );
+                let entry = bindings
+                    .entry(name.name.clone())
+                    .or_insert_with(|| (self.symbol_at(name.span), Vec::new(), false));
+                entry.1.push(bound);
+                if entry.1.len() == 1 {
+                    entry.2 = *is_mutable;
+                } else if entry.2 != *is_mutable {
+                    entry.2 = false;
+                }
             }
             PatternKind::Array { elements, rest } => {
                 let (fixed, rest_ty) = self.destructure_types(ty, elements.len());
                 for (index, element) in elements.iter().enumerate() {
                     if let Some(element) = element {
-                        let element_ty = fixed.get(index).copied().unwrap_or(TypeId::UNKNOWN);
-                        self.bind_pattern(element, element_ty);
+                        self.collect_pattern_bindings(
+                            element,
+                            fixed.get(index).copied().unwrap_or(TypeId::UNKNOWN),
+                            bindings,
+                        );
                     }
                 }
                 if let Some(rest) = rest {
-                    let rest_ty = rest_ty.unwrap_or(TypeId::UNKNOWN);
-                    self.bind_pattern(rest, rest_ty);
+                    self.collect_pattern_bindings(
+                        rest,
+                        rest_ty.unwrap_or(TypeId::UNKNOWN),
+                        bindings,
+                    );
                 }
             }
             PatternKind::Enum { path, args } => {
@@ -241,7 +274,7 @@ impl<'a> TypeChecker<'a> {
                     return;
                 };
                 for (arg, payload) in args.iter().zip(payloads) {
-                    self.bind_pattern(arg, payload);
+                    self.collect_pattern_bindings(arg, payload, bindings);
                 }
             }
         }

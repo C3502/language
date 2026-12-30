@@ -99,10 +99,20 @@ pub fn overload_suffix(total: usize) -> String {
     }
 }
 
-pub(super) fn return_text(return_type: Option<&TypeNode>, is_async: bool, source: &str) -> String {
-    match return_type {
+#[derive(Clone, Copy)]
+pub struct ReturnDisplay<'a> {
+    pub return_type: Option<&'a TypeNode>,
+    pub is_async: bool,
+    pub inferred: Option<&'a str>,
+}
+
+pub(super) fn return_text(display: ReturnDisplay<'_>, source: &str) -> String {
+    match display.return_type {
         Some(ty) => format!(": {}", type_text(ty, source)),
-        None if is_async => ": Promise<void>".to_string(),
+        None if display.inferred.is_some() => {
+            format!(": {}", display.inferred.unwrap_or("void"))
+        }
+        None if display.is_async => ": Promise<void>".to_string(),
         None => ": void".to_string(),
     }
 }

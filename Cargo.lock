@@ -198,6 +198,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsp-backend-dtsp"
+version = "0.2.0"
+dependencies = [
+ "tsp-diagnostics",
+ "tsp-sema",
+ "tsp-syntax",
+]
+
+[[package]]
 name = "tsp-backend-js"
 version = "0.2.0"
 dependencies = [
@@ -218,6 +227,7 @@ dependencies = [
  "tsp-diagnostics",
  "tsp-driver",
  "tsp-ir",
+ "tsp-pkg",
  "tsp-sema",
  "tsp-syntax",
 ]
@@ -231,6 +241,7 @@ name = "tsp-driver"
 version = "0.2.0"
 dependencies = [
  "tsp-backend-c",
+ "tsp-backend-dtsp",
  "tsp-backend-js",
  "tsp-diagnostics",
  "tsp-ir",
@@ -272,6 +283,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsp-pkg"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "tsp-runtime"
 version = "0.2.0"
 
@@ -280,6 +298,7 @@ name = "tsp-sema"
 version = "0.2.0"
 dependencies = [
  "tsp-diagnostics",
+ "tsp-pkg",
  "tsp-syntax",
 ]
 

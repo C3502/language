@@ -680,7 +680,7 @@
       "patterns": [
         {
           "name": "keyword.control.tsp",
-          "match": "\\b(?:if|else|while|do|for|in|of|break|continue|return|try|catch|finally|yield|await|match)\\b"
+          "match": "(?<!\\.)\\b(?:if|else|while|do|for|in|of|break|continue|return|try|catch|finally|yield|await|match)\\b"
         },
         {
           "name": "storage.type.function.tsp",

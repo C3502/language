@@ -31,10 +31,16 @@ type EvalResult<T> = Result<T, Signal>;
 
 /// One activation record while executing a function, method, or module init.
 struct Frame {
-    locals: Vec<Option<RuntimeValue>>,
+    locals: Vec<Option<Slot>>,
     this: RuntimeValue,
     owner: Option<ClassId>,
     yields: Option<Vec<RuntimeValue>>,
+}
+
+#[derive(Clone)]
+enum Slot {
+    Value(RuntimeValue),
+    Cell(Rc<RefCell<RuntimeValue>>),
 }
 
 impl Frame {
@@ -48,12 +54,18 @@ impl Frame {
     }
 
     fn get_local(&self, local: LocalId) -> Result<RuntimeValue, EvalError> {
-        match self.locals.get(local.0 as usize).and_then(Clone::clone) {
-            Some(RuntimeValue::Uninitialized) | None => Err(EvalError::Trap(format!(
-                "read of uninitialized local #{}",
-                local.0
-            ))),
-            Some(value) => Ok(value),
+        match self.locals.get(local.0 as usize) {
+            Some(Some(Slot::Cell(cell))) => match &*cell.borrow() {
+                RuntimeValue::Uninitialized => Err(EvalError::Trap(format!(
+                    "read of uninitialized local #{}",
+                    local.0
+                ))),
+                value => Ok(value.clone()),
+            },
+            Some(Some(Slot::Value(RuntimeValue::Uninitialized))) | Some(None) | None => Err(
+                EvalError::Trap(format!("read of uninitialized local #{}", local.0)),
+            ),
+            Some(Some(Slot::Value(value))) => Ok(value.clone()),
         }
     }
 
@@ -62,7 +74,58 @@ impl Frame {
         if self.locals.len() <= index {
             self.locals.resize(index + 1, None);
         }
-        self.locals[index] = Some(value);
+        match self.locals[index].as_ref() {
+            Some(Slot::Cell(cell)) => *cell.borrow_mut() = value,
+            _ => self.locals[index] = Some(Slot::Value(value)),
+        }
+    }
+
+    fn bind_local(&mut self, local: LocalId, value: RuntimeValue) {
+        let index = local.0 as usize;
+        if self.locals.len() <= index {
+            self.locals.resize(index + 1, None);
+        }
+        self.locals[index] = Some(match value {
+            RuntimeValue::Cell(cell) => Slot::Cell(cell),
+            value => Slot::Value(value),
+        });
+    }
+
+    fn capture_local(&mut self, local: LocalId, mutable: bool) -> Result<RuntimeValue, EvalError> {
+        let index = local.0 as usize;
+        if self.locals.len() <= index {
+            self.locals.resize_with(index + 1, || None);
+        }
+        if mutable {
+            if let Some(Slot::Cell(cell)) = self.locals[index].as_ref() {
+                return Ok(RuntimeValue::Cell(Rc::clone(cell)));
+            }
+            let value = match self.locals[index].take() {
+                Some(Slot::Value(value)) => value,
+                None => RuntimeValue::Uninitialized,
+                Some(Slot::Cell(_)) => unreachable!(),
+            };
+            let cell = Rc::new(RefCell::new(value));
+            self.locals[index] = Some(Slot::Cell(Rc::clone(&cell)));
+            Ok(RuntimeValue::Cell(cell))
+        } else {
+            self.get_local(local)
+        }
+    }
+
+    fn bind_capture(&mut self, local: LocalId, value: RuntimeValue) {
+        match value {
+            RuntimeValue::Cell(cell) => self.bind_cell(local, cell),
+            value => self.set_local(local, value),
+        }
+    }
+
+    fn bind_cell(&mut self, local: LocalId, cell: Rc<RefCell<RuntimeValue>>) {
+        let index = local.0 as usize;
+        if self.locals.len() <= index {
+            self.locals.resize_with(index + 1, || None);
+        }
+        self.locals[index] = Some(Slot::Cell(cell));
     }
 }
 
@@ -80,6 +143,9 @@ pub struct Evaluator<'a> {
     initializing_modules: HashSet<ModuleId>,
     initialized_modules: HashSet<ModuleId>,
     initialized_classes: HashSet<ClassId>,
+    initializing_classes: HashSet<ClassId>,
+    failed_classes: HashMap<ClassId, EvalError>,
+    class_refs: HashMap<ClassId, RuntimeValue>,
     output: Vec<String>,
     macro_host: Option<MacroHost>,
     ast_factory: crate::macro_ast::AstFactoryContext,
@@ -131,12 +197,22 @@ impl<'a> Evaluator<'a> {
             initializing_modules: HashSet::new(),
             initialized_modules: HashSet::new(),
             initialized_classes: HashSet::new(),
+            initializing_classes: HashSet::new(),
+            failed_classes: HashMap::new(),
+            class_refs: HashMap::new(),
             output: Vec::new(),
             macro_host: None,
             ast_factory: Default::default(),
             function_modules,
             globals_by_name,
         }
+    }
+
+    pub(super) fn class_ref(&mut self, class: ClassId) -> RuntimeValue {
+        self.class_refs
+            .entry(class)
+            .or_insert_with(|| RuntimeValue::class_ref(class))
+            .clone()
     }
 
     /// Returns the active capability profile.

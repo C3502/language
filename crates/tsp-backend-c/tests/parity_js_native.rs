@@ -1057,6 +1057,32 @@ main()
 }
 
 #[test]
+fn array_from_map_group_by_and_flat_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Array, Map } from "std/collections"
+
+const mapped: Array<Int> = Array.from([1, 2], (value: Int, index: Int): Int =>
+  value * 2 + index)
+Console.info(mapped[0].toString() + "," + mapped[1].toString())
+
+const grouped = Map.groupBy([1, 2, 3], (value: Int, _index: Int): Int =>
+  value % 2)
+Console.info(grouped.size.toString())
+Console.info(grouped.get(0)?.[0]?.toString() ?? "missing")
+Console.info(grouped.get(1)?.[0]?.toString() ?? "missing")
+
+const flattened: Array<Int> = [[1, [2]], 3].flat()
+Console.info(flattened[0].toString() + "," + flattened[1].toString() + "," +
+  flattened[2].toString())
+"#,
+        "array-from-map-group-by-flat",
+    );
+    assert_eq!(stdout, "2,5\n2\n2\n1\n1,2,3\n");
+}
+
+#[test]
 fn async_await_promise_try_catch_finally_parity() {
     assert_js_native_parity(
         r#"
@@ -5886,4 +5912,194 @@ main()
     ] {
         assert!(stdout.contains(expected), "{stdout}");
     }
+}
+
+#[test]
+fn pending_error_return_and_finally_override_parity() {
+    assert_js_native_parity(
+        r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { AbortSignal, Promise } from "std/async"
+
+async function throwing(): Promise<Int, Error> {
+  AbortSignal.abort(Error("boom")).throwIfAborted()
+  return 1
+}
+
+async function main(): Promise<void, Error> {
+  try {
+    Console.info((await throwing()).toString())
+    Console.info("after")
+  } catch (e) {
+    Console.info("caught:" + e.message)
+  }
+  try {
+    AbortSignal.abort(Error("original")).throwIfAborted()
+  } finally {
+    Console.info("finally")
+  }
+  try {
+    AbortSignal.abort(Error("overridden")).throwIfAborted()
+  } finally {
+    return
+  }
+}
+
+try {
+  await main()
+} catch (e) {
+  Console.info("outer:" + e.message)
+}
+"#,
+    );
+}
+
+#[test]
+fn tuple_spread_and_string_array_spread_parity() {
+    assert_js_native_parity(
+        r#"
+import { Console } from "std/process"
+
+function add(left: Int, right: Int): Int {
+  return left + right
+}
+
+function main(): void {
+  const pair: [Int, Int] = [4, 5]
+  Console.info(add(...pair).toString())
+  const chars = [..."ab"]
+  Console.info(chars.length.toString())
+  Console.info(chars[0] + chars[1])
+}
+
+main()
+"#,
+    );
+}
+
+#[test]
+fn early_iteration_and_optional_short_circuit_parity() {
+    assert_js_native_parity(
+        r#"
+import { Console } from "std/process"
+import { Array, Map, Set } from "std/collections"
+
+class Box {
+  method(value: Int): Int { return value }
+}
+
+function side(): Int {
+  Console.info("side")
+  return 0
+}
+
+function main(): void {
+  for (const x of [1, 2, 3]) {
+    Console.info(x.toString())
+    break
+  }
+  const map = new Map<String, Int>()
+  map.set("x", 1)
+  for (const entry of map) {
+    Console.info("map")
+    break
+  }
+  const set = new Set<Int>()
+  set.add(1)
+  for (const value of set) {
+    Console.info("set")
+    break
+  }
+  for (const ch of "abc") {
+    Console.info(ch)
+    break
+  }
+  const box: Box | undefined = undefined
+  const arr: Array<Int> | undefined = undefined
+  Console.info((box?.method(side()) ?? 0).toString())
+  Console.info((arr?.[side()] ?? 0).toString())
+}
+
+main()
+"#,
+    );
+}
+
+#[test]
+fn optional_constructor_arity_and_timeout_signal_parity() {
+    assert_js_native_parity(
+        r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise, Timer, AbortSignal } from "std/async"
+
+class Base {
+  constructor(x?: Int) {
+    Console.info(x == undefined ? "default" : x.toString())
+  }
+}
+
+class Derived extends Base {}
+
+async function main(): Promise<void, Error> {
+  new Derived()
+  const signal = AbortSignal.timeout(10)
+  Console.info(signal.aborted.toString())
+  await Timer.sleep(20)
+  Console.info(signal.aborted.toString())
+}
+
+main()
+"#,
+    );
+}
+
+#[test]
+fn declarations_accessors_destructuring_and_type_import_parity() {
+    let stdout = assert_project_parity(
+        &[
+            (
+                "side.tsp",
+                r#"
+import { Console } from "std/process"
+Console.info("side-effect")
+export class Marker {}
+"#,
+            ),
+            (
+                "main.tsp",
+                r#"
+import { Console } from "std/process"
+import { Array } from "std/collections"
+import type { Marker } from "./side"
+
+class WeakMap {}
+
+class SetterOnly {
+  public stored: Int = 0
+  set x(value: Int) { this.stored = value }
+}
+
+function make(): Array<Int> {
+  Console.info("make")
+  return [3, 4]
+}
+
+function main(): void {
+  const [a, b] = make()
+  const c = new SetterOnly()
+  const y = c.x = 4
+  Console.info(y.toString() + ":" + c.stored.toString())
+  Console.info((a + b).toString())
+  Console.info((new WeakMap() instanceof WeakMap).toString())
+}
+
+main()
+"#,
+            ),
+        ],
+        "main.tsp",
+    );
+    assert_eq!(stdout, "make\n4:4\n7\ntrue\n");
 }

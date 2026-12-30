@@ -31,6 +31,7 @@ impl JsEmitter<'_> {
             CoreExprKind::Unary { op, operand } => self.emit_unary(*op, operand),
             CoreExprKind::Binary { op, left, right } => self.emit_binary(*op, left, right),
             CoreExprKind::Call { callee, args } => self.emit_call(callee, args),
+            CoreExprKind::Spread { value, .. } => format!("...{}", self.emit_expr(value)),
             CoreExprKind::CallMethod {
                 object,
                 method,
@@ -102,14 +103,18 @@ impl JsEmitter<'_> {
                 index,
                 optional,
             } => {
-                let object_text = self.emit_expr(object);
-                let index_text = self.emit_expr(index);
-                let helper = if *optional {
-                    "__tsp_index_get_optional"
+                if *optional {
+                    let temp = self.declare_optional_temp();
+                    let object_text = self.emit_expr(object);
+                    let index_text = self.emit_expr(index);
+                    format!(
+                        "(({temp} = {object_text}), {temp} == null ? undefined : __tsp_index_get({temp}, {index_text}))"
+                    )
                 } else {
-                    "__tsp_index_get"
-                };
-                format!("{helper}({object_text}, {index_text})")
+                    let object_text = self.emit_expr(object);
+                    let index_text = self.emit_expr(index);
+                    format!("__tsp_index_get({object_text}, {index_text})")
+                }
             }
             CoreExprKind::MakeArray(elements) => {
                 let elements_text = self.emit_args(elements);
@@ -268,17 +273,22 @@ impl JsEmitter<'_> {
                 js_string_literal(method)
             );
         }
-        let object_text = self.emit_expr(object);
-        let args_text = self.emit_args(args);
-        let helper = if optional {
-            "__tsp_call_method_optional"
+        if optional {
+            let temp = self.declare_optional_temp();
+            let object_text = self.emit_expr(object);
+            let args_text = self.emit_args(args);
+            format!(
+                "(({temp} = {object_text}), {temp} == null ? undefined : __tsp_call_method({temp}, {}, [{args_text}]))",
+                js_string_literal(method)
+            )
         } else {
-            "__tsp_call_method"
-        };
-        format!(
-            "{helper}({object_text}, {}, [{args_text}])",
-            js_string_literal(method)
-        )
+            let object_text = self.emit_expr(object);
+            let args_text = self.emit_args(args);
+            format!(
+                "__tsp_call_method({object_text}, {}, [{args_text}])",
+                js_string_literal(method)
+            )
+        }
     }
 
     fn emit_member_get(&mut self, object: &CoreExpr, member: &str, optional: bool) -> String {
@@ -326,7 +336,8 @@ impl JsEmitter<'_> {
         let params = self.emit_params(&function.params);
         let indent_before = self.indent;
         self.indent += 1;
-        let body = self.capture_lines(|emitter| emitter.emit_stmts(&function.body));
+        let body =
+            self.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
         self.indent = indent_before;
         self.pop_scope();
 

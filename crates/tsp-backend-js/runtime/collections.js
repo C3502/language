@@ -206,6 +206,22 @@ class __TspMap {
   }
 }
 
+function __tsp_map_group_by(items, callback) {
+  const result = new __TspMap();
+  let index = 0n;
+  __tsp_iterate(items, (item) => {
+    const key = callback(item, index);
+    const group = result.get(key);
+    if (group === undefined) {
+      result.set(key, [item]);
+    } else {
+      group.push(item);
+    }
+    index += 1n;
+  });
+  return result;
+};
+
 function __tsp_setlike_size(other) {
   const size = __tsp_member_get(other, "size");
   if (typeof size !== "bigint" || size < 0n) {
@@ -482,6 +498,8 @@ class __TspSet {
 function __tsp_map_constructor(iterable) {
   return new __TspMap(iterable);
 }
+
+__tsp_map_constructor.groupBy = __tsp_map_group_by;
 
 function __tsp_set_constructor(iterable) {
   return new __TspSet(iterable);

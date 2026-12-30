@@ -4,49 +4,134 @@ use super::super::decl::arity_bounds;
 use super::{args_pointer, builtins, c_string_literal, CEmitter};
 use tsp_ir::{ClassId, CoreExpr, CoreExprKind, FuncId};
 
+pub(super) struct CallArgs {
+    pub(super) count: String,
+    pub(super) pointer: String,
+}
+
 impl CEmitter<'_> {
+    pub(super) fn emit_call_args(&mut self, args: &[CoreExpr]) -> CallArgs {
+        if args
+            .iter()
+            .any(|arg| matches!(arg.kind, CoreExprKind::Spread { length: None, .. }))
+        {
+            let flat = self.alloc_temp();
+            self.line(&format!("slots[{flat}] = tsp_array_new(0u, NULL);"));
+            for arg in args {
+                let value = self.alloc_temp();
+                self.emit_expr(
+                    match &arg.kind {
+                        CoreExprKind::Spread { value, .. } => value,
+                        _ => arg,
+                    },
+                    value,
+                );
+                let method = if matches!(arg.kind, CoreExprKind::Spread { .. }) {
+                    "concat"
+                } else {
+                    "push"
+                };
+                let argument = self.alloc_temp();
+                self.line(&format!("slots[{argument}] = slots[{value}];"));
+                self.line(&format!(
+                    "slots[{flat}] = tsp_call_collection_method(slots[{flat}], \"{method}\", 1u, &slots[{argument}]);"
+                ));
+                self.emit_pending_jump();
+            }
+            let length = self.alloc_temp();
+            self.line(&format!(
+                "slots[{length}] = tsp_member_get(slots[{flat}], \"length\");"
+            ));
+            self.emit_pending_jump();
+            let suffix = flat;
+            self.line(&format!(
+                "size_t tsp_dyn_count_{suffix} = (size_t)slots[{length}].as.payload;"
+            ));
+            self.line(&format!(
+                "TspValue tsp_dyn_args_{suffix}[tsp_dyn_count_{suffix} ? tsp_dyn_count_{suffix} : 1u];"
+            ));
+            self.line(&format!(
+                "for (size_t i_{suffix} = 0; i_{suffix} < tsp_dyn_count_{suffix}; i_{suffix}++) {{"
+            ));
+            self.indent += 1;
+            self.line(&format!(
+                "tsp_dyn_args_{suffix}[i_{suffix}] = tsp_index_get(slots[{flat}], tsp_int((int64_t)i_{suffix}));"
+            ));
+            self.indent -= 1;
+            self.line("}");
+            return CallArgs {
+                count: format!("tsp_dyn_count_{suffix}"),
+                pointer: format!("tsp_dyn_args_{suffix}"),
+            };
+        }
+        let count = args
+            .iter()
+            .map(|arg| match arg.kind {
+                CoreExprKind::Spread {
+                    length: Some(length),
+                    ..
+                } => length,
+                _ => 1,
+            })
+            .sum();
+        let base = self.alloc_temps(count);
+        let mut offset = 0;
+        for arg in args {
+            if let CoreExprKind::Spread {
+                value,
+                length: Some(length),
+            } = &arg.kind
+            {
+                let source = self.alloc_temp();
+                self.emit_expr(value, source);
+                for index in 0..*length {
+                    self.line(&format!(
+                        "slots[{}] = tsp_index_get(slots[{source}], tsp_int({index}));",
+                        base + offset
+                    ));
+                    offset += 1;
+                }
+            } else {
+                self.emit_expr(arg, base + offset);
+                offset += 1;
+            }
+        }
+        CallArgs {
+            count: format!("{count}u"),
+            pointer: args_pointer(count, base),
+        }
+    }
+
     pub(super) fn emit_call(&mut self, callee: &CoreExpr, args: &[CoreExpr], dest: usize) {
         if let Some((module, name)) = builtin_call_name(callee) {
             self.emit_builtin_call(module, &name, args, dest);
             return;
         }
         if let CoreExprKind::FuncRef(func) = &callee.kind {
-            let count = args.len();
-            let base = self.alloc_temps(count);
-            for (index, arg) in args.iter().enumerate() {
-                self.emit_expr(arg, base + index);
-            }
-            let pointer = args_pointer(count, base);
+            let call_args = self.emit_call_args(args);
             let function = self.func_c_name(*func);
             self.line(&format!(
-                "slots[{dest}] = {function}(tsp_undefined(), tsp_undefined(), {}u, {pointer});",
-                count as u32
+                "slots[{dest}] = {function}(tsp_undefined(), tsp_undefined(), {}, {});",
+                call_args.count, call_args.pointer
             ));
+            self.emit_pending_jump();
             return;
         }
         let callee_temp = self.alloc_temp();
         self.emit_expr(callee, callee_temp);
-        let count = args.len();
-        let base = self.alloc_temps(count);
-        for (index, arg) in args.iter().enumerate() {
-            self.emit_expr(arg, base + index);
-        }
-        let pointer = args_pointer(count, base);
+        let call_args = self.emit_call_args(args);
         self.line(&format!(
-            "slots[{dest}] = tsp_call_value(slots[{callee_temp}], {}u, {pointer});",
-            count as u32
+            "slots[{dest}] = tsp_call_value(slots[{callee_temp}], {}, {});",
+            call_args.count, call_args.pointer
         ));
+        self.emit_pending_jump();
     }
 
     fn emit_builtin_call(&mut self, module: &str, name: &str, args: &[CoreExpr], dest: usize) {
-        let count = args.len();
-        let base = self.alloc_temps(count);
-        for (index, arg) in args.iter().enumerate() {
-            self.emit_expr(arg, base + index);
-        }
-        let pointer = args_pointer(count, base);
-        let call = builtins::call(module, name, count, &pointer);
+        let call_args = self.emit_call_args(args);
+        let call = builtins::call(module, name, &call_args.count, &call_args.pointer);
         self.line(&format!("slots[{dest}] = {call};"));
+        self.emit_pending_jump();
     }
 
     pub(super) fn emit_call_method(
@@ -72,19 +157,16 @@ impl CEmitter<'_> {
                 self.line(&format!("slots[{dest}] = tsp_undefined();"));
                 return;
             };
-            let count = args.len();
-            let base_temp = self.alloc_temps(count);
-            for (index, arg) in args.iter().enumerate() {
-                self.emit_expr(arg, base_temp + index);
-            }
-            let pointer = args_pointer(count, base_temp);
+            let call_args = self.emit_call_args(args);
             let receiver = self.current_self_expr();
             self.line(&format!(
-                "slots[{dest}] = tsp_call_super_method({receiver}, &tsp_class_meta_{}, {}, {}u, {pointer});",
+                "slots[{dest}] = tsp_call_super_method({receiver}, &tsp_class_meta_{}, {}, {}, {pointer});",
                 base.0,
                 c_string_literal(method),
-                count as u32
+                call_args.count,
+                pointer = call_args.pointer
             ));
+            self.emit_pending_jump();
             return;
         }
 
@@ -98,21 +180,18 @@ impl CEmitter<'_> {
             self.line("} else {");
             self.indent += 1;
         }
-        let count = args.len();
-        let base = self.alloc_temps(count);
-        for (index, arg) in args.iter().enumerate() {
-            self.emit_expr(arg, base + index);
-        }
-        let pointer = args_pointer(count, base);
+        let call_args = self.emit_call_args(args);
         self.line(&format!(
-            "slots[{dest}] = tsp_call_method(slots[{object_temp}], {}, {}u, {pointer});",
+            "slots[{dest}] = tsp_call_method(slots[{object_temp}], {}, {}, {});",
             c_string_literal(method),
-            count as u32
+            call_args.count,
+            call_args.pointer
         ));
         if optional {
             self.indent -= 1;
             self.line("}");
         }
+        self.emit_pending_jump();
     }
 
     pub(super) fn emit_new(
@@ -122,12 +201,8 @@ impl CEmitter<'_> {
         args: &[CoreExpr],
         dest: usize,
     ) {
-        let count = args.len();
-        let base = self.alloc_temps(count);
-        for (index, arg) in args.iter().enumerate() {
-            self.emit_expr(arg, base + index);
-        }
-        self.emit_new_from_args(class, ctor, count, &args_pointer(count, base), dest);
+        let call_args = self.emit_call_args(args);
+        self.emit_new_from_args(class, ctor, &call_args.count, &call_args.pointer, dest);
     }
 
     pub(super) fn emit_new_value(
@@ -139,11 +214,7 @@ impl CEmitter<'_> {
     ) {
         let receiver = self.alloc_temp();
         self.emit_expr(callee, receiver);
-        let base = self.alloc_temps(args.len());
-        for (index, arg) in args.iter().enumerate() {
-            self.emit_expr(arg, base + index);
-        }
-        let pointer = args_pointer(args.len(), base);
+        let call_args = self.emit_call_args(args);
         self.line(&format!("if (!tsp_is_obj_kind(slots[{receiver}], TSP_OBJ_CLASS)) tsp_trap(\"value is not constructible\");"));
         self.line(&format!("switch (tsp_obj_type_id(slots[{receiver}])) {{"));
         for (class, ctor) in targets {
@@ -152,9 +223,9 @@ impl CEmitter<'_> {
             // A synthesized zero-parameter constructor ignores extra
             // arguments accepted by the wider interface.
             if ctor.is_some() {
-                self.emit_new_from_args(*class, *ctor, args.len(), &pointer, dest);
+                self.emit_new_from_args(*class, *ctor, &call_args.count, &call_args.pointer, dest);
             } else {
-                self.emit_new_from_args(*class, None, 0, "NULL", dest);
+                self.emit_new_from_args(*class, None, "0u", "NULL", dest);
             }
             self.line("break;");
             self.indent -= 1;
@@ -168,7 +239,7 @@ impl CEmitter<'_> {
         &mut self,
         class: ClassId,
         ctor: Option<FuncId>,
-        count: usize,
+        count: &str,
         pointer: &str,
         dest: usize,
     ) {
@@ -180,12 +251,14 @@ impl CEmitter<'_> {
         if let Some(ctor) = ctor {
             let function = self.func_c_name(ctor);
             self.line(&format!(
-                "{function}({receiver}, tsp_undefined(), {}u, {pointer});",
-                count as u32
+                "{function}({receiver}, tsp_undefined(), {}, {pointer});",
+                count
             ));
+            self.emit_pending_jump();
             return;
         }
         self.emit_construct_static(class, &receiver, count, pointer);
+        self.emit_pending_jump();
     }
 
     pub(crate) fn emit_field_initializers(&mut self, class: ClassId, receiver: &str) {
@@ -210,11 +283,13 @@ impl CEmitter<'_> {
                     self.line(&format!(
                         "tsp_member_set({receiver}, {field_name}, slots[{temp}]);"
                     ));
+                    self.emit_pending_jump();
                 }
                 None => {
                     self.line(&format!(
                         "tsp_member_set({receiver}, {field_name}, tsp_undefined());"
                     ));
+                    self.emit_pending_jump();
                 }
             }
         }
@@ -270,6 +345,7 @@ impl CEmitter<'_> {
             self.line(&format!(
                 "{function}({receiver}, tsp_undefined(), {argc_expr}, {args_expr});"
             ));
+            self.emit_pending_jump();
             self.indent -= 1;
         }
         self.line("} else {");
@@ -291,59 +367,10 @@ impl CEmitter<'_> {
         &mut self,
         class: ClassId,
         receiver: &str,
-        count: usize,
+        count: &str,
         pointer: &str,
     ) {
-        let constructors = self
-            .program
-            .class(class)
-            .map(|meta| meta.constructors.clone())
-            .unwrap_or_default();
-        let selected = constructors.iter().copied().find_map(|constructor| {
-            let function = self.program.function(constructor)?;
-            let (minimum, maximum) = arity_bounds(function);
-            if count as u32 >= minimum && count as u32 <= maximum {
-                Some(constructor)
-            } else {
-                None
-            }
-        });
-        if let Some(ctor) = selected {
-            let function = self.func_c_name(ctor);
-            self.line(&format!(
-                "{function}({receiver}, tsp_undefined(), {}u, {pointer});",
-                count as u32
-            ));
-            return;
-        }
-        if !constructors.is_empty() {
-            let name = self
-                .program
-                .class(class)
-                .map(|meta| meta.name.clone())
-                .unwrap_or_else(|| "class".to_string());
-            self.line(&format!(
-                "tsp_trap({});",
-                c_string_literal(&format!("no matching constructor for {name}"))
-            ));
-            return;
-        }
-        let base = self.program.class(class).and_then(|meta| meta.base);
-        if let Some(base) = base {
-            self.emit_construct_static(base, receiver, count, pointer);
-        } else if count > 0 {
-            let name = self
-                .program
-                .class(class)
-                .map(|meta| meta.name.clone())
-                .unwrap_or_else(|| "class".to_string());
-            self.line(&format!(
-                "tsp_trap({});",
-                c_string_literal(&format!("no matching constructor for {name}"))
-            ));
-            return;
-        }
-        self.emit_field_initializers(class, receiver);
+        self.emit_construct_dynamic(class, receiver, count, pointer);
     }
 
     pub(super) fn emit_super_constructor_call(
@@ -352,25 +379,22 @@ impl CEmitter<'_> {
         ctor: Option<FuncId>,
         args: &[CoreExpr],
     ) {
-        let count = args.len();
-        let base = self.alloc_temps(count);
-        for (index, arg) in args.iter().enumerate() {
-            self.emit_expr(arg, base + index);
-        }
-        let pointer = args_pointer(count, base);
+        let call_args = self.emit_call_args(args);
         let receiver = self.current_self_expr();
         if let Some(ctor) = ctor {
             let function = self.func_c_name(ctor);
             self.line(&format!(
-                "{function}({receiver}, tsp_undefined(), {}u, {pointer});",
-                count as u32
+                "{function}({receiver}, tsp_undefined(), {}, {});",
+                call_args.count, call_args.pointer
             ));
+            self.emit_pending_jump();
         } else {
-            self.emit_construct_static(class, &receiver, count, &pointer);
+            self.emit_construct_static(class, &receiver, &call_args.count, &call_args.pointer);
         }
         if let Some(current) = self.current_class {
             self.emit_field_initializers(current, &receiver);
         }
+        self.emit_pending_jump();
     }
 
     pub(crate) fn super_base(&self) -> Option<ClassId> {

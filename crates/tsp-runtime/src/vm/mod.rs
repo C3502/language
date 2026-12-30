@@ -173,7 +173,7 @@ impl RuntimeState {
     }
 
     pub(crate) fn alloc_object(&mut self, object: HeapObject) -> VmValue {
-        if self.heap.needs_collect() {
+        if (self.heap.stress_gc || self.heap.needs_collect()) && !self.heap.gc_in_progress {
             let object_roots = heap::object_roots(&object);
             let roots = self.static_roots();
             self.heap
@@ -204,6 +204,21 @@ pub fn with_heap<R>(function: impl FnOnce(&mut Heap) -> R) -> R {
 /// Allocate a safe heap object in the current runtime.
 pub fn alloc_object(object: HeapObject) -> VmValue {
     with_runtime(|runtime| runtime.alloc_object(object))
+}
+
+pub fn set_stress_gc(enabled: bool) {
+    with_runtime(|runtime| runtime.heap.stress_gc = enabled);
+}
+
+pub fn stress_gc_enabled() -> bool {
+    with_heap(|heap| heap.stress_gc)
+}
+
+pub fn with_stress_gc<R>(function: impl FnOnce() -> R) -> R {
+    set_stress_gc(true);
+    let result = function();
+    set_stress_gc(false);
+    result
 }
 
 /// Collect the current runtime, including class static values as roots.

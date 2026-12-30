@@ -69,6 +69,14 @@ impl Outline<'_> {
         })
     }
 
+    fn unnamed_selection(&self, span: Span) -> Span {
+        if span.len() > 1 {
+            Span::new(span.source, span.start, span.start + 1)
+        } else {
+            span
+        }
+    }
+
     fn push(&mut self, name: &str, kind: u32, span: Span, selection: Span) {
         self.symbols.push(self.symbol(name, kind, span, selection));
     }
@@ -252,7 +260,7 @@ impl Outline<'_> {
                 Some(self.symbol(&name.name, 6, *span, name.span))
             }
             ClassMember::Constructor { span, .. } => {
-                Some(self.symbol("constructor", 9, *span, *span))
+                Some(self.symbol("constructor", 9, *span, self.unnamed_selection(*span)))
             }
             ClassMember::StaticBlock { .. } => None,
         }
@@ -269,10 +277,10 @@ impl Outline<'_> {
                 Some(self.symbol(&name.name, 6, *span, name.span))
             }
             InterfaceMember::CallSignature { span, .. } => {
-                Some(self.symbol("call", 6, *span, *span))
+                Some(self.symbol("call", 6, *span, self.unnamed_selection(*span)))
             }
             InterfaceMember::ConstructSignature { span, .. } => {
-                Some(self.symbol("new", 9, *span, *span))
+                Some(self.symbol("new", 9, *span, self.unnamed_selection(*span)))
             }
         }
     }

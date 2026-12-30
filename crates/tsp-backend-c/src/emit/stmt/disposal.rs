@@ -18,12 +18,16 @@ impl CEmitter<'_> {
         let result_name = format!("tsp_try_result_{try_id}");
         let check_label = format!("tsp_try_check_{try_id}");
         let finally_label = self.fresh_label("try_finally");
+        let saved_err_slot = self.alloc_temp();
+        let saved_err_flag = format!("tsp_saved_err_{try_id}");
         self.frames.push(ControlFrame::Try {
             finally_label: finally_label.clone(),
             check_label: check_label.clone(),
             ctrl_used: false,
             check_used: false,
             in_catch: false,
+            saved_err_slot,
+            saved_err_flag: saved_err_flag.clone(),
         });
         for stmt in body {
             self.emit_stmt(stmt);
@@ -31,7 +35,7 @@ impl CEmitter<'_> {
 
         let check_used = match self.frames.last() {
             Some(ControlFrame::Try { check_used, .. }) => *check_used,
-            _ => false,
+            _ => unreachable!("try frame missing during finally emission"),
         };
         if check_used {
             self.line(&format!("{check_label}: ;"));
@@ -81,21 +85,44 @@ impl CEmitter<'_> {
         self.indent -= 1;
         self.line("}");
 
-        let ctrl_used = match self.frames.pop() {
-            Some(ControlFrame::Try { ctrl_used, .. }) => ctrl_used,
-            _ => false,
+        let (ctrl_used, saved_err_slot, saved_err_flag) = match self.frames.pop() {
+            Some(ControlFrame::Try {
+                ctrl_used,
+                saved_err_slot,
+                saved_err_flag,
+                ..
+            }) => (ctrl_used, saved_err_slot, saved_err_flag),
+            _ => unreachable!("try frame missing during finally emission"),
         };
         if ctrl_used {
             self.line(&format!("{finally_label}: ;"));
-            for stmt in finally_body {
-                self.emit_stmt(stmt);
-            }
-            self.emit_try_dispatch();
-        } else {
-            for stmt in finally_body {
-                self.emit_stmt(stmt);
-            }
         }
+        self.line(&format!(
+            "TspResult {saved_err_flag}_result = tsp_try_take();"
+        ));
+        self.line(&format!(
+            "bool {saved_err_flag} = {saved_err_flag}_result.rejected;"
+        ));
+        self.line(&format!("if ({saved_err_flag}) {{"));
+        self.indent += 1;
+        self.line(&format!(
+            "slots[{saved_err_slot}] = {saved_err_flag}_result.value;"
+        ));
+        self.indent -= 1;
+        self.line("}");
+        self.finally_depth += 1;
+        for stmt in finally_body {
+            self.emit_stmt(stmt);
+        }
+        self.finally_depth -= 1;
+        if ctrl_used {
+            self.emit_try_dispatch();
+        }
+        self.line(&format!("if ({saved_err_flag}) {{"));
+        self.indent += 1;
+        self.line(&format!("tsp_raise(slots[{saved_err_slot}]);"));
+        self.indent -= 1;
+        self.line("}");
         self.emit_pending_jump();
     }
 

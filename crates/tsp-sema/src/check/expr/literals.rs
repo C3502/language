@@ -176,12 +176,22 @@ impl<'a> TypeChecker<'a> {
                 self.arena_mut().intern(Type::Namespace(namespace))
             }
             SymbolKind::Function => self.function_value_type(symbol),
-            SymbolKind::Variable(_) | SymbolKind::Parameter => self
-                .result
-                .binding_types
-                .get(&symbol)
-                .copied()
-                .unwrap_or(TypeId::UNKNOWN),
+            SymbolKind::Variable(_) | SymbolKind::Parameter => {
+                if let Some(ty) = self.result.binding_types.get(&symbol).copied() {
+                    return ty;
+                }
+                // Declaration-file variables are never checked by a body walk.
+                // Lower their annotation lazily the first time a consumer
+                // reads the binding, then cache the result.
+                let ty = self
+                    .world
+                    .lower_symbol_value_type(self.analysis, symbol)
+                    .unwrap_or(TypeId::UNKNOWN);
+                if ty != TypeId::UNKNOWN {
+                    self.result.binding_types.insert(symbol, ty);
+                }
+                ty
+            }
             SymbolKind::EnumMember => {
                 let owner = {
                     let symbols = &self.analysis.symbols;

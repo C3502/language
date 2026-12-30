@@ -87,12 +87,7 @@ impl CEmitter<'_> {
         payload: &[CoreExpr],
         dest: usize,
     ) {
-        let count = payload.len();
-        let base = self.alloc_temps(count);
-        for (index, item) in payload.iter().enumerate() {
-            self.emit_expr(item, base + index);
-        }
-        let pointer = args_pointer(count, base);
+        let args = self.emit_call_args(payload);
         let meta = if enum_id == ITERATOR_RESULT_ENUM {
             "&tsp_iterator_result_meta".to_string()
         } else if enum_id == JSON_VALUE_ENUM {
@@ -115,8 +110,9 @@ impl CEmitter<'_> {
             format!("&tsp_enum_meta_{}", enum_id.0)
         };
         self.line(&format!(
-            "slots[{dest}] = tsp_enum_new({meta}, {}u, {}u, {pointer});",
-            variant as u32, count as u32
+            "slots[{dest}] = tsp_enum_new({meta}, {}u, {}, {});",
+            variant as u32, args.count, args.pointer
         ));
+        self.emit_pending_jump();
     }
 }

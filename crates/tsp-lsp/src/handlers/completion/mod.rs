@@ -21,63 +21,40 @@ use crate::handlers::semantic_position::{
 };
 
 mod auto_import;
+mod context;
 mod path;
 
 use crate::handlers::{macro_symbols, position_param, uri_param};
 use crate::position::Range;
 use crate::workspace::Workspace;
 use auto_import::{auto_import_completions, AutoImportRequest};
+use context::CompletionContext;
 use path::{module_specifier_completions, word_prefix};
 
-const KEYWORDS: &[&str] = &[
+const TOP_LEVEL_KEYWORDS: &[&str] = &[
     "abstract",
     "annotation",
-    "as",
     "async",
     "await",
-    "break",
-    "catch",
     "class",
     "const",
-    "constructor",
-    "continue",
     "declare",
-    "default",
     "do",
-    "else",
     "enum",
     "export",
-    "extends",
     "false",
-    "finally",
     "for",
-    "from",
     "function",
-    "get",
-    "global",
     "if",
-    "implements",
     "import",
-    "in",
-    "infer",
-    "instanceof",
     "interface",
     "let",
     "macro",
     "match",
     "namespace",
-    "never",
     "new",
     "null",
-    "of",
-    "private",
-    "protected",
-    "public",
     "quote",
-    "readonly",
-    "return",
-    "set",
-    "static",
     "super",
     "this",
     "true",
@@ -85,10 +62,72 @@ const KEYWORDS: &[&str] = &[
     "type",
     "typeof",
     "undefined",
-    "unknown",
     "using",
-    "void",
     "while",
+    "yield",
+];
+
+const BLOCK_KEYWORDS: &[&str] = &[
+    "async",
+    "await",
+    "break",
+    "class",
+    "const",
+    "continue",
+    "do",
+    "enum",
+    "false",
+    "for",
+    "function",
+    "if",
+    "interface",
+    "let",
+    "match",
+    "new",
+    "null",
+    "quote",
+    "return",
+    "super",
+    "this",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "undefined",
+    "using",
+    "while",
+    "yield",
+];
+
+const CLASS_MEMBER_KEYWORDS: &[&str] = &[
+    "abstract",
+    "async",
+    "constructor",
+    "get",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "set",
+    "static",
+];
+
+const INTERFACE_MEMBER_KEYWORDS: &[&str] = &["get", "readonly", "set"];
+
+const EXPRESSION_KEYWORDS: &[&str] = &[
+    "async",
+    "await",
+    "false",
+    "function",
+    "match",
+    "new",
+    "null",
+    "quote",
+    "super",
+    "this",
+    "true",
+    "typeof",
+    "undefined",
     "yield",
 ];
 
@@ -114,8 +153,16 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     } = &document;
     let offset = document.offset(position);
 
-    if let Some(items) = module_specifier_completions(workspace, path, text, lines, offset) {
-        return completion_list(items);
+    let completion_context = context::classify(text, offset);
+    match completion_context {
+        CompletionContext::Suppressed => return completion_list(Vec::new()),
+        CompletionContext::ModuleSpecifier => {
+            if let Some(items) = module_specifier_completions(workspace, path, text, lines, offset)
+            {
+                return completion_list(items);
+            }
+        }
+        _ => {}
     }
 
     let cancellation = workspace.cancellation_flag();
@@ -125,8 +172,10 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(semantic) = SemanticPosition::new(&document, models) else {
         return completion_list(Vec::new());
     };
-
-    if let Some(prefix) = macro_symbols::annotation_completion_prefix(text, offset) {
+    if completion_context == CompletionContext::Annotation {
+        let Some(prefix) = macro_symbols::annotation_completion_prefix(text, offset) else {
+            return completion_list(Vec::new());
+        };
         let prefix_start = offset.saturating_sub(prefix.len() as u32);
         let range = document.range(prefix_start..offset);
         let prefix_lower = prefix.to_lowercase();
@@ -143,41 +192,111 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     let (prefix_start, prefix) = word_prefix(text, offset);
     let prefix_lower = prefix.to_lowercase();
     let range = document.range(prefix_start..offset);
-    if let Some(member) = semantic.member_completion(offset) {
-        let Some(member) = member else {
-            return completion_list(Vec::new());
-        };
-        let items = member
-            .model
-            .members_of_type(member.ty)
-            .into_iter()
-            .filter(|item| {
-                !is_synthetic_hygiene_name(&item.name) && matches_prefix(&item.name, &prefix_lower)
-            })
-            .map(|item| {
-                let kind = match item.kind {
-                    MemberKind::Method => 2,
-                    MemberKind::Property => 5,
-                    MemberKind::EnumMember => 20,
-                };
-                with_text_edit(
-                    json!({
-                        "label": item.name,
-                        "kind": kind,
-                        "detail": members::member_detail(member.model, &item),
-                    }),
-                    &item.name,
-                    range,
-                )
-            })
-            .collect();
+    if completion_context == CompletionContext::QualifiedTypeName {
+        let items = qualified_completions(
+            semantic.raw_model(),
+            semantic.raw_module.id,
+            text,
+            offset,
+            &prefix_lower,
+            range,
+            true,
+        )
+        .unwrap_or_default();
         return completion_list(items);
     }
+    if completion_context == CompletionContext::ImportExportSpecifiers {
+        let items = import_export_completions(
+            semantic.raw_model(),
+            semantic.raw_module.id,
+            text,
+            offset,
+            &prefix_lower,
+            range,
+        )
+        .unwrap_or_default();
+        return completion_list(items);
+    }
+    if completion_context == CompletionContext::MemberAccess {
+        if let Some(Some(member)) = semantic.member_completion(offset) {
+            let items = member
+                .model
+                .members_of_type(member.ty)
+                .into_iter()
+                .filter(|item| {
+                    !is_synthetic_hygiene_name(&item.name)
+                        && matches_prefix(&item.name, &prefix_lower)
+                })
+                .map(|item| {
+                    let kind = match item.kind {
+                        MemberKind::Method => 2,
+                        MemberKind::Property => 5,
+                        MemberKind::EnumMember => 20,
+                    };
+                    with_text_edit(
+                        json!({
+                            "label": item.name,
+                            "kind": kind,
+                            "detail": members::member_detail(member.model, &item),
+                        }),
+                        &item.name,
+                        range,
+                    )
+                })
+                .collect();
+            return completion_list(items);
+        }
+        let items = qualified_completions(
+            semantic.raw_model(),
+            semantic.raw_module.id,
+            text,
+            offset,
+            &prefix_lower,
+            range,
+            false,
+        )
+        .unwrap_or_default();
+        return completion_list(items);
+    }
+    if completion_context == CompletionContext::BareTypePosition {
+        let (mut items, mut visible) = type_completions(&semantic, &prefix_lower, range);
+        if !prefix.is_empty() {
+            let ast = Arc::clone(&semantic.raw_module.ast);
+            if workspace.is_cancelled() {
+                return completion_list(Vec::new());
+            }
+            auto_import_completions(AutoImportRequest {
+                workspace,
+                uri,
+                path,
+                text,
+                line_index: lines,
+                ast: &ast,
+                prefix_lower: &prefix_lower,
+                range,
+                type_only: true,
+                visible: &mut visible,
+                items: &mut items,
+            });
+        }
+        return completion_list(items);
+    }
+    let (mut items, mut visible) = lexical_completions(
+        &semantic,
+        &prefix_lower,
+        range,
+        completion_context,
+        cancellation.as_ref(),
+    );
 
-    let (mut items, mut visible) =
-        lexical_completions(&semantic, &prefix_lower, range, cancellation.as_ref());
-
-    if !prefix.is_empty() {
+    if !prefix.is_empty()
+        && matches!(
+            completion_context,
+            CompletionContext::Expression
+                | CompletionContext::TopLevelStatement
+                | CompletionContext::BlockStatement
+        )
+    {
         let ast = Arc::clone(&semantic.raw_module.ast);
         if workspace.is_cancelled() {
             return completion_list(Vec::new());
@@ -191,6 +310,7 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
             ast: &ast,
             prefix_lower: &prefix_lower,
             range,
+            type_only: false,
             visible: &mut visible,
             items: &mut items,
         });
@@ -214,6 +334,11 @@ fn with_text_edit(mut item: Value, label: &str, range: Range) -> Value {
         "range": range.to_json(),
         "newText": label,
     });
+    item
+}
+
+pub(super) fn with_sort_text(mut item: Value, tier: u8, label: &str) -> Value {
+    item["sortText"] = json!(format!("{tier}_{label}"));
     item
 }
 
@@ -247,74 +372,118 @@ fn lexical_completions(
     semantic: &SemanticPosition<'_>,
     prefix_lower: &str,
     range: Range,
+    completion_context: CompletionContext,
     cancellation: Option<&Arc<std::sync::atomic::AtomicBool>>,
 ) -> (Vec<Value>, HashSet<String>) {
     let mut items = Vec::new();
     let mut seen = HashSet::new();
 
-    let model = semantic.raw_model();
-    let ordinary = model
-        .visible_symbols_in_module(semantic.raw_module.id)
-        .into_iter()
-        .map(|symbol| (model, symbol));
-    let generated = semantic
-        .generated_symbols()
-        .into_iter()
-        .flat_map(|(model, symbols)| symbols.map(move |symbol| (model, symbol)));
-    for (model, symbol_id) in ordinary.chain(generated) {
-        if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
-            return (Vec::new(), HashSet::new());
-        }
-        let symbol = model.symbols().symbol(symbol_id);
-        if !seen.insert(symbol.name.clone()) || !matches_prefix(&symbol.name, prefix_lower) {
-            continue;
-        }
-        let mut item = json!({
-            "label": symbol.name,
-            "kind": completion_kind(symbol.kind),
-        });
-        if let Some(ty) = model.type_of_symbol(symbol_id) {
-            item["detail"] = json!(model.display_type(ty));
-        }
-        items.push(with_text_edit(item, &symbol.name, range));
-    }
-
-    for &name in tsp_sema::stdlib::PRELUDE_NAMES {
-        if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
-            return (Vec::new(), HashSet::new());
-        }
-        if !seen.insert(name.to_string()) {
-            continue;
-        }
-        if matches_prefix(name, prefix_lower) {
-            items.push(with_text_edit(
-                json!({
-                    "label": name,
-                    "kind": 7,
-                }),
-                name,
-                range,
+    let include_values = matches!(
+        completion_context,
+        CompletionContext::Expression
+            | CompletionContext::TopLevelStatement
+            | CompletionContext::BlockStatement
+    );
+    if include_values {
+        let (active_model, active_module) = semantic.active_model_and_module();
+        let ordinary = active_model
+            .visible_symbols_in_module(active_module)
+            .into_iter()
+            .map(|symbol| (active_model, symbol));
+        let generated = semantic
+            .generated_symbols()
+            .into_iter()
+            .flat_map(|(model, symbols)| symbols.map(move |symbol| (model, symbol)));
+        for (model, symbol_id) in ordinary.chain(generated) {
+            if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                return (Vec::new(), HashSet::new());
+            }
+            let symbol = model.symbols().symbol(symbol_id);
+            if semantic.is_synthetic_generated(model, symbol_id)
+                || !is_value_symbol(symbol.kind)
+                || !seen.insert(symbol.name.clone())
+                || !matches_prefix(&symbol.name, prefix_lower)
+            {
+                continue;
+            }
+            let mut item = json!({
+                "label": symbol.name,
+                "kind": completion_kind(symbol.kind),
+            });
+            if let Some(ty) = model.type_of_symbol(symbol_id) {
+                item["detail"] = json!(model.display_type(ty));
+            }
+            let tier = if model.modules().module(symbol.module).is_stdlib {
+                1
+            } else {
+                0
+            };
+            items.push(with_sort_text(
+                with_text_edit(item, &symbol.name, range),
+                tier,
+                &symbol.name,
             ));
         }
+
+        for &name in tsp_sema::stdlib::PRELUDE_NAMES {
+            if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                return (Vec::new(), HashSet::new());
+            }
+            if !seen.insert(name.to_string()) {
+                continue;
+            }
+            if matches_prefix(name, prefix_lower) {
+                items.push(with_sort_text(
+                    with_text_edit(json!({ "label": name, "kind": 7 }), name, range),
+                    1,
+                    name,
+                ));
+            }
+        }
     }
 
-    for &keyword in KEYWORDS {
+    let keywords = match completion_context {
+        CompletionContext::Expression => EXPRESSION_KEYWORDS,
+        CompletionContext::TopLevelStatement => TOP_LEVEL_KEYWORDS,
+        CompletionContext::BlockStatement => BLOCK_KEYWORDS,
+        CompletionContext::ClassMember => CLASS_MEMBER_KEYWORDS,
+        CompletionContext::InterfaceMember => INTERFACE_MEMBER_KEYWORDS,
+        _ => &[],
+    };
+    for &keyword in keywords {
         if cancellation.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
             return (Vec::new(), HashSet::new());
         }
         if matches_prefix(keyword, prefix_lower) {
-            items.push(with_text_edit(
-                json!({
-                    "label": keyword,
-                    "kind": 14,
-                }),
+            items.push(with_sort_text(
+                with_text_edit(
+                    json!({
+                        "label": keyword,
+                        "kind": 14,
+                    }),
+                    keyword,
+                    range,
+                ),
+                2,
                 keyword,
-                range,
             ));
         }
     }
 
     (items, seen)
+}
+
+fn is_value_symbol(kind: SymbolKind) -> bool {
+    matches!(
+        kind,
+        SymbolKind::Variable(_)
+            | SymbolKind::Parameter
+            | SymbolKind::Function
+            | SymbolKind::Class
+            | SymbolKind::Enum
+            | SymbolKind::EnumMember
+            | SymbolKind::Namespace
+    )
 }
 
 fn completion_kind(kind: SymbolKind) -> u32 {
@@ -329,4 +498,279 @@ fn completion_kind(kind: SymbolKind) -> u32 {
         SymbolKind::Variable(_) | SymbolKind::Parameter => 6,
         SymbolKind::Annotation | SymbolKind::Macro => 3,
     }
+}
+
+fn qualified_completions(
+    model: &SemanticModel,
+    module: ModuleId,
+    text: &str,
+    offset: u32,
+    prefix_lower: &str,
+    range: Range,
+    type_only: bool,
+) -> Option<Vec<Value>> {
+    let (prefix_start, _) = word_prefix(text, offset);
+    let mut end = prefix_start as usize;
+    let bytes = text.as_bytes();
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    if bytes.get(end.wrapping_sub(1)) == Some(&b'?') {
+        end -= 1;
+    }
+    if bytes.get(end.wrapping_sub(1)) != Some(&b'.') {
+        return None;
+    }
+    end -= 1;
+    let mut parts = Vec::new();
+    loop {
+        while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1;
+        }
+        let finish = end;
+        while end > 0 && (bytes[end - 1].is_ascii_alphanumeric() || bytes[end - 1] == b'_') {
+            end -= 1;
+        }
+        if finish == end {
+            break;
+        }
+        parts.push(text.get(end..finish)?.to_string());
+        while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1;
+        }
+        if bytes.get(end.wrapping_sub(1)) != Some(&b'.') {
+            break;
+        }
+        end -= 1;
+    }
+    parts.reverse();
+    if parts.is_empty() {
+        let before = &text[..prefix_start as usize];
+        let scrutinee = before
+            .rsplit_once("match (")
+            .and_then(|(_, tail)| tail.split(')').next())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())?;
+        parts = scrutinee.split('.').map(str::to_owned).collect();
+        if parts.len() > 1 {
+            parts.pop();
+        }
+    }
+    let first = parts.first()?;
+    let mut owners: Vec<_> = if first == "this" || first == "super" {
+        let before = &text[..prefix_start as usize];
+        let name = if *first == "this" {
+            before
+                .rsplit_once("class ")
+                .and_then(|(_, tail)| tail.split_whitespace().next())
+        } else {
+            before
+                .rsplit_once("extends ")
+                .and_then(|(_, tail)| tail.split_whitespace().next())
+        };
+        name.into_iter()
+            .flat_map(|name| {
+                model
+                    .visible_symbols_in_module(module)
+                    .into_iter()
+                    .filter(move |id| model.symbols().symbol(*id).name == name)
+            })
+            .collect()
+    } else {
+        model
+            .visible_symbols_in_module(module)
+            .into_iter()
+            .filter(|id| model.symbols().symbol(*id).name == *first)
+            .collect()
+    };
+    owners.sort_unstable();
+    owners.dedup();
+    for part in &parts[1..] {
+        owners = owners
+            .into_iter()
+            .filter_map(|owner| model.symbols().lookup_member_in_namespace(owner, part))
+            .collect();
+    }
+    if owners.is_empty() {
+        return None;
+    }
+
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    for owner in owners {
+        let symbol = model.symbols().symbol(owner);
+        if let Some(scope_id) = symbol.namespace_scope {
+            let scope = model.symbols().scope(scope_id);
+            for member in scope
+                .value_bindings
+                .values()
+                .chain(scope.type_bindings.values())
+                .copied()
+            {
+                push_symbol_completion(
+                    model,
+                    member,
+                    prefix_lower,
+                    range,
+                    type_only,
+                    &mut seen,
+                    &mut items,
+                );
+            }
+        }
+        if !type_only {
+            if let Some(ty) = model.type_of_symbol(owner) {
+                for member in model.members_of_type(ty) {
+                    if seen.insert(member.name.clone())
+                        && matches_prefix(&member.name, prefix_lower)
+                    {
+                        let kind = match member.kind {
+                            MemberKind::Method => 2,
+                            MemberKind::Property => 5,
+                            MemberKind::EnumMember => 20,
+                        };
+                        items.push(with_text_edit(
+                            json!({
+                                "label": member.name,
+                                "kind": kind,
+                                "detail": members::member_detail(model, &member),
+                            }),
+                            &member.name,
+                            range,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Some(items)
+}
+
+fn push_symbol_completion(
+    model: &SemanticModel,
+    id: tsp_sema::SymbolId,
+    prefix_lower: &str,
+    range: Range,
+    type_only: bool,
+    seen: &mut HashSet<String>,
+    items: &mut Vec<Value>,
+) {
+    let symbol = model.symbols().symbol(id);
+    let usable_type = matches!(
+        symbol.kind,
+        SymbolKind::Class
+            | SymbolKind::Interface
+            | SymbolKind::Enum
+            | SymbolKind::TypeAlias
+            | SymbolKind::TypeBlock
+            | SymbolKind::TypeParameter
+            | SymbolKind::Namespace
+    );
+    if type_only && !usable_type {
+        return;
+    }
+    if !seen.insert(symbol.name.clone()) || !matches_prefix(&symbol.name, prefix_lower) {
+        return;
+    }
+    let mut item = json!({
+        "label": symbol.name,
+        "kind": completion_kind(symbol.kind),
+    });
+    if let Some(ty) = model.type_of_symbol(id) {
+        item["detail"] = json!(model.display_type(ty));
+    }
+    let tier = if model.modules().module(symbol.module).is_stdlib {
+        1
+    } else {
+        0
+    };
+    items.push(with_sort_text(
+        with_text_edit(item, &symbol.name, range),
+        tier,
+        &symbol.name,
+    ));
+}
+
+fn type_completions(
+    semantic: &SemanticPosition<'_>,
+    prefix_lower: &str,
+    range: Range,
+) -> (Vec<Value>, HashSet<String>) {
+    let (model, module_id) = semantic.active_model_and_module();
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    for id in model.visible_symbols_in_module(module_id) {
+        if semantic.is_synthetic_generated(model, id) {
+            continue;
+        }
+        push_symbol_completion(model, id, prefix_lower, range, true, &mut seen, &mut items);
+    }
+    for name in [
+        "void",
+        "never",
+        "unknown",
+        "null",
+        "undefined",
+        "readonly",
+        "typeof",
+        "keyof",
+        "this",
+    ] {
+        if seen.insert(name.to_string()) && matches_prefix(name, prefix_lower) {
+            items.push(with_sort_text(
+                with_text_edit(json!({ "label": name, "kind": 14 }), name, range),
+                2,
+                name,
+            ));
+        }
+    }
+    (items, seen)
+}
+
+fn import_export_completions(
+    model: &SemanticModel,
+    module: ModuleId,
+    text: &str,
+    offset: u32,
+    prefix_lower: &str,
+    range: Range,
+) -> Option<Vec<Value>> {
+    let before = &text[..offset as usize];
+    let statement_start = before.rfind(';').map_or(0, |i| i + 1);
+    let statement_end = text[statement_start..]
+        .find(';')
+        .map_or(text.len(), |i| statement_start + i);
+    let statement = &text[statement_start..statement_end];
+    let from = statement.find("from")?;
+    let rest = &statement[from + 4..];
+    let quote = rest.find(['"', '\''])?;
+    let quote_char = rest.as_bytes()[quote] as char;
+    let end = rest[quote + 1..]
+        .find(quote_char)
+        .map(|i| quote + 1 + i)
+        .unwrap_or(rest.len());
+    let specifier = &rest[quote + 1..end];
+    let target = model.modules().resolve_specifier(module, specifier)?;
+    let exports = model.symbols().module_exports(target)?;
+    let mut items = Vec::new();
+    for (name, export) in &exports.named {
+        if !matches_prefix(name, prefix_lower) {
+            continue;
+        }
+        let kind = export
+            .ty
+            .map(|id| completion_kind(model.symbols().symbol(id).kind))
+            .or_else(|| {
+                export
+                    .value
+                    .map(|id| completion_kind(model.symbols().symbol(id).kind))
+            })
+            .unwrap_or(6);
+        items.push(with_text_edit(
+            json!({ "label": name, "kind": kind }),
+            name,
+            range,
+        ));
+    }
+    Some(items)
 }

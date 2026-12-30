@@ -32,7 +32,8 @@ impl TypeChecker<'_> {
         is_static: bool,
     ) -> Option<TypeId> {
         let args = self.owner_args_for_receiver(receiver, owner);
-        let candidates = self.collect_method_candidates(owner, args, receiver, name, is_static);
+        let candidates =
+            self.collect_method_candidates(owner, args, receiver, receiver, name, is_static);
         let mut slots = Vec::with_capacity(candidates.len());
         let mut signatures = Vec::with_capacity(candidates.len());
         for candidate in candidates {

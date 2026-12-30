@@ -389,10 +389,10 @@ fn corpus() -> Vec<(String, String, bool)> {
             true,
         ));
     }
-    let hello = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.tsp");
+    let hello = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fixtures/showcase.tsp");
     corpus.push((
         hello.display().to_string(),
-        fs::read_to_string(hello).expect("hello source"),
+        fs::read_to_string(hello).expect("showcase source"),
         false,
     ));
     corpus.push((

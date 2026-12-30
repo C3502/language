@@ -50,6 +50,9 @@ pub(super) fn format_expr_into(out: &mut String, expr: &CoreExpr, indent: usize)
             format_expr_into(out, callee, indent);
             format_args_into(out, args, indent);
         }
+        CoreExprKind::Spread { value, .. } => {
+            let _ = write!(out, "...{}", format_expr(value));
+        }
         CoreExprKind::NewValue { callee, args, .. } => {
             let _ = write!(out, "new ({})", format_expr(callee));
             format_args_into(out, args, indent);
@@ -211,7 +214,6 @@ pub(super) fn format_args_into(out: &mut String, args: &[CoreExpr], indent: usiz
     }
     out.push(')');
 }
-
 pub(super) fn format_const(value: &CoreConst) -> String {
     match value {
         CoreConst::Int(value) => format!("Int({value})"),

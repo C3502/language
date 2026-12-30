@@ -190,7 +190,15 @@ impl ExpandedModel {
 /// When this returns `false`, callers can skip expansion with zero work.
 pub fn has_user_macros(model: &SemanticModel) -> bool {
     model.symbols().iter_symbols().any(|symbol| {
-        symbol.kind == SymbolKind::Macro && !model.modules().module(symbol.module).is_stdlib
+        if symbol.kind != SymbolKind::Macro {
+            return false;
+        }
+        if !model.modules().module(symbol.module).is_stdlib {
+            return true;
+        }
+        model
+            .implementation_for_symbol(symbol.id)
+            .is_some_and(|link| !model.modules().module(link.target_module).is_stdlib)
     })
 }
 

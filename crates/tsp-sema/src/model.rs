@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use tsp_diagnostics::{Diagnostic, Severity, SourceId, SourceMap, Span};
 use tsp_syntax::ast::NodeId;
 
-use crate::module_graph::{DiskFs, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
+use crate::module_graph::{DiskFs, LinkMode, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
 use crate::symbol::{SymbolId, SymbolKind, SymbolTable};
 use crate::target::CompilationTarget;
 use crate::ty::{CallableParam, NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
@@ -93,7 +93,22 @@ impl SemanticModel {
         fs: &dyn ModuleSource,
         target: CompilationTarget,
     ) -> Self {
-        let analysis = crate::analyze_project_with_target(entry, fs, target);
+        Self::analyze_project_with_options(entry, fs, target, LinkMode::FullImplementation)
+    }
+
+    /// Loads `entry` and its dependencies through `fs` and runs every pass for
+    /// an explicit compilation target and declaration/implementation link
+    /// mode.
+    ///
+    /// [`LinkMode::ContractOnly`] analyzes `.d.tsp` contracts without loading
+    /// or type-checking their backing `.tsp` implementation modules.
+    pub fn analyze_project_with_options(
+        entry: &str,
+        fs: &dyn ModuleSource,
+        target: CompilationTarget,
+        link_mode: LinkMode,
+    ) -> Self {
+        let analysis = crate::analyze_project_with_options(entry, fs, target, link_mode);
         Self::from_analysis(analysis)
     }
 
@@ -119,12 +134,24 @@ impl SemanticModel {
         path: &Path,
         target: CompilationTarget,
     ) -> Result<Self, io::Error> {
+        Self::analyze_disk_file_with_options(path, target, LinkMode::FullImplementation)
+    }
+
+    /// Reads `path` from disk, loads its dependencies, and runs every pass for
+    /// an explicit compilation target and declaration/implementation link
+    /// mode.
+    pub fn analyze_disk_file_with_options(
+        path: &Path,
+        target: CompilationTarget,
+        link_mode: LinkMode,
+    ) -> Result<Self, io::Error> {
         std::fs::read_to_string(path)?;
         let entry = path.to_string_lossy().into_owned();
-        Ok(Self::analyze_project_with_target(
+        Ok(Self::analyze_project_with_options(
             &entry,
             &DiskFs::new(),
             target,
+            link_mode,
         ))
     }
 
@@ -191,6 +218,59 @@ impl SemanticModel {
     /// Expression and binding types produced by the checker.
     pub fn checked(&self) -> &TypeCheckResult {
         &self.checked
+    }
+
+    /// Every declaration ↔ implementation link resolved for this project.
+    pub fn implementation_links(&self) -> &[crate::ImplementationLink] {
+        &self.checked.implementation_links
+    }
+
+    /// The implementation link whose declaration is `symbol`, if any.
+    pub fn implementation_for_symbol(
+        &self,
+        symbol: SymbolId,
+    ) -> Option<&crate::ImplementationLink> {
+        self.checked
+            .implementation_links
+            .iter()
+            .find(|link| link.decl_symbol == symbol)
+    }
+
+    /// The implementation link whose declaration span is `span`.
+    ///
+    /// An exact match wins; otherwise a link whose declaration span is
+    /// contained within `span` (for example the whole declaration node rather
+    /// than its name) is returned.
+    pub fn implementation_for_span(&self, span: Span) -> Option<&crate::ImplementationLink> {
+        if let Some(link) = self
+            .checked
+            .implementation_links
+            .iter()
+            .find(|link| link.decl_span == span)
+        {
+            return Some(link);
+        }
+        self.checked.implementation_links.iter().find(|link| {
+            link.decl_span.source == span.source
+                && link.decl_span.start >= span.start
+                && link.decl_span.end <= span.end
+        })
+    }
+
+    /// Every `.tsp` implementation module linked from `decl_module`, in link
+    /// order and without duplicates.
+    ///
+    /// Layer 2 consumers (code generation, tree shaking, macro expansion, and
+    /// secondary editor navigation) use this to find the implementation
+    /// sources for a declaration file.
+    pub fn declaration_implementation_modules(&self, decl_module: ModuleId) -> Vec<ModuleId> {
+        let mut modules = Vec::new();
+        for link in &self.checked.implementation_links {
+            if link.decl_module == decl_module && !modules.contains(&link.target_module) {
+                modules.push(link.target_module);
+            }
+        }
+        modules
     }
 
     /// Whether type checking rejected this macro's executable body.
@@ -261,6 +341,11 @@ impl SemanticModel {
             }
             _ => None,
         }
+    }
+
+    /// Inferred return type recorded for a function-like declaration body.
+    pub fn body_return_type(&self, span: Span) -> Option<TypeId> {
+        self.world.body_returns.get(&span).copied()
     }
 
     /// Resolved call information for a call expression node in `module`.

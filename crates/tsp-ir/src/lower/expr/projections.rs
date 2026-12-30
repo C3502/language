@@ -57,6 +57,7 @@ impl Lowerer<'_> {
         let namespace = self
             .enum_symbol_of_namespace(ctx, object)
             .or_else(|| self.namespace_type_symbol(self.expr_type(ctx.module, object)))?;
+        let namespace = self.implementation_symbol(namespace);
         (self.model.symbols().symbol(namespace).kind == SymbolKind::Namespace
             && self.std_builtin_for(namespace).is_none())
         .then(|| {

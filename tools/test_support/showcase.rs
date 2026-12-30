@@ -4,10 +4,10 @@ use std::path::PathBuf;
 
 pub fn strict_hello() -> (PathBuf, String) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/hello.tsp")
+        .join("../../tools/fixtures/showcase.tsp")
         .canonicalize()
-        .expect("canonical hello.tsp");
-    let text = std::fs::read_to_string(&path).expect("read hello.tsp");
+        .expect("canonical showcase.tsp");
+    let text = std::fs::read_to_string(&path).expect("read showcase.tsp");
     let text = text
         .replace(
             "import { Node, useMacroContext } from \"std/ast\"",

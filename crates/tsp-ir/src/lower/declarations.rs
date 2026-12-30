@@ -286,7 +286,7 @@ impl Lowerer<'_> {
                 .iter_symbols()
                 .filter(|symbol| symbol.kind == SymbolKind::EnumMember)
                 .filter_map(|symbol| {
-                    let enum_symbol = self.enum_parent_of(symbol.id)?;
+                    let enum_symbol = self.implementation_symbol(self.enum_parent_of(symbol.id)?);
                     let enum_id = *self.enum_ids.get(&enum_symbol)?;
                     let index = self.enum_variant_index(enum_symbol, &symbol.name)?;
                     Some((symbol.id, (enum_id, index)))

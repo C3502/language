@@ -121,20 +121,60 @@ impl Lowerer<'_> {
                 ctx.push_scope();
                 let mut out = Vec::new();
                 let mut init_using = None;
+                let mut per_iteration = None;
                 if let Some(init) = &for_stmt.init {
                     match init.as_ref() {
                         ForTarget::Variable(variable) => {
-                            let bound = self.lower_variable_binding(
-                                ctx,
-                                variable.kind,
-                                &variable.pattern,
-                                variable.default.as_deref(),
-                                &variable.span,
-                                &mut out,
-                            );
-                            if variable.kind == VariableKind::Using {
-                                if let Some(bound) = bound {
-                                    init_using = Some((bound, variable.is_await, variable.span));
+                            if variable.kind == VariableKind::Let {
+                                if let BindingPattern::Ident { name, .. } = &variable.pattern {
+                                    let symbol = self.symbol_at_span(ctx.module, name.span);
+                                    let init = variable
+                                        .default
+                                        .as_deref()
+                                        .map(|expr| self.lower_expr(ctx, expr));
+                                    let carrier = ctx.new_local();
+                                    if let Some(symbol) = symbol {
+                                        ctx.locals.insert(symbol, carrier);
+                                        ctx.bind_name(name.name.clone(), symbol);
+                                    }
+                                    let ty = symbol
+                                        .and_then(|symbol| self.model.type_of_symbol(symbol))
+                                        .or_else(|| init.as_ref().map(|expr| expr.ty))
+                                        .unwrap_or(TypeId::UNKNOWN);
+                                    out.push(CoreStmt::Let {
+                                        local: carrier,
+                                        name: name.name.clone(),
+                                        mutable: true,
+                                        ty,
+                                        init,
+                                    });
+                                    per_iteration = symbol.map(|symbol| {
+                                        (symbol, name.name.clone(), carrier, ty, name.span)
+                                    });
+                                } else {
+                                    self.lower_variable_binding(
+                                        ctx,
+                                        variable.kind,
+                                        &variable.pattern,
+                                        variable.default.as_deref(),
+                                        &variable.span,
+                                        &mut out,
+                                    );
+                                }
+                            } else {
+                                let bound = self.lower_variable_binding(
+                                    ctx,
+                                    variable.kind,
+                                    &variable.pattern,
+                                    variable.default.as_deref(),
+                                    &variable.span,
+                                    &mut out,
+                                );
+                                if variable.kind == VariableKind::Using {
+                                    if let Some(bound) = bound {
+                                        init_using =
+                                            Some((bound, variable.is_await, variable.span));
+                                    }
                                 }
                             }
                         }
@@ -149,17 +189,74 @@ impl Lowerer<'_> {
                     label: for_stmt.label.as_ref().map(|label| label.name.clone()),
                 });
                 ctx.loop_nodes.insert(statement.id, id);
-                let cond = for_stmt
-                    .condition
-                    .as_ref()
-                    .map(|cond| self.lower_expr(ctx, cond));
-                ctx.push_scope();
-                let body = self.lower_stmt(ctx, &for_stmt.body);
-                ctx.pop_scope();
-                let step = match &for_stmt.update {
-                    Some(update) => vec![CoreStmt::Expr(self.lower_expr(ctx, update))],
-                    None => Vec::new(),
-                };
+                let has_per_iteration = per_iteration.is_some();
+                let (cond, body, step) =
+                    if let Some((symbol, name, carrier, ty, span)) = per_iteration {
+                        let iteration = ctx.new_local();
+                        ctx.locals.insert(symbol, iteration);
+                        let cond = for_stmt
+                            .condition
+                            .as_ref()
+                            .map(|cond| self.lower_expr(ctx, cond));
+                        ctx.push_scope();
+                        let mut body = vec![CoreStmt::Let {
+                            local: iteration,
+                            name,
+                            mutable: true,
+                            ty,
+                            init: Some(CoreExpr {
+                                kind: CoreExprKind::Local(carrier),
+                                ty,
+                                span,
+                            }),
+                        }];
+                        if let Some(cond) = cond {
+                            body.push(CoreStmt::If {
+                                cond: CoreExpr {
+                                    kind: CoreExprKind::Unary {
+                                        op: crate::ir::CoreUnaryOp::BoolNot,
+                                        operand: Box::new(cond),
+                                    },
+                                    ty: self.bool_type(),
+                                    span: for_stmt
+                                        .condition
+                                        .as_ref()
+                                        .map(|condition| condition.span)
+                                        .unwrap_or(span),
+                                },
+                                then_branch: vec![CoreStmt::Break(Some(id))],
+                                else_branch: Vec::new(),
+                            });
+                        }
+                        body.extend(self.lower_stmt(ctx, &for_stmt.body));
+                        ctx.pop_scope();
+                        ctx.locals.insert(symbol, carrier);
+                        let mut step = vec![CoreStmt::Assign {
+                            target: CoreTarget::Local(carrier),
+                            value: CoreExpr {
+                                kind: CoreExprKind::Local(iteration),
+                                ty,
+                                span,
+                            },
+                        }];
+                        if let Some(update) = &for_stmt.update {
+                            step.push(CoreStmt::Expr(self.lower_expr(ctx, update)));
+                        }
+                        (None, body, step)
+                    } else {
+                        let cond = for_stmt
+                            .condition
+                            .as_ref()
+                            .map(|cond| self.lower_expr(ctx, cond));
+                        ctx.push_scope();
+                        let body = self.lower_stmt(ctx, &for_stmt.body);
+                        ctx.pop_scope();
+                        let step = match &for_stmt.update {
+                            Some(update) => vec![CoreStmt::Expr(self.lower_expr(ctx, update))],
+                            None => Vec::new(),
+                        };
+                        (cond, body, step)
+                    };
                 ctx.loops.pop();
                 ctx.pop_scope();
                 let loop_stmt = CoreStmt::Loop {
@@ -179,7 +276,16 @@ impl Lowerer<'_> {
                 } else {
                     out.push(loop_stmt);
                 }
-                out
+                if has_per_iteration {
+                    // Keep the carrier declaration and loop together. Module
+                    // initialization planning may sort top-level statements
+                    // by source span; a `for (let ...)` initializer has a
+                    // source span inside the loop and must not be separated
+                    // from the loop it initializes.
+                    vec![CoreStmt::Block(out)]
+                } else {
+                    out
+                }
             }
             StmtKind::ForOf(for_of) => self.lower_for_of(ctx, statement.id, for_of),
             StmtKind::ForIn(for_in) => self.lower_for_in(ctx, statement.id, for_in),

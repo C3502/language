@@ -30,6 +30,7 @@ impl Lowerer<'_> {
             Type::ConstructorOf(symbol) | Type::Namespace(symbol) => Some(*symbol),
             _ => None,
         }
+        .map(|symbol| self.implementation_symbol(symbol))
     }
 
     pub(crate) fn is_float_type(&self, ty: TypeId) -> bool {
@@ -126,7 +127,7 @@ impl Lowerer<'_> {
         match &ty.kind {
             TypeKind::Reference(reference) => {
                 if let Some(symbol) = self.model.analysis().type_refs.get(&(module, ty.id)) {
-                    return Some(*symbol);
+                    return Some(self.implementation_symbol(*symbol));
                 }
                 let first = reference.name.parts.first()?;
                 let scope = self.model.analysis().module_scopes.get(&module).copied()?;
@@ -137,7 +138,7 @@ impl Lowerer<'_> {
                         .symbols()
                         .lookup_member_in_namespace(symbol, &part.name)?;
                 }
-                Some(symbol)
+                Some(self.implementation_symbol(symbol))
             }
             TypeKind::Paren(inner) => self.type_ref_symbol(module, inner),
             _ => None,

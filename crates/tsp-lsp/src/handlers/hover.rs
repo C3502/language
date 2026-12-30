@@ -87,16 +87,7 @@ fn hover_at(semantic: &SemanticPosition<'_>, offset: u32) -> Option<(String, Opt
         return Some((markdown, semantic.hover_range(&entity)));
     }
 
-    // An unresolved name should not inherit the type of its enclosing expression.
-    if !members::cursor_word(&semantic.document.text, offset).is_empty() {
-        return None;
-    }
-    let model = semantic.raw_model();
-    let ty = model.type_at(semantic.raw_module.source_id, offset)?;
-    Some((
-        jsdoc::render_hover(&model.display_type(ty), None),
-        Some(semantic.document.range(offset..offset)),
-    ))
+    None
 }
 
 fn module_hover(model: &SemanticModel, module_id: ModuleId, specifier: &str) -> String {

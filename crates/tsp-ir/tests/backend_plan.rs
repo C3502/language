@@ -124,6 +124,12 @@ fn module_order_is_dependency_first_cycle_safe_and_stdlib_bounded() {
         names: Vec::new(),
         is_type_only: false,
     });
+    one.imports.push(CoreImport {
+        source: "./ignored".to_string(),
+        module: Some(ModuleId(4)),
+        names: Vec::new(),
+        is_type_only: true,
+    });
 
     let mut two = empty_module(2);
     two.imports.push(CoreImport {
@@ -154,7 +160,8 @@ fn module_order_is_dependency_first_cycle_safe_and_stdlib_bounded() {
     // The entry traversal is started first, while the DFS still emits every
     // dependency before the importer. The cycle is cut by the early visited
     // mark, and the standard-library node does not traverse its import.
-    assert_eq!(plan.module_order, vec![2, 1, 3, 0, 4]);
+    // Unreachable modules are not runtime initialization roots.
+    assert_eq!(plan.module_order, vec![2, 1, 3, 0]);
 }
 
 #[test]

@@ -90,7 +90,7 @@ fn warm_analyze_file_uses_stdlib_cache() {
     let cold_hello =
         SemanticModel::analyze_file_with_target(&hello_path, &hello_text, hello_target);
     let cold_hello_elapsed = cold_hello_started.elapsed();
-    // `hello.tsp` contains a user macro whose generated helper only exists
+    // `showcase.tsp` contains a user macro whose generated helper only exists
     // after macro expansion, so the raw semantic model may report that
     // missing helper; only timing matters here.
     assert!(cold_hello.symbols().symbol_count() > 0);
@@ -130,7 +130,10 @@ fn symbol_at_and_type_at_indexed_queries_are_fast() {
 
     let source = entry_source_id(&model);
     let offsets = identifier_offsets(&hello_text);
-    assert!(!offsets.is_empty(), "hello.tsp should contain identifiers");
+    assert!(
+        !offsets.is_empty(),
+        "showcase.tsp should contain identifiers"
+    );
 
     let queries = 2_000usize;
     let mut symbol_hits = 0usize;

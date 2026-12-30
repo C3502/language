@@ -9,7 +9,9 @@ use tsp_syntax::ast::{
 
 use crate::handlers::ast_index::EnumMemberRef;
 
-use super::{param_text, params_text, return_text, slice_span, type_params_text, type_text};
+use super::{
+    param_text, params_text, return_text, slice_span, type_params_text, type_text, ReturnDisplay,
+};
 
 /// Formats a function declaration.
 pub fn function_signature(
@@ -17,10 +19,18 @@ pub fn function_signature(
     name: &str,
     owner_namespace: Option<&str>,
     source: &str,
+    inferred_return: Option<&str>,
 ) -> String {
     let type_params = type_params_text(&decl.type_params, source);
     let params = params_text(&decl.params, source);
-    let ret = return_text(decl.return_type.as_ref(), decl.is_async, source);
+    let ret = return_text(
+        ReturnDisplay {
+            return_type: decl.return_type.as_ref(),
+            is_async: decl.is_async,
+            inferred: inferred_return,
+        },
+        source,
+    );
     if let Some(namespace) = owner_namespace {
         return format!("(method) {namespace}.{name}{type_params}{params}{ret}");
     }
@@ -180,7 +190,11 @@ pub fn annotation_signature(decl: &AnnotationDeclaration, source: &str) -> Strin
 }
 
 /// Formats a macro declaration line.
-pub fn macro_signature(decl: &MacroDeclaration, source: &str) -> String {
+pub fn macro_signature(
+    decl: &MacroDeclaration,
+    source: &str,
+    inferred_return: Option<&str>,
+) -> String {
     let mut text = String::new();
     if decl.is_async {
         text.push_str("async ");
@@ -190,8 +204,11 @@ pub fn macro_signature(decl: &MacroDeclaration, source: &str) -> String {
     text.push_str(&type_params_text(&decl.type_params, source));
     text.push_str(&params_text(&decl.params, source));
     text.push_str(&return_text(
-        decl.return_type.as_ref(),
-        decl.is_async,
+        ReturnDisplay {
+            return_type: decl.return_type.as_ref(),
+            is_async: decl.is_async,
+            inferred: inferred_return,
+        },
         source,
     ));
     text

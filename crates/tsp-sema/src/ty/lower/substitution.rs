@@ -16,6 +16,7 @@ pub fn substitute(arena: &mut TypeArena, ty: TypeId, subst: &HashMap<SymbolId, T
         substitute_inner(arena, ty, subst, 0)
     }
 }
+
 fn substitute_inner(
     arena: &mut TypeArena,
     ty: TypeId,

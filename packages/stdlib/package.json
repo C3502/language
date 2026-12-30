@@ -21,5 +21,9 @@
   ],
   "engines": {
     "node": ">=22.13.0"
+  },
+  "scripts": {
+    "prepack": "node ./pack-stdlib.cjs prepare",
+    "postpack": "node ./pack-stdlib.cjs restore"
   }
 }

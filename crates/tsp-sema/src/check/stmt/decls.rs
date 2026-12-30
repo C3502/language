@@ -38,7 +38,7 @@ impl<'a> TypeChecker<'a> {
                         base_scope,
                         class_context: None,
                         is_generator: false,
-                        declared_span: None,
+                        declared_span: Some(mac.span),
                     });
                     self.macro_body_depth -= 1;
                     if let Some(symbol) = symbol {
@@ -146,9 +146,58 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Infers a same-module unannotated function before its declaration is
+    /// reached by the statement-order checker.
+    pub(crate) fn ensure_function_body_checked(&mut self, function: &FunctionDeclaration) {
+        let Some(body) = &function.body else {
+            return;
+        };
+        if function.return_type.is_some() || self.world.body_returns.contains_key(&function.span) {
+            return;
+        }
+        let symbol = function
+            .name
+            .as_ref()
+            .and_then(|name| self.declaration_symbol(name));
+        let base_scope = symbol
+            .map(|symbol| self.symbol_binding_scope(symbol))
+            .unwrap_or_else(|| self.current_env_scope());
+        self.check_body(BodySpec {
+            type_params: &function.type_params,
+            params: &function.params,
+            return_type: None,
+            body,
+            is_async: function.is_async,
+            is_constructor: false,
+            fixed_body_return: None,
+            base_scope,
+            class_context: None,
+            is_generator: function.is_generator,
+            declared_span: Some(function.span),
+        });
+    }
+
     /// Checks a function-like body: lowers and binds parameters, checks the
     /// block, infers or validates the return type, and restores checker state.
     pub(super) fn check_body(&mut self, spec: BodySpec<'_>) -> TypeId {
+        if let Some(span) = spec.declared_span {
+            if self.checked_bodies.contains(&span) {
+                return self
+                    .world
+                    .body_returns
+                    .get(&span)
+                    .copied()
+                    .unwrap_or(TypeId::UNKNOWN);
+            }
+            if !self.in_progress_bodies.insert(span) {
+                return self
+                    .world
+                    .body_returns
+                    .get(&span)
+                    .copied()
+                    .unwrap_or(TypeId::UNKNOWN);
+            }
+        }
         let saved_classes = match spec.class_context.clone() {
             Some(context) => std::mem::replace(&mut self.classes, vec![context]),
             None => std::mem::take(&mut self.classes),
@@ -305,6 +354,8 @@ impl<'a> TypeChecker<'a> {
         self.match_yields = saved_yields;
         if let Some(span) = spec.declared_span {
             self.world.body_returns.insert(span, final_return);
+            self.in_progress_bodies.remove(&span);
+            self.checked_bodies.insert(span);
             if spec.is_generator {
                 self.generator_return_types
                     .insert((self.module, span), final_return);

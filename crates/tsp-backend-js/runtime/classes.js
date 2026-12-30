@@ -8,7 +8,7 @@ function __tsp_select_constructor(Class, args) {
     const maximum = constructor.__tsp_max_args ?? Infinity;
     if (args.length >= minimum && args.length <= maximum) return constructor;
   }
-  return constructors[0];
+  __tsp_trap(`no matching constructor for ${Class?.name ?? "class"} with ${args.length} argument(s)`);
 }
 
 function __tsp_init_fields(Class, self) {

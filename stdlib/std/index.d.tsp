@@ -3168,6 +3168,22 @@ export annotation Repeatable {}
 export annotation Inherited {}
 
 /**
+ * Links a declaration in a `.d.tsp` declaration file to its backing `.tsp`
+ * implementation module and optional target symbol name.
+ *
+ * This built-in annotation is only valid in `.d.tsp` declaration files and
+ * must be explicitly imported from `"std"`.
+ */
+export annotation Implementation {
+  /**
+   * Binds the annotated declaration to an implementation in `path`.
+   * @param path Relative path to the backing `.tsp` implementation module.
+   * @param symbol Optional declaration name in the target module; defaults to the same name.
+   */
+  constructor(path: String, symbol?: String)
+}
+
+/**
  * Phase in which an evaluation annotation is valid.
  */
 export enum EvaluationTarget {

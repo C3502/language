@@ -146,7 +146,7 @@ impl Evaluator<'_> {
             frame.yields = Some(Vec::new());
         }
         for (index, capture) in core.captures.iter().enumerate() {
-            frame.set_local(
+            frame.bind_capture(
                 capture.local,
                 captures
                     .get(index)

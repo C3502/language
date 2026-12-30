@@ -661,6 +661,54 @@ function f(): void {
 }
 
 #[test]
+fn private_dispose_does_not_satisfy_public_disposable_protocol() {
+    let model = model_of(
+        r#"
+class PrivateResource {
+  private dispose(): void {}
+}
+
+function f(): void {
+  using resource = new PrivateResource();
+}
+"#,
+    );
+    assert_has_code(&model, "E4020");
+}
+
+#[test]
+fn generic_promise_disposer_requires_await_using() {
+    let model = model_of(
+        r#"
+import { Promise } from "std/async";
+
+interface Resource<T extends Promise<void>> {
+  dispose(): T;
+}
+
+function f<T extends Promise<void>>(resource: Resource<T>): void {
+  using value = resource;
+}
+"#,
+    );
+    assert_has_code(&model, "E4021");
+}
+
+#[test]
+fn or_pattern_bindings_must_agree_on_mutability() {
+    let model = model_of(
+        r#"
+function f(value: Int | String): Int {
+  return match (value) {
+    ((x: Int) || (let x: String)) => 1
+  };
+}
+"#,
+    );
+    assert_has_code(&model, "E4005");
+}
+
+#[test]
 fn sync_disposable_works_with_using() {
     let model = model_of(
         r#"

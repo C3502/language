@@ -16,15 +16,29 @@ impl Evaluator<'_> {
     pub(super) fn array_method(
         &mut self,
         receiver: RuntimeArray,
+        is_tuple: bool,
         method: &str,
         args: Vec<RuntimeValue>,
     ) -> EvalResult<RuntimeValue> {
         match method {
+            "push" | "pop" | "shift" | "unshift" | "reverse" | "sort" | "splice" if is_tuple => {
+                Err(Signal::Error(EvalError::Trap(format!(
+                    "cannot mutate Tuple with `{method}`"
+                ))))
+            }
             "push" => {
                 if !self.capabilities.allow_mutation {
                     return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
                 }
                 let mut items = receiver.borrow_mut();
+                let new_len = items.len().checked_add(args.len()).ok_or_else(|| {
+                    Signal::Error(EvalError::Trap("array length overflow".to_string()))
+                })?;
+                if new_len > MAX_EVAL_ARRAY_LEN {
+                    return Err(Signal::Error(EvalError::Trap(format!(
+                        "array length {new_len} exceeds the {MAX_EVAL_ARRAY_LEN}-element limit"
+                    ))));
+                }
                 items.extend(args);
                 Ok(RuntimeValue::Int(items.len() as i64))
             }
@@ -53,6 +67,14 @@ impl Evaluator<'_> {
                     return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
                 }
                 let mut items = receiver.borrow_mut();
+                let new_len = items.len().checked_add(args.len()).ok_or_else(|| {
+                    Signal::Error(EvalError::Trap("array length overflow".to_string()))
+                })?;
+                if new_len > MAX_EVAL_ARRAY_LEN {
+                    return Err(Signal::Error(EvalError::Trap(format!(
+                        "array length {new_len} exceeds the {MAX_EVAL_ARRAY_LEN}-element limit"
+                    ))));
+                }
                 items.splice(0..0, args);
                 Ok(RuntimeValue::Int(items.len() as i64))
             }
@@ -67,10 +89,12 @@ impl Evaluator<'_> {
                 if !self.capabilities.allow_mutation {
                     return Err(Signal::Error(EvalError::CapabilityDenied("mutation")));
                 }
-                receiver.borrow_mut().sort_by(|left, right| {
+                let mut items = receiver.borrow().clone();
+                items.sort_by(|left, right| {
                     left.compare(right)
                         .unwrap_or_else(|| left.stringify().cmp(&right.stringify()))
                 });
+                *receiver.borrow_mut() = items;
                 Ok(RuntimeValue::Array(receiver))
             }
             "splice" => {
@@ -86,6 +110,17 @@ impl Evaluator<'_> {
                 };
                 let end = start_index.saturating_add(delete_count).min(len);
                 let additions: Vec<RuntimeValue> = args.into_iter().skip(2).collect();
+                let new_len = len
+                    .saturating_sub(end.saturating_sub(start_index))
+                    .checked_add(additions.len())
+                    .ok_or_else(|| {
+                        Signal::Error(EvalError::Trap("array length overflow".to_string()))
+                    })?;
+                if new_len > MAX_EVAL_ARRAY_LEN {
+                    return Err(Signal::Error(EvalError::Trap(format!(
+                        "array length {new_len} exceeds the {MAX_EVAL_ARRAY_LEN}-element limit"
+                    ))));
+                }
                 let removed: Vec<RuntimeValue> = receiver
                     .borrow_mut()
                     .splice(start_index..end, additions)
@@ -106,13 +141,12 @@ impl Evaluator<'_> {
         let items = receiver.borrow().clone();
         match method {
             "slice" => {
-                let start = int_arg(&args, 0, 0)?.max(0) as usize;
+                let start = normalize_array_index(int_arg(&args, 0, 0)?, items.len());
                 let end = match args.get(1) {
-                    Some(value) => int_from_value(value)?.max(0) as usize,
+                    Some(value) => normalize_array_index(int_from_value(value)?, items.len()),
                     None => items.len(),
                 };
-                let start = start.min(items.len());
-                let end = end.min(items.len()).max(start);
+                let end = end.max(start);
                 Ok(RuntimeValue::array(items[start..end].to_vec()))
             }
             "concat" => {
@@ -120,9 +154,30 @@ impl Evaluator<'_> {
                 for arg in args {
                     match arg {
                         RuntimeValue::Array(other) | RuntimeValue::Tuple(other) => {
+                            let new_len = result
+                                .len()
+                                .checked_add(other.borrow().len())
+                                .ok_or_else(|| {
+                                    Signal::Error(EvalError::Trap(
+                                        "array length overflow".to_string(),
+                                    ))
+                                })?;
+                            if new_len > MAX_EVAL_ARRAY_LEN {
+                                return Err(Signal::Error(EvalError::Trap(format!(
+                                    "array length {new_len} exceeds the {MAX_EVAL_ARRAY_LEN}-element limit"
+                                ))));
+                            }
                             result.extend(other.borrow().iter().cloned());
                         }
-                        other => result.push(other),
+                        other => {
+                            if result.len() == MAX_EVAL_ARRAY_LEN {
+                                return Err(Signal::Error(EvalError::Trap(format!(
+                                    "array length {} exceeds the {MAX_EVAL_ARRAY_LEN}-element limit",
+                                    MAX_EVAL_ARRAY_LEN + 1
+                                ))));
+                            }
+                            result.push(other)
+                        }
                     }
                 }
                 Ok(RuntimeValue::array(result))
@@ -132,24 +187,27 @@ impl Evaluator<'_> {
                     Some(value) => value.stringify(),
                     None => ",".to_string(),
                 };
-                let text = items
-                    .iter()
-                    .map(RuntimeValue::stringify)
-                    .collect::<Vec<_>>()
-                    .join(&separator);
+                let mut text = String::new();
+                for (index, item) in items.iter().enumerate() {
+                    if index != 0 {
+                        append_checked_string(&mut text, &separator)?;
+                    }
+                    let item = item.stringify();
+                    append_checked_string(&mut text, &item)?;
+                }
                 Ok(RuntimeValue::String(text))
             }
             "includes" => {
                 let needle = args.first().cloned().unwrap_or(RuntimeValue::Undefined);
                 Ok(RuntimeValue::Bool(
-                    items.iter().any(|item| item.equals(&needle)),
+                    items.iter().any(|item| item.same_value_zero(&needle)),
                 ))
             }
             "indexOf" => {
                 let needle = args.first().cloned().unwrap_or(RuntimeValue::Undefined);
                 let index = items
                     .iter()
-                    .position(|item| item.equals(&needle))
+                    .position(|item| item.same_value_zero(&needle))
                     .map(|index| index as i64)
                     .unwrap_or(-1);
                 Ok(RuntimeValue::Int(index))

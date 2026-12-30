@@ -51,5 +51,25 @@ pub(super) fn model_dependencies(model: &SemanticModel) -> HashSet<String> {
             ));
         }
     }
+    let package_graph = &model.modules().package_graph;
+    if let Some(root) = &package_graph.workspace_root {
+        dependencies.insert(manifest_path(root));
+    }
+    if let Some(root) = &package_graph.entry_package {
+        dependencies.insert(manifest_path(root));
+    }
+    for root in package_graph.packages.keys() {
+        dependencies.insert(manifest_path(root));
+    }
     dependencies
+}
+
+fn manifest_path(root: &str) -> String {
+    if root.is_empty() {
+        "tsp.json".to_string()
+    } else if root.ends_with('/') {
+        format!("{root}tsp.json")
+    } else {
+        format!("{root}/tsp.json")
+    }
 }

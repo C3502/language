@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 tsp-diagnostics = { workspace = true }
+tsp-pkg = { workspace = true }
 tsp-syntax = { workspace = true }
 
 [lints]

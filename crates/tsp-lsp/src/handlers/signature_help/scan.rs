@@ -26,6 +26,8 @@ pub(super) fn locate_call(text: &str, offset: u32) -> Option<CallContext> {
     let bytes = text.as_bytes();
     let end = (offset as usize).min(bytes.len());
     let mut stack: Vec<Frame> = Vec::new();
+    let mut trailing_call: Option<(usize, usize)> = None;
+    let mut last_closed_call: Option<(usize, usize, usize)> = None;
     let mut index = 0;
     while index < end {
         match bytes[index] {
@@ -46,6 +48,12 @@ pub(super) fn locate_call(text: &str, offset: u32) -> Option<CallContext> {
                 index += 1;
             }
             b'[' | b'{' => {
+                if bytes[index] == b'{'
+                    && last_closed_call
+                        .is_some_and(|(_, _, close)| previous_nonspace(bytes, index) == Some(close))
+                {
+                    trailing_call = last_closed_call.map(|(open, commas, _)| (open, commas));
+                }
                 stack.push(Frame {
                     open: bytes[index],
                     open_pos: index,
@@ -55,12 +63,14 @@ pub(super) fn locate_call(text: &str, offset: u32) -> Option<CallContext> {
                 index += 1;
             }
             b')' | b']' | b'}' => {
-                if let Some(top) = stack.last() {
-                    if matches!(
+                if let Some(frame) = stack.pop_if(|top| {
+                    matches!(
                         (top.open, bytes[index]),
                         (b'(', b')') | (b'[', b']') | (b'{', b'}')
-                    ) {
-                        stack.pop();
+                    )
+                }) {
+                    if frame.is_call {
+                        last_closed_call = Some((frame.open_pos, frame.commas, index));
                     }
                 }
                 index += 1;
@@ -74,13 +84,26 @@ pub(super) fn locate_call(text: &str, offset: u32) -> Option<CallContext> {
             _ => index += 1,
         }
     }
-    let frame = stack.iter().rev().find(|frame| frame.is_call)?;
-    let callee_end = callee_ident_end(text, frame.open_pos)?;
+    let frame = stack.iter().rev().find(|frame| frame.is_call);
+    let (open_pos, commas) = frame
+        .map(|frame| (frame.open_pos, frame.commas))
+        .or(trailing_call)?;
+    let callee_end = callee_ident_end(text, open_pos)?;
     let last = text[..callee_end].chars().next_back()?;
     Some(CallContext {
         callee_offset: (callee_end - last.len_utf8()) as u32,
-        active_parameter: frame.commas,
+        active_parameter: commas,
     })
+}
+
+fn previous_nonspace(bytes: &[u8], mut index: usize) -> Option<usize> {
+    while index > 0 {
+        index -= 1;
+        if !bytes[index].is_ascii_whitespace() {
+            return Some(index);
+        }
+    }
+    None
 }
 
 fn skip_line_comment(bytes: &[u8], mut index: usize, end: usize) -> usize {
@@ -119,10 +142,22 @@ fn is_call_paren(text: &str, open_pos: usize) -> bool {
         return false;
     };
     let ident = &text[start..end];
-    if Keyword::parse(ident).is_some() {
+    // Member names are parsed as identifiers by the AST even when they spell
+    // a language keyword (`value.match(...)`, `value?.match(...)`).  Only
+    // reject keyword-shaped names when they are standalone control syntax.
+    if Keyword::parse(ident).is_some() && !preceded_by_member_operator(text, start) {
         return false;
     }
     !preceded_by_keyword(text, start, "function")
+}
+
+fn preceded_by_member_operator(text: &str, start: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = start;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    index > 0 && (bytes[index - 1] == b'.' || (index >= 2 && &text[index - 2..index] == "?."))
 }
 
 fn callee_ident_end(text: &str, open_pos: usize) -> Option<usize> {

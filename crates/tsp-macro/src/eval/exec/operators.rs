@@ -146,11 +146,18 @@ impl Evaluator<'_> {
                 let shift = shift_amount(right)?;
                 Ok(RuntimeValue::Int(((left as u64) >> shift) as i64))
             }
-            CoreBinaryOp::StringConcat => Ok(RuntimeValue::String(format!(
-                "{}{}",
-                left_value.stringify(),
-                right_value.stringify()
-            ))),
+            CoreBinaryOp::StringConcat => {
+                let left = left_value
+                    .stringify_checked(MAX_EVAL_STRING_BYTES, 256)
+                    .map_err(Signal::Error)?;
+                let right = right_value
+                    .stringify_checked(MAX_EVAL_STRING_BYTES, 256)
+                    .map_err(Signal::Error)?;
+                let mut result = String::new();
+                append_checked_string(&mut result, &left)?;
+                append_checked_string(&mut result, &right)?;
+                Ok(RuntimeValue::String(result))
+            }
             CoreBinaryOp::Eq => Ok(RuntimeValue::Bool(left_value.equals(&right_value))),
             CoreBinaryOp::Ne => Ok(RuntimeValue::Bool(!left_value.equals(&right_value))),
             CoreBinaryOp::Lt => Ok(RuntimeValue::Bool(

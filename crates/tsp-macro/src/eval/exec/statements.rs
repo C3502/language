@@ -34,7 +34,11 @@ impl Evaluator<'_> {
                 } else {
                     RuntimeValue::Uninitialized
                 };
-                frame.set_local(*local, value);
+                // A declaration starts a new lexical binding.  In particular,
+                // a `let` captured by a closure in a loop must get a fresh cell
+                // on every iteration rather than mutating the prior iteration's
+                // cell.
+                frame.bind_local(*local, value);
                 Ok(())
             }
             CoreStmt::Assign { target, value } => {
@@ -82,6 +86,10 @@ impl Evaluator<'_> {
                     RuntimeValue::Undefined
                 };
                 Err(Signal::Return(value))
+            }
+            CoreStmt::Throw(value) => {
+                let value = self.eval_expr(frame, value)?;
+                Err(Signal::Throw(value))
             }
             CoreStmt::Trap { message, .. } => Err(Signal::Error(EvalError::Trap(message.clone()))),
         }

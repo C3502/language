@@ -26,6 +26,7 @@ pub fn abort_signal_abort(signal: VmValue, reason: VmValue) {
     let Some(id) = signal.as_obj() else {
         trap("expected an AbortSignal")
     };
+    let _roots = RootGuard::new_many(&[signal, reason]);
     let abort_reason = reason;
     let listeners = with_heap(|heap| {
         let mut listeners = Vec::new();
@@ -40,6 +41,13 @@ pub fn abort_signal_abort(signal: VmValue, reason: VmValue) {
         });
         listeners
     });
+    let _listener_roots = RootGuard::new_many(
+        &listeners
+            .iter()
+            .copied()
+            .map(VmValue::obj)
+            .collect::<Vec<_>>(),
+    );
     for listener_id in listeners {
         let Some(listener) = with_heap(|heap| match heap.object(listener_id) {
             Some(HeapObject::AbortListener(listener)) => Some(listener.clone()),
@@ -104,6 +112,7 @@ pub fn abort_signal_call_method(signal: VmValue, name: &str, args: &[VmValue]) -
         }
         "addEventListener" | "onAbort" => {
             let callback = args.first().copied().unwrap_or_else(VmValue::undefined);
+            let _roots = RootGuard::new_many(&[signal, callback]);
             let listener = alloc_object(HeapObject::AbortListener(VmAbortListener {
                 callback,
                 promise: VmValue::undefined(),
@@ -112,6 +121,7 @@ pub fn abort_signal_call_method(signal: VmValue, name: &str, args: &[VmValue]) -
                 target: None,
                 active: true,
             }));
+            let _listener_root = RootGuard::new(listener);
             if crate::vm::primitive::truthy(crate::vm::object::member_get(signal, "aborted")) {
                 if is_callable(callback) {
                     let _ = crate::vm::object::call_value(
@@ -131,12 +141,15 @@ pub fn abort_signal_call_method(signal: VmValue, name: &str, args: &[VmValue]) -
             listener
         }
         "waitAborted" => {
+            let _signal_root = RootGuard::new(signal);
             if crate::vm::primitive::truthy(crate::vm::object::member_get(signal, "aborted")) {
                 return promise_resolved(crate::vm::object::member_get(signal, "reason"));
             }
             let promise = promise_new();
+            let _promise_root = RootGuard::new(promise);
             let listener =
                 abort_signal_call_method(signal, "addEventListener", &[VmValue::undefined()]);
+            let _listener_root = RootGuard::new(listener);
             if let Some(id) = listener.as_obj() {
                 with_heap(|heap| {
                     let _ = heap.with_object_mut(id, |object| {

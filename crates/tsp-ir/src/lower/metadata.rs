@@ -9,9 +9,14 @@ use super::{FnCtx, Lowerer};
 impl Lowerer<'_> {
     pub(crate) fn lower_module_globals_and_init(&mut self, module: &LoadedModule) {
         let mut ctx = FnCtx::new(module.id, None);
-        let ordered = !self.for_expansion && module.ast.items.iter().any(|item| {
-            matches!(item, ModuleItem::Statement(statement) if has_module_using(statement))
-        });
+        let ordered = !self.for_expansion
+            && module.ast.items.iter().any(|item| {
+                matches!(
+                    item,
+                    ModuleItem::Statement(statement)
+                        if has_module_using(statement) || has_module_array_pattern(statement)
+                )
+            });
         let mut init = ModuleInit {
             ordered,
             ..ModuleInit::default()
@@ -243,15 +248,38 @@ impl Lowerer<'_> {
                                 }
                             }
                         }
+                        let resolved = self
+                            .model
+                            .modules()
+                            .resolve_specifier(module.id, &declaration.source);
                         imports.push(CoreImport {
                             source: declaration.source.clone(),
-                            module: self
-                                .model
-                                .modules()
-                                .resolve_specifier(module.id, &declaration.source),
+                            module: resolved,
                             names,
                             is_type_only,
                         });
+                        if !is_type_only {
+                            if let Some(declaration_module) = resolved.filter(|module_id| {
+                                self.model.modules().module(*module_id).is_declaration_file
+                            }) {
+                                for implementation in self
+                                    .model
+                                    .declaration_implementation_modules(declaration_module)
+                                {
+                                    imports.push(CoreImport {
+                                        source: self
+                                            .model
+                                            .modules()
+                                            .module(implementation)
+                                            .path
+                                            .clone(),
+                                        module: Some(implementation),
+                                        names: Vec::new(),
+                                        is_type_only: false,
+                                    });
+                                }
+                            }
+                        }
                     }
                     ModuleItem::Export(declaration) => {
                         use tsp_syntax::ast::ExportKind;
@@ -280,7 +308,10 @@ impl Lowerer<'_> {
                     exports.push(CoreExport {
                         name: name.clone(),
                         is_type_only: target.is_type_only,
-                        symbol: target.value.or(target.ty),
+                        symbol: target
+                            .value
+                            .or(target.ty)
+                            .map(|symbol| self.implementation_symbol(symbol)),
                     });
                 }
                 exports.sort_by(|left, right| left.name.cmp(&right.name));
@@ -294,7 +325,9 @@ impl Lowerer<'_> {
                     exports.push(CoreExport {
                         name: "default".to_string(),
                         is_type_only,
-                        symbol: value.or(ty),
+                        symbol: value
+                            .or(ty)
+                            .map(|symbol| self.implementation_symbol(symbol)),
                     });
                 }
             }
@@ -318,6 +351,24 @@ fn has_module_using(statement: &Statement) -> bool {
         StmtKind::Decl(declaration) => match declaration.as_ref() {
             AstDeclaration::Namespace(namespace) => namespace.items.iter().any(|item| {
                 matches!(item, NamespaceItem::Statement(statement) if has_module_using(statement))
+            }),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn has_module_array_pattern(statement: &Statement) -> bool {
+    match &statement.kind {
+        StmtKind::Variable(variable) => {
+            matches!(variable.pattern, BindingPattern::Array { .. })
+        }
+        StmtKind::Decl(declaration) => match declaration.as_ref() {
+            AstDeclaration::Namespace(namespace) => namespace.items.iter().any(|item| {
+                matches!(
+                    item,
+                    NamespaceItem::Statement(statement) if has_module_array_pattern(statement)
+                )
             }),
             _ => false,
         },

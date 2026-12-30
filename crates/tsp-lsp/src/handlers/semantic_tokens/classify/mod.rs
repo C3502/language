@@ -144,6 +144,7 @@ impl Classifier<'_, '_> {
         match token.kind {
             TokenKind::At => Some(self.classify_at(position)),
             TokenKind::Ident => self.classify_ident(position),
+            TokenKind::Keyword(_) => self.classify_keyword(position),
             _ => None,
         }
     }
@@ -201,6 +202,43 @@ impl Classifier<'_, '_> {
             return Some(self.symbol_class(symbol));
         }
         Some(TokenClass::plain(VARIABLE))
+    }
+
+    fn classify_keyword(&self, position: usize) -> Option<TokenClass> {
+        let token = &self.tokens[position];
+        let is_member = self.is_member(position);
+        let is_member_declaration = self.index.decl_at(token.span.start).is_some_and(|entry| {
+            matches!(
+                entry.kind,
+                DeclKind::ClassMember { .. }
+                    | DeclKind::InterfaceMember { .. }
+                    | DeclKind::EnumMember { .. }
+            )
+        });
+
+        // A contextual keyword used as a declaration name still resolves to
+        // its authored member entity (for example `match` in a class body).
+        // Resolve that identity before requiring an expression member site;
+        // control-flow and declaration keywords have no authored entity here.
+        if !is_member_declaration && !is_member {
+            return None;
+        }
+        if let Some(class) = self
+            .semantic
+            .resolve(token.span.start)
+            .filter(|entity| self.semantic.has_authored_token(entity, token.span))
+            .and_then(|entity| self.entity_class(&entity))
+        {
+            return Some(class);
+        }
+
+        // For member expressions, use the same lexical fallback path as an
+        // identifier. This covers unresolved keyword-named properties such as
+        // `receiver.match` and `receiver?.match`.
+        if !is_member {
+            return None;
+        }
+        Some(self.classify_unresolved_member(position))
     }
 
     fn annotation_kind(&self, token: &LexToken) -> Option<SymbolKind> {

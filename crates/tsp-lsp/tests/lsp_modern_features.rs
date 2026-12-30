@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use tsp_lsp::handlers::semantic_tokens::{TOKEN_MODIFIERS, TOKEN_TYPES};
-use tsp_lsp::position::{path_to_uri, LineIndex, Position};
+use tsp_lsp::position::path_to_uri;
 use tsp_lsp::LspServer;
 
 use common::{decode_tokens, open, position_at, position_in, repo_stdlib};
@@ -114,16 +114,6 @@ fn path_uri(path: &Path) -> String {
     path_to_uri(&path.to_string_lossy(), false)
 }
 
-/// Returns the source text covered by an LSP range.
-fn range_text(source: &str, range: &Value) -> String {
-    let line_index = LineIndex::new(source);
-    let start = Position::from_json(&range["start"]).expect("range start");
-    let end = Position::from_json(&range["end"]).expect("range end");
-    let from = line_index.offset(source, start) as usize;
-    let to = line_index.offset(source, end) as usize;
-    source[from..to].to_string()
-}
-
 fn data_u64(response: &Value) -> Vec<u64> {
     response
         .get("data")
@@ -160,10 +150,7 @@ fn capabilities_match_routed_handlers_and_unknown_methods_fail() {
     ] {
         assert_eq!(caps[provider], json!(true), "{provider}");
     }
-    assert_eq!(
-        caps["documentLinkProvider"],
-        json!({ "resolveProvider": false })
-    );
+    assert!(caps.get("documentLinkProvider").is_none());
     assert_eq!(
         caps["completionProvider"],
         json!({ "triggerCharacters": [".", "@", "/", "\""] })
@@ -224,10 +211,6 @@ fn capabilities_match_routed_handlers_and_unknown_methods_fail() {
         (
             "textDocument/documentHighlight",
             json!({ "textDocument": { "uri": uri }, "position": position }),
-        ),
-        (
-            "textDocument/documentLink",
-            json!({ "textDocument": { "uri": uri } }),
         ),
         (
             "textDocument/foldingRange",
@@ -505,57 +488,6 @@ let total = sum(1, 2)
     }
     let root = *chain.last().expect("root selection");
     assert_eq!(root.0, (0, 0), "outermost selection spans the module");
-}
-
-#[test]
-fn document_links_resolve_relative_and_stdlib_imports() {
-    let workspace = TempWorkspace::new("links");
-    workspace.write("dep.tsp", "export function helper(): Int { return 1 }\n");
-    let dep_path = workspace.path().join("dep.tsp");
-    let main_source = "\
-import { helper } from \"./dep.tsp\"
-import { Console } from \"std/process\"
-
-let value = helper()
-Console.info(\"ok\")
-";
-    let main_path = workspace.write("main.tsp", main_source);
-    let main_uri = path_uri(&main_path);
-
-    let mut server = LspServer::with_stdlib_dir(Some(repo_stdlib()));
-    initialize_server(&mut server, Some(workspace.path()), json!({}));
-    open(&mut server, &main_uri, main_source);
-
-    let links = result(
-        &mut server,
-        2,
-        "textDocument/documentLink",
-        json!({ "textDocument": { "uri": main_uri } }),
-    );
-    let links = links.as_array().expect("document link array");
-    assert_eq!(links.len(), 2, "{links:?}");
-
-    let relative = links
-        .iter()
-        .find(|link| link["target"] == json!(path_uri(&dep_path)))
-        .unwrap_or_else(|| panic!("missing relative link in {links:?}"));
-    assert!(
-        range_text(main_source, &relative["range"]).contains("./dep.tsp"),
-        "relative link range: {relative}"
-    );
-
-    let stdlib = links
-        .iter()
-        .find(|link| {
-            link["target"]
-                .as_str()
-                .is_some_and(|target| target.ends_with("stdlib/std/process.d.tsp"))
-        })
-        .unwrap_or_else(|| panic!("missing stdlib link in {links:?}"));
-    assert!(
-        range_text(main_source, &stdlib["range"]).contains("std/process"),
-        "stdlib link range: {stdlib}"
-    );
 }
 
 #[test]

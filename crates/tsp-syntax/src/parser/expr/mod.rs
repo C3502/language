@@ -76,6 +76,17 @@ impl Parser<'_> {
         }
         let left = self.parse_binary_expression(1);
         if let Some(op) = self.current_assignment_operator() {
+            let valid_target = if op == AssignOp::Assign {
+                is_valid_destructuring_assignment_target(&left)
+            } else {
+                is_valid_assignment_target(&left)
+            };
+            if !valid_target {
+                self.error(
+                    left.span,
+                    "invalid assignment target; expected an identifier, member access, or index access",
+                );
+            }
             self.bump();
             let right = self.parse_assignment_expression();
             let span = Span::new(
@@ -295,6 +306,12 @@ impl Parser<'_> {
                     UpdateOp::Decrement
                 };
                 let operand = self.parse_unary_expression();
+                if !is_valid_assignment_target(&operand) {
+                    self.error(
+                        operand.span,
+                        "invalid update operand; expected an identifier, member access, or index access",
+                    );
+                }
                 let span = Span::new(self.source, token.span.start, operand.span.end);
                 self.expr(
                     ExprKind::Update {
@@ -341,6 +358,31 @@ impl Parser<'_> {
                 self.parse_suffixes(primary, true)
             }
         }
+    }
+}
+
+pub(super) fn is_valid_assignment_target(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Paren(inner) => is_valid_assignment_target(inner),
+        ExprKind::Ident(_)
+        | ExprKind::Member {
+            optional: false, ..
+        }
+        | ExprKind::Index {
+            optional: false, ..
+        } => true,
+        _ => false,
+    }
+}
+
+fn is_valid_destructuring_assignment_target(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Paren(inner) => is_valid_destructuring_assignment_target(inner),
+        ExprKind::Array(elements) => elements
+            .iter()
+            .flatten()
+            .all(|element| is_valid_destructuring_assignment_target(&element.expr)),
+        _ => is_valid_assignment_target(expr),
     }
 }
 

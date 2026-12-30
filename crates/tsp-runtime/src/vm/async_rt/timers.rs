@@ -23,6 +23,7 @@ pub fn timers_builtin(name: &str, args: &[VmValue]) -> VmValue {
         }
         "AbortSignal.timeout" => {
             let signal = abort_signal_new();
+            let _signal_root = RootGuard::new(signal);
             let delay = args
                 .first()
                 .and_then(|value| value.as_int())
@@ -30,14 +31,16 @@ pub fn timers_builtin(name: &str, args: &[VmValue]) -> VmValue {
             if delay < 0 {
                 trap("AbortSignal.timeout duration must be a non-negative Int");
             }
+            let abort_reason = error::std_error_new("Error", "aborted by timeout");
+            let _reason_root = RootGuard::new(abort_reason);
             let timer = timer_new(delay as f64, VmValue::undefined(), 3, None);
+            let _timer_root = RootGuard::new(timer);
             if let (Some(timer_id), Some(signal_id)) = (timer.as_obj(), signal.as_obj()) {
                 with_heap(|heap| {
                     let _ = heap.with_object_mut(timer_id, |object| {
                         if let HeapObject::Timer(timer) = object {
                             timer.signal = Some(signal_id);
-                            timer.abort_reason =
-                                error::std_error_new("Error", "aborted by timeout");
+                            timer.abort_reason = abort_reason;
                         }
                     });
                 });
@@ -47,7 +50,9 @@ pub fn timers_builtin(name: &str, args: &[VmValue]) -> VmValue {
         "AbortSignal.any" => {
             let items = iterable_values(args.first().copied().unwrap_or_else(VmValue::undefined))
                 .unwrap_or_else(|| trap("AbortSignal.any expects an iterable"));
+            let _items_root = RootGuard::new_many(&items);
             let combined = abort_signal_new();
+            let _combined_root = RootGuard::new(combined);
             for item in items {
                 let is_signal = item.as_obj().is_some_and(|id| {
                     with_heap(|heap| matches!(heap.object(id), Some(HeapObject::AbortSignal(_))))

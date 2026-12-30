@@ -92,6 +92,8 @@ pub enum CoreStmt {
     },
     /// Returns from the enclosing function with an optional value.
     Return(Option<CoreExpr>),
+    /// Rethrows a language-level error value.
+    Throw(CoreExpr),
     /// Aborts evaluation with a trap message.
     Trap {
         /// Human-readable trap reason.

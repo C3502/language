@@ -85,7 +85,7 @@ pub(crate) fn emit_constructors(emitter: &mut JsEmitter<'_>) {
             let required = function
                 .params
                 .iter()
-                .filter(|param| param.default.is_none() && !param.is_rest)
+                .filter(|param| !param.is_optional && param.default.is_none() && !param.is_rest)
                 .count();
             let has_rest = function.params.iter().any(|param| param.is_rest);
             emitter.line(&format!("{name}.__tsp_min_args = {required};"));
@@ -142,7 +142,9 @@ fn emit_free_function(
             "return __tsp_wrap_generator(({inner_keyword}() {{"
         ));
         emitter.indent();
-        emitter.emit_stmts(&function.body);
+        let body =
+            emitter.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        emitter.out.push_str(&body);
         emitter.dedent();
         emitter.line("}).bind(this));");
         emitter.dedent();
@@ -151,7 +153,9 @@ fn emit_free_function(
         let keyword = function_keyword(function.is_async, function.is_generator);
         emitter.line(&format!("{keyword}{name}({params}) {{"));
         emitter.indent();
-        emitter.emit_stmts(&function.body);
+        let body =
+            emitter.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        emitter.out.push_str(&body);
         emitter.dedent();
         emitter.line("}");
     }
@@ -281,8 +285,13 @@ fn emit_class_static_initializer(
     emitter.push_scope(scope);
     match initializer {
         StaticInitItem::Field { name, default, .. } => {
+            emitter.begin_static_initializer(class.id, ordinal);
             let key = computed_member_key(name, false);
-            let default_text = emitter.emit_expr(default);
+            let default_text = emitter.capture_lines(|emitter| {
+                let text = emitter.emit_expr(default);
+                emitter.out.push_str(&text);
+            });
+            let temps = emitter.take_optional_temps();
             let has_await = emitter
                 .plan
                 .class(class.id)
@@ -295,8 +304,15 @@ fn emit_class_static_initializer(
             };
             let await_prefix = if has_await { "await " } else { "" };
             emitter.line(&format!(
-                "{class_name}.{key} = {await_prefix}({function} () {{ return {default_text}; }}).call({class_name});"
+                "{class_name}.{key} = {await_prefix}({function} () {{"
             ));
+            emitter.indent();
+            if !temps.is_empty() {
+                emitter.line(&format!("let {};", temps.join(", ")));
+            }
+            emitter.line(&format!("return {default_text};"));
+            emitter.dedent();
+            emitter.line(&format!("}}).call({class_name});"));
         }
         StaticInitItem::Block { stmts: block, .. } => {
             emitter.begin_static_initializer(class.id, ordinal);
@@ -312,7 +328,9 @@ fn emit_class_static_initializer(
                     emitter.line("(function () {");
                 }
                 emitter.indent();
-                emitter.emit_stmts(block);
+                let body =
+                    emitter.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(block));
+                emitter.out.push_str(&body);
                 emitter.dedent();
                 emitter.line(&format!("}}).call({class_name});"));
             }
@@ -389,11 +407,15 @@ fn emit_method(
             "return __tsp_wrap_generator(({inner_keyword}() {{"
         ));
         emitter.indent();
-        emitter.emit_stmts(&function.body);
+        let body =
+            emitter.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        emitter.out.push_str(&body);
         emitter.dedent();
         emitter.line("}).bind(this));");
     } else {
-        emitter.emit_stmts(&function.body);
+        let body =
+            emitter.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        emitter.out.push_str(&body);
     }
     emitter.dedent();
     emitter.line("}");
@@ -424,11 +446,14 @@ fn emit_instance_field_initializers(
     let scope = LocalScope::top_level(&emitter.names, Some(class.id));
     emitter.push_scope(scope);
     for (field_name, default) in fields {
-        let default_text = emitter.emit_expr(default);
-        emitter.line(&format!(
-            "this[{}] = {default_text};",
-            js_string_literal(field_name)
-        ));
+        let body = emitter.capture_body_with_optional_temps(|emitter| {
+            let default_text = emitter.emit_expr(default);
+            emitter.line(&format!(
+                "this[{}] = {default_text};",
+                js_string_literal(field_name)
+            ));
+        });
+        emitter.out.push_str(&body);
     }
     emitter.pop_scope();
     emitter.dedent();
@@ -492,42 +517,46 @@ pub(crate) fn emit_modules(emitter: &mut JsEmitter<'_>) {
             .module(index)
             .map(|plan| plan.init_items.clone())
             .unwrap_or_default();
-        for item in items {
-            match item {
-                ModuleInitItem::Global { global, .. } => {
-                    let Some(global) = program.global(global) else {
-                        continue;
-                    };
-                    let Some(init) = &global.init else {
-                        continue;
-                    };
-                    let value = emitter.emit_expr(init);
-                    let global_name = emitter.global_name(global.id);
-                    emitter.line(&format!("{global_name} = {value};"));
-                }
-                ModuleInitItem::Class {
-                    class_id, ordinal, ..
-                } => {
-                    let initializer = emitter
-                        .plan
-                        .class(class_id)
-                        .and_then(|plan| plan.static_initializers.get(ordinal))
-                        .cloned();
-                    if let (Some(class), Some(initializer)) = (program.class(class_id), initializer)
-                    {
-                        emit_class_static_initializer(emitter, class, ordinal, &initializer);
+        let body = emitter.capture_body_with_optional_temps(|emitter| {
+            for item in items {
+                match item {
+                    ModuleInitItem::Global { global, .. } => {
+                        let Some(global) = program.global(global) else {
+                            continue;
+                        };
+                        let Some(init) = &global.init else {
+                            continue;
+                        };
+                        let value = emitter.emit_expr(init);
+                        let global_name = emitter.global_name(global.id);
+                        emitter.line(&format!("{global_name} = {value};"));
+                    }
+                    ModuleInitItem::Class {
+                        class_id, ordinal, ..
+                    } => {
+                        let initializer = emitter
+                            .plan
+                            .class(class_id)
+                            .and_then(|plan| plan.static_initializers.get(ordinal))
+                            .cloned();
+                        if let (Some(class), Some(initializer)) =
+                            (program.class(class_id), initializer)
+                        {
+                            emit_class_static_initializer(emitter, class, ordinal, &initializer);
+                        }
+                    }
+                    ModuleInitItem::Stmt { stmt, .. } => {
+                        // Static blocks have their own body-local assignment scan;
+                        // restore the module scan before emitting each top-level
+                        // statement so immutable locals are still declared `let`
+                        // when later statements assign to them.
+                        emitter.begin_module_body(index);
+                        emitter.emit_stmts(std::slice::from_ref(stmt.as_ref()));
                     }
                 }
-                ModuleInitItem::Stmt { stmt, .. } => {
-                    // Static blocks have their own body-local assignment scan;
-                    // restore the module scan before emitting each top-level
-                    // statement so immutable locals are still declared `let`
-                    // when later statements assign to them.
-                    emitter.begin_module_body(index);
-                    emitter.emit_stmts(std::slice::from_ref(stmt.as_ref()));
-                }
             }
-        }
+        });
+        emitter.out.push_str(&body);
         emitter.pop_scope();
         emitter.dedent();
         emitter.line("}");

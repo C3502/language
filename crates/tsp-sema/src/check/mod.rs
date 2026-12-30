@@ -47,7 +47,7 @@ pub(crate) use setup::check_analysis;
 use setup::Protocols;
 pub use setup::{
     check_disk_file, check_disk_file_with_target, check_file, check_file_with_target,
-    check_project, check_project_with_target,
+    check_project, check_project_with_options, check_project_with_target,
 };
 
 /// How one call expression was resolved.
@@ -114,6 +114,9 @@ pub struct TypeCheckResult {
     pub(crate) method_aliases: HashMap<SymbolId, Vec<MethodAlias>>,
     pub(crate) overloaded_slots: HashSet<MethodKey>,
     pub(crate) invalid_macro_bodies: HashSet<SymbolId>,
+    /// Declaration ↔ implementation links built from `@Implementation` and
+    /// same-directory same-stem `.d.tsp` / `.tsp` pairs.
+    pub implementation_links: Vec<crate::impl_links::ImplementationLink>,
     /// Diagnostics produced during type checking.
     pub diagnostics: DiagnosticBag,
 }
@@ -126,6 +129,11 @@ pub struct TypeCheckOutput {
 }
 
 impl TypeCheckOutput {
+    /// Declaration ↔ implementation links resolved for this run.
+    pub fn implementation_links(&self) -> &[crate::impl_links::ImplementationLink] {
+        &self.checked.implementation_links
+    }
+
     /// Returns whether name resolution, type lowering, or type checking produced
     /// any errors.
     pub fn has_errors(&self) -> bool {
@@ -221,6 +229,8 @@ pub(crate) struct TypeChecker<'a> {
     pub(crate) macro_body_depth: usize,
     pub(crate) match_yields: Vec<(Option<TypeId>, Vec<TypeId>)>,
     pub(crate) generator_return_types: HashMap<(ModuleId, Span), TypeId>,
+    pub(crate) in_progress_bodies: HashSet<Span>,
+    pub(crate) checked_bodies: HashSet<Span>,
     /// Flow-sensitive overlays for local bindings.  The declared type remains
     /// in `LocalBinding`; this map is only consulted for reads and is cleared
     /// whenever a mutable binding is assigned.

@@ -227,6 +227,7 @@ impl CEmitter<'_> {
         self.line(&format!(
             "(void)tsp_call_method(slots[{iter_slot}], \"__tsp_dispose_if_present\", 0u, NULL);"
         ));
+        self.emit_pending_jump();
         self.line(&format!("slots[{iter_slot}] = tsp_undefined();"));
         self.emit_generator_dispose_jump();
         self.indent -= 1;

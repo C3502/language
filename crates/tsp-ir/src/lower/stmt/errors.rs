@@ -139,10 +139,7 @@ impl Lowerer<'_> {
                 ty: self.bool_type(),
                 span: *span,
             },
-            then_branch: vec![CoreStmt::Trap {
-                message: "uncaught error".to_string(),
-                span: *span,
-            }],
+            then_branch: vec![CoreStmt::Throw(error_value)],
             else_branch: Vec::new(),
         };
         out.push(fallthrough);

@@ -6,5 +6,7 @@ pub unsafe extern "C" fn tsp_primitive_builtin(
     n: u32,
     a: *const VmValue,
 ) -> VmValue {
-    stdlib::primitive_builtin(&cstr(nm), vals(a, n))
+    c_abi_guard(VmValue::undefined(), || {
+        stdlib::primitive_builtin(&cstr(nm), vals(a, n))
+    })
 }

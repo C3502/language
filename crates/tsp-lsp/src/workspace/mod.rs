@@ -11,7 +11,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use tsp_macro::ExpandedModel;
-use tsp_sema::{CompilationTarget, SemanticModel};
+use tsp_sema::package::{analyze_packages, ExportEntry, PackageGraph, PackageManifest};
+use tsp_sema::{CompilationTarget, LinkMode, ModuleSource, SemanticModel, SymbolKind};
 
 use crate::handlers::ast_index::ModuleIndexCache;
 use crate::handlers::semantic_position::EditorModels;
@@ -38,6 +39,7 @@ pub struct Workspace {
     aliases_by_path: HashMap<String, BTreeSet<String>>,
     models: HashMap<String, CachedModel>,
     target_models: HashMap<(String, CompilationTarget), CachedModel>,
+    full_models: HashMap<(String, CompilationTarget), CachedModel>,
     expanded: HashMap<String, CachedExpanded>,
     index_caches: HashMap<String, Arc<ModuleIndexCache>>,
     disk_line_indexes: HashMap<String, Arc<LineIndex>>,
@@ -60,6 +62,7 @@ impl Default for Workspace {
             aliases_by_path: HashMap::new(),
             models: HashMap::new(),
             target_models: HashMap::new(),
+            full_models: HashMap::new(),
             expanded: HashMap::new(),
             index_caches: HashMap::new(),
             disk_line_indexes: HashMap::new(),
@@ -340,13 +343,80 @@ impl Workspace {
 
     fn ensure_model(&mut self, path: String) {
         if !self.models.contains_key(&path) {
-            let model = {
-                let fs = OverlayFs { docs: &self.docs };
-                SemanticModel::analyze_project_with_target(&path, &fs, self.target)
-            };
+            let model = self.editor_model(&path, self.target);
             let deps = model_dependencies(&model);
             self.models.insert(path, CachedModel { model, deps });
         }
+    }
+
+    /// Builds the default editor model for `path`.
+    ///
+    /// Regular editing, hover, completion, diagnostics, and first-hop
+    /// definition only need the `.d.tsp` contract layer, so the model is
+    /// analyzed in [`LinkMode::ContractOnly`]: backing `.tsp` implementation
+    /// modules are never read, parsed, or type-checked.
+    ///
+    /// A `.d.tsp` may declare user macros whose bodies live in the backing
+    /// `.tsp` implementation. Macro expansion and macro diagnostics need
+    /// those bodies, so those models are upgraded to
+    /// [`LinkMode::FullImplementation`] on demand.
+    fn editor_model(&self, path: &str, target: CompilationTarget) -> SemanticModel {
+        let model = self.analyze_path(path, target, LinkMode::ContractOnly);
+        if contract_declares_user_macros(&model) {
+            return self.analyze_path(path, target, LinkMode::FullImplementation);
+        }
+        model
+    }
+
+    fn analyze_path(
+        &self,
+        path: &str,
+        target: CompilationTarget,
+        link_mode: LinkMode,
+    ) -> SemanticModel {
+        let fs = OverlayFs {
+            docs: &self.docs,
+            synthetic: None,
+        };
+        SemanticModel::analyze_project_with_options(path, &fs, target, link_mode)
+    }
+
+    /// Returns the cached full-implementation model for `uri`, building it on
+    /// demand.
+    ///
+    /// Regular editor models are [`LinkMode::ContractOnly`] and never load
+    /// the `.tsp` implementations linked from `.d.tsp` contracts. Layer-two
+    /// navigation — `textDocument/implementation`, and definition inside a
+    /// `.d.tsp` file — asks for this model only when the query actually needs
+    /// the implementation link table.
+    pub fn full_implementation_model(&mut self, uri: &str) -> Option<&SemanticModel> {
+        let path = self.path_by_uri.get(uri)?.clone();
+        let target = self.target;
+        let key = (path.clone(), target);
+        if !self.full_models.contains_key(&key) {
+            let model = self.build_full_implementation_model(&path, target);
+            let deps = model_dependencies(&model);
+            self.full_models
+                .insert(key.clone(), CachedModel { model, deps });
+        }
+        self.full_models.get(&key).map(|entry| &entry.model)
+    }
+
+    fn build_full_implementation_model(
+        &self,
+        path: &str,
+        target: CompilationTarget,
+    ) -> SemanticModel {
+        // A `.d.tsp` analyzed as the entry module only learns its paired
+        // `exports: { types, source }` implementation when it is loaded
+        // through the package's export table, so use the synthetic package
+        // import when one exists.
+        if path.ends_with(".d.tsp") {
+            if let Some(model) = self.synthetic_implementation_model_for(path, target) {
+                return model;
+            }
+        }
+        self.analyze_path(path, target, LinkMode::FullImplementation)
     }
 
     /// Returns the shared syntax index for a module path.
@@ -379,10 +449,7 @@ impl Workspace {
         let path = self.path_by_uri.get(uri)?.clone();
         let key = (path.clone(), target);
         if !self.target_models.contains_key(&key) {
-            let model = {
-                let fs = OverlayFs { docs: &self.docs };
-                SemanticModel::analyze_project_with_target(&path, &fs, target)
-            };
+            let model = self.editor_model(&path, target);
             let deps = model_dependencies(&model);
             self.target_models
                 .insert(key.clone(), CachedModel { model, deps });
@@ -436,6 +503,100 @@ impl Workspace {
         })
     }
 
+    /// Returns the package graph seen by `path`, including unsaved `tsp.json`
+    /// overlays and files opened only in memory.
+    pub(crate) fn package_graph_for_path(&self, path: &str) -> PackageGraph {
+        let fs = OverlayFs {
+            docs: &self.docs,
+            synthetic: None,
+        };
+        analyze_packages(path, &fs)
+    }
+
+    /// Finds the nearest enclosing `tsp.json` package for `path`.
+    pub(crate) fn package_context_for_path(&self, path: &str) -> Option<(String, PackageManifest)> {
+        let fs = OverlayFs {
+            docs: &self.docs,
+            synthetic: None,
+        };
+        let mut directory = Path::new(path).parent()?;
+        loop {
+            let manifest_path = directory
+                .join("tsp.json")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if let Some(text) = fs.read_text(&manifest_path) {
+                let manifest = PackageManifest::parse_json(&text).ok()?;
+                return Some((directory.to_string_lossy().replace('\\', "/"), manifest));
+            }
+            directory = directory.parent()?;
+        }
+    }
+
+    /// Builds an auxiliary full-implementation semantic model for a
+    /// declaration file whose implementation is paired through a layered
+    /// package `exports` entry.
+    ///
+    /// When a `.d.tsp` file is analysed as the entry module, the module graph
+    /// only sees its own request list; the `source` half of
+    /// `exports: { types, source }` is only recorded when the contract is
+    /// loaded through the package's export table. This model loads the same
+    /// contract through a synthetic self-referencing package import so the
+    /// semantic linker can build its normal implementation links.
+    fn synthetic_implementation_model_for(
+        &self,
+        decl_path: &str,
+        compilation_target: CompilationTarget,
+    ) -> Option<SemanticModel> {
+        let (root, manifest) = self.package_context_for_path(decl_path)?;
+        let package_name = manifest.name.as_deref()?;
+        let root = root.trim_end_matches('/');
+        let decl_path = decl_path.replace('\\', "/");
+        let relative = decl_path.strip_prefix(root)?.strip_prefix('/')?;
+        for (key, entry) in &manifest.exports {
+            let Some(target) = export_primary_path(entry) else {
+                continue;
+            };
+            let target = target.strip_prefix("./").unwrap_or(target);
+            let Some(capture) = wildcard_capture(target, relative) else {
+                continue;
+            };
+            let key_path = if key == "." {
+                String::new()
+            } else {
+                key.strip_prefix("./").unwrap_or(key).to_string()
+            };
+            let subpath = match key_path.find('*') {
+                Some(index) => {
+                    let mut replaced = String::with_capacity(key_path.len() + capture.len());
+                    replaced.push_str(&key_path[..index]);
+                    replaced.push_str(&capture);
+                    replaced.push_str(&key_path[index + 1..]);
+                    replaced
+                }
+                None => key_path,
+            };
+            let specifier = if subpath.is_empty() {
+                package_name.to_string()
+            } else {
+                format!("{package_name}/{subpath}")
+            };
+            let entry_path = format!("{root}/__tsp_lsp_implementation_entry__.tsp");
+            let entry_text = format!("import \"{specifier}\";\n");
+            let fs = OverlayFs {
+                docs: &self.docs,
+                synthetic: Some((&entry_path, &entry_text)),
+            };
+            return Some(SemanticModel::analyze_project_with_options(
+                &entry_path,
+                &fs,
+                compilation_target,
+                LinkMode::FullImplementation,
+            ));
+        }
+        None
+    }
+
     /// Returns the cached expanded model for `uri`, computing it on demand.
     pub fn expanded_analysis(&mut self, uri: &str) -> Option<&ExpandedModel> {
         self.analysis_with_expanded(uri)?.1
@@ -471,6 +632,12 @@ impl Workspace {
             .filter(|((key, _), entry)| key == path || entry.deps.contains(path))
             .map(|(key, _)| key.clone())
             .collect();
+        let stale_full: Vec<(String, CompilationTarget)> = self
+            .full_models
+            .iter()
+            .filter(|((key, _), entry)| key == path || entry.deps.contains(path))
+            .map(|(key, _)| key.clone())
+            .collect();
         let stale_expanded: Vec<String> = self
             .expanded
             .iter()
@@ -493,6 +660,10 @@ impl Workspace {
             self.target_models.remove(key);
             self.index_caches.remove(&key.0);
         }
+        for key in &stale_full {
+            self.full_models.remove(key);
+            self.index_caches.remove(&key.0);
+        }
         for key in &stale_expanded {
             self.expanded.remove(key);
             self.index_caches.remove(key);
@@ -513,6 +684,7 @@ impl Workspace {
         }
         self.models.clear();
         self.target_models.clear();
+        self.full_models.clear();
         self.expanded.clear();
         self.index_caches.clear();
         self.disk_line_indexes.clear();
@@ -523,6 +695,47 @@ impl Workspace {
         self.next_revision = self.next_revision.wrapping_add(1);
         self.next_revision
     }
+}
+
+fn export_primary_path(entry: &ExportEntry) -> Option<&str> {
+    match entry {
+        ExportEntry::Simple(path) => Some(path.as_str()),
+        ExportEntry::Layered { types, source } => types.as_deref().or(source.as_deref()),
+    }
+}
+
+/// Whether any non-stdlib `.d.tsp` contract in the model declares a user
+/// macro.
+///
+/// Macro bodies live in the backing `.tsp` implementation module, so a
+/// contract-only model cannot expand or diagnose those macro invocations.
+/// Only these models need the full implementation layer for regular editing.
+fn contract_declares_user_macros(model: &SemanticModel) -> bool {
+    let modules = model.modules();
+    model.symbols().iter_symbols().any(|symbol| {
+        if symbol.kind != SymbolKind::Macro {
+            return false;
+        }
+        let module = modules.module(symbol.module);
+        !module.is_stdlib && module.is_declaration_file
+    })
+}
+
+fn wildcard_capture(pattern: &str, text: &str) -> Option<String> {
+    let Some((prefix, suffix)) = pattern.split_once('*') else {
+        return (pattern == text).then(String::new);
+    };
+    if text.len() < prefix.len() + suffix.len()
+        || !text.starts_with(prefix)
+        || !text.ends_with(suffix)
+    {
+        return None;
+    }
+    Some(text[prefix.len()..text.len() - suffix.len()].to_string())
+}
+
+pub(crate) fn is_manifest_path(path: &str) -> bool {
+    Path::new(path).file_name().and_then(|name| name.to_str()) == Some("tsp.json")
 }
 
 #[cfg(test)]

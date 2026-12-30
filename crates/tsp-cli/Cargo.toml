@@ -21,6 +21,7 @@ tsp-backend-js = { workspace = true }
 tsp-driver = { workspace = true }
 tsp-diagnostics = { workspace = true }
 tsp-ir = { workspace = true }
+tsp-pkg = { workspace = true }
 tsp-sema = { workspace = true }
 tsp-syntax = { workspace = true }
 

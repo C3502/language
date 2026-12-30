@@ -29,7 +29,12 @@ pub fn prepare_rename(workspace: &mut Workspace, params: &Value) -> Value {
     let Some(target) = references::target_at_cursor(workspace, uri, position) else {
         return Value::Null;
     };
-    if target.group.is_stdlib || !is_valid_identifier(&target.cursor_name) {
+    // The cursor spelling is allowed to be a keyword when it is an authored
+    // member name (`class C { match() {} }`).  The parser represents those
+    // names as identifiers in member/declaration spans even though the lexer
+    // emits a keyword token.  Only the replacement name is required to be a
+    // non-keyword identifier; stdlib members remain non-renameable.
+    if target.group.is_stdlib {
         return Value::Null;
     }
     json!({

@@ -1841,3 +1841,76 @@ Console.info(take(C).toString())
     assert!(run.success, "node failed: {}", run.stderr);
     assert_eq!(run.stdout_lines(), vec!["11", "12", "13"]);
 }
+
+#[test]
+fn optional_call_and_index_short_circuit_async_arguments() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+class Receiver { method(value: Int): Int { return value } }
+async function side(): Promise<Int, never> { Console.info("side"); return 0 }
+async function main(): Promise<void, never> {
+  const receiver: Receiver | null = null
+  const values: String | null = null
+  const methodResult = receiver?.method(await side())
+  const indexResult = values?.[await side()]
+  Console.info("done")
+}
+await main()
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["done"]);
+}
+
+#[test]
+fn runtime_globals_are_not_shadowed_by_user_class_names() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+class WeakMap { value(): String { return "safe" } }
+Console.info(WeakMap().value())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["safe"]);
+}
+
+#[test]
+fn optional_constructor_arity_is_used_for_derived_construction() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+class Base {
+  value: Int = 7
+  constructor(x?: Int) {}
+}
+class Derived extends Base {}
+Console.info(Derived().value.toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["7"]);
+}
+
+#[test]
+fn static_fields_declare_optional_chain_temporaries() {
+    let run = run_source(
+        r#"
+import { Console } from "std/process"
+import { Array } from "std/collections"
+class MaybeValues {
+  static value: Int = maybe?.[0] ?? 0
+  static value2: Int = maybeObj?.method() ?? 0
+  method(): Int { return 1 }
+}
+const maybe: Array<Int> | undefined = undefined
+const maybeObj: MaybeValues | undefined = undefined
+Console.info(MaybeValues.value.toString())
+Console.info(MaybeValues.value2.toString())
+"#,
+    );
+    assert!(run.success, "node failed: {}", run.stderr);
+    assert_eq!(run.stdout_lines(), vec!["0", "0"]);
+}

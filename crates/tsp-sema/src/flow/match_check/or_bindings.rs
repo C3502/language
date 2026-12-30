@@ -49,6 +49,21 @@ pub(super) fn validate_or_bindings(
                     );
                     break;
                 }
+                let expected_mutability = bound_mutability(first, 0);
+                let actual_mutability = bound_mutability(alternative, 0);
+                if expected_mutability
+                    .iter()
+                    .any(|(name, mutable)| actual_mutability.get(name) != Some(mutable))
+                {
+                    context.error(
+                        diagnostics,
+                        "E4005",
+                        "or-pattern bindings must have consistent mutability".to_string(),
+                        pattern.span,
+                        "inconsistent or-pattern binding mutability",
+                    );
+                    break;
+                }
             }
         }
     }
@@ -114,6 +129,45 @@ fn bound_names(pattern: &Pattern, depth: u32) -> BTreeSet<String> {
         | PatternKind::Enum { args: None, .. } => {}
     }
     names
+}
+
+fn bound_mutability(pattern: &Pattern, depth: u32) -> std::collections::BTreeMap<String, bool> {
+    let mut result = std::collections::BTreeMap::new();
+    if depth > 32 {
+        return result;
+    }
+    match &pattern.kind {
+        PatternKind::Ident { is_mutable, name }
+        | PatternKind::Type {
+            is_mutable, name, ..
+        } => {
+            if !name.name.is_empty() && name.name != "_" {
+                result.insert(name.name.clone(), *is_mutable);
+            }
+        }
+        PatternKind::Or(alternatives) => {
+            for alternative in alternatives {
+                result.extend(bound_mutability(alternative, depth + 1));
+            }
+        }
+        PatternKind::Array { elements, rest } => {
+            for element in elements.iter().flatten() {
+                result.extend(bound_mutability(element, depth + 1));
+            }
+            if let Some(rest) = rest {
+                result.extend(bound_mutability(rest, depth + 1));
+            }
+        }
+        PatternKind::Enum {
+            args: Some(args), ..
+        } => {
+            for arg in args {
+                result.extend(bound_mutability(arg, depth + 1));
+            }
+        }
+        _ => {}
+    }
+    result
 }
 
 fn quote_names(names: &[String]) -> String {

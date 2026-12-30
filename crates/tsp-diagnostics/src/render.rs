@@ -66,7 +66,14 @@ pub fn render_diagnostic(diag: &Diagnostic, sources: &SourceMap) -> String {
                         let start = label.start_col.min(line_len);
                         let len = label.end_col.saturating_sub(label.start_col).max(1);
                         let marker = if label.is_primary { '^' } else { '-' };
-                        push_marker(&mut out, &gutter, start, len, marker, label.message);
+                        push_marker(
+                            &mut out,
+                            &gutter,
+                            marker_prefix(line_text, start),
+                            len,
+                            marker,
+                            label.message,
+                        );
                     }
                 }
                 Snippet::MultiLine(index) => {
@@ -78,7 +85,14 @@ pub fn render_diagnostic(diag: &Diagnostic, sources: &SourceMap) -> String {
                     let _ = writeln!(out, "{:>width$} | {start_text}", label.start_line + 1);
                     let start = label.start_col.min(start_len);
                     let start_len = start_len.saturating_sub(start).max(1);
-                    push_marker(&mut out, &gutter, start, start_len, marker, label.message);
+                    push_marker(
+                        &mut out,
+                        &gutter,
+                        marker_prefix(start_text, start),
+                        start_len,
+                        marker,
+                        label.message,
+                    );
 
                     if label.end_line > label.start_line + 1 {
                         let _ = writeln!(out, "{gutter} | ...");
@@ -88,7 +102,7 @@ pub fn render_diagnostic(diag: &Diagnostic, sources: &SourceMap) -> String {
                     let end_len = end_text.chars().count();
                     let _ = writeln!(out, "{:>width$} | {end_text}", label.end_line + 1);
                     let end_carets = label.end_col.min(end_len).max(1);
-                    push_marker(&mut out, &gutter, 0, end_carets, marker, None);
+                    push_marker(&mut out, &gutter, String::new(), end_carets, marker, None);
                 }
             }
         }
@@ -188,13 +202,13 @@ fn build_snippets(resolved: &[ResolvedLabel<'_>]) -> Vec<Snippet> {
 fn push_marker(
     out: &mut String,
     gutter: &str,
-    start: usize,
+    prefix: String,
     len: usize,
     marker: char,
     message: Option<&str>,
 ) {
     let mut line = String::new();
-    line.push_str(&" ".repeat(start));
+    line.push_str(&prefix);
     for _ in 0..len {
         line.push(marker);
     }
@@ -205,6 +219,14 @@ fn push_marker(
         }
     }
     let _ = writeln!(out, "{gutter} | {line}");
+}
+
+fn marker_prefix(line_text: &str, chars: usize) -> String {
+    line_text
+        .chars()
+        .take(chars)
+        .map(|character| if character == '\t' { '\t' } else { ' ' })
+        .collect()
 }
 
 #[cfg(test)]
@@ -397,6 +419,23 @@ error: last
             render_diagnostic(&diag, &sources),
             "warning: unused import\n  = note: remove it\n"
         );
+    }
+
+    #[test]
+    fn tabbed_source_prefix_is_mirrored_in_marker() {
+        let (sources, id) = setup("tabs.tsp", "\tlet x = ;\n");
+        let start = "\tlet ".len() as u32;
+        let diag = Diagnostic::error("expected expression")
+            .with_primary(Span::new(id, start, start + 1), "here");
+
+        let expected = "\
+error: expected expression
+ --> tabs.tsp:1:6
+  |
+1 | \tlet x = ;
+  | \t    ^ here
+";
+        assert_eq!(render_diagnostic(&diag, &sources), expected);
     }
 
     #[test]

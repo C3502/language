@@ -191,7 +191,18 @@ impl<'a> TypeChecker<'a> {
         ty: &tsp_syntax::ast::TypeNode,
     ) -> TypeId {
         let source = self.synth_expr(inner);
-        let target = self.lower_type(ty);
+        let lowered_target = self.lower_type(ty);
+        let this_type = self.classes.last().map(|context| context.this_type);
+        let target = if let Some(this_type) = this_type {
+            self.replace_this(lowered_target, this_type)
+        } else if lowered_target != TypeId::THIS {
+            // Preserve `this` default type arguments on nominal protocol casts
+            // outside a class/interface body (e.g., `x as Equatable` where
+            // `interface Equatable<T = this>`).
+            self.replace_this(lowered_target, source)
+        } else {
+            lowered_target
+        };
         if source == TypeId::ERROR || target == TypeId::ERROR {
             return target;
         }

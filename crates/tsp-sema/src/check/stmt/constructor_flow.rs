@@ -13,17 +13,26 @@ use crate::{symbol::SymbolId, ModuleId, ModuleNodeId};
 struct FieldState<'a> {
     assigned: HashSet<&'a str>,
     maybe_assigned: HashSet<&'a str>,
+    super_called: bool,
+    maybe_super: bool,
 }
 
 impl<'a> FieldState<'a> {
     fn join(&mut self, other: &Self) {
         self.assigned.retain(|field| other.assigned.contains(field));
         self.maybe_assigned.extend(&other.maybe_assigned);
+        self.super_called &= other.super_called;
+        self.maybe_super |= other.maybe_super;
     }
 
     fn write(&mut self, field: &'a str) {
         self.assigned.insert(field);
         self.maybe_assigned.insert(field);
+    }
+
+    fn call_super(&mut self) {
+        self.super_called = true;
+        self.maybe_super = true;
     }
 }
 
@@ -88,6 +97,9 @@ struct ConstructorFlow<'a, 'sema> {
     active_methods: HashSet<&'a str>,
     call_span: Option<Span>,
     in_closure: bool,
+    requires_super: bool,
+    early_super: HashSet<Span>,
+    super_errors: HashSet<Span>,
     deferred: Option<HashSet<&'a str>>,
     closures: HashMap<SymbolId, HashSet<&'a str>>,
     module: ModuleId,
@@ -134,7 +146,12 @@ impl TypeChecker<'_> {
                 _ => Vec::new(),
             })
             .collect();
-        if required.is_empty() && readonly.is_empty() {
+        let has_explicit_constructor = class
+            .members
+            .iter()
+            .any(|member| matches!(member, ClassMember::Constructor { body: Some(_), .. }));
+        let requires_super = class.extends.is_some() && has_explicit_constructor;
+        if required.is_empty() && readonly.is_empty() && !requires_super {
             return;
         }
         let mut methods: HashMap<_, Vec<_>> = HashMap::new();
@@ -208,6 +225,9 @@ impl TypeChecker<'_> {
             active_methods: HashSet::new(),
             call_span: None,
             in_closure: false,
+            requires_super,
+            early_super: HashSet::new(),
+            super_errors: HashSet::new(),
             deferred: None,
             closures: HashMap::new(),
             module: self.module,
@@ -253,9 +273,33 @@ impl TypeChecker<'_> {
             }
             exits.merge(checker.block(body, fields));
         }
+        exits.redirect(Exit::Return, Exit::Next);
+        let missing_super = requires_super
+            && exits
+                .0
+                .get(&Exit::Next)
+                .is_some_and(|state| !state.super_called);
+        let mut super_errors: Vec<_> = checker.super_errors.into_iter().collect();
+        super_errors.extend(checker.early_super);
+        super_errors.sort_unstable_by_key(|span| span.start);
+        super_errors.dedup();
         let mut repeated_writes: Vec<_> = checker.repeated_writes.into_iter().collect();
         let mut reads: Vec<_> = checker.early_reads.into_iter().collect();
-        exits.redirect(Exit::Return, Exit::Next);
+        if missing_super {
+            let span = class.name.as_ref().map_or(class.span, |name| name.span);
+            self.error(
+                "E3073",
+                "derived constructor must call `super()` on every normal exit",
+                span,
+            );
+        }
+        for span in super_errors {
+            self.error(
+                "E3074",
+                "cannot access or escape `this` before calling `super()`",
+                span,
+            );
+        }
         if let Some(assigned) = exits.0.get(&Exit::Next) {
             for field in required {
                 if !assigned.assigned.contains(field.name.as_str()) {
@@ -627,6 +671,9 @@ impl<'a> ConstructorFlow<'a, '_> {
     }
 
     fn escape(&mut self, fields: &FieldState<'a>, span: Span) {
+        if self.requires_super && !fields.super_called {
+            self.early_super.insert(self.call_span.unwrap_or(span));
+        }
         let missing = self.required.difference(&fields.assigned).copied();
         if let Some(summary) = &mut self.deferred {
             summary.extend(missing);
@@ -695,6 +742,12 @@ impl<'a> ConstructorFlow<'a, '_> {
                 out
             }),
             ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                if self.requires_super
+                    && !fields.super_called
+                    && matches!(unparen(object).kind, ExprKind::This)
+                {
+                    self.early_super.insert(self.call_span.unwrap_or(expr.span));
+                }
                 if let Some(field) = self.field(expr) {
                     if self.required.contains(field) && !fields.assigned.contains(field) {
                         self.record_read(field, expr.span);
@@ -787,6 +840,7 @@ impl<'a> ConstructorFlow<'a, '_> {
                 trailing_closure,
                 ..
             } => {
+                let is_super_constructor = matches!(unparen(callee).kind, ExprKind::Super);
                 let this_member = match &unparen(callee).kind {
                     ExprKind::Member {
                         object, property, ..
@@ -803,6 +857,15 @@ impl<'a> ConstructorFlow<'a, '_> {
                     if let Some(block) = trailing_closure {
                         out = out.then(|fields| {
                             self.check_closure(|this| { this.block(block, fields.clone()); });
+                            Flow::next(fields)
+                        });
+                    }
+                    if is_super_constructor {
+                        out = out.then(|mut fields| {
+                            if fields.maybe_super {
+                                self.super_errors.insert(expr.span);
+                            }
+                            fields.call_super();
                             Flow::next(fields)
                         });
                     }

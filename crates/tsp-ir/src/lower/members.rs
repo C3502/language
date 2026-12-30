@@ -237,12 +237,12 @@ impl Lowerer<'_> {
         let mut aliases = Vec::new();
         let mut linked = HashSet::new();
         for alias in self.model.method_aliases(core.symbol) {
-            let implementation = &alias.implementation;
-            let Some(&func) = self.method_funcs.get(implementation) else {
+            let implementation = self.implementation_method_key(&alias.implementation);
+            let Some(&func) = self.method_funcs.get(&implementation) else {
                 continue;
             };
             let dispatch_name = self
-                .dispatch_slot_for(implementation)
+                .dispatch_slot_for(&implementation)
                 .unwrap_or_else(|| implementation.name.clone());
             let owner = if let Some(&class) = self.class_ids.get(&implementation.owner) {
                 class
@@ -265,7 +265,7 @@ impl Lowerer<'_> {
                 })
             };
             let slot = self
-                .dispatch_slot_for(&alias.slot)
+                .dispatch_slot_for(&self.implementation_method_key(&alias.slot))
                 .unwrap_or_else(|| alias.slot.name.clone());
             if slot != dispatch_name && linked.insert((slot.clone(), implementation.is_static)) {
                 aliases.push(CoreMethodAlias {

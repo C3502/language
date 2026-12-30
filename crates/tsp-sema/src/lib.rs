@@ -8,8 +8,10 @@
 
 pub mod check;
 pub mod flow;
+pub mod impl_links;
 pub mod model;
 pub mod module_graph;
+pub mod package;
 pub mod stdlib;
 pub mod symbol;
 pub mod target;
@@ -27,9 +29,11 @@ mod types;
 
 pub use check::{
     check_disk_file, check_disk_file_with_target, check_file, check_file_with_target,
-    check_project, check_project_with_target, ResolvedCall, TypeCheckOutput, TypeCheckResult,
+    check_project, check_project_with_options, check_project_with_target, ResolvedCall,
+    TypeCheckOutput, TypeCheckResult,
 };
 pub use flow::FlowCheckResult;
+pub use impl_links::ImplementationLink;
 pub use model::{MemberKind, MemberSummary, SemanticModel};
 
 use std::collections::HashMap;
@@ -44,7 +48,9 @@ use tsp_syntax::ast::NodeId;
 /// [`NodeId`] is only meaningful together with the module that parsed it.
 pub type ModuleNodeId = (ModuleId, NodeId);
 
-pub use module_graph::{DiskFs, LoadedModule, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
+pub use module_graph::{
+    DiskFs, LinkMode, LoadedModule, MemoryFs, ModuleGraph, ModuleId, ModuleSource,
+};
 pub use symbol::{
     ExportTarget, ModuleExports, Scope, ScopeId, ScopeKind, Symbol, SymbolId, SymbolKind,
     SymbolTable,
@@ -116,7 +122,25 @@ pub fn analyze_project_with_target(
     fs: &dyn ModuleSource,
     target: CompilationTarget,
 ) -> NameAnalysis {
-    analyze_graph(ModuleGraph::build_with_target(entry, fs, target))
+    analyze_project_with_options(entry, fs, target, LinkMode::FullImplementation)
+}
+
+/// Loads `entry` and every statically referenced module through `fs` for an
+/// explicit compilation target and declaration/implementation link mode.
+///
+/// [`LinkMode::ContractOnly`] skips loading the backing `.tsp` implementation
+/// modules of `.d.tsp` contracts, so Layer 1 consumers (editors, contract
+/// checking) never pay for parsing or type-checking upstream
+/// implementations.
+pub fn analyze_project_with_options(
+    entry: &str,
+    fs: &dyn ModuleSource,
+    target: CompilationTarget,
+    link_mode: LinkMode,
+) -> NameAnalysis {
+    analyze_graph(ModuleGraph::build_with_options(
+        entry, fs, target, link_mode,
+    ))
 }
 
 /// Analyzes one in-memory source file; the embedded `std` is always available.

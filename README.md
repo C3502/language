@@ -7,11 +7,18 @@ TSP 是一门静态类型编程语言，提供纯 Rust 安全句柄 GC 运行时
 
 ```bash
 pnpm install
-cargo run -p tsp-cli -- check examples/hello.tsp
-cargo run -p tsp-cli -- run examples/hello.tsp --target js
-cargo run -p tsp-cli -- build examples/hello.tsp --target js -o /tmp/hello.mjs
-cargo run -p tsp-cli -- build examples/hello.tsp --target native -o /tmp/hello
+cargo run -p tsp-cli -- check examples/01-basics/numbers-and-strings.tsp
+cargo run -p tsp-cli -- run examples/01-basics/numbers-and-strings.tsp --target js
+cargo run -p tsp-cli -- build examples/01-basics/numbers-and-strings.tsp --target js -o /tmp/numbers-and-strings.mjs
+cargo run -p tsp-cli -- build examples/01-basics/numbers-and-strings.tsp --target native -o /tmp/numbers-and-strings
 ```
+
+示例按主题组织在四个目录中，每个文件都可独立运行且 JS 与 native 输出一致：
+
+- `examples/01-basics/`：数字与字符串、静态函数重载、标签枚举与 `match`。
+- `examples/02-types-and-oop/`：类与协议、泛型与集合、闭包与高阶函数。
+- `examples/03-runtime-and-async/`：确定性资源释放、生成器、异步与 Promise。
+- `examples/04-metaprogramming/`：平台条件编译与编译期宏。
 
 常用命令：
 
@@ -23,16 +30,18 @@ cargo run -p tsp-cli -- build examples/hello.tsp --target native -o /tmp/hello
 
 ## 仓库结构
 
-当前 workspace 包含 12 个 Rust crate：
+当前 workspace 包含 14 个 Rust crate：
 
 - `crates/tsp-diagnostics`：诊断、源码位置、源码映射与终端/JSON 渲染。
 - `crates/tsp-syntax`：词法分析、token、AST、解析器与解析期校验。
+- `crates/tsp-pkg`：包管理基础层，统一提供 manifest、SemVer、lockfile、workspace 发现、依赖求解与文件系统抽象，是包管理规则的唯一事实来源。
 - `crates/tsp-sema`：名称解析、类型系统、类型检查、模块图与标准库身份表。
 - `crates/tsp-ir`：纯 Core IR、统一 lowering 与可读 IR 打印。
 - `crates/tsp-macro`：宏 AST 契约、编译期求值与宏展开。
 - `crates/tsp-driver`：编译会话编排，连接语义模型、Core IR 与各后端。
 - `crates/tsp-backend-js`：将 Core IR 输出为 Node.js 可运行的 ES module。
 - `crates/tsp-backend-c`：将 Core IR 输出为 C11 并驱动 native 编译。
+- `crates/tsp-backend-dtsp`：将语义模型中的公开接口输出为 `.d.tsp` 内置声明文件。
 - `crates/tsp-runtime`：纯 Rust VM 与安全句柄 GC 运行时，提供静态库和 Rust 库产物。
 - `crates/tsp-lsp`：Rust LSP 服务端、协议处理、工作区缓存与 `tsp-lsp` 二进制。
 - `crates/tsp-cli`：`tsp` 命令行工具，提供检查、运行、构建等子命令。

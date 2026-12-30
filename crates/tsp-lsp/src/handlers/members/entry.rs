@@ -4,6 +4,8 @@ use tsp_syntax::ast::{ClassMember, InterfaceMember};
 
 use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, OwnerKind};
 use crate::handlers::format;
+use tsp_sema::ty::Type;
+use tsp_sema::ty::TypeId;
 use tsp_sema::{SemanticModel, SymbolId};
 
 pub(super) fn select_overload_entry<'i, 'ast>(
@@ -91,6 +93,7 @@ pub(crate) fn entry_signature(
                 &entry.name,
                 namespace,
                 source,
+                inferred_return_text(model, decl.span, decl.is_async).as_deref(),
             ))
         }
         DeclKind::Class(decl) => Some(format::class_signature(decl, source)),
@@ -151,7 +154,11 @@ pub(crate) fn entry_signature(
         )),
         DeclKind::Namespace(decl) => Some(format::namespace_signature(decl)),
         DeclKind::Annotation(decl) => Some(format::annotation_signature(decl, source)),
-        DeclKind::Macro(decl) => Some(format::macro_signature(decl, source)),
+        DeclKind::Macro(decl) => Some(format::macro_signature(
+            decl,
+            source,
+            inferred_return_text(model, decl.span, decl.is_async).as_deref(),
+        )),
         DeclKind::ClassMember { owner, member } => {
             let owner_name = owner.name.as_ref()?.name.as_str();
             let has_setter = owner.members.iter().any(|other| {
@@ -169,6 +176,7 @@ pub(crate) fn entry_signature(
                 source,
                 is_readonly,
                 fallback.as_deref(),
+                inferred_return_text_for_member(model, member).as_deref(),
             )
         }
         DeclKind::InterfaceMember { owner, member } => {
@@ -221,4 +229,37 @@ fn symbol_type_text(model: &SemanticModel, symbol: Option<SymbolId>) -> Option<S
     let symbol = symbol?;
     let ty = model.type_of_symbol(symbol)?;
     Some(model.display_type(ty))
+}
+
+fn inferred_return_text(
+    model: &SemanticModel,
+    span: tsp_diagnostics::Span,
+    is_async: bool,
+) -> Option<String> {
+    let ty = model.body_return_type(span)?;
+    if matches!(ty, TypeId::UNKNOWN | TypeId::ERROR) {
+        return None;
+    }
+    if is_async {
+        if let Type::Nominal { symbol, args } = model.types().get(ty) {
+            if model.world().well_known().is_promise(*symbol)
+                && args.len() == 2
+                && args[1] == TypeId::NEVER
+            {
+                return Some(format!("Promise<{}>", model.display_type(args[0])));
+            }
+        }
+    }
+    Some(model.display_type(ty))
+}
+
+fn inferred_return_text_for_member(model: &SemanticModel, member: &ClassMember) -> Option<String> {
+    let (span, is_async) = match member {
+        ClassMember::Method { span, is_async, .. } => (*span, *is_async),
+        ClassMember::Getter { span, .. }
+        | ClassMember::Setter { span, .. }
+        | ClassMember::Constructor { span, .. } => (*span, false),
+        ClassMember::Field { .. } | ClassMember::StaticBlock { .. } => return None,
+    };
+    inferred_return_text(model, span, is_async)
 }

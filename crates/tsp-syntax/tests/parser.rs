@@ -18,6 +18,8 @@ mod expressions;
 mod literal_expressions;
 #[path = "parser/loop_targets.rs"]
 mod loop_targets;
+#[path = "parser/lvalue_validation.rs"]
+mod lvalue_validation;
 #[path = "parser/patterns.rs"]
 mod patterns;
 #[path = "parser/statements.rs"]

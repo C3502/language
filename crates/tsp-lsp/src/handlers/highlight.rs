@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tsp_diagnostics::{SourceId, Span};
+use tsp_syntax::token::Keyword;
 use tsp_syntax::{lex, TokenKind};
 
 use crate::handlers::ast_index::ModuleIndex;
@@ -118,16 +119,22 @@ fn fallback_word_highlights(
     };
     let lexed = lex(SourceId(0), text);
     for token in &lexed.tokens {
-        if token.kind != TokenKind::Ident {
-            continue;
-        }
         let span_text = text
             .get(token.span.start as usize..token.span.end as usize)
             .unwrap_or("");
-        if span_text == word {
+        let identifier_like = token.kind == TokenKind::Ident
+            || (Keyword::parse(span_text).is_some()
+                && is_member_property_token(text, token.span.start));
+        if identifier_like && span_text == word {
             out.push((token.span, line_index.span_range(text, token.span)));
         }
     }
+}
+
+fn is_member_property_token(text: &str, start: u32) -> bool {
+    text.get(..start as usize)
+        .map(str::trim_end)
+        .is_some_and(|before| before.ends_with('.') || before.ends_with("?."))
 }
 
 fn word_at(text: &str, offset: u32) -> Option<&str> {

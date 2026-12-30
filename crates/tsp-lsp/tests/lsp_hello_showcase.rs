@@ -1,4 +1,4 @@
-//! End-to-end tests using an in-memory strict AST version of `hello.tsp`.
+//! End-to-end tests using an in-memory strict AST version of `showcase.tsp`.
 //!
 //! The suite exercises diagnostics, semantic tokens, hover, definition,
 //! references, completion, and signature help against the repository's
@@ -48,7 +48,7 @@ fn hello_has_no_diagnostics_and_precise_semantic_tokens() {
         .collect();
     assert!(
         blocking.is_empty(),
-        "expected zero errors/warnings for hello.tsp, got {blocking:?}"
+        "expected zero errors/warnings for showcase.tsp, got {blocking:?}"
     );
 
     // Only the non-host `@Platform` blocks are inactive and each is marked
@@ -414,8 +414,8 @@ fn hello_completion_and_signature_help_cover_macros_and_generated_symbols() {
         "missing {generated_name} in prefix-filtered lexical completion"
     );
     assert!(
-        lexical.iter().any(|label| label == "macro"),
-        "missing keyword `macro` in prefix-filtered lexical completion"
+        !lexical.iter().any(|label| label == "macro"),
+        "declaration keyword `macro` must not leak into expression completion"
     );
     for keyword in ["annotation", "global", "infer", "never", "quote"] {
         assert!(

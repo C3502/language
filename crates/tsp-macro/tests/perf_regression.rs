@@ -23,7 +23,7 @@ fn expand_and_lower_hello_showcase_within_budget() {
     let expanded = expand_model(&model);
     assert!(
         !expanded.has_errors(),
-        "hello.tsp should expand cleanly: {:?}",
+        "showcase.tsp should expand cleanly: {:?}",
         expanded.all_diagnostics()
     );
     let program = lower_program(&expanded.model);
@@ -37,15 +37,15 @@ fn expand_and_lower_hello_showcase_within_budget() {
     );
     assert!(
         !program.modules.is_empty(),
-        "hello.tsp should lower modules"
+        "showcase.tsp should lower modules"
     );
     assert!(
         !program.functions.is_empty(),
-        "hello.tsp should lower functions"
+        "showcase.tsp should lower functions"
     );
     assert!(
         elapsed < Duration::from_secs(15),
-        "expand + lower hello.tsp took {elapsed:?}, expected under 15s"
+        "expand + lower showcase.tsp took {elapsed:?}, expected under 15s"
     );
 }
 

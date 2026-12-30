@@ -6,10 +6,11 @@ use crate::diagnostics::{
 };
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
 };
@@ -360,16 +361,95 @@ fn write_generated_output(
         return Some(ExitCode::from(130));
     }
     let output = Path::new(path);
-    let existed = output.exists();
-    if let Err(error) = fs::write(output, code) {
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    let existing_permissions = fs::metadata(output)
+        .ok()
+        .map(|metadata| metadata.permissions());
+    static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let file_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("output");
+    let mut temporary = None;
+    let mut file = None;
+    for _ in 0..100 {
+        let suffix = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{file_name}.tsp-tmp-{}-{suffix}",
+            std::process::id()
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(handle) => {
+                temporary = Some(candidate);
+                file = Some(handle);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                eprintln!("error: failed to create temporary output for {path}: {error}");
+                return Some(ExitCode::FAILURE);
+            }
+        }
+    }
+    let temporary = match temporary {
+        Some(path) => path,
+        None => {
+            eprintln!("error: failed to create a unique temporary output for {path}");
+            return Some(ExitCode::FAILURE);
+        }
+    };
+    let mut file = file.expect("temporary output file is created with its path");
+    if let Err(error) = file.write_all(code.as_bytes()) {
+        let _ = fs::remove_file(&temporary);
         eprintln!("error: failed to write {path}: {error}");
         return Some(ExitCode::FAILURE);
     }
+    if let Err(error) = file.sync_all() {
+        let _ = fs::remove_file(&temporary);
+        eprintln!("error: failed to flush temporary output for {path}: {error}");
+        return Some(ExitCode::FAILURE);
+    }
+    drop(file);
     if is_interrupted(interrupt) {
-        if !existed {
-            let _ = fs::remove_file(output);
-        }
+        let _ = fs::remove_file(&temporary);
         return Some(ExitCode::from(130));
+    }
+    if let Some(permissions) = existing_permissions {
+        if let Err(error) = fs::set_permissions(&temporary, permissions) {
+            let _ = fs::remove_file(&temporary);
+            eprintln!("error: failed to preserve permissions for {path}: {error}");
+            return Some(ExitCode::FAILURE);
+        }
+    }
+
+    #[cfg(windows)]
+    let replacement_result = {
+        let backup = parent.join(format!(
+            ".{file_name}.tsp-backup-{}-{}",
+            std::process::id(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let had_output = output.exists();
+        let moved_original = had_output && fs::rename(output, &backup).is_ok();
+        let result = fs::rename(&temporary, output);
+        if result.is_err() && moved_original {
+            let _ = fs::rename(&backup, output);
+        } else if moved_original {
+            let _ = fs::remove_file(&backup);
+        }
+        result
+    };
+    #[cfg(not(windows))]
+    let replacement_result = fs::rename(&temporary, output);
+
+    if let Err(error) = replacement_result {
+        let _ = fs::remove_file(&temporary);
+        eprintln!("error: failed to replace {path}: {error}");
+        return Some(ExitCode::FAILURE);
     }
     None
 }
@@ -574,5 +654,34 @@ mod tests {
             Some(&interrupt),
         );
         assert!(matches!(result, Err(code) if code == ExitCode::from(130)));
+    }
+
+    #[test]
+    fn interrupted_output_write_preserves_existing_file() {
+        let directory =
+            std::env::temp_dir().join(format!("tsp-cli-output-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("create test directory");
+        let output = directory.join("generated.mjs");
+        fs::write(&output, "original").expect("seed output");
+        let interrupt = Arc::new(AtomicBool::new(true));
+
+        let result = write_generated_output(
+            output.to_str().expect("UTF-8 test path"),
+            "replacement",
+            Some(&interrupt),
+        );
+
+        assert_eq!(result, Some(ExitCode::from(130)));
+        assert_eq!(
+            fs::read_to_string(&output).expect("read output"),
+            "original"
+        );
+        assert_eq!(
+            fs::read_dir(&directory)
+                .expect("read test directory")
+                .count(),
+            1
+        );
+        let _ = fs::remove_dir_all(directory);
     }
 }

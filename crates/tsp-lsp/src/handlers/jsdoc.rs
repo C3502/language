@@ -49,38 +49,15 @@ pub fn extract(text: &str, decl_start: u32) -> Option<DocComment> {
 
 /// Extracts a leading module-level `/** ... */` block at the top of a file.
 pub fn extract_module(text: &str) -> Option<DocComment> {
-    let trimmed = text.trim_start();
-    let rest = trimmed.strip_prefix("/**")?;
-    let end = rest.find("*/")?;
-    Some(parse(rest[..end].trim_start_matches('*')))
+    let index = tsp_syntax::doc_comment::DocCommentIndex::new(text);
+    let block = index.module_doc(None)?;
+    Some(parse(block.inner_text()))
 }
 
 fn extract_raw(text: &str, decl_start: u32) -> Option<String> {
-    let mut end = (decl_start as usize).min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    loop {
-        while end > 0 {
-            let ch = text[..end].chars().next_back()?;
-            if ch.is_whitespace() {
-                end -= ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-        let line_start = text[..end].rfind('\n').map_or(0, |index| index + 1);
-        let line = &text[line_start..end];
-        if line.trim_start().starts_with('@') {
-            end = line_start;
-            continue;
-        }
-        break;
-    }
-    let before = text.get(..end)?;
-    let without_close = before.strip_suffix("*/")?;
-    let open = without_close.rfind("/**")?;
-    Some(without_close[open + 3..].to_string())
+    let index = tsp_syntax::doc_comment::DocCommentIndex::new(text);
+    let block = index.doc_before(decl_start)?;
+    Some(block.inner_text().to_owned())
 }
 
 fn parse(inner: &str) -> DocComment {

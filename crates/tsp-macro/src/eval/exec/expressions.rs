@@ -27,7 +27,7 @@ impl Evaluator<'_> {
             }),
             CoreExprKind::ClassRef(class) => {
                 self.ensure_class_static(*class)?;
-                Ok(RuntimeValue::class_ref(*class))
+                Ok(self.class_ref(*class))
             }
             CoreExprKind::This => Ok(frame.this.clone()),
             CoreExprKind::Super => Ok(self.super_value(&frame.this, frame.owner)),
@@ -38,6 +38,7 @@ impl Evaluator<'_> {
             }
             CoreExprKind::Binary { op, left, right } => self.eval_binary(frame, *op, left, right),
             CoreExprKind::Call { callee, args } => self.eval_call(frame, callee, args),
+            CoreExprKind::Spread { value, .. } => self.eval_expr(frame, value),
             CoreExprKind::CallMethod {
                 object,
                 method,
@@ -125,8 +126,19 @@ impl Evaluator<'_> {
             }
             CoreExprKind::MakeClosure { func, captures } => {
                 let mut values = Vec::with_capacity(captures.len());
-                for capture in captures {
-                    values.push(frame.get_local(*capture).map_err(Signal::Error)?);
+                let capture_info = self
+                    .program
+                    .function(*func)
+                    .map(|function| &function.captures);
+                for (index, capture) in captures.iter().enumerate() {
+                    let mutable = capture_info
+                        .and_then(|info| info.get(index))
+                        .is_some_and(|capture| capture.mutable);
+                    values.push(
+                        frame
+                            .capture_local(*capture, mutable)
+                            .map_err(Signal::Error)?,
+                    );
                 }
                 if self
                     .program
@@ -247,7 +259,25 @@ impl Evaluator<'_> {
     ) -> EvalResult<Vec<RuntimeValue>> {
         let mut values = Vec::with_capacity(args.len());
         for arg in args {
-            values.push(self.eval_expr(frame, arg)?);
+            if let CoreExprKind::Spread { value, .. } = &arg.kind {
+                let spread = self.eval_expr(frame, value)?;
+                match spread {
+                    RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+                        values.extend(items.borrow().iter().cloned());
+                    }
+                    RuntimeValue::String(text) => {
+                        values.extend(text.chars().map(|ch| RuntimeValue::String(ch.to_string())));
+                    }
+                    other => {
+                        return Err(Signal::Error(EvalError::Trap(format!(
+                            "cannot spread {} in call",
+                            other.type_name()
+                        ))));
+                    }
+                }
+            } else {
+                values.push(self.eval_expr(frame, arg)?);
+            }
         }
         Ok(values)
     }

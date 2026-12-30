@@ -9,6 +9,20 @@ use super::prelude::*;
 pub(super) const MAX_EVAL_ARRAY_LEN: usize = 1_000_000;
 /// Maximum byte size of an evaluator-created string.
 pub(super) const MAX_EVAL_STRING_BYTES: usize = 16 * 1024 * 1024;
+
+pub(super) fn append_checked_string(target: &mut String, value: &str) -> EvalResult<()> {
+    let new_len = target
+        .len()
+        .checked_add(value.len())
+        .ok_or_else(|| Signal::Error(EvalError::Trap("string length overflow".to_string())))?;
+    if new_len > MAX_EVAL_STRING_BYTES {
+        return Err(Signal::Error(EvalError::Trap(format!(
+            "string length {new_len} exceeds the {MAX_EVAL_STRING_BYTES}-byte limit"
+        ))));
+    }
+    target.push_str(value);
+    Ok(())
+}
 use super::{EvalResult, Signal};
 
 #[derive(Copy, Clone)]

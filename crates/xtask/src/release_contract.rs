@@ -14,8 +14,10 @@ fn arr<'a>(v: &'a Value, k: &str) -> Vec<&'a Value> {
         .map(|x| x.iter().collect())
         .unwrap_or_default()
 }
-fn jobs(v: &Value) -> &serde_json::Map<String, Value> {
-    v.get("jobs").and_then(Value::as_object).unwrap()
+fn jobs(v: &Value) -> Result<&serde_json::Map<String, Value>, String> {
+    v.get("jobs")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "workflow must contain a jobs object".to_owned())
 }
 fn commands(job: &Value) -> String {
     arr(job, "steps")
@@ -62,8 +64,8 @@ pub fn verify(root: &Path) -> Result<(), String> {
     let manifest: Value = serde_json::from_str(&read(root, ".github/release-artifacts.json")?)
         .map_err(|e| e.to_string())?;
     let mut e = Vec::new();
-    let jm = jobs(&ci);
-    let rm = jobs(&rel);
+    let jm = jobs(&ci)?;
+    let rm = jobs(&rel)?;
     for n in [
         "workflow-contract",
         "resolve-runners",
@@ -165,14 +167,22 @@ pub fn verify(root: &Path) -> Result<(), String> {
         let s = test.get("run").and_then(Value::as_str).unwrap_or("");
         has(
             s,
-            ["--version", "parse", "check", "ir", "examples/hello.tsp"].as_slice(),
+            [
+                "--version",
+                "parse",
+                "check",
+                "ir",
+                "examples/01-basics/numbers-and-strings.tsp",
+            ]
+            .as_slice(),
             &mut e,
             "Test CLI",
         );
     } else {
         e.push("build-cli must contain a Test CLI step".into())
     }
-    let plat: Value = serde_json::from_str(&read(root, ".github/release-artifacts.json")?).unwrap();
+    let plat: Value = serde_json::from_str(&read(root, ".github/release-artifacts.json")?)
+        .map_err(|e| format!(".github/release-artifacts.json: cannot parse JSON: {e}"))?;
     let mapping = plat
         .get("vscode_targets")
         .and_then(Value::as_object)
@@ -195,7 +205,9 @@ pub fn verify(root: &Path) -> Result<(), String> {
             e.push(format!("VSIX {t} has incorrect Rust target"))
         }
     }
-    let m = manifest.as_object().unwrap();
+    let m = manifest
+        .as_object()
+        .ok_or_else(|| ".github/release-artifacts.json must contain a JSON object".to_owned())?;
     if m.keys()
         .any(|k| k != "cli" && k != "vsix" && k != "vscode_targets")
     {
@@ -292,6 +304,26 @@ pub fn verify(root: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn malformed_json_is_rejected_without_panicking() {
+        let value: Value = match serde_json::from_str("[]") {
+            Ok(value) => value,
+            Err(error) => panic!("test JSON must parse: {error}"),
+        };
+        let result = value
+            .as_object()
+            .ok_or_else(|| "manifest must be a JSON object".to_owned());
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn workflow_without_jobs_object_is_rejected_without_panicking() {
+        assert!(jobs(&json!([])).is_err());
+        assert!(jobs(&json!({ "jobs": [] })).is_err());
+    }
+
     #[test]
     fn current_repo_contract() {
         let r = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

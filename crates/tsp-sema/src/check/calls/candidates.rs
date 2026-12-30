@@ -189,16 +189,25 @@ impl<'a> TypeChecker<'a> {
                 continue;
             };
             let function: FunctionDeclaration = function.clone();
+            if info.module == self.module
+                && function.return_type.is_none()
+                && function.body.is_some()
+            {
+                self.ensure_function_body_checked(&function);
+            }
             let scope = self.type_scope_for_params(&function.type_params, base_scope);
             let env = TypeEnv::new(scope);
             let params = self.parameter_specs(&function.params, &env, None);
-            let return_type = self.lower_return_type(
-                function.return_type.as_ref(),
-                function.is_async,
-                &env,
-                None,
-            );
-            let return_type = if function.is_generator {
+            let return_type = if function.return_type.is_none() {
+                self.world
+                    .body_returns
+                    .get(&function.span)
+                    .copied()
+                    .unwrap_or(TypeId::UNKNOWN)
+            } else {
+                self.lower_return_type(function.return_type.as_ref(), function.is_async, &env, None)
+            };
+            let return_type = if function.is_generator && function.return_type.is_some() {
                 self.generator_return_types
                     .get(&(info.module, function.span))
                     .copied()
@@ -271,6 +280,7 @@ impl<'a> TypeChecker<'a> {
         owner: SymbolId,
         owner_args: Vec<TypeId>,
         receiver_ty: TypeId,
+        this_receiver: TypeId,
         name: &str,
         is_static: bool,
     ) -> Vec<Candidate> {
@@ -328,12 +338,12 @@ impl<'a> TypeChecker<'a> {
             let scope = self.type_scope_for_params(&declaration.type_params, owner_scope);
             let mut env = TypeEnv::new(scope);
             env.subst = owner_subst_nominal.clone();
-            let params = self.parameter_specs(&declaration.params, &env, Some(receiver_ty));
+            let params = self.parameter_specs(&declaration.params, &env, Some(this_receiver));
             let mut return_type = self.lower_return_type(
                 declaration.return_type.as_ref(),
                 declaration.is_async,
                 &env,
-                Some(receiver_ty),
+                Some(this_receiver),
             );
             if declaration.is_generator || declaration.return_type.is_none() {
                 if let Some(inferred) = self.world.body_returns.get(&declaration.span).copied() {
@@ -349,7 +359,7 @@ impl<'a> TypeChecker<'a> {
                     scope,
                     subst: owner_subst_nominal.clone(),
                     is_async: declaration.is_async,
-                    receiver: Some(receiver_ty),
+                    receiver: Some(this_receiver),
                 })
             };
             candidates.push(Candidate {

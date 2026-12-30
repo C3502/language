@@ -492,6 +492,37 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
     if receiver.is_int() || receiver.is_float() || receiver.is_bool() {
         return super::stdlib::primitive_call_method(receiver, name, args);
     }
+    if name == "__tsp_dispose_if_present" {
+        let _receiver_root = RootGuard::new(receiver);
+        let Some(object) = object_snapshot(receiver) else {
+            return VmValue::undefined();
+        };
+        return match object {
+            HeapObject::Object(object) => {
+                if let Some(index) = find_object_field(&object, "dispose") {
+                    call_value(object.fields[index].value, &[])
+                } else if let Some(method) = find_method(object.meta_id, "dispose", 0, false) {
+                    invoke_fn(method.fn_index, receiver, &[])
+                } else {
+                    VmValue::undefined()
+                }
+            }
+            HeapObject::Generator(_) => super::async_rt::generator_dispose(receiver),
+            HeapObject::Timer(_) => {
+                super::async_rt::timer_dispose(receiver);
+                VmValue::undefined()
+            }
+            HeapObject::AbortController(_) => {
+                super::async_rt::abort_controller_abort(receiver, VmValue::undefined());
+                VmValue::undefined()
+            }
+            HeapObject::AbortListener(_) => {
+                super::async_rt::abort_listener_dispose(receiver);
+                VmValue::undefined()
+            }
+            _ => VmValue::undefined(),
+        };
+    }
     if name == "__tsp_for_in_keys" {
         return super::collections::for_in_keys(receiver);
     }

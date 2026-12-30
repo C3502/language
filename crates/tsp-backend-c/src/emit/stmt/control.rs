@@ -23,6 +23,7 @@ impl CEmitter<'_> {
                 ctrl_used,
                 check_used,
                 in_catch,
+                ..
             } = &mut self.frames[try_index]
             {
                 let label = if *in_catch {
@@ -64,7 +65,14 @@ impl CEmitter<'_> {
             self.emit_expr(expr, temp);
             temp
         });
-        self.line("(void)tsp_try_take();");
+        // An ordinary return must not clear a language-level pending error.
+        // A return emitted while evaluating a finally body is the explicit
+        // exception: it overrides the exception being unwound.
+        if self.finally_depth == 0 {
+            self.emit_pending_jump();
+        } else {
+            self.line("(void)tsp_try_take();");
+        }
         let control_slot = self.locals;
         let try_index =
             self.frames

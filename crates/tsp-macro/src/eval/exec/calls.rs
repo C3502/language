@@ -121,6 +121,17 @@ impl Evaluator<'_> {
             return Ok(RuntimeValue::Undefined);
         }
         if let Some(InternalState::Super { receiver, class }) = receiver.internal_state() {
+            let is_static = receiver.is_class_ref();
+            if is_static {
+                if let Some(class) = class {
+                    if let Some(func) = self.find_method_with_args(class, method, true, &args) {
+                        return self.invoke_closure(func, Vec::new(), args, receiver);
+                    }
+                }
+                return Err(Signal::Error(EvalError::Trap(format!(
+                    "class has no static super method `{method}`"
+                ))));
+            }
             return self.call_instance_method(receiver, method, args, class);
         }
         if let Some(node) = receiver.ast_handle() {
@@ -177,9 +188,8 @@ impl Evaluator<'_> {
             }
         }
         match receiver {
-            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
-                self.array_method(items, method, args)
-            }
+            RuntimeValue::Array(items) => self.array_method(items, false, method, args),
+            RuntimeValue::Tuple(items) => self.array_method(items, true, method, args),
             RuntimeValue::String(text) => self.string_method(&text, method, args),
             RuntimeValue::Int(value) => self.int_method(value, method, args),
             RuntimeValue::Float(value) => self.float_method(value, method, args),
@@ -283,7 +293,7 @@ impl Evaluator<'_> {
                     return self.invoke_closure(func, Vec::new(), Vec::new(), this);
                 }
                 let field = if is_static {
-                    self.static_field(class, member)
+                    self.static_field(class, member)?
                 } else {
                     this.get_field(member)
                 };
@@ -306,7 +316,7 @@ impl Evaluator<'_> {
             if receiver.is_class_ref() {
                 let class = handle.borrow().class;
                 if let Some(class) = class {
-                    if let Some(value) = self.static_field(class, member) {
+                    if let Some(value) = self.static_field(class, member)? {
                         return Ok(value);
                     }
                 }

@@ -8,32 +8,41 @@ use super::Lowerer;
 
 impl Lowerer<'_> {
     pub(crate) fn link_classes(&mut self) {
-        for class in &mut self.program.classes {
+        for class_index in 0..self.program.classes.len() {
+            let symbol = self.program.classes[class_index].symbol;
             let registry = self.model.registry();
-            class.base = registry
-                .class(class.symbol)
+            let base = registry
+                .class(symbol)
                 .and_then(|info| info.base_class)
                 .and_then(|ty| match self.model.types().get(ty) {
-                    Type::Nominal { symbol, .. } => self.class_ids.get(symbol).copied(),
+                    Type::Nominal { symbol, .. } => self
+                        .class_ids
+                        .get(&self.implementation_symbol(*symbol))
+                        .copied(),
                     _ => None,
                 });
+            self.program.classes[class_index].base = base;
+            let mut resolved_interfaces = Vec::new();
             let mut seen = HashSet::new();
-            let mut queue = std::mem::take(&mut class.interfaces);
+            let mut queue = self.program.classes[class_index].interfaces.clone();
             let mut index = 0;
             while let Some(interface) = queue.get(index).copied() {
                 index += 1;
                 if seen.insert(interface) {
-                    class.interfaces.push(interface);
+                    resolved_interfaces.push(interface);
                     if let Some(info) = registry.interface(interface) {
                         queue.extend(info.extends.iter().filter_map(|ty| {
                             match self.model.types().get(*ty) {
-                                Type::Nominal { symbol, .. } => Some(*symbol),
+                                Type::Nominal { symbol, .. } => {
+                                    Some(self.implementation_symbol(*symbol))
+                                }
                                 _ => None,
                             }
                         }));
                     }
                 }
             }
+            self.program.classes[class_index].interfaces = resolved_interfaces;
         }
     }
 

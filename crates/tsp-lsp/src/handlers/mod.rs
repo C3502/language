@@ -12,7 +12,6 @@ pub mod hover;
 pub(crate) mod import_candidates;
 pub mod inlay_hint;
 pub mod jsdoc;
-pub mod links;
 pub mod macro_symbols;
 pub mod members;
 pub mod navigation;

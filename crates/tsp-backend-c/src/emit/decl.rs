@@ -12,7 +12,7 @@ pub(crate) fn arity_bounds(func: &CoreFunction) -> (u32, u32) {
     for param in &func.params {
         if param.is_rest {
             variadic = true;
-        } else if param.default.is_none() {
+        } else if !param.is_optional && param.default.is_none() {
             min_args += 1;
         }
     }

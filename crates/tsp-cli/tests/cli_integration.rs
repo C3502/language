@@ -57,6 +57,23 @@ fn tsp(args: &[&str]) -> Output {
         .expect("execute tsp CLI")
 }
 
+fn tsp_in(directory: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tsp"))
+        .current_dir(directory)
+        .args(args)
+        .output()
+        .expect("execute tsp CLI in directory")
+}
+
+fn write_project_file(root: &Path, relative: &str, contents: &str) -> PathBuf {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create project subdirectory");
+    }
+    fs::write(&path, contents).expect("write project file");
+    path
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -498,12 +515,27 @@ fn build_js_writes_files_or_stdout_and_rejects_incompatible_flags() {
     assert!(js.contains("hello from tsp"), "{js}");
 
     let output_path = dir.path().join("hello.mjs");
+    fs::write(&output_path, "old output that must be replaced").expect("seed output file");
     let file_build = tsp(&["build", as_str(&source), "-o", as_str(&output_path)]);
     assert_success(&file_build, "build JS to file");
     assert!(text(&file_build.stdout).is_empty());
     let written = fs::read_to_string(&output_path).expect("read emitted JS");
     assert!(written.contains("// ===== TSP runtime ====="));
     assert!(written.contains("hello from tsp"));
+    assert!(!written.contains("old output"));
+    assert_eq!(
+        fs::read_dir(dir.path())
+            .expect("read build directory")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".hello.mjs.tsp-tmp-")
+            })
+            .count(),
+        0
+    );
 
     let emit_c_with_js = tsp(&["build", as_str(&source), "--target", "js", "--emit-c"]);
     assert_failure(&emit_c_with_js, "build JS with --emit-c");
@@ -526,6 +558,31 @@ fn build_js_writes_files_or_stdout_and_rejects_incompatible_flags() {
     let opt_rejected = tsp(&["build", as_str(&source), "--target", "js", "--opt", "1"]);
     assert_failure(&opt_rejected, "build JS with --opt 1");
     assert_eq!(opt_rejected.status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn rebuilding_existing_output_preserves_permissions() {
+    let dir = TempDir::new("preserve-output-permissions");
+    let source = dir.write("hello.tsp", HELLO_SOURCE);
+    let output_path = dir.path().join("hello.mjs");
+    fs::write(&output_path, "old output").expect("seed output file");
+
+    let mut permissions = fs::metadata(&output_path)
+        .expect("stat output file")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&output_path, permissions).expect("make output executable");
+
+    let result = tsp(&["build", as_str(&source), "-o", as_str(&output_path)]);
+    assert_success(&result, "rebuild JS output");
+
+    let mode = fs::metadata(&output_path)
+        .expect("stat rebuilt output")
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(mode, 0o755);
 }
 
 #[test]
@@ -980,4 +1037,511 @@ fn js_and_c_build_sigint_do_not_publish_artifacts() {
             output.display()
         );
     }
+}
+
+#[test]
+fn package_init_check_build_and_run() {
+    let dir = TempDir::new("package-init");
+
+    let init = tsp_in(dir.path(), &["init", "--name", "@acme/demo"]);
+    assert_success(&init, "tsp init");
+    let manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.path().join("tsp.json")).expect("read generated manifest"),
+    )
+    .expect("parse generated manifest as JSON");
+    assert_eq!(manifest["name"], "@acme/demo");
+    assert_eq!(manifest["version"], "0.1.0");
+    assert_eq!(manifest["exports"]["."]["source"], "./src/index.tsp");
+    assert_eq!(manifest["build"]["dtsp"], true);
+    assert_eq!(manifest["build"]["outDir"], "dist");
+    assert_eq!(manifest["build"]["target"], serde_json::json!(["js"]));
+    assert!(dir.path().join("src/index.tsp").is_file());
+
+    assert_success(&tsp_in(dir.path(), &["check"]), "package check");
+    assert_success(&tsp_in(dir.path(), &["build"]), "package build");
+
+    let javascript =
+        fs::read_to_string(dir.path().join("dist/index.mjs")).expect("read generated JavaScript");
+    assert!(javascript.contains("hello from @acme/demo"));
+    let declaration = fs::read_to_string(dir.path().join("dist/index.d.tsp"))
+        .expect("read generated declaration");
+    assert!(declaration.contains("@Implementation(\"../src/index.tsp\")"));
+
+    let run = tsp_in(dir.path(), &["run"]);
+    assert_success(&run, "package run");
+    assert!(text(&run.stdout).contains("hello from @acme/demo"));
+
+    let original = fs::read_to_string(dir.path().join("tsp.json")).expect("read manifest");
+    let duplicate = tsp_in(dir.path(), &["init", "--name", "@acme/other"]);
+    assert_failure(&duplicate, "repeated tsp init");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("tsp.json")).expect("read unchanged manifest"),
+        original
+    );
+    assert_success(
+        &tsp_in(dir.path(), &["init", "--name", "@acme/other", "--force"]),
+        "forced tsp init",
+    );
+
+    let invalid_dir = TempDir::new("package-invalid-name");
+    assert_failure(
+        &tsp_in(invalid_dir.path(), &["init", "--name", "acme/demo"]),
+        "tsp init with an invalid package name",
+    );
+    assert!(!invalid_dir.path().join("tsp.json").exists());
+}
+
+#[test]
+fn package_add_remove_and_install_update_lockfile() {
+    let dir = TempDir::new("package-dependencies");
+    let app = dir.path().join("app");
+    let local = dir.path().join("local");
+    fs::create_dir_all(&app).expect("create app directory");
+    fs::create_dir_all(&local).expect("create local package directory");
+
+    assert_success(
+        &tsp_in(&local, &["init", "--name", "@acme/local"]),
+        "initialize local package",
+    );
+    assert_success(
+        &tsp_in(&app, &["init", "--name", "@acme/app"]),
+        "initialize app package",
+    );
+
+    let added = tsp_in(&app, &["add", "@acme/local", "--path", "../local"]);
+    assert_success(&added, "tsp add --path");
+    let manifest_text =
+        fs::read_to_string(app.join("tsp.json")).expect("read app manifest after path add");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&manifest_text).expect("parse app manifest after path add");
+    assert_eq!(manifest["dependencies"]["@acme/local"]["path"], "../local");
+
+    let lock_text = fs::read_to_string(app.join("tsp.lock")).expect("read path dependency lock");
+    let lock: serde_json::Value =
+        serde_json::from_str(&lock_text).expect("parse path dependency lock");
+    let locked = &lock["packages"]["@acme/local@0.1.0"];
+    assert_eq!(locked["source"]["path"], "../local");
+    let integrity = locked["integrity"]
+        .as_str()
+        .expect("path dependency integrity is a string");
+    assert!(integrity.starts_with("sha256-"));
+    assert_eq!(integrity.len(), "sha256-".len() + 64);
+
+    assert_success(
+        &tsp_in(&app, &["remove", "@acme/local"]),
+        "tsp remove path dependency",
+    );
+    let manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(app.join("tsp.json")).expect("read app manifest after remove"),
+    )
+    .expect("parse app manifest after remove");
+    assert!(manifest
+        .get("dependencies")
+        .and_then(|value| value.as_object())
+        .is_none_or(|dependencies| dependencies.is_empty()));
+    let lock: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(app.join("tsp.lock")).expect("read lock after remove"),
+    )
+    .expect("parse lock after remove");
+    assert!(lock["packages"]
+        .as_object()
+        .is_some_and(|packages| packages.is_empty()));
+    assert_failure(
+        &tsp_in(&app, &["remove", "@acme/local"]),
+        "removing an absent dependency",
+    );
+
+    assert_success(
+        &tsp_in(
+            &app,
+            &["add", "@acme/local", "--path", as_str(&local), "--dev"],
+        ),
+        "tsp add --dev --path with an absolute directory",
+    );
+    let manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(app.join("tsp.json")).expect("read app manifest after dev add"),
+    )
+    .expect("parse app manifest after dev add");
+    assert_eq!(
+        manifest["devDependencies"]["@acme/local"]["path"],
+        "../local"
+    );
+    assert!(app.join("tsp.lock").is_file());
+
+    assert_success(
+        &tsp_in(&app, &["add", "@acme/registry"]),
+        "tsp add with the default registry range",
+    );
+    let manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(app.join("tsp.json")).expect("read app manifest after registry add"),
+    )
+    .expect("parse app manifest after registry add");
+    assert_eq!(manifest["dependencies"]["@acme/registry"], "^0.1.0");
+
+    let install = tsp_in(&app, &["install"]);
+    assert_success(&install, "tsp install");
+    assert!(text(&install.stdout).contains("resolved"));
+    assert!(app.join("tsp.lock").is_file());
+    assert_failure(
+        &tsp_in(&app, &["add", "acme/invalid"]),
+        "tsp add with an invalid package name",
+    );
+}
+
+#[test]
+fn install_resolves_registry_dependencies_from_the_global_cache() {
+    let dir = TempDir::new("package-global-cache");
+    let app = dir.path().join("app");
+    let cache = dir.path().join("cache");
+    fs::create_dir_all(&app).expect("create cached app directory");
+    assert_success(
+        &tsp_in(&app, &["init", "--name", "@acme/cache-consumer"]),
+        "initialize cache consumer",
+    );
+    assert_success(
+        &tsp_in(&app, &["add", "@acme/cache-fixture@^1.2.0"]),
+        "add registry dependency before it is cached",
+    );
+
+    let cached_package = write_project_file(
+        &cache,
+        "fixture/tsp.json",
+        r#"{
+  "name": "@acme/cache-fixture",
+  "version": "1.2.5",
+  "exports": {
+    ".": "./src/index.tsp"
+  }
+}
+"#,
+    );
+    write_project_file(
+        cached_package.parent().expect("cached package root"),
+        "src/index.tsp",
+        HELLO_SOURCE,
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_tsp"))
+        .current_dir(&app)
+        .env("TSP_CACHE_DIR", &cache)
+        .args(["install"])
+        .output()
+        .expect("run tsp install with a global cache");
+    assert_success(&output, "install from global cache");
+
+    let lock: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(app.join("tsp.lock")).expect("read cached dependency lock"),
+    )
+    .expect("parse cached dependency lock");
+    let locked = &lock["packages"]["@acme/cache-fixture@1.2.5"];
+    assert_eq!(locked["source"], "registry");
+    assert!(locked["integrity"]
+        .as_str()
+        .is_some_and(|integrity| integrity.starts_with("sha256-")));
+}
+
+#[test]
+fn workspace_check_build_and_shared_lockfile() {
+    let dir = TempDir::new("workspace-packages");
+    let app = dir.path().join("packages/app");
+    let shared = dir.path().join("packages/shared");
+    fs::create_dir_all(&app).expect("create app workspace member");
+    fs::create_dir_all(&shared).expect("create shared workspace member");
+
+    assert_success(
+        &tsp_in(dir.path(), &["init", "--workspace"]),
+        "initialize workspace",
+    );
+    let workspace_manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.path().join("tsp.json")).expect("read workspace manifest"),
+    )
+    .expect("parse workspace manifest");
+    assert_eq!(workspace_manifest["private"], true);
+    assert_eq!(workspace_manifest["workspace"]["members"][0], "packages/*");
+
+    assert_success(
+        &tsp_in(&shared, &["init", "--name", "@acme/shared"]),
+        "initialize shared workspace member",
+    );
+    assert_success(
+        &tsp_in(&app, &["init", "--name", "@acme/app"]),
+        "initialize app workspace member",
+    );
+
+    assert_success(
+        &tsp_in(&app, &["add", "@acme/shared", "--workspace"]),
+        "tsp add --workspace",
+    );
+    let app_manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(app.join("tsp.json")).expect("read app manifest"))
+            .expect("parse app manifest");
+    assert_eq!(
+        app_manifest["dependencies"]["@acme/shared"]["workspace"],
+        true
+    );
+    assert!(dir.path().join("tsp.lock").is_file());
+    assert!(!app.join("tsp.lock").exists());
+    assert!(!shared.join("tsp.lock").exists());
+
+    let lock: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.path().join("tsp.lock")).expect("read workspace lock"),
+    )
+    .expect("parse workspace lock");
+    let locked = &lock["packages"]["@acme/shared@0.1.0"];
+    assert_eq!(locked["source"]["workspace"], true);
+    assert_eq!(locked["source"]["path"], "packages/shared");
+
+    assert_success(&tsp_in(dir.path(), &["check"]), "workspace package check");
+    assert_success(&tsp_in(dir.path(), &["build"]), "workspace package build");
+    assert!(app.join("dist/index.mjs").is_file());
+    assert!(app.join("dist/index.d.tsp").is_file());
+    assert!(shared.join("dist/index.mjs").is_file());
+    assert!(shared.join("dist/index.d.tsp").is_file());
+
+    assert_success(
+        &tsp_in(&app, &["install"]),
+        "install from a workspace member",
+    );
+    assert!(dir.path().join("tsp.lock").is_file());
+    assert!(!app.join("tsp.lock").exists());
+}
+
+#[test]
+fn zero_configuration_single_file_mode_still_works_without_manifest() {
+    let dir = TempDir::new("single-file-zero-config");
+    let source = dir.write("a.tsp", HELLO_SOURCE);
+
+    assert_success(
+        &tsp_in(dir.path(), &["check", as_str(&source)]),
+        "single-file check without tsp.json",
+    );
+    let run = tsp_in(dir.path(), &["run", as_str(&source)]);
+    assert_success(&run, "single-file run without tsp.json");
+    assert!(text(&run.stdout).contains("hello from tsp"));
+}
+
+#[test]
+fn package_build_expands_named_and_multiple_entries_and_run_selects_bins() {
+    let dir = TempDir::new("package-build-matrix");
+    write_project_file(dir.path(), "src/index.tsp", HELLO_SOURCE);
+    write_project_file(dir.path(), "src/extra.tsp", HELLO_SOURCE);
+    let manifest = serde_json::json!({
+        "name": "@acme/multi",
+        "version": "0.1.0",
+        "exports": {
+            ".": "./src/index.tsp",
+            "./extra": "./src/extra.tsp"
+        },
+        "bin": {
+            "demo": "./src/index.tsp",
+            "other": "./src/extra.tsp"
+        },
+        "build": [
+            {
+                "entry": {
+                    "main": "./src/index.tsp",
+                    "extra": "./src/extra.tsp"
+                },
+                "dtsp": false,
+                "outDir": "dist/named",
+                "target": ["js", "native"]
+            },
+            {
+                "entry": ["./src/index.tsp", "./src/extra.tsp"],
+                "dtsp": true,
+                "outDir": "dist/multi",
+                "target": ["js", "native"]
+            }
+        ]
+    });
+    write_project_file(
+        dir.path(),
+        "tsp.json",
+        &serde_json::to_string_pretty(&manifest).expect("serialize test manifest"),
+    );
+
+    assert_success(
+        &tsp_in(dir.path(), &["check"]),
+        "check package with named and multiple entries",
+    );
+    assert_success(
+        &tsp_in(dir.path(), &["build", "--target", "js"]),
+        "build package with a target override",
+    );
+    assert!(dir.path().join("dist/named/main.mjs").is_file());
+    assert!(dir.path().join("dist/named/extra.mjs").is_file());
+    assert!(!dir.path().join("dist/named/main.c").exists());
+    assert!(dir.path().join("dist/multi/index.mjs").is_file());
+    assert!(dir.path().join("dist/multi/extra.mjs").is_file());
+    assert!(dir.path().join("dist/multi/index.d.tsp").is_file());
+    assert!(dir.path().join("dist/multi/extra.d.tsp").is_file());
+
+    assert_failure(
+        &tsp_in(dir.path(), &["build", "--target", "js", "--emit-c"]),
+        "package build with --emit-c and a JS target override",
+    );
+    assert_success(
+        &tsp_in(dir.path(), &["build", "--emit-c"]),
+        "package build using each config target",
+    );
+    assert!(dir.path().join("dist/named/main.c").is_file());
+    assert!(dir.path().join("dist/named/extra.c").is_file());
+    assert!(dir.path().join("dist/multi/index.c").is_file());
+    assert!(dir.path().join("dist/multi/extra.c").is_file());
+
+    let selected = tsp_in(dir.path(), &["run", "demo"]);
+    assert_success(&selected, "run a named package bin");
+    assert!(text(&selected.stdout).contains("hello from tsp"));
+    let ambiguous = tsp_in(dir.path(), &["run"]);
+    assert_failure(&ambiguous, "run a package with multiple bins");
+    let message = text(&ambiguous.stderr);
+    assert!(message.contains("demo") && message.contains("other"));
+    assert_failure(
+        &tsp_in(dir.path(), &["run", "missing-bin"]),
+        "run an unknown package bin",
+    );
+}
+
+#[test]
+fn package_build_mirrors_declaration_graph_for_multi_file_library() {
+    let dir = TempDir::new("package-dtsp-mirror");
+    write_project_file(
+        dir.path(),
+        "src/index.tsp",
+        "export * from \"./format\"\nexport { Helper } from \"./utils/helper\"\n",
+    );
+    write_project_file(
+        dir.path(),
+        "src/format.tsp",
+        "export function format(value: Int): String { return \"value\" }\n",
+    );
+    write_project_file(
+        dir.path(),
+        "src/utils/helper.tsp",
+        "export class Helper {\n  value: Int\n  constructor(value: Int) { this.value = value }\n  read(): Int { return this.value }\n}\n",
+    );
+    let manifest = serde_json::json!({
+        "name": "@acme/dtsp-mirror",
+        "version": "0.1.0",
+        "exports": {
+            ".": "./src/index.tsp"
+        },
+        "build": {
+            "entry": "./src/index.tsp",
+            "dtsp": true,
+            "outDir": "dist",
+            "target": ["js"]
+        }
+    });
+    write_project_file(
+        dir.path(),
+        "tsp.json",
+        &serde_json::to_string_pretty(&manifest).expect("serialize test manifest"),
+    );
+
+    let build = tsp_in(dir.path(), &["build", "--target", "js"]);
+    assert_success(&build, "package build with mirrored declarations");
+
+    let index =
+        fs::read_to_string(dir.path().join("dist/index.d.tsp")).expect("read entry declaration");
+    assert!(index.contains("from \"./format.d.tsp\""), "{index}");
+    assert!(index.contains("from \"./utils/helper.d.tsp\""), "{index}");
+    assert!(!index.contains("../src/"), "{index}");
+
+    let format = fs::read_to_string(dir.path().join("dist/format.d.tsp"))
+        .expect("read mirrored format declaration");
+    assert!(
+        format.contains("@Implementation(\"../src/format.tsp\")"),
+        "{format}"
+    );
+    let helper = fs::read_to_string(dir.path().join("dist/utils/helper.d.tsp"))
+        .expect("read mirrored helper declaration");
+    assert!(
+        helper.contains("@Implementation(\"../../src/utils/helper.tsp\")"),
+        "{helper}"
+    );
+}
+
+#[test]
+fn package_build_emits_macro_expanded_declarations() {
+    let dir = TempDir::new("package-macro-dtsp");
+    write_project_file(
+        dir.path(),
+        "src/index.tsp",
+        r#"
+import { ClassDeclaration, Node } from "std/ast"
+
+/**
+ * Exposes a generated public class.
+ * @param offset value added by the generated method
+ */
+export macro expose(declaration: ClassDeclaration, offset: Int): Node {
+  return quote {
+    export class Box {
+      public value: Int
+      constructor(value: Int) { this.value = value }
+      public generated(): Int { return this.value + ${offset} }
+    }
+  }
+}
+
+/**
+ * Original class documentation remains attached to the expanded export.
+ */
+@expose(7)
+export class Box {
+  placeholder(): Int { return 0 }
+}
+"#,
+    );
+    let manifest = serde_json::json!({
+        "name": "@acme/macro-dtsp",
+        "version": "0.1.0",
+        "exports": {
+            ".": "./src/index.tsp"
+        },
+        "build": {
+            "entry": "./src/index.tsp",
+            "dtsp": true,
+            "outDir": "dist",
+            "target": ["js"]
+        }
+    });
+    write_project_file(
+        dir.path(),
+        "tsp.json",
+        &serde_json::to_string_pretty(&manifest).expect("serialize test manifest"),
+    );
+
+    let build = tsp_in(dir.path(), &["build", "--target", "js"]);
+    assert_success(&build, "package build with macro-expanded declarations");
+
+    let declaration = fs::read_to_string(dir.path().join("dist/index.d.tsp"))
+        .expect("read macro-expanded declaration");
+    assert!(
+        declaration
+            .contains("export macro expose(declaration: ClassDeclaration, offset: Int): Node;"),
+        "{declaration}"
+    );
+    assert!(
+        declaration.contains("public generated(): Int;"),
+        "{declaration}"
+    );
+    assert!(
+        declaration
+            .contains("Original class documentation remains attached to the expanded export."),
+        "{declaration}"
+    );
+    assert!(
+        declaration.contains("@Implementation(\"../src/index.tsp\")"),
+        "{declaration}"
+    );
+    assert!(!declaration.contains("placeholder"), "{declaration}");
+
+    let parsed = tsp_syntax::parse_declaration(tsp_diagnostics::SourceId(0), &declaration);
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "generated package declaration did not parse: {:#?}\n{declaration}",
+        parsed.diagnostics
+    );
 }

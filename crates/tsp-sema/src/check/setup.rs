@@ -2,17 +2,17 @@
 
 use super::decl_index::build_decl_index;
 use super::{TypeCheckOutput, TypeCheckResult, TypeChecker};
-use crate::module_graph::{DiskFs, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
+use crate::module_graph::{DiskFs, LinkMode, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
 use crate::symbol::SymbolId;
 use crate::target::CompilationTarget;
 use crate::ty::lower::TypeEnv;
-use crate::ty::{build_type_world, TypeWorld};
+use crate::ty::{build_type_world, TypeId, TypeWorld};
 use crate::NameAnalysis;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
-use tsp_syntax::ast::ModuleItem;
+use tsp_syntax::ast::{ExprKind, ModuleItem};
 
 /// Loads `entry` and every referenced module through `fs`, then type-checks
 /// for the host compilation target.
@@ -27,7 +27,19 @@ pub fn check_project_with_target(
     fs: &dyn ModuleSource,
     target: CompilationTarget,
 ) -> TypeCheckOutput {
-    let analysis = crate::analyze_project_with_target(entry, fs, target);
+    check_project_with_options(entry, fs, target, LinkMode::FullImplementation)
+}
+
+/// Loads `entry` and every referenced module through `fs`, then type-checks
+/// for an explicit compilation target and declaration/implementation link
+/// mode.
+pub fn check_project_with_options(
+    entry: &str,
+    fs: &dyn ModuleSource,
+    target: CompilationTarget,
+    link_mode: LinkMode,
+) -> TypeCheckOutput {
+    let analysis = crate::analyze_project_with_options(entry, fs, target, link_mode);
     check_analysis(analysis)
 }
 
@@ -66,7 +78,8 @@ pub fn check_disk_file_with_target(
 /// Runs type lowering and bidirectional checking over a finished name analysis.
 pub(crate) fn check_analysis(analysis: NameAnalysis) -> TypeCheckOutput {
     let mut world = build_type_world(&analysis);
-    let checked = TypeChecker::new(&analysis, &mut world).check_modules();
+    let mut checked = TypeChecker::new(&analysis, &mut world).check_modules();
+    crate::impl_links::check_implementation_links(&analysis, &mut world, &mut checked);
     TypeCheckOutput {
         analysis,
         world,
@@ -161,6 +174,8 @@ impl<'a> TypeChecker<'a> {
             macro_body_depth: 0,
             match_yields: Vec::new(),
             generator_return_types: HashMap::new(),
+            in_progress_bodies: HashSet::new(),
+            checked_bodies: HashSet::new(),
             narrowed_types: HashMap::new(),
             narrowing_mutations: HashSet::new(),
         }
@@ -183,6 +198,7 @@ impl<'a> TypeChecker<'a> {
         self.enter_module(module);
         self.check_module_contracts(module);
         if loaded.is_declaration_file {
+            self.check_declaration_bindings(module);
             return;
         }
         for item in &loaded.ast.items {
@@ -203,6 +219,55 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Declaration files are not executed, so the regular statement checker
+    /// does not visit their declarations. Ordinary variable types are lowered
+    /// lazily when a consumer reads the binding (see
+    /// [`Self::symbol_value_type`]); this pass only resolves `export default
+    /// name` aliases, whose synthetic default symbol must mirror the local
+    /// declaration's value type.
+    fn check_declaration_bindings(&mut self, module: ModuleId) {
+        let ast = self.analysis.modules.module(module).ast.clone();
+        for item in &ast.items {
+            let ModuleItem::ExportDefault(default) = item else {
+                continue;
+            };
+            let Some(symbol) = self.symbol_at(default.span) else {
+                continue;
+            };
+            let mut expression = &default.expr;
+            while let ExprKind::Paren(inner) = &expression.kind {
+                expression = inner;
+            }
+            let ExprKind::Ident(ident) = &expression.kind else {
+                continue;
+            };
+            let local = self
+                .analysis
+                .span_refs
+                .get(&ident.span)
+                .copied()
+                .or_else(|| {
+                    let scope = self.analysis.module_scopes[&module];
+                    self.analysis
+                        .symbols
+                        .lookup_value_in_scope(scope, &ident.name)
+                });
+            let Some(local) = local else {
+                continue;
+            };
+            let mut ty = self.symbol_value_type(local);
+            if ty == TypeId::UNKNOWN {
+                ty = self
+                    .world
+                    .lower_symbol_value_type(self.analysis, local)
+                    .unwrap_or(TypeId::UNKNOWN);
+            }
+            if ty != TypeId::UNKNOWN {
+                self.record_binding(Some(symbol), ty);
+            }
+        }
+    }
+
     fn enter_module(&mut self, module: ModuleId) {
         self.module = module;
         self.module_scope = self.analysis.module_scopes[&module];
@@ -213,6 +278,8 @@ impl<'a> TypeChecker<'a> {
         self.in_trailing_closure = false;
         self.match_yields.clear();
         self.narrowing_mutations.clear();
+        self.in_progress_bodies.clear();
+        self.checked_bodies.clear();
     }
 
     fn check_macro_bodies(&mut self) {

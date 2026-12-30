@@ -88,6 +88,7 @@ impl Lowerer<'_> {
             .copied()
             .or_else(|| ctx.lookup_name(name))
             .or_else(|| self.lookup_ident_symbol(ctx.module, node, name))
+            .map(|symbol| self.implementation_symbol(symbol))
     }
 
     /// Converts one resolved symbol into the `CoreExprKind` that reads its
@@ -157,7 +158,10 @@ impl Lowerer<'_> {
             .type_of_symbol(symbol)
             .filter(|ty| *ty != TypeId::UNKNOWN)
             .unwrap_or(fallback_ty);
-        let mutable = matches!(info.kind, SymbolKind::Variable(VariableKind::Let));
+        let mutable = matches!(
+            info.kind,
+            SymbolKind::Variable(VariableKind::Let) | SymbolKind::Parameter
+        );
         ctx.captures.push(CoreCapture {
             local,
             name: name.to_string(),
@@ -207,7 +211,11 @@ impl Lowerer<'_> {
         }
         let mut chunk: Vec<CoreExpr> = Vec::new();
         let mut acc: Option<CoreExpr> = None;
-        for element in elements.iter().flatten() {
+        for element in elements {
+            let Some(element) = element else {
+                chunk.push(CoreExpr::undefined(TypeId::UNDEFINED, *span));
+                continue;
+            };
             let value = self.lower_expr(ctx, &element.expr);
             if element.is_spread {
                 if !chunk.is_empty() {
@@ -218,6 +226,24 @@ impl Lowerer<'_> {
                     };
                     acc = Some(concat_into(acc, literal, ty, span));
                 }
+                let value = if self.is_string_type(value.ty) {
+                    CoreExpr {
+                        kind: CoreExprKind::CallMethod {
+                            object: Box::new(value),
+                            method: "split".to_string(),
+                            optional: false,
+                            args: vec![CoreExpr {
+                                kind: CoreExprKind::Const(CoreConst::String(String::new())),
+                                ty: self.string_type(),
+                                span: *span,
+                            }],
+                        },
+                        ty,
+                        span: *span,
+                    }
+                } else {
+                    value
+                };
                 acc = Some(concat_into(acc, value, ty, span));
             } else {
                 chunk.push(value);

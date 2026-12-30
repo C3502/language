@@ -325,10 +325,11 @@ impl Lowerer<'_> {
             .value_refs
             .get(&(ctx.module, pattern_node))
         {
-            if let Some(pair) = self.enum_variant_ids.get(symbol) {
+            let symbol = self.implementation_symbol(*symbol);
+            if let Some(pair) = self.enum_variant_ids.get(&symbol) {
                 return Some(*pair);
             }
-            if let Some(enum_id) = self.enum_ids.get(symbol) {
+            if let Some(enum_id) = self.enum_ids.get(&symbol) {
                 let variant_name = path.parts.last()?.name.clone();
                 let variant = self.enum_variant_position(*enum_id, &variant_name)?;
                 return Some((*enum_id, variant));
@@ -346,11 +347,13 @@ impl Lowerer<'_> {
             .lookup_name(&first.name)
             .or_else(|| symbols.lookup_value(scope, &first.name))
             .or_else(|| symbols.lookup_type(scope, &first.name))?;
+        current = self.implementation_symbol(current);
         if path.parts.len() == 1 {
             return self.enum_variant_ids.get(&current).copied();
         }
         for part in &path.parts[1..path.parts.len() - 1] {
-            current = symbols.lookup_member_in_namespace(current, &part.name)?;
+            current = self
+                .implementation_symbol(symbols.lookup_member_in_namespace(current, &part.name)?);
         }
         let variant_name = path.parts.last()?.name.clone();
         let enum_id = self.enum_ids.get(&current).copied()?;

@@ -6,5 +6,7 @@ pub unsafe extern "C" fn tsp_encoding_builtin(
     n: u32,
     a: *const VmValue,
 ) -> VmValue {
-    stdlib::encoding_builtin(&cstr(nm), vals(a, n))
+    c_abi_guard(VmValue::undefined(), || {
+        stdlib::encoding_builtin(&cstr(nm), vals(a, n))
+    })
 }

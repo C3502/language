@@ -19,6 +19,7 @@ mod declarations;
 mod expr;
 mod function_bodies;
 mod helpers;
+mod links;
 mod members;
 mod metadata;
 mod pattern;
@@ -206,6 +207,18 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) next_global: u32,
     pub(crate) next_loop: u32,
     pub(crate) next_lambda: u32,
+    /// Declaration-file symbols resolved to their `.tsp` implementation.
+    ///
+    /// Layer 1 intentionally keeps the declaration symbol on every reference
+    /// from a consumer. Runtime lowering must instead address the backing
+    /// declaration so that declaration files do not become runtime modules.
+    pub(crate) implementation_symbols: HashMap<SymbolId, SymbolId>,
+    /// Exact overload mapping from declaration `(symbol, overload_index)` to
+    /// the implementation `(symbol, overload_index)`.
+    pub(crate) implementation_functions: HashMap<(SymbolId, usize), (SymbolId, usize)>,
+    /// Class/interface method-slot mapping, including the owning symbol so
+    /// overloaded dispatch names never retain a `.d.tsp` identity.
+    pub(crate) implementation_methods: HashMap<MethodKey, MethodKey>,
 }
 
 /// Lowers a complete semantic snapshot into shared Core IR.
@@ -274,6 +287,9 @@ impl<'a> Lowerer<'a> {
             next_global: 0,
             next_loop: 0,
             next_lambda: 0,
+            implementation_symbols: HashMap::new(),
+            implementation_functions: HashMap::new(),
+            implementation_methods: HashMap::new(),
         }
     }
 
@@ -309,15 +325,20 @@ impl<'a> Lowerer<'a> {
     /// Looks up the canonical runtime dispatch name for an overloaded method
     /// declaration key. Non-overloaded declarations intentionally return `None`.
     pub(crate) fn dispatch_slot_for(&self, key: &MethodKey) -> Option<String> {
-        self.model.is_overloaded_slot(key).then(|| {
-            let kind = if key.is_static { 's' } else { 'i' };
+        let mapped = self.implementation_method_key(key);
+        (self.model.is_overloaded_slot(key) || self.model.is_overloaded_slot(&mapped)).then(|| {
+            let kind = if mapped.is_static { 's' } else { 'i' };
             // ':' cannot occur in a source method name.
-            format!("{}:{kind}:{}:{}", key.name, key.owner.0, key.overload_index)
+            format!(
+                "{}:{kind}:{}:{}",
+                mapped.name, mapped.owner.0, mapped.overload_index
+            )
         })
     }
 
     pub(crate) fn run(&mut self) {
         self.index_symbols();
+        self.index_implementation_links();
         self.create_modules();
         self.collect_enums();
         self.collect_classes();

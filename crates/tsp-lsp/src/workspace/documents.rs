@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::handlers::ast_index::ModuleIndexCache;
 use crate::position::{path_to_uri, uri_to_path, LineIndex};
 
-use super::Workspace;
+use super::{is_manifest_path, Workspace};
 
 /// One open or virtual document tracked by the workspace.
 pub struct Document {
@@ -51,7 +51,11 @@ impl Workspace {
                 desynchronized: false,
             },
         );
-        self.invalidate_path(&path);
+        if is_manifest_path(&path) {
+            self.invalidate_all();
+        } else {
+            self.invalidate_path(&path);
+        }
     }
 
     /// Replaces the text of an already opened document.
@@ -102,7 +106,9 @@ impl Workspace {
                 },
             );
         }
-        if existed {
+        if is_manifest_path(&path) {
+            self.invalidate_all();
+        } else if existed {
             self.invalidate_overlay_path(&path);
         } else {
             self.invalidate_path(&path);
@@ -137,7 +143,11 @@ impl Workspace {
         self.uri_by_path.remove(&path);
         self.aliases_by_path.remove(&path);
         self.docs.remove(&path);
-        self.invalidate_path(&path);
+        if is_manifest_path(&path) {
+            self.invalidate_all();
+        } else {
+            self.invalidate_path(&path);
+        }
     }
 
     /// Stores a virtual file buffer used by browser clients.
@@ -155,7 +165,11 @@ impl Workspace {
         self.path_by_uri.retain(|_, value| value != &path);
         self.aliases_by_path.remove(&path);
         self.uri_by_path.remove(&path);
-        self.invalidate_path(&path);
+        if is_manifest_path(&path) {
+            self.invalidate_all();
+        } else {
+            self.invalidate_path(&path);
+        }
         removed
     }
 
@@ -275,7 +289,11 @@ impl Workspace {
             .get(uri)
             .cloned()
             .unwrap_or_else(|| uri_to_path(uri));
-        self.invalidate_path(&path);
+        if is_manifest_path(&path) {
+            self.invalidate_all();
+        } else {
+            self.invalidate_path(&path);
+        }
     }
 
     /// Resolves the document URI for a module path.

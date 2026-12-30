@@ -30,8 +30,10 @@ impl TypeChecker<'_> {
             let subst = self.nominal_subst(*class, args);
             for implemented in info.implements {
                 let implemented = self.substitute_type(implemented, &subst);
+                let receiver = self.instance_nominal(*class, args.clone());
+                let implemented = self.replace_this(implemented, receiver);
                 interfaces.extend(
-                    self.interfaces_in_type(implemented)
+                    self.interfaces_in_type_with_receiver(implemented, receiver)
                         .into_iter()
                         .filter(|entry| seen.insert(entry.clone())),
                 );
@@ -40,14 +42,14 @@ impl TypeChecker<'_> {
         interfaces
     }
 
-    pub(super) fn interfaces_in_type(&mut self, ty: TypeId) -> Vec<Nominal> {
+    fn interfaces_in_type_with_receiver(&mut self, ty: TypeId, receiver: TypeId) -> Vec<Nominal> {
         match self.arena().get(ty).clone() {
             Type::Nominal { symbol, args } if self.world.registry.interface(symbol).is_some() => {
-                self.interface_closure_with_args(symbol, args)
+                self.interface_closure_with_receiver(symbol, args, receiver)
             }
             Type::Intersection(members) => members
                 .into_iter()
-                .flat_map(|ty| self.interfaces_in_type(ty))
+                .flat_map(|ty| self.interfaces_in_type_with_receiver(ty, receiver))
                 .collect(),
             _ => Vec::new(),
         }

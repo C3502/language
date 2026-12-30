@@ -1,4 +1,5 @@
 use super::*;
+use crate::vm::error::error_pending;
 
 pub fn primitive_member_get(value: VmValue, name: &str) -> VmValue {
     crate::vm::object::bound_method(value, name)
@@ -126,7 +127,36 @@ pub fn primitive_builtin(name: &str, args: &[VmValue]) -> VmValue {
         }
         "Array.from" => {
             if let Some(value) = args.first().copied() {
-                crate::vm::collections::iterable_to_array(value)
+                let Some(mapper) = args.get(1).copied().filter(|value| !value.is_undefined())
+                else {
+                    return crate::vm::collections::iterable_to_array(value);
+                };
+                let mut roots = RootGuard::new_many(&[value, mapper]);
+                let source = crate::vm::collections::iterable_to_array(value);
+                if error_pending() {
+                    return VmValue::undefined();
+                }
+                let source_index = roots.push(source);
+                let result = crate::vm::array::array_new(&[]);
+                let result_index = roots.push(result);
+                for (index, element) in
+                    crate::vm::array::items_snapshot(roots.get(source_index).unwrap_or(source))
+                        .into_iter()
+                        .enumerate()
+                {
+                    let mapped = crate::vm::object::call_value(
+                        roots.get(1).unwrap_or(mapper),
+                        &[element, VmValue::int(index as i64)],
+                    );
+                    if error_pending() {
+                        return VmValue::undefined();
+                    }
+                    crate::vm::array::array_push(
+                        roots.get(result_index).unwrap_or(result),
+                        &[mapped],
+                    );
+                }
+                roots.get(result_index).unwrap_or(result)
             } else {
                 crate::vm::array::array_new(&[])
             }

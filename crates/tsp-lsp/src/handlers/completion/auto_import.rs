@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 use tsp_syntax::ast::SourceFile;
 
-use super::{matches_prefix, with_text_edit};
+use super::{matches_prefix, with_sort_text, with_text_edit};
 use crate::handlers::code_action::{self, Slot};
 use crate::handlers::import_candidates::semantic_workspace_candidates;
 use crate::position::{LineIndex, Range};
@@ -21,6 +21,7 @@ pub(super) struct AutoImportRequest<'a> {
     pub(super) ast: &'a SourceFile,
     pub(super) prefix_lower: &'a str,
     pub(super) range: Range,
+    pub(super) type_only: bool,
     pub(super) visible: &'a mut HashSet<String>,
     pub(super) items: &'a mut Vec<Value>,
 }
@@ -35,6 +36,7 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
         ast,
         prefix_lower,
         range,
+        type_only,
         visible,
         items,
     } = request;
@@ -49,10 +51,13 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
             if workspace.is_cancelled() {
                 return;
             }
-            let slot = if candidate.value {
-                Slot::Value
-            } else {
+            if (type_only && !candidate.ty) || (!type_only && !candidate.value) {
+                continue;
+            }
+            let slot = if type_only || !candidate.value {
                 Slot::Type
+            } else {
+                Slot::Value
             };
             let Some((edit_range, new_text)) = code_action::build_import_edit(
                 &ast.items,
@@ -92,10 +97,14 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
             if workspace.is_cancelled() {
                 return;
             }
-            if visible.contains(&name) {
+            if visible.contains(&name) || (type_only && !has_type) || (!type_only && !has_value) {
                 continue;
             }
-            let slot = if has_value { Slot::Value } else { Slot::Type };
+            let slot = if type_only || !has_value {
+                Slot::Type
+            } else {
+                Slot::Value
+            };
             let Some((edit_range, new_text)) = code_action::build_import_edit(
                 &ast.items, text, line_index, &name, &specifier, slot,
             ) else {
@@ -123,13 +132,17 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
                 return;
             }
             let name = &export.name;
-            if visible.contains(name) || !matches_prefix(name, prefix_lower) {
+            if visible.contains(name)
+                || !matches_prefix(name, prefix_lower)
+                || (type_only && !export.has_type)
+                || (!type_only && !export.has_value)
+            {
                 continue;
             }
-            let slot = if export.has_value {
-                Slot::Value
-            } else {
+            let slot = if type_only || !export.has_value {
                 Slot::Type
+            } else {
+                Slot::Value
             };
             let Some((edit_range, new_text)) = code_action::build_import_edit(
                 &ast.items, text, line_index, name, &specifier, slot,
@@ -166,17 +179,26 @@ fn auto_import_item(
     } else {
         6
     };
-    with_text_edit(
-        json!({
-            "label": name,
-            "kind": kind,
-            "detail": format!("from \"{specifier}\""),
-            "additionalTextEdits": [{
-                "range": import_range.to_json(),
-                "newText": import_text,
-            }],
-        }),
+    let tier = if specifier == "std" || specifier.starts_with("std/") {
+        4
+    } else {
+        3
+    };
+    with_sort_text(
+        with_text_edit(
+            json!({
+                "label": name,
+                "kind": kind,
+                "detail": format!("from \"{specifier}\""),
+                "additionalTextEdits": [{
+                    "range": import_range.to_json(),
+                    "newText": import_text,
+                }],
+            }),
+            name,
+            replace_range,
+        ),
+        tier,
         name,
-        replace_range,
     )
 }

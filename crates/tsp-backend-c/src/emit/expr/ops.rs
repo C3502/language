@@ -16,6 +16,7 @@ impl CEmitter<'_> {
             CoreUnaryOp::IntBitNot => format!("tsp_bitnot(slots[{operand_temp}])"),
         };
         self.line(&format!("slots[{dest}] = {expression};"));
+        self.emit_pending_jump();
     }
 
     pub(super) fn emit_binary(
@@ -120,6 +121,7 @@ impl CEmitter<'_> {
             }
         };
         self.line(&format!("slots[{dest}] = {expression};"));
+        self.emit_pending_jump();
     }
 
     pub(super) fn emit_member_get(
@@ -136,6 +138,7 @@ impl CEmitter<'_> {
                 "slots[{dest}] = tsp_builtin_member(slots[{builtin}], {});",
                 c_string_literal(member)
             ));
+            self.emit_pending_jump();
             return;
         }
         if matches!(object.kind, CoreExprKind::Super) {
@@ -149,6 +152,7 @@ impl CEmitter<'_> {
                 base.0,
                 c_string_literal(member)
             ));
+            self.emit_pending_jump();
             return;
         }
         let object_temp = self.alloc_temp();
@@ -169,6 +173,7 @@ impl CEmitter<'_> {
             self.indent -= 1;
             self.line("}");
         }
+        self.emit_pending_jump();
     }
 
     pub(super) fn emit_method_group(
@@ -226,6 +231,7 @@ impl CEmitter<'_> {
             group
         };
         self.line(&format!("slots[{dest}] = {value};"));
+        self.emit_pending_jump();
     }
 
     pub(super) fn emit_index_get(
@@ -254,5 +260,6 @@ impl CEmitter<'_> {
             self.indent -= 1;
             self.line("}");
         }
+        self.emit_pending_jump();
     }
 }

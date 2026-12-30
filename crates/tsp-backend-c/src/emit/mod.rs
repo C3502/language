@@ -49,6 +49,8 @@ pub(crate) enum ControlFrame {
         ctrl_used: bool,
         check_used: bool,
         in_catch: bool,
+        saved_err_slot: usize,
+        saved_err_flag: String,
     },
 }
 
@@ -78,6 +80,7 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) current_is_static: bool,
     pub(crate) current_is_async: bool,
     pub(crate) current_is_generator: bool,
+    pub(crate) finally_depth: usize,
     pub(crate) generator_states: usize,
     pub(crate) self_override: Option<String>,
     pub(crate) class_type_ids: HashMap<ClassId, u32>,
@@ -122,6 +125,7 @@ impl<'a> CEmitter<'a> {
             current_is_static: false,
             current_is_async: false,
             current_is_generator: false,
+            finally_depth: 0,
             generator_states: 0,
             self_override: None,
             class_type_ids: HashMap::new(),
@@ -346,6 +350,7 @@ impl<'a> CEmitter<'a> {
         self.current_is_static = matches!(role, FuncRole::StaticMethod(_));
         self.current_is_async = false;
         self.current_is_generator = false;
+        self.finally_depth = 0;
         self.generator_states = 0;
     }
 

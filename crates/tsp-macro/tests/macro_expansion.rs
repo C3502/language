@@ -979,6 +979,93 @@ function main(): Int {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn declaration_file_macro_implementation_link_expands() {
+    let dir = temporary_dir("tsp-macro-dtsp");
+    let api_path = dir.join("api.d.tsp");
+    let impl_path = dir.join("impl.tsp");
+    let main_path = dir.join("main.tsp");
+    fs::write(
+        &api_path,
+        r#"
+import { Implementation } from "std"
+import type { FunctionDeclaration, Node } from "std/ast"
+
+@Implementation("./impl.tsp")
+export macro constant(fn: FunctionDeclaration, value: Int): Node
+"#,
+    )
+    .expect("write declaration module");
+    fs::write(
+        &impl_path,
+        r#"
+import type { FunctionDeclaration, Node } from "std/ast"
+
+export macro constant(fn: FunctionDeclaration, value: Int): Node {
+  const name = fn.getIdentifier()?.getName() ?? ""
+  return quote {
+    function ${name}(): Int { return ${value} }
+  }
+}
+"#,
+    )
+    .expect("write macro implementation module");
+    let main_source = r#"
+import { constant } from "./api.d.tsp"
+
+@constant(42)
+function generated(): Int { return 0 }
+
+function main(): Int {
+  return generated()
+}
+"#;
+    fs::write(&main_path, main_source).expect("write entry module");
+
+    let initial = SemanticModel::analyze_disk_file(&main_path).expect("analyze project");
+    assert!(
+        !initial.has_errors(),
+        "unexpected semantic errors: {:?}",
+        initial.diagnostics()
+    );
+    assert!(
+        initial.implementation_links().iter().any(|link| {
+            link.decl_module != link.target_module
+                && initial
+                    .modules()
+                    .module(link.decl_module)
+                    .is_declaration_file
+        }),
+        "expected a declaration-file implementation link"
+    );
+    assert!(has_user_macros(&initial));
+
+    let expanded = expand_file_with_target(
+        &main_path.to_string_lossy(),
+        main_source,
+        CompilationTarget::host(),
+    );
+    assert!(
+        !expanded.has_errors(),
+        "unexpected expansion errors: {:?}",
+        expanded.all_diagnostics()
+    );
+    let source = entry_source(&expanded);
+    assert!(!source.contains("@constant"), "{source}");
+    assert!(source.contains("function generated(): Int"), "{source}");
+    assert!(source.contains("return 42"), "{source}");
+    expect_main_int(&expanded, 42);
+
+    let from_model = expand_model(&initial);
+    assert!(
+        !from_model.has_errors(),
+        "{:?}",
+        from_model.all_diagnostics()
+    );
+    expect_main_int(&from_model, 42);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 fn temporary_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -115,7 +115,7 @@ function __tsp_array_member(array, key) {
   }
   if (key === "flat") {
     return __tsp_cache_computed(array, "flat", () => (depth) =>
-      Array.prototype.flat.call(array, __tsp_optional_int(depth, "depth") ?? 1)
+      Array.prototype.flat.call(array, __tsp_optional_int(depth, "depth") ?? Infinity)
     );
   }
   if (key === "sort" || key === "toSorted") {

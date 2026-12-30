@@ -93,6 +93,71 @@ fn line_index_and_incremental_edits_support_lf_crlf_and_standalone_cr() {
 }
 
 #[test]
+fn incremental_change_inside_utf16_surrogate_pair_stays_synchronized() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/surrogate-pair.tsp";
+    open(&mut server, uri, "😀x");
+
+    let responses = did_change(
+        &mut server,
+        uri,
+        2,
+        vec![json!({
+            "range": {
+                "start": { "line": 0, "character": 1 },
+                "end": { "line": 0, "character": 1 },
+            },
+            "text": "?",
+        })],
+    );
+
+    assert!(
+        responses.iter().any(|message| {
+            message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["uri"] == uri
+        }),
+        "surrogate-pair edit should be applied: {responses:?}"
+    );
+    assert_eq!(server.workspace().text(uri), Some("😀?x"));
+    assert_eq!(server.workspace().version(uri), Some(2));
+}
+
+struct FailingWriter;
+
+impl std::io::Write for FailingWriter {
+    fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "test writer failure",
+        ))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn run_returns_writer_error_without_leaking_reader_cleanup() {
+    let mut input = Vec::new();
+    write_message(
+        &mut input,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "capabilities": {} },
+        }),
+    )
+    .expect("initialize frame");
+
+    let result = LspServer::new().run(Cursor::new(input), FailingWriter);
+    let error = result.expect_err("writer failure must be returned");
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+}
+
+#[test]
 fn invalid_incremental_change_desynchronizes_then_full_change_recovers_and_stale_is_ignored() {
     let mut server = LspServer::new();
     initialize(&mut server);
@@ -154,6 +219,64 @@ fn invalid_incremental_change_desynchronizes_then_full_change_recovers_and_stale
     .is_empty());
     assert_eq!(server.workspace().text(uri), Some("let value = 7;\n"));
     assert_eq!(server.workspace().version(uri), Some(4));
+}
+
+#[test]
+fn empty_content_changes_preserve_sync_for_follow_up_edits_and_requests() {
+    let mut server = LspServer::new();
+    initialize(&mut server);
+    let uri = "tsp://workspace/empty-change.tsp";
+    let source = "function foo(): Int { return 1 }\nlet value = foo()\n";
+    open(&mut server, uri, source);
+
+    let empty = did_change(&mut server, uri, 2, vec![]);
+    assert!(
+        empty.iter().any(|message| {
+            message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["uri"] == uri
+        }),
+        "empty didChange remains a valid no-op event: {empty:?}"
+    );
+    assert_eq!(server.workspace().text(uri), Some(source));
+    assert_eq!(server.workspace().version(uri), Some(2));
+
+    let one = source.find('1').expect("return value");
+    let updated = "function foo(): Int { return 2 }\nlet value = foo()\n";
+    let follow_up = did_change(
+        &mut server,
+        uri,
+        3,
+        vec![json!({
+            "range": {
+                "start": position_at(source, one),
+                "end": position_at(source, one + 1),
+            },
+            "text": "2",
+        })],
+    );
+    assert!(
+        follow_up.iter().any(|message| {
+            message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["uri"] == uri
+        }),
+        "incremental edit after empty didChange remains active: {follow_up:?}"
+    );
+    assert_eq!(server.workspace().text(uri), Some(updated));
+    assert_eq!(server.workspace().version(uri), Some(3));
+
+    let hover = request(
+        &mut server,
+        10,
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": position_in(updated, "let value = foo()", "foo"),
+        }),
+    );
+    assert!(
+        hover.get("error").is_none() && !hover["result"].is_null(),
+        "hover must continue to work after an empty and incremental change: {hover}"
+    );
 }
 
 #[test]
@@ -288,6 +411,57 @@ fn invalid_json_body_returns_parse_error_and_server_continues() {
     assert!(responses[1].get("result").is_some(), "{}", responses[1]);
     assert_eq!(responses[2]["id"], 2);
     assert_eq!(responses[2]["result"], Value::Null);
+}
+
+#[test]
+fn invalid_content_length_returns_json_rpc_parse_error_and_exits() {
+    let mut output = Vec::new();
+    let result = LspServer::new()
+        .run(
+            Cursor::new(b"Content-Length: nope\r\n\r\n".to_vec()),
+            &mut output,
+        )
+        .expect("framing error should be reported, not returned as an I/O failure");
+    assert!(!result);
+
+    let response = read_message(&mut Cursor::new(output))
+        .expect("parse-error response")
+        .expect("parse-error frame");
+    assert_eq!(response["jsonrpc"], "2.0");
+    assert_eq!(response["id"], Value::Null);
+    assert_eq!(response["error"]["code"], -32700);
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("invalid Content-Length")),
+        "{response}"
+    );
+}
+
+#[test]
+fn missing_content_length_returns_json_rpc_parse_error_and_exits() {
+    let mut output = Vec::new();
+    let result = LspServer::new()
+        .run(
+            Cursor::new(
+                b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n{}".to_vec(),
+            ),
+            &mut output,
+        )
+        .expect("framing error should be reported, not returned as an I/O failure");
+    assert!(!result);
+
+    let response = read_message(&mut Cursor::new(output))
+        .expect("parse-error response")
+        .expect("parse-error frame");
+    assert_eq!(response["id"], Value::Null);
+    assert_eq!(response["error"]["code"], -32700);
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("missing Content-Length")),
+        "{response}"
+    );
 }
 
 #[test]
@@ -574,6 +748,19 @@ fn run_returns_promptly_on_reader_eof_and_after_one_frame() {
         .recv_timeout(Duration::from_secs(2))
         .expect("EOF after frame must return")
         .is_ok());
+}
+
+#[test]
+fn exit_with_closed_input_returns_and_reclaims_reader_thread() {
+    let mut input = Vec::new();
+    write_message(&mut input, &json!({ "jsonrpc": "2.0", "method": "exit" })).expect("exit frame");
+
+    let mut output = Vec::new();
+    let result = LspServer::new()
+        .run(Cursor::new(input), &mut output)
+        .expect("exit should return");
+    assert!(!result);
+    assert!(output.is_empty(), "exit notification has no response");
 }
 
 #[test]

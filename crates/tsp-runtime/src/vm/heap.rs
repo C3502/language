@@ -472,6 +472,11 @@ impl HeapObject {
             Self::Promise(promise) => {
                 push_value_child(output, promise.value);
                 promise
+                    .aggregate_values
+                    .iter()
+                    .copied()
+                    .for_each(|value| push_value_child(output, value));
+                promise
                     .reactions
                     .iter()
                     .copied()
@@ -580,6 +585,7 @@ thread_local! {
 /// remains usable while a nested C callback re-enters the VM.
 pub struct RootGuard {
     start: usize,
+    len: usize,
 }
 
 impl RootGuard {
@@ -590,7 +596,7 @@ impl RootGuard {
             roots.push(value);
             start
         });
-        Self { start }
+        Self { start, len: 1 }
     }
 
     pub fn new_many(values: &[VmValue]) -> Self {
@@ -600,13 +606,22 @@ impl RootGuard {
             roots.extend_from_slice(values);
             start
         });
-        Self { start }
+        Self {
+            start,
+            len: values.len(),
+        }
     }
 
     pub fn push(&mut self, value: VmValue) -> usize {
         RUST_ROOTS.with(|roots| {
             let mut roots = roots.borrow_mut();
+            debug_assert_eq!(
+                roots.len(),
+                self.start + self.len,
+                "RootGuard roots were mutated out of LIFO order"
+            );
             roots.push(value);
+            self.len += 1;
             roots.len() - self.start - 1
         })
     }
@@ -627,7 +642,15 @@ impl RootGuard {
 
 impl Drop for RootGuard {
     fn drop(&mut self) {
-        RUST_ROOTS.with(|roots| roots.borrow_mut().truncate(self.start));
+        RUST_ROOTS.with(|roots| {
+            let mut roots = roots.borrow_mut();
+            debug_assert_eq!(
+                roots.len(),
+                self.start + self.len,
+                "RootGuard roots were mutated out of LIFO order"
+            );
+            roots.truncate(self.start);
+        });
     }
 }
 
@@ -651,6 +674,8 @@ pub struct Heap {
     pub(crate) object_threshold: usize,
     pub(crate) bytes_allocated: usize,
     pub(crate) byte_threshold: usize,
+    pub(crate) stress_gc: bool,
+    pub(crate) gc_in_progress: bool,
 }
 
 impl Default for Heap {
@@ -673,6 +698,8 @@ impl Heap {
             object_threshold: 1024,
             bytes_allocated: 0,
             byte_threshold: 256 * 1024,
+            stress_gc: false,
+            gc_in_progress: false,
         }
     }
 
@@ -749,6 +776,10 @@ impl Heap {
     }
 
     pub fn collect_with_roots(&mut self, extra_roots: &[VmValue]) {
+        if self.gc_in_progress {
+            return;
+        }
+        self.gc_in_progress = true;
         let mut work = Vec::new();
         for value in self.global_roots.iter().copied() {
             mark_value(&mut self.slots, &mut work, value);
@@ -805,6 +836,7 @@ impl Heap {
         self.allocations_since_gc = 0;
         self.object_threshold = live_count.saturating_mul(2).max(1024);
         self.byte_threshold = bytes_allocated.saturating_mul(2).saturating_add(256 * 1024);
+        self.gc_in_progress = false;
     }
 
     pub fn add_root(&mut self, value: VmValue) -> usize {

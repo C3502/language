@@ -51,7 +51,7 @@ impl DisposalChecker<'_, '_> {
         };
         if is_await {
             let mut members = Vec::new();
-            awaited_members(self.context.arena(), ty, &mut members, 0);
+            awaited_members(self.context, ty, &mut members, 0);
             for member in members {
                 self.check_resource_type(member, is_await, span);
             }
@@ -109,7 +109,7 @@ impl DisposalChecker<'_, '_> {
             if let Some(return_ty) = return_types
                 .iter()
                 .copied()
-                .find(|return_ty| contains_promise(arena, *return_ty))
+                .find(|return_ty| contains_promise(self.context, *return_ty))
             {
                 let message = format!(
                     "`{display}.dispose()` returns `{}`, which is asynchronous; use `await using` instead of `using`",
@@ -135,7 +135,7 @@ impl DisposalChecker<'_, '_> {
             ty,
             MemberQuery {
                 filter: crate::ty::query::MemberFilter::All,
-                include_private: true,
+                include_private: false,
                 ..MemberQuery::INSTANCE_PUBLIC_RAW
             },
             |member| {
@@ -153,19 +153,35 @@ impl DisposalChecker<'_, '_> {
 
 /// Expands a (possibly unioned or promise-wrapped) `await using` initializer
 /// type into the resource types that are actually disposed.
-fn awaited_members(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+fn awaited_members(
+    context: &super::super::FlowContext<'_>,
+    ty: TypeId,
+    out: &mut Vec<TypeId>,
+    depth: u32,
+) {
+    let arena = context.arena();
     if depth > 32 {
+        // Be conservative at the recursion guard: dropping the value here
+        // would silently skip the resource conformance check.
+        out.push(ty);
         return;
     }
     match arena.get(ty) {
         Type::Union(members) => {
             for &member in members {
-                awaited_members(arena, member, out, depth + 1);
+                awaited_members(context, member, out, depth + 1);
             }
         }
         Type::Nominal { symbol, args } if arena.well_known().is_promise(*symbol) => {
             let inner = args.first().copied().unwrap_or(TypeId::UNKNOWN);
-            awaited_members(arena, inner, out, depth + 1);
+            awaited_members(context, inner, out, depth + 1);
+        }
+        Type::TypeParam { symbol, .. } => {
+            if let Some(constraint) = context.type_param_constraint(*symbol) {
+                awaited_members(context, constraint, out, depth + 1);
+            } else {
+                out.push(ty);
+            }
         }
         _ => out.push(ty),
     }
@@ -174,7 +190,9 @@ fn awaited_members(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: 
 /// Collects the return types of every callable member of `ty`.
 fn callable_return_types(arena: &TypeArena, ty: TypeId, depth: u32) -> Vec<TypeId> {
     if depth > 32 {
-        return Vec::new();
+        // Preserve a conservative result for recursive callable/union shapes.
+        // The caller must not interpret the guard as "no return types".
+        return vec![TypeId::UNKNOWN];
     }
     match arena.get(ty) {
         Type::Callable(callable) => vec![callable.return_type],
@@ -187,19 +205,33 @@ fn callable_return_types(arena: &TypeArena, ty: TypeId, depth: u32) -> Vec<TypeI
 }
 
 /// Returns whether a type is or directly contains a `Promise`.
-fn contains_promise(arena: &TypeArena, ty: TypeId) -> bool {
-    contains_promise_at(arena, ty, 0)
+fn contains_promise(context: &super::super::FlowContext<'_>, ty: TypeId) -> bool {
+    contains_promise_at(context, ty, 0, &mut std::collections::HashSet::new())
 }
 
-fn contains_promise_at(arena: &TypeArena, ty: TypeId, depth: u32) -> bool {
+fn contains_promise_at(
+    context: &super::super::FlowContext<'_>,
+    ty: TypeId,
+    depth: u32,
+    visited: &mut std::collections::HashSet<TypeId>,
+) -> bool {
+    let arena = context.arena();
     if depth > 32 {
-        return false;
+        // A recursive type we cannot inspect is potentially promise-bearing.
+        return true;
+    }
+    if !visited.insert(ty) {
+        return true;
     }
     match arena.get(ty) {
         Type::Nominal { symbol, .. } => arena.well_known().is_promise(*symbol),
         Type::Union(members) | Type::Intersection(members) => members
             .iter()
-            .any(|member| contains_promise_at(arena, *member, depth + 1)),
+            .any(|member| contains_promise_at(context, *member, depth + 1, visited)),
+        Type::TypeParam { symbol, .. } => context
+            .type_param_constraint(*symbol)
+            .is_some_and(|constraint| contains_promise_at(context, constraint, depth + 1, visited)),
+        Type::Unknown => true,
         _ => false,
     }
 }

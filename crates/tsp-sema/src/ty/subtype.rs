@@ -160,6 +160,7 @@ pub(crate) fn param_slots(world: &TypeWorld, params: &[CallableParam]) -> Vec<Sl
 struct Checker<'a> {
     world: &'a TypeWorld,
     frames: [Vec<HashMap<SymbolId, TypeId>>; 2],
+    this_frames: [Vec<TypeId>; 2],
     visiting: HashSet<(TypeId, TypeId, u8, u8)>,
     depth: u32,
 }
@@ -169,6 +170,7 @@ impl<'a> Checker<'a> {
         Self {
             world,
             frames: [Vec::new(), Vec::new()],
+            this_frames: [Vec::new(), Vec::new()],
             visiting: HashSet::new(),
             depth: 0,
         }
@@ -195,6 +197,16 @@ impl<'a> Checker<'a> {
         }
         ty
     }
+    fn resolve_this(&self, side: u8, ty: TypeId) -> TypeId {
+        if ty == TypeId::THIS {
+            self.this_frames[side as usize]
+                .last()
+                .copied()
+                .unwrap_or(ty)
+        } else {
+            ty
+        }
+    }
     fn with_frame<R>(
         &mut self,
         side: u8,
@@ -206,9 +218,25 @@ impl<'a> Checker<'a> {
         self.frames[side as usize].pop();
         result
     }
+    fn with_this_frame<R>(
+        &mut self,
+        side: u8,
+        this_ty: TypeId,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if !self.this_frames[side as usize].is_empty() {
+            return f(self);
+        }
+        self.this_frames[side as usize].push(this_ty);
+        let result = f(self);
+        self.this_frames[side as usize].pop();
+        result
+    }
     fn sided(&mut self, source: TypeId, s_side: u8, target: TypeId, t_side: u8) -> bool {
         let source = self.resolve(s_side, source);
+        let source = self.resolve_this(s_side, source);
         let target = self.resolve(t_side, target);
+        let target = self.resolve_this(t_side, target);
         if source == target {
             return true;
         }
@@ -282,7 +310,7 @@ impl<'a> Checker<'a> {
                 self.nominal_to_callable(*symbol, args, s_side, c, t_side)
             }
             (Type::Nominal { symbol, args }, Type::Nominal { .. }) => {
-                self.nominal_assignable(*symbol, args, s_side, target, t_side)
+                self.nominal_assignable(source, *symbol, args, s_side, target, t_side)
             }
             (Type::ConstructorOf(l), Type::ConstructorOf(r)) => {
                 l == r || {
@@ -332,7 +360,11 @@ impl<'a> Checker<'a> {
                 })
             }
             (Type::Namespace(l), Type::Namespace(r)) => l == r,
-            (Type::This, Type::Nominal { .. }) | (Type::Nominal { .. }, Type::This) => true,
+            // `this` is already instantiated to the current receiver by the
+            // checker when it occurs in a class/interface member signature.
+            // It must not act as a wildcard nominal type here: doing so makes
+            // arbitrary values assignable to/from `this` outside that
+            // receiver-specific context.
             _ => false,
         }
     }
@@ -958,6 +990,7 @@ impl<'a> Checker<'a> {
 
     fn nominal_assignable(
         &mut self,
+        source: TypeId,
         source_symbol: SymbolId,
         source_args: &[TypeId],
         s_side: u8,
@@ -1016,9 +1049,11 @@ impl<'a> Checker<'a> {
         }
         let frame = nominal_frame(world, source_symbol, source_args);
         self.with_frame(s_side, frame, |c| {
-            supertypes
-                .iter()
-                .any(|s| c.sided(*s, s_side, target, t_side))
+            c.with_this_frame(s_side, source, |c| {
+                supertypes
+                    .iter()
+                    .any(|s| c.sided(*s, s_side, target, t_side))
+            })
         })
     }
     fn variance_assignable(

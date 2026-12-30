@@ -22,6 +22,7 @@ pub(crate) struct LocalScope {
     pub(crate) allocator: NameAllocator,
     pub(crate) current_class: Option<ClassId>,
     pub(crate) loops: Vec<LoopTarget>,
+    pub(crate) optional_temps: Vec<String>,
 }
 
 /// Label information for one enclosing Core loop.
@@ -39,6 +40,7 @@ impl LocalScope {
             allocator: NameAllocator::from_used(names.reserved.clone()),
             current_class,
             loops: Vec::new(),
+            optional_temps: Vec::new(),
         }
     }
 
@@ -57,6 +59,7 @@ impl LocalScope {
             allocator: NameAllocator::from_used(used),
             current_class,
             loops: Vec::new(),
+            optional_temps: Vec::new(),
         }
     }
 }
@@ -120,6 +123,17 @@ impl JsEmitter<'_> {
     /// Binds a closure's inner capture slot to an already-named outer variable.
     pub(crate) fn declare_capture(&mut self, inner: LocalId, outer_name: String) {
         self.current_scope_mut().locals.insert(inner, outer_name);
+    }
+
+    pub(crate) fn declare_optional_temp(&mut self) -> String {
+        let scope = self.current_scope_mut();
+        let name = scope.allocator.allocate("__tsp_optional_receiver");
+        scope.optional_temps.push(name.clone());
+        name
+    }
+
+    pub(crate) fn take_optional_temps(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.current_scope_mut().optional_temps)
     }
 
     fn push_loop(&mut self, target: LoopTarget) {
@@ -199,6 +213,10 @@ impl JsEmitter<'_> {
                 }
                 None => self.line("return;"),
             },
+            CoreStmt::Throw(value) => {
+                let text = self.emit_expr(value);
+                self.line(&format!("throw {text};"));
+            }
             CoreStmt::Trap { message, .. } => {
                 self.line(&format!("__tsp_trap({});", js_string_literal(message)));
             }
@@ -307,19 +325,16 @@ impl JsEmitter<'_> {
         });
 
         if has_step {
-            // A one-shot `do { ... } while (false)` gives `continue` a jump
-            // target whose end leads straight into the step statements.
-            self.line(&format!("{step_label}: do {{"));
+            // Keep the step in the same lexical scope as the body.  This is
+            // important for per-iteration `let` bindings: a `continue` must
+            // still run the step before the binding's scope is discarded.
+            self.line("do {");
             self.indent();
             self.emit_stmts(body);
+            self.line(&format!("{step_label}: ;"));
+            self.emit_stmts(step);
             self.dedent();
             self.line("} while (false);");
-            if let Some(scope) = self.scopes.last_mut() {
-                if let Some(target) = scope.loops.last_mut() {
-                    target.continue_label = loop_label.clone();
-                }
-            }
-            self.emit_stmts(step);
         } else {
             self.emit_stmts(body);
         }

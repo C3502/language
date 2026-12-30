@@ -1,6 +1,7 @@
 use super::*;
 
 pub fn timer_new(delay_ms: f64, callback: VmValue, kind: u8, signal: Option<VmValue>) -> VmValue {
+    let _roots = RootGuard::new_many(&[callback, signal.unwrap_or_else(VmValue::undefined)]);
     register_timer_step_hook(step_timer_jobs);
     crate::vm::object::install_timer_hooks(timer_member_get, timer_call_method);
     let promise = if kind == 0 || kind == 1 {
@@ -8,6 +9,7 @@ pub fn timer_new(delay_ms: f64, callback: VmValue, kind: u8, signal: Option<VmVa
     } else {
         VmValue::undefined()
     };
+    let _promise_root = RootGuard::new(promise);
     let now = timer::now_ms() as f64;
     let timer_value = alloc_object(HeapObject::Timer(VmTimer {
         callback,

@@ -212,6 +212,17 @@ fn format_class(program: &CoreProgram, out: &mut String, class: &CoreClass) {
     for method in &class.default_methods {
         format_method(out, program, "default", method, " [materialized]");
     }
+    for alias in &class.method_aliases {
+        let _ = writeln!(
+            out,
+            "  method_alias {} -> class#{} {} fn#{}{}",
+            alias.slot,
+            alias.owner.0,
+            alias.implementation,
+            alias.func.0,
+            if alias.is_static { " static" } else { "" }
+        );
+    }
     for (index, block) in class.static_blocks.iter().enumerate() {
         let _ = writeln!(out, "  static_block #{index} {{");
         format_stmts(out, block, 2);
@@ -241,6 +252,18 @@ fn format_method(
         "  {label} {}{}{} -> fn#{} {}",
         qualifiers, method.name, suffix, method.func.0, name
     );
+    if method.dispatch_name != method.name {
+        let _ = writeln!(out, "    dispatch_name: {}", method.dispatch_name);
+    }
+    if !method.dispatch.is_empty() {
+        let dispatch = method
+            .dispatch
+            .iter()
+            .map(format_dispatch_type)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "    dispatch: [{dispatch}]");
+    }
 }
 
 fn format_global(out: &mut String, global: &CoreGlobal) {
@@ -264,13 +287,29 @@ fn format_global(out: &mut String, global: &CoreGlobal) {
 
 fn format_function(out: &mut String, function: &CoreFunction) {
     let flags = format!(
-        "{}{}",
+        "{}{}{}{}{}",
         if function.is_async { " async" } else { "" },
         if function.is_generator {
             " generator"
         } else {
             ""
-        }
+        },
+        function
+            .lexical_receiver
+            .map(|receiver| {
+                format!(
+                    " lexical_receiver=class#{}{}",
+                    receiver.class.0,
+                    if receiver.is_static { " static" } else { "" }
+                )
+            })
+            .unwrap_or_default(),
+        if function.calls_super {
+            " calls_super"
+        } else {
+            ""
+        },
+        if function.is_macro { " macro" } else { "" }
     );
     let _ = writeln!(
         out,
@@ -300,6 +339,36 @@ fn format_function(out: &mut String, function: &CoreFunction) {
     let _ = writeln!(out, "  body {{");
     format_stmts(out, &function.body, 2);
     let _ = writeln!(out, "  }}");
+}
+
+fn format_dispatch_type(dispatch: &crate::ir::DispatchType) -> String {
+    match dispatch {
+        crate::ir::DispatchType::Any => "Any".to_string(),
+        crate::ir::DispatchType::Int => "Int".to_string(),
+        crate::ir::DispatchType::Float => "Float".to_string(),
+        crate::ir::DispatchType::String => "String".to_string(),
+        crate::ir::DispatchType::Boolean => "Boolean".to_string(),
+        crate::ir::DispatchType::Nullish => "Nullish".to_string(),
+        crate::ir::DispatchType::Class(id) => format!("class#{}", id.0),
+        crate::ir::DispatchType::Interface(symbol) => format!("interface#{}", symbol.0),
+        crate::ir::DispatchType::Enum(id) => format!("enum#{}", id.0),
+        crate::ir::DispatchType::Union(members) => format!(
+            "({})",
+            members
+                .iter()
+                .map(format_dispatch_type)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ),
+        crate::ir::DispatchType::Intersection(members) => format!(
+            "({})",
+            members
+                .iter()
+                .map(format_dispatch_type)
+                .collect::<Vec<_>>()
+                .join(" & ")
+        ),
+    }
 }
 
 fn format_params(function: &CoreFunction) -> String {

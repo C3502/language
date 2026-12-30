@@ -100,6 +100,32 @@ impl LineIndex {
         Position::new(line as u32, character)
     }
 
+    /// Returns the UTF-16 code-unit length of `line` (excluding line terminators),
+    /// or `None` if `line` is out of bounds.
+    pub fn line_utf16_len(&self, text: &str, line: u32) -> Option<u32> {
+        let &line_start = self.line_starts.get(line as usize)?;
+        let line_start = line_start as usize;
+        let line_end = self
+            .line_starts
+            .get(line as usize + 1)
+            .map_or(text.len(), |&next| {
+                let mut end = next as usize;
+                if end > line_start && text.as_bytes().get(end - 1) == Some(&b'\n') {
+                    end -= 1;
+                }
+                if end > line_start && text.as_bytes().get(end - 1) == Some(&b'\r') {
+                    end -= 1;
+                }
+                end
+            });
+        let slice = &text[line_start..line_end];
+        if slice.is_ascii() {
+            Some(slice.len() as u32)
+        } else {
+            Some(slice.chars().map(|ch| ch.len_utf16() as u32).sum())
+        }
+    }
+
     /// Converts an LSP position into a UTF-8 byte offset.
     pub fn offset(&self, text: &str, position: Position) -> u32 {
         let Some(&line_start) = self.line_starts.get(position.line as usize) else {

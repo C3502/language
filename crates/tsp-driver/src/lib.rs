@@ -3,7 +3,7 @@
 mod session;
 
 use std::path::Path;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::atomic::AtomicBool;
 
 use tsp_backend_c::{CEmitOutput, NativeOptions};
 use tsp_backend_js::JsEmitOutput;
@@ -12,6 +12,25 @@ use tsp_ir::CoreProgram;
 use tsp_sema::SemanticModel;
 
 pub use session::{CompileError, CompileSession, CompiledProgram, PreparedModel};
+pub use tsp_backend_dtsp::{
+    emit_declaration_file, emit_declaration_graph, emit_entry_declaration_file,
+    EmittedDeclarationFile,
+};
+
+/// Emits the declaration graph for a model that has already completed macro
+/// expansion and final semantic analysis.
+///
+/// Callers that have prepared a [`CompileSession`] should use this entry point
+/// instead of passing [`PreparedModel::model`] to [`emit_declaration_graph`]
+/// directly; the prepared model is the exact semantic snapshot whose expanded
+/// source map matches the declaration emitter's AST spans.
+pub fn emit_prepared_declaration_graph(
+    prepared: &PreparedModel,
+    entry_output_dtsp_path: &Path,
+) -> Result<Vec<EmittedDeclarationFile>, String> {
+    let model = prepared.model();
+    emit_declaration_graph(model, model.modules().entry, entry_output_dtsp_path)
+}
 
 pub fn compile_js_model(model: &SemanticModel) -> JsEmitOutput {
     compile_js_session(CompileSession::new(model))
@@ -21,15 +40,15 @@ pub fn compile_js_prepared(prepared: PreparedModel) -> JsEmitOutput {
     compile_js_session(CompileSession::from_prepared(prepared))
 }
 
-pub fn compile_js_session(session: CompileSession) -> JsEmitOutput {
+pub fn compile_js_session(session: CompileSession<'_>) -> JsEmitOutput {
     let compiled = match session.compile() {
         Ok(compiled) => compiled,
         Err(CompileError::Interrupted) => return empty_js_output(),
     };
-    if compiled.diagnostics.has_errors() {
+    if compiled.has_errors() {
         return JsEmitOutput {
             code: String::new(),
-            diagnostics: compiled.diagnostics,
+            diagnostics: compiled.full_diagnostics(),
         };
     }
     let mut output = tsp_backend_js::emit_program_with_model(&compiled.program, compiled.model());
@@ -48,18 +67,13 @@ pub fn compile_c_with_interrupt(
     model: &SemanticModel,
     interrupt: Option<&AtomicBool>,
 ) -> Result<CEmitOutput, CompileError> {
-    let interrupt = interrupt.map(|flag| {
-        Arc::new(AtomicBool::new(
-            flag.load(std::sync::atomic::Ordering::SeqCst),
-        ))
-    });
-    let session = CompileSession::with_interrupt(model, interrupt.as_ref());
+    let session = CompileSession::with_atomic_interrupt(model, interrupt);
     compile_c_with_session(session)
 }
 
-fn compile_c_with_session(session: CompileSession) -> Result<CEmitOutput, CompileError> {
+fn compile_c_with_session(session: CompileSession<'_>) -> Result<CEmitOutput, CompileError> {
     let compiled = session.compile()?;
-    let diagnostics = compiled.c_codegen_diagnostics();
+    let diagnostics = compiled.full_diagnostics();
     let code = if diagnostics.has_errors() {
         String::new()
     } else {
@@ -77,9 +91,9 @@ pub fn build_native_model(
     let compiled = session
         .compile()
         .map_err(|_| "native compilation interrupted".to_owned())?;
-    if compiled.lowering_diagnostics.has_errors() {
+    if compiled.has_errors() {
         return Err(tsp_diagnostics::render_all(
-            &compiled.lowering_diagnostics.clone().into_vec(),
+            &compiled.full_diagnostics().into_vec(),
             compiled.codegen_sources(),
         ));
     }
@@ -96,9 +110,9 @@ pub fn build_native_prepared(
     let compiled = session
         .compile()
         .map_err(|_| "native compilation interrupted".to_owned())?;
-    if compiled.lowering_diagnostics.has_errors() {
+    if compiled.has_errors() {
         return Err(tsp_diagnostics::render_all(
-            &compiled.lowering_diagnostics.clone().into_vec(),
+            &compiled.full_diagnostics().into_vec(),
             compiled.codegen_sources(),
         ));
     }

@@ -189,6 +189,19 @@ impl CompiledProgram {
         self.prepared.c_codegen_diagnostics(&self.program)
     }
 
+    /// Returns all diagnostics that must prevent backend code generation.
+    pub fn full_diagnostics(&self) -> DiagnosticBag {
+        let mut diagnostics = DiagnosticBag::new();
+        if self.prepared.had_user_macros() {
+            diagnostics.extend(self.prepared.all_diagnostics_in_raw_coordinates());
+            diagnostics.extend(self.lowering_diagnostics.iter().cloned());
+        } else {
+            diagnostics.extend(self.prepared.model_diagnostics());
+            diagnostics.extend(self.diagnostics.iter().cloned());
+        }
+        diagnostics
+    }
+
     /// Returns the source map matching normalized code-generation
     /// diagnostics.
     pub fn codegen_sources(&self) -> &SourceMap {
@@ -198,13 +211,17 @@ impl CompiledProgram {
 
 /// Coordinates semantic preparation, macro expansion, lowering, and optional
 /// cooperative interruption.
-pub struct CompileSession {
+enum InterruptFlag<'a> {
+    Borrowed(&'a AtomicBool),
+}
+
+pub struct CompileSession<'a> {
     model: SemanticModel,
-    interrupt: Option<Arc<AtomicBool>>,
+    interrupt: Option<InterruptFlag<'a>>,
     prepared: Option<PreparedModel>,
 }
 
-impl CompileSession {
+impl<'a> CompileSession<'a> {
     /// Creates a session without an interrupt flag.
     pub fn new(model: &SemanticModel) -> Self {
         Self {
@@ -215,10 +232,19 @@ impl CompileSession {
     }
 
     /// Creates a session that polls `interrupt` between front-end stages.
-    pub fn with_interrupt(model: &SemanticModel, interrupt: Option<&Arc<AtomicBool>>) -> Self {
+    pub fn with_interrupt(model: &SemanticModel, interrupt: Option<&'a Arc<AtomicBool>>) -> Self {
         Self {
             model: model.clone(),
-            interrupt: interrupt.cloned(),
+            interrupt: interrupt.map(|flag| InterruptFlag::Borrowed(flag.as_ref())),
+            prepared: None,
+        }
+    }
+
+    /// Creates a session that observes a caller-owned atomic flag directly.
+    pub fn with_atomic_interrupt(model: &SemanticModel, interrupt: Option<&'a AtomicBool>) -> Self {
+        Self {
+            model: model.clone(),
+            interrupt: interrupt.map(InterruptFlag::Borrowed),
             prepared: None,
         }
     }
@@ -235,21 +261,21 @@ impl CompileSession {
     /// Creates a prepared-model session with cooperative interruption.
     pub fn from_prepared_with_interrupt(
         prepared: PreparedModel,
-        interrupt: Option<&Arc<AtomicBool>>,
+        interrupt: Option<&'a Arc<AtomicBool>>,
     ) -> Self {
         let model = prepared.model().clone();
         Self {
             model,
-            interrupt: interrupt.cloned(),
+            interrupt: interrupt.map(|flag| InterruptFlag::Borrowed(flag.as_ref())),
             prepared: Some(prepared),
         }
     }
 
     /// Returns whether the session's interrupt flag is set.
     pub fn is_interrupted(&self) -> bool {
-        self.interrupt
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        self.interrupt.as_ref().is_some_and(|flag| match flag {
+            InterruptFlag::Borrowed(flag) => flag.load(Ordering::SeqCst),
+        })
     }
 
     /// Expands the input model once and returns the cached prepared result.

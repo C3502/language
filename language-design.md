@@ -1,6 +1,6 @@
 # TSP 语言规范
 
-规范基线 v0.1.65，更新于 2026-12-18。
+规范基线 v0.1.66，更新于 2026-12-31。
 
 第 1 章定义语言规则，第 2 章列出候选方案，第 3 章记录仍需决定的问题，第 4 章提供形式化语法入口（唯一事实来源为 [grammar.ebnf](grammar.ebnf)）。编辑器行为和当前实现范围见 [项目 README](README.md)。
 
@@ -498,7 +498,7 @@ export interface IndexWritable<Index, Value> { set(index: Index, value: Value): 
 - 完整保留 `export default`，每模块最多一个；支持命名或匿名类/函数声明及表达式。匿名默认函数仍是声明，不恢复普通函数表达式。
 - 导入是不可重新赋值的实时绑定；模块内部导出 let 的修改对导入者可见。未导出的顶层声明仅本模块可直接访问。
 - 类型专用导入和导出支持 `import type`、`export type`、内联 `type` 修饰及 `export type *`。类型专用导入不触发运行时初始化。
-- 相对路径、显式文件路径、裸模块标识符均由模块解析器定位；第三方依赖安装、别名、标准库定位由工具链负责。相同解析身份共享模块实例、绑定及类型身份。不支持 CommonJS。
+- 相对路径、显式文件路径、包内私有别名与裸模块标识符的解析顺序及包封装规则见 1.19；相同解析身份共享模块实例、绑定及类型身份。不支持 CommonJS。
 - 动态 `import()` 仅接受编译期可确定的模块路径；支持顶层 await。`typeof import("./utils")` 是纯类型操作，不执行导入。
 
 ### 1.12.2 访问控制
@@ -1071,7 +1071,7 @@ export interface Cloneable<Output = this> {
 
 | 模块 | 主要导出 |
 | --- | --- |
-| `std` | Int（含 namespace Int 定宽整数）、Float（含 namespace Float 定宽浮点）、String、Boolean、Object、Error、RegExp、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、AnnotationRetention、Repeatable、Inherited |
+| `std` | Int（含 namespace Int 定宽整数）、Float（含 namespace Float 定宽浮点）、String、Boolean、Object、Error、RegExp、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、AnnotationRetention、Repeatable、Inherited、Implementation |
 | `std/operator` | 20 个运算符协议（Addition、Subtraction 等）及 Ordering |
 | `std/types` | 工具类型：Optional、Nullable、Nullish、NonNullable、Exclude、Extract、Callable、Parameters、ReturnType、Constructor、InstanceType、ConstructorParameters、Awaitable、Awaited、AwaitedError；核心协议：Disposable、Cloneable、Hashable |
 | `std/collections` | Array（含 `namespace Array` 辅助接口）、ReadonlyArray、Map（含 `namespace Map` 辅助接口）、ReadonlyMap、Set（含 `namespace Set` 辅助接口）、ReadonlySet、ReadonlySetLike、Iterator（含 `Iterator.Object` 与工厂）、Iterable、Generator、IteratorResult |
@@ -1111,7 +1111,7 @@ const values: Array<Int> = [1, 2, 3]
 
 ### 1.15.4 内置宏与元注解的归属
 
-- `Platform`、`Architecture`、`Evaluation` 内置宏及其相关枚举归入 `std`；`Target`、`Retention`、`Repeatable`、`Inherited` 元注解及相关枚举同样归入 `std`。其原有语义不变，均需显式导入，不属于 Prelude。`@Transparent` 已移除。
+- `Platform`、`Architecture`、`Evaluation` 内置宏及其相关枚举归入 `std`；`Target`、`Retention`、`Repeatable`、`Inherited` 元注解及相关枚举同样归入 `std`，其原有语义不变。`Implementation` 为 `.d.tsp` 专用的声明实现链接内建注解，同样归入 `std`。上述内置宏与元注解均需显式导入，不属于 Prelude。`@Transparent` 已移除。
 - `std/ast` 专用于 AST、语义类型查询、宏上下文及编译诊断 API，不作为通用内置宏的集中入口。`macro` 与 `quote` 仍是语言关键字。
 
 ### 1.15.5 核心模块 `std` 基础类型契约
@@ -1231,8 +1231,30 @@ export enum JsonValue {
 - `.d.tsp` 后缀自动建立声明上下文，无需逐项使用 `declare`。函数、方法、构造器可省略实现体；类字段、const、let 可仅声明类型而不提供初始化器。普通源码仍遵循既有实现要求。
 - 允许 class、interface、enum、type、function、const、let、namespace、annotation、macro 签名及 ESM import/export；禁止普通运行时语句和实现体，不生成运行时代码。
 - 在 `.d.tsp` 的 `interface` 中，不带 `default` 的方法与访问器为抽象成员（实现类必须实现）；复用 `default` 关键字修饰的方法与访问器（如 `default map<U>(...): ...`）表示已有默认实现，实现类可省略或重写，调用方保证其非空存在，并参与默认方法冲突检查。普通 `.tsp` 源码仍凭是否带有 `{ ... }` 方法体区分抽象与默认成员，无需书写 `default`。
-- `type` 类型计算块的 return/match 等编译期类型计算、联合/交叉类型别名及注解定义属于契约的一部分，允许保留；宏仅声明签名，实际实现另行绑定。
+- `type` 类型计算块的 return/match 等编译期类型计算、联合/交叉类型别名及注解定义属于契约的一部分，允许保留；宏仅声明签名，通过 `@Implementation` 或同目录同名默认关联绑定到实际实现。
 - 普通源码使用 `.tsp`。标准库可通过 `index.d.tsp` 组织内部文件及公开导出。
+- **两层声明与实现链接（`@Implementation`）**：
+  - `std` 提供内建编译器注解 `@Implementation(path: String, symbol?: String)`，仅允许在 `.d.tsp` 中使用；在普通 `.tsp` 源码中使用报编译错误。
+  - `path` 为编译期常量字符串，表示相对于当前 `.d.tsp` 的 `.tsp` 实现模块路径（仅作声明元数据，不作为编辑器跳转入口）；若目标 `.tsp` 文件不存在，发出编译警告而不阻断声明检查；可选 `symbol` 指定目标模块中的声明名称，省略时按同名匹配。
+  - 函数与方法重载按参数类型签名、泛型参数及约束一对一精确匹配目标 `.tsp` 中的实现体；目标 `.tsp` 存在时，编译器静态校验 `.d.tsp` 声明签名与所链接 `.tsp` 实现的一致性（参数、返回类型、泛型、`async`/生成器性质及访问控制），缺失目标符号或签名不兼容时报编译错误。
+  - **同目录同名默认关联**：若 `foo.d.tsp` 与 `foo.tsp` 位于同一目录，则 `foo.d.tsp` 中未显式标注 `@Implementation` 的声明自动默认关联 `./foo.tsp` 中的同名声明；显式 `@Implementation` 优先级更高，可将多个内部 `.tsp` 聚合至单一公开 `.d.tsp`。
+  - **纯外部契约**：同目录无 `.tsp` 且未标注 `@Implementation` 的声明（如 `std/*` 或外部原生绑定包）视为纯外部实现契约。
+  - **两层语义与跳转**：跨包消费带 `.d.tsp` 契约的模块时，第一层（类型检查、契约校验及编辑器常规跳转）落于 `.d.tsp`；第二层（代码生成、Tree Shaking、宏展开、`@Evaluation(CompileTime)` 及编辑器在 `.d.tsp` 声明上的二次跳转）沿 `@Implementation` 或同名默认关联解析至真实 `.tsp` 实现（纯外部契约则止步于 `.d.tsp`）。
+
+```ts
+import { Implementation } from "std"
+
+@Implementation("./internal/format.tsp")
+export function format(value: String): String
+
+@Implementation("./internal/format.tsp")
+export function format(value: Int): String
+
+@Implementation("./internal/client.tsp", "InternalClient")
+export class HttpClient {
+  connect(): Promise<void, Error>
+}
+```
 
 ## 1.17 标准库 API 兼容与文档
 
@@ -1262,6 +1284,99 @@ export enum JsonValue {
 - **Trap 保守保留**：结果未被使用但运行时可能触发 Trap 的表达式（如动态数组索引 `items[0]`、动态 `as` 转换、可能溢出或除零的 `Int` 算术与除法等）保守保留，除非编译器可静态证明其绝不触发 Trap。
 - **隐式协议保活**：由运算符协议（`std/operator`）、`for...of`（`Iterable`/`Iterator`）、`using`（`Disposable`）、`Map`/`Set` 键（`Hashable`）隐式调用的方法必须计入可达依赖，不得误删。
 - **动态 `import()`**：因动态导入路径须编译期可确定，Tree Shaking 精确追踪其目标模块并保留目标可达导出。
+
+## 1.19 包与项目规范
+
+### 1.19.1 包清单 `tsp.json` 与命名规范
+
+- 每个 TSP 包或工作区以根目录的 `tsp.json`（JSON 格式）作为清单文件；语言本身仍不引入 `package` 关键字或包级访问控制（见 1.12.1）。
+- 包名（`name`）强制采用 `@scope/name` 命名空间格式，天然与标准库保留路径 `std` / `std/*` 隔离并避免包名抢注。
+- 可发布包必须声明 `name` 与符合 SemVer 的 `version`；`"private": true` 的本地应用项目允许省略 `version` 与 `exports`。
+- 可选元数据字段包括 `description`、`license`、`tsp`（编译器版本范围约束）。
+
+```json
+{
+  "name": "@acme/http",
+  "version": "1.2.0",
+  "private": false,
+  "description": "HTTP client and formatter",
+  "license": "MIT",
+  "tsp": ">=0.1.66 <0.2.0",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.tsp",
+      "source": "./src/index.tsp"
+    },
+    "./format": "./src/format.tsp",
+    "./utils/*": "./src/utils/*.tsp"
+  },
+  "imports": {
+    "#internal/*": "./src/internal/*.tsp"
+  },
+  "bin": {
+    "http-cli": "./src/cli.tsp"
+  },
+  "build": {
+    "entry": {
+      "index": "./src/index.tsp",
+      "cli": "./src/cli.tsp"
+    },
+    "dtsp": true,
+    "outDir": "dist",
+    "target": ["js", "native"]
+  },
+  "dependencies": {
+    "@acme/core": "^1.0.0",
+    "@acme/local": { "path": "../local" },
+    "@acme/shared": { "workspace": true },
+    "@acme/codec": {
+      "git": "https://git.example.com/acme/codec.git",
+      "rev": "3f2c9a1"
+    }
+  },
+  "devDependencies": {
+    "@acme/test-kit": "^1.0.0"
+  }
+}
+```
+
+### 1.19.2 导出封装、私有别名与分发形态
+
+- **`exports` 严格封装**：跨包导入仅允许命中目标包 `tsp.json` 中 `exports` 显式声明的入口与子路径，禁止绕过 `exports` 深层导入包内私有文件。支持字符串简写（如 `"./src/index.tsp"`）、显式双层对象 `{ "types": "./dist/index.d.tsp", "source": "./src/index.tsp" }` 及单 `*` 子路径通配符（如 `"./utils/*": "./src/utils/*.tsp"`）。
+- **`imports` 包内私有别名**：键必须以 `#` 开头（与 `@scope/name` 零冲突），支持单 `*` 通配符，仅在当前包内部解析，不暴露给外部消费者。
+- **`bin` 可执行入口**：声明命令名到 `.tsp` 入口文件的映射，供 `tsp run` 与可执行构建使用。
+- **源码优先与双层分发形态**：普通 TSP 库以 `.tsp` 源码优先分发，并配合 `build.dtsp` 自动生成（或手写）公开契约 `.d.tsp`（经 `@Implementation` 链接至 `.tsp`，见 1.16），以完整支持 `js`/`native` 双后端、编译期宏、条件编译与跨包 Tree Shaking；同时兼容仅提供 `.d.tsp` 契约与外部原生/JS 实现的绑定包。
+
+### 1.19.3 构建配置（`build`）
+
+- 不设顶层 `targets` 字段，统一由 `build` 配置决定产物目标；`build` 沿用 `tsdown` 风格，支持单个配置对象或配置对象数组（`BuildConfig | BuildConfig[]`），以便同一包同时构建多组产物（如库与 CLI）。
+- 核心配置项：
+  - `entry`：`String | String[] | Record<String, String>`，指定单个入口、多入口数组或具名输出映射；
+  - `dtsp`：`Boolean`（默认 `false`），为 `true` 时为入口生成 `.d.tsp` 至 `outDir`，并自动写入指向对应 `.tsp` 源码的 `@Implementation` 链接；
+  - `outDir`：`String`（默认 `"dist"`），产物输出目录；
+  - `target`：`"js" | "native" | Array<"js" | "native">`，指定编译目标。
+
+### 1.19.4 模块解析顺序与幽灵依赖禁止
+
+- 对任意 `import ... from "<specifier>"`，按以下确定性类别顺序解析，不跨类回退：
+  1. **标准库保留路径**：`std` 与 `std/*` 始终解析至内置标准库，禁止被任何依赖、别名或包名覆盖。
+  2. **相对路径**：以 `./` 或 `../` 开头；显式带 `.tsp` / `.d.tsp` 扩展名时精确匹配；省略扩展名时按 `<path>.tsp` → `<path>.d.tsp` → `<path>/index.tsp` → `<path>/index.d.tsp` 顺序匹配。同包内部相对导入优先面向 `.tsp` 源码。
+  3. **包内私有别名**：以 `#` 开头，在当前包 `tsp.json` 的 `imports` 中匹配，未命中直接报编译错误。
+  4. **裸包标识符**：`@scope/name` 或 `@scope/name/<subpath>`；若 `@scope/name` 与当前包 `name` 一致则按当前包 `exports` 执行**包自引用**；否则在当前包显式声明的依赖中查找，并严格按目标包 `exports` 匹配（命中带 `.d.tsp` 契约的入口时遵循 1.16 两层模型）。
+- **禁止幽灵依赖**：未在当前包 `tsp.json`（`dependencies` / `devDependencies`）中显式声明的包不可直接导入，即使其作为传递依赖或同工作区其他成员存在。
+
+### 1.19.5 依赖模型、多版本隔离与 `tsp.lock`
+
+- 依赖分类仅保留 `dependencies`（随包传递给下游消费者）与可选 `devDependencies`（仅当前包或工作区开发、测试与构建期解析，发布时不传递给下游）；不引入 `peerDependencies`、`optionalDependencies` 等复杂分类。
+- 依赖来源支持 Registry SemVer 版本范围（字符串，如 `"^1.0.0"`）、本地路径（`{ "path": "../local" }`）、工作区成员（`{ "workspace": true }`）及 Git 来源（`{ "git": "...", "rev": "..." }`）。
+- **多版本收敛与名义类型隔离**：同主版本且 SemVer 兼容的依赖约束在解析期收敛为同一版本，共享模块实例与名义类型身份；不兼容的不同主版本允许在同一依赖图中并存，模块解析身份包含 `(包名, 精确版本号, 模块路径)`，各自拥有独立的模块实例与隔离的名义类型身份，同名类型不得跨主版本互通。
+- **全局缓存与锁文件**：第三方包本体存放于全局内容寻址缓存目录，不在项目内生成本地依赖目录；项目或工作区根目录维护 `tsp.lock`，记录精确解析版本、来源及完整性哈希以保证可复现构建。
+
+### 1.19.6 Workspace 与 CLI 工作流
+
+- 仓库根目录 `tsp.json` 可声明 `"workspace": { "members": ["packages/*"] }` 组织多包工作区；允许根目录为不含 `name`/`version` 的虚拟工作区清单。整个工作区共享根目录唯一一份 `tsp.lock`；成员包间通过 `{ "workspace": true }` 引用，发布时替换为精确 SemVer 版本范围。
+- **零配置单文件模式**：向 CLI 显式传入 `.tsp` 文件路径（如 `tsp check a.tsp`、`tsp run a.tsp`、`tsp build a.tsp -o out`）时无需 `tsp.json` 即可直接执行。
+- **包模式**：在含 `tsp.json` 的目录或其子目录执行无路径参数命令时自动读取最近的 `tsp.json`，涵盖 `tsp init`、`tsp check`、`tsp build`（命令行参数如 `--target` 可覆盖 `build` 配置）、`tsp run [binName]`、`tsp install`、`tsp add`、`tsp remove`。
 
 ---
 
@@ -1381,7 +1496,7 @@ export function old<T>(expression: T): T
 
 - 模块加载或链接失败后的重试，模块初始化故障与动态导入拒绝的边界，以及外部模块的绑定契约。
 - `type` 类型计算块与 `namespace` 的合并边界。
-- `.d.tsp` 声明与实现的匹配、解析优先级及第三方声明生成。
+- 包 Registry 远端传输协议、发布认证与签名校验规范，以及外部原生 FFI / JS 绑定在 `tsp.json` 与 `.d.tsp` 中的具体声明方式。
 - 注解常量求值的边界，条件实现的跨目标公开契约验证。
 - `quote` 在其他上下文中的类别推导、多个节点的解析边界、显式捕获与生成来源映射。
 - 宏语义查询的快照和失效规则、额外源文件生成及诊断预算。

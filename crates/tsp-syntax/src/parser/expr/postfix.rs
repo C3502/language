@@ -10,6 +10,8 @@ use crate::ast::{Argument, BlockStmt, Expr, ExprKind, TypeNode, UpdateOp};
 use crate::parser::Parser;
 use crate::token::{Keyword, TokenKind};
 
+use super::is_valid_assignment_target;
+
 impl Parser<'_> {
     fn parse_member_expression(&mut self) -> Expr {
         let primary = self.parse_primary_expression();
@@ -215,6 +217,12 @@ impl Parser<'_> {
                     if allow_calls && self.has_no_line_terminator() =>
                 {
                     let token = self.bump();
+                    if !is_valid_assignment_target(&expr) {
+                        self.error(
+                            expr.span,
+                            "invalid update operand; expected an identifier, member access, or index access",
+                        );
+                    }
                     let op = if token.kind == TokenKind::PlusPlus {
                         UpdateOp::Increment
                     } else {

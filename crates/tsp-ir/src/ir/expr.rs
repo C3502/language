@@ -207,6 +207,11 @@ pub enum CoreExprKind {
         /// Evaluated arguments.
         args: Vec<CoreExpr>,
     },
+    /// Argument expansion. `length` is present for fixed tuples.
+    Spread {
+        value: Box<CoreExpr>,
+        length: Option<usize>,
+    },
     /// Construct a class held in a first-class value using sema's per-class slots.
     NewValue {
         callee: Box<CoreExpr>,

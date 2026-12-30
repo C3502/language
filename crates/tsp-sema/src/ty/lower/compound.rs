@@ -94,6 +94,10 @@ impl<'a> TypeLowerer<'a> {
         substitute(&mut self.world.arena, ty, &env.subst)
     }
 
+    pub(crate) fn symbol_value_type(&mut self, symbol: SymbolId) -> Option<TypeId> {
+        self.query_symbol_type(symbol)
+    }
+
     fn query_symbol_type(&mut self, symbol: SymbolId) -> Option<TypeId> {
         let symbol = self.analysis.canonical_namespace(symbol);
         Some(match self.analysis.symbols.symbol(symbol).kind {

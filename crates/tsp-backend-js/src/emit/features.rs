@@ -123,7 +123,8 @@ impl RuntimeFeatures {
             Json => &[Collections, Enums],
             Math => &[Ordering, Iterators],
             Namespaces | Arrays | Encoding | Timers | IteratorNamespace => &[Iterators],
-            Console | Enums | Hashing | Ordering | Process | RegExp => &[],
+            Console | Enums | Hashing | Ordering | Process => &[],
+            RegExp => &[CollectionMembers],
         };
         for &dependency in dependencies {
             self.require(dependency);

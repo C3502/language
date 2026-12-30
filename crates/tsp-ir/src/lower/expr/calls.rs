@@ -139,7 +139,25 @@ impl Lowerer<'_> {
         } = site;
         let mut core_args: Vec<CoreExpr> = args
             .iter()
-            .map(|argument| self.lower_expr(ctx, &argument.expr))
+            .map(|argument| {
+                let value = self.lower_expr(ctx, &argument.expr);
+                if !argument.is_spread {
+                    return value;
+                }
+                let length = match self.model.types().get(value.ty) {
+                    Type::Tuple { elements, .. } => Some(elements.len()),
+                    _ => None,
+                };
+                let value_ty = value.ty;
+                CoreExpr {
+                    kind: CoreExprKind::Spread {
+                        value: Box::new(value),
+                        length,
+                    },
+                    ty: value_ty,
+                    span: argument.span,
+                }
+            })
             .collect();
         if let Some(block) = trailing_closure {
             let closure = self.lower_trailing_closure(ctx, block, span);
@@ -162,6 +180,8 @@ impl Lowerer<'_> {
                     symbol,
                     overload_index,
                 } => {
+                    let (symbol, overload_index) =
+                        self.implementation_function_target(symbol, overload_index);
                     if let Some(func) = self.func_overloads.get(&(symbol, overload_index)).copied()
                     {
                         return self.call_function_expr(func, core_args, ty, span);
@@ -233,7 +253,8 @@ impl Lowerer<'_> {
                         let dispatch_name = self
                             .model
                             .resolved_method(ctx.module, expr.id)
-                            .and_then(|key| self.dispatch_slot_for(key))
+                            .map(|key| self.implementation_method_key(key))
+                            .and_then(|key| self.dispatch_slot_for(&key))
                             .unwrap_or(name);
                         let object_expr = self.lower_expr(ctx, object);
                         return CoreExpr {
@@ -252,6 +273,8 @@ impl Lowerer<'_> {
                     class_symbol,
                     overload_index,
                 } => {
+                    let (class_symbol, overload_index) =
+                        self.implementation_constructor_target(class_symbol, overload_index);
                     if let Some(class_id) = self.class_ids.get(&class_symbol).copied() {
                         let ctor = self
                             .ctor_funcs
@@ -295,6 +318,8 @@ impl Lowerer<'_> {
                     let targets: Vec<_> = targets
                         .into_iter()
                         .filter_map(|(symbol, index)| {
+                            let (symbol, index) =
+                                self.implementation_constructor_target(symbol, index);
                             Some((
                                 *self.class_ids.get(&symbol)?,
                                 self.ctor_funcs.get(&(symbol, index)).copied(),
@@ -418,6 +443,7 @@ impl Lowerer<'_> {
                 object, property, ..
             } => {
                 let symbol = self.enum_symbol_of_expr(ctx, object)?;
+                let symbol = self.implementation_symbol(symbol);
                 let enum_id = self.enum_ids.get(&symbol).copied()?;
                 let variant = self.enum_variant_position(enum_id, &property.name)?;
                 Some((enum_id, variant))
@@ -460,6 +486,7 @@ impl Lowerer<'_> {
                 object, property, ..
             } => {
                 let parent = self.enum_symbol_of_namespace(ctx, object)?;
+                let parent = self.implementation_symbol(parent);
                 let symbol = self
                     .model
                     .symbols()

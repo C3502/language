@@ -150,6 +150,16 @@ impl TypeChecker<'_> {
         symbol: SymbolId,
         args: Vec<TypeId>,
     ) -> Vec<(SymbolId, Vec<TypeId>)> {
+        let receiver = self.instance_nominal(symbol, args.clone());
+        self.interface_closure_with_receiver(symbol, args, receiver)
+    }
+
+    pub(crate) fn interface_closure_with_receiver(
+        &mut self,
+        symbol: SymbolId,
+        args: Vec<TypeId>,
+        receiver: TypeId,
+    ) -> Vec<(SymbolId, Vec<TypeId>)> {
         let mut out = Vec::new();
         let mut stack = vec![(symbol, args)];
         let mut seen = HashSet::new();
@@ -167,6 +177,7 @@ impl TypeChecker<'_> {
             let subst = self.nominal_subst(current_symbol, &current_args);
             for extended in info.extends.iter().rev() {
                 let substituted = self.substitute_type(*extended, &subst);
+                let substituted = self.replace_this(substituted, receiver);
                 if let Some((next_symbol, next_args)) = self.nominal_parts(substituted) {
                     stack.push((next_symbol, next_args));
                 }
@@ -184,12 +195,13 @@ impl TypeChecker<'_> {
         protocol: SymbolId,
     ) -> Option<Vec<TypeId>> {
         let mut visited = HashSet::new();
-        self.find_protocol_implementation_inner(receiver_ty, protocol, &mut visited)
+        self.find_protocol_implementation_inner(receiver_ty, receiver_ty, protocol, &mut visited)
     }
 
     fn find_protocol_implementation_inner(
         &mut self,
         receiver_ty: TypeId,
+        self_ty: TypeId,
         protocol: SymbolId,
         visited: &mut HashSet<TypeId>,
     ) -> Option<Vec<TypeId>> {
@@ -198,10 +210,15 @@ impl TypeChecker<'_> {
         }
         let (symbol, args) = match self.arena().get(receiver_ty).clone() {
             Type::Nominal { symbol, args } => (symbol, args),
+            Type::TypeParam { symbol, .. } => {
+                let constraint = self.world.type_param_info(symbol)?.constraint?;
+                return self
+                    .find_protocol_implementation_inner(constraint, self_ty, protocol, visited);
+            }
             Type::Intersection(members) => {
                 for member in members {
                     if let Some(found) =
-                        self.find_protocol_implementation_inner(member, protocol, visited)
+                        self.find_protocol_implementation_inner(member, self_ty, protocol, visited)
                     {
                         return Some(found);
                     }
@@ -217,14 +234,18 @@ impl TypeChecker<'_> {
             let subst = self.nominal_subst(symbol, &args);
             for implemented in &class.implements {
                 let substituted = self.substitute_type(*implemented, &subst);
-                if let Some(found) = self.protocol_args_in_type(substituted, protocol, visited) {
+                let substituted = self.replace_this(substituted, self_ty);
+                if let Some(found) =
+                    self.protocol_args_in_type(substituted, self_ty, protocol, visited)
+                {
                     return Some(found);
                 }
             }
             if let Some(base) = class.base_class {
                 let substituted = self.substitute_type(base, &subst);
+                let substituted = self.replace_this(substituted, self_ty);
                 if let Some(found) =
-                    self.find_protocol_implementation_inner(substituted, protocol, visited)
+                    self.find_protocol_implementation_inner(substituted, self_ty, protocol, visited)
                 {
                     return Some(found);
                 }
@@ -237,12 +258,13 @@ impl TypeChecker<'_> {
         // tracks cycles of its own, so continue with a fresh set instead of
         // immediately short-circuiting on the receiver itself.
         let mut interface_visited = HashSet::new();
-        self.protocol_args_in_type(nominal, protocol, &mut interface_visited)
+        self.protocol_args_in_type(nominal, self_ty, protocol, &mut interface_visited)
     }
 
     fn protocol_args_in_type(
         &mut self,
         ty: TypeId,
+        self_ty: TypeId,
         protocol: SymbolId,
         visited: &mut HashSet<TypeId>,
     ) -> Option<Vec<TypeId>> {
@@ -258,7 +280,9 @@ impl TypeChecker<'_> {
                 let subst = self.nominal_subst(symbol, &args);
                 for extended in info.extends {
                     let substituted = self.substitute_type(extended, &subst);
-                    if let Some(found) = self.protocol_args_in_type(substituted, protocol, visited)
+                    let substituted = self.replace_this(substituted, self_ty);
+                    if let Some(found) =
+                        self.protocol_args_in_type(substituted, self_ty, protocol, visited)
                     {
                         return Some(found);
                     }
@@ -267,21 +291,17 @@ impl TypeChecker<'_> {
             }
             Type::Intersection(members) => {
                 for member in members {
-                    if let Some(found) = self.protocol_args_in_type(member, protocol, visited) {
+                    if let Some(found) =
+                        self.protocol_args_in_type(member, self_ty, protocol, visited)
+                    {
                         return Some(found);
                     }
                 }
                 None
             }
             Type::TypeParam { symbol, .. } => {
-                let constraint = self
-                    .world
-                    .registry
-                    .type_params(symbol)?
-                    .iter()
-                    .find(|param| param.symbol == symbol)
-                    .and_then(|param| param.constraint)?;
-                self.protocol_args_in_type(constraint, protocol, visited)
+                let constraint = self.world.type_param_info(symbol)?.constraint?;
+                self.protocol_args_in_type(constraint, self_ty, protocol, visited)
             }
             _ => None,
         }
@@ -495,7 +515,13 @@ impl TypeChecker<'_> {
             .analysis
             .symbols
             .lookup_member_in_namespace(symbol, name)?;
-        let ty = self.symbol_value_type(member);
+        let mut ty = self.symbol_value_type(member);
+        if ty == TypeId::UNKNOWN {
+            ty = self
+                .world
+                .lower_symbol_value_type(self.analysis, member)
+                .unwrap_or(TypeId::UNKNOWN);
+        }
         if ty == TypeId::UNKNOWN {
             return None;
         }

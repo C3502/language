@@ -67,9 +67,9 @@ impl SourceFile {
         let Some(&start) = self.line_starts.get(line_index) else {
             return "";
         };
-        let end = self
-            .line_starts
-            .get(line_index + 1)
+        let end = line_index
+            .checked_add(1)
+            .and_then(|next| self.line_starts.get(next))
             .map_or(self.text.len(), |&next| next as usize);
         self.text[start as usize..end].trim_end_matches(['\r', '\n', '\u{2028}', '\u{2029}'])
     }
@@ -327,5 +327,13 @@ mod tests {
         assert_eq!(placeholder.line_count(), 1);
         assert_eq!(placeholder.line_col(10), LineCol { line: 1, column: 1 });
         assert_eq!(placeholder.slice(Span::new(missing, 0, 10)), "");
+    }
+
+    #[test]
+    fn line_text_out_of_range_does_not_overflow() {
+        let mut map = SourceMap::new();
+        let id = map.add_file("overflow.tsp", "line");
+
+        assert_eq!(map.get(id).line_text(usize::MAX), "");
     }
 }

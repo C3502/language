@@ -1,21 +1,20 @@
 //! Formatting for methods, properties, and class/interface members.
 
-use tsp_syntax::ast::{ClassMember, InterfaceMember, Parameter, TypeNode, TypeParameter};
+use tsp_syntax::ast::{ClassMember, InterfaceMember, Parameter, TypeParameter};
 
-use super::{params_text, return_text, type_params_text, type_text};
+use super::{params_text, return_text, type_params_text, type_text, ReturnDisplay};
 
 pub fn method_signature(
     owner: &str,
     name: &str,
     type_params: &[TypeParameter],
     params: &[Parameter],
-    return_type: Option<&TypeNode>,
-    is_async: bool,
+    return_display: ReturnDisplay<'_>,
     source: &str,
 ) -> String {
     let type_params = type_params_text(type_params, source);
     let params = params_text(params, source);
-    let ret = return_text(return_type, is_async, source);
+    let ret = return_text(return_display, source);
     format!("(method) {owner}.{name}{type_params}{params}{ret}")
 }
 
@@ -49,6 +48,7 @@ pub fn class_member_signature(
     source: &str,
     is_readonly: bool,
     fallback_type: Option<&str>,
+    inferred_return: Option<&str>,
 ) -> Option<String> {
     match member {
         ClassMember::Field {
@@ -83,8 +83,11 @@ pub fn class_member_signature(
             &name.name,
             type_params,
             params,
-            return_type.as_ref(),
-            *is_async,
+            ReturnDisplay {
+                return_type: return_type.as_ref(),
+                is_async: *is_async,
+                inferred: inferred_return,
+            },
             source,
         )),
         ClassMember::Getter {
@@ -93,6 +96,7 @@ pub fn class_member_signature(
             let ty_text = return_type
                 .as_ref()
                 .map(|ty| type_text(ty, source))
+                .or_else(|| inferred_return.map(str::to_string))
                 .or_else(|| fallback_type.map(str::to_string))
                 .unwrap_or_else(|| "unknown".to_string());
             Some(property_signature(
@@ -150,8 +154,11 @@ pub fn interface_member_signature(
             &name.name,
             type_params,
             params,
-            return_type.as_ref(),
-            false,
+            ReturnDisplay {
+                return_type: return_type.as_ref(),
+                is_async: false,
+                inferred: None,
+            },
             source,
         )),
         InterfaceMember::Getter {

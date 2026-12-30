@@ -238,6 +238,32 @@ impl<'a> SemanticPosition<'a> {
         self.models.raw
     }
 
+    /// Returns the post-expansion semantic model and module when macro
+    /// expansion succeeded, falling back to the raw model otherwise.
+    pub fn active_model_and_module(&self) -> (&'a SemanticModel, tsp_sema::ModuleId) {
+        if let Some((model, module)) = self.expanded_module() {
+            (model, module.id)
+        } else {
+            (self.raw_model(), self.raw_module.id)
+        }
+    }
+
+    /// Returns true if `symbol_id` is a macro-synthesized hygiene binding that
+    /// was not authored by the user.
+    pub fn is_synthetic_generated(&self, model: &SemanticModel, symbol_id: SymbolId) -> bool {
+        let symbol = model.symbols().symbol(symbol_id);
+        if !is_synthetic_hygiene_name(&symbol.name) {
+            return false;
+        }
+        let Some((exp_model, exp_module)) = self.expanded_module() else {
+            return false;
+        };
+        std::ptr::eq(model, exp_model)
+            && self
+                .expansion_span(&exp_module.path, symbol.decl_span)
+                .is_some_and(|entry| !entry.one_to_one)
+    }
+
     fn expanded_module(&self) -> Option<(&'a SemanticModel, &'a LoadedModule)> {
         Some((&self.models.expanded?.model, self.expanded_module?))
     }

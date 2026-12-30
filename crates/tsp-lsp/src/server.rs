@@ -5,19 +5,19 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tsp_sema::{ArchitectureTarget, CompilationTarget, EvaluationPhase, PlatformTarget};
 
 use crate::handlers::{
-    code_action, completion, diagnostics, folding, highlight, inlay_hint, links, navigation,
-    references, rename, selection, semantic_tokens, signature_help, symbols, type_definition,
-    workspace_symbol,
+    code_action, completion, diagnostics, folding, highlight, inlay_hint, navigation, references,
+    rename, selection, semantic_tokens, signature_help, symbols, type_definition, workspace_symbol,
 };
 use crate::position::{uri_to_path, LineIndex, Position, Range};
 use crate::protocol::{read_frame, write_message, Frame};
 use crate::stdlib;
-use crate::workspace::Workspace;
+use crate::workspace::{is_manifest_path, Workspace};
 
 const MAX_PENDING_CANCELLATIONS: usize = 1024;
 
@@ -115,61 +115,98 @@ impl LspServer {
         enum Event {
             Frame(Frame),
             Request(Value, Arc<AtomicBool>),
+            FramingError(String),
+            ReaderFinished,
         }
         let tracker = Arc::new(Mutex::new(Tracker::default()));
         let (sender, receiver) = mpsc::channel::<Event>();
         let reader_tracker = Arc::clone(&tracker);
-        let reader_handle = std::thread::spawn(move || loop {
-            match read_frame(&mut reader) {
-                Ok(None) => break,
-                Ok(Some(Frame::ParseError(error))) => {
-                    let _ = sender.send(Event::Frame(Frame::ParseError(error)));
-                }
-                Ok(Some(Frame::Message(message))) => {
-                    if message.get("method").and_then(Value::as_str) == Some("$/cancelRequest") {
-                        if let Some(id) = message.pointer("/params/id") {
-                            let key = cancel_key(id);
-                            let mut state = reader_tracker.lock().unwrap();
-                            if let Some(token) = state.active.get(&key) {
-                                // The request is already executing on the main
-                                // loop, so signal it directly from the reader.
-                                token.store(true, Ordering::Relaxed);
-                            } else {
-                                state.pending.insert(key);
-                            }
-                        }
-                        continue;
+        let reader_handle = std::thread::spawn(move || {
+            loop {
+                match read_frame(&mut reader) {
+                    Ok(None) => break,
+                    Ok(Some(Frame::ParseError(error))) => {
+                        let _ = sender.send(Event::Frame(Frame::ParseError(error)));
                     }
-                    let flag = message.get("id").map(|id| {
-                        let key = cancel_key(id);
-                        let token = Arc::new(AtomicBool::new(false));
-                        let mut state = reader_tracker.lock().unwrap();
-                        if state.pending.remove(&key) {
-                            token.store(true, Ordering::Relaxed);
+                    Ok(Some(Frame::Message(message))) => {
+                        if message.get("method").and_then(Value::as_str) == Some("$/cancelRequest")
+                        {
+                            if let Some(id) = message.pointer("/params/id") {
+                                let key = cancel_key(id);
+                                let mut state = reader_tracker.lock().unwrap();
+                                if let Some(token) = state.active.get(&key) {
+                                    // The request is already executing on the main
+                                    // loop, so signal it directly from the reader.
+                                    token.store(true, Ordering::Relaxed);
+                                } else {
+                                    state.pending.insert(key);
+                                }
+                            }
+                            continue;
                         }
-                        state.active.insert(key, Arc::clone(&token));
-                        token
-                    });
-                    let _ = match flag {
-                        Some(token) => sender.send(Event::Request(message, token)),
-                        None => sender.send(Event::Frame(Frame::Message(message))),
-                    };
+                        let flag = message.get("id").map(|id| {
+                            let key = cancel_key(id);
+                            let token = Arc::new(AtomicBool::new(false));
+                            let mut state = reader_tracker.lock().unwrap();
+                            if state.pending.remove(&key) {
+                                token.store(true, Ordering::Relaxed);
+                            }
+                            state.active.insert(key, Arc::clone(&token));
+                            token
+                        });
+                        let _ = match flag {
+                            Some(token) => sender.send(Event::Request(message, token)),
+                            None => sender.send(Event::Frame(Frame::Message(message))),
+                        };
+                    }
+                    Err(error) => {
+                        let _ = sender.send(Event::FramingError(error.to_string()));
+                        break;
+                    }
                 }
-                Err(_error) => break,
             }
+            let _ = sender.send(Event::ReaderFinished);
         });
 
+        let mut reader_finished = false;
+        let mut reader_should_finish = false;
+        let mut run_result = Ok(());
         while let Ok(event) = receiver.recv() {
             match event {
+                Event::FramingError(error) => {
+                    reader_should_finish = true;
+                    if let Err(write_error) = write_message(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": null,
+                            "error": {
+                                "code": -32700,
+                                "message": error,
+                            },
+                        }),
+                    ) {
+                        run_result = Err(write_error);
+                    }
+                    break;
+                }
                 Event::Frame(Frame::ParseError(error)) => {
-                    write_message(
+                    if let Err(write_error) = write_message(
                         &mut writer,
                         &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":error}}),
-                    )?;
+                    ) {
+                        run_result = Err(write_error);
+                        reader_should_finish = true;
+                        break;
+                    }
                 }
                 Event::Frame(Frame::Message(message)) => {
                     for response in self.handle_message(message) {
-                        write_message(&mut writer, &response)?;
+                        if let Err(write_error) = write_message(&mut writer, &response) {
+                            run_result = Err(write_error);
+                            reader_should_finish = true;
+                            break;
+                        }
                     }
                 }
                 Event::Request(message, token) => {
@@ -180,18 +217,48 @@ impl LspServer {
                         state.active.remove(&cancel_key(id));
                     }
                     for response in responses {
-                        write_message(&mut writer, &response)?;
+                        if let Err(write_error) = write_message(&mut writer, &response) {
+                            run_result = Err(write_error);
+                            reader_should_finish = true;
+                            break;
+                        }
                     }
+                }
+                Event::ReaderFinished => {
+                    reader_finished = true;
+                    reader_should_finish = true;
+                    break;
                 }
             }
             if self.exit_requested {
+                reader_should_finish = true;
+                break;
+            }
+            if run_result.is_err() {
+                reader_should_finish = true;
                 break;
             }
         }
-        if !self.exit_requested || reader_handle.is_finished() {
+        if reader_should_finish && !reader_finished {
+            // Do not block shutdown waiting for an externally-owned stream
+            // that may still be blocked in read_frame.
+            while !reader_handle.is_finished() {
+                match receiver.recv_timeout(Duration::from_millis(100)) {
+                    Ok(Event::ReaderFinished) => {
+                        reader_finished = true;
+                        break;
+                    }
+                    Ok(Event::FramingError(_)) | Ok(Event::Frame(_)) | Ok(Event::Request(_, _)) => {
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                    | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+        if reader_finished || reader_handle.is_finished() {
             let _ = reader_handle.join();
         }
-        Ok(self.shutdown_requested)
+        run_result.map(|()| self.shutdown_requested)
     }
 
     /// Handles one JSON-RPC message and returns the messages to send back.
@@ -273,6 +340,7 @@ impl LspServer {
                 method.as_str(),
                 "textDocument/hover"
                     | "textDocument/definition"
+                    | "textDocument/implementation"
                     | "textDocument/typeDefinition"
                     | "textDocument/references"
                     | "textDocument/completion"
@@ -282,7 +350,6 @@ impl LspServer {
                     | "textDocument/foldingRange"
                     | "textDocument/selectionRange"
                     | "textDocument/documentHighlight"
-                    | "textDocument/documentLink"
                     | "textDocument/semanticTokens/full"
                     | "textDocument/semanticTokens/range"
                     | "textDocument/semanticTokens/full/delta"
@@ -348,6 +415,9 @@ impl LspServer {
             "textDocument/definition" => {
                 respond(id, navigation::definition(&mut self.workspace, &params))
             }
+            "textDocument/implementation" => {
+                respond(id, navigation::implementation(&mut self.workspace, &params))
+            }
             "textDocument/completion" => {
                 respond(id, completion::completion(&mut self.workspace, &params))
             }
@@ -387,9 +457,6 @@ impl LspServer {
             }
             "textDocument/selectionRange" => {
                 respond(id, selection::selection_range(&mut self.workspace, &params))
-            }
-            "textDocument/documentLink" => {
-                respond(id, links::document_link(&mut self.workspace, &params))
             }
             "textDocument/typeDefinition" => respond(
                 id,
@@ -452,6 +519,7 @@ impl LspServer {
         self.workspace
             .open_uris()
             .iter()
+            .filter(|uri| uri_to_path(uri).ends_with(".tsp"))
             .filter_map(|uri| diagnostics::publish_diagnostics(&mut self.workspace, uri))
             .collect()
     }
@@ -508,6 +576,9 @@ impl LspServer {
             .pointer("/textDocument/version")
             .and_then(Value::as_i64);
         self.workspace.open_with_version(uri, text, version);
+        if is_manifest_uri(uri) {
+            return self.republish_open_diagnostics();
+        }
         diagnostics::publish_diagnostics(&mut self.workspace, uri)
             .into_iter()
             .collect()
@@ -562,6 +633,9 @@ impl LspServer {
         {
             self.workspace.open_with_version(uri, &text, version);
         }
+        if is_manifest_uri(uri) {
+            return self.republish_open_diagnostics();
+        }
         diagnostics::publish_diagnostics(&mut self.workspace, uri)
             .into_iter()
             .collect()
@@ -573,6 +647,9 @@ impl LspServer {
         };
         self.workspace.close(uri);
         self.semantic_tokens.remove(uri);
+        if is_manifest_uri(uri) {
+            return self.republish_open_diagnostics();
+        }
         vec![diagnostics::publish_empty(uri)]
     }
 
@@ -599,6 +676,9 @@ impl LspServer {
                 self.workspace.open(uri, text);
             }
         }
+        if is_manifest_uri(uri) {
+            return self.republish_open_diagnostics();
+        }
         diagnostics::publish_diagnostics(&mut self.workspace, uri)
             .into_iter()
             .collect()
@@ -616,6 +696,10 @@ impl LspServer {
     }
 }
 
+fn is_manifest_uri(uri: &str) -> bool {
+    is_manifest_path(&uri_to_path(uri))
+}
+
 fn cancel_key(id: &Value) -> String {
     match id {
         Value::String(text) => format!("s:{text}"),
@@ -629,7 +713,7 @@ fn apply_content_changes(
     changes: &[Value],
 ) -> Option<(String, LineIndex)> {
     if changes.is_empty() {
-        return None;
+        return Some((original.to_string(), original_index.clone()));
     }
     let mut text = original.to_string();
     let mut line_index = original_index.clone();
@@ -660,8 +744,9 @@ fn apply_content_changes(
 }
 
 fn valid_position(text: &str, index: &LineIndex, position: Position) -> bool {
-    let offset = index.offset(text, position);
-    index.position(text, offset) == position
+    index
+        .line_utf16_len(text, position.line)
+        .is_some_and(|length| position.character <= length)
 }
 
 fn initialize_result() -> Value {
@@ -674,12 +759,10 @@ fn initialize_result() -> Value {
             },
             "hoverProvider": true,
             "definitionProvider": true,
+            "implementationProvider": true,
             "typeDefinitionProvider": true,
             "referencesProvider": true,
             "documentHighlightProvider": true,
-            "documentLinkProvider": {
-                "resolveProvider": false,
-            },
             "foldingRangeProvider": true,
             "selectionRangeProvider": true,
             "completionProvider": {

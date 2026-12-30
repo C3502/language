@@ -6,10 +6,12 @@ pub unsafe extern "C" fn tsp_timers_builtin(
     n: u32,
     a: *const VmValue,
 ) -> VmValue {
-    async_rt::timers_builtin(&cstr(nm), vals(a, n))
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::timers_builtin(&cstr(nm), vals(a, n))
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn tsp_step_timer_jobs() -> bool {
-    async_rt::try_step_timer_jobs()
+    c_abi_guard(false, async_rt::try_step_timer_jobs)
 }

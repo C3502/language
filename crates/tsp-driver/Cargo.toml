@@ -17,6 +17,7 @@ tsp-ir = { workspace = true }
 tsp-macro = { workspace = true }
 tsp-backend-js = { workspace = true }
 tsp-backend-c = { workspace = true }
+tsp-backend-dtsp = { workspace = true }
 
 [lints]
 workspace = true

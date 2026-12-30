@@ -134,12 +134,12 @@ fn hello_showcase_lsp_latency() {
                 .is_some_and(|severity| severity == 4)
                 && diagnostic["code"] == "inactive-code"
         }),
-        "expected only inactive-code hints for hello.tsp: {diagnostics:?}"
+        "expected only inactive-code hints for showcase.tsp: {diagnostics:?}"
     );
     assert_eq!(
         diagnostics.len(),
         2,
-        "expected two inactive-code hints for hello.tsp: {diagnostics:?}"
+        "expected two inactive-code hints for showcase.tsp: {diagnostics:?}"
     );
     assert_budget("[hello] didOpen", did_open_ms, 2_000.0);
 

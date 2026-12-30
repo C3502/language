@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub use super::error::EvalError;
 use std::rc::Rc;
@@ -110,6 +110,8 @@ impl RuntimeObject {
 /// the handle, so mutating operations such as `push` and `pop` are visible
 /// through every alias.
 pub type RuntimeArray = Rc<RefCell<Vec<RuntimeValue>>>;
+/// Shared mutable cell used for by-reference captures of mutable locals.
+pub type RuntimeCell = Rc<RefCell<RuntimeValue>>;
 
 /// Value produced by evaluating Core IR.
 #[derive(Clone, Debug)]
@@ -128,6 +130,8 @@ pub enum RuntimeValue {
     Undefined,
     /// Sentinel for a binding that has been declared but not assigned yet.
     Uninitialized,
+    /// Internal shared cell for a mutable lexical capture.
+    Cell(RuntimeCell),
     /// Ordered array value with reference semantics.
     Array(RuntimeArray),
     /// Fixed tuple value with reference semantics.
@@ -356,6 +360,7 @@ impl RuntimeValue {
             Self::Null => "Null",
             Self::Undefined => "Undefined",
             Self::Uninitialized => "Uninitialized",
+            Self::Cell(_) => "Cell",
             Self::Array(_) => "Array",
             Self::Tuple(_) => "Tuple",
             Self::Enum { .. } => "Enum",
@@ -368,6 +373,91 @@ impl RuntimeValue {
 
     /// Converts a value to its display string form.
     pub fn stringify(&self) -> String {
+        let mut visited = HashSet::new();
+        self.stringify_with_visited(&mut visited)
+    }
+
+    /// Stringifies with an allocation budget and recursion-depth guard.
+    pub fn stringify_checked(
+        &self,
+        max_bytes: usize,
+        max_depth: usize,
+    ) -> Result<String, EvalError> {
+        let mut output = String::new();
+        let mut visited = HashSet::new();
+        self.write_string_checked(&mut output, &mut visited, max_bytes, max_depth, 0)?;
+        Ok(output)
+    }
+
+    fn write_string_checked(
+        &self,
+        output: &mut String,
+        visited: &mut HashSet<usize>,
+        max_bytes: usize,
+        max_depth: usize,
+        depth: usize,
+    ) -> Result<(), EvalError> {
+        let append = |output: &mut String, text: &str| -> Result<(), EvalError> {
+            let len = output
+                .len()
+                .checked_add(text.len())
+                .ok_or_else(|| EvalError::Trap("string length overflow".into()))?;
+            if len > max_bytes {
+                return Err(EvalError::Trap(format!(
+                    "string length {len} exceeds the {max_bytes}-byte limit"
+                )));
+            }
+            output.push_str(text);
+            Ok(())
+        };
+        if depth > max_depth {
+            return Err(EvalError::Trap(
+                "stringification depth limit exceeded".into(),
+            ));
+        }
+        match self {
+            Self::Int(value) => append(output, &value.to_string()),
+            Self::Float(value) => append(output, &format_float(*value)),
+            Self::String(value) => append(output, value),
+            Self::Bool(value) => append(output, &value.to_string()),
+            Self::Null => append(output, "null"),
+            Self::Undefined => append(output, "undefined"),
+            Self::Uninitialized => append(output, "<uninitialized>"),
+            Self::Cell(cell) => {
+                cell.borrow()
+                    .write_string_checked(output, visited, max_bytes, max_depth, depth + 1)
+            }
+            Self::Array(values) | Self::Tuple(values) => {
+                let address = Rc::as_ptr(values) as usize;
+                if !visited.insert(address) {
+                    return append(output, "[Circular]");
+                }
+                append(output, "[")?;
+                for (index, value) in values.borrow().iter().enumerate() {
+                    if index != 0 {
+                        append(output, ",")?;
+                    }
+                    value.write_string_checked(output, visited, max_bytes, max_depth, depth + 1)?;
+                }
+                visited.remove(&address);
+                append(output, "]")
+            }
+            Self::Enum { .. } => append(output, "[enum]"),
+            Self::Object(object) => {
+                let text = if let Some(name) = self.builtin_name() {
+                    format!("[builtin {name}]")
+                } else {
+                    format!("[object {:?}]", object.borrow().class)
+                };
+                append(output, &text)
+            }
+            Self::Closure { .. } | Self::BoundMethod { .. } => append(output, "[closure]"),
+            Self::PromiseResolved(_) => append(output, "[Promise resolved]"),
+            Self::PromiseRejected(_) => append(output, "[Promise rejected]"),
+        }
+    }
+
+    fn stringify_with_visited(&self, visited: &mut HashSet<usize>) -> String {
         match self {
             Self::Int(value) => value.to_string(),
             Self::Float(value) => format_float(*value),
@@ -376,13 +466,19 @@ impl RuntimeValue {
             Self::Null => "null".to_string(),
             Self::Undefined => "undefined".to_string(),
             Self::Uninitialized => "<uninitialized>".to_string(),
+            Self::Cell(cell) => cell.borrow().stringify_with_visited(visited),
             Self::Array(values) | Self::Tuple(values) => {
+                let address = Rc::as_ptr(values) as usize;
+                if !visited.insert(address) {
+                    return "[Circular]".to_string();
+                }
                 let items = values
                     .borrow()
                     .iter()
-                    .map(|value| value.stringify())
+                    .map(|value| value.stringify_with_visited(visited))
                     .collect::<Vec<_>>()
                     .join(",");
+                visited.remove(&address);
                 format!("[{items}]")
             }
             Self::Enum { .. } => "[enum]".to_string(),
@@ -416,6 +512,7 @@ impl RuntimeValue {
             (Self::String(a), Self::String(b)) => a == b,
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Null, Self::Null) | (Self::Undefined, Self::Undefined) => true,
+            (Self::Cell(a), Self::Cell(b)) => Rc::ptr_eq(a, b),
             (Self::Array(a), Self::Array(b)) | (Self::Tuple(a), Self::Tuple(b)) => {
                 // Arrays and tuples are reference types; equality is identity.
                 Rc::ptr_eq(a, b)
@@ -466,6 +563,15 @@ impl RuntimeValue {
             (Self::PromiseResolved(a), Self::PromiseResolved(b))
             | (Self::PromiseRejected(a), Self::PromiseRejected(b)) => a.equals(b),
             _ => false,
+        }
+    }
+
+    /// ECMAScript SameValueZero equality used by `includes`.
+    pub fn same_value_zero(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Float(a), Self::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+            (Self::Int(a), Self::Float(b)) | (Self::Float(b), Self::Int(a)) => (*a as f64) == *b,
+            _ => self.equals(other),
         }
     }
 

@@ -121,6 +121,16 @@ fn build_response<'a>(
         }
     }
     if signatures.is_empty() {
+        if let Some(call) = lookup.index.call_at(context.callee_offset) {
+            if matches!(&call.call.kind, ExprKind::Call { .. }) {
+                if let Some(class_symbol) = model.symbol_at(lookup.source_id, context.callee_offset)
+                {
+                    signatures = signatures_for_constructor(model, lookup.cache, class_symbol);
+                }
+            }
+        }
+    }
+    if signatures.is_empty() {
         if let Some(member) = members::resolve_member_summary(
             model,
             lookup.index,
@@ -130,6 +140,15 @@ fn build_response<'a>(
             if member.kind == tsp_sema::MemberKind::EnumMember {
                 signatures = signatures_for_member_summary(model, &member);
             }
+        }
+    }
+    // Error recovery may omit an incomplete call from the syntax index while
+    // still retaining the callee's reference span in the semantic model.
+    // Resolve that span directly so `foo(1, |` works at EOF and before a
+    // closing block brace.
+    if signatures.is_empty() {
+        if let Some(symbol) = model.symbol_at(lookup.source_id, context.callee_offset) {
+            signatures = signatures_for_symbol(model, lookup.cache, symbol);
         }
     }
     if signatures.is_empty() {

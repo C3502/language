@@ -112,6 +112,9 @@ pub(super) fn format_stmts(out: &mut String, stmts: &[CoreStmt], indent: usize) 
                     .unwrap_or_default();
                 let _ = writeln!(out, "{pad}return{value}");
             }
+            CoreStmt::Throw(value) => {
+                let _ = writeln!(out, "{pad}throw {}", format_expr(value));
+            }
             CoreStmt::Trap { message, .. } => {
                 let _ = writeln!(out, "{pad}trap {message:?}");
             }

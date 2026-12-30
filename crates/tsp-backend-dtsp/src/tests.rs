@@ -1,0 +1,995 @@
+#[cfg(test)]
+#[allow(clippy::module_inception)]
+mod tests {
+    use crate::paths::relative_posix_path;
+    use crate::{emit_declaration_file, emit_declaration_graph};
+    use std::path::Path;
+    use tsp_diagnostics::SourceId;
+    use tsp_sema::{MemoryFs, SemanticModel};
+
+    #[test]
+    fn relative_paths_are_posix_and_always_relative() {
+        assert_eq!(
+            relative_posix_path("/app/dist", "/app/src/index.tsp").unwrap(),
+            "../src/index.tsp"
+        );
+        assert_eq!(
+            relative_posix_path("/app/dist", "/app/dist/index.tsp").unwrap(),
+            "./index.tsp"
+        );
+        assert_eq!(
+            relative_posix_path("/app/a/b", "/app/a/b/c/index.tsp").unwrap(),
+            "./c/index.tsp"
+        );
+        assert!(relative_posix_path("/app", "src/index.tsp").is_err());
+    }
+
+    #[test]
+    fn emits_parseable_contract_with_resolvable_implementation_links() {
+        let source = r#"
+import type { Node } from "std/ast"
+
+export interface Counter {
+  readonly value: Int
+  doubled(): Int { return 0 }
+}
+
+export function add(a: Int, b: Int): Int { return a + b }
+export function add(a: String, b: String): String { return a + b }
+export function add(a: Float, b: Float): Float { return a + b }
+
+export class Box {
+  public value: Int
+  private scale: Int = 1
+  constructor(value: Int) { this.value = value }
+  get doubled(): Int { return this.value * 2 }
+  set doubled(value: Int) { this.value = value / 2 }
+  method(): Int { return this.value }
+  static create(value: Int): Box { return new Box(value) }
+}
+
+export enum Color {
+  Red = 1,
+  Green = 2
+}
+
+export const answer = 42
+export let mutable = "value"
+export type Pair<T> = [T, T]
+export default function scale(value: Int): Int { return value * 2 }
+export macro emit(value: Int): Node {
+  return quote { function generated(): Int { return ${value} } }
+}
+"#;
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/index.tsp", source);
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "source must be valid: {:#?}",
+            source_model.diagnostics()
+        );
+
+        let generated = emit_declaration_file(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+
+        assert!(
+            generated.starts_with("import { Implementation } from \"std\";\n"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("@Implementation(\"../src/index.tsp\")"),
+            "{generated}"
+        );
+        assert!(generated.contains("export function add("), "{generated}");
+        assert!(
+            generated.contains("export type Pair<T> = [T, T];"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("export const answer: 42;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("export let mutable: String;"),
+            "{generated}"
+        );
+        assert!(!generated.contains("return a + b"), "{generated}");
+        assert!(!generated.contains("this.value * 2"), "{generated}");
+        assert!(!generated.contains("= 42"), "{generated}");
+
+        let parsed = tsp_syntax::parse_declaration(SourceId(0), &generated);
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "generated declaration must parse cleanly: {:#?}\n{generated}",
+            parsed.diagnostics
+        );
+
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must load cleanly: {:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+        assert_eq!(
+            declaration_model.implementation_links().len(),
+            9,
+            "links: {:#?}\n{generated}",
+            declaration_model.implementation_links()
+        );
+        assert!(declaration_model.implementation_links().iter().all(|link| {
+            link.target_module
+                == declaration_model
+                    .modules()
+                    .module_by_path("/app/src/index.tsp")
+                    .unwrap()
+                    .id
+                && link.decl_module
+                    == declaration_model
+                        .modules()
+                        .module_by_path("/app/dist/index.d.tsp")
+                        .unwrap()
+                        .id
+        }));
+    }
+
+    fn emit_and_load(source: &str) -> (String, SemanticModel, MemoryFs) {
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/dep.tsp", "export type Dep = Int;");
+        fs.add("/app/src/index.tsp", source);
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "source must be valid: {:#?}",
+            source_model.diagnostics()
+        );
+        let generated = emit_declaration_file(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        let parsed = tsp_syntax::parse_declaration(SourceId(0), &generated);
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "generated declaration must parse cleanly: {:#?}\n{generated}",
+            parsed.diagnostics
+        );
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must load cleanly: {:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+        (generated, declaration_model, fs)
+    }
+
+    #[test]
+    fn emits_all_export_forms_without_runtime_implementation() {
+        let source = r#"
+import type { Node } from "std/ast"
+import type { Dep } from "./dep.tsp"
+
+type Local = String
+
+export interface Greeter {
+  readonly name: String
+  greet(name: String): String { return name }
+  get label(): String { return "x" }
+  set label(value: String) { }
+}
+
+export class Box<T extends Object> implements Greeter {
+  public name: String
+  protected value: T
+  private scale: Int = 1
+  static readonly kind: String = "box"
+  constructor(value: T, name: String) {
+    this.value = value
+    this.name = name
+  }
+  greet(name: String): String { return name }
+  get label(): String { return this.name }
+  set label(value: String) { this.name = value }
+  get current(): T { return this.value }
+  set current(value: T) { this.value = value }
+  static create<T extends Object>(value: T): Box<T> { return new Box(value, "box") }
+}
+
+export enum Color {
+  Red = 1,
+  Green = 2
+}
+
+export enum Shape {
+  Circle(radius: Int),
+  Rect(width: Int, height: Int)
+}
+
+export type Pair<T> = [T, T]
+export type Small: Int { return 42; }
+export const inferred = 42
+export let mutable: String = "x"
+export const fromDep: Dep = 1
+export function readLocal(value: Local): Local { return value }
+
+function hidden(value: Int): Int { return value + 1 }
+export { hidden as renamed }
+
+export namespace Tools {
+  export function double(value: Int): Int { return value * 2 }
+  export const BASE: Int = 11
+  export enum Mode { On, Off }
+  export class Nested {
+    constructor(value: Int) { this.value = value }
+    value: Int
+    read(): Int { return this.value }
+  }
+}
+
+export annotation Tag {
+  constructor(value: String) { }
+}
+
+export macro emit(value: Int): Node {
+  return quote { function generated(): Int { return ${value} } }
+}
+
+export default function scale(value: Int): Int { return value * 3 }
+"#;
+        let (generated, model, _) = emit_and_load(source);
+
+        assert!(generated.starts_with("import { Implementation } from \"std\";\n"));
+        assert!(generated.contains("@Implementation(\"../src/index.tsp\")"));
+        assert!(generated.contains("from \"../src/dep.tsp\""));
+        assert!(generated.contains("from \"std/ast\""));
+        assert!(generated.contains("default greet(name: String): String;"));
+        assert!(generated.contains("default get label(): String;"));
+        assert!(generated.contains("default set label(value: String);"));
+        assert!(generated.contains("static create<T extends Object>"));
+        assert!(generated.contains("protected value: T;"));
+        assert!(generated.contains("private scale: Int;"));
+        assert!(generated.contains("export enum Shape"));
+        assert!(generated.contains("Circle(radius: Int)"));
+        assert!(generated.contains("export type Pair<T> = [T, T];"));
+        assert!(generated.contains("export type Small: Int {"));
+        assert!(generated.contains("return 42;"));
+        assert!(generated.contains("export const inferred: 42;"));
+        assert!(generated.contains("export let mutable: String;"));
+        assert!(generated.contains("export function readLocal(value: Local): Local;"));
+        assert!(generated.contains("type Local = String;"));
+        assert!(generated.contains("export { hidden as renamed };"));
+        assert!(generated.contains("export namespace Tools"));
+        assert!(generated.contains("export annotation Tag"));
+        assert!(generated.contains("export macro emit(value: Int): Node;"));
+        assert!(generated.contains("export default function scale(value: Int): Int;"));
+        assert!(!generated.contains("value * 2"));
+        assert!(!generated.contains("value * 3"));
+        assert!(!generated.contains("this.value = value"));
+        assert!(!generated.contains("return value + 1"));
+
+        let links = model.implementation_links();
+        assert!(!links.is_empty(), "{generated}");
+        assert!(links.iter().all(|link| {
+            let module = model.modules().module(link.target_module);
+            module.path == "/app/src/index.tsp"
+        }));
+        let names: std::collections::BTreeSet<_> = links
+            .iter()
+            .map(|link| model.symbols().symbol(link.target_symbol).name.as_str())
+            .collect();
+        for expected in [
+            "Box",
+            "Color",
+            "Shape",
+            "inferred",
+            "mutable",
+            "fromDep",
+            "readLocal",
+            "hidden",
+            "Tools",
+            "emit",
+            "scale",
+        ] {
+            assert!(
+                names.contains(expected),
+                "missing link for {expected}: {links:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_local_exports_and_reexports_without_duplicate_links() {
+        let dep = r#"
+export function helper(value: Int): Int { return value + 1 }
+export const VALUE: Int = 7
+"#;
+        let source = r#"
+import { helper, VALUE } from "./dep.tsp"
+
+const localSecret: Int = 12
+function localScale(value: Int): Int { return value * 2 }
+
+export { localSecret, helper as depHelper, VALUE }
+export { helper as forwardedHelper } from "./dep.tsp"
+export * from "./dep.tsp"
+export default localScale
+"#;
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/dep.tsp", dep);
+        fs.add("/app/src/index.tsp", source);
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "source must be valid: {:#?}",
+            source_model.diagnostics()
+        );
+        let generated = emit_declaration_file(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        let parsed = tsp_syntax::parse_declaration(SourceId(0), &generated);
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "generated declaration must parse cleanly: {:#?}\n{generated}",
+            parsed.diagnostics
+        );
+        assert!(generated.contains("from \"../src/dep.tsp\""), "{generated}");
+        assert!(
+            generated.contains("export { localSecret, helper as depHelper, VALUE };"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("export default localScale;"),
+            "{generated}"
+        );
+        assert_eq!(
+            generated
+                .matches("@Implementation(\"../src/index.tsp\", \"default\")")
+                .count(),
+            0,
+            "default local aliases must reuse the local declaration link: {generated}"
+        );
+        assert_eq!(
+            generated
+                .matches("@Implementation(\"../src/index.tsp\", \"localScale\")")
+                .count(),
+            0,
+            "default local aliases must reuse the local declaration link: {generated}"
+        );
+        assert_eq!(
+            generated
+                .matches("@Implementation(\"../src/index.tsp\")\nfunction localScale")
+                .count(),
+            1,
+            "{generated}"
+        );
+
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must load cleanly: {:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+        assert!(
+            declaration_model
+                .implementation_links()
+                .iter()
+                .all(
+                    |link| declaration_model.modules().module(link.target_module).path
+                        == "/app/src/index.tsp"
+                ),
+            "local export links must target the implementation module"
+        );
+    }
+
+    #[test]
+    fn preserves_jsdoc_comments_for_module_and_nested_declarations() {
+        let source = r#"/**
+ * Module documentation.
+ *
+ * This block is detached from the first declaration.
+ * @example `import "./index.tsp"`
+ */
+
+import { Repeatable } from "std"
+
+/**
+ * Adds integers.
+ * @param a left operand
+ * @param b right operand
+ * @returns sum
+ */
+export function add(a: Int, b: Int): Int { return a + b }
+
+/**
+ * Adds strings.
+ * @param a left operand
+ * @param b right operand
+ * @returns concatenation
+ */
+export function add(a: String, b: String): String { return a + b }
+
+/**
+ * Box class.
+ */
+export class Box {
+  /**
+   * Stored value.
+   */
+  public value: Int
+
+  /** Single-line field. */
+  public single: Int
+
+  /**
+   * Creates a box.
+   * @param value initial value
+   */
+  constructor(value: Int) {
+    this.value = value
+    this.single = 0
+  }
+
+  /**
+   * Reads the value as an integer.
+   * @returns current value
+   */
+  read(): Int { return this.value }
+
+  /**
+   * Reads the value as a string.
+   * @param asString whether to stringify
+   * @returns string value
+   */
+  read(asString: Boolean): String { return "value" }
+
+  /**
+   * Doubled value getter.
+   */
+  get doubled(): Int { return this.value * 2 }
+
+  /**
+   * Doubled value setter.
+   * @param value new doubled value
+   */
+  set doubled(value: Int) { this.value = value / 2 }
+
+  /**
+   * A named method.
+   */
+  named(value: Int): Int { return value }
+}
+
+/**
+ * Service contract.
+ */
+export interface Service {
+  /**
+   * Service name.
+   */
+  readonly name: String
+
+  /**
+   * Default method.
+   * @returns service name
+   */
+  describe(): String { return this.name }
+
+  /**
+   * Label getter.
+   */
+  get label(): String { return this.name }
+
+  /**
+   * Label setter.
+   * @param value new label
+   */
+  set label(value: String) { }
+}
+
+/**
+ * Color choices.
+ */
+export enum Color {
+  /**
+   * Red.
+   */
+  Red = 1,
+  /**
+   * Green.
+   */
+  Green = 2
+}
+
+/**
+ * Shape variants.
+ */
+export enum Shape {
+  /**
+   * Circle.
+   * @param radius circle radius
+   */
+  Circle(radius: Int),
+  /**
+   * Rectangle.
+   * @param width rectangle width
+   * @param height rectangle height
+   */
+  Rect(width: Int, height: Int)
+}
+
+/**
+ * Constant answer.
+ */
+export const answer = 42
+
+/**
+ * Mutable value.
+ */
+export let mutable = "value"
+
+/**
+ * Pair alias.
+ */
+export type Pair<T> = [T, T]
+
+/**
+ * Small computation.
+ */
+export type Small: Int { return 42; }
+
+/**
+ * Utility namespace.
+ */
+export namespace Tools {
+  /**
+   * Double helper.
+   */
+  export function double(value: Int): Int { return value * 2 }
+
+  /**
+   * Base constant.
+   */
+  export const BASE: Int = 11
+
+  /**
+   * Mutable namespace value.
+   */
+  export let current: Int = 1
+
+  /**
+   * Pair alias in namespace.
+   */
+  export type NamespacePair = [Int, Int]
+
+  /**
+   * Mode enum.
+   */
+  export enum Mode {
+    /**
+     * On mode.
+     */
+    On,
+    /**
+     * Off mode.
+     */
+    Off
+  }
+
+  /**
+   * Nested class.
+   */
+  export class Nested {
+    /**
+     * Nested constructor.
+     */
+    constructor(value: Int) { this.value = value }
+
+    /**
+     * Nested value.
+     */
+    value: Int
+
+    /**
+     * Read nested value.
+     */
+    read(): Int { return this.value }
+  }
+
+  /**
+   * Nested interface.
+   */
+  export interface Named {
+    /**
+     * Interface field.
+     */
+    name: String
+  }
+
+  /**
+   * Nested namespace.
+   */
+  export namespace Inner {
+    /**
+     * Inner function.
+     */
+    export function one(): Int { return 1 }
+  }
+
+  /**
+   * Nested annotation.
+   */
+  export annotation InnerTag {
+    /**
+     * Nested annotation constructor.
+     */
+    constructor(value: String) {}
+  }
+
+  /**
+   * Nested macro.
+   */
+  export macro passthrough(value: Int): Int { return value }
+}
+
+/**
+ * Tag declaration.
+ */
+export annotation Tag {
+  /**
+   * Creates a tag.
+   * @param value tag value
+   */
+  constructor(value: String) {}
+}
+
+/**
+ * Repeatable tag.
+ */
+@Repeatable
+export annotation RepeatableTag {}
+
+/**
+ * Annotated function.
+ * @returns always seven
+ */
+@Tag("demo")
+export function annotated(): Int { return 7 }
+
+/**
+ * Multiline annotation.
+ * @returns always one
+ */
+@Tag(
+  "multi"
+)
+export function multilineAnnotated(): Int { return 1 }
+
+/**
+ * Emits a value.
+ * @param value input value
+ * @returns the same value
+ */
+export macro emit(value: Int): Int { return value }
+
+/**
+ * Default scale.
+ * @param value input value
+ * @returns scaled value
+ */
+export default function scale(value: Int): Int { return value * 2 }
+
+// line comment marker: should not be copied
+/* block comment marker: should not be copied */
+/**/
+export function noDocs(): Int { return 0 }
+"#;
+        let (generated, model, _) = emit_and_load(source);
+
+        let module_pos = generated
+            .find("Module documentation.")
+            .expect("module documentation must be emitted");
+        let import_pos = generated
+            .find("import { Implementation } from \"std\";")
+            .expect("implementation import must be emitted");
+        assert!(module_pos < import_pos, "{generated}");
+        assert_eq!(generated.matches("Module documentation.").count(), 1);
+        assert!(
+            generated.starts_with("/**\n * Module documentation."),
+            "{generated}"
+        );
+
+        assert!(
+            generated.contains(
+                "/**\n * Adds integers.\n * @param a left operand\n * @param b right operand\n * @returns sum\n */\n@Implementation(\"../src/index.tsp\")\nexport function add(a: Int, b: Int): Int;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "/**\n * Adds strings.\n * @param a left operand\n * @param b right operand\n * @returns concatenation\n */\n@Implementation(\"../src/index.tsp\")\nexport function add(a: String, b: String): String;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("  /**\n   * Stored value.\n   */\n  public value: Int;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("  /** Single-line field. */\n  public single: Int;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "  /**\n   * Creates a box.\n   * @param value initial value\n   */\n  constructor(value: Int);"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "  /**\n   * Reads the value as a string.\n   * @param asString whether to stringify\n   * @returns string value\n   */\n  read(asString: Boolean): String;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("  /**\n   * Doubled value getter.\n   */\n  get doubled(): Int;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "  /**\n   * Doubled value setter.\n   * @param value new doubled value\n   */\n  set doubled(value: Int);"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "  /**\n   * Default method.\n   * @returns service name\n   */\n  default describe(): String;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("  /**\n   * Red.\n   */\n  Red = 1,"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "  /**\n   * Circle.\n   * @param radius circle radius\n   */\n  Circle(radius: Int),"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "/**\n * Constant answer.\n */\n@Implementation(\"../src/index.tsp\")\nexport const answer: 42;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "/**\n * Mutable value.\n */\n@Implementation(\"../src/index.tsp\")\nexport let mutable: String;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "  /**\n   * Double helper.\n   */\n  export function double(value: Int): Int;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "  /**\n   * Mode enum.\n   */\n  export enum Mode {\n    /**\n     * On mode.\n     */\n    On,\n    /**\n     * Off mode.\n     */\n    Off\n  }"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "  /**\n   * Nested namespace.\n   */\n  export namespace Inner {\n    /**\n     * Inner function.\n     */\n    export function one(): Int;\n  }"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "  /**\n   * Nested annotation.\n   */\n  export annotation InnerTag {\n    /**\n     * Nested annotation constructor.\n     */\n    constructor(value: String);\n  }"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "/**\n * Tag declaration.\n */\nexport annotation Tag {\n  /**\n   * Creates a tag.\n   * @param value tag value\n   */\n  constructor(value: String);\n}"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "/**\n * Annotated function.\n * @returns always seven\n */\n@Tag(\"demo\")\n@Implementation(\"../src/index.tsp\")\nexport function annotated(): Int;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "/**\n * Multiline annotation.\n * @returns always one\n */\n@Tag(\"multi\")\n@Implementation(\"../src/index.tsp\")\nexport function multilineAnnotated(): Int;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "/**\n * Emits a value.\n * @param value input value\n * @returns the same value\n */\n@Implementation(\"../src/index.tsp\")\nexport macro emit(value: Int): Int;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "/**\n * Default scale.\n * @param value input value\n * @returns scaled value\n */\n@Implementation(\"../src/index.tsp\")\nexport default function scale(value: Int): Int;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated
+                .contains("@Implementation(\"../src/index.tsp\")\nexport function noDocs(): Int;"),
+            "{generated}"
+        );
+        assert!(!generated.contains("line comment marker"), "{generated}");
+        assert!(!generated.contains("block comment marker"), "{generated}");
+        assert!(!generated.contains("/**/"), "{generated}");
+
+        let links = model.implementation_links();
+        assert!(!links.is_empty(), "{generated}");
+        let target_module = model
+            .modules()
+            .module_by_path("/app/src/index.tsp")
+            .unwrap()
+            .id;
+        let declaration_module = model
+            .modules()
+            .module_by_path("/app/dist/index.d.tsp")
+            .unwrap()
+            .id;
+        assert!(
+            links.iter().all(|link| {
+                link.target_module == target_module && link.decl_module == declaration_module
+            }),
+            "all implementation links must target the implementation module: {links:#?}"
+        );
+    }
+    #[test]
+    fn mirrors_package_modules_and_rewrites_reexports_without_leaking_sources() {
+        use tsp_sema::{CompilationTarget, LinkMode};
+
+        let format_source = r#"
+export function format(value: Int): String { return "value" }
+"#;
+        let helper_source = r#"
+export class Helper {
+  value: Int
+  constructor(value: Int) { this.value = value }
+  read(): Int { return this.value }
+}
+"#;
+        let index_source = r#"
+export * from "./format"
+export { Helper } from "./utils/helper"
+"#;
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/index.tsp", index_source);
+        fs.add("/app/src/format.tsp", format_source);
+        fs.add("/app/src/utils/helper.tsp", helper_source);
+
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "source must be valid: {:#?}",
+            source_model.diagnostics()
+        );
+        let files = emit_declaration_graph(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration graph");
+
+        let output_paths: Vec<_> = files.iter().map(|file| file.output_path.clone()).collect();
+        assert_eq!(
+            output_paths,
+            vec![
+                Path::new("/app/dist/index.d.tsp").to_path_buf(),
+                Path::new("/app/dist/format.d.tsp").to_path_buf(),
+                Path::new("/app/dist/utils/helper.d.tsp").to_path_buf(),
+            ]
+        );
+
+        let index = &files[0].content;
+        assert!(index.contains("from \"./format.d.tsp\""), "{index}");
+        assert!(index.contains("from \"./utils/helper.d.tsp\""), "{index}");
+        assert!(!index.contains("../src/"), "{index}");
+
+        let format = &files[1].content;
+        assert!(
+            format.contains("@Implementation(\"../src/format.tsp\")"),
+            "{format}"
+        );
+        let helper = &files[2].content;
+        assert!(
+            helper.contains("@Implementation(\"../../src/utils/helper.tsp\")"),
+            "{helper}"
+        );
+
+        for file in &files {
+            fs.add(
+                file.output_path
+                    .to_str()
+                    .expect("test output path is UTF-8"),
+                &file.content,
+            );
+        }
+
+        let contract = SemanticModel::analyze_project_with_options(
+            "/app/dist/index.d.tsp",
+            &fs,
+            CompilationTarget::host(),
+            LinkMode::ContractOnly,
+        );
+        assert!(
+            !contract.has_errors(),
+            "contract-only model must load cleanly: {:#?}\n{}",
+            contract.diagnostics(),
+            files
+                .iter()
+                .map(|file| format!("{}\n{}", file.output_path.display(), file.content))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(
+            contract
+                .modules()
+                .iter()
+                .all(|module| !module.path.starts_with("/app/src/")),
+            "contract-only mode must not load implementation modules"
+        );
+
+        let full = SemanticModel::analyze_project_with_options(
+            "/app/dist/index.d.tsp",
+            &fs,
+            CompilationTarget::host(),
+            LinkMode::FullImplementation,
+        );
+        assert!(
+            !full.has_errors(),
+            "full implementation model must load cleanly: {:#?}\n{}",
+            full.diagnostics(),
+            files
+                .iter()
+                .map(|file| format!("{}\n{}", file.output_path.display(), file.content))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let links = full.implementation_links();
+        assert!(!links.is_empty());
+        let mut targets: Vec<_> = links
+            .iter()
+            .map(|link| full.modules().module(link.target_module).path.clone())
+            .collect();
+        targets.sort();
+        targets.dedup();
+        assert_eq!(
+            targets,
+            vec![
+                "/app/src/format.tsp".to_owned(),
+                "/app/src/utils/helper.tsp".to_owned(),
+            ]
+        );
+        assert!(links.iter().all(|link| {
+            let module = full.modules().module(link.target_module);
+            !module.is_declaration_file && module.path.starts_with("/app/src/")
+        }));
+    }
+}

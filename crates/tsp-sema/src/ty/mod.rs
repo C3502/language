@@ -148,6 +148,16 @@ impl TypeWorld {
         TypeLowerer::new(analysis, self).lower_type_blocks();
     }
 
+    /// Lowers the value type of a symbol that was not visited by the body
+    /// checker, such as a declaration-file namespace member.
+    pub(crate) fn lower_symbol_value_type(
+        &mut self,
+        analysis: &NameAnalysis,
+        symbol: crate::symbol::SymbolId,
+    ) -> Option<TypeId> {
+        TypeLowerer::new(analysis, self).symbol_value_type(symbol)
+    }
+
     /// Runs the deferred `: Bound` checks recorded by type block instances.
     ///
     /// [`build_type_world`] calls this once after the nominal registry is
