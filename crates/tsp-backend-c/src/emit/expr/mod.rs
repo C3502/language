@@ -159,9 +159,14 @@ impl CEmitter<'_> {
                 self.emit_pending_jump();
             }
             CoreExprKind::Await(value) => {
-                self.emit_expr(value, dest);
-                self.line(&format!("slots[{dest}] = tsp_await(slots[{dest}]);"));
-                self.emit_pending_jump();
+                if self.current_is_async_sm {
+                    self.emit_expr(value, dest);
+                    self.emit_await_slot(dest);
+                } else {
+                    self.emit_expr(value, dest);
+                    self.line(&format!("slots[{dest}] = tsp_await(slots[{dest}]);"));
+                    self.emit_pending_jump();
+                }
             }
             CoreExprKind::Yield { delegate, value } => {
                 self.emit_yield(*delegate, value.as_deref(), dest);

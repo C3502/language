@@ -47,6 +47,10 @@ impl CEmitter<'_> {
             self.line("generator->state = -1;");
             self.line("*done = true;");
             self.line("return tsp_undefined();");
+        } else if self.current_is_async_sm {
+            self.line("async_frame->state = -1;");
+            self.line("*suspended = false;");
+            self.line("return tsp_undefined();");
         } else if self.current_is_async {
             self.line("tsp_return_value = tsp_async_return(tsp_undefined());");
             self.line("tsp_gc_pop_roots(&root_frame);");
@@ -112,6 +116,10 @@ impl CEmitter<'_> {
                 self.line("generator->state = -1;");
                 self.line("*done = true;");
                 self.line(&format!("return slots[{temp}];"));
+            } else if self.current_is_async_sm {
+                self.line("async_frame->state = -1;");
+                self.line("*suspended = false;");
+                self.line(&format!("return slots[{temp}];"));
             } else {
                 if self.current_is_async {
                     self.line(&format!(
@@ -126,6 +134,10 @@ impl CEmitter<'_> {
         } else if self.current_is_generator {
             self.line("generator->state = -1;");
             self.line("*done = true;");
+            self.line("return tsp_undefined();");
+        } else if self.current_is_async_sm {
+            self.line("async_frame->state = -1;");
+            self.line("*suspended = false;");
             self.line("return tsp_undefined();");
         } else if self.current_is_async {
             self.line("tsp_return_value = tsp_async_return(tsp_undefined());");

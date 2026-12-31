@@ -1143,6 +1143,174 @@ main()
 }
 
 #[test]
+fn concurrent_async_microtasks_interleave_in_js_order_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+
+async function worker(name: String): Promise<Int> {
+  let last = 0
+  for (let i: Int = 1; i <= 3; i = i + 1) {
+    await Promise.resolve(0)
+    Console.info(name + i.toString())
+    last = i
+  }
+  return last
+}
+
+async function main(): Promise<void> {
+  const a = worker("A")
+  const b = worker("B")
+  const values = await Promise.all<Promise<Int>, void>([a, b])
+  Console.info("done:" + values.join(","))
+}
+
+await main()
+"#,
+        "concurrent-async-microtasks",
+    );
+    assert_eq!(stdout, "A1\nB1\nA2\nB2\nA3\nB3\ndone:3,3\n");
+}
+
+#[test]
+fn concurrent_async_timers_complete_in_deadline_order_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Promise, Timer } from "std/async"
+
+async function sleeper(name: String, ms: Int): Promise<String> {
+  await Timer.sleep(ms)
+  Console.info(name)
+  return name
+}
+
+async function main(): Promise<void> {
+  const slow = sleeper("slow", 120)
+  const fast = sleeper("fast", 30)
+  const values = await Promise.all<Promise<String>, void>([slow, fast])
+  Console.info(values.join(","))
+}
+
+await main()
+"#,
+        "concurrent-async-timers",
+    );
+    assert_eq!(stdout, "fast\nslow\nslow,fast\n");
+}
+
+#[test]
+fn async_try_catch_finally_and_await_using_across_suspension_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise, Timer } from "std/async"
+import { type Disposable } from "std/types"
+
+class AsyncGuard implements Disposable<Promise<void>> {
+  public label: String
+
+  constructor(label: String) {
+    this.label = label
+  }
+
+  dispose(): Promise<void> {
+    const log: Promise.Handler<Int, void> = (_value: Int): void => {
+      Console.info("dispose " + this.label)
+    }
+    return Promise.resolve(0).then(log)
+  }
+}
+
+async function directReturn(): Promise<String | Promise<String, Error>, Error> {
+  try {
+    Console.info("direct:try")
+    return Promise.reject<String, Error>(Error("direct"))
+  } catch (e) {
+    Console.info("direct:caught:" + e.message)
+    return "caught"
+  } finally {
+    await Promise.resolve(0)
+    Console.info("direct:finally")
+  }
+}
+
+async function awaitedReturn(): Promise<String, Error> {
+  try {
+    return await Promise.reject<String, Error>(Error("awaited"))
+  } catch (e) {
+    Console.info("awaited:caught:" + e.message)
+    return "recovered"
+  } finally {
+    await Promise.resolve(0)
+    Console.info("awaited:finally")
+  }
+}
+
+async function errorAcrossFinallyAwait(): Promise<String, Error> {
+  try {
+    try {
+      const value = await Promise.reject<Int, Error>(Error("retained"))
+      Console.info(value.toString())
+    } finally {
+      await Timer.sleep(10)
+      Console.info("inner:finally")
+    }
+  } catch (e) {
+    Console.info("outer:caught:" + e.message)
+  }
+  return "ok"
+}
+
+async function withAsyncUsing(): Promise<String> {
+  await using first = new AsyncGuard("first")
+  await using second = new AsyncGuard("second")
+  await Promise.resolve(0)
+  Console.info("using:body")
+  return "resource"
+}
+
+async function withAsyncUsingFailure(): Promise<String, Error> {
+  await using guard = new AsyncGuard("failure")
+  await Promise.resolve(0)
+  const value = await Promise.reject<Int, Error>(Error("using-boom"))
+  return "never:" + value.toString()
+}
+
+async function main(): Promise<void, Error> {
+  try {
+    const value: String = (await directReturn()) as String
+    Console.info("direct:value:" + value)
+  } catch (e) {
+    Console.info("direct:outer:" + e.message)
+  }
+  Console.info("awaited:" + (await awaitedReturn()))
+  Console.info("retained:" + (await errorAcrossFinallyAwait()))
+  Console.info("using:" + (await withAsyncUsing()))
+  try {
+    Console.info(await withAsyncUsingFailure())
+  } catch (e) {
+    Console.info("using:caught:" + e.message)
+  }
+}
+
+await main()
+"#,
+        "async-try-await-using",
+    );
+    assert_eq!(
+        stdout,
+        "direct:try\ndirect:finally\ndirect:outer:direct\n\
+         awaited:caught:awaited\nawaited:finally\nawaited:recovered\n\
+         inner:finally\nouter:caught:retained\nretained:ok\n\
+         using:body\ndispose second\ndispose first\nusing:resource\n\
+         dispose failure\nusing:caught:using-boom\n"
+    );
+}
+
+#[test]
 fn unhandled_promise_rejection_parity() {
     let source = r#"
 import { Console } from "std/process"

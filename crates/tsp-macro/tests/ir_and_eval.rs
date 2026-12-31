@@ -1063,7 +1063,7 @@ class AsyncResource {
   }
 }
 
-function earlyIteratorExit(): Int {
+async function earlyIteratorExit(): Promise<Int> {
   const source = new Source();
   for await (const item of source) {
     if (item == 1) {
@@ -1073,7 +1073,7 @@ function earlyIteratorExit(): Int {
   return 1;
 }
 
-function earlyIteratorDisposeLog(): String {
+async function earlyIteratorDisposeLog(): Promise<String> {
   const source = new Source();
   for await (const item of source) {
     if (item == 1) {
@@ -1114,7 +1114,7 @@ async function forAwaitUsingSyncResource(): Promise<String> {
         evaluator
             .call_function_by_name("earlyIteratorExit", vec![])
             .expect("for await early exit"),
-        int(1)
+        RuntimeValue::PromiseResolved(Box::new(int(1)))
     );
     assert_eq!(
         evaluator.get_global("log").expect("log global"),
@@ -1125,7 +1125,7 @@ async function forAwaitUsingSyncResource(): Promise<String> {
         evaluator
             .call_function_by_name("earlyIteratorDisposeLog", vec![])
             .expect("second early exit"),
-        string("dd")
+        RuntimeValue::PromiseResolved(Box::new(string("dd")))
     );
     assert_eq!(
         evaluator

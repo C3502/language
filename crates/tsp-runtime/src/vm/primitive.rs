@@ -701,6 +701,7 @@ fn format_object(value: VmValue, output: &mut Vec<u8>) {
         HeapObject::Box(_) => output.extend_from_slice(b"[Box]"),
         HeapObject::Iterator(_) => output.extend_from_slice(b"[Iterator]"),
         HeapObject::Generator(_) => output.extend_from_slice(b"[Generator]"),
+        HeapObject::AsyncTask(_) => output.extend_from_slice(b"[AsyncTask]"),
         HeapObject::Promise(_) => output.extend_from_slice(b"[Promise]"),
         HeapObject::Map(map) => {
             let active = FormatActiveGuard::new(id);

@@ -28,6 +28,9 @@ pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> Stri
     if func.is_generator {
         return super::generator::emit_generator_function(emitter, func);
     }
+    if func.is_async {
+        return super::async_fn::emit_async_function(emitter, func);
+    }
     if let Some(code) = super::fast::emit_function(emitter, func) {
         return code;
     }
@@ -155,6 +158,15 @@ pub(crate) fn emit_class_static_initializer(
         .and_then(|plan| plan.static_initializer_facts.get(ordinal))
         .cloned()
         .unwrap_or_default();
+    if facts.contains_await {
+        return super::async_fn::emit_async_class_static_initializer(
+            emitter,
+            class,
+            ordinal,
+            initializer,
+            &facts,
+        );
+    }
     emitter.begin_function(
         facts.locals,
         facts.boxed_locals,
@@ -182,10 +194,13 @@ pub(crate) fn emit_class_static_initializer(
 
 pub(crate) fn emit_module_init(
     emitter: &mut CEmitter,
-    _module: &CoreModule,
+    module: &CoreModule,
     index: usize,
 ) -> String {
     let plan = emitter.plan.module(index).cloned().unwrap_or_default();
+    if plan.facts.contains_await {
+        return super::async_fn::emit_async_module_init(emitter, module, index);
+    }
     emitter.begin_function(
         plan.facts.locals,
         plan.facts.boxed_locals,
@@ -338,9 +353,19 @@ pub(crate) fn emit_main(emitter: &CEmitter) -> String {
         ));
     }
     for index in &emitter.plan.module_order {
-        out.push_str(&format!(
-            "  if (!tsp_error_pending()) {{\n    tsp_init_module_{index}(tsp_undefined(), tsp_undefined(), 0, NULL);\n  }}\n"
-        ));
+        let has_await = emitter
+            .plan
+            .module(*index)
+            .is_some_and(|module| module.facts.contains_await);
+        if has_await {
+            out.push_str(&format!(
+                "  if (!tsp_error_pending()) {{\n    TspValue tsp_module_result_{index} = tsp_init_module_{index}(tsp_undefined(), tsp_undefined(), 0, NULL);\n    if (!tsp_error_pending()) {{\n      (void)tsp_await(tsp_module_result_{index});\n    }}\n  }}\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "  if (!tsp_error_pending()) {{\n    tsp_init_module_{index}(tsp_undefined(), tsp_undefined(), 0, NULL);\n  }}\n"
+            ));
+        }
     }
     out.push_str("  return tsp_finish_program();\n}\n");
     out

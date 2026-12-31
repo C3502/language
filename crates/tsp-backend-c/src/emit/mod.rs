@@ -6,6 +6,7 @@
 //! unit is assembled as: runtime, forward declarations, metadata tables,
 //! function definitions, and `main`.
 
+mod async_fn;
 mod decl;
 mod expr;
 mod fast;
@@ -55,6 +56,7 @@ pub(crate) enum ControlFrame {
         in_catch: bool,
         saved_err_slot: usize,
         saved_err_flag: String,
+        saved_err_flag_slot: Option<usize>,
     },
 }
 
@@ -83,9 +85,11 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) current_class: Option<ClassId>,
     pub(crate) current_is_static: bool,
     pub(crate) current_is_async: bool,
+    pub(crate) current_is_async_sm: bool,
     pub(crate) current_is_generator: bool,
     pub(crate) finally_depth: usize,
     pub(crate) generator_states: usize,
+    pub(crate) async_states: usize,
     pub(crate) self_override: Option<String>,
     pub(crate) class_type_ids: HashMap<ClassId, u32>,
     pub(crate) enum_type_ids: HashMap<EnumId, u32>,
@@ -146,9 +150,11 @@ impl<'a> CEmitter<'a> {
             current_class: None,
             current_is_static: false,
             current_is_async: false,
+            current_is_async_sm: false,
             current_is_generator: false,
             finally_depth: 0,
             generator_states: 0,
+            async_states: 0,
             self_override: None,
             class_type_ids: HashMap::new(),
             enum_type_ids: HashMap::new(),
@@ -319,6 +325,8 @@ impl<'a> CEmitter<'a> {
     pub(crate) fn ctrl_var(&self) -> &'static str {
         if self.current_is_generator {
             "generator->ctrl"
+        } else if self.current_is_async_sm {
+            "async_frame->ctrl"
         } else {
             "tsp_ctrl"
         }
@@ -327,6 +335,8 @@ impl<'a> CEmitter<'a> {
     pub(crate) fn ctrl_loop_var(&self) -> &'static str {
         if self.current_is_generator {
             "generator->ctrl_loop"
+        } else if self.current_is_async_sm {
+            "async_frame->ctrl_loop"
         } else {
             "tsp_ctrl_loop"
         }
@@ -373,9 +383,11 @@ impl<'a> CEmitter<'a> {
         };
         self.current_is_static = matches!(role, FuncRole::StaticMethod(_));
         self.current_is_async = false;
+        self.current_is_async_sm = false;
         self.current_is_generator = false;
         self.finally_depth = 0;
         self.generator_states = 0;
+        self.async_states = 0;
     }
 
     pub(crate) fn finish_function(&mut self, name: &str) -> String {

@@ -1461,6 +1461,113 @@ main()
 }
 
 #[test]
+fn async_locals_survive_gc_while_suspended() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise, Timer } from "std/async"
+
+class Box {
+  public id: Int
+  public text: String
+
+  constructor(id: Int, text: String) {
+    this.id = id
+    this.text = text
+  }
+}
+
+async function survivor(): Promise<String> {
+  const text: String = "kept-" + "abc"
+  const numbers: Int[] = [1, 2, 3, 4, 5]
+  const box = new Box(7, "payload")
+  await Timer.sleep(40)
+  return text + ":" + numbers.join(",") + ":" + box.id.toString() + ":" + box.text
+}
+
+async function churn(): Promise<Int> {
+  let total = 0
+  for (let round: Int = 0; round < 8; round = round + 1) {
+    for (let i: Int = 0; i < 400; i = i + 1) {
+      const item = new Box(i, "temp-" + i.toString())
+      total = total + item.id
+    }
+    await Promise.resolve(0)
+  }
+  return total
+}
+
+async function main(): Promise<void> {
+  const kept = survivor()
+  const total = await churn()
+  Console.info("total:" + total.toString())
+  Console.info(await kept)
+}
+
+await main()
+"#;
+    let output = run_source(source, "async-gc-roots");
+    assert_success(&output);
+    assert_eq!(
+        output.stdout,
+        "total:638400\nkept-abc:1,2,3,4,5:7:payload\n"
+    );
+}
+
+#[test]
+fn top_level_await_runs_concurrent_tasks_and_orders_modules() {
+    let output = run_project(
+        &[
+            (
+                "dep.tsp",
+                r#"
+import { Console } from "std/process"
+import { Timer } from "std/async"
+
+Console.info("dep:start")
+await Timer.sleep(30)
+export const label: String = "dep-ready"
+Console.info("dep:done")
+"#,
+            ),
+            (
+                "main.tsp",
+                r#"
+import { Console } from "std/process"
+import { Promise, Timer } from "std/async"
+import { label } from "./dep"
+
+Console.info("main:" + label)
+
+async function first(): Promise<String> {
+  await Timer.sleep(40)
+  Console.info("first")
+  return "A"
+}
+
+async function second(): Promise<String> {
+  await Timer.sleep(10)
+  Console.info("second")
+  return "B"
+}
+
+const p1 = first()
+const p2 = second()
+const values = await Promise.all<Promise<String>, void>([p1, p2])
+Console.info("top:" + values.join(","))
+"#,
+            ),
+        ],
+        "main.tsp",
+        "top-level-await-modules",
+    );
+    assert_success(&output);
+    assert_eq!(
+        output.stdout,
+        "dep:start\ndep:done\nmain:dep-ready\nsecond\nfirst\ntop:A,B\n"
+    );
+}
+
+#[test]
 fn native_async_generator_and_json_parse_contract() {
     let source = r#"
 import { Console } from "std/process"

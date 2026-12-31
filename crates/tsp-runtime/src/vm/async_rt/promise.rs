@@ -1,10 +1,30 @@
 use super::*;
 
 pub(super) fn run_reaction(id: ObjId) {
+    // The reaction has already been removed from the microtask queue, so root
+    // it (and transitively its child/source) before it can allocate.
+    let _reaction_root = RootGuard::new(VmValue::obj(id));
     let Some(reaction) = reaction_snapshot(id) else {
         return;
     };
     let source = reaction.source_value;
+    if reaction.kind == REACTION_ASYNC_RESUME {
+        let _source_root = RootGuard::new(source);
+        let Some(task_id) = reaction.child else {
+            return;
+        };
+        let _task_root = RootGuard::new(VmValue::obj(task_id));
+        with_heap(|heap| {
+            let _ = heap.with_object_mut(task_id, |object| {
+                if let HeapObject::AsyncTask(task) = object {
+                    task.awaited_value = source;
+                    task.awaited_rejected = reaction.source_rejected;
+                }
+            });
+        });
+        resume_async_task(task_id);
+        return;
+    }
     if reaction.kind == REACTION_AWAIT {
         let _ = with_heap(|heap| {
             heap.with_object_mut(id, |object| {

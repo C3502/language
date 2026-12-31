@@ -193,6 +193,25 @@ pub struct VmGenerator {
     pub step: Option<super::async_rt::GeneratorStep>,
 }
 
+/// Stackless coroutine frame for a compiled `async` function.
+///
+/// Every `VmValue` field is traced by the collector so a suspended task keeps
+/// its captured locals, `this` binding, awaited value and result promise
+/// alive while it waits for the next microtask.
+#[derive(Clone, Debug)]
+pub struct VmAsyncTask {
+    pub state: i32,
+    pub ctrl: i32,
+    pub ctrl_loop: i32,
+    pub slots: Vec<VmValue>,
+    pub self_val: VmValue,
+    pub result_promise: VmValue,
+    pub awaited_value: VmValue,
+    pub awaited_rejected: bool,
+    pub completed: bool,
+    pub step: Option<super::async_rt::AsyncStep>,
+}
+
 #[derive(Clone, Debug)]
 pub struct VmDate {
     pub milliseconds: f64,
@@ -284,6 +303,7 @@ pub enum HeapObject {
     Iterator(VmIterator),
     Promise(VmPromise),
     Generator(VmGenerator),
+    AsyncTask(VmAsyncTask),
     Date(VmDate),
     RegExp(VmRegExp),
     AbortController(VmAbortController),
@@ -313,6 +333,7 @@ impl HeapObject {
             Self::Iterator(_) => VmObjKind::Iterator,
             Self::Promise(_) => VmObjKind::Promise,
             Self::Generator(_) => VmObjKind::Generator,
+            Self::AsyncTask(_) => VmObjKind::AsyncTask,
             Self::Date(_) => VmObjKind::Date,
             Self::RegExp(_) => VmObjKind::RegExp,
             Self::AbortController(_) => VmObjKind::AbortController,
@@ -378,6 +399,7 @@ impl HeapObject {
                 .capacity()
                 .saturating_mul(size_of::<ObjId>()),
             Self::Generator(generator) => values(generator.slots.capacity()),
+            Self::AsyncTask(task) => values(task.slots.capacity()),
             Self::Date(_) => 0,
             Self::RegExp(_) => 0,
             Self::AbortController(_) => 0,
@@ -488,6 +510,15 @@ impl HeapObject {
                 push_value_child(output, generator.return_value);
                 generator
                     .slots
+                    .iter()
+                    .copied()
+                    .for_each(|value| push_value_child(output, value));
+            }
+            Self::AsyncTask(task) => {
+                push_value_child(output, task.self_val);
+                push_value_child(output, task.result_promise);
+                push_value_child(output, task.awaited_value);
+                task.slots
                     .iter()
                     .copied()
                     .for_each(|value| push_value_child(output, value));

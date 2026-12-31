@@ -7,7 +7,7 @@
 #include <string.h>
 
 typedef enum { TSP_VAL_UNDEFINED=0, TSP_VAL_NULL=1, TSP_VAL_BOOL=2, TSP_VAL_INT=3, TSP_VAL_FLOAT=4, TSP_VAL_OBJ=5 } TspValTag;
-typedef enum { TSP_OBJ_STRING=0,TSP_OBJ_ARRAY,TSP_OBJ_TUPLE,TSP_OBJ_OBJECT,TSP_OBJ_ENUM,TSP_OBJ_CLOSURE,TSP_OBJ_BOX,TSP_OBJ_BOUND_METHOD,TSP_OBJ_PROMISE,TSP_OBJ_MAP,TSP_OBJ_SET,TSP_OBJ_ERROR,TSP_OBJ_CLASS,TSP_OBJ_BUILTIN,TSP_OBJ_ITERATOR,TSP_OBJ_REACTION,TSP_OBJ_GENERATOR,TSP_OBJ_DATE,TSP_OBJ_REGEXP,TSP_OBJ_ABORT_CONTROLLER,TSP_OBJ_ABORT_SIGNAL,TSP_OBJ_TIMER,TSP_OBJ_ABORT_LISTENER,TSP_OBJ_METHOD_GROUP } TspObjKind;
+typedef enum { TSP_OBJ_STRING=0,TSP_OBJ_ARRAY,TSP_OBJ_TUPLE,TSP_OBJ_OBJECT,TSP_OBJ_ENUM,TSP_OBJ_CLOSURE,TSP_OBJ_BOX,TSP_OBJ_BOUND_METHOD,TSP_OBJ_PROMISE,TSP_OBJ_MAP,TSP_OBJ_SET,TSP_OBJ_ERROR,TSP_OBJ_CLASS,TSP_OBJ_BUILTIN,TSP_OBJ_ITERATOR,TSP_OBJ_REACTION,TSP_OBJ_GENERATOR,TSP_OBJ_DATE,TSP_OBJ_REGEXP,TSP_OBJ_ABORT_CONTROLLER,TSP_OBJ_ABORT_SIGNAL,TSP_OBJ_TIMER,TSP_OBJ_ABORT_LISTENER,TSP_OBJ_METHOD_GROUP,TSP_OBJ_ASYNC_TASK } TspObjKind;
 /*
  * `payload` is the only ABI-significant storage.  The named views in the
  * union keep source compatibility with older hand-written probes while all
@@ -44,6 +44,8 @@ typedef struct TspTypeDesc { TspTypeKind kind; uint32_t type_id; const char *nam
 typedef struct TspGeneratorFrame { int32_t state; int32_t ctrl; uint32_t ctrl_loop; TspValue *slots; TspValue self; bool dispose_requested; } TspGeneratorFrame;
 typedef TspGeneratorFrame TspGenerator;
 typedef TspValue (*TspGeneratorStep)(TspGeneratorFrame *, bool *);
+typedef struct TspAsyncFrame { int32_t state; int32_t ctrl; int32_t ctrl_loop; TspValue *slots; TspValue self; TspValue task; TspValue awaited_value; bool awaited_rejected; } TspAsyncFrame;
+typedef TspValue (*TspAsyncStep)(TspAsyncFrame *, bool *);
 
 static inline __attribute__((unused)) TspValue tsp_undefined(void){TspValue v={.tag=TSP_VAL_UNDEFINED,.as={.payload=0}};return v;}
 static inline __attribute__((unused)) TspValue tsp_null(void){TspValue v={.tag=TSP_VAL_NULL,.as={.payload=0}};return v;}
@@ -64,6 +66,7 @@ TspValue tsp_enum_new(const TspEnumMeta*,uint32_t,uint32_t,const TspValue*);TspV
 TspValue tsp_std_builtin(const char*,TspBuiltinCall);TspValue tsp_builtin_member(TspValue,const char*);TspValue tsp_console_info(uint32_t,const TspValue*);TspValue tsp_console_error(uint32_t,const TspValue*);TspValue tsp_console_call(const char*,uint32_t,const TspValue*);TspValue tsp_math_call(const char*,uint32_t,const TspValue*);TspValue tsp_process_call(const char*,uint32_t,const TspValue*);TspValue tsp_primitive_builtin(const char*,uint32_t,const TspValue*);TspValue tsp_collections_builtin(const char*,uint32_t,const TspValue*);TspValue tsp_call_json_builtin(const char*,uint32_t,const TspValue*);TspValue tsp_call_regexp_builtin(const char*,uint32_t,const TspValue*);TspValue tsp_date_builtin(const char*,uint32_t,const TspValue*);TspValue tsp_encoding_builtin(const char*,uint32_t,const TspValue*);TspValue tsp_timers_builtin(const char*,uint32_t,const TspValue*);TspValue tsp_promise_builtin(const char*,uint32_t,const TspValue*);TspValue tsp_regexp_literal(const char*,size_t,const char*);
 void tsp_raise(TspValue);bool tsp_error_pending(void);TspResult tsp_try_take(void);TspValue tsp_await(TspValue);TspValue tsp_async_return(TspValue);TspValue tsp_promise_resolved(TspValue);TspValue tsp_promise_rejected(TspValue);TspValue tsp_promise_pending(void);void tsp_drain_microtasks(void);bool tsp_step_timer_jobs(void);int tsp_finish_program(void);void tsp_init_program(int,char**);
 TspValue tsp_std_error_new(const char*,const char*);
+TspValue tsp_async_new(TspAsyncStep,uint32_t,TspValue);void tsp_async_set_slot(TspValue,uint32_t,TspValue);void tsp_async_suspend(TspAsyncFrame*,TspValue);TspValue tsp_async_start(TspValue);
 TspValue tsp_generator_new(TspGeneratorStep,uint32_t,TspValue);TspValue tsp_generator_next(TspValue);TspValue tsp_generator_dispose(TspValue);TspValue tsp_generator_iterator(TspValue);void tsp_generator_set_slot(TspValue,uint32_t,TspValue);void tsp_static_set(uint32_t,uint32_t,TspValue);
 extern const TspEnumMeta tsp_iterator_result_meta,tsp_std_json_value_meta,tsp_std_ordering_meta,tsp_std_month_meta,tsp_std_weekday_meta,tsp_std_base64_alphabet_meta,tsp_std_text_encoding_meta,tsp_std_promise_settled_result_meta,tsp_std_settle_mode_meta;
 /*

@@ -49,8 +49,8 @@ pub use abi::{
 };
 pub use heap::{
     pop_roots, push_roots, Heap, HeapObject, HeapSlot, ObjId, RootGuard, VmAbortController,
-    VmAbortListener, VmAbortSignal, VmArray, VmBoundMethod, VmBox, VmBuiltin, VmClass, VmClosure,
-    VmDate, VmEnum, VmError, VmField, VmGenerator, VmGeneratorStatus, VmIterator, VmMap,
+    VmAbortListener, VmAbortSignal, VmArray, VmAsyncTask, VmBoundMethod, VmBox, VmBuiltin, VmClass,
+    VmClosure, VmDate, VmEnum, VmError, VmField, VmGenerator, VmGeneratorStatus, VmIterator, VmMap,
     VmMapEntry, VmMethodGroup, VmObject, VmPromise, VmPromiseState, VmReaction, VmRegExp, VmSet,
     VmSetEntry, VmString, VmTimer, VmTuple,
 };

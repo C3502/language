@@ -187,6 +187,7 @@ pub enum VmObjKind {
     Timer = 21,
     AbortListener = 22,
     MethodGroup = 23,
+    AsyncTask = 24,
 }
 
 impl VmObjKind {
@@ -216,6 +217,7 @@ impl VmObjKind {
             21 => Self::Timer,
             22 => Self::AbortListener,
             23 => Self::MethodGroup,
+            24 => Self::AsyncTask,
             _ => return None,
         })
     }
@@ -247,6 +249,24 @@ pub struct VmGeneratorFrame {
 
 /// C-callable generated generator step signature.
 pub type VmGeneratorStep = extern "C" fn(*mut VmGeneratorFrame, *mut bool) -> VmValue;
+
+/// ABI-shaped async task frame used by generated state-machine adapters.
+#[repr(C)]
+#[derive(Debug)]
+pub struct VmAsyncFrame {
+    pub state: i32,
+    pub ctrl: i32,
+    pub ctrl_loop: i32,
+    pub slots: *mut VmValue,
+    pub self_val: VmValue,
+    pub task: VmValue,
+    pub awaited_value: VmValue,
+    pub awaited_rejected: bool,
+}
+
+/// C-callable generated async step signature. `suspended` is set by the
+/// callback when it returns at a resumable `await` boundary.
+pub type VmAsyncStep = extern "C" fn(*mut VmAsyncFrame, *mut bool) -> VmValue;
 
 /// A linked C shadow-stack frame.
 #[repr(C)]
@@ -368,6 +388,8 @@ const _: () = {
     assert!(align_of::<VmTypeDesc>() == 8);
     assert!(size_of::<VmGeneratorFrame>() == 48);
     assert!(align_of::<VmGeneratorFrame>() == 8);
+    assert!(size_of::<VmAsyncFrame>() == 80);
+    assert!(align_of::<VmAsyncFrame>() == 8);
 };
 
 /// Unsafe operations are kept at this one FFI boundary.  The rest of the VM
@@ -467,6 +489,24 @@ pub(crate) mod boundary {
         done: &mut bool,
     ) -> VmValue {
         step(frame as *mut VmGeneratorFrame, done as *mut bool)
+    }
+
+    pub fn invoke_async_step(
+        step: VmAsyncStep,
+        frame: &mut VmAsyncFrame,
+        suspended: &mut bool,
+    ) -> VmValue {
+        step(frame as *mut VmAsyncFrame, suspended as *mut bool)
+    }
+
+    /// Reads the owning task handle out of an async frame supplied by
+    /// generated C code.  The frame is only ever constructed by the VM for
+    /// the duration of one step call, so the pointer is valid here.
+    pub(crate) fn async_frame_task(frame: *const VmAsyncFrame) -> VmValue {
+        if frame.is_null() {
+            return VmValue::undefined();
+        }
+        unsafe { (*frame).task }
     }
 
     #[cfg(test)]

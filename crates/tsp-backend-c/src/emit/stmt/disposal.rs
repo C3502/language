@@ -19,6 +19,11 @@ impl CEmitter<'_> {
         let check_label = format!("tsp_try_check_{try_id}");
         let finally_label = self.fresh_label("try_finally");
         let saved_err_slot = self.alloc_temp();
+        let saved_err_flag_slot = if self.current_is_async_sm {
+            Some(self.alloc_temp())
+        } else {
+            None
+        };
         let saved_err_flag = format!("tsp_saved_err_{try_id}");
         self.frames.push(ControlFrame::Try {
             finally_label: finally_label.clone(),
@@ -28,6 +33,7 @@ impl CEmitter<'_> {
             in_catch: false,
             saved_err_slot,
             saved_err_flag: saved_err_flag.clone(),
+            saved_err_flag_slot,
         });
         for stmt in body {
             self.emit_stmt(stmt);
@@ -40,7 +46,7 @@ impl CEmitter<'_> {
         if check_used {
             self.line(&format!("{check_label}: ;"));
         }
-        let err_slot = if self.current_is_generator {
+        let err_slot = if self.current_is_generator || self.current_is_async_sm {
             Some(self.alloc_temp())
         } else {
             None
@@ -85,31 +91,50 @@ impl CEmitter<'_> {
         self.indent -= 1;
         self.line("}");
 
-        let (ctrl_used, saved_err_slot, saved_err_flag) = match self.frames.pop() {
-            Some(ControlFrame::Try {
-                ctrl_used,
-                saved_err_slot,
-                saved_err_flag,
-                ..
-            }) => (ctrl_used, saved_err_slot, saved_err_flag),
-            _ => unreachable!("try frame missing during finally emission"),
-        };
+        let (ctrl_used, saved_err_slot, saved_err_flag, saved_err_flag_slot) =
+            match self.frames.pop() {
+                Some(ControlFrame::Try {
+                    ctrl_used,
+                    saved_err_slot,
+                    saved_err_flag,
+                    saved_err_flag_slot,
+                    ..
+                }) => (
+                    ctrl_used,
+                    saved_err_slot,
+                    saved_err_flag,
+                    saved_err_flag_slot,
+                ),
+                _ => unreachable!("try frame missing during finally emission"),
+            };
         if ctrl_used {
             self.line(&format!("{finally_label}: ;"));
         }
-        self.line(&format!(
-            "TspResult {saved_err_flag}_result = tsp_try_take();"
-        ));
-        self.line(&format!(
-            "bool {saved_err_flag} = {saved_err_flag}_result.rejected;"
-        ));
-        self.line(&format!("if ({saved_err_flag}) {{"));
-        self.indent += 1;
-        self.line(&format!(
-            "slots[{saved_err_slot}] = {saved_err_flag}_result.value;"
-        ));
-        self.indent -= 1;
-        self.line("}");
+        if let Some(flag_slot) = saved_err_flag_slot {
+            self.line("tsp_try_res = tsp_try_take();");
+            self.line(&format!(
+                "slots[{flag_slot}] = tsp_bool(tsp_try_res.rejected);"
+            ));
+            self.line(&format!("if (tsp_truthy_inline(slots[{flag_slot}])) {{"));
+            self.indent += 1;
+            self.line(&format!("slots[{saved_err_slot}] = tsp_try_res.value;"));
+            self.indent -= 1;
+            self.line("}");
+        } else {
+            self.line(&format!(
+                "TspResult {saved_err_flag}_result = tsp_try_take();"
+            ));
+            self.line(&format!(
+                "bool {saved_err_flag} = {saved_err_flag}_result.rejected;"
+            ));
+            self.line(&format!("if ({saved_err_flag}) {{"));
+            self.indent += 1;
+            self.line(&format!(
+                "slots[{saved_err_slot}] = {saved_err_flag}_result.value;"
+            ));
+            self.indent -= 1;
+            self.line("}");
+        }
         self.finally_depth += 1;
         for stmt in finally_body {
             self.emit_stmt(stmt);
@@ -118,11 +143,19 @@ impl CEmitter<'_> {
         if ctrl_used {
             self.emit_try_dispatch();
         }
-        self.line(&format!("if ({saved_err_flag}) {{"));
-        self.indent += 1;
-        self.line(&format!("tsp_raise(slots[{saved_err_slot}]);"));
-        self.indent -= 1;
-        self.line("}");
+        if let Some(flag_slot) = saved_err_flag_slot {
+            self.line(&format!("if (tsp_truthy_inline(slots[{flag_slot}])) {{"));
+            self.indent += 1;
+            self.line(&format!("tsp_raise(slots[{saved_err_slot}]);"));
+            self.indent -= 1;
+            self.line("}");
+        } else {
+            self.line(&format!("if ({saved_err_flag}) {{"));
+            self.indent += 1;
+            self.line(&format!("tsp_raise(slots[{saved_err_slot}]);"));
+            self.indent -= 1;
+            self.line("}");
+        }
         self.emit_pending_jump();
     }
 
@@ -157,6 +190,11 @@ impl CEmitter<'_> {
                 self.line(&format!("{ctrl_var} = 0;"));
                 self.line("generator->state = -1;");
                 self.line("*done = true;");
+                self.line(&format!("return slots[{control_slot}];"));
+            } else if self.current_is_async_sm {
+                self.line(&format!("{ctrl_var} = 0;"));
+                self.line("async_frame->state = -1;");
+                self.line("*suspended = false;");
                 self.line(&format!("return slots[{control_slot}];"));
             } else {
                 if self.current_is_async {

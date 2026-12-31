@@ -7,12 +7,12 @@ use crate::core::timer;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-use super::abi::{self, VmGeneratorStep, VmObjKind, VmValue};
+use super::abi::{self, VmAsyncStep, VmGeneratorStep, VmObjKind, VmValue};
 use super::collections;
 use super::error::{self, error_pending, trap};
 use super::heap::{
-    HeapObject, RootGuard, VmAbortController, VmAbortListener, VmAbortSignal, VmGenerator,
-    VmGeneratorStatus, VmPromise, VmPromiseState, VmReaction, VmTimer,
+    HeapObject, RootGuard, VmAbortController, VmAbortListener, VmAbortSignal, VmAsyncTask,
+    VmGenerator, VmGeneratorStatus, VmPromise, VmPromiseState, VmReaction, VmTimer,
 };
 use super::{alloc_object, with_heap, with_runtime, ObjId};
 
@@ -25,6 +25,8 @@ const REACTION_RACE: u8 = 5;
 const REACTION_ADOPT: u8 = 6;
 const REACTION_FINALLY_FORWARD: u8 = 7;
 const REACTION_AWAIT: u8 = 8;
+/// Resumes a suspended [`VmAsyncTask`] once its awaited promise settles.
+const REACTION_ASYNC_RESUME: u8 = 9;
 static TIMER_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 type TimerStepHook = fn() -> bool;
 type PromiseFinishHooks = (fn(), fn() -> bool);
@@ -47,7 +49,7 @@ pub const PROMISE_SETTLED_RESULT: u32 = super::stdlib::PROMISE_SETTLED_RESULT;
 pub const SETTLE_MODE: u32 = super::stdlib::SETTLE_MODE;
 pub const ITERATOR_RESULT: u32 = super::stdlib::ITERATOR_RESULT;
 
-pub use super::abi::VmGeneratorFrame;
+pub use super::abi::{VmAsyncFrame, VmGeneratorFrame};
 
 /// Generator step callback. `done` is set by the callback when it returns.
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +66,24 @@ impl GeneratorStep {
         }
     }
 }
+
+/// Async step callback. `suspended` is set by the callback when it returns at
+/// an `await` boundary.
+#[derive(Clone, Copy, Debug)]
+pub enum AsyncStep {
+    Rust(fn(&mut VmAsyncFrame, &mut bool) -> VmValue),
+    C(VmAsyncStep),
+}
+
+impl AsyncStep {
+    pub fn call(self, frame: &mut VmAsyncFrame, suspended: &mut bool) -> VmValue {
+        match self {
+            Self::Rust(step) => step(frame, suspended),
+            Self::C(step) => abi::boundary::invoke_async_step(step, frame, suspended),
+        }
+    }
+}
+
 fn is_callable(value: VmValue) -> bool {
     matches!(
         value
@@ -368,6 +388,7 @@ pub fn finish_program() -> i32 {
 }
 
 mod abort;
+mod coroutine;
 mod generator;
 mod promise;
 mod promise_builtins;
@@ -377,6 +398,7 @@ mod timer_impl;
 mod timers;
 
 pub use abort::*;
+pub use coroutine::*;
 pub use generator::*;
 pub use promise::*;
 pub use promise_builtins::*;
