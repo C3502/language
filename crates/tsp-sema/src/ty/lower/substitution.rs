@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use tsp_syntax::ast::{TypeKind, TypeMatchPattern, TypeNode};
 
 use super::MAX_DEPTH;
-use crate::ty::arena::{CallableParam, CallableType, TupleElementType, Type, TypeArena, TypeId};
+use crate::ty::arena::{
+    normalize_capabilities, CallableParam, CallableType, CapabilityKey, TupleElementType, Type,
+    TypeArena, TypeId,
+};
 use crate::SymbolId;
 
 /// Substitutes type parameters recursively while preserving interning.
@@ -95,10 +98,22 @@ fn substitute_callable_inner(
         .collect();
     let return_type = substitute_inner(arena, callable.return_type, subst, depth);
     let throws = substitute_inner(arena, callable.throws, subst, depth);
+    let mut injects: Vec<CapabilityKey> = callable
+        .injects
+        .iter()
+        .map(|key| {
+            CapabilityKey::new(
+                substitute_inner(arena, key.ty, subst, depth),
+                key.tag.clone(),
+            )
+        })
+        .collect();
+    normalize_capabilities(&mut injects);
     CallableType {
         params,
         return_type,
         throws,
+        injects,
         ..callable.clone()
     }
 }

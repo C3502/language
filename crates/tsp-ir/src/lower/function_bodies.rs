@@ -78,6 +78,9 @@ impl Lowerer<'_> {
         let mut ctx = FnCtx::new(module, None);
         ctx.func = Some(func_id);
         let (params, mut prologue) = self.lower_params(&mut ctx, &function.params);
+        let mut capability_prologue = self.install_capability_slots(&mut ctx, func_id);
+        capability_prologue.append(&mut prologue);
+        let mut prologue = capability_prologue;
         if let Some(body) = &function.body {
             let mut body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
             prologue.append(&mut body_stmts);

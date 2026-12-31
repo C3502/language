@@ -5,7 +5,7 @@
 //! `RefCell` borrows so user callbacks may safely re-enter the runtime.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub mod abi;
 #[forbid(unsafe_code)]
@@ -107,6 +107,9 @@ pub struct RuntimeState {
     pub(crate) active_timers: Vec<ObjId>,
     pub(crate) unhandled_rejections: Vec<ObjId>,
     pub(crate) program_args: Vec<String>,
+    /// Keyed capability bags pushed by capability-aware call sites. Values are
+    /// rooted while a call is in flight.
+    pub(crate) capability_scopes: Vec<HashMap<String, VmValue>>,
 }
 
 impl RuntimeState {
@@ -121,6 +124,7 @@ impl RuntimeState {
             active_timers: Vec::new(),
             unhandled_rejections: Vec::new(),
             program_args: Vec::new(),
+            capability_scopes: Vec::new(),
         }
     }
 
@@ -170,6 +174,9 @@ impl RuntimeState {
         roots.extend(self.microtasks.iter().copied().map(VmValue::obj));
         roots.extend(self.active_timers.iter().copied().map(VmValue::obj));
         roots.extend(self.unhandled_rejections.iter().copied().map(VmValue::obj));
+        for scope in &self.capability_scopes {
+            roots.extend(scope.values().copied());
+        }
         roots
     }
 

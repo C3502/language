@@ -11,6 +11,7 @@ use crate::ty::lower::TypeEnv;
 
 impl<'a> TypeChecker<'a> {
     pub(super) fn check_class_declaration(&mut self, class: &ClassDeclaration) {
+        self.check_declaration_capability_annotations(&class.annotations, true);
         let Some(symbol) = self.class_declaration_symbol(class) else {
             return;
         };
@@ -32,6 +33,25 @@ impl<'a> TypeChecker<'a> {
             self.push_env(TypeEnv::new(type_scope));
             let (target, annotations) = class_member_macro_target(member);
             self.check_macro_annotations(target, annotations);
+            match member {
+                ClassMember::Field {
+                    annotations,
+                    is_readonly,
+                    is_static,
+                    ty,
+                    default,
+                    ..
+                } => {
+                    self.class_field_capability_macro(
+                        annotations,
+                        *is_readonly,
+                        *is_static,
+                        ty.as_ref(),
+                        default.as_ref(),
+                    );
+                }
+                _ => self.check_declaration_capability_annotations(annotations, true),
+            }
             self.pop_env();
             match member {
                 ClassMember::Field {
@@ -262,6 +282,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(super) fn check_interface_declaration(&mut self, interface: &InterfaceDeclaration) {
+        self.check_declaration_capability_annotations(&interface.annotations, false);
         let Some(symbol) = self.declaration_symbol(&interface.name) else {
             return;
         };
@@ -276,6 +297,7 @@ impl<'a> TypeChecker<'a> {
             self.push_env(TypeEnv::new(type_scope));
             let (target, annotations) = interface_member_macro_target(member);
             self.check_macro_annotations(target, annotations);
+            self.check_declaration_capability_annotations(annotations, true);
             self.pop_env();
             match member {
                 InterfaceMember::Method {

@@ -13,6 +13,7 @@
 //! - `stmt`, `expr`, and `pattern` lower surface syntax into core forms;
 //! - `helpers` and `support` hold shared type and parameter utilities.
 
+mod capabilities;
 mod class_bodies;
 mod classes;
 mod declarations;
@@ -68,6 +69,9 @@ pub(crate) struct FnCtx {
     pub(crate) uses_receiver: bool,
     pub(crate) calls_super: bool,
     pub(crate) locals: HashMap<SymbolId, LocalId>,
+    /// Local slots holding values received through the independent capability
+    /// channel. This map is always keyed by exact capability type + tag.
+    pub(crate) capability_locals: HashMap<CoreCapability, LocalId>,
     pub(crate) next_local: u32,
     pub(crate) name_scopes: Vec<HashMap<String, SymbolId>>,
     pub(crate) loops: Vec<LoopFrame>,
@@ -92,6 +96,7 @@ impl FnCtx {
             uses_receiver: false,
             calls_super: false,
             locals: HashMap::new(),
+            capability_locals: HashMap::new(),
             next_local: 0,
             name_scopes: vec![HashMap::new()],
             loops: Vec::new(),

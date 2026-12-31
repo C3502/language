@@ -114,13 +114,19 @@ impl TypeChecker<'_> {
             .iter()
             .filter_map(|member| match member {
                 ClassMember::Field {
+                    annotations,
                     is_static: false,
                     is_abstract: false,
                     is_optional: false,
                     default: None,
                     name,
                     ..
-                } => Some(name),
+                } if !annotations
+                    .iter()
+                    .any(|annotation| self.is_capability_annotation(annotation, "Inject")) =>
+                {
+                    Some(name)
+                }
                 _ => None,
             })
             .collect();

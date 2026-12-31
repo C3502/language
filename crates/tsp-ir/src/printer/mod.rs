@@ -10,8 +10,8 @@ use tsp_sema::ty::TypeId;
 mod float;
 
 use crate::ir::{
-    CoreBinaryOp, CoreClass, CoreConst, CoreEnum, CoreExpr, CoreExprKind, CoreFunction, CoreGlobal,
-    CoreProgram, CoreUnaryOp, RuntimeTypeDesc,
+    CoreBinaryOp, CoreCapabilityArgument, CoreClass, CoreConst, CoreEnum, CoreExpr, CoreExprKind,
+    CoreFunction, CoreGlobal, CoreProgram, CoreUnaryOp, RuntimeTypeDesc,
 };
 use expr::format_const;
 use float::format_float;

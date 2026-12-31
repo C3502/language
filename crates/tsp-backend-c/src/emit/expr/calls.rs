@@ -2,11 +2,28 @@
 
 use super::super::decl::arity_bounds;
 use super::{args_pointer, builtins, c_string_literal, CEmitter};
-use tsp_ir::{ClassId, CoreExpr, CoreExprKind, FuncId};
+use tsp_ir::{ClassId, CoreCapabilityArgument, CoreExpr, CoreExprKind, FuncId};
 
 pub(super) struct CallArgs {
     pub(super) count: String,
     pub(super) pointer: String,
+}
+
+/// Materialized capability arguments: exact runtime keys beside their values.
+/// The value slots are contiguous temporaries so the runtime receives a plain
+/// pointer, independent from the source argument slots.
+pub(super) struct CapArgs {
+    pub(super) count: String,
+    pub(super) keys: String,
+    pub(super) values: String,
+}
+
+fn capability_keys_literal(capabilities: &[CoreCapabilityArgument]) -> String {
+    let keys: Vec<String> = capabilities
+        .iter()
+        .map(|capability| c_string_literal(&capability.key.runtime_key()))
+        .collect();
+    format!("(const char *[]){{{}}}", keys.join(", "))
 }
 
 impl CEmitter<'_> {
@@ -127,6 +144,240 @@ impl CEmitter<'_> {
             "slots[{dest}] = tsp_call_value(slots[{callee_temp}], {}, {});",
             call_args.count, call_args.pointer
         ));
+        self.emit_pending_jump();
+    }
+
+    pub(super) fn emit_capability_args(
+        &mut self,
+        capabilities: &[CoreCapabilityArgument],
+    ) -> CapArgs {
+        if capabilities.is_empty() {
+            return CapArgs {
+                count: "0u".to_string(),
+                keys: "NULL".to_string(),
+                values: "NULL".to_string(),
+            };
+        }
+        let base = self.alloc_temps(capabilities.len());
+        for (index, capability) in capabilities.iter().enumerate() {
+            self.emit_expr(&capability.value, base + index);
+        }
+        CapArgs {
+            count: format!("{}u", capabilities.len()),
+            keys: capability_keys_literal(capabilities),
+            values: format!("&slots[{base}]"),
+        }
+    }
+
+    pub(super) fn emit_call_cap(
+        &mut self,
+        callee: &CoreExpr,
+        args: &[CoreExpr],
+        capabilities: &[CoreCapabilityArgument],
+        dest: usize,
+    ) {
+        if let Some((module, name)) = builtin_call_name(callee) {
+            self.emit_builtin_call_with_caps(module, &name, args, capabilities, dest);
+            return;
+        }
+        match &callee.kind {
+            CoreExprKind::FuncRef(func) => {
+                let call_args = self.emit_call_args(args);
+                let cap_args = self.emit_capability_args(capabilities);
+                let function = self.func_c_name(*func);
+                self.line(&format!(
+                    "slots[{dest}] = tsp_call_fn_caps({function}, tsp_undefined(), tsp_undefined(), {}, {}, {}, {}, {});",
+                    call_args.count, call_args.pointer, cap_args.count, cap_args.keys, cap_args.values
+                ));
+                self.emit_pending_jump();
+            }
+            CoreExprKind::ClassRef(class) => {
+                self.emit_new_cap(*class, None, false, args, capabilities, dest);
+            }
+            CoreExprKind::Super => {
+                let Some(base) = self.super_base() else {
+                    self.line(&format!(
+                        "tsp_trap({});",
+                        c_string_literal("cannot call super constructor without a base class")
+                    ));
+                    self.line(&format!("slots[{dest}] = tsp_undefined();"));
+                    return;
+                };
+                self.emit_new_cap(base, None, true, args, capabilities, dest);
+            }
+            _ => {
+                let callee_temp = self.alloc_temp();
+                self.emit_expr(callee, callee_temp);
+                let call_args = self.emit_call_args(args);
+                let cap_args = self.emit_capability_args(capabilities);
+                self.line(&format!(
+                    "slots[{dest}] = tsp_call_value_caps(slots[{callee_temp}], {}, {}, {}, {}, {});",
+                    call_args.count, call_args.pointer, cap_args.count, cap_args.keys, cap_args.values
+                ));
+                self.emit_pending_jump();
+            }
+        }
+    }
+
+    fn emit_builtin_call_with_caps(
+        &mut self,
+        module: &str,
+        name: &str,
+        args: &[CoreExpr],
+        capabilities: &[CoreCapabilityArgument],
+        dest: usize,
+    ) {
+        let call_args = self.emit_call_args(args);
+        let cap_args = self.emit_capability_args(capabilities);
+        self.line(&format!(
+            "tsp_cap_push({}, {}, {});",
+            cap_args.count, cap_args.keys, cap_args.values
+        ));
+        let call = builtins::call(module, name, &call_args.count, &call_args.pointer);
+        self.line(&format!("slots[{dest}] = {call};"));
+        self.line("tsp_cap_pop();");
+        self.emit_pending_jump();
+    }
+
+    pub(super) fn emit_call_method_cap(
+        &mut self,
+        object: &CoreExpr,
+        method: &str,
+        optional: bool,
+        args: &[CoreExpr],
+        capabilities: &[CoreCapabilityArgument],
+        dest: usize,
+    ) {
+        if let Some((module, name)) = builtin_call_name_from_method(object, method) {
+            self.emit_builtin_call_with_caps(module, &name, args, capabilities, dest);
+            return;
+        }
+        if matches!(object.kind, CoreExprKind::Super) {
+            let Some(base) = self.super_base() else {
+                self.line(&format!(
+                    "tsp_trap({});",
+                    c_string_literal(&format!(
+                        "cannot call super method `{method}` without a base class"
+                    ))
+                ));
+                self.line(&format!("slots[{dest}] = tsp_undefined();"));
+                return;
+            };
+            let call_args = self.emit_call_args(args);
+            let cap_args = self.emit_capability_args(capabilities);
+            let receiver = self.current_self_expr();
+            self.line(&format!(
+                "slots[{dest}] = tsp_call_super_method_caps({receiver}, &tsp_class_meta_{}, {}, {}, {}, {}, {}, {});",
+                base.0,
+                c_string_literal(method),
+                call_args.count,
+                call_args.pointer,
+                cap_args.count,
+                cap_args.keys,
+                cap_args.values
+            ));
+            self.emit_pending_jump();
+            return;
+        }
+
+        let object_temp = self.alloc_temp();
+        self.emit_expr(object, object_temp);
+        if optional {
+            self.line(&format!("if (tsp_is_nullish(slots[{object_temp}])) {{"));
+            self.indent += 1;
+            self.line(&format!("slots[{dest}] = tsp_undefined();"));
+            self.indent -= 1;
+            self.line("} else {");
+            self.indent += 1;
+        }
+        let call_args = self.emit_call_args(args);
+        let cap_args = self.emit_capability_args(capabilities);
+        self.line(&format!(
+            "slots[{dest}] = tsp_call_method_caps(slots[{object_temp}], {}, {}, {}, {}, {}, {});",
+            c_string_literal(method),
+            call_args.count,
+            call_args.pointer,
+            cap_args.count,
+            cap_args.keys,
+            cap_args.values
+        ));
+        if optional {
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.emit_pending_jump();
+    }
+
+    pub(super) fn emit_new_cap(
+        &mut self,
+        class: ClassId,
+        ctor: Option<FuncId>,
+        is_super: bool,
+        args: &[CoreExpr],
+        capabilities: &[CoreCapabilityArgument],
+        dest: usize,
+    ) {
+        let call_args = self.emit_call_args(args);
+        let cap_args = self.emit_capability_args(capabilities);
+        self.line(&format!(
+            "tsp_cap_push({}, {}, {});",
+            cap_args.count, cap_args.keys, cap_args.values
+        ));
+        if is_super {
+            let receiver = self.current_self_expr();
+            if let Some(ctor) = ctor {
+                let function = self.func_c_name(ctor);
+                self.line(&format!(
+                    "{function}({receiver}, tsp_undefined(), {}, {});",
+                    call_args.count, call_args.pointer
+                ));
+            } else {
+                self.emit_construct_static(class, &receiver, &call_args.count, &call_args.pointer);
+            }
+            if let Some(current) = self.current_class {
+                self.emit_field_initializers(current, &receiver);
+            }
+            self.line(&format!("slots[{dest}] = tsp_undefined();"));
+        } else {
+            self.emit_new_from_args(class, ctor, &call_args.count, &call_args.pointer, dest);
+        }
+        self.line("tsp_cap_pop();");
+        self.emit_pending_jump();
+    }
+
+    pub(super) fn emit_new_value_cap(
+        &mut self,
+        callee: &CoreExpr,
+        args: &[CoreExpr],
+        targets: &[(ClassId, Option<FuncId>)],
+        capabilities: &[CoreCapabilityArgument],
+        dest: usize,
+    ) {
+        let receiver = self.alloc_temp();
+        self.emit_expr(callee, receiver);
+        let call_args = self.emit_call_args(args);
+        let cap_args = self.emit_capability_args(capabilities);
+        self.line(&format!("if (!tsp_is_obj_kind(slots[{receiver}], TSP_OBJ_CLASS)) tsp_trap(\"value is not constructible\");"));
+        self.line(&format!(
+            "tsp_cap_push({}, {}, {});",
+            cap_args.count, cap_args.keys, cap_args.values
+        ));
+        self.line(&format!("switch (tsp_obj_type_id(slots[{receiver}])) {{"));
+        for (class, ctor) in targets {
+            self.line(&format!("case {}u: {{", self.class_type_id(*class)));
+            self.indent += 1;
+            if ctor.is_some() {
+                self.emit_new_from_args(*class, *ctor, &call_args.count, &call_args.pointer, dest);
+            } else {
+                self.emit_new_from_args(*class, None, "0u", "NULL", dest);
+            }
+            self.line("break;");
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.line("default: tsp_trap(\"no matching constructor for class value\");");
+        self.line("}");
+        self.line("tsp_cap_pop();");
         self.emit_pending_jump();
     }
 

@@ -27,7 +27,8 @@ use crate::ty::{CallableParam, NominalRegistry, Type, TypeArena, TypeId, TypeLow
 use query::SourceQueryIndex;
 
 pub use crate::check::TypeCheckResult;
-pub use crate::check::{MethodAlias, MethodKey, ResolvedCall};
+pub use crate::check::{CapabilityAnnotation, MethodAlias, MethodKey, ResolvedCall};
+pub use crate::effects::{CapabilityResolution, CapabilitySource, EffectsResult, ScopedBinding};
 pub use crate::flow::FlowCheckResult;
 use crate::{NameAnalysis, ScopeId};
 
@@ -76,6 +77,7 @@ pub struct SemanticModel {
     world: TypeWorld,
     checked: TypeCheckResult,
     flow: FlowCheckResult,
+    effects: crate::effects::EffectsResult,
     /// Expanded type of every non-generic `type` alias that resolved to a
     /// concrete type. Populated once while the type world is still mutable so
     /// hover queries never clone the world to expand an alias.
@@ -163,16 +165,18 @@ impl SemanticModel {
         let crate::check::TypeCheckOutput {
             analysis,
             mut world,
-            checked,
+            mut checked,
         } = crate::check::check_analysis(analysis);
         ensure_declaration_types(&analysis, &mut world);
         let flow = crate::flow::check_flow_mut(&analysis, &mut world, &checked);
+        let effects = crate::effects::check_effects_mut(&analysis, &mut world, &mut checked);
         let type_alias_displays = precompute_type_alias_display_types(&analysis, &mut world);
         Self {
             analysis: Arc::new(analysis),
             world,
             checked,
             flow,
+            effects,
             type_alias_displays: Arc::new(type_alias_displays),
             query_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -185,6 +189,7 @@ impl SemanticModel {
         diagnostics.extend(self.world.diagnostics.iter().cloned());
         diagnostics.extend(self.checked.diagnostics.iter().cloned());
         diagnostics.extend(self.flow.diagnostics.iter().cloned());
+        diagnostics.extend(self.effects.diagnostics.iter().cloned());
         diagnostics
     }
 
@@ -194,6 +199,7 @@ impl SemanticModel {
             || self.world.diagnostics.has_errors()
             || self.checked.diagnostics.has_errors()
             || self.flow.has_errors()
+            || self.effects.has_errors()
     }
 
     /// Source files loaded for this project.
@@ -306,12 +312,19 @@ impl SemanticModel {
             .chain(self.world.diagnostics.iter())
             .chain(self.checked.diagnostics.iter())
             .chain(self.flow.diagnostics.iter())
+            .chain(self.effects.diagnostics.iter())
             .any(contains_error)
     }
 
     /// Control-flow analysis result.
     pub fn flow(&self) -> &FlowCheckResult {
         &self.flow
+    }
+
+    /// Capability requirements, selected providers, and scoped escape
+    /// diagnostics produced by the `@Inject` / `@Provide` post-pass.
+    pub fn effects(&self) -> &crate::effects::EffectsResult {
+        &self.effects
     }
 
     /// Name analysis output (references, scopes, module scopes).
@@ -357,6 +370,11 @@ impl SemanticModel {
     /// Resolved call information for a call expression node in `module`.
     pub fn resolved_call(&self, module: ModuleId, node: NodeId) -> Option<&ResolvedCall> {
         self.checked.resolved_calls.get(&(module, node))
+    }
+
+    /// Parsed built-in capability annotation at its source span.
+    pub fn capability_annotation(&self, span: Span) -> Option<&CapabilityAnnotation> {
+        self.checked.capability_annotations.get(&span)
     }
 
     /// Method identity selected by overload resolution, including staticness.

@@ -7,6 +7,7 @@
 //! or code generation.
 
 pub mod check;
+pub mod effects;
 pub mod flow;
 pub mod impl_links;
 pub mod model;

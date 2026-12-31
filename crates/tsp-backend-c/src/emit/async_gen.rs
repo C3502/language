@@ -40,7 +40,12 @@ pub(crate) fn emit_async_generator_function(emitter: &mut CEmitter, func: &CoreF
             emitter.emit_constructor_implicit_init(class);
         }
     }
+    let mut capability_bindings = Vec::new();
     for stmt in &func.body {
+        if let Some(binding) = super::capability_prologue(stmt) {
+            capability_bindings.push(binding);
+            continue;
+        }
         emitter.emit_stmt(stmt);
     }
 
@@ -91,6 +96,18 @@ pub(crate) fn emit_async_generator_function(emitter: &mut CEmitter, func: &CoreF
         let slot = param.local.0;
         emitter.line(&format!(
             "tsp_async_gen_set_slot(slots[{gen_slot}], {slot}u, slots[{slot}]);"
+        ));
+    }
+    for (local, key) in &capability_bindings {
+        emitter.line(&format!(
+            "slots[{}] = tsp_cap_get({});",
+            local.0,
+            super::c_string_literal(&key.runtime_key())
+        ));
+        emitter.emit_pending_jump();
+        emitter.line(&format!(
+            "tsp_async_gen_set_slot(slots[{gen_slot}], {}u, slots[{}]);",
+            local.0, local.0
         ));
     }
     emitter.indent -= 1;

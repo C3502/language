@@ -156,6 +156,7 @@ fn printer_includes_dispatch_alias_and_function_metadata() {
             is_static: true,
         }),
         calls_super: true,
+        capabilities: Vec::new(),
         body: Vec::new(),
         return_type: tsp_sema::ty::TypeId::VOID,
         span: span(),

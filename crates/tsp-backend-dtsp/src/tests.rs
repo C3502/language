@@ -1033,3 +1033,167 @@ export const callback: @Throws(ParseError) (value: Int) => Int = parse
         );
     }
 }
+
+#[cfg(test)]
+mod capability_contracts {
+    use crate::emit_declaration_file;
+    use std::path::Path;
+    use tsp_sema::{CompilationTarget, LinkMode, MemoryFs, SemanticModel};
+
+    #[test]
+    fn exports_inject_annotations_and_function_types() {
+        let source = r#"
+import { Inject } from "std"
+export interface Logger { log(): Int }
+export interface Clock { now(): Int }
+export class L implements Logger { log(): Int { return 1 } }
+@Inject(Clock)
+export class Worker {
+  @Inject(Logger, Clock)
+  constructor() {}
+  @Inject(Logger)
+  work(): Int { return 1 }
+  @Inject(Logger, "primary")
+  tagged(): Int { return 2 }
+}
+export interface Service {
+  @Inject(Logger) serve(): Int
+}
+@Inject(Logger)
+export function run(): Int { @Inject const logger: Logger; return logger.log() }
+@Inject(Logger, "primary")
+export function runTagged(): Int { @Inject("primary") const logger: Logger; return logger.log() }
+export const callback: @Inject(Logger, Clock) () => Int = run
+export type Handler = @Inject(Logger) (value: Int) => Int
+"#;
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/index.tsp", source);
+        let model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(!model.has_errors(), "{:#?}", model.diagnostics());
+        let generated = emit_declaration_file(
+            &model,
+            model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        assert!(
+            generated.contains(
+                "@Inject(Clock)\n@Implementation(\"../src/index.tsp\")\nexport class Worker"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("  @Inject(Logger, Clock)\n  constructor();"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("  @Inject(Logger)\n  work(): Int;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("  @Inject(Logger, \"primary\")\n  tagged(): Int;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("export interface Service {\n  @Inject(Logger)\n  serve(): Int;\n}"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("@Inject(Logger)\n@Implementation(\"../src/index.tsp\")\nexport function run(): Int;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("@Inject(Logger, \"primary\")"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("export const callback: @Inject(Logger, Clock) () => Int;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("export type Handler = @Inject(Logger) (value: Int) => Int;"),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn contract_only_consumers_check_capabilities_across_packages() {
+        let library = r#"
+import { Inject } from "std"
+export interface Logger { log(): Int }
+@Inject(Logger)
+export function run(): Int { @Inject const logger: Logger; return logger.log() }
+"#;
+        let mut fs = MemoryFs::new();
+        fs.add("/lib/src/index.tsp", library);
+        let library_model = SemanticModel::analyze_project("/lib/src/index.tsp", &fs);
+        assert!(
+            !library_model.has_errors(),
+            "{:#?}",
+            library_model.diagnostics()
+        );
+        let files = crate::emit_declaration_graph(
+            &library_model,
+            library_model.modules().entry,
+            Path::new("/lib/dist/index.d.tsp"),
+        )
+        .expect("emit declaration graph");
+        for file in &files {
+            fs.add(
+                file.output_path
+                    .to_str()
+                    .expect("test output path is UTF-8"),
+                &file.content,
+            );
+        }
+
+        let consuming = r#"
+import { Inject, Provide } from "std"
+import { Logger, run } from "../../lib/dist/index.d.tsp"
+class L implements Logger { log(): Int { return 1 } }
+function main(): Int {
+  @Provide const logger: Logger = new L();
+  return run();
+}
+function bare(): Int {
+  return run();
+}
+main();
+bare();
+"#;
+        fs.add("/app/src/index.tsp", consuming);
+        let model = SemanticModel::analyze_project_with_options(
+            "/app/src/index.tsp",
+            &fs,
+            CompilationTarget::host(),
+            LinkMode::ContractOnly,
+        );
+        assert!(!model.has_errors(), "{:#?}", model.diagnostics());
+        let entry = model.modules().entry;
+        let symbol = |name: &str| {
+            model
+                .symbols()
+                .iter_symbols()
+                .find(|symbol| symbol.module == entry && symbol.name == name)
+                .map(|symbol| symbol.id)
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        let requirement_names = |symbol: tsp_sema::SymbolId| -> Vec<String> {
+            model
+                .effects()
+                .requirements_of(symbol)
+                .iter()
+                .map(|key| model.types().display(key.ty, model.symbols()))
+                .collect()
+        };
+        assert!(
+            requirement_names(symbol("main")).is_empty(),
+            "a local `@Provide` must satisfy the imported capability contract"
+        );
+        assert_eq!(
+            requirement_names(symbol("bare")),
+            vec!["Logger".to_string()],
+            "calling an imported `@Inject` function without a provider leaves the need on the caller"
+        );
+    }
+}

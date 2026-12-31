@@ -17,6 +17,7 @@
 //! - `stmt` checks statements and declaration bodies.
 
 mod calls;
+mod capability;
 mod contracts;
 mod expr;
 mod narrowing;
@@ -83,6 +84,22 @@ pub enum ResolvedCall {
     OverloadValue { index: usize },
 }
 
+/// Parsed form of one built-in `@Inject` / `@Provide` binding annotation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CapabilityAnnotation {
+    /// `@Inject` / `@Inject("tag")` on an uninitialized `const x: T` or readonly
+    /// class field: requests `(declared type, tag?)`.
+    InjectBinding {
+        /// Optional compile-time tag.
+        tag: Option<String>,
+    },
+    /// `@Provide` on a `const` / `using` / `await using` variable declaration.
+    Provide {
+        /// Exact keys exported by this declaration.
+        keys: Vec<crate::ty::CapabilityKey>,
+    },
+}
+
 /// Stable declaration identity for one method overload.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MethodKey {
@@ -104,12 +121,17 @@ pub struct MethodAlias {
 pub struct TypeCheckResult {
     /// Inferred type of each expression, keyed by module and node id.
     pub expr_types: HashMap<ModuleNodeId, TypeId>,
+    /// Source span of each checked expression, used to attach post-pass
+    /// aggregation to closure expression types.
+    pub expr_spans: HashMap<ModuleNodeId, Span>,
     /// Inferred type of each declared parameter, variable, and field.
     pub binding_types: HashMap<SymbolId, TypeId>,
     /// How each call expression was resolved.
     pub resolved_calls: HashMap<ModuleNodeId, ResolvedCall>,
     /// Synchronous error union produced by each call expression.
     pub call_throws: HashMap<ModuleNodeId, TypeId>,
+    /// Parsed `@Inject` / `@Provide` binding annotations keyed by annotation span.
+    pub(crate) capability_annotations: HashMap<Span, CapabilityAnnotation>,
     pub(crate) method_values: HashMap<ModuleNodeId, Vec<MethodKey>>,
     pub(crate) overload_projections: HashMap<ModuleNodeId, usize>,
     pub(crate) resolved_methods: HashMap<ModuleNodeId, MethodKey>,
@@ -432,6 +454,9 @@ impl<'a> TypeChecker<'a> {
 
     pub(crate) fn record_expr(&mut self, expr: &Expr, ty: TypeId) {
         self.result.expr_types.insert((self.module, expr.id), ty);
+        self.result
+            .expr_spans
+            .insert((self.module, expr.id), expr.span);
     }
 
     pub(crate) fn record_call(&mut self, expr: &Expr, call: ResolvedCall) {

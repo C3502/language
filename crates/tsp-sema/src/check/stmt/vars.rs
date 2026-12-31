@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use tsp_syntax::ast::{
-    BindingPattern, BlockStmt, Expr, Pattern, PatternKind, QualifiedName, Statement, StmtKind,
-    VariableDeclaration, VariableKind, VariableStmt,
+    Annotation, BindingPattern, BlockStmt, Expr, Pattern, PatternKind, QualifiedName, Statement,
+    StmtKind, VariableDeclaration, VariableKind, VariableStmt,
 };
 
 use super::super::{LocalBinding, TypeChecker};
@@ -15,15 +15,21 @@ impl<'a> TypeChecker<'a> {
     // Variables and returns
     // ------------------------------------------------------------------
 
-    pub(super) fn check_variable_statement(&mut self, variable: &VariableStmt) {
+    pub(super) fn check_variable_statement(
+        &mut self,
+        variable: &VariableStmt,
+        annotations: &[Annotation],
+    ) {
         let mutable = matches!(variable.kind, VariableKind::Let);
         let declared = variable.ty.as_ref().map(|ty| self.lower_type(ty));
+        let injected = self.check_variable_capability_annotations(variable, declared, annotations);
         self.check_variable_binding(
             &variable.pattern,
             declared,
             variable.default.as_deref(),
             mutable,
             variable.is_await,
+            injected,
         );
     }
 
@@ -36,6 +42,7 @@ impl<'a> TypeChecker<'a> {
             declaration.default.as_deref(),
             mutable,
             declaration.is_await,
+            false,
         );
     }
 
@@ -46,8 +53,14 @@ impl<'a> TypeChecker<'a> {
         default: Option<&Expr>,
         mutable: bool,
         is_await: bool,
+        injected: bool,
     ) {
-        self.bind_pattern_with_state(pattern, declared.unwrap_or(TypeId::UNKNOWN), mutable, false);
+        self.bind_pattern_with_state(
+            pattern,
+            declared.unwrap_or(TypeId::UNKNOWN),
+            mutable,
+            injected,
+        );
         if default.is_some() {
             let ty = self.check_initializer(declared, default, mutable, is_await);
             self.bind_binding_pattern(pattern, ty, mutable);

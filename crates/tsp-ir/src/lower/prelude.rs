@@ -23,8 +23,9 @@ pub(crate) use tsp_syntax::ast::{
 };
 
 pub(crate) use crate::ir::{
-    ClassId, CoreBinaryOp, CoreCapture, CoreClass, CoreConst, CoreEnum, CoreEnumVariant,
-    CoreExport, CoreExpr, CoreExprKind, CoreField, CoreFunction, CoreGlobal, CoreImport,
-    CoreMethod, CoreMethodAlias, CoreModule, CoreParam, CoreProgram, CoreStmt, CoreTarget,
-    CoreUnaryOp, DispatchType, EnumId, FuncId, GlobalId, LocalId, LoopId, RuntimeTypeDesc,
+    ClassId, CoreBinaryOp, CoreCapability, CoreCapabilityArgument, CoreCapture, CoreClass,
+    CoreConst, CoreEnum, CoreEnumVariant, CoreExport, CoreExpr, CoreExprKind, CoreField,
+    CoreFunction, CoreGlobal, CoreImport, CoreMethod, CoreMethodAlias, CoreModule, CoreParam,
+    CoreProgram, CoreStmt, CoreTarget, CoreUnaryOp, DispatchType, EnumId, FuncId, GlobalId,
+    LocalId, LoopId, RuntimeTypeDesc,
 };

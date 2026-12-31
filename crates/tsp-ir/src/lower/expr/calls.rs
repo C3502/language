@@ -163,6 +163,8 @@ impl Lowerer<'_> {
             let closure = self.lower_trailing_closure(ctx, block, span);
             core_args.push(closure);
         }
+        let call_module = ctx.module;
+        let capabilities = self.call_capability_arguments(ctx, call_module, expr.id, *span);
         if let Some((enum_id, variant)) = self.enum_variant_target(ctx, callee) {
             return CoreExpr {
                 kind: CoreExprKind::MakeEnum {
@@ -184,7 +186,10 @@ impl Lowerer<'_> {
                         self.implementation_function_target(symbol, overload_index);
                     if let Some(func) = self.func_overloads.get(&(symbol, overload_index)).copied()
                     {
-                        return self.call_function_expr(func, core_args, ty, span);
+                        return self.attach_expr_capabilities(
+                            self.call_function_expr(func, core_args, ty, span),
+                            capabilities,
+                        );
                     }
                     let mut target = callee;
                     while let ExprKind::Paren(inner) = &target.kind {
@@ -196,7 +201,7 @@ impl Lowerer<'_> {
                     {
                         if self.namespace_member(ctx, object, property).is_some() {
                             let value = self.lower_expr(ctx, callee);
-                            return self.call_value(
+                            let value = self.call_value(
                                 ctx,
                                 ValueCall {
                                     value,
@@ -207,6 +212,7 @@ impl Lowerer<'_> {
                                     span: *span,
                                 },
                             );
+                            return self.attach_expr_capabilities(value, capabilities);
                         }
                     }
                     if let Some(kind) = self.std_builtin_for(symbol) {
@@ -216,7 +222,7 @@ impl Lowerer<'_> {
                             optional,
                         } = &target.kind
                         {
-                            return CoreExpr {
+                            let value = CoreExpr {
                                 kind: CoreExprKind::CallMethod {
                                     object: Box::new(self.lower_expr(ctx, object)),
                                     method: property.name.clone(),
@@ -226,8 +232,9 @@ impl Lowerer<'_> {
                                 ty,
                                 span: *span,
                             };
+                            return self.attach_expr_capabilities(value, capabilities);
                         }
-                        return CoreExpr {
+                        let value = CoreExpr {
                             kind: CoreExprKind::Call {
                                 callee: Box::new(CoreExpr {
                                     kind,
@@ -239,6 +246,7 @@ impl Lowerer<'_> {
                             ty,
                             span: *span,
                         };
+                        return self.attach_expr_capabilities(value, capabilities);
                     }
                 }
                 ResolvedCall::Method { name, .. } => {
@@ -257,7 +265,7 @@ impl Lowerer<'_> {
                             .and_then(|key| self.dispatch_slot_for(&key))
                             .unwrap_or(name);
                         let object_expr = self.lower_expr(ctx, object);
-                        return CoreExpr {
+                        let value = CoreExpr {
                             kind: CoreExprKind::CallMethod {
                                 object: Box::new(object_expr),
                                 method: dispatch_name,
@@ -267,6 +275,7 @@ impl Lowerer<'_> {
                             ty,
                             span: *span,
                         };
+                        return self.attach_expr_capabilities(value, capabilities);
                     }
                 }
                 ResolvedCall::Constructor {
@@ -286,7 +295,7 @@ impl Lowerer<'_> {
                         }
                         let is_super = matches!(target.kind, ExprKind::Super);
                         ctx.calls_super |= is_super;
-                        return CoreExpr {
+                        let value = CoreExpr {
                             kind: CoreExprKind::New {
                                 class: class_id,
                                 ctor,
@@ -296,6 +305,7 @@ impl Lowerer<'_> {
                             ty,
                             span: *span,
                         };
+                        return self.attach_expr_capabilities(value, capabilities);
                     }
                     if let Some(kind) = self.std_builtin_for(class_symbol) {
                         let builtin = CoreExpr {
@@ -303,7 +313,7 @@ impl Lowerer<'_> {
                             ty: TypeId::UNKNOWN,
                             span: *span,
                         };
-                        return CoreExpr {
+                        let value = CoreExpr {
                             kind: CoreExprKind::Call {
                                 callee: Box::new(builtin),
                                 args: core_args,
@@ -311,6 +321,7 @@ impl Lowerer<'_> {
                             ty,
                             span: *span,
                         };
+                        return self.attach_expr_capabilities(value, capabilities);
                     }
                 }
                 ResolvedCall::ConstructValue { targets } => {
@@ -350,15 +361,16 @@ impl Lowerer<'_> {
                             targets,
                         }
                     };
-                    return CoreExpr {
+                    let value = CoreExpr {
                         kind,
                         ty,
                         span: *span,
                     };
+                    return self.attach_expr_capabilities(value, capabilities);
                 }
                 ResolvedCall::OperatorProtocol { method, .. } => {
                     let receiver = self.lower_expr(ctx, callee);
-                    return CoreExpr {
+                    let value = CoreExpr {
                         kind: CoreExprKind::CallMethod {
                             object: Box::new(receiver),
                             method,
@@ -368,10 +380,11 @@ impl Lowerer<'_> {
                         ty,
                         span: *span,
                     };
+                    return self.attach_expr_capabilities(value, capabilities);
                 }
                 ResolvedCall::OverloadValue { index } => {
                     let value = self.lower_expr(ctx, callee);
-                    return self.call_value(
+                    let value = self.call_value(
                         ctx,
                         ValueCall {
                             value,
@@ -382,10 +395,11 @@ impl Lowerer<'_> {
                             span: *span,
                         },
                     );
+                    return self.attach_expr_capabilities(value, capabilities);
                 }
                 ResolvedCall::CallableValue => {
                     let value = self.lower_expr(ctx, callee);
-                    return self.call_value(
+                    let value = self.call_value(
                         ctx,
                         ValueCall {
                             value,
@@ -396,18 +410,20 @@ impl Lowerer<'_> {
                             span: *span,
                         },
                     );
+                    return self.attach_expr_capabilities(value, capabilities);
                 }
             }
         }
         let callee = self.lower_expr(ctx, callee);
-        CoreExpr {
+        let value = CoreExpr {
             kind: CoreExprKind::Call {
                 callee: Box::new(callee),
                 args: core_args,
             },
             ty,
             span: *span,
-        }
+        };
+        self.attach_expr_capabilities(value, capabilities)
     }
 
     pub(crate) fn call_function_expr(

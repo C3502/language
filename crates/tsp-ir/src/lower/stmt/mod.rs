@@ -19,6 +19,9 @@ impl Lowerer<'_> {
                 vec![CoreStmt::Block(stmts)]
             }
             StmtKind::Variable(variable) => {
+                if let Some(injected) = self.lower_injected_binding(ctx, statement, variable) {
+                    return injected;
+                }
                 let mut out = Vec::new();
                 let bound = self.lower_variable_binding(
                     ctx,

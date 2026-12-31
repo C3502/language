@@ -1,0 +1,572 @@
+//! Effect analysis coverage for the built-in `@Inject` / `@Provide` macros:
+//! exact-key matching, tags, aggregation vs exported contracts, lexical
+//! closure capture, higher-order array pass-through, OOP overrides, overloads,
+//! class-field injection and `@Provide using` escape checks.
+
+use tsp_diagnostics::render_all;
+use tsp_sema::effects::CapabilitySource;
+use tsp_sema::{MemoryFs, SemanticModel, SymbolId};
+
+fn model_of(source: &str) -> SemanticModel {
+    SemanticModel::analyze_file("/entry.tsp", source)
+}
+
+fn render(model: &SemanticModel) -> String {
+    render_all(&model.diagnostics(), model.sources())
+}
+
+fn has_code(model: &SemanticModel, code: &str) -> bool {
+    model
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code.as_deref() == Some(code))
+}
+
+fn entry_symbol(model: &SemanticModel, name: &str) -> SymbolId {
+    model
+        .symbols()
+        .iter_symbols()
+        .find(|symbol| symbol.module == model.modules().entry && symbol.name == name)
+        .unwrap_or_else(|| panic!("missing entry-module symbol `{name}`"))
+        .id
+}
+
+fn key_name(model: &SemanticModel, key: &tsp_sema::ty::CapabilityKey) -> String {
+    let ty = model.types().display(key.ty, model.symbols());
+    match &key.tag {
+        Some(tag) => format!("{ty}@{tag}"),
+        None => ty,
+    }
+}
+
+fn requirement_names(model: &SemanticModel, symbol: SymbolId) -> Vec<String> {
+    let mut names: Vec<String> = model
+        .effects()
+        .requirements_of(symbol)
+        .iter()
+        .map(|key| key_name(model, key))
+        .collect();
+    names.sort();
+    names
+}
+
+fn provider_symbol_named(model: &SemanticModel, name: &str) -> Option<SymbolId> {
+    model
+        .effects()
+        .resolutions
+        .values()
+        .flatten()
+        .find_map(|resolution| match &resolution.source {
+            CapabilitySource::LocalProvide { symbol }
+            | CapabilitySource::ClosureCapture { provider: symbol } => {
+                (model.symbols().symbol(*symbol).name == name).then_some(*symbol)
+            }
+            CapabilitySource::FunctionParameter { .. } => None,
+        })
+}
+
+const PRELUDE: &str = r#"
+import { Inject, Provide } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+class C implements Clock { now(): Int { return 2; } }
+"#;
+
+#[test]
+fn exact_key_matching_does_not_match_subtypes() {
+    let source = format!(
+        r#"{PRELUDE}
+function needsLogger(): Int {{
+  @Inject const logger: Logger;
+  return logger.log();
+}}
+function main(): Int {{
+  @Provide const file: L = new L();
+  return needsLogger();
+}}
+main();
+"#
+    );
+    let model = model_of(&source);
+    // `L` is a `Logger`, but a capability key is matched exactly by
+    // `(Type, Tag?)`, so providing `L` does not satisfy a `Logger` need.
+    assert_eq!(
+        requirement_names(&model, entry_symbol(&model, "main")),
+        vec!["Logger".to_string()],
+        "{}",
+        render(&model)
+    );
+
+    let exported = format!(
+        r#"{PRELUDE}
+function needsLogger(): Int {{
+  @Inject const logger: Logger;
+  return logger.log();
+}}
+function main(): Int {{
+  @Provide(Logger) const file: L = new L();
+  return needsLogger();
+}}
+main();
+"#
+    );
+    let model = model_of(&exported);
+    assert!(!model.has_errors(), "{}", render(&model));
+    assert!(requirement_names(&model, entry_symbol(&model, "main")).is_empty());
+}
+
+#[test]
+fn tagged_providers_resolve_exact_tag() {
+    let model = model_of(
+        r#"
+import { Inject, Provide } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+@Provide("primary") const primary: Logger = new L();
+@Provide("backup") const backup: Logger = new L();
+function pick(): Int {
+  @Inject("backup") const logger: Logger;
+  return logger.log();
+}
+pick();
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    assert!(requirement_names(&model, entry_symbol(&model, "pick")).is_empty());
+    let backup = entry_symbol(&model, "backup");
+    assert!(
+        provider_symbol_named(&model, "backup") == Some(backup),
+        "the tagged injection must select the `backup` provider, got {:?}",
+        model.effects().resolutions
+    );
+}
+
+#[test]
+fn exported_function_with_explicit_contract_is_clean() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+@Inject(Logger)
+export function run(): Int {
+  @Inject const logger: Logger;
+  return logger.log();
+}
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    assert_eq!(
+        requirement_names(&model, entry_symbol(&model, "run")),
+        vec!["Logger".to_string()]
+    );
+}
+
+#[test]
+fn mixing_multiple_types_and_a_tag_is_rejected() {
+    let inject = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+@Inject(Logger, Clock, "tag")
+function run(): Int { return 0; }
+run();
+"#,
+    );
+    assert!(has_code(&inject, "E4042"), "{}", render(&inject));
+
+    let provide = model_of(
+        r#"
+import { Provide } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+class L implements Logger, Clock { log(): Int { return 1; } now(): Int { return 2; } }
+@Provide(Logger, Clock, "tag") const both: L = new L();
+"#,
+    );
+    assert!(has_code(&provide, "E4042"), "{}", render(&provide));
+}
+
+#[test]
+fn inner_block_provider_shadows_outer_block() {
+    let model = model_of(
+        r#"
+import { Inject, Provide } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+@Provide const outer: Logger = new L();
+function pick(): Int {
+  {
+    @Provide const inner: Logger = new L();
+    @Inject const logger: Logger;
+    return logger.log();
+  }
+}
+pick();
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    assert_eq!(
+        provider_symbol_named(&model, "inner"),
+        Some(entry_symbol(&model, "inner"))
+    );
+}
+
+#[test]
+fn module_top_level_provider_does_not_leak_across_modules() {
+    let fs = MemoryFs::new()
+        .with(
+            "/project/log.tsp",
+            r#"
+import { Inject } from "std";
+export interface Logger { log(): Int; }
+@Inject(Logger)
+export function needsLogger(): Int {
+  @Inject const logger: Logger;
+  return logger.log();
+}
+"#,
+        )
+        .with(
+            "/project/provider.tsp",
+            r#"
+import { Inject, Provide } from "std";
+import { Logger } from "./log";
+class L implements Logger { log(): Int { return 1; } }
+@Provide const logger: Logger = new L();
+export function useLocal(): Int {
+  @Inject const l: Logger;
+  return l.log();
+}
+"#,
+        )
+        .with(
+            "/project/main.tsp",
+            r#"
+import { needsLogger } from "./log";
+import { useLocal } from "./provider";
+const before: Int = useLocal();
+const value: Int = needsLogger();
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert!(!model.has_errors(), "{}", render(&model));
+    // `provider.tsp` satisfies its own `Logger` need through its module-top
+    // `@Provide`, but that provider is not visible from `main.tsp`; the call
+    // to `needsLogger` therefore stays a caller-supplied (module-level) need.
+    let needs_logger = model
+        .symbols()
+        .iter_symbols()
+        .find(|symbol| {
+            symbol.name == "needsLogger" && symbol.kind == tsp_sema::SymbolKind::Function
+        })
+        .map(|symbol| symbol.id)
+        .expect("needsLogger symbol");
+    assert_eq!(
+        requirement_names(&model, needs_logger),
+        vec!["Logger".to_string()]
+    );
+    let entry = model.modules().entry;
+    let leaked = model
+        .effects()
+        .resolutions
+        .iter()
+        .any(|((module, _), resolutions)| {
+            *module == entry
+                && resolutions.iter().any(|resolution| {
+                    matches!(
+                        &resolution.source,
+                        CapabilitySource::LocalProvide { symbol }
+                            | CapabilitySource::ClosureCapture { provider: symbol }
+                            if model.symbols().symbol(*symbol).name == "logger"
+                    )
+                })
+        });
+    assert!(
+        !leaked,
+        "the provider module's `@Provide` must not resolve calls in `main.tsp`"
+    );
+}
+
+#[test]
+fn closure_captures_provider_at_definition_or_keeps_it_on_its_type() {
+    let captured = model_of(
+        r#"
+import { Inject, Provide } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+function run(): Int {
+  @Provide const logger: Logger = new L();
+  const f: () => Int = () => {
+    @Inject const inner: Logger;
+    return inner.log();
+  };
+  return f();
+}
+run();
+"#,
+    );
+    assert!(!captured.has_errors(), "{}", render(&captured));
+    assert!(
+        captured
+            .effects()
+            .closure_requirements
+            .values()
+            .all(|keys| keys.is_empty()),
+        "a closure whose need is provided at its definition point captures it lexically: {:?}",
+        captured.effects().closure_requirements
+    );
+    assert!(
+        captured
+            .effects()
+            .closure_resolutions
+            .values()
+            .flatten()
+            .any(|resolution| matches!(resolution.source, CapabilitySource::ClosureCapture { .. })),
+        "expected a lexical closure capture resolution"
+    );
+    assert!(requirement_names(&captured, entry_symbol(&captured, "run")).is_empty());
+
+    let retained = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+function run(): () => Int {
+  return () => {
+    @Inject const logger: Logger;
+    return logger.log();
+  };
+}
+run();
+"#,
+    );
+    assert!(
+        retained
+            .effects()
+            .closure_requirements
+            .values()
+            .any(|keys| keys.iter().any(|key| key_name(&retained, key) == "Logger")),
+        "without a definition-site provider the closure keeps `Logger` on its callable type: {:?}",
+        retained.effects().closure_requirements
+    );
+}
+
+#[test]
+fn array_map_callback_injects_propagate_to_the_call_site() {
+    let model = model_of(
+        r#"
+import { Inject, Provide } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+function mapWithLogger(values: Int[]): Int[] {
+  return values.map((value: Int): Int => {
+    @Inject const logger: Logger;
+    return value + logger.log();
+  });
+}
+function main(): Int[] {
+  @Provide const logger: Logger = new L();
+  return mapWithLogger([1, 2]);
+}
+main();
+"#,
+    );
+    assert!(
+        model
+            .effects()
+            .requirements_of(entry_symbol(&model, "mapWithLogger"))
+            .iter()
+            .any(|key| key_name(&model, key) == "Logger"),
+        "the callback's `Logger` need must propagate to the enclosing function: {}",
+        render(&model)
+    );
+    assert!(
+        requirement_names(&model, entry_symbol(&model, "main")).is_empty(),
+        "the provider at the call site must satisfy the propagated need: {}",
+        render(&model)
+    );
+}
+
+#[test]
+fn override_may_require_fewer_capabilities_but_not_more() {
+    let fewer = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+interface Worker { @Inject(Logger) work(): Int; }
+class SimpleWorker implements Worker {
+  work(): Int { return 1; }
+}
+"#,
+    );
+    assert!(!fewer.has_errors(), "{}", render(&fewer));
+
+    let more = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+interface Worker { work(): Int; }
+class GreedyWorker implements Worker {
+  @Inject(Logger) work(): Int {
+    @Inject const logger: Logger;
+    return logger.log();
+  }
+}
+"#,
+    );
+    assert!(has_code(&more, "E4072"), "{}", render(&more));
+}
+
+#[test]
+fn class_field_injection_merges_with_inherited_requirements() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+class C implements Clock { now(): Int { return 2; } }
+class Base {
+  @Inject readonly logger: Logger;
+  use(): Int { return this.logger.log(); }
+}
+class Derived extends Base {
+  @Inject readonly clock: Clock;
+  both(): Int { return this.clock.now(); }
+}
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    let class_keys = |name: &str| -> Vec<String> {
+        let symbol = entry_symbol(&model, name);
+        let mut keys: Vec<String> = model
+            .effects()
+            .class_requirements
+            .get(&symbol)
+            .into_iter()
+            .flatten()
+            .map(|key| key_name(&model, key))
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(class_keys("Base"), vec!["Logger".to_string()]);
+    assert_eq!(
+        class_keys("Derived"),
+        vec!["Clock".to_string(), "Logger".to_string()]
+    );
+}
+
+#[test]
+fn overload_implementation_must_fit_every_overload_signature() {
+    let bad = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+@Inject(Logger)
+function fetch(x: Int): Int {
+  @Inject const logger: Logger;
+  return logger.log() + x;
+}
+function fetch(x: String): Int { return 0; }
+"#,
+    );
+    assert!(has_code(&bad, "E4071"), "{}", render(&bad));
+
+    let good = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+@Inject(Logger)
+function fetch(x: Int): Int {
+  @Inject const logger: Logger;
+  return logger.log() + x;
+}
+@Inject(Logger)
+function fetch(x: String): Int {
+  return 0;
+}
+"#,
+    );
+    assert!(!good.has_errors(), "{}", render(&good));
+}
+
+const SCOPED_PRELUDE: &str = r#"
+import { Inject, Provide } from "std";
+import type { Promise } from "std/async";
+interface Logger { log(): Int; dispose(): void; }
+class L implements Logger {
+  log(): Int { return 1; }
+  dispose(): void {}
+}
+"#;
+
+#[test]
+fn provide_using_block_escape_scenarios_are_rejected() {
+    let closure = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+function leak(): () => Int {{
+  @Provide using res: Logger = new L();
+  return () => res.log();
+}}
+leak();
+"#
+    ));
+    assert!(has_code(&closure, "E4073"), "{}", render(&closure));
+
+    let instance = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+class Holder {{
+  @Inject readonly logger: Logger;
+}}
+function leak(): Holder {{
+  @Provide using res: Logger = new L();
+  return new Holder();
+}}
+leak();
+"#
+    ));
+    assert!(has_code(&instance, "E4073"), "{}", render(&instance));
+
+    let promise = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+@Inject(Logger)
+async function fetchOrders(): Promise<Int, never> {{
+  @Inject const logger: Logger;
+  return logger.log();
+}}
+async function leak(): Promise<Int, never> {{
+  @Provide await using res: Logger = new L();
+  return fetchOrders();
+}}
+leak();
+"#
+    ));
+    assert!(has_code(&promise, "E4073"), "{}", render(&promise));
+}
+
+#[test]
+fn await_of_a_scoped_call_inside_the_block_is_allowed() {
+    let model = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+@Inject(Logger)
+async function fetchOrders(): Promise<Int, never> {{
+  @Inject const logger: Logger;
+  return logger.log();
+}}
+async function ok(): Promise<Int, never> {{
+  @Provide await using res: Logger = new L();
+  return await fetchOrders();
+}}
+ok();
+"#
+    ));
+    assert!(!model.has_errors(), "{}", render(&model));
+}

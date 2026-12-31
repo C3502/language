@@ -732,6 +732,25 @@ fn visit_expr(expr: &CoreExpr, visitor: &mut dyn FactVisitor) {
                 visit_expr(arg, visitor);
             }
         }
+        CoreExprKind::CallCap {
+            callee,
+            args,
+            capabilities,
+        }
+        | CoreExprKind::NewValueCap {
+            callee,
+            args,
+            capabilities,
+            ..
+        } => {
+            visit_expr(callee, visitor);
+            for arg in args {
+                visit_expr(arg, visitor);
+            }
+            for capability in capabilities {
+                visit_expr(&capability.value, visitor);
+            }
+        }
         CoreExprKind::Spread { value, .. } => visit_expr(value, visitor),
         CoreExprKind::CallMethod { object, args, .. } => {
             visit_expr(object, visitor);
@@ -739,11 +758,36 @@ fn visit_expr(expr: &CoreExpr, visitor: &mut dyn FactVisitor) {
                 visit_expr(arg, visitor);
             }
         }
+        CoreExprKind::CallMethodCap {
+            object,
+            args,
+            capabilities,
+            ..
+        } => {
+            visit_expr(object, visitor);
+            for arg in args {
+                visit_expr(arg, visitor);
+            }
+            for capability in capabilities {
+                visit_expr(&capability.value, visitor);
+            }
+        }
         CoreExprKind::New { args, .. } => {
             for arg in args {
                 visit_expr(arg, visitor);
             }
         }
+        CoreExprKind::NewCap {
+            args, capabilities, ..
+        } => {
+            for arg in args {
+                visit_expr(arg, visitor);
+            }
+            for capability in capabilities {
+                visit_expr(&capability.value, visitor);
+            }
+        }
+        CoreExprKind::Capability { .. } => {}
         CoreExprKind::MethodGroup { object, .. } | CoreExprKind::MemberGet { object, .. } => {
             visit_expr(object, visitor)
         }
@@ -820,6 +864,25 @@ fn visit_reachable_expr(expr: &CoreExpr, visit: &mut dyn FnMut(&CoreExpr)) {
                 visit_reachable_expr(arg, visit);
             }
         }
+        CoreExprKind::CallCap {
+            callee,
+            args,
+            capabilities,
+        }
+        | CoreExprKind::NewValueCap {
+            callee,
+            args,
+            capabilities,
+            ..
+        } => {
+            visit_reachable_expr(callee, visit);
+            for arg in args {
+                visit_reachable_expr(arg, visit);
+            }
+            for capability in capabilities {
+                visit_reachable_expr(&capability.value, visit);
+            }
+        }
         CoreExprKind::Spread { value, .. } => visit_reachable_expr(value, visit),
         CoreExprKind::CallMethod { object, args, .. } => {
             visit_reachable_expr(object, visit);
@@ -827,11 +890,36 @@ fn visit_reachable_expr(expr: &CoreExpr, visit: &mut dyn FnMut(&CoreExpr)) {
                 visit_reachable_expr(arg, visit);
             }
         }
+        CoreExprKind::CallMethodCap {
+            object,
+            args,
+            capabilities,
+            ..
+        } => {
+            visit_reachable_expr(object, visit);
+            for arg in args {
+                visit_reachable_expr(arg, visit);
+            }
+            for capability in capabilities {
+                visit_reachable_expr(&capability.value, visit);
+            }
+        }
         CoreExprKind::New { args, .. } => {
             for arg in args {
                 visit_reachable_expr(arg, visit);
             }
         }
+        CoreExprKind::NewCap {
+            args, capabilities, ..
+        } => {
+            for arg in args {
+                visit_reachable_expr(arg, visit);
+            }
+            for capability in capabilities {
+                visit_reachable_expr(&capability.value, visit);
+            }
+        }
+        CoreExprKind::Capability { .. } => {}
         CoreExprKind::MethodGroup { object, .. } | CoreExprKind::MemberGet { object, .. } => {
             visit_reachable_expr(object, visit)
         }
@@ -1086,6 +1174,25 @@ impl AssignmentScan<'_> {
                     self.expr(arg, aliases);
                 }
             }
+            CoreExprKind::CallCap {
+                callee,
+                args,
+                capabilities,
+            }
+            | CoreExprKind::NewValueCap {
+                callee,
+                args,
+                capabilities,
+                ..
+            } => {
+                self.expr(callee, aliases);
+                for arg in args {
+                    self.expr(arg, aliases);
+                }
+                for capability in capabilities {
+                    self.expr(&capability.value, aliases);
+                }
+            }
             CoreExprKind::Spread { value, .. } => self.expr(value, aliases),
             CoreExprKind::CallMethod { object, args, .. } => {
                 self.expr(object, aliases);
@@ -1093,11 +1200,36 @@ impl AssignmentScan<'_> {
                     self.expr(arg, aliases);
                 }
             }
+            CoreExprKind::CallMethodCap {
+                object,
+                args,
+                capabilities,
+                ..
+            } => {
+                self.expr(object, aliases);
+                for arg in args {
+                    self.expr(arg, aliases);
+                }
+                for capability in capabilities {
+                    self.expr(&capability.value, aliases);
+                }
+            }
             CoreExprKind::New { args, .. } => {
                 for arg in args {
                     self.expr(arg, aliases);
                 }
             }
+            CoreExprKind::NewCap {
+                args, capabilities, ..
+            } => {
+                for arg in args {
+                    self.expr(arg, aliases);
+                }
+                for capability in capabilities {
+                    self.expr(&capability.value, aliases);
+                }
+            }
+            CoreExprKind::Capability { .. } => {}
             CoreExprKind::MethodGroup { object, .. } | CoreExprKind::MemberGet { object, .. } => {
                 self.expr(object, aliases)
             }

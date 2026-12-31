@@ -6813,3 +6813,339 @@ main()
         "sync-caught\nfinally\nmap-caught\nctor-caught\nasync-throw=7\nreject-escaped\nasync-call=2\nescaped-call-rejected\nescaped-throw-rejected\n"
     );
 }
+
+#[test]
+fn inject_provide_sync_tag_shadow_parity() {
+    let source = r#"
+import { Inject, Provide } from "std"
+import { Console } from "std/process"
+
+interface Logger { log(): String }
+class A implements Logger { log(): String { return "A" } }
+class B implements Logger { log(): String { return "B" } }
+
+@Provide const outer: Logger = new A()
+@Provide("tag") const tagged: Logger = new B()
+
+function taggedRun(): String {
+  @Inject("tag") const l: Logger
+  return l.log()
+}
+
+function blockRun(): String {
+  {
+    @Provide const inner: Logger = new B()
+    @Inject const l: Logger
+    return l.log()
+  }
+}
+
+function shadowedRun(): String {
+  @Inject const l: Logger
+  {
+    @Provide const inner: Logger = new B()
+    @Inject const innerLogger: Logger
+    return l.log() + innerLogger.log()
+  }
+}
+
+Console.info(taggedRun())
+Console.info(blockRun())
+Console.info(shadowedRun())
+"#;
+    let stdout = parity_stdout(source, "inject-sync");
+    assert_eq!(stdout, "B\nB\nAB\n");
+}
+
+#[test]
+fn inject_provide_async_promise_all_isolation_parity() {
+    let source = r#"
+import { Inject, Provide } from "std"
+import { Promise } from "std/async"
+import { Console } from "std/process"
+
+interface Logger { log(): String }
+class A implements Logger { log(): String { return "A" } }
+class B implements Logger { log(): String { return "B" } }
+
+async function asyncTask(): Promise<String, never> {
+  @Inject const l: Logger
+  await Promise.resolve(0)
+  return l.log()
+}
+
+async function run(logger: Logger): Promise<String, never> {
+  @Provide const provided: Logger = logger
+  const first = await asyncTask()
+  await Promise.resolve(0)
+  const second = await asyncTask()
+  return first + second
+}
+
+async function main(): Promise<void, never> {
+  const values = await Promise.all([
+    run(new A()),
+    run(new B())
+  ])
+  Console.info(values[0])
+  Console.info(values[1])
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "inject-async");
+    assert_eq!(stdout, "AA\nBB\n");
+}
+
+#[test]
+fn inject_provide_async_generator_parity() {
+    let source = r#"
+import { Inject, Provide } from "std"
+import { Promise } from "std/async"
+import { Generator } from "std/collections"
+import { Console } from "std/process"
+
+interface Logger { log(): String }
+class A implements Logger { log(): String { return "A" } }
+class B implements Logger { log(): String { return "B" } }
+
+async function* produce(): Generator<String> {
+  @Inject const l: Logger
+  yield l.log()
+  await Promise.resolve(0)
+  yield l.log() + "2"
+}
+
+async function consume(logger: Logger): Promise<String, never> {
+  @Provide const scoped: Logger = logger
+  let out = ""
+  for await (const value of produce()) {
+    out = out + value
+  }
+  return out
+}
+
+async function main(): Promise<void, never> {
+  Console.info(await consume(new A()))
+  Console.info(await consume(new B()))
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "inject-async-gen");
+    assert_eq!(stdout, "AA2\nBB2\n");
+}
+
+#[test]
+fn inject_provide_await_using_dispose_parity() {
+    let source = r#"
+import { Inject, Provide } from "std"
+import { Promise } from "std/async"
+import { Console } from "std/process"
+
+interface Logger { log(): String }
+class ScopedLogger implements Logger {
+  readonly label: String
+  constructor(label: String) { this.label = label }
+  log(): String { return this.label }
+  async dispose(): Promise<void, never> {
+    Console.info("dispose:" + this.label)
+  }
+}
+
+async function scoped(): Promise<String, never> {
+  @Provide await using inner: Logger = new ScopedLogger("inner")
+  @Inject const l: Logger
+  await Promise.resolve(0)
+  return l.log()
+}
+
+async function nested(): Promise<String, never> {
+  @Provide await using outer: Logger = new ScopedLogger("outer")
+  const value = await scoped()
+  @Inject const l: Logger
+  return value + ":" + l.log()
+}
+
+async function main(): Promise<void, never> {
+  Console.info(await nested())
+  Console.info("after")
+}
+
+await main()
+"#;
+    let stdout = parity_stdout(source, "inject-await-using");
+    assert_eq!(stdout, "dispose:inner\ndispose:outer\ninner:outer\nafter\n");
+}
+
+#[test]
+fn inject_provide_narrow_to_wide_function_value_parity() {
+    let source = r#"
+import { Inject, Provide } from "std"
+import { Console } from "std/process"
+
+interface Clock { now(): Int }
+interface Logger { log(): String }
+class C implements Clock { now(): Int { return 7 } }
+class L implements Logger { log(): String { return "L" } }
+
+@Provide const clock: Clock = new C()
+@Provide const logger: Logger = new L()
+
+@Inject(Logger)
+function onlyLogger(): String {
+  @Inject const l: Logger
+  return l.log()
+}
+
+function invoke(fn: @Inject(Clock, Logger) () => String): String {
+  @Provide const c: Clock = currentClock()
+  return fn()
+}
+
+@Inject(Clock)
+function currentClock(): Clock {
+  @Inject const c: Clock
+  return c
+}
+
+function call(): String {
+  const wide: @Inject(Logger, Clock) () => String = onlyLogger
+  return invoke(wide)
+}
+
+Console.info(call())
+"#;
+    let stdout = parity_stdout(source, "inject-narrow-to-wide");
+    assert_eq!(stdout, "L\n");
+}
+
+#[test]
+fn inject_provide_interface_polymorphism_parity() {
+    let source = r#"
+import { Inject, Provide } from "std"
+import { Console } from "std/process"
+
+interface Clock { now(): Int }
+interface Logger { log(): String }
+interface Worker {
+  @Inject(Clock, Logger) work(): String
+}
+
+class C implements Clock { now(): Int { return 7 } }
+class L implements Logger { log(): String { return "L" } }
+
+class ReorderedWorker implements Worker {
+  @Inject(Logger, Clock)
+  work(): String {
+    @Inject const l: Logger
+    @Inject const c: Clock
+    return l.log() + c.now().toString()
+  }
+}
+
+class LoggerOnlyWorker implements Worker {
+  @Inject(Logger)
+  work(): String {
+    @Inject const l: Logger
+    return l.log() + "!"
+  }
+}
+
+function run(worker: Worker): String {
+  return worker.work()
+}
+
+@Provide const clock: Clock = new C()
+@Provide const logger: Logger = new L()
+
+Console.info(run(new ReorderedWorker()))
+Console.info(run(new LoggerOnlyWorker()))
+"#;
+    let stdout = parity_stdout(source, "inject-interface-polymorphism");
+    assert_eq!(stdout, "L7\nL!\n");
+}
+
+#[test]
+fn inject_provide_rest_params_parity() {
+    let source = r#"
+import { Inject, Provide } from "std"
+import { Console } from "std/process"
+
+interface Logger { log(): String }
+class L implements Logger { log(): String { return "L" } }
+
+@Provide const logger: Logger = new L()
+
+@Inject(Logger)
+function sum(label: String, ...values: Int[]): String {
+  @Inject const l: Logger
+  let total = 0
+  for (const v of values) {
+    total = total + v
+  }
+  return l.log() + label + total.toString()
+}
+
+Console.info(sum("x", 1, 2, 3))
+Console.info(sum("y"))
+"#;
+    let stdout = parity_stdout(source, "inject-rest");
+    assert_eq!(stdout, "Lx6\nLy0\n");
+}
+
+#[test]
+fn inject_provide_class_field_inheritance_parity() {
+    let source = r#"
+import { Inject, Provide } from "std"
+import { Console } from "std/process"
+
+interface Logger { log(): String }
+interface Clock { now(): Int }
+class L implements Logger { log(): String { return "L" } }
+class C implements Clock { now(): Int { return 4 } }
+
+@Provide const logger: Logger = new L()
+@Provide const clock: Clock = new C()
+
+class Base {
+  @Inject readonly logger: Logger
+  name(): String { return this.logger.log() }
+}
+
+class Derived extends Base {
+  @Inject readonly clock: Clock
+  value(): String { return this.name() + this.clock.now().toString() }
+}
+
+Console.info(new Derived().value())
+"#;
+    let stdout = parity_stdout(source, "inject-class-field");
+    assert_eq!(stdout, "L4\n");
+}
+
+#[test]
+fn inject_provide_array_map_parity() {
+    let source = r#"
+import { Inject, Provide } from "std"
+import { Console } from "std/process"
+
+interface Logger { log(): String }
+class L implements Logger { log(): String { return "L" } }
+
+@Provide const logger: Logger = new L()
+
+function main(): void {
+  const xs = [1, 2, 3]
+  const ys = xs.map((x: Int): String => {
+    @Inject const l: Logger
+    return l.log() + x.toString()
+  })
+  Console.info(ys.join(","))
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "inject-array-map");
+    assert_eq!(stdout, "L1,L2,L3\n");
+}

@@ -260,6 +260,9 @@ pub struct CoreFunction {
     pub is_macro: bool,
     /// Ordered formal parameters.
     pub params: Vec<CoreParam>,
+    /// Exact capabilities received through the separate, ordered capability
+    /// channel. They are never counted as source parameters.
+    pub capabilities: Vec<CoreCapability>,
     /// Lexical captures supplied when a closure is constructed.
     pub captures: Vec<CoreCapture>,
     /// If present, the closure also captures the enclosing receiver.
@@ -296,6 +299,8 @@ pub struct CoreField {
     pub is_readonly: bool,
     /// Optional default initializer.
     pub default: Option<CoreExpr>,
+    /// Capability copied from the constructor channel into this field.
+    pub injected: Option<CoreCapability>,
 }
 
 /// One lowered method entry on a class.

@@ -7,6 +7,38 @@
 
 use super::*;
 
+/// One exact capability key carried by the separate capability channel.
+///
+/// `TypeId` is program-local and therefore remains stable across every backend
+/// for the same lowering. Tags are part of the key; no subtype matching is
+/// performed at runtime.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CoreCapability {
+    /// Capability type identity in the semantic arena.
+    pub ty: TypeId,
+    /// Optional compile-time tag.
+    pub tag: Option<String>,
+}
+
+impl CoreCapability {
+    /// Stable textual key used by the JavaScript capability bags.
+    pub fn runtime_key(&self) -> String {
+        let tag = self.tag.as_deref().unwrap_or("");
+        format!("{}:{tag}", self.ty.0)
+    }
+}
+
+/// One capability value supplied alongside, and independently from, call
+/// arguments. The key records what slot the value fills; `value` evaluates to
+/// the provider instance.
+#[derive(Clone, Debug)]
+pub struct CoreCapabilityArgument {
+    /// Exact capability slot key.
+    pub key: CoreCapability,
+    /// Provider expression evaluated before the call.
+    pub value: Box<CoreExpr>,
+}
+
 /// One typed Core IR expression.
 #[derive(Clone, Debug)]
 pub struct CoreExpr {
@@ -207,6 +239,16 @@ pub enum CoreExprKind {
         /// Evaluated arguments.
         args: Vec<CoreExpr>,
     },
+    /// Call carrying a dedicated capability bag. `args` contains only source
+    /// arguments, so optional/default/rest parameter positions are untouched.
+    CallCap {
+        /// Function value or builtin callee.
+        callee: Box<CoreExpr>,
+        /// Evaluated source arguments.
+        args: Vec<CoreExpr>,
+        /// Independent capability channel.
+        capabilities: Vec<CoreCapabilityArgument>,
+    },
     /// Argument expansion. `length` is present for fixed tuples.
     Spread {
         value: Box<CoreExpr>,
@@ -217,6 +259,13 @@ pub enum CoreExprKind {
         callee: Box<CoreExpr>,
         args: Vec<CoreExpr>,
         targets: Vec<(ClassId, Option<FuncId>)>,
+    },
+    /// Construct through a widened class value with a capability bag.
+    NewValueCap {
+        callee: Box<CoreExpr>,
+        args: Vec<CoreExpr>,
+        targets: Vec<(ClassId, Option<FuncId>)>,
+        capabilities: Vec<CoreCapabilityArgument>,
     },
     /// Dynamic method or static method call.
     CallMethod {
@@ -229,6 +278,14 @@ pub enum CoreExprKind {
         /// Evaluated arguments.
         args: Vec<CoreExpr>,
     },
+    /// Method call carrying capabilities independently from source arguments.
+    CallMethodCap {
+        object: Box<CoreExpr>,
+        method: String,
+        optional: bool,
+        args: Vec<CoreExpr>,
+        capabilities: Vec<CoreCapabilityArgument>,
+    },
     /// Class instantiation or a base constructor call on the current receiver.
     New {
         /// Instantiated class.
@@ -239,6 +296,19 @@ pub enum CoreExprKind {
         is_super: bool,
         /// Evaluated arguments.
         args: Vec<CoreExpr>,
+    },
+    /// Class instantiation whose constructor receives a capability bag.
+    NewCap {
+        class: ClassId,
+        ctor: Option<FuncId>,
+        is_super: bool,
+        args: Vec<CoreExpr>,
+        capabilities: Vec<CoreCapabilityArgument>,
+    },
+    /// Reads one exact slot from the enclosing function's capability channel.
+    Capability {
+        /// Exact capability key.
+        key: CoreCapability,
     },
     /// Named member read.
     MemberGet {

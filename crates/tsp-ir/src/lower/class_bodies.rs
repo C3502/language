@@ -99,6 +99,9 @@ impl Lowerer<'_> {
                     ctx.is_static = *is_static;
                     ctx.func = Some(func_id);
                     let (core_params, mut prologue) = self.lower_params(&mut ctx, params);
+                    let mut capability_prologue = self.install_capability_slots(&mut ctx, func_id);
+                    capability_prologue.append(&mut prologue);
+                    let mut prologue = capability_prologue;
                     let dispatch = core_params
                         .iter()
                         .map(|param| self.param_dispatch(param))
@@ -148,10 +151,12 @@ impl Lowerer<'_> {
                     let mut ctx = FnCtx::new(module, Some(class_id));
                     ctx.is_static = *is_static;
                     ctx.func = Some(func_id);
+                    let mut prologue = self.install_capability_slots(&mut ctx, func_id);
                     if let Some(body) = body {
-                        let body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
+                        let mut body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
+                        prologue.append(&mut body_stmts);
                         let core = &mut self.program.functions[func_id.0 as usize];
-                        core.body = body_stmts;
+                        core.body = prologue;
                     }
                     let _ = (is_static, span);
                 }
@@ -178,6 +183,9 @@ impl Lowerer<'_> {
                     ctx.func = Some(func_id);
                     let (core_params, mut prologue) =
                         self.lower_params(&mut ctx, std::slice::from_ref(param.as_ref()));
+                    let mut capability_prologue = self.install_capability_slots(&mut ctx, func_id);
+                    capability_prologue.append(&mut prologue);
+                    let mut prologue = capability_prologue;
                     if let Some(body) = body {
                         let mut body_stmts = self.lower_block(&mut ctx, body, TailMode::Discard);
                         prologue.append(&mut body_stmts);
@@ -198,6 +206,10 @@ impl Lowerer<'_> {
                     let mut ctx = FnCtx::new(module, Some(class_id));
                     ctx.func = Some(func_id);
                     let (core_params, mut prologue) = self.lower_params(&mut ctx, params);
+                    let mut capability_prologue = self.install_capability_slots(&mut ctx, func_id);
+                    capability_prologue.append(&mut prologue);
+                    let mut prologue = capability_prologue;
+                    prologue.extend(self.injected_field_assignments(class_id, &ctx, *span));
                     let assignments =
                         self.constructor_parameter_assignments(&ctx, params, &core_params);
                     ctx.calls_super = false;
@@ -284,6 +296,29 @@ impl Lowerer<'_> {
             });
         }
         assignments
+    }
+
+    fn injected_field_assignments(&self, class: ClassId, ctx: &FnCtx, span: Span) -> Vec<CoreStmt> {
+        let Some(core) = self.program.classes.get(class.0 as usize) else {
+            return Vec::new();
+        };
+        core.fields
+            .iter()
+            .filter_map(|field| {
+                let key = field.injected.as_ref()?;
+                Some(CoreStmt::Assign {
+                    target: CoreTarget::Member {
+                        object: CoreExpr {
+                            kind: CoreExprKind::This,
+                            ty: TypeId::UNKNOWN,
+                            span,
+                        },
+                        member: field.name.clone(),
+                    },
+                    value: self.capability_expr(ctx, key, span),
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn param_dispatch(&self, param: &CoreParam) -> DispatchType {

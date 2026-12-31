@@ -89,3 +89,96 @@ function __tsp_is_map(value) {
 function __tsp_is_set(value) {
   return value instanceof Set || (typeof __TspSet !== "undefined" && value instanceof __TspSet);
 }
+
+// ----- Capability channel (@Inject / @Provide) -----
+// Capability values travel in their own keyed bag, never in source arguments.
+// Wrappers copy every slot they need into locals at entry, so the saved bag
+// only has to live for the synchronous part of a call.
+let __tsp_cap_current = null;
+
+function __tsp_cap_get(key) {
+  const bag = __tsp_cap_current;
+  if (bag !== null && Object.prototype.hasOwnProperty.call(bag, key)) return bag[key];
+  __tsp_trap(`missing injected capability: ${key}`);
+}
+
+function __tsp_cap_from(bag, key) {
+  if (bag !== null && bag !== undefined && Object.prototype.hasOwnProperty.call(bag, key)) {
+    return bag[key];
+  }
+  __tsp_trap(`missing injected capability: ${key}`);
+}
+
+function __tsp_cap_current_bag() {
+  return __tsp_cap_current;
+}
+
+function __tsp_cap_invoke(bag, callee, thisArg, args) {
+  const previous = __tsp_cap_current;
+  __tsp_cap_current = bag;
+  try {
+    return callee.apply(thisArg, args);
+  } finally {
+    __tsp_cap_current = previous;
+  }
+}
+
+function __tsp_cap_method(bag, receiver, key, args) {
+  const previous = __tsp_cap_current;
+  __tsp_cap_current = bag;
+  try {
+    return __tsp_call_method(receiver, key, args);
+  } finally {
+    __tsp_cap_current = previous;
+  }
+}
+
+function __tsp_cap_new(bag, Class, constructor, args) {
+  const previous = __tsp_cap_current;
+  __tsp_cap_current = bag;
+  try {
+    return __tsp_new(Class, constructor, args);
+  } finally {
+    __tsp_cap_current = previous;
+  }
+}
+
+function __tsp_cap_new_value(bag, Class, args, targets) {
+  const previous = __tsp_cap_current;
+  __tsp_cap_current = bag;
+  try {
+    return __tsp_new_value(Class, args, targets);
+  } finally {
+    __tsp_cap_current = previous;
+  }
+}
+
+function __tsp_cap_super_construct(bag, self, Derived, args, constructor) {
+  const previous = __tsp_cap_current;
+  __tsp_cap_current = bag;
+  try {
+    return __tsp_super_construct(self, Derived, args, constructor);
+  } finally {
+    __tsp_cap_current = previous;
+  }
+}
+
+function __tsp_cap_super_method(bag, self, Derived, key, args) {
+  const previous = __tsp_cap_current;
+  __tsp_cap_current = bag;
+  try {
+    return __tsp_super_method(self, Derived, key, args);
+  } finally {
+    __tsp_cap_current = previous;
+  }
+}
+
+function __tsp_cap_call(bag, callee, args) {
+  const previous = __tsp_cap_current;
+  __tsp_cap_current = bag;
+  try {
+    return __tsp_call(callee, args);
+  } finally {
+    __tsp_cap_current = previous;
+  }
+}

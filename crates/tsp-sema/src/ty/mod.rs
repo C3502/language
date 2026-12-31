@@ -16,8 +16,8 @@ pub mod query;
 pub mod subtype;
 
 pub use arena::{
-    CallableParam, CallableType, LiteralTypeValue, TupleElementType, Type, TypeArena, TypeId,
-    WellKnownTypes,
+    CallableParam, CallableType, CapabilityKey, LiteralTypeValue, TupleElementType, Type,
+    TypeArena, TypeId, WellKnownTypes,
 };
 pub use lower::{substitute, TypeEnv, TypeLowerer};
 pub use nominal::{

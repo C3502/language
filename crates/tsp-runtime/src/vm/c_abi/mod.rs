@@ -6,7 +6,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
@@ -348,6 +348,149 @@ pub extern "C" fn tsp_closure_capture(v: VmValue, i: u32) -> VmValue {
 #[no_mangle]
 pub extern "C" fn tsp_call_value(v: VmValue, n: u32, a: *const VmValue) -> VmValue {
     c_abi_guard(VmValue::undefined(), || object::call_value(v, vals(a, n)))
+}
+
+/// Pushes one keyed capability bag for the duration of a capability-aware
+/// call. The bag lives beside ordinary arguments and never shifts their
+/// positions.
+unsafe fn capability_bag(
+    keys: *const *const c_char,
+    values: *const VmValue,
+    count: u32,
+) -> HashMap<String, VmValue> {
+    let mut bag = HashMap::with_capacity(count as usize);
+    if count == 0 || keys.is_null() || values.is_null() {
+        return bag;
+    }
+    let keys = slice::from_raw_parts(keys, count as usize);
+    let values = slice::from_raw_parts(values, count as usize);
+    for (key, value) in keys.iter().zip(values) {
+        bag.insert(cstr(*key), *value);
+    }
+    bag
+}
+
+struct CapabilityScope;
+
+impl Drop for CapabilityScope {
+    fn drop(&mut self) {
+        with_runtime(|runtime| {
+            runtime.capability_scopes.pop();
+        });
+    }
+}
+
+fn push_capability_scope(
+    keys: *const *const c_char,
+    values: *const VmValue,
+    count: u32,
+) -> Option<CapabilityScope> {
+    if count == 0 {
+        return None;
+    }
+    let bag = unsafe { capability_bag(keys, values, count) };
+    with_runtime(|runtime| runtime.capability_scopes.push(bag));
+    Some(CapabilityScope)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_cap_push(
+    count: u32,
+    keys: *const *const c_char,
+    values: *const VmValue,
+) {
+    let bag = capability_bag(keys, values, count);
+    with_runtime(|runtime| runtime.capability_scopes.push(bag));
+}
+
+#[no_mangle]
+pub extern "C" fn tsp_cap_pop() {
+    with_runtime(|runtime| {
+        runtime.capability_scopes.pop();
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_cap_get(key: *const c_char) -> VmValue {
+    let name = cstr(key);
+    c_abi_guard(VmValue::undefined(), || {
+        with_runtime(|runtime| {
+            for scope in runtime.capability_scopes.iter().rev() {
+                if let Some(value) = scope.get(&name) {
+                    return *value;
+                }
+            }
+            error::trap(&format!("missing injected capability: {name}"));
+        })
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_call_value_caps(
+    v: VmValue,
+    n: u32,
+    a: *const VmValue,
+    ncaps: u32,
+    cap_keys: *const *const c_char,
+    cap_values: *const VmValue,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        let _caps = push_capability_scope(cap_keys, cap_values, ncaps);
+        object::call_value(v, vals(a, n))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_call_fn_caps(
+    f: VmFn,
+    self_val: VmValue,
+    closure: VmValue,
+    argc: u32,
+    args: *const VmValue,
+    ncaps: u32,
+    cap_keys: *const *const c_char,
+    cap_values: *const VmValue,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        let _caps = push_capability_scope(cap_keys, cap_values, ncaps);
+        f(self_val, closure, argc, args)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_call_method_caps(
+    v: VmValue,
+    name: *const c_char,
+    n: u32,
+    a: *const VmValue,
+    ncaps: u32,
+    cap_keys: *const *const c_char,
+    cap_values: *const VmValue,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        let _caps = push_capability_scope(cap_keys, cap_values, ncaps);
+        object::call_method(v, &cstr(name), vals(a, n))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_call_super_method_caps(
+    v: VmValue,
+    meta: *const VmClassMeta,
+    name: *const c_char,
+    n: u32,
+    a: *const VmValue,
+    ncaps: u32,
+    cap_keys: *const *const c_char,
+    cap_values: *const VmValue,
+) -> VmValue {
+    if meta.is_null() {
+        return VmValue::undefined();
+    }
+    c_abi_guard(VmValue::undefined(), || unsafe {
+        let _caps = push_capability_scope(cap_keys, cap_values, ncaps);
+        object::call_super_method(v, &*meta, &cstr(name), vals(a, n))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn tsp_call_method(

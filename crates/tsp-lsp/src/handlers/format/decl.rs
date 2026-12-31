@@ -10,7 +10,8 @@ use tsp_syntax::ast::{
 use crate::handlers::ast_index::EnumMemberRef;
 
 use super::{
-    param_text, params_text, return_text, slice_span, type_params_text, type_text, ReturnDisplay,
+    inject_prefix, param_text, params_text, return_text, slice_span, type_params_text, type_text,
+    ReturnDisplay,
 };
 
 /// Formats a function declaration.
@@ -21,6 +22,7 @@ pub fn function_signature(
     source: &str,
     inferred_return: Option<&str>,
 ) -> String {
+    let inject = inject_prefix(&decl.annotations, source);
     let type_params = type_params_text(&decl.type_params, source);
     let params = params_text(&decl.params, source);
     let ret = return_text(
@@ -32,7 +34,7 @@ pub fn function_signature(
         source,
     );
     if let Some(namespace) = owner_namespace {
-        return format!("(method) {namespace}.{name}{type_params}{params}{ret}");
+        return format!("{inject}(method) {namespace}.{name}{type_params}{params}{ret}");
     }
     let mut prefix = String::new();
     if decl.is_async {
@@ -42,7 +44,7 @@ pub fn function_signature(
     if decl.is_generator {
         prefix.push('*');
     }
-    format!("{prefix} {name}{type_params}{params}{ret}")
+    format!("{inject}{prefix} {name}{type_params}{params}{ret}")
 }
 
 pub fn class_signature(decl: &ClassDeclaration, source: &str) -> String {
@@ -51,7 +53,7 @@ pub fn class_signature(decl: &ClassDeclaration, source: &str) -> String {
         .as_ref()
         .map(|name| name.name.as_str())
         .unwrap_or("default");
-    let mut text = String::new();
+    let mut text = inject_prefix(&decl.annotations, source);
     if decl.is_abstract {
         text.push_str("abstract ");
     }

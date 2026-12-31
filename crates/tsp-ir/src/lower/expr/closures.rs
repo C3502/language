@@ -35,13 +35,14 @@ impl Lowerer<'_> {
         span: &Span,
     ) -> CoreExpr {
         let func_id = self.alloc_closure_function(ctx.module, "$arrow", &arrow.span);
+        self.set_span_capabilities(func_id, arrow.span);
         let outer = ctx.snapshot_outer();
         let mut clo = FnCtx::new(ctx.module, outer.class);
         clo.is_static = ctx.is_static;
         clo.func = Some(func_id);
         clo.outer = Some(outer);
         let mut params = Vec::new();
-        let mut prologue = Vec::new();
+        let mut prologue = self.install_capability_slots(&mut clo, func_id);
         match &arrow.params {
             ArrowFnParams::Ident(ident) => {
                 let param = self.lower_single_param(&mut clo, ident);
@@ -50,7 +51,7 @@ impl Lowerer<'_> {
             ArrowFnParams::List { params: list, .. } => {
                 let (core_params, prelude) = self.lower_params(&mut clo, list);
                 params = core_params;
-                prologue = prelude;
+                prologue.extend(prelude);
             }
         }
         let body = match &arrow.body {
@@ -86,11 +87,15 @@ impl Lowerer<'_> {
         span: &Span,
     ) -> CoreExpr {
         let func_id = self.alloc_closure_function(ctx.module, "$generator", &generator.span);
+        self.set_span_capabilities(func_id, generator.span);
         let outer = ctx.snapshot_outer();
         let mut clo = FnCtx::new(ctx.module, None);
         clo.func = Some(func_id);
         clo.outer = Some(outer);
         let (params, mut prologue) = self.lower_params(&mut clo, &generator.params);
+        let mut capability_prologue = self.install_capability_slots(&mut clo, func_id);
+        capability_prologue.append(&mut prologue);
+        let mut prologue = capability_prologue;
         let mut body = self.lower_block(&mut clo, &generator.body, TailMode::Discard);
         prologue.append(&mut body);
         let core = &mut self.program.functions[func_id.0 as usize];
@@ -119,13 +124,16 @@ impl Lowerer<'_> {
         span: &Span,
     ) -> CoreExpr {
         let func_id = self.alloc_closure_function(ctx.module, "$trailing", &block.span);
+        self.set_span_capabilities(func_id, block.span);
         let outer = ctx.snapshot_outer();
         let mut clo = FnCtx::new(ctx.module, outer.class);
         clo.is_static = ctx.is_static;
         clo.func = Some(func_id);
         clo.outer = Some(outer);
         clo.in_trailing_closure = true;
-        let body = self.lower_block(&mut clo, block, TailMode::Return);
+        let mut body = self.install_capability_slots(&mut clo, func_id);
+        let mut lowered = self.lower_block(&mut clo, block, TailMode::Return);
+        body.append(&mut lowered);
         let core = &mut self.program.functions[func_id.0 as usize];
         core.lexical_receiver = lexical_receiver(ctx, &clo);
         core.captures = clo.captures;

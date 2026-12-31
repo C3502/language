@@ -49,6 +49,9 @@ pub(crate) struct JsEmitter<'a> {
     pub(crate) scopes: Vec<stmt::LocalScope>,
     pub(crate) assigned_locals: HashSet<LocalId>,
     pub(crate) current_async_generator: bool,
+    /// When emitting a generator body, the local holding the bag that was
+    /// captured synchronously when the generator object was created.
+    pub(crate) cap_source: Option<String>,
 }
 
 impl<'a> JsEmitter<'a> {
@@ -101,6 +104,7 @@ impl<'a> JsEmitter<'a> {
             scopes,
             assigned_locals: HashSet::new(),
             current_async_generator: false,
+            cap_source: None,
         }
     }
 

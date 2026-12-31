@@ -46,10 +46,13 @@ impl RuntimeFeatures {
                 | CoreExprKind::InstanceOf { .. }
                 | CoreExprKind::CheckedCast { .. } => features.require(Enums),
                 CoreExprKind::New { .. }
+                | CoreExprKind::NewCap { .. }
                 | CoreExprKind::NewValue { .. }
+                | CoreExprKind::NewValueCap { .. }
                 | CoreExprKind::ClassRef(_) => features.require(Classes),
                 CoreExprKind::Yield { delegate: true, .. } => features.require(Iterators),
                 CoreExprKind::CallMethod { object, .. }
+                | CoreExprKind::CallMethodCap { object, .. }
                 | CoreExprKind::MethodGroup { object, .. }
                 | CoreExprKind::MemberGet { object, .. }
                     if !matches!(object.kind, CoreExprKind::StdBuiltin { .. }) =>
@@ -66,7 +69,7 @@ impl RuntimeFeatures {
                         }
                     }
                 }
-                CoreExprKind::Call { callee, .. }
+                CoreExprKind::Call { callee, .. } | CoreExprKind::CallCap { callee, .. }
                     if !matches!(
                         callee.kind,
                         CoreExprKind::StdBuiltin { .. } | CoreExprKind::FuncRef(_)

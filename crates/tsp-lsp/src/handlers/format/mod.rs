@@ -11,7 +11,7 @@ mod members;
 pub use decl::*;
 pub use members::*;
 
-use tsp_syntax::ast::{Parameter, TypeNode, TypeParameter};
+use tsp_syntax::ast::{Annotation, Parameter, TypeNode, TypeParameter};
 
 pub(super) fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -29,6 +29,39 @@ pub(super) fn slice_span(source: &str, start: u32, end: u32) -> String {
         return String::new();
     }
     collapse_whitespace(&source[start..end])
+}
+
+/// Renders the `@Inject(...)` annotations of a declaration head in canonical
+/// form so hover signatures surface capability contracts.
+pub fn inject_prefix(annotations: &[Annotation], source: &str) -> String {
+    let mut text = String::new();
+    for annotation in annotations {
+        let is_inject = annotation
+            .name
+            .parts
+            .last()
+            .is_some_and(|part| part.name == "Inject");
+        if !is_inject {
+            continue;
+        }
+        text.push_str("@Inject");
+        if let Some(arguments) = &annotation.arguments {
+            if !arguments.is_empty() {
+                let rendered: Vec<String> = arguments
+                    .iter()
+                    .map(|argument| {
+                        let span = argument.span();
+                        slice_span(source, span.start, span.end)
+                    })
+                    .collect();
+                text.push('(');
+                text.push_str(&rendered.join(", "));
+                text.push(')');
+            }
+        }
+        text.push(' ');
+    }
+    text
 }
 
 /// Formats a generic parameter list such as `<T extends Node = never, U>`.

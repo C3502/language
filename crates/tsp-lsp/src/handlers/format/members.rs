@@ -1,8 +1,8 @@
 //! Formatting for methods, properties, and class/interface members.
 
-use tsp_syntax::ast::{ClassMember, InterfaceMember, Parameter, TypeParameter};
+use tsp_syntax::ast::{Annotation, ClassMember, InterfaceMember, Parameter, TypeParameter};
 
-use super::{params_text, return_text, type_params_text, type_text, ReturnDisplay};
+use super::{inject_prefix, params_text, return_text, type_params_text, type_text, ReturnDisplay};
 
 pub fn method_signature(
     owner: &str,
@@ -68,7 +68,16 @@ pub fn class_member_signature(
     fallback_type: Option<&str>,
     inferred_return: Option<&str>,
 ) -> Option<String> {
-    match member {
+    let annotations: &[Annotation] = match member {
+        ClassMember::Field { annotations, .. }
+        | ClassMember::Method { annotations, .. }
+        | ClassMember::Getter { annotations, .. }
+        | ClassMember::Setter { annotations, .. }
+        | ClassMember::Constructor { annotations, .. } => annotations,
+        ClassMember::StaticBlock { .. } => &[],
+    };
+    let inject = inject_prefix(annotations, source);
+    let signature = match member {
         ClassMember::Field {
             name,
             is_optional,
@@ -137,7 +146,8 @@ pub fn class_member_signature(
             ))
         }
         ClassMember::Constructor { .. } | ClassMember::StaticBlock { .. } => None,
-    }
+    };
+    signature.map(|signature| format!("{inject}{signature}"))
 }
 
 /// Formats an interface member declaration.
@@ -147,7 +157,16 @@ pub fn interface_member_signature(
     source: &str,
     is_readonly: bool,
 ) -> Option<String> {
-    match member {
+    let annotations: &[Annotation] = match member {
+        InterfaceMember::Field { annotations, .. }
+        | InterfaceMember::Method { annotations, .. }
+        | InterfaceMember::Getter { annotations, .. }
+        | InterfaceMember::Setter { annotations, .. }
+        | InterfaceMember::CallSignature { annotations, .. }
+        | InterfaceMember::ConstructSignature { annotations, .. } => annotations,
+    };
+    let inject = inject_prefix(annotations, source);
+    let signature = match member {
         InterfaceMember::Field {
             name,
             is_optional,
@@ -203,5 +222,6 @@ pub fn interface_member_signature(
                 .unwrap_or_else(|| "unknown".to_string()),
         )),
         InterfaceMember::CallSignature { .. } | InterfaceMember::ConstructSignature { .. } => None,
-    }
+    };
+    signature.map(|signature| format!("{inject}{signature}"))
 }

@@ -10,7 +10,8 @@ use tsp_syntax::ast::{
 
 use super::{DeclRef, TypeEnv, TypeLowerer};
 use crate::ty::arena::{
-    CallableParam, CallableType, LiteralTypeValue, TupleElementType, Type, TypeId,
+    normalize_capabilities, CallableParam, CallableType, CapabilityKey, LiteralTypeValue,
+    TupleElementType, Type, TypeId,
 };
 use crate::{SymbolId, SymbolKind};
 
@@ -18,6 +19,39 @@ use super::qualified;
 use super::substitution::{substitute, substitute_callable};
 
 impl<'a> TypeLowerer<'a> {
+    /// Lowers `@Inject` / `@Inject("tag")` binding annotations whose capability
+    /// key is the declared binding type. Used for readonly class fields whose
+    /// requirements become constructor requirements.
+    pub(crate) fn binding_injects_from_annotations(
+        &mut self,
+        annotations: &[Annotation],
+        binding_ty: TypeId,
+    ) -> Vec<CapabilityKey> {
+        let mut keys = Vec::new();
+        for annotation in annotations {
+            let Some(symbol) = self.analysis.span_refs.get(&annotation.name.span).copied() else {
+                continue;
+            };
+            let symbol = self.analysis.symbols.symbol(symbol);
+            if symbol.kind != SymbolKind::Macro
+                || symbol.module != self.analysis.modules.std
+                || symbol.name != "Inject"
+            {
+                continue;
+            }
+            let tag = match annotation.arguments.as_deref() {
+                None | Some([]) => None,
+                Some([AnnotationArg::Expr(expr)]) => {
+                    annotation_string_literal(expr).map(super::unescape_string)
+                }
+                _ => continue,
+            };
+            keys.push(CapabilityKey::new(binding_ty, tag));
+        }
+        normalize_capabilities(&mut keys);
+        keys
+    }
+
     pub(super) fn lower_type_query(
         &mut self,
         query: &TypeQuery,
@@ -221,6 +255,7 @@ impl<'a> TypeLowerer<'a> {
             return_type = self.async_query_return(return_type);
         }
         let throws = self.throws_from_annotations(&function.annotations, &env, function.is_async);
+        let injects = self.injects_from_annotations(&function.annotations, &env);
         self.world.arena.intern(Type::Callable(CallableType {
             is_constructor: false,
             is_async: function.is_async,
@@ -228,6 +263,7 @@ impl<'a> TypeLowerer<'a> {
             params,
             return_type,
             throws,
+            injects,
         }))
     }
 
@@ -242,6 +278,7 @@ impl<'a> TypeLowerer<'a> {
         let params = self.lower_params(&function.params, &child);
         let return_type = self.lower(&function.return_type, &child);
         let throws = self.throws_from_annotations(&function.annotations, &child, false);
+        let injects = self.injects_from_annotations(&function.annotations, &child);
         self.world.arena.intern(Type::Callable(CallableType {
             is_constructor: false,
             is_async: false,
@@ -249,7 +286,119 @@ impl<'a> TypeLowerer<'a> {
             params,
             return_type,
             throws,
+            injects,
         }))
+    }
+
+    /// Resolves built-in `@Inject(T1, T2, ...)` / `@Inject(T, "tag")`
+    /// annotations on a declaration head or function type into canonical
+    /// capability keys. One annotation may list plain types or a single type
+    /// with a compile-time string tag, never a mix of multiple types and a tag.
+    pub(crate) fn injects_from_annotations(
+        &mut self,
+        annotations: &[Annotation],
+        env: &TypeEnv,
+    ) -> Vec<CapabilityKey> {
+        let mut keys: Vec<CapabilityKey> = Vec::new();
+        for annotation in annotations {
+            let Some(&symbol) = self.analysis.span_refs.get(&annotation.name.span) else {
+                continue;
+            };
+            let symbol_info = self.analysis.symbols.symbol(symbol);
+            if symbol_info.kind != SymbolKind::Macro
+                || symbol_info.module != self.analysis.modules.std
+                || symbol_info.name != "Inject"
+            {
+                continue;
+            }
+            let arguments = match annotation.arguments.as_deref() {
+                Some(arguments) if !arguments.is_empty() => arguments,
+                _ => {
+                    self.error(
+                        "E4040",
+                        "`@Inject` on a declaration requires at least one capability type argument",
+                        annotation.span,
+                    );
+                    continue;
+                }
+            };
+            let mut types: Vec<TypeId> = Vec::new();
+            let mut tag: Option<String> = None;
+            let mut invalid = false;
+            for argument in arguments {
+                match self.capability_argument(argument, env) {
+                    Some(CapabilityArgument::Type(ty)) => types.push(ty),
+                    Some(CapabilityArgument::Tag(text)) => {
+                        if tag.is_some() {
+                            self.error(
+                                "E4041",
+                                "`@Inject` accepts at most one string tag per annotation",
+                                argument.span(),
+                            );
+                            invalid = true;
+                        } else {
+                            tag = Some(text);
+                        }
+                    }
+                    None => invalid = true,
+                }
+            }
+            if invalid {
+                continue;
+            }
+            match (types.len(), tag) {
+                (0, _) => self.error(
+                    "E4040",
+                    "`@Inject` requires at least one capability type argument",
+                    annotation.span,
+                ),
+                (1, Some(tag)) => keys.push(CapabilityKey::new(types[0], Some(tag))),
+                (_, Some(_)) => self.error(
+                    "E4042",
+                    "`@Inject(...)` may not mix multiple capability types with a string tag;                      write `@Inject(T, \"tag\")` for a tagged key",
+                    annotation.span,
+                ),
+                (_, None) => keys.extend(types.into_iter().map(|ty| CapabilityKey::new(ty, None))),
+            }
+        }
+        normalize_capabilities(&mut keys);
+        keys
+    }
+
+    fn capability_argument(
+        &mut self,
+        argument: &AnnotationArg,
+        env: &TypeEnv,
+    ) -> Option<CapabilityArgument> {
+        let expr = match argument {
+            AnnotationArg::Type(ty) => return Some(CapabilityArgument::Type(self.lower(ty, env))),
+            AnnotationArg::Spread(_) => {
+                self.error(
+                    "E4043",
+                    "spread arguments are not allowed in `@Inject` / `@Provide`",
+                    argument.span(),
+                );
+                return None;
+            }
+            AnnotationArg::Expr(expr) => expr,
+        };
+        if let Some(tag) = annotation_string_literal(expr) {
+            return Some(CapabilityArgument::Tag(super::unescape_string(tag)));
+        }
+        if let Some(reference) = crate::types::expr_as_type_reference(expr) {
+            let node = TypeNode {
+                id: expr.id,
+                span: expr.span,
+                kind: TypeKind::Reference(reference),
+            };
+            return Some(CapabilityArgument::Type(self.lower(&node, env)));
+        }
+        self.error(
+            "E4044",
+            "`@Inject` / `@Provide` arguments must be capability types or a compile-time string literal tag",
+            argument.span(),
+        );
+        None
     }
 
     /// Resolves built-in `@Throws(E1, E2, ...)` annotations into the merged
@@ -819,5 +968,24 @@ impl<'a> TypeLowerer<'a> {
     ) -> TypeId {
         self.error(code, message, span);
         TypeId::ERROR
+    }
+}
+
+/// One parsed argument of an `@Inject` / `@Provide` capability spec.
+enum CapabilityArgument {
+    Type(TypeId),
+    Tag(String),
+}
+
+/// Extracts a compile-time string literal from an annotation argument
+/// expression (unwrapping parentheses).
+pub(crate) fn annotation_string_literal(expr: &tsp_syntax::ast::Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Literal(literal) => match &literal.kind {
+            LiteralKind::String(raw) => Some(raw.as_str()),
+            _ => None,
+        },
+        ExprKind::Paren(inner) => annotation_string_literal(inner),
+        _ => None,
     }
 }

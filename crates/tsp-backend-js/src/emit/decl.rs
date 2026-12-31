@@ -135,9 +135,14 @@ fn emit_free_function(
     emitter.begin_function_body(function.id);
     let params = emitter.emit_params(&function.params);
     if function.is_generator {
+        let bag_var = format!("$tsp_cap_bag_{}", function.id.0);
+        let previous_cap_source = emitter.cap_source.replace(bag_var.clone());
         let inner_keyword = function_keyword(function.is_async, true);
         emitter.line(&format!("function {name}({params}) {{"));
         emitter.indent();
+        if !function.capabilities.is_empty() {
+            emitter.line(&format!("const {bag_var} = __tsp_cap_current_bag();"));
+        }
         emitter.line(&format!(
             "return __tsp_wrap_generator(({inner_keyword}() {{"
         ));
@@ -151,6 +156,7 @@ fn emit_free_function(
         ));
         emitter.dedent();
         emitter.line("}");
+        emitter.cap_source = previous_cap_source;
     } else {
         let keyword = function_keyword(function.is_async, function.is_generator);
         emitter.line(&format!("{keyword}{name}({params}) {{"));
@@ -403,6 +409,11 @@ fn emit_method(
     emitter.line(&format!("{prefix}{key}({params}) {{"));
     emitter.indent();
     if function.is_generator {
+        let bag_var = format!("$tsp_cap_bag_{}", function.id.0);
+        if !function.capabilities.is_empty() {
+            emitter.line(&format!("const {bag_var} = __tsp_cap_current_bag();"));
+        }
+        let previous_cap_source = emitter.cap_source.replace(bag_var.clone());
         let inner_keyword = function_keyword(function.is_async, true);
         emitter.line(&format!(
             "return __tsp_wrap_generator(({inner_keyword}() {{"
@@ -415,6 +426,7 @@ fn emit_method(
             "}}).bind(this), {});",
             if function.is_async { "true" } else { "false" }
         ));
+        emitter.cap_source = previous_cap_source;
     } else {
         let body = emitter.capture_function_body(function);
         emitter.out.push_str(&body);

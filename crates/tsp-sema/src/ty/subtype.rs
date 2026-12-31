@@ -90,11 +90,20 @@ fn equivalent(arena: &TypeArena, a: TypeId, b: TypeId, depth: u32) -> bool {
                 })
                 && equivalent(arena, l.return_type, r.return_type, next)
                 && equivalent(arena, l.throws, r.throws, next)
+                && capabilities_equivalent(arena, &l.injects, &r.injects, next)
         }
         (Type::Namespace(l), Type::Namespace(r))
         | (Type::ConstructorOf(l), Type::ConstructorOf(r)) => l == r,
         _ => false,
     }
+}
+fn capabilities_equivalent(
+    _arena: &TypeArena,
+    a: &[crate::ty::arena::CapabilityKey],
+    b: &[crate::ty::arena::CapabilityKey],
+    _depth: u32,
+) -> bool {
+    a.len() == b.len() && a.iter().all(|key| b.contains(key))
 }
 fn unordered(arena: &TypeArena, a: &[TypeId], b: &[TypeId], depth: u32) -> bool {
     if a.len() != b.len() {
@@ -519,9 +528,20 @@ impl<'a> Checker<'a> {
             this.with_frame(t_side, target_frame, |this| {
                 this.generic_requirements_hold(source, s_side, target, t_side)
                     && this.sided(source.throws, s_side, target.throws, t_side)
+                    && this.capabilities_satisfied(source, target)
                     && this.callable_body_assignable(source, s_side, target, t_side)
             })
         })
+    }
+
+    /// Capability keys are matched exactly. A callable that requires fewer
+    /// capabilities is assignable to one that requires more (`sub.injects ⊆
+    /// super.injects`).
+    fn capabilities_satisfied(&self, source: &CallableType, target: &CallableType) -> bool {
+        source
+            .injects
+            .iter()
+            .all(|key| target.injects.contains(key))
     }
 
     fn callable_body_assignable(

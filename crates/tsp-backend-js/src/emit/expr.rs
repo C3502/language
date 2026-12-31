@@ -6,8 +6,8 @@
 //! captures keep lexical JavaScript bindings (including mutation).
 
 use tsp_ir::ir::{
-    CoreBinaryOp, CoreExpr, CoreExprKind, CoreParam, CoreStmt, CoreUnaryOp, FuncId, LocalId,
-    RuntimeTypeDesc,
+    CoreBinaryOp, CoreCapabilityArgument, CoreExpr, CoreExprKind, CoreParam, CoreStmt, CoreUnaryOp,
+    FuncId, LocalId, RuntimeTypeDesc,
 };
 
 use super::names::{const_to_js, js_string_literal, property_access};
@@ -31,6 +31,11 @@ impl JsEmitter<'_> {
             CoreExprKind::Unary { op, operand } => self.emit_unary(*op, operand),
             CoreExprKind::Binary { op, left, right } => self.emit_binary(*op, left, right),
             CoreExprKind::Call { callee, args } => self.emit_call(callee, args),
+            CoreExprKind::CallCap {
+                callee,
+                args,
+                capabilities,
+            } => self.emit_call_cap(callee, args, capabilities),
             CoreExprKind::Spread { value, .. } => format!("...{}", self.emit_expr(value)),
             CoreExprKind::CallMethod {
                 object,
@@ -38,6 +43,13 @@ impl JsEmitter<'_> {
                 optional,
                 args,
             } => self.emit_call_method(object, method, *optional, args),
+            CoreExprKind::CallMethodCap {
+                object,
+                method,
+                optional,
+                args,
+                capabilities,
+            } => self.emit_call_method_cap(object, method, *optional, args, capabilities),
             CoreExprKind::NewValue {
                 callee,
                 args,
@@ -56,6 +68,26 @@ impl JsEmitter<'_> {
                     .join(", ");
                 format!("__tsp_new_value({callee}, [{args}], [{entries}])")
             }
+            CoreExprKind::NewValueCap {
+                callee,
+                args,
+                targets,
+                capabilities,
+            } => {
+                let callee = self.emit_expr(callee);
+                let args = self.emit_args(args);
+                let entries = targets
+                    .iter()
+                    .map(|(class, ctor)| {
+                        let constructor = ctor
+                            .map_or_else(|| "null".into(), |func| self.function_reference(func));
+                        format!("[{}, {constructor}]", class.0)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let bag = self.emit_capability_bag(capabilities);
+                format!("__tsp_cap_new_value({bag}, {callee}, [{args}], [{entries}])")
+            }
             CoreExprKind::New {
                 class,
                 ctor,
@@ -73,6 +105,36 @@ impl JsEmitter<'_> {
                     format!("__tsp_super_construct(this, {derived}, [{args_text}], {constructor})")
                 } else {
                     format!("__tsp_new({class_name}, {constructor}, [{args_text}])")
+                }
+            }
+            CoreExprKind::NewCap {
+                class,
+                ctor,
+                is_super,
+                args,
+                capabilities,
+            } => {
+                let class_name = self.class_name(*class);
+                let constructor = match ctor {
+                    Some(function) => self.function_reference(*function),
+                    None => "null".to_string(),
+                };
+                let args_text = self.emit_args(args);
+                let bag = self.emit_capability_bag(capabilities);
+                if *is_super {
+                    let derived = self.current_class_name();
+                    format!(
+                        "__tsp_cap_super_construct({bag}, this, {derived}, [{args_text}], {constructor})"
+                    )
+                } else {
+                    format!("__tsp_cap_new({bag}, {class_name}, {constructor}, [{args_text}])")
+                }
+            }
+            CoreExprKind::Capability { key } => {
+                let key_text = js_string_literal(&key.runtime_key());
+                match &self.cap_source {
+                    Some(source) => format!("__tsp_cap_from({source}, {key_text})"),
+                    None => format!("__tsp_cap_get({key_text})"),
                 }
             }
             CoreExprKind::MemberGet {
@@ -296,6 +358,92 @@ impl JsEmitter<'_> {
         }
     }
 
+    pub(crate) fn emit_capability_bag(
+        &mut self,
+        capabilities: &[CoreCapabilityArgument],
+    ) -> String {
+        let entries: Vec<String> = capabilities
+            .iter()
+            .map(|capability| {
+                let key = js_string_literal(&capability.key.runtime_key());
+                let value = self.emit_expr(&capability.value);
+                format!("{key}: {value}")
+            })
+            .collect();
+        format!("{{{}}}", entries.join(", "))
+    }
+
+    fn emit_call_cap(
+        &mut self,
+        callee: &CoreExpr,
+        args: &[CoreExpr],
+        capabilities: &[CoreCapabilityArgument],
+    ) -> String {
+        let bag = self.emit_capability_bag(capabilities);
+        match &callee.kind {
+            CoreExprKind::ClassRef(class) => {
+                let class_name = self.class_name(*class);
+                let args_text = self.emit_args(args);
+                format!("__tsp_cap_new({bag}, {class_name}, null, [{args_text}])")
+            }
+            CoreExprKind::Super => {
+                let class_name = self.current_class_name();
+                let args_text = self.emit_args(args);
+                format!("__tsp_cap_super_construct({bag}, this, {class_name}, [{args_text}], null)")
+            }
+            CoreExprKind::FuncRef(function) if self.names.functions.contains_key(function) => {
+                let function_name = self.function_reference(*function);
+                let args_text = self.emit_args(args);
+                format!("__tsp_cap_invoke({bag}, {function_name}, undefined, [{args_text}])")
+            }
+            CoreExprKind::StdBuiltin { .. } => {
+                let callee_text = self.emit_expr(callee);
+                let args_text = self.emit_args(args);
+                format!("__tsp_cap_invoke({bag}, {callee_text}, undefined, [{args_text}])")
+            }
+            _ => {
+                let callee_text = self.emit_expr(callee);
+                let args_text = self.emit_args(args);
+                format!("__tsp_cap_call({bag}, {callee_text}, [{args_text}])")
+            }
+        }
+    }
+
+    fn emit_call_method_cap(
+        &mut self,
+        object: &CoreExpr,
+        method: &str,
+        optional: bool,
+        args: &[CoreExpr],
+        capabilities: &[CoreCapabilityArgument],
+    ) -> String {
+        let bag = self.emit_capability_bag(capabilities);
+        if matches!(object.kind, CoreExprKind::Super) {
+            let class_name = self.current_class_name();
+            let args_text = self.emit_args(args);
+            return format!(
+                "__tsp_cap_super_method({bag}, this, {class_name}, {}, [{args_text}])",
+                js_string_literal(method)
+            );
+        }
+        if optional {
+            let temp = self.declare_optional_temp();
+            let object_text = self.emit_expr(object);
+            let args_text = self.emit_args(args);
+            format!(
+                "(({temp} = {object_text}), {temp} == null ? undefined : __tsp_cap_method({bag}, {temp}, {}, [{args_text}]))",
+                js_string_literal(method)
+            )
+        } else {
+            let object_text = self.emit_expr(object);
+            let args_text = self.emit_args(args);
+            format!(
+                "__tsp_cap_method({bag}, {object_text}, {}, [{args_text}])",
+                js_string_literal(method)
+            )
+        }
+    }
+
     fn emit_member_get(&mut self, object: &CoreExpr, member: &str, optional: bool) -> String {
         if matches!(object.kind, CoreExprKind::Super) {
             let class_name = self.current_class_name();
@@ -339,10 +487,17 @@ impl JsEmitter<'_> {
 
         self.extend_function_body(function.id);
         let params = self.emit_params(&function.params);
+        let bag_var = format!("$tsp_cap_bag_{}", function.id.0);
+        let previous_cap_source = if function.is_generator && !function.capabilities.is_empty() {
+            self.cap_source.replace(bag_var.clone())
+        } else {
+            self.cap_source.clone()
+        };
         let indent_before = self.indent;
         self.indent += 1;
         let body = self.capture_function_body(function);
         self.indent = indent_before;
+        self.cap_source = previous_cap_source;
         self.pop_scope();
 
         let closing = "  ".repeat(indent_before);
@@ -357,8 +512,13 @@ impl JsEmitter<'_> {
             } else {
                 format!("\n{body}{closing}")
             };
+            let capture = if function.capabilities.is_empty() {
+                String::new()
+            } else {
+                format!("const {bag_var} = __tsp_cap_current_bag(); ")
+            };
             format!(
-                "((...args) => __tsp_wrap_generator(({keyword} ({params}) {{{body}}}).bind(this, ...args), {}))",
+                "((...args) => {{ {capture}return __tsp_wrap_generator(({keyword} ({params}) {{{body}}}).bind(this, ...args), {}); }})",
                 if function.is_async { "true" } else { "false" }
             )
         } else if body.is_empty() {

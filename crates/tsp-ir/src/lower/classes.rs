@@ -109,6 +109,7 @@ impl Lowerer<'_> {
         for member in &class.members {
             match member {
                 ClassMember::Field {
+                    annotations,
                     is_static,
                     is_readonly,
                     name: field_name,
@@ -118,12 +119,29 @@ impl Lowerer<'_> {
                     let ty = field_symbol
                         .and_then(|symbol| self.model.type_of_symbol(symbol))
                         .unwrap_or(TypeId::UNKNOWN);
+                    let injected = annotations.iter().find_map(|annotation| {
+                        match self.model.capability_annotation(annotation.span)? {
+                            tsp_sema::model::CapabilityAnnotation::InjectBinding { tag } => {
+                                Some(CoreCapability {
+                                    ty,
+                                    tag: tag.clone(),
+                                })
+                            }
+                            _ => None,
+                        }
+                    });
+                    let default = injected.as_ref().map(|key| CoreExpr {
+                        kind: CoreExprKind::Capability { key: key.clone() },
+                        ty,
+                        span: field_name.span,
+                    });
                     fields.push(CoreField {
                         name: field_name.name.clone(),
                         ty,
                         is_static: *is_static,
                         is_readonly: *is_readonly,
-                        default: None,
+                        default,
+                        injected,
                     });
                 }
                 ClassMember::Method { .. } => {}
@@ -157,6 +175,7 @@ impl Lowerer<'_> {
                                 is_static: false,
                                 is_readonly: param.is_readonly,
                                 default: None,
+                                injected: None,
                             });
                         }
                     }
@@ -217,6 +236,9 @@ impl Lowerer<'_> {
                         core.is_async = *is_async;
                         core.is_generator = *is_generator;
                     }
+                    if let Some(method_symbol) = method_symbol {
+                        self.set_symbol_capabilities(func, method_symbol, None);
+                    }
                     let key = MethodKey {
                         owner: symbol,
                         name: member_name.name.clone(),
@@ -246,8 +268,11 @@ impl Lowerer<'_> {
                 } => {
                     let mangled = format!("{}.get_{}", name.name, getter_name.name);
                     let func = self.alloc_function(getter_name.name.clone(), mangled, *span);
-                    self.program.functions[func.0 as usize].symbol =
-                        self.symbol_at_span(module, getter_name.span);
+                    let method_symbol = self.symbol_at_span(module, getter_name.span);
+                    self.program.functions[func.0 as usize].symbol = method_symbol;
+                    if let Some(method_symbol) = method_symbol {
+                        self.set_symbol_capabilities(func, method_symbol, None);
+                    }
                     methods.push(CoreMethod {
                         func,
                         name: format!("get_{}", getter_name.name),
@@ -267,8 +292,11 @@ impl Lowerer<'_> {
                 } => {
                     let mangled = format!("{}.set_{}", name.name, setter_name.name);
                     let func = self.alloc_function(setter_name.name.clone(), mangled, *span);
-                    self.program.functions[func.0 as usize].symbol =
-                        self.symbol_at_span(module, setter_name.span);
+                    let method_symbol = self.symbol_at_span(module, setter_name.span);
+                    self.program.functions[func.0 as usize].symbol = method_symbol;
+                    if let Some(method_symbol) = method_symbol {
+                        self.set_symbol_capabilities(func, method_symbol, None);
+                    }
                     methods.push(CoreMethod {
                         func,
                         name: format!("set_{}", setter_name.name),
@@ -287,6 +315,14 @@ impl Lowerer<'_> {
                         format!("{}.constructor", name.name)
                     };
                     let func = self.alloc_function("constructor".to_string(), mangled, *span);
+                    self.program.functions[func.0 as usize].capabilities = self
+                        .capabilities_from_sema(
+                            self.model
+                                .effects()
+                                .class_requirements
+                                .get(&symbol)
+                                .map_or(&[], Vec::as_slice),
+                        );
                     constructors.push(func);
                     self.ctor_funcs.insert((symbol, ordinal), func);
                 }

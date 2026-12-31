@@ -92,6 +92,7 @@ impl Lowerer<'_> {
             is_generator: false,
             is_macro: false,
             params: Vec::new(),
+            capabilities: Vec::new(),
             captures: Vec::new(),
             lexical_receiver: None,
             calls_super: false,

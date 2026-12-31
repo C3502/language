@@ -87,11 +87,14 @@ impl<'a> TypeChecker<'a> {
 
     /// Checks one statement.
     pub(crate) fn check_statement(&mut self, statement: &Statement) {
+        self.check_capability_statement_annotations(statement);
         let (target, annotations) = statement_macro_target(statement);
         self.check_macro_annotations(target, annotations);
         match &statement.kind {
             StmtKind::Block(block) => self.check_block(block),
-            StmtKind::Variable(variable) => self.check_variable_statement(variable),
+            StmtKind::Variable(variable) => {
+                self.check_variable_statement(variable, &statement.annotations)
+            }
             StmtKind::TypeAlias(_) => {}
             StmtKind::If(if_stmt) => self.check_if_statement(if_stmt),
             StmtKind::While(stmt) => self.check_pretest_loop(

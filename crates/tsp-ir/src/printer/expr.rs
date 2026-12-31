@@ -50,12 +50,31 @@ pub(super) fn format_expr_into(out: &mut String, expr: &CoreExpr, indent: usize)
             format_expr_into(out, callee, indent);
             format_args_into(out, args, indent);
         }
+        CoreExprKind::CallCap {
+            callee,
+            args,
+            capabilities,
+        } => {
+            format_expr_into(out, callee, indent);
+            format_args_into(out, args, indent);
+            format_capabilities_into(out, capabilities, indent);
+        }
         CoreExprKind::Spread { value, .. } => {
             let _ = write!(out, "...{}", format_expr(value));
         }
         CoreExprKind::NewValue { callee, args, .. } => {
             let _ = write!(out, "new ({})", format_expr(callee));
             format_args_into(out, args, indent);
+        }
+        CoreExprKind::NewValueCap {
+            callee,
+            args,
+            capabilities,
+            ..
+        } => {
+            let _ = write!(out, "new ({})", format_expr(callee));
+            format_args_into(out, args, indent);
+            format_capabilities_into(out, capabilities, indent);
         }
         CoreExprKind::CallMethod {
             object,
@@ -66,6 +85,18 @@ pub(super) fn format_expr_into(out: &mut String, expr: &CoreExpr, indent: usize)
             let _ = write!(out, "({})", format_expr(object));
             let _ = write!(out, "{}method {method}", if *optional { "?." } else { "." });
             format_args_into(out, args, indent);
+        }
+        CoreExprKind::CallMethodCap {
+            object,
+            method,
+            optional,
+            args,
+            capabilities,
+        } => {
+            let _ = write!(out, "({})", format_expr(object));
+            let _ = write!(out, "{}method {method}", if *optional { "?." } else { "." });
+            format_args_into(out, args, indent);
+            format_capabilities_into(out, capabilities, indent);
         }
         CoreExprKind::New {
             class,
@@ -79,6 +110,25 @@ pub(super) fn format_expr_into(out: &mut String, expr: &CoreExpr, indent: usize)
                 let _ = write!(out, "(ctor fn#{})", ctor.0);
             }
             format_args_into(out, args, indent);
+        }
+        CoreExprKind::NewCap {
+            class,
+            ctor,
+            is_super,
+            args,
+            capabilities,
+        } => {
+            let op = if *is_super { "super" } else { "new" };
+            let _ = write!(out, "{op} class#{}", class.0);
+            if let Some(ctor) = ctor {
+                let _ = write!(out, "(ctor fn#{})", ctor.0);
+            }
+            format_args_into(out, args, indent);
+            format_capabilities_into(out, capabilities, indent);
+        }
+        CoreExprKind::Capability { key } => {
+            let tag = key.tag.as_deref().unwrap_or("");
+            let _ = write!(out, "$cap[{}:{tag}]", key.ty.0);
         }
         CoreExprKind::MemberGet {
             object,
@@ -213,6 +263,23 @@ pub(super) fn format_args_into(out: &mut String, args: &[CoreExpr], indent: usiz
         format_expr_into(out, arg, indent);
     }
     out.push(')');
+}
+
+fn format_capabilities_into(
+    out: &mut String,
+    capabilities: &[CoreCapabilityArgument],
+    indent: usize,
+) {
+    out.push_str(" caps[");
+    for (index, capability) in capabilities.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        let tag = capability.key.tag.as_deref().unwrap_or("");
+        let _ = write!(out, "{}:{tag}=", capability.key.ty.0);
+        format_expr_into(out, &capability.value, indent);
+    }
+    out.push(']');
 }
 pub(super) fn format_const(value: &CoreConst) -> String {
     match value {

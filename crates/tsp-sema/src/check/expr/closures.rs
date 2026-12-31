@@ -273,6 +273,7 @@ impl<'a> TypeChecker<'a> {
             params: callable_params,
             return_type: declared_return,
             throws: TypeId::NEVER,
+            injects: Vec::new(),
         };
         self.arena_mut().intern(Type::Callable(callable))
     }
@@ -378,6 +379,7 @@ impl<'a> TypeChecker<'a> {
             params: callable_params,
             return_type,
             throws: TypeId::NEVER,
+            injects: Vec::new(),
         }))
     }
 

@@ -64,6 +64,11 @@ impl CEmitter<'_> {
                 self.emit_binary(*op, left, right, dest);
             }
             CoreExprKind::Call { callee, args } => self.emit_call(callee, args, dest),
+            CoreExprKind::CallCap {
+                callee,
+                args,
+                capabilities,
+            } => self.emit_call_cap(callee, args, capabilities, dest),
             CoreExprKind::Spread { value, .. } => self.emit_expr(value, dest),
             CoreExprKind::CallMethod {
                 object,
@@ -71,12 +76,29 @@ impl CEmitter<'_> {
                 optional,
                 args,
             } => self.emit_call_method(object, method, *optional, args, dest),
+            CoreExprKind::CallMethodCap {
+                object,
+                method,
+                optional,
+                args,
+                capabilities,
+            } => {
+                self.emit_call_method_cap(object, method, *optional, args, capabilities, dest);
+            }
             CoreExprKind::NewValue {
                 callee,
                 args,
                 targets,
             } => {
                 self.emit_new_value(callee, args, targets, dest);
+            }
+            CoreExprKind::NewValueCap {
+                callee,
+                args,
+                targets,
+                capabilities,
+            } => {
+                self.emit_new_value_cap(callee, args, targets, capabilities, dest);
             }
             CoreExprKind::New {
                 class,
@@ -90,6 +112,22 @@ impl CEmitter<'_> {
                 } else {
                     self.emit_new(*class, *ctor, args, dest);
                 }
+            }
+            CoreExprKind::NewCap {
+                class,
+                ctor,
+                is_super,
+                args,
+                capabilities,
+            } => {
+                self.emit_new_cap(*class, *ctor, *is_super, args, capabilities, dest);
+            }
+            CoreExprKind::Capability { key } => {
+                self.line(&format!(
+                    "slots[{dest}] = tsp_cap_get({});",
+                    c_string_literal(&key.runtime_key())
+                ));
+                self.emit_pending_jump();
             }
             CoreExprKind::MemberGet {
                 object,

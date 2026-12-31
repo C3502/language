@@ -98,6 +98,32 @@ pub struct CallableParam {
     pub is_rest: bool,
 }
 
+/// One exact capability key `(Type, Tag?)` requested or provided by an
+/// `@Inject` / `@Provide` annotation.
+///
+/// Capability keys compare and hash by exact identity: no implicit structural
+/// or subtype matching is performed. Lists of keys are kept in canonical
+/// (sorted, deduplicated) order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CapabilityKey {
+    /// Exact capability type.
+    pub ty: TypeId,
+    /// Optional compile-time string tag distinguishing instances.
+    pub tag: Option<String>,
+}
+
+impl CapabilityKey {
+    pub fn new(ty: TypeId, tag: Option<String>) -> Self {
+        Self { ty, tag }
+    }
+}
+
+/// Sorts and deduplicates capability keys into canonical order.
+pub fn normalize_capabilities(keys: &mut Vec<CapabilityKey>) {
+    keys.sort();
+    keys.dedup();
+}
+
 /// A call or construct signature.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CallableType {
@@ -110,6 +136,9 @@ pub struct CallableType {
     /// nothing). Sync functions carry `@Throws(...)`; async functions leave
     /// this as `NEVER` and model failures through their `Promise<T, E>` return.
     pub throws: TypeId,
+    /// Capability keys this callable requires to be supplied by its caller.
+    /// Kept in canonical (sorted, deduplicated) order.
+    pub injects: Vec<CapabilityKey>,
 }
 
 /// Every type form interned by the arena.
@@ -506,6 +535,7 @@ impl TypeArena {
                     self.write_type(c.throws, symbols, next, out);
                     out.push_str(") ");
                 }
+                write_injects(c, symbols, self, next, out);
                 out.push_str(if c.is_constructor { "new " } else { "" });
                 out.push_str(if c.is_async { "async " } else { "" });
                 out.push('(');
@@ -587,6 +617,45 @@ impl TypeArena {
         }
     }
 }
+fn write_injects(
+    callable: &CallableType,
+    symbols: &SymbolTable,
+    arena: &TypeArena,
+    depth: u32,
+    out: &mut String,
+) {
+    if callable.injects.is_empty() {
+        return;
+    }
+    let untagged: Vec<&CapabilityKey> = callable
+        .injects
+        .iter()
+        .filter(|key| key.tag.is_none())
+        .collect();
+    if !untagged.is_empty() {
+        out.push_str("@Inject(");
+        for (i, key) in untagged.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            arena.write_type(key.ty, symbols, depth, out);
+        }
+        out.push_str(") ");
+    }
+    for key in callable.injects.iter().filter(|key| key.tag.is_some()) {
+        out.push_str("@Inject(");
+        arena.write_type(key.ty, symbols, depth, out);
+        out.push_str(", \"");
+        out.push_str(
+            &key.tag
+                .clone()
+                .unwrap_or_default()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\""),
+        );
+        out.push_str("\") ");
+    }
+}
 fn fmt_literal(value: &LiteralTypeValue) -> String {
     match value {
         LiteralTypeValue::Int(v) => v.to_string(),
@@ -631,17 +700,22 @@ fn canonical_key(ty: &Type) -> Type {
                 })
                 .collect(),
         },
-        Type::Callable(c) => Type::Callable(CallableType {
-            params: c
-                .params
-                .iter()
-                .map(|p| CallableParam {
-                    name: String::new(),
-                    ..p.clone()
-                })
-                .collect(),
-            ..c.clone()
-        }),
+        Type::Callable(c) => {
+            let mut injects = c.injects.clone();
+            normalize_capabilities(&mut injects);
+            Type::Callable(CallableType {
+                params: c
+                    .params
+                    .iter()
+                    .map(|p| CallableParam {
+                        name: String::new(),
+                        ..p.clone()
+                    })
+                    .collect(),
+                injects,
+                ..c.clone()
+            })
+        }
         Type::TypeParam { symbol, .. } => Type::TypeParam {
             symbol: *symbol,
             name: String::new(),
@@ -729,6 +803,14 @@ fn substitute_lookup_inner(
             changed |= return_type != callable.return_type;
             let throws = substitute_lookup_inner(arena, callable.throws, subst, next)?;
             changed |= throws != callable.throws;
+            let mut injects = Vec::with_capacity(callable.injects.len());
+            for key in &callable.injects {
+                let mapped = substitute_lookup_inner(arena, key.ty, subst, next)?;
+                changed |= mapped != key.ty;
+                injects.push(CapabilityKey::new(mapped, key.tag.clone()));
+            }
+            normalize_capabilities(&mut injects);
+            changed |= injects != callable.injects;
             if !changed {
                 return Some(ty);
             }
@@ -736,6 +818,7 @@ fn substitute_lookup_inner(
                 params,
                 return_type,
                 throws,
+                injects,
                 ..callable.clone()
             }))
         }

@@ -411,6 +411,20 @@ impl<'a> TypeLowerer<'a> {
     fn fill_class(&mut self, symbol: SymbolId, class: &ClassDeclaration) {
         let env = self.decl_env(symbol, &class.type_params);
         let instance = self.instance_type_of(symbol);
+        let mut class_injects = self.injects_from_annotations(&class.annotations, &env);
+        for member in &class.members {
+            if let ClassMember::Field {
+                annotations,
+                is_static: false,
+                ty: Some(ty),
+                ..
+            } = member
+            {
+                let field_ty = self.lower(ty, &env);
+                class_injects.extend(self.binding_injects_from_annotations(annotations, field_ty));
+            }
+        }
+        crate::ty::arena::normalize_capabilities(&mut class_injects);
         let mut members = HashMap::new();
         let mut constructors = Vec::new();
         let mut constructor_access = Vec::new();
@@ -578,6 +592,10 @@ impl<'a> TypeLowerer<'a> {
         if constructors.is_empty() {
             constructors.push(self.constructor_sig(&[], &[], &[], &env, instance));
             constructor_access.push(AccessModifier::Public);
+        }
+        for constructor in &mut constructors {
+            constructor.injects.extend(class_injects.iter().cloned());
+            crate::ty::arena::normalize_capabilities(&mut constructor.injects);
         }
         if let Some(info) = self.world.registry.classes.get_mut(&symbol) {
             info.members = members;
@@ -873,6 +891,7 @@ impl<'a> TypeLowerer<'a> {
         let type_params = self.record_type_params(type_params, &callable_env);
         let params = self.lower_params(params, &callable_env);
         let throws = self.throws_from_annotations(annotations, &callable_env, false);
+        let injects = self.injects_from_annotations(annotations, &callable_env);
         CallableType {
             is_constructor: true,
             is_async: false,
@@ -880,6 +899,7 @@ impl<'a> TypeLowerer<'a> {
             params,
             return_type: instance,
             throws,
+            injects,
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -898,6 +918,7 @@ impl<'a> TypeLowerer<'a> {
         let params = self.lower_params(params, &env);
         let return_type = self.lower_or_unknown(return_type, &env);
         let throws = self.throws_from_annotations(annotations, &env, is_async);
+        let injects = self.injects_from_annotations(annotations, &env);
         CallableType {
             is_constructor,
             is_async,
@@ -905,6 +926,7 @@ impl<'a> TypeLowerer<'a> {
             params,
             return_type,
             throws,
+            injects,
         }
     }
 

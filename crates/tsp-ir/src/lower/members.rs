@@ -94,6 +94,7 @@ impl Lowerer<'_> {
             core.is_async = function.is_async;
             core.is_generator = function.is_generator;
         }
+        self.set_symbol_capabilities(func, overload_symbol, (total > 1).then_some(overload_index));
         self.node_funcs.insert((module, node), func);
         self.func_overloads
             .insert((overload_symbol, overload_index), func);

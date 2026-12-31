@@ -22,13 +22,36 @@ mod types;
 
 use std::collections::{HashMap, HashSet};
 
-use tsp_ir::{BackendPlan, ClassId, CoreFunction, CoreProgram, EnumId, FuncId, LocalId, LoopId};
+use tsp_ir::{
+    BackendPlan, ClassId, CoreCapability, CoreExprKind, CoreFunction, CoreProgram, CoreStmt,
+    EnumId, FuncId, LocalId, LoopId,
+};
 use tsp_sema::SymbolId;
 
 pub(crate) use names::{c_float_literal, c_ident, c_int_literal, c_string_literal};
 use runtime::runtime_bundle;
 pub(crate) use runtime::runtime_header_bundle;
 pub(crate) use standalone::{try_emit_standalone, StandaloneUnit};
+
+/// Recognizes a capability-channel prologue binding: `let $capN = Capability { key }`.
+///
+/// Suspended functions (generators and async generators) run their body in a
+/// separate step machine after the call-site capability bag is gone, so the
+/// entry wrapper reads these slots while the bag is still active and seeds
+/// them into the heap frame instead.
+pub(crate) fn capability_prologue(stmt: &CoreStmt) -> Option<(LocalId, CoreCapability)> {
+    if let CoreStmt::Let {
+        local,
+        init: Some(expr),
+        ..
+    } = stmt
+    {
+        if let CoreExprKind::Capability { key } = &expr.kind {
+            return Some((*local, key.clone()));
+        }
+    }
+    None
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FuncRole {
