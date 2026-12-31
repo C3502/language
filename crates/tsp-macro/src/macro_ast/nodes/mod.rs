@@ -109,6 +109,7 @@ pub(crate) mod string_literal;
 pub(crate) mod super_expression;
 pub(crate) mod template_literal;
 pub(crate) mod this_expression;
+pub(crate) mod throw_statement;
 pub(crate) mod try_statement;
 pub(crate) mod tuple_element;
 pub(crate) mod tuple_type;

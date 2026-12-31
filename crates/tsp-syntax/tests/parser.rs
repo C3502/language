@@ -24,6 +24,8 @@ mod lvalue_validation;
 mod patterns;
 #[path = "parser/statements.rs"]
 mod statements;
+#[path = "parser/throws_annotations.rs"]
+mod throws_annotations;
 #[path = "parser/types.rs"]
 mod types;
 #[path = "parser/validation.rs"]

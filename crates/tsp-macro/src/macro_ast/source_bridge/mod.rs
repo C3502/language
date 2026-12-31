@@ -68,6 +68,7 @@ pub(crate) fn statement_kind(kind: &syntax::StmtKind) -> AstNodeKind {
         syntax::StmtKind::Break(_) => AstNodeKind::BreakStatement,
         syntax::StmtKind::Continue(_) => AstNodeKind::ContinueStatement,
         syntax::StmtKind::Try(_) => AstNodeKind::TryStatement,
+        syntax::StmtKind::Throw(_) => AstNodeKind::ThrowStatement,
         syntax::StmtKind::Expr { .. } => AstNodeKind::ExpressionStatement,
         syntax::StmtKind::Decl(_) => AstNodeKind::Declaration,
     }
@@ -276,7 +277,24 @@ fn annotation_node(
     let arguments = value.arguments.as_ref().map(|arguments| {
         arguments
             .iter()
-            .map(|argument| argument_expression(argument, source, module))
+            .filter_map(|argument| match argument {
+                syntax::AnnotationArg::Expr(expression) => Some(expression_child(
+                    expression_syntax_node(expression, source, module),
+                )),
+                syntax::AnnotationArg::Spread(expression) => {
+                    let inner = expression_syntax_node(expression, source, module);
+                    let span = Span::new(
+                        expression.span.source,
+                        expression.span.start.saturating_sub(3),
+                        expression.span.end,
+                    );
+                    Some(expression_child(spread_node(span, inner, source, module)))
+                }
+                // Generic type arguments are only used by built-in effect and
+                // capability macros; the macro-visible `arguments` list stays
+                // an expression array for contract compatibility.
+                syntax::AnnotationArg::Type(_) => None,
+            })
             .collect()
     });
     node_with_state(

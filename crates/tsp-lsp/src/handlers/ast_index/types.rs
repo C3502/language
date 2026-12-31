@@ -58,6 +58,23 @@ impl<'a> Walker<'a> {
                     self.ty(constraint);
                 }
             }
+            TypeKind::Function(function) => {
+                for annotation in &function.annotations {
+                    if let Some(arguments) = &annotation.arguments {
+                        for argument in arguments {
+                            if let Some(ty) = argument.as_type() {
+                                self.ty(ty);
+                            }
+                        }
+                    }
+                }
+                for param in &function.params {
+                    if let Some(ty) = &param.ty {
+                        self.ty(ty);
+                    }
+                }
+                self.ty(&function.return_type);
+            }
             TypeKind::Match(type_match) => self.type_match(type_match),
         }
     }

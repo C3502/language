@@ -87,6 +87,7 @@ impl Scan<'_, '_> {
     fn stmt(&mut self, stmt: &Statement) {
         match &stmt.kind {
             StmtKind::Block(block) => self.block(block),
+            StmtKind::Throw(throw_stmt) => self.expr(&throw_stmt.value),
             StmtKind::Variable(var) => self.maybe_expr(var.default.as_deref()),
             StmtKind::If(branch) => {
                 self.expr(&branch.condition);

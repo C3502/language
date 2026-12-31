@@ -61,6 +61,7 @@ impl TypeChecker<'_> {
                         })
                         .collect(),
                     return_type: candidate.return_type,
+                    throws: TypeId::NEVER,
                 })),
             );
         }

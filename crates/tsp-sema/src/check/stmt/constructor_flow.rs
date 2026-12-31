@@ -385,6 +385,7 @@ impl<'a> ConstructorFlow<'a, '_> {
     fn stmt(&mut self, stmt: &'a Statement, fields: FieldState<'a>) -> Flow<'a> {
         match &stmt.kind {
             StmtKind::Block(block) => self.block(block, fields),
+            StmtKind::Throw(throw_stmt) => self.expr(&throw_stmt.value, fields),
             StmtKind::Expr { expr, .. } => self.expr(expr, fields),
             StmtKind::Variable(var) => self.closure_variable(var, fields),
             StmtKind::If(branch) => self.expr(&branch.condition, fields).then(|fields| {

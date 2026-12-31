@@ -284,6 +284,7 @@ const KEYWORDS: &[&str] = &[
     "static",
     "super",
     "this",
+    "throw",
     "true",
     "try",
     "type",
@@ -330,6 +331,7 @@ const RESERVED_KEYWORDS: &[&str] = &[
     "static",
     "super",
     "this",
+    "throw",
     "true",
     "try",
     "typeof",
@@ -342,8 +344,8 @@ const RESERVED_KEYWORDS: &[&str] = &[
 
 #[test]
 fn all_keywords_round_trip_and_reserved_set_matches_grammar() {
-    assert_eq!(KEYWORDS.len(), 60);
-    assert_eq!(RESERVED_KEYWORDS.len(), 41);
+    assert_eq!(KEYWORDS.len(), 61);
+    assert_eq!(RESERVED_KEYWORDS.len(), 42);
 
     for &word in KEYWORDS {
         let keyword = Keyword::parse(word).expect("listed keyword must resolve");
@@ -366,7 +368,6 @@ fn all_keywords_round_trip_and_reserved_set_matches_grammar() {
         "any",
         "keyof",
         "satisfies",
-        "throw",
     ] {
         assert_eq!(Keyword::parse(removed), None);
         assert_eq!(kinds(removed), [TokenKind::Ident]);

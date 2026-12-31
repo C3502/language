@@ -273,10 +273,12 @@ pub(super) fn evaluate_annotations(
         };
         let mut mask = 0u32;
         for argument in arguments {
-            let bit = if argument.is_spread {
+            let bit = if argument.is_spread() {
                 None
             } else {
-                argument_value_bit(&argument.expr, dimension, aliases)
+                argument
+                    .as_expr()
+                    .and_then(|expr| argument_value_bit(expr, dimension, aliases))
             };
             match bit {
                 Some(bit) => mask |= bit,
@@ -286,7 +288,7 @@ pub(super) fn evaluate_annotations(
                         enum_name(dimension)
                     ))
                     .with_code("E1002")
-                    .with_primary(argument.span, "not a valid conditional target"),
+                    .with_primary(argument.span(), "not a valid conditional target"),
                 ),
             }
         }

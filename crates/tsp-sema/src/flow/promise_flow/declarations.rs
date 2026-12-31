@@ -12,6 +12,7 @@ use tsp_syntax::ast::{
 
 use super::super::{callable_return_type, promise_error_type};
 use super::{FunctionFlow, FunctionSpec};
+use crate::ty::TypeId;
 
 impl FunctionFlow<'_, '_> {
     pub(super) fn declaration(&mut self, declaration: &Declaration) {
@@ -65,10 +66,14 @@ impl FunctionFlow<'_, '_> {
             .name
             .as_ref()
             .and_then(|name| self.context.symbol_at_span(name.span));
-        let declared_error = if function.return_type.is_some() {
-            self.declared_error_from_symbol(symbol)
+        let declared_error = if function.is_async {
+            if function.return_type.is_some() {
+                self.declared_error_from_symbol(symbol)
+            } else {
+                None
+            }
         } else {
-            None
+            Some(self.symbol_throws(symbol))
         };
         let name = function
             .name
@@ -99,13 +104,21 @@ impl FunctionFlow<'_, '_> {
             match member {
                 ClassMember::Field {
                     default: Some(default),
+                    is_static,
                     ..
                 } => {
+                    let field_throws = if *is_static {
+                        TypeId::NEVER
+                    } else {
+                        owner
+                            .map(|owner| self.constructor_throws(owner))
+                            .unwrap_or(TypeId::NEVER)
+                    };
                     self.analyze_child(
                         FunctionSpec {
                             is_async: false,
                             symbol: None,
-                            declared_error: None,
+                            declared_error: Some(field_throws),
                             span: default.span,
                             name: "<field initializer>".to_string(),
                         },
@@ -124,8 +137,15 @@ impl FunctionFlow<'_, '_> {
                     span,
                     ..
                 } => {
-                    let declared_error =
-                        self.method_declared_error(owner, &name.name, return_type.is_some());
+                    let declared_error = if *is_async {
+                        self.method_declared_error(owner, &name.name, return_type.is_some())
+                    } else {
+                        Some(
+                            owner
+                                .map(|owner| self.member_throws(owner, &name.name))
+                                .unwrap_or(TypeId::NEVER),
+                        )
+                    };
                     self.analyze_child(
                         FunctionSpec {
                             is_async: *is_async,
@@ -147,7 +167,11 @@ impl FunctionFlow<'_, '_> {
                         FunctionSpec {
                             is_async: false,
                             symbol: None,
-                            declared_error: None,
+                            declared_error: Some(
+                                owner
+                                    .map(|owner| self.member_throws(owner, &name.name))
+                                    .unwrap_or(TypeId::NEVER),
+                            ),
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -164,7 +188,11 @@ impl FunctionFlow<'_, '_> {
                         FunctionSpec {
                             is_async: false,
                             symbol: None,
-                            declared_error: None,
+                            declared_error: Some(
+                                owner
+                                    .map(|owner| self.member_throws(owner, &name.name))
+                                    .unwrap_or(TypeId::NEVER),
+                            ),
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -180,7 +208,11 @@ impl FunctionFlow<'_, '_> {
                         FunctionSpec {
                             is_async: false,
                             symbol: None,
-                            declared_error: None,
+                            declared_error: Some(
+                                owner
+                                    .map(|owner| self.constructor_throws(owner))
+                                    .unwrap_or(TypeId::NEVER),
+                            ),
                             span: *span,
                             name: "constructor".to_string(),
                         },
@@ -192,7 +224,7 @@ impl FunctionFlow<'_, '_> {
                         FunctionSpec {
                             is_async: false,
                             symbol: None,
-                            declared_error: None,
+                            declared_error: Some(TypeId::NEVER),
                             span: *span,
                             name: "<static block>".to_string(),
                         },
@@ -210,13 +242,15 @@ impl FunctionFlow<'_, '_> {
             match member {
                 InterfaceMember::Method {
                     name,
-                    return_type,
                     body: Some(body),
                     span,
                     ..
                 } => {
-                    let declared_error =
-                        self.method_declared_error(owner, &name.name, return_type.is_some());
+                    let declared_error = Some(
+                        owner
+                            .map(|owner| self.member_throws(owner, &name.name))
+                            .unwrap_or(TypeId::NEVER),
+                    );
                     self.analyze_child(
                         FunctionSpec {
                             is_async: false,
@@ -238,7 +272,11 @@ impl FunctionFlow<'_, '_> {
                         FunctionSpec {
                             is_async: false,
                             symbol: None,
-                            declared_error: None,
+                            declared_error: Some(
+                                owner
+                                    .map(|owner| self.member_throws(owner, &name.name))
+                                    .unwrap_or(TypeId::NEVER),
+                            ),
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -255,7 +293,11 @@ impl FunctionFlow<'_, '_> {
                         FunctionSpec {
                             is_async: false,
                             symbol: None,
-                            declared_error: None,
+                            declared_error: Some(
+                                owner
+                                    .map(|owner| self.member_throws(owner, &name.name))
+                                    .unwrap_or(TypeId::NEVER),
+                            ),
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -268,13 +310,22 @@ impl FunctionFlow<'_, '_> {
     }
 
     pub(super) fn arrow_function(&mut self, id: tsp_syntax::ast::NodeId, arrow: &ArrowFnExpr) {
-        let declared_error = if arrow.return_type.is_some() {
-            self.context
-                .expr_type_id(arrow.span.source, id)
-                .and_then(|ty| callable_return_type(self.context.arena(), ty))
-                .and_then(|ret| promise_error_type(self.context.arena(), ret))
+        let declared_error = if arrow.is_async {
+            if arrow.return_type.is_some() {
+                self.context
+                    .expr_type_id(arrow.span.source, id)
+                    .and_then(|ty| callable_return_type(self.context.arena(), ty))
+                    .and_then(|ret| promise_error_type(self.context.arena(), ret))
+            } else {
+                None
+            }
         } else {
-            None
+            Some(
+                self.context
+                    .expr_type_id(arrow.span.source, id)
+                    .map(|ty| self.callable_throws_from_type(ty))
+                    .unwrap_or(TypeId::NEVER),
+            )
         };
         self.analyze_child(
             FunctionSpec {
@@ -305,13 +356,22 @@ impl FunctionFlow<'_, '_> {
         id: tsp_syntax::ast::NodeId,
         generator: &GeneratorFnExpr,
     ) {
-        let declared_error = if generator.return_type.is_some() {
-            self.context
-                .expr_type_id(generator.span.source, id)
-                .and_then(|ty| callable_return_type(self.context.arena(), ty))
-                .and_then(|ret| promise_error_type(self.context.arena(), ret))
+        let declared_error = if generator.is_async {
+            if generator.return_type.is_some() {
+                self.context
+                    .expr_type_id(generator.span.source, id)
+                    .and_then(|ty| callable_return_type(self.context.arena(), ty))
+                    .and_then(|ret| promise_error_type(self.context.arena(), ret))
+            } else {
+                None
+            }
         } else {
-            None
+            Some(
+                self.context
+                    .expr_type_id(generator.span.source, id)
+                    .map(|ty| self.callable_throws_from_type(ty))
+                    .unwrap_or(TypeId::NEVER),
+            )
         };
         self.analyze_child(
             FunctionSpec {

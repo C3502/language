@@ -71,7 +71,7 @@ fn assert_context_member(server: &mut LspServer, uri: &str, text: &str, context:
         definition(server, uri, at),
         json!({
             "uri": path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false),
-            "range": { "start": { "line": 6772, "character": 2 }, "end": { "line": 6772, "character": 19 } },
+            "range": { "start": { "line": 6811, "character": 2 }, "end": { "line": 6811, "character": 19 } },
         })
     );
     let tokens = semantic_tokens(server, uri, text);

@@ -107,6 +107,7 @@ impl<'a> TypeChecker<'a> {
             StmtKind::Return(return_stmt) => self.check_return_statement(return_stmt),
             StmtKind::Break(_) | StmtKind::Continue(_) => {}
             StmtKind::Try(try_stmt) => self.check_try_statement(try_stmt),
+            StmtKind::Throw(throw_stmt) => self.check_throw_statement(throw_stmt),
             StmtKind::Expr { expr, .. } => {
                 self.synth_expr(expr);
             }
@@ -152,6 +153,7 @@ fn statement_macro_target(statement: &Statement) -> (&'static str, &[Annotation]
         StmtKind::Break(_) => ("BreakStatement", &statement.annotations),
         StmtKind::Continue(_) => ("ContinueStatement", &statement.annotations),
         StmtKind::Try(_) => ("TryStatement", &statement.annotations),
+        StmtKind::Throw(_) => ("ThrowStatement", &statement.annotations),
         StmtKind::Expr { .. } => ("ExpressionStatement", &statement.annotations),
         StmtKind::Decl(declaration) => {
             let target = match declaration.as_ref() {

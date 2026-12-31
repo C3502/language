@@ -249,6 +249,7 @@ impl<'a> TypeChecker<'a> {
                                 kind: CallKind::Callable,
                                 params,
                                 return_type,
+                                throws: TypeId::NEVER,
                                 return_template: None,
                                 is_constructor: false,
                                 is_async: false,

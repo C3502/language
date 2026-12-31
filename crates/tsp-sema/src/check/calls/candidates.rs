@@ -171,6 +171,7 @@ impl<'a> TypeChecker<'a> {
             kind: CallKind::Callable,
             params,
             return_type,
+            throws: callable.throws,
             return_template: None,
             is_constructor: callable.is_constructor,
             is_async: callable.is_async,
@@ -216,6 +217,7 @@ impl<'a> TypeChecker<'a> {
                 return_type
             };
             let generics = self.lower_generics(&function.type_params, &env);
+            let throws = self.annotation_throws(&function.annotations, &env, function.is_async);
             candidates.push(Candidate {
                 kind: CallKind::Function {
                     symbol,
@@ -223,6 +225,7 @@ impl<'a> TypeChecker<'a> {
                 },
                 params,
                 return_type,
+                throws,
                 return_template: None,
                 is_constructor: false,
                 is_async: function.is_async,
@@ -267,6 +270,7 @@ impl<'a> TypeChecker<'a> {
             },
             params,
             return_type,
+            throws: TypeId::NEVER,
             return_template: None,
             is_constructor: false,
             is_async: declaration.is_async,
@@ -351,6 +355,8 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             let generics = self.lower_generics(&declaration.type_params, &env);
+            let throws =
+                self.annotation_throws(&declaration.annotations, &env, declaration.is_async);
             let return_template = if declaration.is_generator || declaration.return_type.is_none() {
                 None
             } else {
@@ -366,6 +372,7 @@ impl<'a> TypeChecker<'a> {
                 kind: CallKind::Method(method.key),
                 params,
                 return_type,
+                throws,
                 return_template,
                 is_constructor: false,
                 is_async: declaration.is_async,
@@ -398,12 +405,14 @@ impl<'a> TypeChecker<'a> {
                         type_params,
                         params,
                         return_type,
+                        annotations,
                         span,
                         ..
                     } = member
                     {
                         if *member_static == is_static && member_name.name == name {
                             declarations.push(MethodDecl {
+                                annotations: annotations.clone(),
                                 is_async: *is_async,
                                 is_generator: *is_generator,
                                 span: *span,
@@ -427,11 +436,13 @@ impl<'a> TypeChecker<'a> {
                         type_params,
                         params,
                         return_type,
+                        annotations,
                         ..
                     } = member
                     {
                         if member_name.name == name {
                             declarations.push(MethodDecl {
+                                annotations: annotations.clone(),
                                 is_async: false,
                                 is_generator: false,
                                 span: member_name.span,

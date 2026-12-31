@@ -218,6 +218,7 @@ fn lower_function_signature(
         type_params,
         params,
         return_type,
+        throws: TypeId::NEVER,
     }
 }
 
@@ -242,6 +243,7 @@ pub(super) fn lower_macro_signature(
         type_params,
         params,
         return_type,
+        throws: TypeId::NEVER,
     }
 }
 

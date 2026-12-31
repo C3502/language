@@ -8,9 +8,9 @@ use tsp_diagnostics::Span;
 
 use super::Parser;
 use crate::ast::{
-    KeywordType, LiteralType, TupleElement, TypeAliasStmt, TypeBlock, TypeBlockItem, TypeKind,
-    TypeMatch, TypeMatchArm, TypeMatchArmBody, TypeMatchBlock, TypeMatchBlockItem,
-    TypeMatchPattern, TypeNode, TypeQuery, TypeReference,
+    Annotation, FunctionType, KeywordType, LiteralType, TupleElement, TypeAliasStmt, TypeBlock,
+    TypeBlockItem, TypeKind, TypeMatch, TypeMatchArm, TypeMatchArmBody, TypeMatchBlock,
+    TypeMatchBlockItem, TypeMatchPattern, TypeNode, TypeQuery, TypeReference,
 };
 use crate::token::{Keyword, TokenKind};
 
@@ -142,7 +142,13 @@ impl Parser<'_> {
         let token = self.current();
         match token.kind {
             TokenKind::LeftBracket => self.parse_tuple_type(),
-            TokenKind::LeftParen => self.parse_parenthesized_type(),
+            TokenKind::LeftParen => {
+                if let Some(function) = self.try_parse_function_type(Vec::new(), token.span.start) {
+                    return function;
+                }
+                self.parse_parenthesized_type()
+            }
+            TokenKind::At => self.parse_annotated_function_type(),
             TokenKind::Minus => self.parse_negative_literal_type(),
             TokenKind::IntLiteral => {
                 self.bump();
@@ -292,6 +298,59 @@ impl Parser<'_> {
         self.expect(TokenKind::RightParen, "`)` to close parenthesized type");
         let span = Span::new(self.source, open.span.start, self.prev_end());
         self.type_node(TypeKind::Paren(Box::new(inner)), span)
+    }
+
+    /// Parses `@Throws(...) (x: A) => B` / `@Inject(...) (x: A) => B`.
+    fn parse_annotated_function_type(&mut self) -> TypeNode {
+        let start = self.current().span.start;
+        let annotations = self.parse_annotations();
+        if let Some(function) = self.try_parse_function_type(annotations, start) {
+            return function;
+        }
+        let span = Span::new(self.source, start, self.prev_end().max(start));
+        self.error(
+            span,
+            "annotations in type position must prefix a function type",
+        );
+        self.placeholder_type(span)
+    }
+
+    /// Speculatively parses `TypeParameters? ParameterList => Type`.
+    fn try_parse_function_type(
+        &mut self,
+        annotations: Vec<Annotation>,
+        start: u32,
+    ) -> Option<TypeNode> {
+        let checkpoint = self.checkpoint();
+        let diagnostics_len = self.diagnostics.len();
+        let type_params = if self.at(TokenKind::Less) {
+            self.parse_type_parameters()
+        } else {
+            Vec::new()
+        };
+        if !self.at(TokenKind::LeftParen) {
+            self.restore(checkpoint);
+            return None;
+        }
+        let params = self.parse_parameter_list();
+        if self.diagnostics.len() != diagnostics_len || !self.at(TokenKind::Arrow) {
+            self.restore(checkpoint);
+            return None;
+        }
+        self.bump();
+        let return_type = self.parse_type();
+        let end = self.prev_end().max(return_type.span.end);
+        let span = Span::new(self.source, start, end);
+        Some(self.type_node(
+            TypeKind::Function(Box::new(FunctionType {
+                annotations,
+                type_params,
+                params,
+                return_type: Box::new(return_type),
+                span,
+            })),
+            span,
+        ))
     }
 
     fn parse_tuple_type(&mut self) -> TypeNode {
@@ -762,6 +821,7 @@ impl Parser<'_> {
 fn starts_type(kind: TokenKind) -> bool {
     match kind {
         TokenKind::Ident
+        | TokenKind::At
         | TokenKind::LeftParen
         | TokenKind::LeftBracket
         | TokenKind::Minus

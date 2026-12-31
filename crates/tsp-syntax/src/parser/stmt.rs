@@ -11,7 +11,8 @@ use super::Parser;
 use crate::ast::{
     Annotation, BindingPattern, BlockStmt, BreakStmt, CatchClause, ContinueStmt, DoWhileStmt, Expr,
     ForInStmt, ForOfStmt, ForStmt, ForTarget, Ident, IfStmt, ReturnStmt, ReturnValue, Statement,
-    StmtKind, TryStmt, TypeNode, VariableDeclaration, VariableKind, VariableStmt, WhileStmt,
+    StmtKind, ThrowStmt, TryStmt, TypeNode, VariableDeclaration, VariableKind, VariableStmt,
+    WhileStmt,
 };
 use crate::token::{Keyword, TokenKind};
 
@@ -55,6 +56,61 @@ impl Parser<'_> {
             let block = self.parse_block_statement();
             return self.finish_statement(annotations, StmtKind::Block(block), start);
         }
+        if self.at(TokenKind::LeftBrace) {
+            let block = self.parse_block_statement();
+            return self.finish_statement(annotations, StmtKind::Block(block), start);
+        }
+        if self.at_declaration_statement() {
+            return self.parse_declaration_statement(annotations, start);
+        }
+        if self.at_control_flow_statement() {
+            return self.parse_control_flow_statement(annotations, start);
+        }
+        self.parse_expression_statement(annotations, start)
+    }
+
+    /// Whether the current token begins a declaration or variable statement.
+    fn at_declaration_statement(&mut self) -> bool {
+        self.at_keyword(Keyword::Export)
+            || self.at_keyword(Keyword::Declare)
+            || self.at_keyword(Keyword::Let)
+            || self.at_keyword(Keyword::Const)
+            || self.at_keyword(Keyword::Using)
+            || (self.at_keyword(Keyword::Await)
+                && self.peek_kind(1) == TokenKind::Keyword(Keyword::Using))
+            || (self.at_keyword(Keyword::Type) && self.looks_like_type_declaration())
+            || self.at_declaration_start()
+            || self.at_deleted_var_declaration()
+            || (self.at_identifier()
+                && self.current_ident_text() == Some("switch")
+                && self.peek_kind(1) == TokenKind::LeftParen)
+            || (self.at_identifier() && self.current_ident_text() == Some("case"))
+    }
+
+    /// Whether the current token begins a control-flow statement.
+    fn at_control_flow_statement(&self) -> bool {
+        self.at_keyword(Keyword::If)
+            || self.at_keyword(Keyword::While)
+            || self.at_keyword(Keyword::Do)
+            || self.at_keyword(Keyword::For)
+            || (self.at_identifier() && self.peek_kind(1) == TokenKind::Colon)
+            || self.at_keyword(Keyword::Return)
+            || self.at_keyword(Keyword::Break)
+            || self.at_keyword(Keyword::Continue)
+            || self.at_keyword(Keyword::Throw)
+            || self.at_keyword(Keyword::Try)
+    }
+
+    /// Declarations, variable statements, and removed declaration forms.
+    ///
+    /// Split out of `parse_statement_with_annotations` so the recursive block
+    /// path only keeps that function's small dispatcher frame on the stack.
+    #[inline(never)]
+    fn parse_declaration_statement(
+        &mut self,
+        annotations: Vec<Annotation>,
+        start: u32,
+    ) -> Statement {
         if self.at_keyword(Keyword::Export) {
             self.bump();
             return self.parse_exported_statement(annotations, start);
@@ -88,44 +144,6 @@ impl Parser<'_> {
         }
         if self.at_keyword(Keyword::Type) && self.looks_like_type_declaration() {
             return self.parse_type_declaration_or_statement(annotations, false, start);
-        }
-        if self.at_keyword(Keyword::If) {
-            let statement = self.parse_if_statement(start);
-            return self.attach_annotations(statement, annotations);
-        }
-        if self.at_keyword(Keyword::While)
-            || self.at_keyword(Keyword::Do)
-            || self.at_keyword(Keyword::For)
-        {
-            return self.parse_iteration_statement(None, annotations, start);
-        }
-        if self.at_identifier() && self.peek_kind(1) == TokenKind::Colon {
-            let label = self.expect_identifier("before label colon");
-            self.bump();
-            if self.at_keyword(Keyword::While)
-                || self.at_keyword(Keyword::Do)
-                || self.at_keyword(Keyword::For)
-            {
-                return self.parse_iteration_statement(Some(label.clone()), annotations, start);
-            }
-            self.error(label.span, "labels are only allowed before loop statements");
-            return self.parse_statement_with_annotations(annotations);
-        }
-        if self.at_keyword(Keyword::Return) {
-            let statement = self.parse_return_statement(start);
-            return self.attach_annotations(statement, annotations);
-        }
-        if self.at_keyword(Keyword::Break) {
-            let statement = self.parse_break_statement(start);
-            return self.attach_annotations(statement, annotations);
-        }
-        if self.at_keyword(Keyword::Continue) {
-            let statement = self.parse_continue_statement(start);
-            return self.attach_annotations(statement, annotations);
-        }
-        if self.at_keyword(Keyword::Try) {
-            let statement = self.parse_try_statement(start);
-            return self.attach_annotations(statement, annotations);
         }
         if self.at_declaration_start() {
             let declaration = self.parse_declaration(annotations, start);
@@ -168,6 +186,68 @@ impl Parser<'_> {
             self.recover_to_statement();
             return self.error_statement(annotations, start);
         }
+        self.parse_expression_statement(annotations, start)
+    }
+
+    /// `if`, loops, labels, jumps, `throw`, and `try`.
+    #[inline(never)]
+    fn parse_control_flow_statement(
+        &mut self,
+        annotations: Vec<Annotation>,
+        start: u32,
+    ) -> Statement {
+        if self.at_keyword(Keyword::If) {
+            let statement = self.parse_if_statement(start);
+            return self.attach_annotations(statement, annotations);
+        }
+        if self.at_keyword(Keyword::While)
+            || self.at_keyword(Keyword::Do)
+            || self.at_keyword(Keyword::For)
+        {
+            return self.parse_iteration_statement(None, annotations, start);
+        }
+        if self.at_identifier() && self.peek_kind(1) == TokenKind::Colon {
+            let label = self.expect_identifier("before label colon");
+            self.bump();
+            if self.at_keyword(Keyword::While)
+                || self.at_keyword(Keyword::Do)
+                || self.at_keyword(Keyword::For)
+            {
+                return self.parse_iteration_statement(Some(label.clone()), annotations, start);
+            }
+            self.error(label.span, "labels are only allowed before loop statements");
+            return self.parse_statement_with_annotations(annotations);
+        }
+        if self.at_keyword(Keyword::Return) {
+            let statement = self.parse_return_statement(start);
+            return self.attach_annotations(statement, annotations);
+        }
+        if self.at_keyword(Keyword::Break) {
+            let statement = self.parse_break_statement(start);
+            return self.attach_annotations(statement, annotations);
+        }
+        if self.at_keyword(Keyword::Continue) {
+            let statement = self.parse_continue_statement(start);
+            return self.attach_annotations(statement, annotations);
+        }
+        if self.at_keyword(Keyword::Throw) {
+            let statement = self.parse_throw_statement(start);
+            return self.attach_annotations(statement, annotations);
+        }
+        if self.at_keyword(Keyword::Try) {
+            let statement = self.parse_try_statement(start);
+            return self.attach_annotations(statement, annotations);
+        }
+        self.parse_expression_statement(annotations, start)
+    }
+
+    /// Expression statements, including the removed `delete` operator form.
+    #[inline(never)]
+    fn parse_expression_statement(
+        &mut self,
+        annotations: Vec<Annotation>,
+        start: u32,
+    ) -> Statement {
         if self.at_deleted_delete_operator() {
             let token = self.bump();
             self.error(token.span, "`delete` operator was removed from TSP");
@@ -668,6 +748,26 @@ impl Parser<'_> {
             id,
             annotations: Vec::new(),
             kind: StmtKind::Return(ReturnStmt { value, span }),
+            span,
+        }
+    }
+
+    fn parse_throw_statement(&mut self, start: u32) -> Statement {
+        let keyword = self.bump();
+        let value = if self.at_asi_operand_end() {
+            self.error(keyword.span, "expected an expression after `throw`");
+            self.placeholder_expr(keyword.span)
+        } else {
+            self.parse_expression()
+        };
+        let end = self.prev_end().max(keyword.span.end);
+        self.expect_eos();
+        let span = Span::new(self.source, start, end);
+        let id = self.alloc_id();
+        Statement {
+            id,
+            annotations: Vec::new(),
+            kind: StmtKind::Throw(ThrowStmt { value, span }),
             span,
         }
     }

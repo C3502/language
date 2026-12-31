@@ -66,9 +66,47 @@ impl FunctionFlow<'_, '_> {
                     self.expr(inner, rejects);
                 }
             }
+            StmtKind::Throw(throw_stmt) => self.throw_statement(throw_stmt, rejects),
             StmtKind::Try(try_stmt) => self.try_statement(try_stmt, rejects),
             StmtKind::Expr { expr, .. } => self.expr(expr, rejects),
-            StmtKind::Decl(declaration) => self.declaration(declaration),
+            StmtKind::Decl(declaration) => {
+                // The sync-only module pass only inspects top-level executable
+                // statements; declarations own their bodies and were already
+                // analyzed by the primary pass.
+                if !self.sync_only {
+                    self.declaration(declaration);
+                }
+            }
+        }
+    }
+
+    fn throw_statement(
+        &mut self,
+        throw_stmt: &tsp_syntax::ast::ThrowStmt,
+        rejects: &mut Vec<TypeId>,
+    ) {
+        self.expr(&throw_stmt.value, rejects);
+        let Some(ty) = self.context.expr_type(&throw_stmt.value) else {
+            return;
+        };
+        if let Some(error) = self.context.error_type() {
+            if !matches!(ty, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER)
+                && !self.context.is_assignable(ty, error)
+            {
+                let found = self.context.display(ty);
+                let wanted = self.context.display(error);
+                self.context.error(
+                    &mut *self.diagnostics,
+                    "E4030",
+                    format!("`throw` value must be an `Error` subtype, found `{found}`"),
+                    throw_stmt.span,
+                    format!("expected `{wanted}`"),
+                );
+            }
+        }
+        if !matches!(ty, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER) {
+            self.saw_rejection_source = true;
+            rejects.push(ty);
         }
     }
 
@@ -149,6 +187,9 @@ impl FunctionFlow<'_, '_> {
             }
             ExprKind::Await(inner) => {
                 self.expr(inner, rejects);
+                if self.sync_only {
+                    return;
+                }
                 if let Some(operand_ty) = self.context.expr_type(inner) {
                     let members = promise_rejections(self.context.arena(), operand_ty);
                     if !members.is_empty() {
@@ -179,6 +220,11 @@ impl FunctionFlow<'_, '_> {
                 }
                 if let Some(closure) = trailing_closure {
                     self.block_into(closure, rejects);
+                }
+                let throws = self.context.call_throws(expr);
+                if throws != TypeId::NEVER && throws != TypeId::ERROR && throws != TypeId::UNKNOWN {
+                    self.saw_rejection_source = true;
+                    rejects.push(throws);
                 }
             }
             ExprKind::ArrowFunction(arrow) => self.arrow_function(expr.id, arrow),

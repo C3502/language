@@ -31,7 +31,7 @@ mod setup;
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
-use tsp_syntax::ast::{Expr, TypeNode, TypeParameter};
+use tsp_syntax::ast::{Annotation, Expr, TypeNode, TypeParameter};
 
 use crate::model::MemberSummary;
 use crate::module_graph::ModuleId;
@@ -108,6 +108,8 @@ pub struct TypeCheckResult {
     pub binding_types: HashMap<SymbolId, TypeId>,
     /// How each call expression was resolved.
     pub resolved_calls: HashMap<ModuleNodeId, ResolvedCall>,
+    /// Synchronous error union produced by each call expression.
+    pub call_throws: HashMap<ModuleNodeId, TypeId>,
     pub(crate) method_values: HashMap<ModuleNodeId, Vec<MethodKey>>,
     pub(crate) overload_projections: HashMap<ModuleNodeId, usize>,
     pub(crate) resolved_methods: HashMap<ModuleNodeId, MethodKey>,
@@ -281,6 +283,16 @@ impl<'a> TypeChecker<'a> {
             Some(env) => self.world.lower(self.analysis, ty, env),
             None => TypeId::UNKNOWN,
         }
+    }
+
+    pub(crate) fn annotation_throws(
+        &mut self,
+        annotations: &[Annotation],
+        env: &TypeEnv,
+        is_async: bool,
+    ) -> TypeId {
+        self.world
+            .lower_throws(self.analysis, annotations, env, is_async)
     }
 
     pub(crate) fn lower_type_in(&mut self, ty: &TypeNode, env: &TypeEnv) -> TypeId {

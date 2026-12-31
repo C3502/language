@@ -25,6 +25,8 @@ pub(super) enum ConstructorParams {
 /// One constructor declaration before candidate construction.
 pub(super) struct ConstructorDecl {
     access: AccessModifier,
+    annotations: Vec<tsp_syntax::ast::Annotation>,
+    lowered_throws: TypeId,
     params: ConstructorParams,
 }
 
@@ -114,7 +116,7 @@ impl<'a> TypeChecker<'a> {
         let mut candidates = Vec::with_capacity(accessible.len());
         for (overload_index, declaration) in accessible {
             let mut candidate_generics = generics.clone();
-            let params = match &declaration.params {
+            let (params, throws) = match &declaration.params {
                 ConstructorParams::Ast {
                     type_params,
                     params,
@@ -125,7 +127,9 @@ impl<'a> TypeChecker<'a> {
                     if !type_params.is_empty() {
                         candidate_generics.extend(self.lower_generics(type_params, &ctor_env));
                     }
-                    self.parameter_specs(params, &ctor_env, Some(instance))
+                    let params = self.parameter_specs(params, &ctor_env, Some(instance));
+                    let throws = self.annotation_throws(&declaration.annotations, &ctor_env, false);
+                    (params, throws)
                 }
                 ConstructorParams::Lowered {
                     type_params,
@@ -152,7 +156,8 @@ impl<'a> TypeChecker<'a> {
                             is_rest: param.is_rest,
                         });
                     }
-                    specs
+                    let throws = self.substitute_type(declaration.lowered_throws, &class_subst);
+                    (specs, throws)
                 }
             };
             candidates.push(Candidate {
@@ -162,6 +167,7 @@ impl<'a> TypeChecker<'a> {
                 },
                 params,
                 return_type,
+                throws,
                 return_template: None,
                 is_constructor: true,
                 is_async: false,
@@ -247,6 +253,7 @@ impl<'a> TypeChecker<'a> {
             for member in &class.members {
                 if let ClassMember::Constructor {
                     access,
+                    annotations,
                     type_params,
                     params,
                     ..
@@ -254,6 +261,8 @@ impl<'a> TypeChecker<'a> {
                 {
                     declarations.push(ConstructorDecl {
                         access: access.unwrap_or(AccessModifier::Public),
+                        annotations: annotations.clone(),
+                        lowered_throws: TypeId::NEVER,
                         params: ConstructorParams::Ast {
                             type_params: type_params.clone(),
                             params: params.clone(),
@@ -268,6 +277,8 @@ impl<'a> TypeChecker<'a> {
         if info.constructors.is_empty() {
             return vec![ConstructorDecl {
                 access: AccessModifier::Public,
+                annotations: Vec::new(),
+                lowered_throws: TypeId::NEVER,
                 params: ConstructorParams::Lowered {
                     type_params: Vec::new(),
                     params: Vec::new(),
@@ -283,6 +294,8 @@ impl<'a> TypeChecker<'a> {
                     .get(index)
                     .copied()
                     .unwrap_or(AccessModifier::Public),
+                annotations: Vec::new(),
+                lowered_throws: signature.throws,
                 params: ConstructorParams::Lowered {
                     type_params: signature.type_params.clone(),
                     params: signature.params.clone(),

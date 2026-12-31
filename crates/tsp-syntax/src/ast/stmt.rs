@@ -33,6 +33,7 @@ pub enum StmtKind {
     ForIn(ForInStmt),
     ForOf(ForOfStmt),
     Return(ReturnStmt),
+    Throw(ThrowStmt),
     Break(BreakStmt),
     Continue(ContinueStmt),
     Try(TryStmt),
@@ -175,6 +176,13 @@ pub struct ReturnStmt {
 pub enum ReturnValue {
     Expr(Expr),
     Type(TypeNode),
+}
+
+/// `throw Expression EOS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThrowStmt {
+    pub value: Expr,
+    pub span: Span,
 }
 
 /// `break Identifier? EOS`.

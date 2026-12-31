@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use tsp_syntax::ast::{
-    AccessModifier, BindingPattern, ClassDeclaration, ClassMember, EnumBody, EnumDeclaration,
-    InterfaceDeclaration, InterfaceMember, Parameter, TypeNode, TypeParameter,
+    AccessModifier, Annotation, BindingPattern, ClassDeclaration, ClassMember, EnumBody,
+    EnumDeclaration, InterfaceDeclaration, InterfaceMember, Parameter, TypeNode, TypeParameter,
 };
 
 use crate::ty::arena::{CallableParam, CallableType, Type, TypeId};
@@ -62,6 +62,8 @@ struct MemberSpec {
     access: AccessModifier,
     is_abstract: bool,
     has_default: bool,
+    /// `@Throws` type of a getter/setter accessor (`NEVER` for other members).
+    throws: TypeId,
 }
 
 /// An individual method declaration, in lexical overload order.
@@ -84,6 +86,10 @@ pub struct MemberSig {
     pub read_ty: Option<TypeId>,
     /// Type accepted when written, or `None` for a read-only member.
     pub write_ty: Option<TypeId>,
+    /// `@Throws` type of the getter accessor (`NEVER` when it throws nothing).
+    pub read_throws: TypeId,
+    /// `@Throws` type of the setter accessor (`NEVER` when it throws nothing).
+    pub write_throws: TypeId,
     /// Whether this declaration is made up of accessors rather than a field.
     ///
     /// This distinction matters when resolving a partial accessor override:
@@ -434,10 +440,12 @@ impl<'a> TypeLowerer<'a> {
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
+                            throws: TypeId::NEVER,
                         },
                     );
                 }
                 ClassMember::Method {
+                    annotations,
                     access,
                     is_static,
                     is_abstract,
@@ -450,8 +458,14 @@ impl<'a> TypeLowerer<'a> {
                     return_type,
                     ..
                 } => {
-                    let sig =
-                        self.method_sig(type_params, params, return_type.as_ref(), *is_async, &env);
+                    let sig = self.method_sig(
+                        annotations,
+                        type_params,
+                        params,
+                        return_type.as_ref(),
+                        *is_async,
+                        &env,
+                    );
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -465,10 +479,12 @@ impl<'a> TypeLowerer<'a> {
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
+                            throws: TypeId::NEVER,
                         },
                     );
                 }
                 ClassMember::Getter {
+                    annotations,
                     access,
                     is_static,
                     is_abstract,
@@ -477,6 +493,7 @@ impl<'a> TypeLowerer<'a> {
                     ..
                 } => {
                     let ty = self.lower_or_unknown(return_type.as_ref(), &env);
+                    let throws = self.throws_from_annotations(annotations, &env, false);
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -488,10 +505,12 @@ impl<'a> TypeLowerer<'a> {
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
+                            throws,
                         },
                     );
                 }
                 ClassMember::Setter {
+                    annotations,
                     access,
                     is_static,
                     is_abstract,
@@ -500,6 +519,7 @@ impl<'a> TypeLowerer<'a> {
                     ..
                 } => {
                     let ty = self.lower_param(param, &env);
+                    let throws = self.throws_from_annotations(annotations, &env, false);
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -511,16 +531,19 @@ impl<'a> TypeLowerer<'a> {
                             access: access.unwrap_or(AccessModifier::Public),
                             is_abstract: *is_abstract,
                             has_default: false,
+                            throws,
                         },
                     );
                 }
                 ClassMember::Constructor {
+                    annotations,
                     access,
                     type_params,
                     params,
                     ..
                 } => {
-                    let sig = self.constructor_sig(type_params, params, &env, instance);
+                    let sig =
+                        self.constructor_sig(annotations, type_params, params, &env, instance);
                     constructors.push(sig);
                     constructor_access.push(access.unwrap_or(AccessModifier::Public));
                     for param in params {
@@ -544,6 +567,7 @@ impl<'a> TypeLowerer<'a> {
                                 access: param.access.unwrap_or(AccessModifier::Public),
                                 is_abstract: false,
                                 has_default: false,
+                                throws: TypeId::NEVER,
                             },
                         );
                     }
@@ -552,7 +576,7 @@ impl<'a> TypeLowerer<'a> {
             }
         }
         if constructors.is_empty() {
-            constructors.push(self.constructor_sig(&[], &[], &env, instance));
+            constructors.push(self.constructor_sig(&[], &[], &[], &env, instance));
             constructor_access.push(AccessModifier::Public);
         }
         if let Some(info) = self.world.registry.classes.get_mut(&symbol) {
@@ -593,10 +617,12 @@ impl<'a> TypeLowerer<'a> {
                             access: AccessModifier::Public,
                             is_abstract: true,
                             has_default: false,
+                            throws: TypeId::NEVER,
                         },
                     );
                 }
                 InterfaceMember::Method {
+                    annotations,
                     is_default,
                     name,
                     is_optional,
@@ -605,8 +631,14 @@ impl<'a> TypeLowerer<'a> {
                     return_type,
                     ..
                 } => {
-                    let sig =
-                        self.method_sig(type_params, params, return_type.as_ref(), false, &env);
+                    let sig = self.method_sig(
+                        annotations,
+                        type_params,
+                        params,
+                        return_type.as_ref(),
+                        false,
+                        &env,
+                    );
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -620,16 +652,19 @@ impl<'a> TypeLowerer<'a> {
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
+                            throws: TypeId::NEVER,
                         },
                     );
                 }
                 InterfaceMember::Getter {
+                    annotations,
                     is_default,
                     name,
                     return_type,
                     ..
                 } => {
                     let ty = self.lower_or_unknown(return_type.as_ref(), &env);
+                    let throws = self.throws_from_annotations(annotations, &env, false);
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -641,16 +676,19 @@ impl<'a> TypeLowerer<'a> {
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
+                            throws,
                         },
                     );
                 }
                 InterfaceMember::Setter {
+                    annotations,
                     is_default,
                     name,
                     param,
                     ..
                 } => {
                     let ty = self.lower_param(param, &env);
+                    let throws = self.throws_from_annotations(annotations, &env, false);
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -662,16 +700,19 @@ impl<'a> TypeLowerer<'a> {
                             access: AccessModifier::Public,
                             is_abstract: !*is_default,
                             has_default: *is_default,
+                            throws,
                         },
                     );
                 }
                 InterfaceMember::CallSignature {
+                    annotations,
                     type_params,
                     params,
                     return_type,
                     ..
                 } => {
                     let sig = self.lower_method(
+                        annotations,
                         type_params,
                         params,
                         return_type.as_ref(),
@@ -682,12 +723,14 @@ impl<'a> TypeLowerer<'a> {
                     call_signatures.push(sig);
                 }
                 InterfaceMember::ConstructSignature {
+                    annotations,
                     type_params,
                     params,
                     return_type,
                     ..
                 } => {
                     let sig = self.lower_method(
+                        annotations,
                         type_params,
                         params,
                         return_type.as_ref(),
@@ -795,14 +838,22 @@ impl<'a> TypeLowerer<'a> {
     }
     fn method_sig(
         &mut self,
+        annotations: &[Annotation],
         type_params: &[TypeParameter],
         params: &[Parameter],
         return_type: Option<&TypeNode>,
         is_async: bool,
         env: &TypeEnv,
     ) -> TypeId {
-        let callable =
-            self.lower_method(type_params, params, return_type, is_async, false, env.scope);
+        let callable = self.lower_method(
+            annotations,
+            type_params,
+            params,
+            return_type,
+            is_async,
+            false,
+            env.scope,
+        );
         self.world.arena.intern(Type::Callable(callable))
     }
 
@@ -811,6 +862,7 @@ impl<'a> TypeLowerer<'a> {
     }
     fn constructor_sig(
         &mut self,
+        annotations: &[Annotation],
         type_params: &[TypeParameter],
         params: &[Parameter],
         env: &TypeEnv,
@@ -820,16 +872,20 @@ impl<'a> TypeLowerer<'a> {
         let callable_env = TypeEnv::new(type_scope);
         let type_params = self.record_type_params(type_params, &callable_env);
         let params = self.lower_params(params, &callable_env);
+        let throws = self.throws_from_annotations(annotations, &callable_env, false);
         CallableType {
             is_constructor: true,
             is_async: false,
             type_params,
             params,
             return_type: instance,
+            throws,
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn lower_method(
         &mut self,
+        annotations: &[Annotation],
         type_params: &[TypeParameter],
         params: &[Parameter],
         return_type: Option<&TypeNode>,
@@ -841,12 +897,14 @@ impl<'a> TypeLowerer<'a> {
         let type_params = self.record_type_params(type_params, &env);
         let params = self.lower_params(params, &env);
         let return_type = self.lower_or_unknown(return_type, &env);
+        let throws = self.throws_from_annotations(annotations, &env, is_async);
         CallableType {
             is_constructor,
             is_async,
             type_params,
             params,
             return_type,
+            throws,
         }
     }
 
@@ -907,6 +965,8 @@ impl<'a> TypeLowerer<'a> {
             ty,
             read_ty: None,
             write_ty: None,
+            read_throws: TypeId::NEVER,
+            write_throws: TypeId::NEVER,
             is_accessor: matches!(spec.kind, MemberKind::Getter | MemberKind::Setter),
             read_access: spec.access,
             write_access: spec.access,
@@ -929,10 +989,12 @@ impl<'a> TypeLowerer<'a> {
             MemberKind::Getter => {
                 sig.read_ty = Some(ty);
                 sig.read_is_abstract = spec.is_abstract;
+                sig.read_throws = spec.throws;
             }
             MemberKind::Setter => {
                 sig.write_ty = Some(ty);
                 sig.write_is_abstract = spec.is_abstract;
+                sig.write_throws = spec.throws;
             }
             MemberKind::Method { is_generator } => {
                 sig.overloads.push(MethodSig {
@@ -988,11 +1050,13 @@ impl<'a> TypeLowerer<'a> {
                 existing.read_ty = sig.read_ty;
                 existing.read_access = sig.read_access;
                 existing.read_is_abstract = sig.read_is_abstract;
+                existing.read_throws = sig.read_throws;
             }
             if existing.write_ty.is_none() {
                 existing.write_ty = sig.write_ty;
                 existing.write_access = sig.write_access;
                 existing.write_is_abstract = sig.write_is_abstract;
+                existing.write_throws = sig.write_throws;
             }
             existing.ty = existing.read_ty.or(existing.write_ty).unwrap_or(ty);
         }

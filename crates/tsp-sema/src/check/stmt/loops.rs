@@ -1,8 +1,8 @@
 //! Condition, loop, `return`, and `try` statement checking.
 
 use tsp_syntax::ast::{
-    Expr, ExprKind, ForInStmt, ForOfStmt, ForStmt, ForTarget, IfStmt, ReturnStmt, ReturnValue,
-    TryStmt, VariableKind,
+    BlockStmt, Expr, ExprKind, ForInStmt, ForOfStmt, ForStmt, ForTarget, IfStmt, ReturnStmt,
+    ReturnValue, Statement, StmtKind, ThrowStmt, TryStmt, VariableKind,
 };
 
 use super::super::TypeChecker;
@@ -447,9 +447,10 @@ impl<'a> TypeChecker<'a> {
                     if let Some(active) = self.returns.last_mut() {
                         active.inferred_returns.push(widened);
                     }
+                } else if context.is_async {
+                    self.check_async_return_expr(expr, context.body_return);
                 } else {
-                    let expected = context.body_return;
-                    self.check_expr(expr, Some(expected));
+                    self.check_expr(expr, Some(context.body_return));
                 }
             }
             Some(ReturnValue::Type(ty)) => {
@@ -471,10 +472,14 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(super) fn check_try_statement(&mut self, try_stmt: &TryStmt) {
+        let mut remaining_errors = Vec::new();
         let before = self.initialized_snapshot();
         let entry = self.narrowed_snapshot();
         let outer_writes = std::mem::take(&mut self.narrowing_mutations);
         self.check_block(&try_stmt.body);
+        self.collect_block_errors(&try_stmt.body, &mut remaining_errors);
+        remaining_errors.sort_unstable();
+        remaining_errors.dedup();
         let mut merged = self.initialized_snapshot();
         let mut normal = self.narrowed_snapshot();
         for catch in &try_stmt.catches {
@@ -484,7 +489,11 @@ impl<'a> TypeChecker<'a> {
                 .retain(|symbol, _| !self.narrowing_mutations.contains(symbol));
             self.push_locals();
             if let Some(pattern) = &catch.pattern {
-                let error_ty = self.catch_error_type();
+                let error_ty = if remaining_errors.is_empty() {
+                    self.catch_error_type()
+                } else {
+                    self.arena_mut().union(&remaining_errors)
+                };
                 self.bind_pattern(pattern, error_ty);
             }
             if let Some(guard) = &catch.guard {
@@ -521,6 +530,135 @@ impl<'a> TypeChecker<'a> {
         }
         self.narrowed_types = normal;
         self.narrowing_mutations.extend(outer_writes);
+    }
+
+    pub(super) fn check_throw_statement(&mut self, throw_stmt: &ThrowStmt) {
+        let expected = self.catch_error_type();
+        let _ = self.check_expr(&throw_stmt.value, Some(expected));
+    }
+
+    fn collect_block_errors(&self, block: &BlockStmt, out: &mut Vec<TypeId>) {
+        for statement in &block.statements {
+            self.collect_statement_errors(statement, out);
+        }
+    }
+
+    fn collect_statement_errors(&self, statement: &Statement, out: &mut Vec<TypeId>) {
+        match &statement.kind {
+            StmtKind::Block(block) => self.collect_block_errors(block, out),
+            StmtKind::Throw(throw_stmt) => {
+                if let Some(ty) = self
+                    .result
+                    .expr_types
+                    .get(&(self.module, throw_stmt.value.id))
+                {
+                    if !matches!(*ty, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER) {
+                        out.push(*ty);
+                    }
+                }
+            }
+            StmtKind::Variable(variable) => {
+                if let Some(default) = &variable.default {
+                    self.collect_expr_errors(default, out);
+                }
+            }
+            StmtKind::If(if_stmt) => {
+                self.collect_expr_errors(&if_stmt.condition, out);
+                self.collect_statement_errors(&if_stmt.then_branch, out);
+                if let Some(branch) = &if_stmt.else_branch {
+                    self.collect_statement_errors(branch, out);
+                }
+            }
+            StmtKind::While(stmt) => {
+                self.collect_expr_errors(&stmt.condition, out);
+                self.collect_statement_errors(&stmt.body, out);
+            }
+            StmtKind::DoWhile(stmt) => {
+                self.collect_statement_errors(&stmt.body, out);
+                self.collect_expr_errors(&stmt.condition, out);
+            }
+            StmtKind::For(stmt) => {
+                if let Some(condition) = &stmt.condition {
+                    self.collect_expr_errors(condition, out);
+                }
+                self.collect_statement_errors(&stmt.body, out);
+            }
+            StmtKind::ForIn(stmt) => {
+                self.collect_expr_errors(&stmt.iterable, out);
+                self.collect_statement_errors(&stmt.body, out);
+            }
+            StmtKind::ForOf(stmt) => {
+                self.collect_expr_errors(&stmt.iterable, out);
+                self.collect_statement_errors(&stmt.body, out);
+            }
+            StmtKind::Return(value) => {
+                if let Some(ReturnValue::Expr(expr)) = &value.value {
+                    self.collect_expr_errors(expr, out);
+                }
+            }
+            StmtKind::Try(try_stmt) => {
+                self.collect_block_errors(&try_stmt.body, out);
+                for catch in &try_stmt.catches {
+                    self.collect_block_errors(&catch.body, out);
+                }
+                if let Some(finally) = &try_stmt.finally {
+                    self.collect_block_errors(finally, out);
+                }
+            }
+            StmtKind::Expr { expr, .. } => self.collect_expr_errors(expr, out),
+            _ => {}
+        }
+    }
+
+    fn collect_expr_errors(&self, expr: &Expr, out: &mut Vec<TypeId>) {
+        if let ExprKind::Call { .. } = &expr.kind {
+            if let Some(throws) = self.result.call_throws.get(&(self.module, expr.id)) {
+                if !matches!(*throws, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER) {
+                    out.push(*throws);
+                }
+            }
+        }
+        match &expr.kind {
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                self.collect_expr_errors(inner, out)
+            }
+            ExprKind::Array(elements) => {
+                for element in elements.iter().flatten() {
+                    self.collect_expr_errors(&element.expr, out);
+                }
+            }
+            ExprKind::Binary { left, right, .. } | ExprKind::Assign { left, right, .. } => {
+                self.collect_expr_errors(left, out);
+                self.collect_expr_errors(right, out);
+            }
+            ExprKind::Conditional {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.collect_expr_errors(condition, out);
+                self.collect_expr_errors(then_branch, out);
+                self.collect_expr_errors(else_branch, out);
+            }
+            ExprKind::Await(inner) => {
+                self.collect_expr_errors(inner, out);
+                if let Some(ty) = self.result.expr_types.get(&(self.module, inner.id)) {
+                    out.extend(crate::flow::promise_rejections(&self.world.arena, *ty));
+                }
+            }
+            ExprKind::Call { callee, args, .. } => {
+                self.collect_expr_errors(callee, out);
+                for arg in args {
+                    self.collect_expr_errors(&arg.expr, out);
+                }
+            }
+            ExprKind::Member { object, .. } => self.collect_expr_errors(object, out),
+            ExprKind::Index { object, index, .. } => {
+                self.collect_expr_errors(object, out);
+                self.collect_expr_errors(index, out);
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn catch_error_type(&mut self) -> TypeId {

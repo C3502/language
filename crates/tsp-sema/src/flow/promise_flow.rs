@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use tsp_diagnostics::{DiagnosticBag, Span};
-use tsp_syntax::ast::{BlockStmt, ModuleItem, Parameter, SourceFile};
+use tsp_syntax::ast::{BlockStmt, ModuleItem, Parameter, SourceFile, StmtKind};
 
 use crate::symbol::SymbolId;
 use crate::ty::TypeId;
@@ -35,6 +35,7 @@ pub(crate) fn check_module(
         diagnostics,
         inferred,
         is_async: true,
+        sync_only: false,
         symbol: None,
         declared_error: None,
         span: file.span,
@@ -42,8 +43,26 @@ pub(crate) fn check_module(
         saw_rejection_source: false,
         catch_spans: Vec::new(),
     };
-    flow.module_items(&file.items);
-    flow.finish(Vec::new());
+    let rejects = flow.module_items(&file.items);
+    flow.finish(rejects);
+    // Top-level synchronous throws (`throw` and calls to `@Throws` functions)
+    // must be caught; top-level `await` rejections keep their established
+    // inference-only behavior. A second sync-only pass isolates the former.
+    let mut sync_flow = FunctionFlow {
+        context,
+        diagnostics,
+        inferred,
+        is_async: true,
+        sync_only: true,
+        symbol: None,
+        declared_error: None,
+        span: file.span,
+        name: "<module>".to_string(),
+        saw_rejection_source: false,
+        catch_spans: Vec::new(),
+    };
+    let sync_rejects = sync_flow.module_items(&file.items);
+    sync_flow.finish(sync_rejects);
 }
 
 /// Metadata describing one function-like body for flow analysis.
@@ -61,6 +80,9 @@ struct FunctionFlow<'a, 'c> {
     diagnostics: &'a mut DiagnosticBag,
     inferred: &'a mut HashMap<SymbolId, Vec<TypeId>>,
     is_async: bool,
+    /// Module-level pass that only tracks synchronous throw sources so
+    /// `await` rejections are not reported as top-level errors.
+    sync_only: bool,
     symbol: Option<SymbolId>,
     declared_error: Option<TypeId>,
     span: Span,
@@ -81,6 +103,7 @@ fn analyze_function<'c>(
         diagnostics,
         inferred,
         is_async: spec.is_async,
+        sync_only: false,
         symbol: spec.symbol,
         declared_error: spec.declared_error,
         span: spec.span,
@@ -112,23 +135,63 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
     fn finish(mut self, mut rejects: Vec<TypeId>) {
         rejects.sort_unstable();
         rejects.dedup();
-        if let Some(declared) = self.declared_error {
+        if self.is_async {
+            if let Some(declared) = self.declared_error {
+                for member in &rejects {
+                    if self.context.is_assignable(*member, declared) {
+                        continue;
+                    }
+                    let message = format!(
+                        "unhandled rejection `{}` in `{}` is not assignable to declared error type `{}`",
+                        self.context.display(*member),
+                        self.name,
+                        self.context.display(declared),
+                    );
+                    self.context.error(
+                        &mut *self.diagnostics,
+                        "E4011",
+                        message,
+                        self.span,
+                        "rejection escapes the declared `Promise` error type",
+                    );
+                }
+            }
+        } else {
+            let declared = self.declared_error.unwrap_or(TypeId::NEVER);
             for member in &rejects {
-                if self.context.is_assignable(*member, declared) {
+                if declared != TypeId::NEVER && self.context.is_assignable(*member, declared) {
                     continue;
                 }
                 let message = format!(
-                    "unhandled rejection `{}` in `{}` is not assignable to declared error type `{}`",
+                    "unhandled thrown error `{}` in `{}` is not covered by its `@Throws` declaration",
                     self.context.display(*member),
                     self.name,
-                    self.context.display(declared),
                 );
                 self.context.error(
                     &mut *self.diagnostics,
-                    "E4011",
+                    "E4031",
                     message,
                     self.span,
-                    "rejection escapes the declared `Promise` error type",
+                    if declared == TypeId::NEVER {
+                        "add a matching `@Throws(...)` annotation"
+                    } else {
+                        "thrown error escapes the declared `@Throws` set"
+                    },
+                );
+            }
+        }
+        if self.sync_only && self.symbol.is_none() && self.name == "<module>" {
+            for member in &rejects {
+                let message = format!(
+                    "unhandled error `{}` at module top level",
+                    self.context.display(*member)
+                );
+                self.context.error(
+                    &mut *self.diagnostics,
+                    "E4033",
+                    message,
+                    self.span,
+                    "wrap this operation in `try`/`catch`",
                 );
             }
         }
@@ -153,33 +216,126 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
         }
     }
 
-    fn module_items(&mut self, items: &[ModuleItem]) {
+    fn module_items(&mut self, items: &[ModuleItem]) -> Vec<TypeId> {
+        let mut rejects = Vec::new();
         for item in items {
             match item {
                 ModuleItem::Import(_) | ModuleItem::Export(_) => {}
                 ModuleItem::ExportDefault(default) => {
-                    let mut rejects = Vec::new();
                     self.expr(&default.expr, &mut rejects);
                 }
                 ModuleItem::Statement(statement) => {
-                    let mut rejects = Vec::new();
                     self.statement(statement, &mut rejects);
                 }
             }
         }
+        rejects
     }
 
     pub(super) fn block(&mut self, block: &BlockStmt) -> Vec<TypeId> {
         let mut rejects = Vec::new();
-        for statement in &block.statements {
-            self.statement(statement, &mut rejects);
-        }
+        self.block_into(block, &mut rejects);
         rejects
     }
 
     pub(super) fn block_into(&mut self, block: &BlockStmt, rejects: &mut Vec<TypeId>) {
+        let mut scope_throws = Vec::new();
         for statement in &block.statements {
             self.statement(statement, rejects);
+            if let StmtKind::Variable(variable) = &statement.kind {
+                if variable.kind == tsp_syntax::ast::VariableKind::Using && !variable.is_await {
+                    if let Some(default) = &variable.default {
+                        if let Some(ty) = self.context.expr_type(default) {
+                            let throws = self.context.dispose_throws(ty);
+                            if throws != TypeId::NEVER
+                                && throws != TypeId::ERROR
+                                && throws != TypeId::UNKNOWN
+                            {
+                                scope_throws.push(throws);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !scope_throws.is_empty() {
+            self.saw_rejection_source = true;
+            rejects.extend(scope_throws);
+        }
+    }
+
+    pub(super) fn callable_throws_from_type(&self, ty: TypeId) -> TypeId {
+        let arena = self.context.arena();
+        match arena.get(ty) {
+            crate::ty::Type::Callable(callable) => callable.throws,
+            crate::ty::Type::OverloadSet(signatures) => {
+                let mut members = Vec::new();
+                for &signature in signatures {
+                    let throws = self.callable_throws_from_type(signature);
+                    if throws != TypeId::NEVER {
+                        members.push(throws);
+                    }
+                }
+                match members.as_slice() {
+                    [] => TypeId::NEVER,
+                    [only] => *only,
+                    _ => arena.lookup_union(&members).unwrap_or(TypeId::UNKNOWN),
+                }
+            }
+            _ => TypeId::NEVER,
+        }
+    }
+
+    pub(super) fn symbol_throws(&self, symbol: Option<SymbolId>) -> TypeId {
+        let Some(symbol) = symbol else {
+            return TypeId::NEVER;
+        };
+        self.context
+            .symbol_value_type(symbol)
+            .map(|ty| self.callable_throws_from_type(ty))
+            .unwrap_or(TypeId::NEVER)
+    }
+
+    pub(super) fn member_throws(&self, owner: SymbolId, member: &str) -> TypeId {
+        let Some(sig) = self.context.registry().member(owner, member) else {
+            return TypeId::NEVER;
+        };
+        let mut members = Vec::new();
+        for overload in &sig.overloads {
+            let throws = self.callable_throws_from_type(overload.ty);
+            if throws != TypeId::NEVER {
+                members.push(throws);
+            }
+        }
+        if !members.is_empty() {
+            let arena = self.context.arena();
+            return match members.as_slice() {
+                [only] => *only,
+                _ => arena.lookup_union(&members).unwrap_or(TypeId::UNKNOWN),
+            };
+        }
+        if sig.read_throws != TypeId::NEVER {
+            sig.read_throws
+        } else {
+            sig.write_throws
+        }
+    }
+
+    pub(super) fn constructor_throws(&self, owner: SymbolId) -> TypeId {
+        let Some(info) = self.context.registry().class(owner) else {
+            return TypeId::NEVER;
+        };
+        let arena = self.context.arena();
+        let mut members = Vec::new();
+        for constructor in &info.constructors {
+            if constructor.throws != TypeId::NEVER {
+                members.push(constructor.throws);
+            }
+        }
+        match members.as_slice() {
+            [] => TypeId::NEVER,
+            [only] => *only,
+            _ => arena.lookup_union(&members).unwrap_or(TypeId::UNKNOWN),
         }
     }
 

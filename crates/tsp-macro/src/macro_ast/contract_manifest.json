@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": "stdlib/std/ast.d.tsp",
-  "sourceSha256": "7ded7cf5f48a8f8df5882fa6de6a06d8f1180ae800ced0f631b3d1d6e9a97010",
+  "sourceSha256": "6fbc763679a30bea4014285307fd685d22be311fc6271f598583ab45095bc022",
   "interfaces": [
     {
       "name": "ReadonlyNode",
@@ -11761,6 +11761,152 @@
       }
     },
     {
+      "name": "ReadonlyThrowStatement",
+      "extends": [
+        "ReadonlyStatement"
+      ],
+      "members": [
+        {
+          "name": "getValue",
+          "kind": "method",
+          "signature": "getValue(): ReadonlyExpression",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": null
+    },
+    {
+      "name": "ThrowStatement",
+      "extends": [
+        "Statement",
+        "ReadonlyThrowStatement"
+      ],
+      "members": [
+        {
+          "name": "getValue",
+          "kind": "method",
+          "signature": "getValue(): Expression",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setValue",
+          "kind": "method",
+          "signature": "setValue(value: Expression): this",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "ReadonlyThrowStatement",
+          "name": "getValue",
+          "kind": "method",
+          "signature": "getValue(): ReadonlyExpression",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": {
+        "operation": "ThrowStatement.create",
+        "signature": "export function create(value: Expression): ThrowStatement",
+        "status": "implemented"
+      }
+    },
+    {
       "name": "ReadonlyTryStatement",
       "extends": [
         "ReadonlyStatement"
@@ -23054,6 +23200,7 @@
     "ReturnStatement",
     "BreakStatement",
     "ContinueStatement",
+    "ThrowStatement",
     "TryStatement",
     "CatchClause",
     "ExpressionStatement",
@@ -23338,6 +23485,11 @@
     {
       "operation": "ContinueStatement.create",
       "signature": "export function create(label?: Identifier): ContinueStatement",
+      "status": "implemented"
+    },
+    {
+      "operation": "ThrowStatement.create",
+      "signature": "export function create(value: Expression): ThrowStatement",
       "status": "implemented"
     },
     {
@@ -23632,19 +23784,19 @@
     }
   ],
   "counts": {
-    "interfaces": 244,
-    "runtimeKinds": 130,
-    "readonlyInterfaces": 114,
-    "factories": 103,
-    "implementedFactories": 103,
+    "interfaces": 246,
+    "runtimeKinds": 131,
+    "readonlyInterfaces": 115,
+    "factories": 104,
+    "implementedFactories": 104,
     "unsupportedFactories": 0,
     "enums": 9,
     "implementedEnums": 9,
     "functions": 1,
     "implementedFunctions": 1,
-    "directMemberRows": 833,
-    "implementedDirectMemberRows": 833,
-    "inheritedMemberRows": 1692,
-    "implementedInheritedMemberRows": 1692
+    "directMemberRows": 836,
+    "implementedDirectMemberRows": 836,
+    "inheritedMemberRows": 1704,
+    "implementedInheritedMemberRows": 1704
   }
 }

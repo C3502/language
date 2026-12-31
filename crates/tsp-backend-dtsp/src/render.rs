@@ -161,14 +161,7 @@ impl Emitter<'_> {
             text.push('(');
             let rendered = arguments
                 .iter()
-                .map(|argument| {
-                    let mut value = String::new();
-                    if argument.is_spread {
-                        value.push_str("...");
-                    }
-                    value.push_str(&self.slice(argument.expr.span));
-                    value
-                })
+                .map(|argument| self.slice(argument.span()).trim().to_string())
                 .collect::<Vec<_>>();
             text.push_str(&rendered.join(", "));
             text.push(')');

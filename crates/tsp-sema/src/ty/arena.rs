@@ -106,6 +106,10 @@ pub struct CallableType {
     pub type_params: Vec<SymbolId>,
     pub params: Vec<CallableParam>,
     pub return_type: TypeId,
+    /// Error type this callable may throw (`TypeId::NEVER` when it throws
+    /// nothing). Sync functions carry `@Throws(...)`; async functions leave
+    /// this as `NEVER` and model failures through their `Promise<T, E>` return.
+    pub throws: TypeId,
 }
 
 /// Every type form interned by the arena.
@@ -497,6 +501,11 @@ impl TypeArena {
                 out.push_str(" }");
             }
             Type::Callable(c) => {
+                if c.throws != TypeId::NEVER {
+                    out.push_str("@Throws(");
+                    self.write_type(c.throws, symbols, next, out);
+                    out.push_str(") ");
+                }
                 out.push_str(if c.is_constructor { "new " } else { "" });
                 out.push_str(if c.is_async { "async " } else { "" });
                 out.push('(');
@@ -718,12 +727,15 @@ fn substitute_lookup_inner(
             }
             let return_type = substitute_lookup_inner(arena, callable.return_type, subst, next)?;
             changed |= return_type != callable.return_type;
+            let throws = substitute_lookup_inner(arena, callable.throws, subst, next)?;
+            changed |= throws != callable.throws;
             if !changed {
                 return Some(ty);
             }
             arena.find(&Type::Callable(CallableType {
                 params,
                 return_type,
+                throws,
                 ..callable.clone()
             }))
         }

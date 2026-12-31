@@ -3,7 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, Span};
-use tsp_syntax::ast::{BindingPattern, ClassMember, ExprKind, LiteralKind, TypeNode, TypeQuery};
+use tsp_syntax::ast::{
+    Annotation, AnnotationArg, BindingPattern, ClassMember, ExprKind, FunctionType, LiteralKind,
+    TypeKind, TypeNode, TypeQuery,
+};
 
 use super::{DeclRef, TypeEnv, TypeLowerer};
 use crate::ty::arena::{
@@ -217,13 +220,130 @@ impl<'a> TypeLowerer<'a> {
         if function.is_async && !function.is_generator {
             return_type = self.async_query_return(return_type);
         }
+        let throws = self.throws_from_annotations(&function.annotations, &env, function.is_async);
         self.world.arena.intern(Type::Callable(CallableType {
             is_constructor: false,
             is_async: function.is_async,
             type_params,
             params,
             return_type,
+            throws,
         }))
+    }
+
+    /// Lowers `(params) => ReturnType` function types, including prefix
+    /// `@Throws(...)` annotations.
+    pub(crate) fn lower_function_type(&mut self, function: &FunctionType, env: &TypeEnv) -> TypeId {
+        let mut child = env.clone();
+        if !function.type_params.is_empty() {
+            child.scope = self.type_scope_for_params(&function.type_params, env.scope);
+        }
+        let type_params = self.record_type_params(&function.type_params, &child);
+        let params = self.lower_params(&function.params, &child);
+        let return_type = self.lower(&function.return_type, &child);
+        let throws = self.throws_from_annotations(&function.annotations, &child, false);
+        self.world.arena.intern(Type::Callable(CallableType {
+            is_constructor: false,
+            is_async: false,
+            type_params,
+            params,
+            return_type,
+            throws,
+        }))
+    }
+
+    /// Resolves built-in `@Throws(E1, E2, ...)` annotations into the merged
+    /// error type of a callable. Returns [`TypeId::NEVER`] when no `@Throws`
+    /// annotation is present.
+    pub(crate) fn throws_from_annotations(
+        &mut self,
+        annotations: &[Annotation],
+        env: &TypeEnv,
+        is_async: bool,
+    ) -> TypeId {
+        let mut members: Vec<TypeId> = Vec::new();
+        for annotation in annotations {
+            let Some(&symbol) = self.analysis.span_refs.get(&annotation.name.span) else {
+                continue;
+            };
+            let symbol_info = self.analysis.symbols.symbol(symbol);
+            if symbol_info.kind != SymbolKind::Macro
+                || symbol_info.module != self.analysis.modules.std
+                || symbol_info.name != "Throws"
+            {
+                continue;
+            }
+            if is_async {
+                self.error(
+                    "E4034",
+                    "`@Throws` cannot be used on an async function; declare the error type with \
+                     `Promise<T, E>` instead",
+                    annotation.span,
+                );
+                continue;
+            }
+            let arguments = match annotation.arguments.as_deref() {
+                Some(arguments) if !arguments.is_empty() => arguments,
+                _ => {
+                    self.error(
+                        "E4035",
+                        "`@Throws` requires at least one error type argument",
+                        annotation.span,
+                    );
+                    continue;
+                }
+            };
+            let error_ty = self
+                .world
+                .well_known()
+                .error
+                .map(|error| self.world.arena.nominal(error, Vec::new()));
+            for argument in arguments {
+                let ty = match argument {
+                    AnnotationArg::Type(ty) => self.lower(ty, env),
+                    AnnotationArg::Expr(expr) | AnnotationArg::Spread(expr) => {
+                        match crate::types::expr_as_type_reference(expr) {
+                            Some(reference) => {
+                                let node = TypeNode {
+                                    id: expr.id,
+                                    span: expr.span,
+                                    kind: TypeKind::Reference(reference),
+                                };
+                                let env = env.clone();
+                                self.lower(&node, &env)
+                            }
+                            None => {
+                                self.error(
+                                    "E4036",
+                                    "`@Throws` arguments must be error types",
+                                    argument.span(),
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                };
+                if ty == TypeId::ERROR {
+                    continue;
+                }
+                if let Some(error_ty) = error_ty {
+                    if !crate::ty::subtype::is_assignable(self.world, ty, error_ty) {
+                        let display = self.world.arena.display(ty, &self.analysis.symbols);
+                        self.error(
+                            "E4037",
+                            format!("`@Throws` argument `{display}` is not a subtype of `Error`"),
+                            argument.span(),
+                        );
+                        continue;
+                    }
+                }
+                members.push(ty);
+            }
+        }
+        if members.is_empty() {
+            return TypeId::NEVER;
+        }
+        self.world.arena.union(&members)
     }
 
     fn async_query_return(&mut self, ty: TypeId) -> TypeId {

@@ -40,6 +40,25 @@ impl<'a> TypeChecker<'a> {
         ty
     }
 
+    /// Checks an expression in the `return` position of an `async` function.
+    ///
+    /// Contextual typing still uses the unwrapped fulfillment type, so an
+    /// empty array literal (`return [];`) adopts the declared element type.
+    /// A `return Promise<T, E>` expression is accepted by validating its
+    /// fulfillment type `T` against the declared return type instead.
+    pub(crate) fn check_async_return_expr(&mut self, expr: &Expr, expected: TypeId) -> TypeId {
+        let ty = self.check_expr_kind(expr, Some(expected));
+        let ty = self.contextual_overload_value(expr, ty, Some(expected));
+        self.record_expr(expr, ty);
+        if self.is_promise_type(ty) {
+            let inner = self.unwrap_promise(ty);
+            self.validate_expected(expr, inner, Some(expected));
+        } else {
+            self.validate_expected(expr, ty, Some(expected));
+        }
+        ty
+    }
+
     /// Reports an error when a synthesized type does not satisfy an explicit
     /// contextual expectation. Error and unknown types never cascade.
     pub(super) fn validate_expected(&mut self, expr: &Expr, ty: TypeId, expected: Option<TypeId>) {

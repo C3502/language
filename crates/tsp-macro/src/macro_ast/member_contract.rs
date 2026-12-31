@@ -348,6 +348,10 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
             "getLabel" | "setLabel" | "getSourcePosition" | "clone" | "toString" => Some(Method),
             _ => None,
         },
+        AstNodeKind::ThrowStatement => match member {
+            "getValue" | "setValue" | "getSourcePosition" | "clone" | "toString" => Some(Method),
+            _ => None,
+        },
         AstNodeKind::TryStatement => match member {
             "getBody" | "setBody" | "getFinally" | "setFinally" | "getSourcePosition" | "clone"
             | "toString" => Some(Method),

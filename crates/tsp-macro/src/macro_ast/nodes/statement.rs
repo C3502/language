@@ -556,6 +556,9 @@ pub(in crate::macro_ast) enum StatementData {
     Return {
         value: Option<ExpressionOrTypeChild>,
     },
+    Throw {
+        value: ExpressionChild,
+    },
     Break {
         label: Option<IdentifierChild>,
     },
@@ -764,6 +767,7 @@ impl StatementData {
                 Some(value) => format!("return {};", value.render()),
                 None => "return;".into(),
             },
+            Self::Throw { value } => format!("throw {};", value.render()),
             Self::Break { label } => format!("break{};", render_label_suffix(label)),
             Self::Continue { label } => format!("continue{};", render_label_suffix(label)),
             Self::Try {
@@ -924,6 +928,7 @@ impl StatementData {
                     value.detach();
                 }
             }
+            Self::Throw { value } => value.detach(),
             Self::Break { label } | Self::Continue { label } => {
                 if let Some(label) = label {
                     label.detach();

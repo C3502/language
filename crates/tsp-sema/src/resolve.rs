@@ -40,6 +40,7 @@ pub(crate) struct Resolver<'a> {
     pub(crate) symbols: &'a mut SymbolTable,
     pub(crate) diagnostics: &'a mut DiagnosticBag,
     pub(crate) module: ModuleId,
+    pub(crate) std_module: ModuleId,
     pub(crate) value_refs: HashMap<ModuleNodeId, SymbolId>,
     pub(crate) written_bindings: HashSet<SymbolId>,
     pub(crate) type_refs: HashMap<ModuleNodeId, SymbolId>,
@@ -61,6 +62,7 @@ pub(crate) fn resolve_modules(
         symbols,
         diagnostics,
         module: ModuleId(0),
+        std_module: graph.std,
         value_refs: HashMap::new(),
         written_bindings: HashSet::new(),
         type_refs: HashMap::new(),
@@ -113,6 +115,7 @@ impl Resolver<'_> {
                 }
             }
             StmtKind::TypeAlias(alias) => self.resolve_type_alias_stmt(alias, scope),
+            StmtKind::Throw(throw_stmt) => self.resolve_expr(&throw_stmt.value, scope),
             StmtKind::If(if_stmt) => {
                 self.resolve_expr(&if_stmt.condition, scope);
                 self.resolve_branch(&if_stmt.then_branch, scope);

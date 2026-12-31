@@ -346,7 +346,21 @@ impl Collector<'_> {
             has_pending_user_macro,
             macro_symbol,
             target_value,
-            args: annotation.arguments.clone().unwrap_or_default(),
+            args: annotation
+                .arguments
+                .as_ref()
+                .map(|arguments| {
+                    arguments
+                        .iter()
+                        .filter_map(|argument| argument.as_expr().map(|expr| (expr, argument)))
+                        .map(|(expr, argument)| Argument {
+                            is_spread: argument.is_spread(),
+                            expr: expr.clone(),
+                            span: argument.span(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         });
     }
 }

@@ -56,8 +56,49 @@ pub struct QualifiedName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Annotation {
     pub name: QualifiedName,
-    pub arguments: Option<Vec<Argument>>,
+    pub arguments: Option<Vec<AnnotationArg>>,
     pub span: Span,
+}
+
+/// One argument of a macro annotation.
+///
+/// Ordinary annotation arguments are expressions (`@Platform(PlatformTarget.Windows)`,
+/// `@Implementation("./x")`). Annotation arguments that are syntactically generic
+/// type references (`@Inject(Repository<User>)`, `@Throws(MyError<Int>)`) are
+/// parsed as types so `<`/`>` never degrade into comparison operators.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnnotationArg {
+    Expr(Expr),
+    /// A spread argument such as `...[1, 2]` in a macro annotation.
+    Spread(Expr),
+    Type(TypeNode),
+}
+
+impl AnnotationArg {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Expr(expr) | Self::Spread(expr) => expr.span,
+            Self::Type(ty) => ty.span,
+        }
+    }
+
+    pub fn as_expr(&self) -> Option<&Expr> {
+        match self {
+            Self::Expr(expr) | Self::Spread(expr) => Some(expr),
+            Self::Type(_) => None,
+        }
+    }
+
+    pub fn as_type(&self) -> Option<&TypeNode> {
+        match self {
+            Self::Expr(_) | Self::Spread(_) => None,
+            Self::Type(ty) => Some(ty),
+        }
+    }
+
+    pub fn is_spread(&self) -> bool {
+        matches!(self, Self::Spread(_))
+    }
 }
 
 /// A generic type parameter with an optional constraint and default.

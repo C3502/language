@@ -61,10 +61,10 @@ fn manifest() -> &'static Value {
 fn manifest_reports_all_direct_and_inherited_rows_implemented() {
     let manifest = manifest();
     let counts = &manifest["counts"];
-    assert_eq!(counts["directMemberRows"], 833);
-    assert_eq!(counts["implementedDirectMemberRows"], 833);
-    assert_eq!(counts["inheritedMemberRows"], 1692);
-    assert_eq!(counts["implementedInheritedMemberRows"], 1692);
+    assert_eq!(counts["directMemberRows"], 836);
+    assert_eq!(counts["implementedDirectMemberRows"], 836);
+    assert_eq!(counts["inheritedMemberRows"], 1704);
+    assert_eq!(counts["implementedInheritedMemberRows"], 1704);
     for interface in manifest["interfaces"].as_array().unwrap() {
         for member in interface["members"]
             .as_array()

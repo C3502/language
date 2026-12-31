@@ -3649,6 +3649,45 @@ export namespace ContinueStatement {
 }
 
 /**
+ * Read-only view of {@link ThrowStatement}.
+ */
+export interface ReadonlyThrowStatement extends ReadonlyStatement {
+  /**
+   * Returns the thrown error expression.
+   */
+  getValue(): ReadonlyExpression
+}
+
+/**
+ * Statement node for a throw statement.
+ */
+export interface ThrowStatement extends Statement, ReadonlyThrowStatement {
+  /**
+   * Returns the thrown error expression.
+   */
+  getValue(): Expression
+
+  /**
+   * Replaces the thrown error expression.
+   * @param value The new thrown error expression.
+   * @returns This node for chaining.
+   */
+  setValue(value: Expression): this
+}
+
+/**
+ * Factory for throw statement nodes.
+ */
+export namespace ThrowStatement {
+  /**
+   * Creates a throw statement node.
+   * @param value The thrown error expression.
+   * @returns A new ThrowStatement node.
+   */
+  export function create(value: Expression): ThrowStatement
+}
+
+/**
  * Read-only view of {@link TryStatement}.
  */
 export interface ReadonlyTryStatement extends ReadonlyStatement {

@@ -154,6 +154,7 @@ impl<'a> Walker<'a> {
                 }
             }
             StmtKind::Break(_) | StmtKind::Continue(_) => {}
+            StmtKind::Throw(throw_stmt) => self.expr(&throw_stmt.value),
             StmtKind::Try(try_stmt) => {
                 self.block(&try_stmt.body);
                 for catch in &try_stmt.catches {

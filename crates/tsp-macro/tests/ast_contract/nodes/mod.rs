@@ -111,6 +111,7 @@ mod string_literal;
 mod super_expression;
 mod template_literal;
 mod this_expression;
+mod throw_statement;
 mod try_statement;
 mod tuple_element;
 mod tuple_type;

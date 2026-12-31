@@ -992,4 +992,44 @@ export { Helper } from "./utils/helper"
             !module.is_declaration_file && module.path.starts_with("/app/src/")
         }));
     }
+
+    #[test]
+    fn exports_throws_annotations_and_function_types() {
+        let source = r#"
+import { Throws, Error } from "std"
+export class ParseError extends Error {}
+@Throws(ParseError)
+export function parse(value: Int): Int { throw new ParseError() }
+export class Box {
+  @Throws(ParseError)
+  constructor() { throw new ParseError() }
+  @Throws(ParseError)
+  method(): Int { throw new ParseError() }
+  @Throws(ParseError)
+  get value(): Int { throw new ParseError() }
+  @Throws(ParseError)
+  set value(next: Int) { throw new ParseError() }
+}
+export const callback: @Throws(ParseError) (value: Int) => Int = parse
+"#;
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/index.tsp", source);
+        let model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !model.has_errors(),
+            "source must be valid: {:#?}",
+            model.diagnostics()
+        );
+        let generated = emit_declaration_file(
+            &model,
+            model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        assert!(generated.contains("@Throws(ParseError)"), "{generated}");
+        assert!(
+            generated.contains("@Throws(ParseError) (value: Int) => Int"),
+            "{generated}"
+        );
+    }
 }

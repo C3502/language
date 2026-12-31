@@ -200,6 +200,7 @@ impl<'a> TypeChecker<'a> {
             optional_result,
             is_optional,
             is_super_constructor,
+            extra_throws,
         } = completion;
         self.finalize_generics(candidate, &mut subst, span);
         let mut return_type = self.refine_return_type(candidate, &subst);
@@ -210,6 +211,13 @@ impl<'a> TypeChecker<'a> {
             return_type = self.arena_mut().optional(return_type);
         }
         if let Some(expr) = expr {
+            let declared = self.substitute_type(candidate.throws, &subst);
+            let throws = self.arena_mut().union(&[declared, extra_throws]);
+            if throws != TypeId::NEVER {
+                self.result
+                    .call_throws
+                    .insert((self.module, expr.id), throws);
+            }
             self.record_call(expr, candidate.kind.clone().into_resolved());
             if let super::CallKind::Method(key) = &candidate.kind {
                 self.result

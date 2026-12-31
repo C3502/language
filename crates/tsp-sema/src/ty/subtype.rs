@@ -89,6 +89,7 @@ fn equivalent(arena: &TypeArena, a: TypeId, b: TypeId, depth: u32) -> bool {
                         && equivalent(arena, l.ty, r.ty, next)
                 })
                 && equivalent(arena, l.return_type, r.return_type, next)
+                && equivalent(arena, l.throws, r.throws, next)
         }
         (Type::Namespace(l), Type::Namespace(r))
         | (Type::ConstructorOf(l), Type::ConstructorOf(r)) => l == r,
@@ -517,6 +518,7 @@ impl<'a> Checker<'a> {
         self.with_frame(s_side, source_frame, |this| {
             this.with_frame(t_side, target_frame, |this| {
                 this.generic_requirements_hold(source, s_side, target, t_side)
+                    && this.sided(source.throws, s_side, target.throws, t_side)
                     && this.callable_body_assignable(source, s_side, target, t_side)
             })
         })

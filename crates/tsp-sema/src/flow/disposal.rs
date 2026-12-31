@@ -79,6 +79,7 @@ impl<'a, 'c> DisposalChecker<'a, 'c> {
     fn statement(&mut self, statement: &Statement) {
         match &statement.kind {
             StmtKind::Block(block) => self.block(block),
+            StmtKind::Throw(throw_stmt) => self.expr(&throw_stmt.value),
             StmtKind::Variable(variable) => self.variable_statement(variable),
             StmtKind::TypeAlias(_) | StmtKind::Break(_) | StmtKind::Continue(_) => {}
             StmtKind::If(if_stmt) => {

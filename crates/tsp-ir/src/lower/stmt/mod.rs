@@ -289,6 +289,9 @@ impl Lowerer<'_> {
             }
             StmtKind::ForOf(for_of) => self.lower_for_of(ctx, statement.id, for_of),
             StmtKind::ForIn(for_in) => self.lower_for_in(ctx, statement.id, for_in),
+            StmtKind::Throw(throw_stmt) => {
+                vec![CoreStmt::Throw(self.lower_expr(ctx, &throw_stmt.value))]
+            }
             StmtKind::Return(return_stmt) => {
                 let value = match &return_stmt.value {
                     Some(ReturnValue::Expr(expr)) => Some(self.lower_expr(ctx, expr)),

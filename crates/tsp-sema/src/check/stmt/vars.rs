@@ -390,7 +390,7 @@ pub(crate) fn block_returns(block: &BlockStmt) -> bool {
 
 fn statement_returns(statement: &Statement) -> bool {
     match &statement.kind {
-        StmtKind::Return(_) => true,
+        StmtKind::Return(_) | StmtKind::Throw(_) => true,
         StmtKind::Block(block) => block_returns(block),
         StmtKind::If(if_stmt) => {
             statement_returns(&if_stmt.then_branch)
@@ -404,11 +404,11 @@ fn statement_returns(statement: &Statement) -> bool {
                 true
             } else {
                 block_returns(&try_stmt.body)
-                    && !try_stmt.catches.is_empty()
-                    && try_stmt
-                        .catches
-                        .iter()
-                        .all(|catch| block_returns(&catch.body))
+                    && (try_stmt.catches.is_empty()
+                        || try_stmt
+                            .catches
+                            .iter()
+                            .all(|catch| block_returns(&catch.body)))
             }
         }
         _ => false,

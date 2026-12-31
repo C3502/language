@@ -187,6 +187,7 @@ pub fn walk_statement<'a, V: Visitor<'a>>(v: &mut V, node: &'a Statement) {
             Some(ReturnValue::Expr(expr)) => v.visit_expr(expr),
             Some(ReturnValue::Type(ty)) => v.visit_type_node(ty),
         },
+        StmtKind::Throw(item) => v.visit_expr(&item.value),
         StmtKind::Break(item) => {
             if let Some(label) = &item.label {
                 v.visit_ident(label);
@@ -846,6 +847,18 @@ pub fn walk_type_node<'a, V: Visitor<'a>>(v: &mut V, node: &'a TypeNode) {
                 v.visit_type_node(ty);
             }
         }
+        TypeKind::Function(item) => {
+            for annotation in &item.annotations {
+                v.visit_decorator(annotation);
+            }
+            for param in &item.type_params {
+                walk_type_parameter(v, param);
+            }
+            for param in &item.params {
+                v.visit_param(param);
+            }
+            v.visit_type_node(&item.return_type);
+        }
         TypeKind::Match(item) => walk_type_match(v, item),
     }
 }
@@ -922,7 +935,10 @@ pub fn walk_decorator<'a, V: Visitor<'a>>(v: &mut V, node: &'a Annotation) {
     walk_qualified_name(v, &node.name);
     if let Some(args) = &node.arguments {
         for arg in args {
-            v.visit_expr(&arg.expr);
+            match arg {
+                AnnotationArg::Expr(expr) | AnnotationArg::Spread(expr) => v.visit_expr(expr),
+                AnnotationArg::Type(ty) => v.visit_type_node(ty),
+            }
         }
     }
 }

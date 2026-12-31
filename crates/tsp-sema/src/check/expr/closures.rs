@@ -272,6 +272,7 @@ impl<'a> TypeChecker<'a> {
             type_params: type_param_symbols,
             params: callable_params,
             return_type: declared_return,
+            throws: TypeId::NEVER,
         };
         self.arena_mut().intern(Type::Callable(callable))
     }
@@ -376,6 +377,7 @@ impl<'a> TypeChecker<'a> {
             type_params,
             params: callable_params,
             return_type,
+            throws: TypeId::NEVER,
         }))
     }
 

@@ -86,6 +86,7 @@ keywords! {
     Static => "static",
     Super => "super",
     This => "this",
+    Throw => "throw",
     True => "true",
     Try => "try",
     Type => "type",
@@ -139,6 +140,7 @@ impl Keyword {
                 | Self::Static
                 | Self::Super
                 | Self::This
+                | Self::Throw
                 | Self::True
                 | Self::Try
                 | Self::Typeof

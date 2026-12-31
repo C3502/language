@@ -6719,3 +6719,97 @@ main()
     );
     assert_eq!(stdout, "make\n4:4\n7\ntrue\n");
 }
+
+#[test]
+fn throws_and_throw_sync_async_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Throws, Error } from "std"
+import { Promise } from "std/async"
+
+class ParseError extends Error {}
+
+@Throws(ParseError)
+function fail(): Int { throw new ParseError() }
+
+@Throws(ParseError)
+function parsePort(value: Int): Int {
+  if (value > 1) { throw new ParseError() }
+  return value
+}
+
+class Resource {
+  @Throws(ParseError)
+  constructor(public value: Int) {
+    if (value < 0) { throw new ParseError() }
+  }
+}
+
+async function caughtThrow(): Promise<Int, never> {
+  try {
+    throw new ParseError()
+  } catch (e) {
+    return 7
+  }
+  return 8
+}
+
+async function rejectWithoutAwait(): Promise<Int, ParseError> {
+  try {
+    return Promise.reject<Int, ParseError>(new ParseError())
+  } catch (e) {
+    return 99
+  }
+}
+
+async function caughtCall(): Promise<Int, never> {
+  try {
+    fail()
+    return 1
+  } catch (e) {
+    return 2
+  }
+}
+
+async function escapedCall(): Promise<Int, ParseError> {
+  fail()
+  return 3
+}
+
+async function escapedThrow(): Promise<Int, ParseError> {
+  throw new ParseError()
+}
+
+function main(): void {
+  try { fail() } catch (e) { Console.info("sync-caught") } finally { Console.info("finally") }
+  try { Console.info([1, 2].map(parsePort).join(",")) } catch (e) { Console.info("map-caught") }
+  try { new Resource(-1) } catch (e) { Console.info("ctor-caught") }
+  caughtThrow().then((value) => {
+    Console.info("async-throw=" + value.toString())
+    rejectWithoutAwait().then((value) => {
+      Console.info("reject-result=" + value.toString())
+    }).catch((e) => {
+      Console.info("reject-escaped")
+      caughtCall().then((value) => {
+        Console.info("async-call=" + value.toString())
+        escapedCall().then((value) => {
+          Console.info("escaped-call-result=" + value.toString())
+        }).catch((e) => {
+          Console.info("escaped-call-rejected")
+          escapedThrow().then((value) => {
+            Console.info("escaped-throw-result=" + value.toString())
+          }).catch((e) => { Console.info("escaped-throw-rejected") })
+        })
+      })
+    })
+  })
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "throws");
+    assert_eq!(
+        stdout,
+        "sync-caught\nfinally\nmap-caught\nctor-caught\nasync-throw=7\nreject-escaped\nasync-call=2\nescaped-call-rejected\nescaped-throw-rejected\n"
+    );
+}

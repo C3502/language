@@ -45,6 +45,7 @@ pub(super) fn visit_statement(
 ) {
     match &statement.kind {
         StmtKind::Block(block) => visit_block(context, block, diagnostics),
+        StmtKind::Throw(throw_stmt) => visit_expr(context, &throw_stmt.value, diagnostics),
         StmtKind::Variable(variable) => {
             if let Some(default) = &variable.default {
                 visit_expr(context, default, diagnostics);

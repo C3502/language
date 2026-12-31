@@ -22,11 +22,13 @@ mod values;
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::Span;
-use tsp_syntax::ast::{Annotation, Argument, BlockStmt, Expr, Parameter, TypeNode, TypeParameter};
+use tsp_syntax::ast::{
+    Annotation, AnnotationArg, Argument, BlockStmt, Expr, Parameter, TypeNode, TypeParameter,
+};
 
 use super::{MethodKey, ResolvedCall, TypeChecker};
 use crate::symbol::{SymbolId, SymbolKind};
-use crate::ty::arena::TypeId;
+use crate::ty::arena::{Type, TypeId};
 use crate::ScopeId;
 
 /// How a selected call should be desugared later.
@@ -118,6 +120,7 @@ struct Candidate {
     kind: CallKind,
     params: Vec<ParamSpec>,
     return_type: TypeId,
+    throws: TypeId,
     return_template: Option<ReturnTemplate>,
     is_constructor: bool,
     is_async: bool,
@@ -194,6 +197,7 @@ enum ConstructorArgs {
 
 /// The AST pieces of one method overload used to build a candidate.
 struct MethodDecl {
+    annotations: Vec<Annotation>,
     is_async: bool,
     is_generator: bool,
     span: Span,
@@ -236,6 +240,7 @@ struct CallCompletion<'a> {
     optional_result: bool,
     is_optional: bool,
     is_super_constructor: bool,
+    extra_throws: TypeId,
 }
 
 struct SelectedCall<'a> {
@@ -250,6 +255,15 @@ struct SelectedCall<'a> {
     optional_result: bool,
     is_optional: bool,
     is_super_constructor: bool,
+}
+
+fn annotation_argument_as_argument(argument: &AnnotationArg) -> Option<Argument> {
+    let expr = argument.as_expr()?;
+    Some(Argument {
+        is_spread: argument.is_spread(),
+        expr: expr.clone(),
+        span: argument.span(),
+    })
 }
 
 impl<'a> TypeChecker<'a> {
@@ -273,6 +287,17 @@ impl<'a> TypeChecker<'a> {
             if self.analysis.symbols.symbol(symbol).kind != SymbolKind::Macro {
                 continue;
             }
+            if self.is_builtin_type_macro(symbol) {
+                // `@Throws` / `@Inject` / `@Provide` arguments denote types or
+                // string tags rather than ordinary call arguments. Their
+                // semantics are validated during lowering and flow checking.
+                for argument in annotation.arguments.iter().flatten() {
+                    if let AnnotationArg::Type(ty) = argument {
+                        let _ = self.lower_type(ty);
+                    }
+                }
+                continue;
+            }
 
             // Macro arguments describe a compile-time call. They must be
             // checked in the target's lexical scope, but their expressions
@@ -285,6 +310,13 @@ impl<'a> TypeChecker<'a> {
             self.restore_narrowed(&narrowed);
             self.narrowing_mutations = narrowing_mutations;
         }
+    }
+
+    fn is_builtin_type_macro(&self, symbol: SymbolId) -> bool {
+        let symbol = self.analysis.symbols.symbol(symbol);
+        symbol.kind == SymbolKind::Macro
+            && symbol.module == self.analysis.modules.std
+            && matches!(symbol.name.as_str(), "Throws" | "Inject" | "Provide")
     }
 
     fn ast_contract_type(&mut self, name: &str) -> TypeId {
@@ -316,7 +348,12 @@ impl<'a> TypeChecker<'a> {
         symbol: SymbolId,
         target_type: TypeId,
     ) {
-        let args = annotation.arguments.as_deref().unwrap_or_default();
+        let annotation_args = annotation.arguments.as_deref().unwrap_or_default();
+        let args: Vec<Argument> = annotation_args
+            .iter()
+            .filter_map(annotation_argument_as_argument)
+            .collect();
+        let args = args.as_slice();
         let CalleeLookup::Candidates(candidates) = self.macro_candidates(symbol) else {
             self.check_arguments_untyped(args, None);
             return;
@@ -556,12 +593,19 @@ impl<'a> TypeChecker<'a> {
             .filter_map(|generic| generic.symbol)
             .collect();
         let mut subst = outcome.subst.clone();
+        let array_hof = self.is_array_hof_candidate(&candidate);
+        let mut callback_throws = Vec::new();
 
         let mut trailing_checked = false;
         if let (Some(block), Some(param_ref)) = (trailing_closure, outcome.trailing_param) {
             let raw = self.raw_param_type(&candidate, param_ref);
             let erased = self.erase_unbound_generics(raw, &generic_symbols, &subst);
             let expected_closure = self.usable_expected(erased);
+            let expected_closure = if array_hof {
+                expected_closure.map(|ty| self.widen_callback_throws(ty))
+            } else {
+                expected_closure
+            };
             let closure_ty = self.check_closure_value(block, expected_closure);
             let mut trial = subst.clone();
             if self.unify_inner(raw, closure_ty, &generic_symbols, &mut trial, 0) {
@@ -608,9 +652,17 @@ impl<'a> TypeChecker<'a> {
                     &arg.expr,
                 )
             });
+            let expected_ty = if array_hof {
+                expected_ty.map(|ty| self.widen_callback_throws(ty))
+            } else {
+                expected_ty
+            };
             let checked_ty = *checks
                 .entry((expr_index, expected_ty))
                 .or_insert_with(|| self.check_expr(&arg.expr, expected_ty));
+            if array_hof {
+                self.callable_throws_in(checked_ty, &mut callback_throws, 0);
+            }
             if let Some(raw) = raw {
                 let mut trial = subst.clone();
                 if self.unify_inner(raw, checked_ty, &generic_symbols, &mut trial, 0) {
@@ -637,7 +689,24 @@ impl<'a> TypeChecker<'a> {
                 self.check_closure_value(block, None);
             }
         }
+        if array_hof {
+            for argument in args {
+                if let Some(ty) = self
+                    .result
+                    .expr_types
+                    .get(&(self.module, argument.expr.id))
+                    .copied()
+                {
+                    self.callable_throws_in(ty, &mut callback_throws, 0);
+                }
+            }
+        }
 
+        let extra_throws = if callback_throws.is_empty() {
+            TypeId::NEVER
+        } else {
+            self.arena_mut().union(&callback_throws)
+        };
         self.complete_call(CallCompletion {
             expr,
             span,
@@ -646,7 +715,103 @@ impl<'a> TypeChecker<'a> {
             optional_result,
             is_optional,
             is_super_constructor,
+            extra_throws,
         })
+    }
+
+    fn is_array_hof_candidate(&self, candidate: &Candidate) -> bool {
+        let CallKind::Method(key) = &candidate.kind else {
+            return false;
+        };
+        let well_known = self.well_known();
+        if !well_known.is_array(key.owner) && !well_known.is_readonly_array(key.owner) {
+            return false;
+        }
+        matches!(
+            key.name.as_str(),
+            "map"
+                | "filter"
+                | "forEach"
+                | "reduce"
+                | "reduceRight"
+                | "some"
+                | "every"
+                | "find"
+                | "findIndex"
+                | "flatMap"
+        )
+    }
+
+    fn array_callback_error_type(&mut self) -> TypeId {
+        match self.well_known().error {
+            Some(symbol) => self.arena_mut().nominal(symbol, Vec::new()),
+            None => TypeId::ERROR,
+        }
+    }
+
+    /// Synchronous Array higher-order methods accept callbacks that throw and
+    /// rethrow their error to the caller. Widen the callback's error slot only
+    /// for argument checking; the method's visible return type stays unchanged.
+    fn widen_callback_throws(&mut self, ty: TypeId) -> TypeId {
+        let error = self.array_callback_error_type();
+        match self.arena().get(ty).clone() {
+            Type::Callable(mut callable) => {
+                callable.throws = error;
+                self.arena_mut().intern(Type::Callable(callable))
+            }
+            Type::Nominal { symbol, args } => {
+                let Some(signatures) = self
+                    .world
+                    .registry
+                    .call_signatures(symbol)
+                    .map(|signatures| signatures.to_vec())
+                else {
+                    return ty;
+                };
+                let Some(signature) = signatures.first() else {
+                    return ty;
+                };
+                let subst = self.nominal_subst(symbol, &args);
+                let mut callable = self.substitute_callable(signature.clone(), &subst);
+                callable.throws = error;
+                self.arena_mut().intern(Type::Callable(callable))
+            }
+            _ => ty,
+        }
+    }
+
+    fn callable_throws_in(&self, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+        if depth > 32 {
+            return;
+        }
+        match self.arena().get(ty) {
+            Type::Callable(callable) => {
+                if callable.throws != TypeId::NEVER {
+                    out.push(callable.throws);
+                }
+            }
+            Type::OverloadSet(signatures) => {
+                for &signature in signatures {
+                    self.callable_throws_in(signature, out, depth + 1);
+                }
+            }
+            Type::Union(members) => {
+                for &member in members {
+                    self.callable_throws_in(member, out, depth + 1);
+                }
+            }
+            Type::Nominal { symbol, args } => {
+                let _ = args;
+                if let Some(signatures) = self.world.registry.call_signatures(*symbol) {
+                    if let Some(signature) = signatures.first() {
+                        if signature.throws != TypeId::NEVER {
+                            out.push(signature.throws);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn report_not_callable(&mut self, ty: TypeId, is_new: bool, span: Span) {

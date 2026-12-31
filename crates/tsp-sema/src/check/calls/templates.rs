@@ -163,6 +163,7 @@ impl<'a> TypeChecker<'a> {
             optional_result: false,
             is_optional: false,
             is_super_constructor,
+            extra_throws: TypeId::NEVER,
         })
     }
 }

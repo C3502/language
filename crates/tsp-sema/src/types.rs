@@ -9,8 +9,9 @@ use std::collections::HashSet;
 
 use tsp_diagnostics::{Diagnostic, Span};
 use tsp_syntax::ast::{
-    Annotation, Ident, NodeId, QualifiedName, TypeKind, TypeMatch, TypeMatchArmBody,
-    TypeMatchBlock, TypeMatchBlockItem, TypeMatchPattern, TypeNode, TypeQuery, TypeReference,
+    Annotation, AnnotationArg, Expr, ExprKind, Ident, NodeId, QualifiedName, TypeKind, TypeMatch,
+    TypeMatchArmBody, TypeMatchBlock, TypeMatchBlockItem, TypeMatchPattern, TypeNode, TypeQuery,
+    TypeReference,
 };
 
 use crate::bindings::declare_type_alias;
@@ -25,8 +26,12 @@ impl Resolver<'_> {
     /// Resolves annotation names and their argument expressions.
     pub(crate) fn resolve_annotations(&mut self, annotations: &[Annotation], scope: ScopeId) {
         for annotation in annotations {
+            let mut annotation_symbol = None;
             match self.lookup_qualified_segments(scope, &annotation.name, false) {
-                Some(segments) => self.record_qualified_refs(&annotation.name, &segments),
+                Some(segments) => {
+                    self.record_qualified_refs(&annotation.name, &segments);
+                    annotation_symbol = segments.last().map(|&(_, symbol)| symbol);
+                }
                 None => {
                     let display = display_qualified(&annotation.name);
                     self.diagnostics.push(
@@ -36,12 +41,37 @@ impl Resolver<'_> {
                     );
                 }
             }
+            let type_arguments = annotation_symbol
+                .map(|symbol| self.is_type_annotation_macro(symbol))
+                .unwrap_or(false);
             if let Some(arguments) = &annotation.arguments {
                 for argument in arguments {
-                    self.resolve_expr(&argument.expr, scope);
+                    match argument {
+                        AnnotationArg::Type(ty) => self.resolve_type(ty, scope),
+                        AnnotationArg::Expr(expr) | AnnotationArg::Spread(expr) => {
+                            if type_arguments {
+                                if let Some(reference) = expr_as_type_reference(expr) {
+                                    self.resolve_type_reference(&reference, scope, Some(expr.id));
+                                } else {
+                                    self.resolve_expr(expr, scope);
+                                }
+                            } else {
+                                self.resolve_expr(expr, scope);
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// Built-in standard-library macros whose arguments denote types
+    /// (`@Throws(E)`, `@Inject(Repository<User>)`, `@Provide(...)`).
+    fn is_type_annotation_macro(&self, symbol: SymbolId) -> bool {
+        let symbol = self.symbols.symbol(symbol);
+        symbol.kind == SymbolKind::Macro
+            && symbol.module == self.std_module
+            && matches!(symbol.name.as_str(), "Throws" | "Inject" | "Provide")
     }
 
     /// Resolves every name occurring inside `ty`.
@@ -96,6 +126,20 @@ impl Resolver<'_> {
                 }
             }
             TypeKind::Match(type_match) => self.resolve_type_match(type_match, scope),
+            TypeKind::Function(function) => {
+                let param_scope = self.resolve_type_params(&function.type_params, scope);
+                self.resolve_annotations(&function.annotations, param_scope);
+                for parameter in &function.params {
+                    self.resolve_annotations(&parameter.annotations, param_scope);
+                    if let Some(ty) = &parameter.ty {
+                        self.resolve_type(ty, param_scope);
+                    }
+                    if let Some(default) = &parameter.default {
+                        self.resolve_expr(default, param_scope);
+                    }
+                }
+                self.resolve_type(&function.return_type, param_scope);
+            }
         }
     }
 
@@ -327,6 +371,22 @@ fn collect_infer_names<'a>(ty: &'a TypeNode, out: &mut Vec<&'a Ident>) {
                 collect_infer_names(item, out);
             }
         }
+        TypeKind::Function(function) => {
+            for param in &function.type_params {
+                if let Some(constraint) = &param.constraint {
+                    collect_infer_names(constraint, out);
+                }
+                if let Some(default) = &param.default {
+                    collect_infer_names(default, out);
+                }
+            }
+            for param in &function.params {
+                if let Some(ty) = &param.ty {
+                    collect_infer_names(ty, out);
+                }
+            }
+            collect_infer_names(&function.return_type, out);
+        }
         TypeKind::Readonly(inner) | TypeKind::Array(inner) | TypeKind::Paren(inner) => {
             collect_infer_names(inner, out);
         }
@@ -353,4 +413,41 @@ fn collect_infer_names<'a>(ty: &'a TypeNode, out: &mut Vec<&'a Ident>) {
         }
         TypeKind::Literal(_) | TypeKind::Keyword(_) | TypeKind::TypeQuery(_) => {}
     }
+}
+
+/// Flattens a plain identifier / non-optional member chain (`ParseError`,
+/// `Mod.ParseError`) into a [`TypeReference`] so it can be resolved as a type.
+pub(crate) fn expr_as_type_reference(expr: &Expr) -> Option<TypeReference> {
+    fn collect(expr: &Expr, parts: &mut Vec<Ident>) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(ident) => {
+                parts.push(ident.clone());
+                true
+            }
+            ExprKind::Member {
+                object,
+                property,
+                optional: false,
+            } => {
+                let mut prefix = Vec::new();
+                if !collect(object, &mut prefix) {
+                    return false;
+                }
+                prefix.push(property.clone());
+                *parts = prefix;
+                true
+            }
+            _ => false,
+        }
+    }
+    let mut parts = Vec::new();
+    if !collect(expr, &mut parts) || parts.is_empty() {
+        return None;
+    }
+    let span = expr.span;
+    Some(TypeReference {
+        name: QualifiedName { parts, span },
+        type_args: Vec::new(),
+        span,
+    })
 }

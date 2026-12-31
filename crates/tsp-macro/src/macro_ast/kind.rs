@@ -58,6 +58,7 @@ pub enum AstNodeKind {
     ReturnStatement,
     BreakStatement,
     ContinueStatement,
+    ThrowStatement,
     TryStatement,
     CatchClause,
     ExpressionStatement,
@@ -246,6 +247,8 @@ impl AstNodeKind {
             "BreakStatement" => Some(Self::BreakStatement),
             "ReadonlyContinueStatement" => Some(Self::ContinueStatement),
             "ContinueStatement" => Some(Self::ContinueStatement),
+            "ReadonlyThrowStatement" => Some(Self::ThrowStatement),
+            "ThrowStatement" => Some(Self::ThrowStatement),
             "ReadonlyTryStatement" => Some(Self::TryStatement),
             "TryStatement" => Some(Self::TryStatement),
             "ReadonlyCatchClause" => Some(Self::CatchClause),
@@ -445,6 +448,7 @@ impl AstNodeKind {
             Self::ReturnStatement => "ReturnStatement",
             Self::BreakStatement => "BreakStatement",
             Self::ContinueStatement => "ContinueStatement",
+            Self::ThrowStatement => "ThrowStatement",
             Self::TryStatement => "TryStatement",
             Self::CatchClause => "CatchClause",
             Self::ExpressionStatement => "ExpressionStatement",
@@ -712,6 +716,9 @@ impl AstNodeKind {
                 target,
                 Self::ContinueStatement | Self::Node | Self::Statement
             ),
+            Self::ThrowStatement => {
+                matches!(target, Self::Node | Self::Statement | Self::ThrowStatement)
+            }
             Self::TryStatement => {
                 matches!(target, Self::Node | Self::Statement | Self::TryStatement)
             }

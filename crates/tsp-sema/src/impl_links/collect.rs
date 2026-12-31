@@ -66,20 +66,25 @@ impl Linker<'_> {
         }
         for (index, argument) in arguments.iter().enumerate() {
             let expected = if index == 0 { "path" } else { "symbol" };
-            if argument.is_spread {
+            let expr = match argument.as_expr() {
+                Some(expr) if !argument.is_spread() => expr,
+                _ => {
+                    self.error(
+                        "E5002",
+                        format!(
+                            "`@Implementation` {expected} must be a compile-time string literal"
+                        ),
+                        argument.span(),
+                        "not a string literal",
+                    );
+                    continue;
+                }
+            };
+            if string_literal(expr).is_none() {
                 self.error(
                     "E5002",
                     format!("`@Implementation` {expected} must be a compile-time string literal"),
-                    argument.span,
-                    "not a string literal",
-                );
-                continue;
-            }
-            if string_literal(&argument.expr).is_none() {
-                self.error(
-                    "E5002",
-                    format!("`@Implementation` {expected} must be a compile-time string literal"),
-                    argument.expr.span,
+                    expr.span,
                     "not a string literal",
                 );
             }
@@ -298,22 +303,23 @@ fn explicit_spec(annotation: &Annotation) -> Option<ExplicitSpec> {
         return None;
     }
     let path_argument = &arguments[0];
-    if path_argument.is_spread {
+    let path_expr = path_argument.as_expr()?;
+    if path_argument.is_spread() {
         return None;
     }
-    let path = decode_literal_expr(&path_argument.expr)?;
+    let path = decode_literal_expr(path_expr)?;
     let symbol = match arguments.get(1) {
         Some(argument) => {
-            if argument.is_spread {
+            if argument.is_spread() {
                 return None;
             }
-            Some(decode_literal_expr(&argument.expr)?)
+            Some(decode_literal_expr(argument.as_expr()?)?)
         }
         None => None,
     };
     Some(ExplicitSpec {
         path,
-        path_span: path_argument.expr.span,
+        path_span: path_expr.span,
         symbol,
     })
 }

@@ -97,6 +97,7 @@ fn item_kind(item: &ModuleItem) -> &'static str {
             StmtKind::Break(_) => "BreakStatement",
             StmtKind::Continue(_) => "ContinueStatement",
             StmtKind::Try(_) => "TryStatement",
+            StmtKind::Throw(_) => "ThrowStatement",
             StmtKind::Expr { .. } => "ExpressionStatement",
             StmtKind::Decl(declaration) => match declaration.as_ref() {
                 Declaration::Class(_) => "ClassDeclaration",

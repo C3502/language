@@ -1002,6 +1002,8 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
     ("ReadonlyBreakStatement", &["getLabel"]),
     ("ContinueStatement", &["getLabel", "setLabel"]),
     ("ReadonlyContinueStatement", &["getLabel"]),
+    ("ThrowStatement", &["getValue", "setValue"]),
+    ("ReadonlyThrowStatement", &["getValue"]),
     (
         "TryStatement",
         &["catches", "getBody", "getFinally", "setBody", "setFinally"],
@@ -1408,6 +1410,7 @@ const IMPLEMENTED_FACTORIES: &[&str] = &[
     "SuperExpression",
     "TemplateLiteral",
     "ThisExpression",
+    "ThrowStatement",
     "TryStatement",
     "TupleElement",
     "TupleType",

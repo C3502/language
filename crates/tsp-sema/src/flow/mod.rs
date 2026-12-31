@@ -199,6 +199,21 @@ impl<'a> FlowContext<'a> {
         self.checked.expr_types.get(&(*module, expr.id)).copied()
     }
 
+    /// Returns the synchronous error union produced by a call expression.
+    pub(crate) fn call_throws(&self, expr: &Expr) -> TypeId {
+        self.expr_type_id(expr.span.source, expr.id)
+            .and_then(|_| {
+                let module = self.module_by_source.get(&expr.span.source)?;
+                self.checked.call_throws.get(&(*module, expr.id)).copied()
+            })
+            .unwrap_or(TypeId::NEVER)
+    }
+
+    /// Returns the value type recorded for a declaration symbol.
+    pub(crate) fn symbol_value_type(&self, symbol: SymbolId) -> Option<TypeId> {
+        self.world.value_types.get(&symbol).copied()
+    }
+
     /// Returns the inferred type stored for a node id, when recorded.
     pub(crate) fn expr_type_id(&self, source: SourceId, node: NodeId) -> Option<TypeId> {
         let module = self.module_by_source.get(&source)?;
@@ -217,7 +232,50 @@ impl<'a> FlowContext<'a> {
 
     /// Finds the declaration symbol whose name spans `span`.
     pub(crate) fn symbol_at_span(&self, span: Span) -> Option<SymbolId> {
-        self.span_symbols.get(&span).copied()
+        self.span_symbols
+            .get(&span)
+            .or_else(|| self.analysis.span_refs.get(&span))
+            .copied()
+    }
+
+    /// Returns the built-in `Error` type when the standard library is present.
+    pub(crate) fn error_type(&self) -> Option<TypeId> {
+        let symbol = self.world.well_known().error?;
+        self.world.arena.find(&Type::Nominal {
+            symbol,
+            args: Vec::new(),
+        })
+    }
+
+    /// Synchronous error union thrown by `value.dispose()` when the resource
+    /// type carries an annotated disposer.
+    pub(crate) fn dispose_throws(&self, ty: TypeId) -> TypeId {
+        let arena = self.arena();
+        let mut errors = Vec::new();
+        for member in non_nullish_members(arena, ty) {
+            crate::ty::query::visit_members(
+                arena,
+                self.registry(),
+                member,
+                crate::ty::query::MemberQuery {
+                    filter: crate::ty::query::MemberFilter::All,
+                    include_private: false,
+                    ..crate::ty::query::MemberQuery::INSTANCE_PUBLIC_RAW
+                },
+                |found| {
+                    if found.name == "dispose" {
+                        collect_callable_throws(arena, found.ty, &mut errors, 0);
+                        return false;
+                    }
+                    true
+                },
+            );
+        }
+        match errors.as_slice() {
+            [] => TypeId::NEVER,
+            [only] => *only,
+            _ => arena.lookup_union(&errors).unwrap_or(TypeId::UNKNOWN),
+        }
     }
 
     /// Displays a type for diagnostics.
@@ -363,4 +421,28 @@ pub(crate) fn type_param_subst(
         }
     }
     subst
+}
+
+fn collect_callable_throws(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+    if depth > 32 {
+        return;
+    }
+    match arena.get(ty) {
+        Type::Callable(callable) => {
+            if callable.throws != TypeId::NEVER {
+                out.push(callable.throws);
+            }
+        }
+        Type::OverloadSet(signatures) => {
+            for &signature in signatures {
+                collect_callable_throws(arena, signature, out, depth + 1);
+            }
+        }
+        Type::Union(members) => {
+            for &member in members {
+                collect_callable_throws(arena, member, out, depth + 1);
+            }
+        }
+        _ => {}
+    }
 }

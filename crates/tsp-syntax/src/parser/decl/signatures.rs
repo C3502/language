@@ -2,7 +2,7 @@
 
 use tsp_diagnostics::Span;
 
-use crate::ast::{AccessModifier, Annotation, Parameter, TypeParameter};
+use crate::ast::{AccessModifier, Annotation, AnnotationArg, Parameter, TypeKind, TypeParameter};
 use crate::parser::Parser;
 use crate::token::{Keyword, TokenKind};
 
@@ -19,7 +19,12 @@ impl Parser<'_> {
         let at = self.bump();
         let name = self.parse_qualified_name();
         let arguments = if self.at(TokenKind::LeftParen) {
-            Some(self.parse_arguments())
+            self.bump();
+            Some(self.parse_delimited_list(
+                TokenKind::RightParen,
+                "`)`",
+                Parser::parse_annotation_argument,
+            ))
         } else {
             None
         };
@@ -29,6 +34,40 @@ impl Parser<'_> {
             arguments,
             span: Span::new(self.source, at.span.start, end),
         }
+    }
+
+    /// Parses one annotation argument.
+    ///
+    /// Generic type references (`@Inject(Repository<User>)`,
+    /// `@Throws(MyError<Int>)`) are parsed as types so the type-argument
+    /// brackets never degrade into `<` / `>` comparison operators. Everything
+    /// else, including qualified names and string tags, stays an expression.
+    fn parse_annotation_argument(&mut self) -> AnnotationArg {
+        if self.eat(TokenKind::Ellipsis) {
+            return AnnotationArg::Spread(self.parse_assignment_expression());
+        }
+        if let Some(ty) = self.try_parse_annotation_type_argument() {
+            return AnnotationArg::Type(ty);
+        }
+        AnnotationArg::Expr(self.parse_assignment_expression())
+    }
+
+    fn try_parse_annotation_type_argument(&mut self) -> Option<crate::ast::TypeNode> {
+        if !self.at_identifier() {
+            return None;
+        }
+        let checkpoint = self.checkpoint();
+        let diagnostics_len = self.diagnostics.len();
+        let reference = self.parse_type_reference();
+        let parsed = !reference.type_args.is_empty()
+            && self.diagnostics.len() == diagnostics_len
+            && (self.at(TokenKind::Comma) || self.at(TokenKind::RightParen));
+        if !parsed {
+            self.restore(checkpoint);
+            return None;
+        }
+        let span = reference.span;
+        Some(self.type_node(TypeKind::Reference(reference), span))
     }
 
     pub(in crate::parser) fn parse_type_parameters(&mut self) -> Vec<TypeParameter> {

@@ -480,10 +480,13 @@ fn collect_implementation_requests(ast: &SourceFile, requests: &mut Vec<Request>
             let Some(first) = arguments.first() else {
                 continue;
             };
-            if first.is_spread {
+            if first.is_spread() {
                 continue;
             }
-            let Some(raw) = string_literal(&first.expr) else {
+            let Some(first_expr) = first.as_expr() else {
+                continue;
+            };
+            let Some(raw) = string_literal(first_expr) else {
                 continue;
             };
             let path = tsp_syntax::decode_string_literal(raw);
@@ -492,7 +495,7 @@ fn collect_implementation_requests(ast: &SourceFile, requests: &mut Vec<Request>
             }
             requests.push(Request {
                 specifier: path,
-                span: first.expr.span,
+                span: first_expr.span,
                 kind: RequestKind::Implementation,
             });
         }

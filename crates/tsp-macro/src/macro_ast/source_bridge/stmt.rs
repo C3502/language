@@ -168,6 +168,15 @@ pub(super) fn statement_syntax_node(
         syntax::StmtKind::Return(statement) => {
             return_statement_node_at(statement, value.span, source, module)
         }
+        syntax::StmtKind::Throw(statement) => node_with_state(
+            AstNodeKind::ThrowStatement,
+            NodeState::Statement(StatementData::Throw {
+                value: expression_child(expression_syntax_node(&statement.value, source, module)),
+            }),
+            value.span,
+            source,
+            module,
+        ),
         syntax::StmtKind::Break(statement) => node_with_state(
             AstNodeKind::BreakStatement,
             NodeState::Statement(StatementData::Break {

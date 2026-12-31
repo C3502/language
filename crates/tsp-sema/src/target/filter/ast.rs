@@ -239,6 +239,11 @@ impl FilterContext {
             }
             StmtKind::Break(break_stmt) => StmtKind::Break(break_stmt.clone()),
             StmtKind::Continue(continue_stmt) => StmtKind::Continue(continue_stmt.clone()),
+            StmtKind::Throw(throw_stmt) => {
+                let mut throw_stmt = throw_stmt.clone();
+                throw_stmt.value = self.filter_expr(&throw_stmt.value);
+                StmtKind::Throw(throw_stmt)
+            }
             StmtKind::Try(try_stmt) => StmtKind::Try(self.filter_try(try_stmt)),
             StmtKind::Expr {
                 expr,
