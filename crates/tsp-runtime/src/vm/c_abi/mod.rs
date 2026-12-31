@@ -12,10 +12,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
 use super::abi::{
-    self, VmAsyncFrame, VmAsyncStep, VmClassMeta, VmEnumMeta, VmFn, VmGeneratorStep, VmObjKind,
-    VmResult, VmRootFrame, VmValue,
+    self, VmAsyncFrame, VmAsyncGenFrame, VmAsyncGenStep, VmAsyncStep, VmClassMeta, VmEnumMeta,
+    VmFn, VmGeneratorStep, VmObjKind, VmResult, VmRootFrame, VmValue,
 };
-use super::async_rt::{self, AsyncStep, GeneratorStep};
+use super::async_rt::{self, AsyncGenStep, AsyncStep, GeneratorStep};
 use super::collections;
 use super::error;
 use super::heap::HeapObject;
@@ -593,6 +593,30 @@ pub unsafe extern "C" fn tsp_async_suspend(frame: *mut VmAsyncFrame, awaited: Vm
 #[no_mangle]
 pub extern "C" fn tsp_async_start(task: VmValue) -> VmValue {
     c_abi_guard(VmValue::undefined(), || async_rt::async_start(task))
+}
+#[no_mangle]
+pub unsafe extern "C" fn tsp_async_gen_new(
+    step: VmAsyncGenStep,
+    slots: u32,
+    self_val: VmValue,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::async_gen_new(AsyncGenStep::C(step), slots as usize, self_val)
+    })
+}
+#[no_mangle]
+pub extern "C" fn tsp_async_gen_set_slot(generator: VmValue, i: u32, x: VmValue) {
+    c_abi_guard((), || async_rt::async_gen_set_slot(generator, i, x))
+}
+#[no_mangle]
+pub unsafe extern "C" fn tsp_async_gen_suspend_await(
+    frame: *mut VmAsyncGenFrame,
+    awaited: VmValue,
+) {
+    c_abi_guard((), || {
+        let generator = abi::boundary::async_gen_frame_generator(frame);
+        async_rt::async_gen_suspend_await(generator, awaited)
+    })
 }
 #[no_mangle]
 pub extern "C" fn tsp_promise_resolved(v: VmValue) -> VmValue {

@@ -277,6 +277,10 @@ impl CEmitter<'_> {
     /// resumes with the settled value (or raises the rejection reason) in the
     /// same slot.
     pub(crate) fn emit_await_slot(&mut self, slot: usize) {
+        if self.current_is_async_gen {
+            self.emit_async_gen_await_slot(slot);
+            return;
+        }
         let state = self.async_states;
         self.async_states += 1;
         self.line(&format!("async_frame->state = {state};"));
@@ -331,7 +335,7 @@ impl CEmitter<'_> {
         step_code
     }
 
-    fn emit_parameter_bindings(&mut self, func: &CoreFunction) {
+    pub(crate) fn emit_parameter_bindings(&mut self, func: &CoreFunction) {
         for (index, param) in func.params.iter().enumerate() {
             let local = param.local.0;
             let index = index as u32;

@@ -159,7 +159,7 @@ impl CEmitter<'_> {
                 self.emit_pending_jump();
             }
             CoreExprKind::Await(value) => {
-                if self.current_is_async_sm {
+                if self.current_is_async_sm || self.current_is_async_gen {
                     self.emit_expr(value, dest);
                     self.emit_await_slot(dest);
                 } else {

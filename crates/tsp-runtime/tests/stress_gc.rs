@@ -54,6 +54,31 @@ fn generator_step(frame: &mut async_rt::VmGeneratorFrame, done: &mut bool) -> Vm
     }
 }
 
+/// Suspends at an `await` (using slot 2 as the awaited promise), then yields
+/// the value held in slot 1 before completing.
+fn async_generator_step(frame: &mut async_rt::VmAsyncGenFrame, status: &mut u8) -> VmValue {
+    match frame.state {
+        0 => {
+            let awaited = unsafe { *frame.slots.add(2) };
+            frame.state = 1;
+            async_rt::async_gen_suspend_await(frame.generator, awaited);
+            *status = async_rt::TSP_ASYNC_GEN_AWAIT;
+            VmValue::undefined()
+        }
+        1 => {
+            assert_eq!(frame.awaited_value.as_int(), Some(7));
+            let held = unsafe { *frame.slots.add(1) };
+            frame.state = 2;
+            *status = async_rt::TSP_ASYNC_GEN_YIELD;
+            held
+        }
+        _ => {
+            *status = async_rt::TSP_ASYNC_GEN_DONE;
+            VmValue::undefined()
+        }
+    }
+}
+
 #[test]
 fn stress_gc_covers_async_collections_and_disposal_dispatch() {
     reset_runtime_for_tests();
@@ -257,6 +282,83 @@ fn stress_gc_keeps_abort_signal_and_listeners_alive() {
         assert!(with_heap(|heap| heap.is_alive(signal_id)));
         assert_eq!(ABORT_CALLBACKS.load(Ordering::Relaxed), 1);
         assert!(async_rt::await_value(promise).is_int());
+    });
+    set_stress_gc(false);
+}
+
+#[test]
+fn stress_gc_keeps_async_generator_slots_and_queued_promises_alive() {
+    reset_runtime_for_tests();
+    with_stress_gc(|| {
+        let awaited = async_rt::promise_new();
+        let _awaited_root = RootGuard::new(awaited);
+
+        // Both the captured slot value and the queued promises are only
+        // reachable through the generator object; all roots created here are
+        // dropped before the GC churn below.
+        let (generator, first, second, dispose, held_id, second_id, dispose_id) = {
+            let held = alloc_object(HeapObject::Array(VmArray {
+                items: vec![VmValue::int(42)],
+                regexp_match: false,
+                regexp_index: i64::MIN,
+                regexp_input: VmValue::undefined(),
+                regexp_groups: VmValue::undefined(),
+                regexp_indices: VmValue::undefined(),
+            }));
+            let _held_root = RootGuard::new(held);
+            let generator = async_rt::async_gen_new(
+                async_rt::AsyncGenStep::Rust(async_generator_step),
+                4,
+                VmValue::undefined(),
+            );
+            let _generator_root = RootGuard::new(generator);
+            async_rt::async_gen_set_slot(generator, 1, held);
+            async_rt::async_gen_set_slot(generator, 2, awaited);
+            let first = async_rt::async_gen_next(generator);
+            let second = async_rt::async_gen_next(generator);
+            let dispose = async_rt::async_gen_dispose(generator);
+            let held_id = held.as_obj().expect("array object");
+            let second_id = second.as_obj().expect("promise object");
+            let dispose_id = dispose.as_obj().expect("promise object");
+            (
+                generator, first, second, dispose, held_id, second_id, dispose_id,
+            )
+        };
+        let _generator_root = RootGuard::new(generator);
+        let _first_root = RootGuard::new(first);
+
+        // Stress GC runs a full collection on every allocation, so these
+        // allocations exercise tracing of slots and the queue: `held`,
+        // `second` and `dispose` are only reachable through the generator.
+        for index in 0..32 {
+            let _ = array::array_new(&[VmValue::int(index)]);
+        }
+        assert!(with_heap(|heap| heap.is_alive(held_id)));
+        assert!(with_heap(|heap| heap.is_alive(second_id)));
+        assert!(with_heap(|heap| heap.is_alive(dispose_id)));
+
+        async_rt::promise_resolve(awaited, VmValue::int(7));
+        async_rt::drain_jobs();
+        let _second_root = RootGuard::new(second);
+        let _dispose_root = RootGuard::new(dispose);
+
+        let first_value = async_rt::await_value(first);
+        assert_eq!(object::enum_tag(first_value).as_int(), Some(0));
+        let yielded = object::enum_field(first_value, 0);
+        let yielded_id = yielded.as_obj().expect("yielded array object");
+        assert_eq!(yielded_id, held_id);
+        let items = with_heap(|heap| match heap.object(yielded_id) {
+            Some(HeapObject::Array(array)) => array.items.clone(),
+            _ => panic!("yielded value must still be the captured array"),
+        });
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].as_int(), Some(42));
+
+        // The queued `next()` behind the yield observes terminal completion,
+        // and the queued `dispose()` fulfills with `undefined`.
+        let second_value = async_rt::await_value(second);
+        assert_eq!(object::enum_tag(second_value).as_int(), Some(1));
+        assert!(async_rt::await_value(dispose).is_undefined());
     });
     set_stress_gc(false);
 }

@@ -25,6 +25,9 @@ pub(crate) fn arity_bounds(func: &CoreFunction) -> (u32, u32) {
 }
 
 pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> String {
+    if func.is_async && func.is_generator {
+        return super::async_gen::emit_async_generator_function(emitter, func);
+    }
     if func.is_generator {
         return super::generator::emit_generator_function(emitter, func);
     }

@@ -142,19 +142,20 @@ fn emit_free_function(
             "return __tsp_wrap_generator(({inner_keyword}() {{"
         ));
         emitter.indent();
-        let body =
-            emitter.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        let body = emitter.capture_function_body(function);
         emitter.out.push_str(&body);
         emitter.dedent();
-        emitter.line("}).bind(this));");
+        emitter.line(&format!(
+            "}}).bind(this), {});",
+            if function.is_async { "true" } else { "false" }
+        ));
         emitter.dedent();
         emitter.line("}");
     } else {
         let keyword = function_keyword(function.is_async, function.is_generator);
         emitter.line(&format!("{keyword}{name}({params}) {{"));
         emitter.indent();
-        let body =
-            emitter.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        let body = emitter.capture_function_body(function);
         emitter.out.push_str(&body);
         emitter.dedent();
         emitter.line("}");
@@ -407,14 +408,15 @@ fn emit_method(
             "return __tsp_wrap_generator(({inner_keyword}() {{"
         ));
         emitter.indent();
-        let body =
-            emitter.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        let body = emitter.capture_function_body(function);
         emitter.out.push_str(&body);
         emitter.dedent();
-        emitter.line("}).bind(this));");
+        emitter.line(&format!(
+            "}}).bind(this), {});",
+            if function.is_async { "true" } else { "false" }
+        ));
     } else {
-        let body =
-            emitter.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        let body = emitter.capture_function_body(function);
         emitter.out.push_str(&body);
     }
     emitter.dedent();

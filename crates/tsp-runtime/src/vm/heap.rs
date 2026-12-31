@@ -1,6 +1,7 @@
 //! Safe handle heap and iterative shadow-stack mark/sweep collector.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::mem::size_of;
 
 use super::abi::{self, VmObjKind, VmRootFrame, VmValue};
@@ -193,6 +194,44 @@ pub struct VmGenerator {
     pub step: Option<super::async_rt::GeneratorStep>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VmAsyncGeneratorStatus {
+    SuspendedStart,
+    SuspendedYield,
+    Executing,
+    Awaiting,
+    Completed,
+    Disposed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VmAsyncGenRequestKind {
+    Next,
+    Dispose,
+}
+
+#[derive(Clone, Debug)]
+pub struct VmAsyncGenRequest {
+    pub kind: VmAsyncGenRequestKind,
+    pub promise: VmValue,
+}
+
+#[derive(Clone, Debug)]
+pub struct VmAsyncGenerator {
+    pub status: VmAsyncGeneratorStatus,
+    pub state: i32,
+    pub ctrl: i32,
+    pub ctrl_loop: i32,
+    pub slots: Vec<VmValue>,
+    pub self_val: VmValue,
+    pub awaited_value: VmValue,
+    pub awaited_rejected: bool,
+    pub dispose_requested: bool,
+    pub pump_scheduled: bool,
+    pub queue: VecDeque<VmAsyncGenRequest>,
+    pub step: Option<super::async_rt::AsyncGenStep>,
+}
+
 /// Stackless coroutine frame for a compiled `async` function.
 ///
 /// Every `VmValue` field is traced by the collector so a suspended task keeps
@@ -304,6 +343,7 @@ pub enum HeapObject {
     Promise(VmPromise),
     Generator(VmGenerator),
     AsyncTask(VmAsyncTask),
+    AsyncGenerator(VmAsyncGenerator),
     Date(VmDate),
     RegExp(VmRegExp),
     AbortController(VmAbortController),
@@ -334,6 +374,7 @@ impl HeapObject {
             Self::Promise(_) => VmObjKind::Promise,
             Self::Generator(_) => VmObjKind::Generator,
             Self::AsyncTask(_) => VmObjKind::AsyncTask,
+            Self::AsyncGenerator(_) => VmObjKind::AsyncGenerator,
             Self::Date(_) => VmObjKind::Date,
             Self::RegExp(_) => VmObjKind::RegExp,
             Self::AbortController(_) => VmObjKind::AbortController,
@@ -400,6 +441,12 @@ impl HeapObject {
                 .saturating_mul(size_of::<ObjId>()),
             Self::Generator(generator) => values(generator.slots.capacity()),
             Self::AsyncTask(task) => values(task.slots.capacity()),
+            Self::AsyncGenerator(generator) => values(generator.slots.capacity()).saturating_add(
+                generator
+                    .queue
+                    .capacity()
+                    .saturating_mul(size_of::<VmAsyncGenRequest>()),
+            ),
             Self::Date(_) => 0,
             Self::RegExp(_) => 0,
             Self::AbortController(_) => 0,
@@ -521,6 +568,20 @@ impl HeapObject {
                 task.slots
                     .iter()
                     .copied()
+                    .for_each(|value| push_value_child(output, value));
+            }
+            Self::AsyncGenerator(generator) => {
+                push_value_child(output, generator.self_val);
+                push_value_child(output, generator.awaited_value);
+                generator
+                    .slots
+                    .iter()
+                    .copied()
+                    .for_each(|value| push_value_child(output, value));
+                generator
+                    .queue
+                    .iter()
+                    .map(|request| request.promise)
                     .for_each(|value| push_value_child(output, value));
             }
             Self::RegExp(regexp) => {

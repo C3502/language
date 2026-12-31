@@ -7,12 +7,13 @@ use crate::core::timer;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-use super::abi::{self, VmAsyncStep, VmGeneratorStep, VmObjKind, VmValue};
+use super::abi::{self, VmAsyncGenStep, VmAsyncStep, VmGeneratorStep, VmObjKind, VmValue};
 use super::collections;
 use super::error::{self, error_pending, trap};
 use super::heap::{
-    HeapObject, RootGuard, VmAbortController, VmAbortListener, VmAbortSignal, VmAsyncTask,
-    VmGenerator, VmGeneratorStatus, VmPromise, VmPromiseState, VmReaction, VmTimer,
+    HeapObject, RootGuard, VmAbortController, VmAbortListener, VmAbortSignal, VmAsyncGenRequest,
+    VmAsyncGenRequestKind, VmAsyncGenerator, VmAsyncGeneratorStatus, VmAsyncTask, VmGenerator,
+    VmGeneratorStatus, VmPromise, VmPromiseState, VmReaction, VmTimer,
 };
 use super::{alloc_object, with_heap, with_runtime, ObjId};
 
@@ -27,6 +28,14 @@ const REACTION_FINALLY_FORWARD: u8 = 7;
 const REACTION_AWAIT: u8 = 8;
 /// Resumes a suspended [`VmAsyncTask`] once its awaited promise settles.
 const REACTION_ASYNC_RESUME: u8 = 9;
+/// Resumes a suspended [`VmAsyncGenerator`] after its awaited value settled.
+const REACTION_ASYNC_GEN_RESUME: u8 = 10;
+/// Settles one async-generator request promise on its own microtask, matching
+/// the extra promise hop of the JS async-generator wrapper.
+const REACTION_ASYNC_GEN_SETTLE: u8 = 11;
+/// Resumes a suspended async generator for a queued `dispose()` request via
+/// the spec's deferred `AsyncGeneratorAwaitReturn` step.
+const REACTION_ASYNC_GEN_PUMP: u8 = 12;
 static TIMER_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 type TimerStepHook = fn() -> bool;
 type PromiseFinishHooks = (fn(), fn() -> bool);
@@ -49,7 +58,11 @@ pub const PROMISE_SETTLED_RESULT: u32 = super::stdlib::PROMISE_SETTLED_RESULT;
 pub const SETTLE_MODE: u32 = super::stdlib::SETTLE_MODE;
 pub const ITERATOR_RESULT: u32 = super::stdlib::ITERATOR_RESULT;
 
-pub use super::abi::{VmAsyncFrame, VmGeneratorFrame};
+pub use super::abi::{VmAsyncFrame, VmAsyncGenFrame, VmGeneratorFrame};
+
+pub const TSP_ASYNC_GEN_DONE: u8 = 0;
+pub const TSP_ASYNC_GEN_YIELD: u8 = 1;
+pub const TSP_ASYNC_GEN_AWAIT: u8 = 2;
 
 /// Generator step callback. `done` is set by the callback when it returns.
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +93,24 @@ impl AsyncStep {
         match self {
             Self::Rust(step) => step(frame, suspended),
             Self::C(step) => abi::boundary::invoke_async_step(step, frame, suspended),
+        }
+    }
+}
+
+/// Async-generator step callback. The callback writes one of
+/// [`TSP_ASYNC_GEN_DONE`], [`TSP_ASYNC_GEN_YIELD`] or
+/// [`TSP_ASYNC_GEN_AWAIT`] through `status`.
+#[derive(Clone, Copy, Debug)]
+pub enum AsyncGenStep {
+    Rust(fn(&mut VmAsyncGenFrame, &mut u8) -> VmValue),
+    C(VmAsyncGenStep),
+}
+
+impl AsyncGenStep {
+    pub fn call(self, frame: &mut VmAsyncGenFrame, status: &mut u8) -> VmValue {
+        match self {
+            Self::Rust(step) => step(frame, status),
+            Self::C(step) => abi::boundary::invoke_async_gen_step(step, frame, status),
         }
     }
 }
@@ -388,6 +419,7 @@ pub fn finish_program() -> i32 {
 }
 
 mod abort;
+mod async_gen;
 mod coroutine;
 mod generator;
 mod promise;
@@ -398,6 +430,7 @@ mod timer_impl;
 mod timers;
 
 pub use abort::*;
+pub use async_gen::*;
 pub use coroutine::*;
 pub use generator::*;
 pub use promise::*;

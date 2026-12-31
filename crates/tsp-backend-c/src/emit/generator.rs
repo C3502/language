@@ -145,6 +145,10 @@ pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunctio
 
 impl CEmitter<'_> {
     pub(crate) fn emit_yield(&mut self, delegate: bool, value: Option<&CoreExpr>, dest: usize) {
+        if self.current_is_async_gen {
+            self.emit_async_gen_yield(delegate, value, dest);
+            return;
+        }
         if !self.current_is_generator {
             self.line("tsp_trap(\"yield outside generator\");");
             self.line(&format!("slots[{dest}] = tsp_undefined();"));

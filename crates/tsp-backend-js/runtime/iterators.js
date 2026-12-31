@@ -23,7 +23,50 @@ function __tsp_wrap_iterator(iterator, mapValue) {
   };
 }
 
-function __tsp_wrap_generator(genFn) {
+function __tsp_wrap_generator(genFn, isAsync) {
+  if (isAsync === true) {
+    let generator = null;
+    let disposed = false;
+    return {
+      next() {
+        if (disposed) return Promise.resolve(__tsp_iterator_result(false, undefined));
+        if (generator === null) generator = genFn();
+        let result;
+        try {
+          result = generator.next();
+        } catch (error) {
+          disposed = true;
+          return Promise.reject(error);
+        }
+        return Promise.resolve(result).then((step) =>
+          __tsp_iterator_result(!step.done, step.value),
+        );
+      },
+      dispose() {
+        if (generator === null) {
+          disposed = true;
+          return Promise.resolve();
+        }
+        if (disposed) return Promise.resolve();
+        let result;
+        try {
+          result = generator.return();
+        } catch (error) {
+          disposed = true;
+          return Promise.reject(error);
+        }
+        return Promise.resolve(result).then(() => {
+          disposed = true;
+        });
+      },
+      iterator() {
+        return this;
+      },
+      [Symbol.iterator]() {
+        return this;
+      },
+    };
+  }
   let state = 0; // Created, Running, Suspended, Completed, Disposed
   let generator = null;
 
@@ -68,6 +111,9 @@ function __tsp_wrap_generator(genFn) {
     iterator() {
       return this;
     },
+    [Symbol.iterator]() {
+      return this;
+    },
     dispose() {
       if (state === 1) __tsp_trap("cannot dispose a running generator");
       if (state === 0) {
@@ -100,6 +146,42 @@ function __tsp_wrap_generator(genFn) {
       state = state === 3 ? 3 : 4;
     },
   };
+}
+
+async function* __tsp_delegate_async(value) {
+  if (value === null || value === undefined) __tsp_trap("cannot delegate null or undefined");
+  if (Array.isArray(value) || typeof value === "string") {
+    for (const item of value) yield item;
+    return;
+  }
+  const iterator = typeof value.iterator === "function"
+    ? __tsp_call_method(value, "iterator", [])
+    : value;
+  let completed = false;
+  try {
+    while (true) {
+      let step = await __tsp_call_method(iterator, "next", []);
+      if (step && step.__tsp_enum === true) {
+        step = {
+          done: Number(step.tag) !== 0,
+          value: step.payload.length > 0 ? step.payload[0] : undefined,
+        };
+      } else if (step && typeof step === "object") {
+        step = { done: Boolean(step.done), value: step.value };
+      } else {
+        step = { done: Boolean(step), value: undefined };
+      }
+      if (step.done) {
+        completed = true;
+        return step.value;
+      }
+      yield step.value;
+    }
+  } finally {
+    if (!completed) {
+      await __tsp_call_method(iterator, "__tsp_dispose_if_present", []);
+    }
+  }
 }
 
 function* __tsp_delegate(value) {

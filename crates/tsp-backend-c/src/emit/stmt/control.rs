@@ -43,7 +43,11 @@ impl CEmitter<'_> {
         }
         self.line("if (tsp_error_pending()) {");
         self.indent += 1;
-        if self.current_is_generator {
+        if self.current_is_async_gen {
+            self.line("async_gen->state = -1;");
+            self.line("*status = TSP_ASYNC_GEN_DONE;");
+            self.line("return tsp_undefined();");
+        } else if self.current_is_generator {
             self.line("generator->state = -1;");
             self.line("*done = true;");
             self.line("return tsp_undefined();");
@@ -64,7 +68,7 @@ impl CEmitter<'_> {
     }
 
     pub(super) fn emit_return(&mut self, value: Option<&CoreExpr>) {
-        let value_temp = value.map(|expr| {
+        let mut value_temp = value.map(|expr| {
             let temp = self.alloc_temp();
             self.emit_expr(expr, temp);
             temp
@@ -72,10 +76,27 @@ impl CEmitter<'_> {
         // An ordinary return must not clear a language-level pending error.
         // A return emitted while evaluating a finally body is the explicit
         // exception: it overrides the exception being unwound.
-        if self.finally_depth == 0 {
-            self.emit_pending_jump();
+        if self.current_is_async_gen {
+            let temp = value_temp.unwrap_or_else(|| {
+                let temp = self.alloc_temp();
+                self.line(&format!("slots[{temp}] = tsp_undefined();"));
+                temp
+            });
+            if self.finally_depth == 0 {
+                self.emit_pending_jump();
+            } else {
+                self.line("(void)tsp_try_take();");
+            }
+            // AsyncGenerator completion awaits the return operand before any
+            // enclosing `finally` runs, and a rejection is catchable there.
+            self.emit_async_gen_await_slot(temp);
+            value_temp = Some(temp);
         } else {
-            self.line("(void)tsp_try_take();");
+            if self.finally_depth == 0 {
+                self.emit_pending_jump();
+            } else {
+                self.line("(void)tsp_try_take();");
+            }
         }
         let control_slot = self.locals;
         let try_index =
@@ -112,7 +133,11 @@ impl CEmitter<'_> {
             self.line(&format!("{ctrl_var} = 1;"));
             self.line(&format!("goto {finally_label};"));
         } else if let Some(temp) = value_temp {
-            if self.current_is_generator {
+            if self.current_is_async_gen {
+                self.line("async_gen->state = -1;");
+                self.line("*status = TSP_ASYNC_GEN_DONE;");
+                self.line(&format!("return slots[{temp}];"));
+            } else if self.current_is_generator {
                 self.line("generator->state = -1;");
                 self.line("*done = true;");
                 self.line(&format!("return slots[{temp}];"));
@@ -131,6 +156,10 @@ impl CEmitter<'_> {
                 self.line("tsp_gc_pop_roots(&root_frame);");
                 self.line("return tsp_return_value;");
             }
+        } else if self.current_is_async_gen {
+            self.line("async_gen->state = -1;");
+            self.line("*status = TSP_ASYNC_GEN_DONE;");
+            self.line("return tsp_undefined();");
         } else if self.current_is_generator {
             self.line("generator->state = -1;");
             self.line("*done = true;");

@@ -19,7 +19,7 @@ impl CEmitter<'_> {
         let check_label = format!("tsp_try_check_{try_id}");
         let finally_label = self.fresh_label("try_finally");
         let saved_err_slot = self.alloc_temp();
-        let saved_err_flag_slot = if self.current_is_async_sm {
+        let saved_err_flag_slot = if self.current_is_async_sm || self.current_is_async_gen {
             Some(self.alloc_temp())
         } else {
             None
@@ -46,11 +46,12 @@ impl CEmitter<'_> {
         if check_used {
             self.line(&format!("{check_label}: ;"));
         }
-        let err_slot = if self.current_is_generator || self.current_is_async_sm {
-            Some(self.alloc_temp())
-        } else {
-            None
-        };
+        let err_slot =
+            if self.current_is_generator || self.current_is_async_sm || self.current_is_async_gen {
+                Some(self.alloc_temp())
+            } else {
+                None
+            };
         let err_value_expr = if let Some(slot) = err_slot {
             self.line("tsp_try_res = tsp_try_take();");
             self.line(&format!("slots[{slot}] = tsp_try_res.value;"));
@@ -186,7 +187,12 @@ impl CEmitter<'_> {
             self.line(&format!("goto {outer_label};"));
         } else {
             let control_slot = self.locals;
-            if self.current_is_generator {
+            if self.current_is_async_gen {
+                self.line(&format!("{ctrl_var} = 0;"));
+                self.line("async_gen->state = -1;");
+                self.line("*status = TSP_ASYNC_GEN_DONE;");
+                self.line(&format!("return slots[{control_slot}];"));
+            } else if self.current_is_generator {
                 self.line(&format!("{ctrl_var} = 0;"));
                 self.line("generator->state = -1;");
                 self.line("*done = true;");
@@ -213,7 +219,7 @@ impl CEmitter<'_> {
         self.indent -= 1;
         self.line("}");
 
-        if self.current_is_generator {
+        if self.current_is_generator || self.current_is_async_gen {
             self.line(&format!("if ({ctrl_var} == 4) {{"));
             self.indent += 1;
             if let Some((outer_index, outer_label)) = outer_try {
@@ -225,8 +231,13 @@ impl CEmitter<'_> {
                 self.line(&format!("goto {outer_label};"));
             } else {
                 self.line(&format!("{ctrl_var} = 0;"));
-                self.line("generator->state = -1;");
-                self.line("*done = true;");
+                if self.current_is_async_gen {
+                    self.line("async_gen->state = -1;");
+                    self.line("*status = TSP_ASYNC_GEN_DONE;");
+                } else {
+                    self.line("generator->state = -1;");
+                    self.line("*done = true;");
+                }
                 self.line("return tsp_undefined();");
             }
             self.indent -= 1;

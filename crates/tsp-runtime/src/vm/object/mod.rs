@@ -452,6 +452,10 @@ pub fn member_get(value: VmValue, name: &str) -> VmValue {
             .get()
             .and_then(|hooks| hooks.member_get)
             .map_or_else(|| bound_method(value, name), |hook| hook(value, name)),
+        HeapObject::AsyncGenerator(_) => GENERATOR_HOOKS
+            .get()
+            .and_then(|hooks| hooks.member_get)
+            .map_or_else(|| bound_method(value, name), |hook| hook(value, name)),
         HeapObject::Promise(_) => PROMISE_HOOKS
             .get()
             .and_then(|hooks| hooks.member_get)
@@ -508,6 +512,7 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
                 }
             }
             HeapObject::Generator(_) => super::async_rt::generator_dispose(receiver),
+            HeapObject::AsyncGenerator(_) => super::async_rt::async_gen_dispose(receiver),
             HeapObject::Timer(_) => {
                 super::async_rt::timer_dispose(receiver);
                 VmValue::undefined()
@@ -589,6 +594,12 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
             None => trap(&format!("method not found: {name}")),
         },
         HeapObject::Generator(_) => {
+            match GENERATOR_HOOKS.get().and_then(|hooks| hooks.call_method) {
+                Some(hook) => hook(receiver, name, args),
+                None => trap(&format!("method not found: {name}")),
+            }
+        }
+        HeapObject::AsyncGenerator(_) => {
             match GENERATOR_HOOKS.get().and_then(|hooks| hooks.call_method) {
                 Some(hook) => hook(receiver, name, args),
                 None => trap(&format!("method not found: {name}")),

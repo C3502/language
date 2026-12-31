@@ -161,7 +161,12 @@ impl JsEmitter<'_> {
             CoreExprKind::Yield { delegate, value } => match (delegate, value) {
                 (true, Some(value)) => {
                     let value_text = self.emit_expr(value);
-                    format!("(yield* __tsp_delegate({value_text}))")
+                    let helper = if self.current_async_generator {
+                        "__tsp_delegate_async"
+                    } else {
+                        "__tsp_delegate"
+                    };
+                    format!("(yield* {helper}({value_text}))")
                 }
                 (false, Some(value)) => {
                     let value_text = self.emit_expr(value);
@@ -336,8 +341,7 @@ impl JsEmitter<'_> {
         let params = self.emit_params(&function.params);
         let indent_before = self.indent;
         self.indent += 1;
-        let body =
-            self.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        let body = self.capture_function_body(function);
         self.indent = indent_before;
         self.pop_scope();
 
@@ -354,7 +358,8 @@ impl JsEmitter<'_> {
                 format!("\n{body}{closing}")
             };
             format!(
-                "((...args) => __tsp_wrap_generator(({keyword} ({params}) {{{body}}}).bind(this, ...args)))"
+                "((...args) => __tsp_wrap_generator(({keyword} ({params}) {{{body}}}).bind(this, ...args), {}))",
+                if function.is_async { "true" } else { "false" }
             )
         } else if body.is_empty() {
             let prefix = if function.is_async { "async " } else { "" };

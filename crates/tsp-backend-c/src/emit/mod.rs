@@ -7,6 +7,7 @@
 //! function definitions, and `main`.
 
 mod async_fn;
+mod async_gen;
 mod decl;
 mod expr;
 mod fast;
@@ -86,6 +87,7 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) current_is_static: bool,
     pub(crate) current_is_async: bool,
     pub(crate) current_is_async_sm: bool,
+    pub(crate) current_is_async_gen: bool,
     pub(crate) current_is_generator: bool,
     pub(crate) finally_depth: usize,
     pub(crate) generator_states: usize,
@@ -151,6 +153,7 @@ impl<'a> CEmitter<'a> {
             current_is_static: false,
             current_is_async: false,
             current_is_async_sm: false,
+            current_is_async_gen: false,
             current_is_generator: false,
             finally_depth: 0,
             generator_states: 0,
@@ -323,7 +326,9 @@ impl<'a> CEmitter<'a> {
     }
 
     pub(crate) fn ctrl_var(&self) -> &'static str {
-        if self.current_is_generator {
+        if self.current_is_async_gen {
+            "async_gen->ctrl"
+        } else if self.current_is_generator {
             "generator->ctrl"
         } else if self.current_is_async_sm {
             "async_frame->ctrl"
@@ -333,7 +338,9 @@ impl<'a> CEmitter<'a> {
     }
 
     pub(crate) fn ctrl_loop_var(&self) -> &'static str {
-        if self.current_is_generator {
+        if self.current_is_async_gen {
+            "async_gen->ctrl_loop"
+        } else if self.current_is_generator {
             "generator->ctrl_loop"
         } else if self.current_is_async_sm {
             "async_frame->ctrl_loop"
@@ -384,6 +391,7 @@ impl<'a> CEmitter<'a> {
         self.current_is_static = matches!(role, FuncRole::StaticMethod(_));
         self.current_is_async = false;
         self.current_is_async_sm = false;
+        self.current_is_async_gen = false;
         self.current_is_generator = false;
         self.finally_depth = 0;
         self.generator_states = 0;

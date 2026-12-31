@@ -25,6 +25,35 @@ pub(super) fn run_reaction(id: ObjId) {
         resume_async_task(task_id);
         return;
     }
+    if reaction.kind == REACTION_ASYNC_GEN_RESUME {
+        let _source_root = RootGuard::new(source);
+        let Some(generator_id) = reaction.child else {
+            return;
+        };
+        let _generator_root = RootGuard::new(VmValue::obj(generator_id));
+        with_heap(|heap| {
+            let _ = heap.with_object_mut(generator_id, |object| {
+                if let HeapObject::AsyncGenerator(generator) = object {
+                    generator.awaited_value = source;
+                    generator.awaited_rejected = reaction.source_rejected;
+                }
+            });
+        });
+        resume_async_generator(generator_id);
+        return;
+    }
+    if reaction.kind == REACTION_ASYNC_GEN_SETTLE {
+        finish_async_gen_settle(&reaction);
+        return;
+    }
+    if reaction.kind == REACTION_ASYNC_GEN_PUMP {
+        let Some(generator_id) = reaction.child else {
+            return;
+        };
+        let _generator_root = RootGuard::new(VmValue::obj(generator_id));
+        resume_pump_reaction(generator_id);
+        return;
+    }
     if reaction.kind == REACTION_AWAIT {
         let _ = with_heap(|heap| {
             heap.with_object_mut(id, |object| {

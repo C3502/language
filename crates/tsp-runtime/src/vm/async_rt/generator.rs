@@ -238,8 +238,13 @@ pub fn generator_member_get(receiver: VmValue, name: &str) -> VmValue {
 }
 
 pub fn generator_call_method(receiver: VmValue, name: &str, _args: &[VmValue]) -> VmValue {
+    let is_async_generator = receiver.as_obj().is_some_and(|id| {
+        with_heap(|heap| matches!(heap.object(id), Some(HeapObject::AsyncGenerator(_))))
+    });
     match name {
+        "next" if is_async_generator => async_gen_next(receiver),
         "next" => generator_next(receiver),
+        "dispose" | "__tsp_dispose_if_present" if is_async_generator => async_gen_dispose(receiver),
         "dispose" | "__tsp_dispose_if_present" => generator_dispose(receiver),
         "iterator" | "Symbol.iterator" => receiver,
         _ => trap(&format!("Generator method not found: {name}")),

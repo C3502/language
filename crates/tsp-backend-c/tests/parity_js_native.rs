@@ -2895,6 +2895,454 @@ main()
 }
 
 #[test]
+fn async_generator_fifo_queue_and_concurrent_interleaving_parity() {
+    // Concurrent `next()` calls are queued FIFO and resume on microtasks
+    // without reentrancy traps, and two generators plus a timer can progress
+    // independently while each other is suspended.
+    let source = r#"
+import { Console } from "std/process"
+import { Promise, Timer } from "std/async"
+import { Generator, IteratorResult } from "std/collections"
+
+function describe(step: IteratorResult<Int, void>): String {
+  return match (step) {
+    IteratorResult.Yield(v) => "yield:" + v.toString(),
+    IteratorResult.Done(_) => "done"
+  }
+}
+
+async function* queued(): Generator<Int> {
+  Console.info("queued:start")
+  await Promise.resolve(0)
+  Console.info("queued:after-await")
+  yield 1
+  Console.info("queued:after-yield-1")
+  await Promise.resolve(0)
+  yield 2
+  Console.info("queued:after-yield-2")
+  yield 3
+  Console.info("queued:end")
+}
+
+async function* timed(): Generator<Int> {
+  Console.info("timed:start")
+  await Timer.sleep(25)
+  Console.info("timed:awake-1")
+  yield 1
+  await Timer.sleep(25)
+  Console.info("timed:awake-2")
+  yield 2
+}
+
+async function* eager(): Generator<Int> {
+  Console.info("eager:start")
+  await Promise.resolve(0)
+  Console.info("eager:tick-1")
+  yield 10
+  await Promise.resolve(0)
+  Console.info("eager:tick-2")
+  yield 20
+}
+
+async function consume(name: String, source: Generator<Int>): Promise<void> {
+  for await (const value of source) {
+    Console.info(name + ":got:" + value.toString())
+  }
+}
+
+async function main(): Promise<void> {
+  const g = queued()
+  const p1 = g.next()
+  const p2 = g.next()
+  const p3 = g.next()
+  const all = await Promise.all([p1, p2, p3])
+  let summary: String = ""
+  for (const step of all) {
+    summary = summary + describe(step) + ","
+  }
+  Console.info("all=" + summary)
+  Console.info("p4=" + describe(await g.next()))
+
+  const timedWorker = consume("timed", timed())
+  const eagerWorker = consume("eager", eager())
+  await eagerWorker
+  await timedWorker
+  Console.info("interleaved-done")
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "async-generator-fifo-interleave");
+    assert_eq!(
+        stdout,
+        "queued:start\n\
+         queued:after-await\n\
+         queued:after-yield-1\n\
+         queued:after-yield-2\n\
+         all=yield:1,yield:2,yield:3,\n\
+         queued:end\n\
+         p4=done\n\
+         timed:start\n\
+         eager:start\n\
+         eager:tick-1\n\
+         eager:got:10\n\
+         eager:tick-2\n\
+         eager:got:20\n\
+         timed:awake-1\n\
+         timed:got:1\n\
+         timed:awake-2\n\
+         timed:got:2\n\
+         interleaved-done\n"
+    );
+}
+
+#[test]
+fn async_generator_dispose_cleanup_and_delegation_parity() {
+    // Early `for await` exit, explicit `dispose()` on suspended/idle/awaiting
+    // generators, and `yield*` delegation all await their async cleanup.  The
+    // idle generator is disposed before its body starts, so it never logs.
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Generator, IteratorResult } from "std/collections"
+import { type Disposable } from "std/types"
+
+function describe(step: IteratorResult<Int, void>): String {
+  return match (step) {
+    IteratorResult.Yield(v) => "yield:" + v.toString(),
+    IteratorResult.Done(_) => "done"
+  }
+}
+
+function describeAny<T>(step: IteratorResult<Int, T>): String {
+  return match (step) {
+    IteratorResult.Yield(v) => "yield:" + v.toString(),
+    IteratorResult.Done(_) => "done"
+  }
+}
+
+function describeReturn(step: IteratorResult<Int, Int>): String {
+  return match (step) {
+    IteratorResult.Yield(v) => "yield:" + v.toString(),
+    IteratorResult.Done(v) => "done:" + v.toString()
+  }
+}
+
+class Gate implements Disposable<Promise<void>> {
+  public label: String
+  constructor(label: String) { this.label = label }
+  dispose(): Promise<void> {
+    Console.info("gate-start:" + this.label)
+    const finish: Promise.Handler<Int, void> = (_v: Int): void => {
+      Console.info("gate-end:" + this.label)
+    }
+    return Promise.resolve(1).then(finish)
+  }
+}
+
+async function* guarded(label: String): Generator<Int> {
+  await using gate = new Gate(label)
+  try {
+    Console.info(label + ":start")
+    yield 1
+    yield 2
+    Console.info(label + ":end")
+  } finally {
+    Console.info(label + ":finally-start")
+    await Promise.resolve(0)
+    Console.info(label + ":finally-end")
+  }
+}
+
+async function* slow(): Generator<Int> {
+  Console.info("slow:start")
+  await Promise.resolve(0)
+  Console.info("slow:after-await")
+  try {
+    yield 5
+  } finally {
+    Console.info("slow:finally")
+    await Promise.resolve(0)
+    Console.info("slow:finally-end")
+  }
+}
+
+async function* child(): Generator<Int, Int> {
+  try {
+    Console.info("child:start")
+    yield 10
+    yield 20
+    return 7
+  } finally {
+    Console.info("child:finally")
+    await Promise.resolve(0)
+    Console.info("child:finally-end")
+  }
+}
+
+async function* outer(): Generator<Int, Int> {
+  const r = yield* child()
+  Console.info("outer:delegated=" + r.toString())
+  return r + 1
+}
+
+async function main(): Promise<void> {
+  for await (const x of guarded("break")) {
+    Console.info("break:got:" + x.toString())
+    break
+  }
+  Console.info("break:after-loop")
+
+  const d = guarded("dispose")
+  Console.info("dispose:first=" + describe(await d.next()))
+  await d.dispose()
+  Console.info("dispose:after=" + describe(await d.next()))
+
+  const h = guarded("queued-dispose")
+  const q1 = h.next()
+  const qd = h.dispose()
+  Console.info("queued-dispose:first=" + describe(await q1))
+  await qd
+  Console.info("queued-dispose:after=" + describe(await h.next()))
+
+  const idle = guarded("idle")
+  await idle.dispose()
+  Console.info("idle:after=" + describe(await idle.next()))
+
+  const s = slow()
+  const sp = s.next()
+  const sd = s.dispose()
+  Console.info("slow:first=" + describe(await sp))
+  await sd
+  Console.info("slow:after=" + describe(await s.next()))
+
+  const o = outer()
+  Console.info("delegate:1=" + describeReturn(await o.next()))
+  Console.info("delegate:2=" + describeReturn(await o.next()))
+  const done = await o.next()
+  Console.info("delegate:3=" + describeReturn(done))
+
+  const oe = outer()
+  Console.info("delegate-early:1=" + describeReturn(await oe.next()))
+  await oe.dispose()
+  Console.info("delegate-early:after=" + describeAny(await oe.next()))
+
+  Console.info("done")
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "async-generator-dispose");
+    assert_eq!(
+        stdout,
+        "break:start\n\
+         break:got:1\n\
+         break:finally-start\n\
+         break:finally-end\n\
+         gate-start:break\n\
+         gate-end:break\n\
+         break:after-loop\n\
+         dispose:start\n\
+         dispose:first=yield:1\n\
+         dispose:finally-start\n\
+         dispose:finally-end\n\
+         gate-start:dispose\n\
+         gate-end:dispose\n\
+         dispose:after=done\n\
+         queued-dispose:start\n\
+         queued-dispose:finally-start\n\
+         queued-dispose:first=yield:1\n\
+         queued-dispose:finally-end\n\
+         gate-start:queued-dispose\n\
+         gate-end:queued-dispose\n\
+         queued-dispose:after=done\n\
+         idle:after=done\n\
+         slow:start\n\
+         slow:after-await\n\
+         slow:finally\n\
+         slow:first=yield:5\n\
+         slow:finally-end\n\
+         slow:after=done\n\
+         child:start\n\
+         delegate:1=yield:10\n\
+         delegate:2=yield:20\n\
+         child:finally\n\
+         child:finally-end\n\
+         outer:delegated=7\n\
+         delegate:3=done:8\n\
+         child:start\n\
+         delegate-early:1=yield:10\n\
+         child:finally\n\
+         child:finally-end\n\
+         delegate-early:after=done\n\
+         done\n"
+    );
+}
+
+#[test]
+fn async_generator_error_queue_and_catch_parity() {
+    // A rejected `await` rejects only the request that drove it and leaves
+    // every queued request observing terminal completion; a surrounding
+    // `try/catch` inside the generator can recover and keep yielding.
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+import { Promise } from "std/async"
+import { Generator, IteratorResult } from "std/collections"
+
+function describe(step: IteratorResult<Int, void>): String {
+  return match (step) {
+    IteratorResult.Yield(v) => "yield:" + v.toString(),
+    IteratorResult.Done(_) => "done"
+  }
+}
+
+async function* bad(): Generator<Int> {
+  yield 1
+  await Promise.resolve(0)
+  await Promise.reject<Int, Error>(Error("boom"))
+  yield 99
+}
+
+async function* catcher(): Generator<Int> {
+  try {
+    Console.info("catcher:before")
+    await Promise.reject<Int, Error>(Error("caught-boom"))
+    yield 0
+  } catch (e) {
+    Console.info("catcher:caught=" + e.message)
+    yield 9
+  } finally {
+    Console.info("catcher:finally")
+  }
+  await Promise.resolve(0)
+  yield 11
+}
+
+async function main(): Promise<void> {
+  const g = bad()
+  const p1 = g.next()
+  const p2 = g.next()
+  const p3 = g.next()
+  Console.info("p1=" + describe(await p1))
+  try {
+    Console.info("p2=" + describe(await p2))
+  } catch (e) {
+    Console.info("p2-error=" + e.message)
+  }
+  Console.info("p3=" + describe(await p3))
+  Console.info("p4=" + describe(await g.next()))
+  await g.dispose()
+  Console.info("disposed")
+
+  const c = catcher()
+  const c1 = c.next()
+  const c2 = c.next()
+  Console.info("c1=" + describe(await c1))
+  Console.info("c2=" + describe(await c2))
+  Console.info("c3=" + describe(await c.next()))
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "async-generator-error-queue");
+    assert_eq!(
+        stdout,
+        "p1=yield:1\n\
+         p2-error=boom\n\
+         p3=done\n\
+         p4=done\n\
+         disposed\n\
+         catcher:before\n\
+         catcher:caught=caught-boom\n\
+         catcher:finally\n\
+         c1=yield:9\n\
+         c2=yield:11\n\
+         c3=done\n"
+    );
+}
+
+#[test]
+fn async_generator_slot_and_queue_gc_pressure_parity() {
+    // The generator holds arrays, strings and queued promises across `await`
+    // and `yield` while the main task allocates thousands of objects, forcing
+    // natural collections before the generator resumes.
+    let source = r#"
+import { Console } from "std/process"
+import { Promise, Timer } from "std/async"
+import { Generator, IteratorResult } from "std/collections"
+
+function describe(step: IteratorResult<Int, Int>): String {
+  return match (step) {
+    IteratorResult.Yield(v) => "yield:" + v.toString(),
+    IteratorResult.Done(v) => "done:" + v.toString()
+  }
+}
+
+async function* staged(seed: Int): Generator<Int, Int> {
+  const values: Int[] = [seed, seed + 1, seed + 2]
+  const label: String = "held-" + seed.toString()
+  yield values[0]
+  await Timer.sleep(5)
+  yield values[1] + label.length
+  await Promise.resolve(0)
+  yield values[2]
+  return label.length
+}
+
+function churn(rounds: Int): Int {
+  let total: Int = 0
+  let text: String = ""
+  for (let i = 0; i < rounds; i = i + 1) {
+    const bucket: Int[] = [i, i + 1, i + 2]
+    total = total + bucket[1]
+    if (i % 100 == 0) {
+      text = text + "x"
+    }
+  }
+  return total + text.length
+}
+
+async function main(): Promise<void> {
+  const g = staged(10)
+  const p1 = g.next()
+  const p2 = g.next()
+  const p3 = g.next()
+  const p4 = g.next()
+  Console.info("churn=" + churn(4000).toString())
+  Console.info(describe(await p1))
+  Console.info(describe(await p2))
+  Console.info(describe(await p3))
+  Console.info(describe(await p4))
+
+  const h = staged(100)
+  const h1 = h.next()
+  Console.info(describe(await h1))
+  Console.info("churn2=" + churn(4000).toString())
+  Console.info(describe(await h.next()))
+  Console.info(describe(await h.next()))
+  Console.info(describe(await h.next()))
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "async-generator-gc-pressure");
+    assert_eq!(
+        stdout,
+        "churn=8002040\n\
+         yield:10\n\
+         yield:18\n\
+         yield:12\n\
+         done:7\n\
+         yield:100\n\
+         churn2=8002040\n\
+         yield:109\n\
+         yield:102\n\
+         done:8\n"
+    );
+}
+
+#[test]
 fn json_value_parse_stringify_contract_parity() {
     let source = r#"
 import { Console } from "std/process"

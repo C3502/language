@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tsp_ir::{BackendPlan, ClassId, CoreProgram, EnumId, FuncId, GlobalId, LocalId};
+use tsp_ir::{BackendPlan, ClassId, CoreFunction, CoreProgram, EnumId, FuncId, GlobalId, LocalId};
 use tsp_sema::SemanticModel;
 use tsp_sema::SymbolId;
 
@@ -48,6 +48,7 @@ pub(crate) struct JsEmitter<'a> {
     pub(crate) plan: BackendPlan,
     pub(crate) scopes: Vec<stmt::LocalScope>,
     pub(crate) assigned_locals: HashSet<LocalId>,
+    pub(crate) current_async_generator: bool,
 }
 
 impl<'a> JsEmitter<'a> {
@@ -99,6 +100,7 @@ impl<'a> JsEmitter<'a> {
             plan,
             scopes,
             assigned_locals: HashSet::new(),
+            current_async_generator: false,
         }
     }
 
@@ -221,6 +223,15 @@ impl<'a> JsEmitter<'a> {
             temps.join(", "),
             rendered
         )
+    }
+
+    pub(crate) fn capture_function_body(&mut self, function: &CoreFunction) -> String {
+        let previous = self.current_async_generator;
+        self.current_async_generator = function.is_async && function.is_generator;
+        let body =
+            self.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
+        self.current_async_generator = previous;
+        body
     }
 
     pub(crate) fn class_name(&self, id: ClassId) -> String {
