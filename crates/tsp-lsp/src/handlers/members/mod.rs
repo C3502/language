@@ -17,8 +17,9 @@ use tsp_sema::ty::{CallableParam, Type, TypeId};
 use tsp_sema::{ModuleId, SemanticModel, SymbolId, SymbolKind};
 use tsp_syntax::ast::{Expr, ExprKind, QualifiedName};
 
-use crate::handlers::ast_index::{DeclEntry, ModuleIndex, ModuleIndexCache};
+use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, ModuleIndexCache};
 use crate::handlers::format;
+use crate::handlers::jsdoc;
 use entry::{overload_total, select_overload_entry};
 
 pub(crate) use entry::entry_signature;
@@ -26,10 +27,127 @@ pub(crate) use target::resolve_symbol_target;
 pub use target::{resolve_member_target, ResolvedMemberTarget};
 
 /// Semantic completion detail shared by member completions and signature help.
-pub(crate) fn member_detail(model: &SemanticModel, item: &tsp_sema::MemberSummary) -> String {
-    if item.kind != tsp_sema::MemberKind::EnumMember {
-        return model.display_type(item.ty);
+pub(crate) fn member_detail(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    item: &tsp_sema::MemberSummary,
+) -> String {
+    if item.kind == tsp_sema::MemberKind::EnumMember {
+        return enum_member_detail(model, item);
     }
+    member_completion_fields(model, cache, item).0
+}
+
+/// Returns the detail line and optional Markdown JSDoc for one member
+/// completion item.
+pub(crate) fn member_completion_fields(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    item: &tsp_sema::MemberSummary,
+) -> (String, Option<String>) {
+    if item.kind == tsp_sema::MemberKind::EnumMember {
+        let documentation = resolve_symbol_cached(model, cache, item.symbol, None)
+            .as_ref()
+            .and_then(|target| declaration_documentation(model, target))
+            .or_else(|| declaration_span_documentation(model, cache, item));
+        return (enum_member_detail(model, item), documentation);
+    }
+    let resolved = resolve_symbol_cached(model, cache, item.symbol, None);
+    let documentation = resolved
+        .as_ref()
+        .and_then(|target| declaration_documentation(model, target))
+        .or_else(|| declaration_span_documentation(model, cache, item));
+    let detail = member_completion_detail(model, cache, item, resolved.as_ref());
+    (detail, documentation)
+}
+
+fn member_completion_detail(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    item: &tsp_sema::MemberSummary,
+    resolved: Option<&ResolvedDecl>,
+) -> String {
+    let Some(target) = resolved else {
+        return model.display_type(item.ty);
+    };
+    if is_nominal_member_symbol(model, cache, item.symbol) {
+        if item.kind == tsp_sema::MemberKind::Method || item.is_method {
+            return method_completion_detail(model, cache, item)
+                .unwrap_or_else(|| model.display_type(item.ty));
+        }
+        if item.ty != TypeId::UNKNOWN {
+            return model.display_type(item.ty);
+        }
+    }
+    target.signature.clone()
+}
+
+fn method_completion_detail(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    item: &tsp_sema::MemberSummary,
+) -> Option<String> {
+    let info = model.symbols().symbol(item.symbol);
+    let module = model.modules().module(info.module);
+    let source = model.sources().try_get(module.source_id)?.text();
+    let index = cache.get(module.source_id, &module.ast);
+    let base = index.decl_by_span(info.decl_span)?;
+    let entry = select_overload_entry(&index, base, None);
+    let mut signature = entry::completion_method_signature(model, entry, item.is_static, source)?;
+    signature.push_str(&format::overload_suffix(overload_total(&index, entry)));
+    Some(signature)
+}
+
+/// Whether `symbol` is a member declared directly on a class or interface
+/// (as opposed to a top-level declaration exported by a merged namespace).
+pub(crate) fn is_nominal_member_symbol(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    symbol: SymbolId,
+) -> bool {
+    let info = model.symbols().symbol(symbol);
+    let module = model.modules().module(info.module);
+    let index = cache.get(module.source_id, &module.ast);
+    index.decl_by_span(info.decl_span).is_some_and(|entry| {
+        matches!(
+            entry.kind,
+            DeclKind::ClassMember { .. } | DeclKind::InterfaceMember { .. }
+        )
+    })
+}
+
+fn declaration_span_documentation(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    item: &tsp_sema::MemberSummary,
+) -> Option<String> {
+    // `declaration_span` points at the declared name.  Look up its full
+    // declaration in the syntax index so JSDoc extraction starts before
+    // modifiers/annotations instead of at the name token.
+    let info = model.symbols().symbol(item.symbol);
+    let module = model.modules().module(info.module);
+    let index = cache.get(module.source_id, &module.ast);
+    let source_id = item.declaration_span.source;
+    let decl_start = index
+        .decl_by_span(item.declaration_span)
+        .filter(|entry| entry.full_span.source == source_id)
+        .map_or(item.declaration_span.start, |entry| entry.full_span.start);
+    let source = model.sources().try_get(source_id)?;
+    documentation_markdown(source.text(), decl_start)
+}
+
+fn declaration_documentation(model: &SemanticModel, target: &ResolvedDecl) -> Option<String> {
+    let source = model.sources().try_get(target.source_id)?;
+    documentation_markdown(source.text(), target.full_span.start)
+}
+
+fn documentation_markdown(text: &str, decl_start: u32) -> Option<String> {
+    let doc = jsdoc::extract(text, decl_start)?;
+    let markdown = doc.to_markdown();
+    (!markdown.is_empty()).then_some(markdown)
+}
+
+fn enum_member_detail(model: &SemanticModel, item: &tsp_sema::MemberSummary) -> String {
     let owner = &model.symbols().symbol(item.owner).name;
     let mut detail = format!("(enum member) {owner}.{}", item.name);
     if !item.params.is_empty() {

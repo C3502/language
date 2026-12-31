@@ -593,11 +593,8 @@ fn build_native_emits_c_binaries_with_overwrite_protection_and_flags() {
     let emit_stdout = tsp(&["build", as_str(&source), "--target", "native", "--emit-c"]);
     assert_success(&emit_stdout, "native --emit-c stdout");
     let emitted = text(&emit_stdout.stdout);
-    assert!(
-        emitted.contains("int main(int argc, char **argv)"),
-        "{emitted}"
-    );
-    assert!(emitted.contains("tsp_console_info"), "{emitted}");
+    assert!(emitted.contains("int main("), "{emitted}");
+    assert!(emitted.contains("\"hello from tsp\""), "{emitted}");
 
     let c_path = dir.path().join("hello.c");
     let emit_file = tsp(&[
@@ -611,8 +608,8 @@ fn build_native_emits_c_binaries_with_overwrite_protection_and_flags() {
     ]);
     assert_success(&emit_file, "native --emit-c file");
     let c_source = fs::read_to_string(&c_path).expect("read emitted C");
-    assert!(c_source.contains("int main(int argc, char **argv)"));
-    assert!(c_source.contains("tsp_console_info"));
+    assert!(c_source.contains("int main("));
+    assert!(c_source.contains("\"hello from tsp\""));
 
     let binary = dir
         .path()

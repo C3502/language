@@ -80,6 +80,8 @@ pub struct TypeLowerer<'a> {
     pub(crate) active: Vec<(SymbolId, Vec<TypeId>)>,
     pub(crate) depth: u32,
     pub(crate) pending_return: Option<TypeId>,
+    /// Whether lowering writes `(span, type)` provenance into `world.type_nodes`.
+    record_type_nodes: bool,
 }
 impl<'a> TypeLowerer<'a> {
     pub fn new(analysis: &'a NameAnalysis, world: &'a mut TypeWorld) -> Self {
@@ -90,7 +92,14 @@ impl<'a> TypeLowerer<'a> {
             active: Vec::new(),
             depth: 0,
             pending_return: None,
+            record_type_nodes: true,
         }
+    }
+    /// Keeps speculative lowering from adding type-node provenance to the
+    /// snapshot.
+    pub(crate) fn without_type_node_recording(mut self) -> Self {
+        self.record_type_nodes = false;
+        self
     }
     pub(crate) fn decl_ref(&self, symbol: SymbolId) -> Option<DeclRef<'a>> {
         let info = self.analysis.symbols.symbol(symbol);
@@ -152,7 +161,9 @@ impl<'a> TypeLowerer<'a> {
         self.depth += 1;
         let result = self.lower_inner(ty, env);
         self.depth -= 1;
-        self.world.type_nodes.entry(ty.span).or_insert(result);
+        if self.record_type_nodes {
+            self.world.type_nodes.entry(ty.span).or_insert(result);
+        }
         result
     }
     /// Lowers a class `extends` reference that has no enclosing [`TypeNode`].
@@ -162,10 +173,12 @@ impl<'a> TypeLowerer<'a> {
         env: &TypeEnv,
     ) -> TypeId {
         let result = self.lower_reference_inner(reference, None, env);
-        self.world
-            .type_nodes
-            .entry(reference.span)
-            .or_insert(result);
+        if self.record_type_nodes {
+            self.world
+                .type_nodes
+                .entry(reference.span)
+                .or_insert(result);
+        }
         result
     }
     pub(super) fn lower_inner(&mut self, ty: &TypeNode, env: &TypeEnv) -> TypeId {

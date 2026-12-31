@@ -601,7 +601,7 @@ p.";
         .find(|item| item["label"] == "distance")
         .expect("distance item");
     assert_eq!(distance["kind"], 2);
-    assert_eq!(distance["detail"], "() => Int");
+    assert_eq!(distance["detail"], "distance(): Int");
     let x = items
         .iter()
         .find(|item| item["label"] == "x")
@@ -1593,12 +1593,7 @@ let combined = combine(1, 2);
         int_hover.contains("Primitive 64-bit signed integer (`i64`)."),
         "{int_hover}"
     );
-    assert!(
-        int_hover.contains(
-            "*@see* — https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-numbers-and-dates"
-        ),
-        "{int_hover}"
-    );
+    assert!(!int_hover.contains("tc39.es"), "{int_hover}");
 
     let parse_hover = assert_hover_signature(
         &mut server,

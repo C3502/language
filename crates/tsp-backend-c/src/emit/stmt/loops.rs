@@ -32,7 +32,7 @@ impl CEmitter<'_> {
                 let temp = this.alloc_temp();
                 this.emit_expr(cond_expr, temp);
                 this.line(&format!(
-                    "if (!tsp_truthy(slots[{temp}])) {{ goto {break_label}; }}"
+                    "if (!tsp_truthy_inline(slots[{temp}])) {{ goto {break_label}; }}"
                 ));
             }),
             None => String::new(),

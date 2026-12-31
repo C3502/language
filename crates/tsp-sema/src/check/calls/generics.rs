@@ -288,7 +288,8 @@ impl<'a> TypeChecker<'a> {
         }
         let mut erased = self.erase_unbound_generics(raw, generic_symbols, subst);
         if let Some(param_ref) = param_ref {
-            if self.param_is_optional(candidate, param_ref) {
+            if self.param_is_optional(candidate, param_ref) && is_contextual_non_nullish_expr(expr)
+            {
                 erased = self.strip_nullish(erased);
             }
         }
@@ -346,6 +347,22 @@ fn is_nullish_literal(expr: &Expr) -> bool {
             matches!(literal.kind, LiteralKind::Null | LiteralKind::Undefined)
         }
         ExprKind::Paren(inner) => is_nullish_literal(inner),
+        _ => false,
+    }
+}
+
+/// Whether `expr` is a contextual literal or closure that cannot itself hold
+/// `undefined` and benefits from stripping `undefined` from an optional
+/// parameter's expected type. General expressions (such as forwarding an
+/// optional parameter of type `T | undefined`) must keep `undefined` in the
+/// expected type so assignability succeeds.
+fn is_contextual_non_nullish_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(literal) => {
+            !matches!(literal.kind, LiteralKind::Null | LiteralKind::Undefined)
+        }
+        ExprKind::Array(_) | ExprKind::ArrowFunction(_) | ExprKind::GeneratorFunction(_) => true,
+        ExprKind::Paren(inner) => is_contextual_non_nullish_expr(inner),
         _ => false,
     }
 }

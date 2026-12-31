@@ -18,6 +18,24 @@ pub fn method_signature(
     format!("(method) {owner}.{name}{type_params}{params}{ret}")
 }
 
+/// Formats a class/interface method for completion details, without the
+/// hover-only `(method) Owner.` prefix and with an explicit `static` marker
+/// for static members.
+pub fn completion_method_signature(
+    name: &str,
+    type_params: &[TypeParameter],
+    params: &[Parameter],
+    return_display: ReturnDisplay<'_>,
+    is_static: bool,
+    source: &str,
+) -> String {
+    let type_params = type_params_text(type_params, source);
+    let params = params_text(params, source);
+    let ret = return_text(return_display, source);
+    let static_prefix = if is_static { "static " } else { "" };
+    format!("{static_prefix}{name}{type_params}{params}{ret}")
+}
+
 /// Formats a property (field, getter, or setter) signature.
 pub fn property_signature(
     owner: &str,

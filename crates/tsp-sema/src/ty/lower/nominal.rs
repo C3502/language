@@ -214,7 +214,7 @@ impl<'a> TypeLowerer<'a> {
         }
         Some(env)
     }
-    fn expand_alias(&mut self, symbol: SymbolId, args: &[TypeId], span: Span) -> TypeId {
+    pub(crate) fn expand_alias(&mut self, symbol: SymbolId, args: &[TypeId], span: Span) -> TypeId {
         let key = (symbol, args.to_vec());
         if let Some(&cached) = self.world.alias_cache.get(&key) {
             return cached;

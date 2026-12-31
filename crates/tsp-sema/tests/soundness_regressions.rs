@@ -345,3 +345,26 @@ function bad(value: [...Array<Int>, String]): Int {
         "E3055"
     ));
 }
+
+#[test]
+fn optional_parameters_forward_to_optional_callees() {
+    assert_clean(
+        r#"
+export function main() {
+  type A = typeof Int.parse
+  const a: A = (text: String, radix?: Int) => {
+    return Int.parse(text, radix)
+  }
+  const _ = a("10")
+}
+"#,
+    );
+    assert!(has_code(
+        r#"
+export function main() {
+  const _ = Int.parse("10", "bad")
+}
+"#,
+        "E3055"
+    ));
+}

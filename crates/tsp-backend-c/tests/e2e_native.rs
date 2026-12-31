@@ -5,7 +5,7 @@
 //! and executed as a real native binary.
 
 mod common;
-use common::compile_model_to_c;
+use common::{compile_model_to_c, compile_model_to_runtime_c};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tsp_backend_c::{compile_c_to_binary, NativeOptions};
+use tsp_backend_c::{compile_c_to_binary, compile_model_to_binary, NativeOptions};
 use tsp_diagnostics::render_all;
 use tsp_sema::SemanticModel;
 
@@ -95,6 +95,24 @@ fn compile_source(source: &str, label: &str) -> (TempDir, PathBuf) {
     (dir, binary)
 }
 
+fn compile_direct_source(source: &str, label: &str, options: NativeOptions) -> (TempDir, PathBuf) {
+    let dir = TempDir::new(label);
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    if model.has_errors() {
+        let diagnostics = model.diagnostics();
+        panic!(
+            "semantic errors:\n{}",
+            render_all(&diagnostics, model.sources())
+        );
+    }
+    let binary = dir
+        .path
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    compile_model_to_binary(&model, &binary, &options)
+        .unwrap_or_else(|error| panic!("native compilation failed for {label}: {error}"));
+    (dir, binary)
+}
+
 fn run_source(source: &str, label: &str) -> RunOutput {
     let (_dir, binary) = compile_source(source, label);
     let output = Command::new(&binary)
@@ -148,6 +166,457 @@ fn assert_success(output: &RunOutput) {
         output.stdout,
         output.stderr
     );
+}
+
+#[test]
+fn standalone_hello_world_is_tiny_and_self_contained() {
+    let source = r#"
+import { Console } from "std/process"
+
+Console.info("hello from @local/examples")
+"#;
+    let (_dir, binary) = compile_direct_source(
+        source,
+        "standalone-hello",
+        NativeOptions {
+            opt_level: 3,
+            sanitize: false,
+            interrupt: None,
+        },
+    );
+    let output = capture(
+        Command::new(&binary)
+            .output()
+            .expect("execute standalone Hello World"),
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "hello from @local/examples\n");
+    assert_eq!(output.stderr, "");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let size = fs::metadata(&binary)
+            .expect("read standalone binary size")
+            .len();
+        assert!(size < 150 * 1024, "standalone Hello World was {size} bytes");
+    }
+}
+
+#[test]
+fn standalone_numeric_recursion_and_loops_match_native_semantics() {
+    let source = r#"
+import { Console } from "std/process"
+
+function fib(n: Int): Int {
+  if (n < 2) {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function remainder(left: Int, right: Int): Int {
+  return left % right
+}
+
+function main(): void {
+  let sum: Int = 0
+  let index: Int = 0
+  while (index < 10) {
+    sum = sum + index
+    index = index + 1
+  }
+  let oddSum: Int = 0
+  for (let cursor: Int = 0; cursor < 10; cursor++) {
+    if ((cursor % 2) == 0) {
+      continue
+    }
+    oddSum = oddSum + cursor
+  }
+  const minimum: Int = -9223372036854775807 - 1
+  const remainderValue: Int = remainder(minimum, -1)
+  Console.info(fib(30).toString())
+  Console.info(sum.toString())
+  Console.info(oddSum.toString())
+  Console.info((fib(30) + sum).toString())
+  Console.info(remainderValue.toString())
+}
+
+main()
+"#;
+    let (_dir, binary) = compile_direct_source(
+        source,
+        "standalone-numeric",
+        NativeOptions {
+            opt_level: 3,
+            sanitize: false,
+            interrupt: None,
+        },
+    );
+    let output = capture(
+        Command::new(binary)
+            .output()
+            .expect("execute standalone numeric program"),
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "832040\n45\n25\n832085\n0\n");
+    assert_eq!(output.stderr, "");
+}
+
+#[test]
+fn standalone_integer_traps_match_the_runtime_contract() {
+    fn assert_trap(source: &str, label: &str, message: &str) {
+        let (_dir, binary) = compile_direct_source(
+            source,
+            label,
+            NativeOptions {
+                opt_level: 3,
+                sanitize: false,
+                interrupt: None,
+            },
+        );
+        let output = capture(
+            Command::new(binary)
+                .output()
+                .expect("execute standalone trap program"),
+        );
+        assert_eq!(output.code, Some(1), "unexpected exit status for {label}");
+        assert_eq!(output.stdout, "");
+        assert_eq!(output.stderr, format!("Trap: {message}\n"));
+    }
+
+    assert_trap(
+        r#"
+function add(left: Int, right: Int): Int {
+  return left + right
+}
+add(9223372036854775807, 1)
+"#,
+        "standalone-overflow",
+        "integer overflow in addition",
+    );
+    assert_trap(
+        r#"
+function divide(left: Int, right: Int): Int {
+  return left / right
+}
+divide(1, 0)
+"#,
+        "standalone-division",
+        "division by zero",
+    );
+    assert_trap(
+        r#"
+function divide(left: Int, right: Int): Int {
+  return left / right
+}
+const minimum: Int = -9223372036854775807 - 1
+divide(minimum, -1)
+"#,
+        "standalone-division-overflow",
+        "integer overflow in division",
+    );
+    assert_trap(
+        r#"
+function shift(left: Int, right: Int): Int {
+  return left << right
+}
+shift(1, 64)
+"#,
+        "standalone-shift",
+        "shift count out of range",
+    );
+    assert_trap(
+        r#"
+function negate(value: Int): Int {
+  return -value
+}
+const minimum: Int = -9223372036854775807 - 1
+negate(minimum)
+"#,
+        "standalone-negation",
+        "integer overflow in negation",
+    );
+}
+
+#[test]
+fn standalone_pod_class_uses_native_structs_and_methods() {
+    let source = r#"
+import { Console } from "std/process"
+
+class Vec2 {
+  public x: Float
+  public y: Float
+
+  constructor(x: Float, y: Float) {
+    this.x = x
+    this.y = y
+  }
+
+  dot(other: Vec2): Float {
+    return this.x * other.x + this.y * other.y
+  }
+}
+
+const a = Vec2(1.0, 2.0)
+const b = Vec2(3.0, 4.0)
+Console.info(a.dot(b).toString())
+"#;
+    let (_dir, binary) = compile_direct_source(
+        source,
+        "standalone-pod-class",
+        NativeOptions {
+            opt_level: 3,
+            sanitize: false,
+            interrupt: None,
+        },
+    );
+    let output = capture(
+        Command::new(&binary)
+            .output()
+            .expect("execute standalone POD class program"),
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "11\n");
+    assert_eq!(output.stderr, "");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let size = fs::metadata(&binary)
+            .expect("read standalone POD class binary size")
+            .len();
+        assert!(
+            size < 150 * 1024,
+            "standalone POD class binary was {size} bytes"
+        );
+    }
+}
+
+#[test]
+fn standalone_monomorphic_int_array_supports_growth_and_bounds_traps() {
+    let source = r#"
+import { Array } from "std/collections"
+import { Console } from "std/process"
+
+function main(): void {
+  let values: Array<Int> = []
+  let i: Int = 0
+  while (i < 10) {
+    values.push(i * i)
+    i = i + 1
+  }
+  let sum: Int = 0
+  for (let j: Int = 0; j < values.length; j++) {
+    sum = sum + values[j]
+  }
+  values[0] = 100
+  Console.info(sum.toString())
+  Console.info(values.length.toString())
+  Console.info(values[0].toString())
+  values.pop()
+  Console.info(values.length.toString())
+}
+
+main()
+"#;
+    let options = NativeOptions {
+        opt_level: 3,
+        sanitize: false,
+        interrupt: None,
+    };
+    let (_dir, binary) = compile_direct_source(source, "standalone-int-array", options);
+    let output = capture(
+        Command::new(&binary)
+            .output()
+            .expect("execute standalone Array<Int> program"),
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "285\n10\n100\n9\n");
+    assert_eq!(output.stderr, "");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let size = fs::metadata(&binary)
+            .expect("read standalone Array<Int> binary size")
+            .len();
+        assert!(
+            size < 150 * 1024,
+            "standalone Array<Int> binary was {size} bytes"
+        );
+    }
+
+    fn assert_bounds_trap(source: &str, label: &str) {
+        let (_dir, binary) = compile_direct_source(
+            source,
+            label,
+            NativeOptions {
+                opt_level: 3,
+                sanitize: false,
+                interrupt: None,
+            },
+        );
+        let output = capture(
+            Command::new(binary)
+                .output()
+                .expect("execute standalone array bounds trap"),
+        );
+        assert_eq!(output.code, Some(1));
+        assert_eq!(output.stdout, "");
+        assert_eq!(output.stderr, "Trap: array index out of bounds\n");
+    }
+
+    assert_bounds_trap(
+        r#"
+import { Array } from "std/collections"
+
+function main(): void {
+  const values: Array<Int> = [1, 2]
+  const index: Int = values.length
+  values[index]
+}
+
+main()
+"#,
+        "standalone-array-high-bounds",
+    );
+    assert_bounds_trap(
+        r#"
+import { Array } from "std/collections"
+
+function main(): void {
+  const values: Array<Int> = [1, 2]
+  values[-1]
+}
+
+main()
+"#,
+        "standalone-array-negative-bounds",
+    );
+}
+
+#[test]
+fn runtime_map_program_uses_native_fast_path_for_recursive_scalar_work() {
+    let source = r#"
+import { Map } from "std/collections"
+import { Console } from "std/process"
+
+function fib(n: Int): Int {
+  if (n < 2) {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function main(): void {
+  const values: Map<Int, Int> = new Map<Int, Int>()
+  values.set(30, fib(30))
+  const result: Int = values.get(30) ?? -1
+  Console.info(result.toString())
+}
+
+main()
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    assert!(
+        !model.has_errors(),
+        "semantic errors:\n{}",
+        render_all(&model.diagnostics(), model.sources())
+    );
+    let emitted = compile_model_to_runtime_c(&model);
+    assert!(!emitted.diagnostics.has_errors());
+    let fast_start = emitted
+        .code
+        .rfind("static int64_t tsp_fast_fn_")
+        .expect("scalar function should emit a native fast implementation");
+    let fast_end = fast_start
+        + emitted.code[fast_start..]
+            .find("\n}\n")
+            .expect("fast function should have a complete body")
+        + 3;
+    let fast_body = &emitted.code[fast_start..fast_end];
+    assert!(fast_body.contains("tsp_fast_fn_"));
+    assert!(fast_body.contains("tsp_fast_iadd("));
+    assert!(!fast_body.contains("TspValue"));
+    assert!(!fast_body.contains("TspRootFrame"));
+    assert!(emitted.code.contains("TspValue tsp_fn_"));
+
+    let (_dir, binary) = compile_direct_source(
+        source,
+        "runtime-map-fast-fib",
+        NativeOptions {
+            opt_level: 3,
+            sanitize: false,
+            interrupt: None,
+        },
+    );
+    let output = capture(
+        Command::new(&binary)
+            .output()
+            .expect("execute runtime Map + fast fib program"),
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "832040\n");
+    assert_eq!(output.stderr, "");
+}
+
+#[test]
+fn runtime_programs_use_inline_primitive_operators() {
+    let source = r#"
+import { Addition } from "std/operator"
+import { Array } from "std/collections"
+import { Console } from "std/process"
+
+class Vec2 implements Addition<Vec2, Vec2> {
+  public x: Int
+  public y: Int
+
+  constructor(x: Int, y: Int) {
+    this.x = x
+    this.y = y
+  }
+
+  add(other: Vec2): Vec2 {
+    return Vec2(this.x + other.x, this.y + other.y)
+  }
+}
+
+function main(): void {
+  const values: Array<Int> = [1, 2, 3]
+  const sum = Vec2(values[0] + values[1], values[2]) + Vec2(4, 5)
+  Console.info((sum.x + sum.y).toString())
+}
+
+main()
+"#;
+    let model = SemanticModel::analyze_file("main.tsp", source);
+    assert!(
+        !model.has_errors(),
+        "semantic errors:\n{}",
+        render_all(&model.diagnostics(), model.sources())
+    );
+    let emitted = compile_model_to_runtime_c(&model);
+    assert!(!emitted.diagnostics.has_errors());
+    assert!(emitted.code.contains("tsp_iadd_inline"));
+    assert!(emitted.code.contains("tsp_index_get"));
+
+    let dir = TempDir::new("runtime-inline");
+    let binary = dir
+        .path
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    compile_model_to_binary(
+        &model,
+        &binary,
+        &NativeOptions {
+            opt_level: 3,
+            sanitize: false,
+            interrupt: None,
+        },
+    )
+    .expect("compile runtime-backed operator program");
+    let output = capture(
+        Command::new(binary)
+            .output()
+            .expect("execute runtime-backed operator program"),
+    );
+    assert_success(&output);
+    assert_eq!(output.stdout, "15\n");
+    assert_eq!(output.stderr, "");
 }
 
 #[test]
@@ -590,7 +1059,7 @@ main()
     let build_emit = capture(build_emit);
     assert_success(&build_emit);
     let c_source = fs::read_to_string(&emitted_c).expect("read emitted C");
-    assert!(c_source.contains("int main(int argc, char **argv)"));
+    assert!(c_source.contains("int main("));
 
     let emit_stdout = Command::new(&cli)
         .arg("build")
@@ -600,9 +1069,7 @@ main()
         .expect("run tsp build --emit-c to stdout");
     let emit_stdout = capture(emit_stdout);
     assert_success(&emit_stdout);
-    assert!(emit_stdout
-        .stdout
-        .contains("int main(int argc, char **argv)"));
+    assert!(emit_stdout.stdout.contains("int main("));
 
     let from_c_binary = dir
         .path
@@ -1418,7 +1885,7 @@ main()
             render_all(&model.diagnostics(), model.sources())
         );
     }
-    let output = compile_model_to_c(&model);
+    let output = compile_model_to_runtime_c(&model);
     if output.diagnostics.has_errors() {
         let diagnostics = output.diagnostics.clone().into_vec();
         panic!(
@@ -1584,7 +2051,7 @@ main()
             render_all(&model.diagnostics(), model.sources())
         );
     }
-    let output = compile_model_to_c(&model);
+    let output = compile_model_to_runtime_c(&model);
     if output.diagnostics.has_errors() {
         let diagnostics = output.diagnostics.clone().into_vec();
         panic!(

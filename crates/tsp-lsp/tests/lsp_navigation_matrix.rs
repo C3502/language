@@ -291,6 +291,95 @@ fn utf8_prefix_and_incomplete_syntax_never_panic() {
     }
 }
 
+/// Opens `source` and requests hover at `offset` (a byte offset into
+/// `source`). Unlike [`hover_at`], this does not need a `|` cursor marker,
+/// which `Int | String` in the source text would confuse.
+fn hover_at_offset(server: &mut LspServer, uri: &str, source: &str, offset: usize) -> Value {
+    open(server, uri, source);
+    common::request(
+        server,
+        10,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position_at(source, offset),
+        }),
+    )
+}
+
+#[test]
+fn hover_resolves_non_generic_type_alias_expansions() {
+    let source = r#"import type { Exclude } from "std/types";
+
+type A = typeof Int.parse;
+type B = typeof main;
+type C = Exclude<Int | String, String>;
+type RefA = A;
+
+export function main() {
+  type A = typeof Int.parse;
+  type B = typeof main;
+  type C = Exclude<Int | String, String>;
+}
+"#;
+    let uri = "tsp://workspace/type-alias-hover.tsp";
+    // Byte offset of the alias name in the `nth` occurrence of `declaration`.
+    let alias_name = |declaration: &str, nth: usize| {
+        let (index, _) = source
+            .match_indices(declaration)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("missing occurrence {nth} of {declaration:?}"));
+        index + declaration.find(' ').expect("declaration keyword") + 1
+    };
+    for (nth, scope) in [(0, "top-level"), (1, "function-local")] {
+        // `type A = typeof Int.parse` resolves to the static method signature.
+        let mut server = server_with_stdlib();
+        let offset = alias_name("type A = typeof Int.parse", nth);
+        let hover = hover_at_offset(&mut server, uri, source, offset).to_string();
+        assert!(
+            !hover.contains("typeof Int.parse"),
+            "{scope} A still echoes source text: {hover}"
+        );
+        assert!(
+            hover.contains("type A = (")
+                && hover.contains("String")
+                && hover.contains("Promise<Int, Error>"),
+            "{scope} A should render the resolved callable: {hover}"
+        );
+
+        // `type B = typeof main` resolves to the enclosing function's value type.
+        let mut server = server_with_stdlib();
+        let offset = alias_name("type B = typeof main", nth);
+        let hover = hover_at_offset(&mut server, uri, source, offset).to_string();
+        assert!(
+            !hover.contains("typeof main"),
+            "{scope} B still echoes source text: {hover}"
+        );
+        assert!(
+            hover.contains("type B = () => void"),
+            "{scope} B should render the resolved function type: {hover}"
+        );
+
+        // `type C = Exclude<Int | String, String>` evaluates to `Int`.
+        let mut server = server_with_stdlib();
+        let offset = alias_name("type C = Exclude<Int | String, String>", nth);
+        let hover = hover_at_offset(&mut server, uri, source, offset).to_string();
+        assert!(
+            hover.contains("type C = Int"),
+            "{scope} C should evaluate to Int: {hover}"
+        );
+    }
+
+    // Hovering a reference to the alias shows the same resolved type.
+    let mut server = server_with_stdlib();
+    let offset = source.find("type RefA = A;").expect("RefA declaration") + "type RefA = ".len();
+    let hover = hover_at_offset(&mut server, uri, source, offset).to_string();
+    assert!(
+        hover.contains("String") && hover.contains("Promise<Int, Error>"),
+        "reference hover should render the resolved callable: {hover}"
+    );
+}
+
 #[test]
 fn helpers_accept_multi_file_inputs_for_import_alias_matrix() {
     let mut server = LspServer::with_stdlib_dir(Some(common::repo_stdlib()));

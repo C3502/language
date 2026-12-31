@@ -507,7 +507,11 @@ impl TypeArena {
                         let _ = write!(out, "{}", p.name);
                         out.push_str(if p.is_optional { "?: " } else { ": " });
                     }
-                    self.write_type(p.ty, symbols, next, out);
+                    if p.is_optional && !p.is_rest {
+                        self.write_optional_param_type(p.ty, symbols, next, out);
+                    } else {
+                        self.write_type(p.ty, symbols, next, out);
+                    }
                 }
                 out.push_str(") => ");
                 self.write_type(c.return_type, symbols, next, out);
@@ -520,6 +524,31 @@ impl TypeArena {
             }
         }
     }
+    fn write_optional_param_type(
+        &self,
+        ty: TypeId,
+        symbols: &SymbolTable,
+        depth: u32,
+        out: &mut String,
+    ) {
+        if let Type::Union(members) = self.get(ty) {
+            let non_undefined: Vec<TypeId> = members
+                .iter()
+                .copied()
+                .filter(|&member| member != TypeId::UNDEFINED)
+                .collect();
+            if !non_undefined.is_empty() && non_undefined.len() < members.len() {
+                if non_undefined.len() == 1 {
+                    self.write_type(non_undefined[0], symbols, depth, out);
+                } else {
+                    self.write_members(&non_undefined, " | ", false, symbols, depth, out);
+                }
+                return;
+            }
+        }
+        self.write_type(ty, symbols, depth, out);
+    }
+
     fn write_args(&self, args: &[TypeId], symbols: &SymbolTable, depth: u32, out: &mut String) {
         if args.is_empty() {
             return;

@@ -66,7 +66,9 @@ impl<'a> TypeChecker<'a> {
                     });
                     let field_ty = if let Some(annotation) = annotation {
                         if let Some(default) = default {
-                            self.check_expr(default, Some(annotation));
+                            self.with_sync_await_context(|checker| {
+                                checker.check_expr(default, Some(annotation));
+                            });
                         }
                         if *is_optional {
                             self.arena_mut().optional(annotation)
@@ -74,7 +76,8 @@ impl<'a> TypeChecker<'a> {
                             annotation
                         }
                     } else if let Some(default) = default {
-                        let inferred = self.synth_expr(default);
+                        let inferred =
+                            self.with_sync_await_context(|checker| checker.synth_expr(default));
                         let inferred = if *is_readonly {
                             inferred
                         } else {

@@ -152,7 +152,7 @@ impl CEmitter<'_> {
     fn emit_if(&mut self, cond: &CoreExpr, then_branch: &[CoreStmt], else_branch: &[CoreStmt]) {
         let cond_temp = self.alloc_temp();
         self.emit_expr(cond, cond_temp);
-        self.line(&format!("if (tsp_truthy(slots[{cond_temp}])) {{"));
+        self.line(&format!("if (tsp_truthy_inline(slots[{cond_temp}])) {{"));
         self.indent += 1;
         for stmt in then_branch {
             self.emit_stmt(stmt);

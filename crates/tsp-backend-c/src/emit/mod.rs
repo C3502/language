@@ -8,10 +8,13 @@
 
 mod decl;
 mod expr;
+mod fast;
 mod generator;
 mod names;
 mod rtti;
 mod runtime;
+mod scalar;
+mod standalone;
 mod stmt;
 mod types;
 
@@ -23,6 +26,7 @@ use tsp_sema::SymbolId;
 pub(crate) use names::{c_float_literal, c_ident, c_int_literal, c_string_literal};
 use runtime::runtime_bundle;
 pub(crate) use runtime::runtime_header_bundle;
+pub(crate) use standalone::{try_emit_standalone, StandaloneUnit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FuncRole {
@@ -89,10 +93,28 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) type_descs: Vec<TypeDescEntry>,
     pub(crate) next_type_id: u32,
     pub(crate) func_roles: HashMap<FuncId, FuncRole>,
+    pub(crate) fast_functions: HashMap<FuncId, fast::FastFunction>,
     pub(crate) plan: BackendPlan,
 }
 
+/// Emits the complete C11 translation unit selected for `program`.
+///
+/// This is the same standalone-or-runtime selection used by
+/// `compile_program_to_binary`: self-contained programs get the standalone
+/// translation unit and everything else gets the runtime-backed one, so C
+/// inspected from this function matches what the binary path compiles.
 pub fn emit_program(program: &CoreProgram) -> String {
+    match try_emit_standalone(program) {
+        Some(unit) => unit.source,
+        None => CEmitter::new(program).run(),
+    }
+}
+
+/// Emits the runtime-backed C11 translation unit unconditionally.
+///
+/// Tooling and tests that specifically inspect the runtime ABI use this
+/// instead of [`emit_program`], which may select the standalone backend.
+pub fn emit_runtime_program(program: &CoreProgram) -> String {
     CEmitter::new(program).run()
 }
 
@@ -134,11 +156,13 @@ impl<'a> CEmitter<'a> {
             type_descs: Vec::new(),
             next_type_id: 1,
             func_roles: HashMap::new(),
+            fast_functions: HashMap::new(),
             plan: program.backend_plan(),
         };
         emitter.assign_type_ids();
         emitter.assign_interface_ids();
         emitter.classify_functions();
+        emitter.fast_functions = fast::analyse(program);
         emitter
     }
 

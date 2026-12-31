@@ -22,7 +22,6 @@ import type { Array, Iterable, IteratorResult } from "std/collections"
  * @typeParam T The fulfillment value. `void` conveys completion without a payload.
  * @typeParam E The possible rejection reasons. Defaults to `never` when the
  * promise has no recoverable failure.
- * @see https://tc39.es/ecma262/2026/multipage/control-abstraction-objects.html#sec-promise-objects
  */
 export class Promise<T, E extends Error = never> {
   /**

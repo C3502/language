@@ -104,7 +104,16 @@ pub(crate) fn entry_signature(
             *member,
             source,
         )),
-        DeclKind::TypeAlias(alias) => Some(format::type_alias_signature(alias, source)),
+        DeclKind::TypeAlias(alias) => {
+            if alias.type_params.is_empty() {
+                if let Some(resolved) =
+                    symbol.and_then(|symbol| model.resolve_type_alias_display(symbol))
+                {
+                    return Some(format!("type {} = {resolved}", alias.name.name));
+                }
+            }
+            Some(format::type_alias_signature(alias, source))
+        }
         DeclKind::TypeBlock(decl) => Some(format::type_block_signature(decl, source)),
         DeclKind::Variable {
             kind,
@@ -191,6 +200,69 @@ pub(crate) fn entry_signature(
             };
             format::interface_member_signature(owner_name, member, source, is_readonly)
         }
+    }
+}
+
+/// Formats a declared class/interface method for a completion item detail.
+///
+/// Unlike [`entry_signature`], completion details omit the hover-only
+/// `(method) Owner.` prefix and use `static` to distinguish static methods.
+pub(crate) fn completion_method_signature(
+    model: &SemanticModel,
+    entry: &DeclEntry<'_>,
+    is_static: bool,
+    source: &str,
+) -> Option<String> {
+    match &entry.kind {
+        DeclKind::ClassMember {
+            member:
+                member @ ClassMember::Method {
+                    name,
+                    type_params,
+                    params,
+                    return_type,
+                    is_async,
+                    ..
+                },
+            ..
+        } => {
+            let inferred = inferred_return_text_for_member(model, member);
+            Some(format::completion_method_signature(
+                &name.name,
+                type_params,
+                params,
+                format::ReturnDisplay {
+                    return_type: return_type.as_ref(),
+                    is_async: *is_async,
+                    inferred: inferred.as_deref(),
+                },
+                is_static,
+                source,
+            ))
+        }
+        DeclKind::InterfaceMember {
+            member:
+                InterfaceMember::Method {
+                    name,
+                    type_params,
+                    params,
+                    return_type,
+                    ..
+                },
+            ..
+        } => Some(format::completion_method_signature(
+            &name.name,
+            type_params,
+            params,
+            format::ReturnDisplay {
+                return_type: return_type.as_ref(),
+                is_async: false,
+                inferred: None,
+            },
+            is_static,
+            source,
+        )),
+        _ => None,
     }
 }
 

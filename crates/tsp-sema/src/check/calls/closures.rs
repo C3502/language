@@ -51,6 +51,7 @@ impl<'a> TypeChecker<'a> {
         self.returns.push(ReturnContext {
             body_return: body_expected.unwrap_or(TypeId::UNKNOWN),
             is_constructor: false,
+            is_async: false,
             inferred_returns: Vec::new(),
             generator: None,
         });
@@ -58,6 +59,7 @@ impl<'a> TypeChecker<'a> {
         let context = self.returns.pop().unwrap_or(ReturnContext {
             body_return: body_expected.unwrap_or(TypeId::UNKNOWN),
             is_constructor: false,
+            is_async: false,
             inferred_returns: Vec::new(),
             generator: None,
         });

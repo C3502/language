@@ -50,10 +50,19 @@ impl SemanticModel {
                 true
             },
         );
-        if matches!(self.world.arena.get(ty), Type::Namespace(_)) {
-            if let Type::Namespace(symbol) = self.world.arena.get(ty) {
+        match self.world.arena.get(ty) {
+            Type::Namespace(symbol) => {
                 self.collect_namespace_members(*symbol, &mut members);
             }
+            // A class value (for example `Int`) also carries the value
+            // exports of a same-named merged namespace (`Int.Int8`, ...).
+            // Class members were already inserted above and win on conflicts;
+            // only the namespace's value bindings are merged here so pure
+            // interfaces and type aliases stay out of value positions.
+            Type::ConstructorOf(symbol) => {
+                self.collect_merged_namespace_value_members(*symbol, &mut members);
+            }
+            _ => {}
         }
         members.into_values().collect()
     }
@@ -126,6 +135,26 @@ impl SemanticModel {
         }
     }
 
+    fn collect_merged_namespace_value_members(
+        &self,
+        symbol: SymbolId,
+        out: &mut BTreeMap<String, MemberSummary>,
+    ) {
+        let Some(scope) = self.analysis.symbols.symbol(symbol).namespace_scope else {
+            return;
+        };
+        let scope = self.analysis.symbols.scope(scope);
+        for (name, &member) in &scope.value_bindings {
+            // Class/interface instance and static members share this scope
+            // with a merged namespace. They are already filtered by
+            // `visit_members` above, so do not re-insert them here.
+            if self.world.registry.member(symbol, name).is_some() {
+                continue;
+            }
+            self.insert_namespace_member(symbol, name, member, out);
+        }
+    }
+
     fn insert_namespace_member(
         &self,
         owner: SymbolId,
@@ -153,7 +182,11 @@ impl SemanticModel {
             )
         } else {
             let ty = self.type_of_symbol(symbol).unwrap_or(TypeId::UNKNOWN);
-            let is_method = crate::flow::is_callable_type(&self.world.arena, ty);
+            // Declaration-file functions have no checked body, so their type
+            // is not cached in `binding_types`.  Their symbol kind is still
+            // enough to classify them as methods instead of properties.
+            let is_method = info.kind == SymbolKind::Function
+                || crate::flow::is_callable_type(&self.world.arena, ty);
             (
                 if is_method {
                     MemberKind::Method

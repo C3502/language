@@ -66,5 +66,360 @@ void tsp_raise(TspValue);bool tsp_error_pending(void);TspResult tsp_try_take(voi
 TspValue tsp_std_error_new(const char*,const char*);
 TspValue tsp_generator_new(TspGeneratorStep,uint32_t,TspValue);TspValue tsp_generator_next(TspValue);TspValue tsp_generator_dispose(TspValue);TspValue tsp_generator_iterator(TspValue);void tsp_generator_set_slot(TspValue,uint32_t,TspValue);void tsp_static_set(uint32_t,uint32_t,TspValue);
 extern const TspEnumMeta tsp_iterator_result_meta,tsp_std_json_value_meta,tsp_std_ordering_meta,tsp_std_month_meta,tsp_std_weekday_meta,tsp_std_base64_alphabet_meta,tsp_std_text_encoding_meta,tsp_std_promise_settled_result_meta,tsp_std_settle_mode_meta;
+/*
+ * C11 inline fast paths for the hot primitive operators.  Each wrapper
+ * computes directly in C when both operands carry the matching primitive tag
+ * and the operation cannot trap.  Anything else (custom operator protocol
+ * objects, numeric coercion from other tags, overflow, divide-by-zero, and
+ * out-of-range shifts) falls through to the Rust runtime entry point so the
+ * observable semantics and trap messages stay identical.
+ */
+#ifndef TSP_INLINE
+#if defined(__GNUC__) || defined(__clang__)
+#define TSP_INLINE static inline __attribute__((unused))
+#else
+#define TSP_INLINE static inline
+#endif
+#endif
+TSP_INLINE double tsp_inline_double(TspValue v) {
+  union { uint64_t u; double d; } bits;
+  bits.u = v.as.payload;
+  return bits.d;
+}
+TSP_INLINE TspValue tsp_iadd_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) {
+    int64_t x = (int64_t)a.as.payload;
+    int64_t y = (int64_t)b.as.payload;
+#if defined(__clang__) || defined(__GNUC__)
+    int64_t r;
+    if (!__builtin_add_overflow(x, y, &r)) return tsp_int(r);
+#else
+    if (!((y > 0 && x > INT64_MAX - y) || (y < 0 && x < INT64_MIN - y))) return tsp_int(x + y);
+#endif
+  }
+  return tsp_iadd(a, b);
+}
+TSP_INLINE TspValue tsp_isub_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) {
+    int64_t x = (int64_t)a.as.payload;
+    int64_t y = (int64_t)b.as.payload;
+#if defined(__clang__) || defined(__GNUC__)
+    int64_t r;
+    if (!__builtin_sub_overflow(x, y, &r)) return tsp_int(r);
+#else
+    if (!((y < 0 && x > INT64_MAX + y) || (y > 0 && x < INT64_MIN + y))) return tsp_int(x - y);
+#endif
+  }
+  return tsp_isub(a, b);
+}
+TSP_INLINE bool tsp_inline_mul_overflow(int64_t a, int64_t b, int64_t *out) {
+  if (a == 0 || b == 0) { *out = 0; return false; }
+  if (a == -1) { if (b == INT64_MIN) return true; *out = -b; return false; }
+  if (b == -1) { if (a == INT64_MIN) return true; *out = -a; return false; }
+  {
+    bool negative = (a < 0) != (b < 0);
+    uint64_t ua = a < 0 ? (uint64_t)(-(a + 1)) + 1u : (uint64_t)a;
+    uint64_t ub = b < 0 ? (uint64_t)(-(b + 1)) + 1u : (uint64_t)b;
+    uint64_t limit = negative ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+    uint64_t product;
+    if (ua > limit / ub) return true;
+    product = ua * ub;
+    if (negative) {
+      if (product == (uint64_t)INT64_MAX + 1u) { *out = INT64_MIN; return false; }
+      *out = -(int64_t)product;
+    } else {
+      *out = (int64_t)product;
+    }
+    return false;
+  }
+}
+TSP_INLINE TspValue tsp_imul_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) {
+    int64_t x = (int64_t)a.as.payload;
+    int64_t y = (int64_t)b.as.payload;
+#if defined(__clang__) || defined(__GNUC__)
+    int64_t r;
+    if (!__builtin_mul_overflow(x, y, &r)) return tsp_int(r);
+#else
+    int64_t r;
+    if (!tsp_inline_mul_overflow(x, y, &r)) return tsp_int(r);
+#endif
+  }
+  return tsp_imul(a, b);
+}
+TSP_INLINE TspValue tsp_idiv_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) {
+    int64_t x = (int64_t)a.as.payload;
+    int64_t y = (int64_t)b.as.payload;
+    if (y != 0 && !(x == INT64_MIN && y == -1)) return tsp_int(x / y);
+  }
+  return tsp_idiv(a, b);
+}
+TSP_INLINE TspValue tsp_irem_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) {
+    int64_t x = (int64_t)a.as.payload;
+    int64_t y = (int64_t)b.as.payload;
+    if (y != 0) {
+      if (x == INT64_MIN && y == -1) return tsp_int(0);
+      return tsp_int(x % y);
+    }
+  }
+  return tsp_irem(a, b);
+}
+TSP_INLINE TspValue tsp_bitand_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) return tsp_int((int64_t)(a.as.payload & b.as.payload));
+  return tsp_bitand(a, b);
+}
+TSP_INLINE TspValue tsp_bitor_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) return tsp_int((int64_t)(a.as.payload | b.as.payload));
+  return tsp_bitor(a, b);
+}
+TSP_INLINE TspValue tsp_bitxor_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) return tsp_int((int64_t)(a.as.payload ^ b.as.payload));
+  return tsp_bitxor(a, b);
+}
+TSP_INLINE TspValue tsp_shl_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) {
+    int64_t x = (int64_t)a.as.payload;
+    int64_t count = (int64_t)b.as.payload;
+    if (count >= 0 && count < 64) return tsp_int((int64_t)((uint64_t)x << (uint32_t)count));
+  }
+  return tsp_shl(a, b);
+}
+TSP_INLINE TspValue tsp_shr_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) {
+    int64_t x = (int64_t)a.as.payload;
+    int64_t count = (int64_t)b.as.payload;
+    if (count >= 0 && count < 64) {
+      uint64_t u = (uint64_t)x;
+      int64_t r = x >= 0 ? (int64_t)(u >> (uint32_t)count) : (int64_t)~(~u >> (uint32_t)count);
+      return tsp_int(r);
+    }
+  }
+  return tsp_shr(a, b);
+}
+TSP_INLINE TspValue tsp_ushr_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) {
+    int64_t x = (int64_t)a.as.payload;
+    int64_t count = (int64_t)b.as.payload;
+    if (count >= 0 && count < 64) return tsp_int((int64_t)((uint64_t)x >> (uint32_t)count));
+  }
+  return tsp_ushr(a, b);
+}
+TSP_INLINE TspValue tsp_fadd_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_FLOAT && b.tag == TSP_VAL_FLOAT) return tsp_float(tsp_inline_double(a) + tsp_inline_double(b));
+  return tsp_fadd(a, b);
+}
+TSP_INLINE TspValue tsp_fsub_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_FLOAT && b.tag == TSP_VAL_FLOAT) return tsp_float(tsp_inline_double(a) - tsp_inline_double(b));
+  return tsp_fsub(a, b);
+}
+TSP_INLINE TspValue tsp_fmul_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_FLOAT && b.tag == TSP_VAL_FLOAT) return tsp_float(tsp_inline_double(a) * tsp_inline_double(b));
+  return tsp_fmul(a, b);
+}
+TSP_INLINE TspValue tsp_fdiv_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_FLOAT && b.tag == TSP_VAL_FLOAT) return tsp_float(tsp_inline_double(a) / tsp_inline_double(b));
+  return tsp_fdiv(a, b);
+}
+TSP_INLINE TspValue tsp_ineg_inline(TspValue v) {
+  if (v.tag == TSP_VAL_INT) {
+    int64_t x = (int64_t)v.as.payload;
+    if (x != INT64_MIN) return tsp_int(-x);
+  }
+  return tsp_ineg(v);
+}
+TSP_INLINE TspValue tsp_fneg_inline(TspValue v) {
+  if (v.tag == TSP_VAL_FLOAT) return tsp_float(-tsp_inline_double(v));
+  return tsp_fneg(v);
+}
+TSP_INLINE TspValue tsp_bitnot_inline(TspValue v) {
+  if (v.tag == TSP_VAL_INT) return tsp_int((int64_t)~((uint64_t)v.as.payload));
+  return tsp_bitnot(v);
+}
+TSP_INLINE bool tsp_eq_inline(TspValue a, TspValue b) {
+  if (a.tag != b.tag) return false;
+  switch (a.tag) {
+    case TSP_VAL_UNDEFINED:
+    case TSP_VAL_NULL:
+      return true;
+    case TSP_VAL_BOOL:
+    case TSP_VAL_INT:
+      return a.as.payload == b.as.payload;
+    case TSP_VAL_FLOAT:
+      return tsp_inline_double(a) == tsp_inline_double(b);
+    default:
+      return tsp_eq(a, b);
+  }
+}
+TSP_INLINE TspValue tsp_lt_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) return tsp_bool((int64_t)a.as.payload < (int64_t)b.as.payload);
+  if (a.tag == TSP_VAL_FLOAT && b.tag == TSP_VAL_FLOAT) return tsp_bool(tsp_inline_double(a) < tsp_inline_double(b));
+  return tsp_lt(a, b);
+}
+TSP_INLINE TspValue tsp_le_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) return tsp_bool((int64_t)a.as.payload <= (int64_t)b.as.payload);
+  if (a.tag == TSP_VAL_FLOAT && b.tag == TSP_VAL_FLOAT) return tsp_bool(tsp_inline_double(a) <= tsp_inline_double(b));
+  return tsp_le(a, b);
+}
+TSP_INLINE TspValue tsp_gt_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) return tsp_bool((int64_t)a.as.payload > (int64_t)b.as.payload);
+  if (a.tag == TSP_VAL_FLOAT && b.tag == TSP_VAL_FLOAT) return tsp_bool(tsp_inline_double(a) > tsp_inline_double(b));
+  return tsp_gt(a, b);
+}
+TSP_INLINE TspValue tsp_ge_inline(TspValue a, TspValue b) {
+  if (a.tag == TSP_VAL_INT && b.tag == TSP_VAL_INT) return tsp_bool((int64_t)a.as.payload >= (int64_t)b.as.payload);
+  if (a.tag == TSP_VAL_FLOAT && b.tag == TSP_VAL_FLOAT) return tsp_bool(tsp_inline_double(a) >= tsp_inline_double(b));
+  return tsp_ge(a, b);
+}
+TSP_INLINE bool tsp_truthy_inline(TspValue v) {
+  switch (v.tag) {
+    case TSP_VAL_UNDEFINED:
+    case TSP_VAL_NULL:
+      return false;
+    case TSP_VAL_BOOL:
+      return v.as.payload != 0;
+    case TSP_VAL_INT:
+      return (int64_t)v.as.payload != 0;
+    case TSP_VAL_FLOAT: {
+      double d = tsp_inline_double(v);
+      return d != 0.0 && d == d;
+    }
+    default:
+      return tsp_truthy(v);
+  }
+}
+
+/* Native-value helpers used by Phase B1 scalar fast functions. */
+TSP_INLINE int64_t tsp_fast_arg_int(TspValue v) {
+  if (v.tag == TSP_VAL_INT) return (int64_t)v.as.payload;
+  if (v.tag == TSP_VAL_FLOAT) {
+    double d = tsp_inline_double(v);
+    if (d == d && d != INFINITY && d != -INFINITY && trunc(d) == d &&
+        d >= -9223372036854775808.0 && d <= 9223372036854775808.0) {
+      if (d >= 9223372036854775808.0) return INT64_MAX;
+      return (int64_t)d;
+    }
+  }
+  tsp_trap("expected an Int value");
+}
+TSP_INLINE double tsp_fast_arg_float(TspValue v) {
+  if (v.tag == TSP_VAL_FLOAT) return tsp_inline_double(v);
+  if (v.tag == TSP_VAL_INT) return (double)(int64_t)v.as.payload;
+  tsp_trap("expected a Float value");
+}
+TSP_INLINE bool tsp_fast_arg_bool(TspValue v) {
+  return tsp_truthy_inline(v);
+}
+TSP_INLINE int64_t tsp_fast_iadd(int64_t a, int64_t b) {
+  int64_t r;
+#if defined(__clang__) || defined(__GNUC__)
+  if (__builtin_add_overflow(a, b, &r)) tsp_trap("integer overflow in addition");
+#else
+  if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b))
+    tsp_trap("integer overflow in addition");
+  r = a + b;
+#endif
+  return r;
+}
+TSP_INLINE int64_t tsp_fast_isub(int64_t a, int64_t b) {
+  int64_t r;
+#if defined(__clang__) || defined(__GNUC__)
+  if (__builtin_sub_overflow(a, b, &r)) tsp_trap("integer overflow in subtraction");
+#else
+  if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b))
+    tsp_trap("integer overflow in subtraction");
+  r = a - b;
+#endif
+  return r;
+}
+TSP_INLINE int64_t tsp_fast_imul(int64_t a, int64_t b) {
+  int64_t r;
+#if defined(__clang__) || defined(__GNUC__)
+  if (__builtin_mul_overflow(a, b, &r)) tsp_trap("integer overflow in multiplication");
+#else
+  if (!tsp_inline_mul_overflow(a, b, &r)) tsp_trap("integer overflow in multiplication");
+#endif
+  return r;
+}
+TSP_INLINE int64_t tsp_fast_idiv(int64_t a, int64_t b) {
+  if (b == 0) tsp_trap("division by zero");
+  if (a == INT64_MIN && b == -1) tsp_trap("integer overflow in division");
+  return a / b;
+}
+TSP_INLINE int64_t tsp_fast_irem(int64_t a, int64_t b) {
+  if (b == 0) tsp_trap("division by zero");
+  if (a == INT64_MIN && b == -1) return 0;
+  return a % b;
+}
+TSP_INLINE int64_t tsp_fast_ipow_mul(int64_t a,
+                                                                int64_t b) {
+  int64_t r;
+#if defined(__clang__) || defined(__GNUC__)
+  if (__builtin_mul_overflow(a, b, &r))
+    tsp_trap("integer overflow in exponentiation");
+#else
+  if (!tsp_inline_mul_overflow(a, b, &r))
+    tsp_trap("integer overflow in exponentiation");
+#endif
+  return r;
+}
+TSP_INLINE int64_t tsp_fast_ipow(int64_t base, int64_t exponent) {
+  int64_t result = 1;
+  if (exponent < 0) tsp_trap("negative exponent in integer power");
+  while (exponent > 0) {
+    if ((exponent & 1) != 0)
+      result = tsp_fast_ipow_mul(result, base);
+    exponent >>= 1;
+    if (exponent > 0) base = tsp_fast_ipow_mul(base, base);
+  }
+  return result;
+}
+TSP_INLINE int64_t tsp_fast_ineg(int64_t value) {
+  if (value == INT64_MIN) tsp_trap("integer overflow in negation");
+  return -value;
+}
+TSP_INLINE uint32_t tsp_fast_shift_count(int64_t count) {
+  if (count < 0 || count >= 64) tsp_trap("shift count out of range");
+  return (uint32_t)count;
+}
+TSP_INLINE int64_t tsp_fast_shl(int64_t value, int64_t count) {
+  return (int64_t)((uint64_t)value << tsp_fast_shift_count(count));
+}
+TSP_INLINE int64_t tsp_fast_shr(int64_t value, int64_t count) {
+  uint32_t shift = tsp_fast_shift_count(count);
+  if (value >= 0) return value >> shift;
+  return (int64_t)~((~(uint64_t)value) >> shift);
+}
+TSP_INLINE int64_t tsp_fast_ushr(int64_t value, int64_t count) {
+  return (int64_t)((uint64_t)value >> tsp_fast_shift_count(count));
+}
+TSP_INLINE double tsp_fast_frem(double left, double right) {
+  return fmod(left, right);
+}
+TSP_INLINE bool tsp_fast_is_odd_integer(double value) {
+  double magnitude;
+  if (!isfinite(value)) return false;
+  magnitude = value < 0.0 ? -value : value;
+  if (magnitude > 9007199254740992.0) return false;
+  return (double)(int64_t)magnitude == magnitude && fmod(magnitude, 2.0) == 1.0;
+}
+TSP_INLINE double tsp_fast_fpow(double base, double exponent) {
+  if (isnan(exponent)) return NAN;
+  if (exponent == 0.0) return 1.0;
+  if (isnan(base)) return NAN;
+  if (fabs(base) == 1.0 && isinf(exponent)) return NAN;
+  if (isinf(base)) {
+    if (exponent > 0.0)
+      return signbit(base) && tsp_fast_is_odd_integer(exponent) ? -INFINITY : INFINITY;
+    return signbit(base) && tsp_fast_is_odd_integer(exponent) ? -0.0 : 0.0;
+  }
+  if (base == 0.0) {
+    if (exponent > 0.0)
+      return signbit(base) && tsp_fast_is_odd_integer(exponent) ? -0.0 : 0.0;
+    return signbit(base) && tsp_fast_is_odd_integer(exponent) ? -INFINITY : INFINITY;
+  }
+  return pow(base, exponent);
+}
 _Static_assert(sizeof(TspValue)==16,"TspValue ABI");_Static_assert(_Alignof(TspValue)==8,"TspValue alignment");_Static_assert(sizeof(TspResult)==24,"TspResult ABI");_Static_assert(sizeof(TspRootFrame)==24,"Root ABI");
 #endif

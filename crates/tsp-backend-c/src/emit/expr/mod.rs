@@ -173,7 +173,7 @@ impl CEmitter<'_> {
             } => {
                 let cond_temp = self.alloc_temp();
                 self.emit_expr(cond, cond_temp);
-                self.line(&format!("if (tsp_truthy(slots[{cond_temp}])) {{"));
+                self.line(&format!("if (tsp_truthy_inline(slots[{cond_temp}])) {{"));
                 self.indent += 1;
                 self.emit_expr(then_expr, dest);
                 self.indent -= 1;

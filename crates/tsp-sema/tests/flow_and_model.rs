@@ -1011,6 +1011,32 @@ fn model_members_cover_classes_interfaces_enums_and_namespaces() {
 }
 
 #[test]
+fn declaration_module_namespace_functions_remain_methods() {
+    let model = model_of(
+        r#"
+import * as Math from "std/math"
+
+export function main(): void {}
+"#,
+    );
+    assert_clean(&model);
+
+    let namespace_ty = model
+        .type_of_symbol(entry_symbol(&model, "Math"))
+        .expect("import namespace type");
+    let members = model.members_of_type(namespace_ty);
+    let absolute = member(&members, "absolute");
+    assert_eq!(absolute.kind, MemberKind::Method);
+    assert!(absolute.is_method);
+    assert!(absolute.is_static);
+    assert!(absolute.is_readonly);
+    assert!(matches!(
+        model.symbols().symbol(absolute.symbol).kind,
+        SymbolKind::Function
+    ));
+}
+
+#[test]
 fn enum_member_descriptor_preserves_static_identity_and_tagged_payloads() {
     let model = model_of(
         r#"

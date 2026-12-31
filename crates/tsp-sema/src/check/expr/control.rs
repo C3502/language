@@ -255,6 +255,12 @@ impl<'a> TypeChecker<'a> {
                 "`await` is not allowed directly inside a trailing closure",
                 expr.span,
             );
+        } else if !self.await_allowed() {
+            self.error(
+                "E3075",
+                "`await` is only allowed in an async function or at module top level",
+                expr.span,
+            );
         }
         let inner_ty = self.synth_expr(inner);
         self.unwrap_promise(inner_ty)

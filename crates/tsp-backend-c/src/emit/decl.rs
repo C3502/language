@@ -28,6 +28,9 @@ pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> Stri
     if func.is_generator {
         return super::generator::emit_generator_function(emitter, func);
     }
+    if let Some(code) = super::fast::emit_function(emitter, func) {
+        return code;
+    }
     let role = emitter.role_of(func);
     let facts = emitter.plan.function(func.id).cloned().unwrap_or_default();
     let capture_locals = func.captures.iter().map(|capture| capture.local).collect();
@@ -225,6 +228,29 @@ pub(crate) fn emit_forward_declarations(emitter: &CEmitter) -> String {
         out.push_str(&format!(
             "TspValue {}(TspValue self, TspValue closure, uint32_t argc, TspValue *args);\n",
             emitter.func_c_name(func.id)
+        ));
+    }
+    for function in &emitter.program.functions {
+        let Some(fast) = emitter.fast_functions.get(&function.id) else {
+            continue;
+        };
+        let params = fast
+            .signature
+            .params
+            .iter()
+            .map(|kind| kind.c_type().unwrap_or("void").to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let params = if params.is_empty() {
+            "void".to_string()
+        } else {
+            params
+        };
+        out.push_str(&format!(
+            "static {} {}({});\n",
+            fast.signature.result.c_type().unwrap_or("void"),
+            fast.name,
+            params
         ));
     }
     for class in &emitter.program.classes {

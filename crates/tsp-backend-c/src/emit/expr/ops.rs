@@ -8,12 +8,12 @@ impl CEmitter<'_> {
         let operand_temp = self.alloc_temp();
         self.emit_expr(operand, operand_temp);
         let expression = match op {
-            CoreUnaryOp::IntNeg => format!("tsp_ineg(slots[{operand_temp}])"),
-            CoreUnaryOp::FloatNeg => format!("tsp_fneg(slots[{operand_temp}])"),
+            CoreUnaryOp::IntNeg => format!("tsp_ineg_inline(slots[{operand_temp}])"),
+            CoreUnaryOp::FloatNeg => format!("tsp_fneg_inline(slots[{operand_temp}])"),
             CoreUnaryOp::BoolNot => {
-                format!("tsp_bool(!tsp_truthy(slots[{operand_temp}]))")
+                format!("tsp_bool(!tsp_truthy_inline(slots[{operand_temp}]))")
             }
-            CoreUnaryOp::IntBitNot => format!("tsp_bitnot(slots[{operand_temp}])"),
+            CoreUnaryOp::IntBitNot => format!("tsp_bitnot_inline(slots[{operand_temp}])"),
         };
         self.line(&format!("slots[{dest}] = {expression};"));
         self.emit_pending_jump();
@@ -30,7 +30,7 @@ impl CEmitter<'_> {
             CoreBinaryOp::LogicalAnd => {
                 let left_temp = self.alloc_temp();
                 self.emit_expr(left, left_temp);
-                self.line(&format!("if (!tsp_truthy(slots[{left_temp}])) {{"));
+                self.line(&format!("if (!tsp_truthy_inline(slots[{left_temp}])) {{"));
                 self.indent += 1;
                 self.line(&format!("slots[{dest}] = tsp_bool(false);"));
                 self.indent -= 1;
@@ -39,7 +39,7 @@ impl CEmitter<'_> {
                 let right_temp = self.alloc_temp();
                 self.emit_expr(right, right_temp);
                 self.line(&format!(
-                    "slots[{dest}] = tsp_bool(tsp_truthy(slots[{right_temp}]));"
+                    "slots[{dest}] = tsp_bool(tsp_truthy_inline(slots[{right_temp}]));"
                 ));
                 self.indent -= 1;
                 self.line("}");
@@ -48,7 +48,7 @@ impl CEmitter<'_> {
             CoreBinaryOp::LogicalOr => {
                 let left_temp = self.alloc_temp();
                 self.emit_expr(left, left_temp);
-                self.line(&format!("if (tsp_truthy(slots[{left_temp}])) {{"));
+                self.line(&format!("if (tsp_truthy_inline(slots[{left_temp}])) {{"));
                 self.indent += 1;
                 self.line(&format!("slots[{dest}] = tsp_bool(true);"));
                 self.indent -= 1;
@@ -57,7 +57,7 @@ impl CEmitter<'_> {
                 let right_temp = self.alloc_temp();
                 self.emit_expr(right, right_temp);
                 self.line(&format!(
-                    "slots[{dest}] = tsp_bool(tsp_truthy(slots[{right_temp}]));"
+                    "slots[{dest}] = tsp_bool(tsp_truthy_inline(slots[{right_temp}]));"
                 ));
                 self.indent -= 1;
                 self.line("}");
@@ -80,41 +80,67 @@ impl CEmitter<'_> {
         self.emit_expr(left, left_temp);
         self.emit_expr(right, right_temp);
         let expression = match op {
-            CoreBinaryOp::IntAdd => format!("tsp_iadd(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::IntSub => format!("tsp_isub(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::IntMul => format!("tsp_imul(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::IntDiv => format!("tsp_idiv(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::IntRem => format!("tsp_irem(slots[{left_temp}], slots[{right_temp}])"),
+            CoreBinaryOp::IntAdd => {
+                format!("tsp_iadd_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
+            CoreBinaryOp::IntSub => {
+                format!("tsp_isub_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
+            CoreBinaryOp::IntMul => {
+                format!("tsp_imul_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
+            CoreBinaryOp::IntDiv => {
+                format!("tsp_idiv_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
+            CoreBinaryOp::IntRem => {
+                format!("tsp_irem_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
             CoreBinaryOp::IntPow => format!("tsp_ipow(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::FloatAdd => format!("tsp_fadd(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::FloatSub => format!("tsp_fsub(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::FloatMul => format!("tsp_fmul(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::FloatDiv => format!("tsp_fdiv(slots[{left_temp}], slots[{right_temp}])"),
+            CoreBinaryOp::FloatAdd => {
+                format!("tsp_fadd_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
+            CoreBinaryOp::FloatSub => {
+                format!("tsp_fsub_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
+            CoreBinaryOp::FloatMul => {
+                format!("tsp_fmul_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
+            CoreBinaryOp::FloatDiv => {
+                format!("tsp_fdiv_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
             CoreBinaryOp::FloatRem => format!("tsp_frem(slots[{left_temp}], slots[{right_temp}])"),
             CoreBinaryOp::FloatPow => format!("tsp_fpow(slots[{left_temp}], slots[{right_temp}])"),
             CoreBinaryOp::IntBitAnd => {
-                format!("tsp_bitand(slots[{left_temp}], slots[{right_temp}])")
+                format!("tsp_bitand_inline(slots[{left_temp}], slots[{right_temp}])")
             }
-            CoreBinaryOp::IntBitOr => format!("tsp_bitor(slots[{left_temp}], slots[{right_temp}])"),
+            CoreBinaryOp::IntBitOr => {
+                format!("tsp_bitor_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
             CoreBinaryOp::IntBitXor => {
-                format!("tsp_bitxor(slots[{left_temp}], slots[{right_temp}])")
+                format!("tsp_bitxor_inline(slots[{left_temp}], slots[{right_temp}])")
             }
-            CoreBinaryOp::IntShl => format!("tsp_shl(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::IntShr => format!("tsp_shr(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::IntUshr => format!("tsp_ushr(slots[{left_temp}], slots[{right_temp}])"),
+            CoreBinaryOp::IntShl => {
+                format!("tsp_shl_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
+            CoreBinaryOp::IntShr => {
+                format!("tsp_shr_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
+            CoreBinaryOp::IntUshr => {
+                format!("tsp_ushr_inline(slots[{left_temp}], slots[{right_temp}])")
+            }
             CoreBinaryOp::StringConcat => {
                 format!("tsp_str_concat(slots[{left_temp}], slots[{right_temp}])")
             }
             CoreBinaryOp::Eq => {
-                format!("tsp_bool(tsp_eq(slots[{left_temp}], slots[{right_temp}]))")
+                format!("tsp_bool(tsp_eq_inline(slots[{left_temp}], slots[{right_temp}]))")
             }
             CoreBinaryOp::Ne => {
-                format!("tsp_bool(!tsp_eq(slots[{left_temp}], slots[{right_temp}]))")
+                format!("tsp_bool(!tsp_eq_inline(slots[{left_temp}], slots[{right_temp}]))")
             }
-            CoreBinaryOp::Lt => format!("tsp_lt(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::Le => format!("tsp_le(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::Gt => format!("tsp_gt(slots[{left_temp}], slots[{right_temp}])"),
-            CoreBinaryOp::Ge => format!("tsp_ge(slots[{left_temp}], slots[{right_temp}])"),
+            CoreBinaryOp::Lt => format!("tsp_lt_inline(slots[{left_temp}], slots[{right_temp}])"),
+            CoreBinaryOp::Le => format!("tsp_le_inline(slots[{left_temp}], slots[{right_temp}])"),
+            CoreBinaryOp::Gt => format!("tsp_gt_inline(slots[{left_temp}], slots[{right_temp}])"),
+            CoreBinaryOp::Ge => format!("tsp_ge_inline(slots[{left_temp}], slots[{right_temp}])"),
             CoreBinaryOp::LogicalAnd | CoreBinaryOp::LogicalOr | CoreBinaryOp::NullishCoalesce => {
                 // The three short-circuiting operators return early above.
                 String::from("tsp_undefined()")

@@ -233,6 +233,21 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(super) fn check_for_of_statement(&mut self, for_of: &ForOfStmt) {
+        if for_of.is_await {
+            if self.in_trailing_closure {
+                self.error(
+                    "E3042",
+                    "`for await` is not allowed directly inside a trailing closure",
+                    for_of.span,
+                );
+            } else if !self.await_allowed() {
+                self.error(
+                    "E3075",
+                    "`for await` is only allowed in an async function or at module top level",
+                    for_of.span,
+                );
+            }
+        }
         let iterable_ty = self.synth_expr(&for_of.iterable);
         let element_ty = self.for_of_element_type(iterable_ty, for_of.is_await, for_of.span);
         self.push_locals();

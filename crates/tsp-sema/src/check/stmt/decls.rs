@@ -237,9 +237,13 @@ impl<'a> TypeChecker<'a> {
             let ty = self.parameter_binding_type(param, base.unwrap_or(TypeId::UNKNOWN));
             self.predeclare_parameter(param, ty);
         }
-        for (param, base) in spec.params.iter().zip(bases) {
-            self.check_parameter_default(param, base);
-        }
+        // Parameter defaults are evaluated before the callable body and do
+        // not inherit an enclosing async context.
+        self.with_sync_await_context(|checker| {
+            for (param, base) in spec.params.iter().zip(bases) {
+                checker.check_parameter_default(param, base);
+            }
+        });
 
         let annotation = spec.return_type.map(|ty| {
             let lowered = self.lower_type_in(ty, &env);
@@ -291,6 +295,7 @@ impl<'a> TypeChecker<'a> {
         self.returns.push(ReturnContext {
             body_return,
             is_constructor: spec.is_constructor,
+            is_async: spec.is_async,
             inferred_returns: Vec::new(),
             generator: generator_context,
         });
@@ -299,6 +304,7 @@ impl<'a> TypeChecker<'a> {
         let context = self.returns.pop().unwrap_or(ReturnContext {
             body_return,
             is_constructor: spec.is_constructor,
+            is_async: spec.is_async,
             inferred_returns: Vec::new(),
             generator: None,
         });

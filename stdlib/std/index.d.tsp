@@ -44,7 +44,6 @@ import type { Promise } from "std/async"
  * zero, and `MIN_VALUE / -1` trigger a Trap. Construction and functional
  * conversion are intentionally unavailable; integer values remain primitive.
  * Fixed-width integer types live in `namespace Int`.
- * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-numbers-and-dates
  */
 export class Int implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift, UnsignedRightShift, Positive, Negation, BitwiseNot, Equatable, Comparable, Hashable {
   /**
@@ -1914,7 +1913,6 @@ export namespace Int {
  * infinities, and `NaN`. Construction and functional conversion are
  * intentionally unavailable; floating-point values remain primitive.
  * Fixed-width floating-point types live in `namespace Float`.
- * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-number-objects
  */
 export class Float implements Addition, Subtraction, Multiplication, Division, Remainder, Exponentiation, Positive, Negation, Equatable, Comparable, Hashable {
   /**
@@ -2372,7 +2370,6 @@ export class Object {}
  * Object describing a failure. Pass it to `Promise.reject` to report a
  * recoverable failure. Unrecoverable runtime faults terminate the runtime
  * instance through a Trap.
- * @see https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-error-objects
  */
 export class Error {
   /**
@@ -2424,7 +2421,6 @@ export class Error {
  * A compiled ECMAScript regular expression. The source and flags remain
  * fixed after construction. Global and sticky expressions keep a mutable
  * UTF-16 code-unit cursor in `lastIndex`.
- * @see https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-regexp-regular-expression-objects
  */
 export class RegExp {
   /**
@@ -2622,7 +2618,6 @@ export namespace RegExp {
  *
  * Construction and functional conversion are intentionally unavailable;
  * string values remain primitive and methods operate directly on them.
- * @see https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-string-objects
  */
 export class String implements Addition, Equatable, Comparable, Hashable, IndexReadable<Int, String>, Iterable<String> {
   /**

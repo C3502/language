@@ -167,6 +167,8 @@ pub(crate) struct ReturnContext {
     pub(crate) body_return: TypeId,
     /// Whether the callable is a constructor (no value returns).
     pub(crate) is_constructor: bool,
+    /// Whether the callable is async and therefore permits `await`.
+    pub(crate) is_async: bool,
     /// Types collected from `return` statements when no return annotation is
     /// present. Arrow functions and functions use these for return inference.
     pub(crate) inferred_returns: Vec<TypeId>,
@@ -440,6 +442,30 @@ impl<'a> TypeChecker<'a> {
                 .with_primary(span, message),
         );
         TypeId::ERROR
+    }
+
+    /// Returns whether the current lexical context permits `await`.
+    ///
+    /// An empty return stack means module top level, where top-level `await`
+    /// is allowed. Nested class initializers and trailing closures install a
+    /// synchronous context even when their enclosing context is async.
+    pub(crate) fn await_allowed(&self) -> bool {
+        self.returns.last().is_none_or(|context| context.is_async)
+    }
+
+    /// Runs `check` in a synchronous context without changing the enclosing
+    /// return-inference state.
+    pub(crate) fn with_sync_await_context<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
+        self.returns.push(ReturnContext {
+            body_return: TypeId::UNKNOWN,
+            is_constructor: false,
+            is_async: false,
+            inferred_returns: Vec::new(),
+            generator: None,
+        });
+        let result = check(self);
+        self.returns.pop();
+        result
     }
 
     /// Rejects references to the compile-time macro-context builtin outside a

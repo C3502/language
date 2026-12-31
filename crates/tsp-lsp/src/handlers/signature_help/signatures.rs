@@ -336,9 +336,10 @@ fn signature_from_entry(
 /// label and completion detail.
 pub(super) fn signatures_for_member_summary(
     model: &SemanticModel,
+    cache: &ModuleIndexCache,
     member: &tsp_sema::MemberSummary,
 ) -> Vec<SignatureInfo> {
-    let label = members::member_detail(model, member);
+    let label = members::member_detail(model, cache, member);
     let parameters = member
         .params
         .iter()

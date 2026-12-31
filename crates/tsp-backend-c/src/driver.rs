@@ -148,6 +148,7 @@ fn assign_windows_job(child: &std::process::Child) -> Option<WindowsJob> {
 }
 
 use crate::emit::runtime_header_bundle;
+use crate::emit::StandaloneUnit;
 use crate::runtime_lib::locate_or_build_runtime_lib;
 use crate::NativeOptions;
 
@@ -483,8 +484,13 @@ impl LinkerFlavor {
         }
     }
 
-    fn link_system_libraries(self, command: &mut Command, options: &NativeOptions) {
-        if self.is_windows() {
+    fn apply_link_flags(
+        self,
+        command: &mut Command,
+        options: &NativeOptions,
+        standalone_uses_math: Option<bool>,
+    ) {
+        if standalone_uses_math.is_none() && self.is_windows() {
             // Use driver-level library names. A bare *.lib is treated as an
             // input file by clang before the linker can search the SDK paths.
             command.args([
@@ -503,7 +509,14 @@ impl LinkerFlavor {
                 command.args(["-Wl,/OPT:REF", "-Wl,/OPT:ICF"]);
             }
             Self::Darwin => {
-                command.args(["-lm", "-lpthread", "-liconv", "-Wl,-dead_strip"]);
+                if let Some(uses_math) = standalone_uses_math {
+                    if uses_math {
+                        command.arg("-lm");
+                    }
+                } else {
+                    command.args(["-lm", "-lpthread", "-liconv"]);
+                }
+                command.arg("-Wl,-dead_strip");
                 if options.opt_level > 0 && !options.sanitize {
                     // Localize symbols so -dead_strip can discard unused C
                     // and Rust runtime entry points.
@@ -515,8 +528,14 @@ impl LinkerFlavor {
             }
             Self::WindowsGnu | Self::Elf => {
                 if self == Self::Elf {
-                    command.args(["-lm", "-lpthread", "-ldl"]);
-                    command.arg("-Wl,--exclude-libs,ALL");
+                    if let Some(uses_math) = standalone_uses_math {
+                        if uses_math {
+                            command.arg("-lm");
+                        }
+                    } else {
+                        command.args(["-lm", "-lpthread", "-ldl"]);
+                        command.arg("-Wl,--exclude-libs,ALL");
+                    }
                 }
                 command.arg("-Wl,--gc-sections");
                 if options.opt_level > 0 && !options.sanitize {
@@ -524,6 +543,10 @@ impl LinkerFlavor {
                 }
             }
         }
+    }
+
+    fn link_system_libraries(self, command: &mut Command, options: &NativeOptions) {
+        self.apply_link_flags(command, options, None);
     }
 }
 
@@ -571,6 +594,11 @@ impl Toolchain {
     fn link_runtime(&self, command: &mut Command, options: &NativeOptions, runtime_lib: &Path) {
         command.arg(runtime_lib);
         self.linker.link_system_libraries(command, options);
+    }
+
+    fn link_standalone(&self, command: &mut Command, options: &NativeOptions, uses_math: bool) {
+        self.linker
+            .apply_link_flags(command, options, Some(uses_math));
     }
 }
 
@@ -682,6 +710,32 @@ pub fn compile_c_to_binary(
         &mut command,
         toolchain.compiler,
         "compiling C source",
+        options.interrupt.as_ref(),
+    )
+}
+
+/// Compiles a self-contained scalar translation unit without building or
+/// linking the TSP runtime archive.
+pub(crate) fn compile_standalone_source_to_binary(
+    unit: &StandaloneUnit,
+    output_bin: &Path,
+    options: &NativeOptions,
+) -> Result<(), String> {
+    let toolchain = Toolchain::resolve(options)?;
+    let temp = TempDirGuard::create("native-standalone")?;
+    let source_path = temp.path.join("program.c");
+    fs::write(&source_path, &unit.source)
+        .map_err(|error| format!("failed to write {}: {error}", source_path.display()))?;
+    ensure_output_parent(output_bin)?;
+
+    let mut command = toolchain.compiler.command();
+    toolchain.apply_flags(&mut command, options);
+    command.arg(&source_path).arg("-o").arg(output_bin);
+    toolchain.link_standalone(&mut command, options, unit.needs_math);
+    invoke_compiler(
+        &mut command,
+        toolchain.compiler,
+        "compiling a standalone native program",
         options.interrupt.as_ref(),
     )
 }

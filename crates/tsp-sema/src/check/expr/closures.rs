@@ -120,7 +120,9 @@ impl<'a> TypeChecker<'a> {
                     let _ = is_optional;
                 }
                 ArrowParam::Full(param) => {
-                    let declared = self.check_parameter_default(param, base);
+                    let declared = self.with_sync_await_context(|checker| {
+                        checker.check_parameter_default(param, base)
+                    });
                     callable_params.push(CallableParam {
                         name: param_name(&param.pattern),
                         ty: declared,
@@ -178,6 +180,7 @@ impl<'a> TypeChecker<'a> {
                 self.returns.push(ReturnContext {
                     body_return: TypeId::UNKNOWN,
                     is_constructor: false,
+                    is_async: arrow.is_async,
                     inferred_returns: Vec::new(),
                     generator: None,
                 });
@@ -207,6 +210,7 @@ impl<'a> TypeChecker<'a> {
                 self.returns.push(ReturnContext {
                     body_return: body_expected.unwrap_or(TypeId::UNKNOWN),
                     is_constructor: false,
+                    is_async: arrow.is_async,
                     inferred_returns: Vec::new(),
                     generator: None,
                 });
@@ -237,6 +241,8 @@ impl<'a> TypeChecker<'a> {
                     }
                     if arrow.is_async && expected_return.is_none() {
                         self.wrap_promise(expected)
+                    } else if declared_return == TypeId::UNKNOWN {
+                        expected
                     } else {
                         declared_return
                     }
@@ -310,7 +316,8 @@ impl<'a> TypeChecker<'a> {
             self.predeclare_parameter(param, ty);
         }
         for (param, base) in generator.params.iter().zip(bases) {
-            let declared = self.check_parameter_default(param, base);
+            let declared = self
+                .with_sync_await_context(|checker| checker.check_parameter_default(param, base));
             callable_params.push(CallableParam {
                 name: param_name(&param.pattern),
                 ty: declared,
@@ -327,6 +334,7 @@ impl<'a> TypeChecker<'a> {
         self.returns.push(ReturnContext {
             body_return,
             is_constructor: false,
+            is_async: generator.is_async,
             inferred_returns: Vec::new(),
             generator: Some(GeneratorContext {
                 yield_type,

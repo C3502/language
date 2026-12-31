@@ -23,7 +23,7 @@ use tsp_syntax::ast::NodeId;
 use crate::module_graph::{DiskFs, LinkMode, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
 use crate::symbol::{SymbolId, SymbolKind, SymbolTable};
 use crate::target::CompilationTarget;
-use crate::ty::{CallableParam, NominalRegistry, Type, TypeArena, TypeId, TypeWorld};
+use crate::ty::{CallableParam, NominalRegistry, Type, TypeArena, TypeId, TypeLowerer, TypeWorld};
 use query::SourceQueryIndex;
 
 pub use crate::check::TypeCheckResult;
@@ -76,6 +76,10 @@ pub struct SemanticModel {
     world: TypeWorld,
     checked: TypeCheckResult,
     flow: FlowCheckResult,
+    /// Expanded type of every non-generic `type` alias that resolved to a
+    /// concrete type. Populated once while the type world is still mutable so
+    /// hover queries never clone the world to expand an alias.
+    type_alias_displays: Arc<HashMap<SymbolId, TypeId>>,
     query_cache: Arc<Mutex<HashMap<SourceId, Arc<SourceQueryIndex>>>>,
 }
 
@@ -163,11 +167,13 @@ impl SemanticModel {
         } = crate::check::check_analysis(analysis);
         ensure_declaration_types(&analysis, &mut world);
         let flow = crate::flow::check_flow_mut(&analysis, &mut world, &checked);
+        let type_alias_displays = precompute_type_alias_display_types(&analysis, &mut world);
         Self {
             analysis: Arc::new(analysis),
             world,
             checked,
             flow,
+            type_alias_displays: Arc::new(type_alias_displays),
             query_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -392,6 +398,20 @@ impl SemanticModel {
         self.world.arena.display(ty, &self.analysis.symbols)
     }
 
+    /// Evaluates a non-generic `type` alias and returns its rendered resolved type.
+    ///
+    /// Returns `None` when `symbol` is not a `type` alias, when the alias
+    /// declares type parameters, or when expansion does not produce a concrete
+    /// type (unresolved or erroneous). Callers such as hover then fall back to
+    /// the authored declaration text.
+    pub fn resolve_type_alias_display(&self, symbol: SymbolId) -> Option<String> {
+        let ty = *self.type_alias_displays.get(&symbol)?;
+        if matches!(ty, TypeId::UNKNOWN | TypeId::ERROR) {
+            return None;
+        }
+        Some(self.world.arena.display(ty, &self.analysis.symbols))
+    }
+
     /// Definition span of `symbol`.
     ///
     /// # Panics
@@ -416,6 +436,46 @@ impl SemanticModel {
         }
         seen.into_iter().collect()
     }
+}
+
+/// Expands every non-generic `type` alias once while the type world is still
+/// mutable, recording only concrete results.
+///
+/// This is a speculative pre-pass: aliases that are never referenced in source
+/// would otherwise go unexpanded, so expansion may record new diagnostics,
+/// pending bounds, or type-node provenance. Those side effects are rolled back
+/// afterwards so the model's diagnostics and queries stay identical to a model
+/// that only expands aliases on demand.
+fn precompute_type_alias_display_types(
+    analysis: &NameAnalysis,
+    world: &mut TypeWorld,
+) -> HashMap<SymbolId, TypeId> {
+    let aliases: Vec<SymbolId> = analysis
+        .symbols
+        .iter_symbols()
+        .filter(|symbol| symbol.kind == SymbolKind::TypeAlias)
+        .map(|symbol| symbol.id)
+        .collect();
+    let diagnostics = world.diagnostics.len();
+    let pending_bounds = world.pending_bounds.len();
+    let mut expanded = HashMap::new();
+    let mut lowerer = TypeLowerer::new(analysis, world).without_type_node_recording();
+    for symbol in aliases {
+        let Some(crate::ty::lower::DeclRef::Alias(alias)) = lowerer.decl_ref(symbol) else {
+            continue;
+        };
+        if !alias.type_params.is_empty() {
+            continue;
+        }
+        let ty = lowerer.expand_alias(symbol, &[], analysis.symbols.symbol(symbol).decl_span);
+        if matches!(ty, TypeId::UNKNOWN | TypeId::ERROR) {
+            continue;
+        }
+        expanded.insert(symbol, ty);
+    }
+    lowerer.world.diagnostics.truncate(diagnostics);
+    lowerer.world.pending_bounds.truncate(pending_bounds);
+    expanded
 }
 
 /// Interns the type-level representation of every nominal declaration.

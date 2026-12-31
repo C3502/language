@@ -138,7 +138,7 @@ fn build_response<'a>(
             context.callee_offset,
         ) {
             if member.kind == tsp_sema::MemberKind::EnumMember {
-                signatures = signatures_for_member_summary(model, &member);
+                signatures = signatures_for_member_summary(model, lookup.cache, &member);
             }
         }
     }

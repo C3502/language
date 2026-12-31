@@ -108,6 +108,9 @@ impl CEmitter<'_> {
             return;
         }
         if let CoreExprKind::FuncRef(func) = &callee.kind {
+            if super::super::fast::emit_direct_call(self, *func, args, dest) {
+                return;
+            }
             let call_args = self.emit_call_args(args);
             let function = self.func_c_name(*func);
             self.line(&format!(

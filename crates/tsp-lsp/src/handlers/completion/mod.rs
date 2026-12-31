@@ -193,16 +193,8 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     let prefix_lower = prefix.to_lowercase();
     let range = document.range(prefix_start..offset);
     if completion_context == CompletionContext::QualifiedTypeName {
-        let items = qualified_completions(
-            semantic.raw_model(),
-            semantic.raw_module.id,
-            text,
-            offset,
-            &prefix_lower,
-            range,
-            true,
-        )
-        .unwrap_or_default();
+        let items = qualified_completions(&semantic, text, offset, &prefix_lower, range, true)
+            .unwrap_or_default();
         return completion_list(items);
     }
     if completion_context == CompletionContext::ImportExportSpecifiers {
@@ -227,35 +219,12 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
                     !is_synthetic_hygiene_name(&item.name)
                         && matches_prefix(&item.name, &prefix_lower)
                 })
-                .map(|item| {
-                    let kind = match item.kind {
-                        MemberKind::Method => 2,
-                        MemberKind::Property => 5,
-                        MemberKind::EnumMember => 20,
-                    };
-                    with_text_edit(
-                        json!({
-                            "label": item.name,
-                            "kind": kind,
-                            "detail": members::member_detail(member.model, &item),
-                        }),
-                        &item.name,
-                        range,
-                    )
-                })
+                .map(|item| member_completion_item(member.model, cache, &item, range))
                 .collect();
             return completion_list(items);
         }
-        let items = qualified_completions(
-            semantic.raw_model(),
-            semantic.raw_module.id,
-            text,
-            offset,
-            &prefix_lower,
-            range,
-            false,
-        )
-        .unwrap_or_default();
+        let items = qualified_completions(&semantic, text, offset, &prefix_lower, range, false)
+            .unwrap_or_default();
         return completion_list(items);
     }
     if completion_context == CompletionContext::BareTypePosition {
@@ -500,15 +469,68 @@ fn completion_kind(kind: SymbolKind) -> u32 {
     }
 }
 
-fn qualified_completions(
+/// Maps a member descriptor onto an LSP `CompletionItemKind`.
+///
+/// Class and interface instance members keep the familiar method/field icons,
+/// while namespace and module members use the icon of their declaration
+/// symbol (class, interface, namespace, enum, function, variable, ...).
+fn member_completion_kind(
     model: &SemanticModel,
-    module: ModuleId,
+    cache: &ModuleIndexCache,
+    item: &tsp_sema::MemberSummary,
+) -> u32 {
+    if members::is_nominal_member_symbol(model, cache, item.symbol) {
+        return match item.kind {
+            MemberKind::Method => 2,
+            MemberKind::Property => 5,
+            MemberKind::EnumMember => 20,
+        };
+    }
+    match model.symbols().symbol(item.symbol).kind {
+        SymbolKind::Class => 7,
+        SymbolKind::Interface => 8,
+        SymbolKind::Namespace => 9,
+        SymbolKind::Enum => 13,
+        SymbolKind::EnumMember => 20,
+        SymbolKind::Function => 3,
+        SymbolKind::Variable(_) | SymbolKind::Parameter => 5,
+        SymbolKind::TypeAlias | SymbolKind::TypeBlock | SymbolKind::TypeParameter => 25,
+        SymbolKind::Annotation | SymbolKind::Macro => 3,
+    }
+}
+
+fn member_completion_item(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    item: &tsp_sema::MemberSummary,
+    range: Range,
+) -> Value {
+    let (detail, documentation) = members::member_completion_fields(model, cache, item);
+    let mut value = json!({
+        "label": item.name,
+        "kind": member_completion_kind(model, cache, item),
+        "detail": detail,
+    });
+    if let Some(documentation) = documentation {
+        value["documentation"] = json!({
+            "kind": "markdown",
+            "value": documentation,
+        });
+    }
+    with_text_edit(value, &item.name, range)
+}
+
+fn qualified_completions(
+    semantic: &SemanticPosition<'_>,
     text: &str,
     offset: u32,
     prefix_lower: &str,
     range: Range,
     type_only: bool,
 ) -> Option<Vec<Value>> {
+    let model = semantic.raw_model();
+    let module = semantic.raw_module.id;
+    let cache = &semantic.document.cache;
     let (prefix_start, _) = word_prefix(text, offset);
     let mut end = prefix_start as usize;
     let bytes = text.as_bytes();
@@ -624,20 +646,7 @@ fn qualified_completions(
                     if seen.insert(member.name.clone())
                         && matches_prefix(&member.name, prefix_lower)
                     {
-                        let kind = match member.kind {
-                            MemberKind::Method => 2,
-                            MemberKind::Property => 5,
-                            MemberKind::EnumMember => 20,
-                        };
-                        items.push(with_text_edit(
-                            json!({
-                                "label": member.name,
-                                "kind": kind,
-                                "detail": members::member_detail(model, &member),
-                            }),
-                            &member.name,
-                            range,
-                        ));
+                        items.push(member_completion_item(model, cache, &member, range));
                     }
                 }
             }

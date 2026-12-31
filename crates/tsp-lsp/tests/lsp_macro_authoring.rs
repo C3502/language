@@ -51,7 +51,11 @@ fn assert_context_member(server: &mut LspServer, uri: &str, text: &str, context:
         json!([{
             "label": MEMBER,
             "kind": 2,
-            "detail": "() => PlatformTarget",
+            "detail": "getPlatformTarget(): PlatformTarget",
+            "documentation": {
+                "kind": "markdown",
+                "value": "Returns the active compilation platform target.",
+            },
             "textEdit": { "range": range(text, offset, 7), "newText": MEMBER },
         }])
     );

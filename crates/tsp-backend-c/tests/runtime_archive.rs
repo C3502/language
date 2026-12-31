@@ -1,11 +1,14 @@
 //! Exercise native direct calls and startup hooks through the modular archive.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tsp_backend_c::{compile_model_to_c, compile_source_to_binary, NativeOptions};
+use common::compile_model_to_runtime_c;
+use tsp_backend_c::{compile_source_to_binary, NativeOptions};
 use tsp_sema::SemanticModel;
 
 struct Binary(PathBuf);
@@ -77,7 +80,7 @@ fn assert_no_optional_builtins(binary: &Binary) {
 #[test]
 fn console_calls_directly_and_dead_strips_unrelated_features() {
     let source = "import { Console } from \"std/process\"\nConsole.info(\"hello\")\n";
-    let c = compile_model_to_c(&SemanticModel::analyze_file("hello.tsp", source));
+    let c = compile_model_to_runtime_c(&SemanticModel::analyze_file("hello.tsp", source));
     assert!(!c.diagnostics.has_errors());
     assert!(c.code.contains("= tsp_console_info(1u,"));
     assert!(!c.code.contains("tsp_call_builtin_name"));

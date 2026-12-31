@@ -664,3 +664,209 @@ fn value_position_matrix_never_classifies_as_type() {
     // the same text inside a string/comment is suppressed.
     assert_qualified_type_position("const x: Int.‸ = 1", &["Int8"]);
 }
+
+#[test]
+fn module_namespace_member_completion_formats_signatures_kinds_and_jsdoc() {
+    let items = complete_at(
+        "import * as Math from \"std/math\"\nexport function main(): void {\n  Math.‸\n}",
+    );
+    let item = |label: &str| {
+        items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label} in {items:?}"))
+    };
+
+    let absolute = item("absolute");
+    let absolute_detail = absolute["detail"].as_str().expect("absolute detail");
+    assert!(
+        !absolute_detail.contains("unknown"),
+        "detail leaked unknown: {absolute_detail}"
+    );
+    assert!(
+        absolute_detail.starts_with("function absolute(value: Int): Int"),
+        "unexpected absolute detail: {absolute_detail}"
+    );
+    assert!(
+        absolute_detail.contains("(+1 overload)"),
+        "missing overload count: {absolute_detail}"
+    );
+    assert_eq!(absolute["kind"], 3, "namespace function kind: {absolute}");
+    assert_eq!(absolute["documentation"]["kind"], "markdown");
+    let absolute_doc = absolute["documentation"]["value"]
+        .as_str()
+        .expect("absolute JSDoc");
+    assert!(
+        absolute_doc.contains("Returns the absolute value"),
+        "unexpected absolute JSDoc: {absolute_doc}"
+    );
+
+    let arc_cosine = item("arcCosine");
+    assert_eq!(
+        arc_cosine["detail"], "function arcCosine(value: Float): Float",
+        "unexpected arcCosine detail: {arc_cosine}"
+    );
+    assert_eq!(arc_cosine["kind"], 3, "arcCosine kind: {arc_cosine}");
+    assert!(
+        arc_cosine["documentation"]["value"]
+            .as_str()
+            .expect("arcCosine JSDoc")
+            .contains("Computes the arccosine of a value."),
+        "unexpected arcCosine JSDoc: {arc_cosine}"
+    );
+
+    let get_pi = item("getPi");
+    assert_eq!(
+        get_pi["detail"], "function getPi(): Float",
+        "unexpected getPi detail: {get_pi}"
+    );
+    assert_eq!(get_pi["kind"], 3, "getPi kind: {get_pi}");
+    assert!(
+        get_pi["documentation"]["value"]
+            .as_str()
+            .expect("getPi JSDoc")
+            .contains("Returns the ratio of a circle's circumference to its diameter."),
+        "unexpected getPi JSDoc: {get_pi}"
+    );
+}
+
+#[test]
+fn module_namespace_member_completion_uses_declaration_kinds_and_signatures() {
+    let items = complete_at(
+        "import * as ProcessModule from \"std/process\"\nexport function main(): void {\n  ProcessModule.‸\n}",
+    );
+    let item = |label: &str| {
+        items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label} in {items:?}"))
+    };
+
+    let process = item("Process");
+    assert_eq!(process["kind"], 7, "class member kind: {process}");
+    assert_eq!(process["detail"], "class Process", "{process}");
+    assert!(
+        process["documentation"]["value"]
+            .as_str()
+            .expect("Process JSDoc")
+            .contains("The current host process."),
+        "unexpected Process JSDoc: {process}"
+    );
+
+    let console = item("Console");
+    assert_eq!(console["kind"], 9, "namespace member kind: {console}");
+    assert_eq!(console["detail"], "namespace Console", "{console}");
+    assert!(
+        console["documentation"]["value"]
+            .as_str()
+            .expect("Console JSDoc")
+            .contains("Levelled diagnostic output"),
+        "unexpected Console JSDoc: {console}"
+    );
+}
+
+#[test]
+fn ordinary_member_completion_keeps_method_field_kinds_and_adds_jsdoc() {
+    let items = complete_at(
+        "/** A 2D point. */\nclass Point {\n  /** Horizontal coordinate. */\n  x: Int = 0;\n  /** Distance from the origin. */\n  distance(): Int { return 0; }\n}\nconst point = Point();\npoint.‸",
+    );
+    let item = |label: &str| {
+        items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label} in {items:?}"))
+    };
+
+    let x = item("x");
+    assert_eq!(x["kind"], 5, "field kind: {x}");
+    assert_eq!(x["detail"], "Int", "{x}");
+    assert_eq!(x["documentation"]["kind"], "markdown");
+    assert_eq!(x["documentation"]["value"], "Horizontal coordinate.", "{x}");
+
+    let distance = item("distance");
+    assert_eq!(distance["kind"], 2, "method kind: {distance}");
+    assert_eq!(distance["detail"], "distance(): Int", "{distance}");
+    assert_eq!(distance["documentation"]["kind"], "markdown");
+    assert_eq!(
+        distance["documentation"]["value"], "Distance from the origin.",
+        "{distance}"
+    );
+}
+
+#[test]
+fn merged_class_namespace_members_complete_with_signatures_kinds_and_jsdoc() {
+    let items = complete_at("export function main(): void {\n  Int.‸\n}");
+    let item = |label: &str| {
+        items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label} in {items:?}"))
+    };
+
+    let get_max = item("getMaxValue");
+    assert_eq!(get_max["kind"], 2, "static method kind: {get_max}");
+    assert_eq!(
+        get_max["detail"], "static getMaxValue(): Int",
+        "unexpected getMaxValue detail: {get_max}"
+    );
+    assert_eq!(get_max["documentation"]["kind"], "markdown");
+    let get_max_doc = get_max["documentation"]["value"]
+        .as_str()
+        .expect("getMaxValue JSDoc");
+    assert!(
+        get_max_doc.contains("Returns the maximum 64-bit signed integer value."),
+        "unexpected getMaxValue JSDoc: {get_max_doc}"
+    );
+
+    let parse = item("parse");
+    assert_eq!(parse["kind"], 2, "static method kind: {parse}");
+    assert_eq!(
+        parse["detail"], "static parse(text: String, radix?: Int): Promise<Int, Error>",
+        "unexpected parse detail: {parse}"
+    );
+
+    for (label, detail_prefix, doc) in [
+        (
+            "Int8",
+            "class Int8",
+            "Fixed-width signed 8-bit integer in the range -128 through 127.",
+        ),
+        ("Int16", "class Int16", "Fixed-width signed 16-bit integer"),
+        ("Int32", "class Int32", "Fixed-width signed 32-bit integer"),
+        ("UInt8", "class UInt8", "Fixed-width unsigned 8-bit integer"),
+        (
+            "UInt16",
+            "class UInt16",
+            "Fixed-width unsigned 16-bit integer",
+        ),
+        (
+            "UInt32",
+            "class UInt32",
+            "Fixed-width unsigned 32-bit integer",
+        ),
+        (
+            "UInt64",
+            "class UInt64",
+            "Fixed-width unsigned 64-bit integer",
+        ),
+    ] {
+        let item = item(label);
+        assert_eq!(item["kind"], 7, "class member kind for {label}: {item}");
+        let detail = item["detail"].as_str().expect("class detail");
+        assert!(
+            detail.starts_with(detail_prefix),
+            "unexpected {label} detail: {item}"
+        );
+        assert_eq!(
+            item["documentation"]["kind"], "markdown",
+            "missing {label} JSDoc: {item}"
+        );
+        let documentation = item["documentation"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing {label} JSDoc: {item}"));
+        assert!(
+            documentation.contains(doc),
+            "unexpected {label} JSDoc: {documentation}"
+        );
+    }
+}
