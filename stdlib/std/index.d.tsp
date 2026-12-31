@@ -11,7 +11,7 @@
  * aliases the same canonical declarations.
  */
 
-import type { Node } from "std/ast"
+import type { Node, TypeNode } from "std/ast"
 import type {
   Addition,
   BitwiseAnd,
@@ -3308,3 +3308,59 @@ export macro Platform<T extends Node>(declaration: T, ...platforms: PlatformTarg
  * `@Platform(PlatformTarget.Linux)` to select a Linux implementation for ARM64.
  */
 export macro Architecture<T extends Node>(declaration: T, ...architectures: ArchitectureTarget[]): T
+
+/**
+ * Declares the recoverable errors a synchronous declaration may throw.
+ * The compiler checks every `throw` statement and every call to an annotated
+ * declaration: callers must catch the error with `try`/`catch`, propagate it
+ * through a covering `@Throws` declaration, or let an `async` function or
+ * async generator merge it into the `Promise` rejection type. A synchronous
+ * declaration without `@Throws` never throws recoverable errors.
+ *
+ * @typeParam T Syntax category of the annotated declaration.
+ * @param declaration Syntax node supplied by the compiler.
+ * @param errorType First recoverable error type the annotated declaration may throw.
+ * @param moreErrorTypes Additional recoverable error types; all types combine into a union.
+ * @returns The annotated node.
+ * @example Mark a synchronous parser with `@Throws(ParseError)` so callers must
+ * catch `ParseError` or declare a covering `@Throws(ParseError)`.
+ */
+export macro Throws<T extends Node>(declaration: T, errorType: TypeNode, ...moreErrorTypes: TypeNode[]): T
+
+/**
+ * Declares capability requirements for a function, method, or class
+ * declaration, or injects a capability into an uninitialized variable or a
+ * readonly class field. Capabilities are matched by the exact `(Type, Tag?)`
+ * key: type arguments select the capability type, and an optional compile-time
+ * string tag distinguishes implementations of the same type. `@Inject` on a
+ * binding requests the binding type, and `@Inject("tag")` requests the binding
+ * type with that tag. On declarations each `@Inject(...)` lists either one or
+ * more capability types or a single type paired with a tag, and annotations
+ * may repeat.
+ *
+ * @typeParam T Syntax category of the annotated declaration or binding.
+ * @param declaration Syntax node supplied by the compiler.
+ * @param spec Capability type references and/or a compile-time string tag.
+ * @returns The annotated node.
+ * @example `@Inject(Logger)` declares that the function requires a `Logger`;
+ * `@Inject readonly db: Database` injects the field from the exact capability key.
+ */
+export macro Inject<T extends Node>(declaration: T, ...spec: (TypeNode | String)[]): T
+
+/**
+ * Provides a capability instance to the current lexical scope. Without
+ * arguments the binding type is provided; `@Provide("tag")` provides the
+ * binding type with a tag; `@Provide(T1, T2, ...)` exports the same instance
+ * under one or more explicit interface types without a tag; and
+ * `@Provide(T, "tag")` exports an explicit interface type with a tag.
+ * Capabilities are matched by the exact `(Type, Tag?)` key without implicit
+ * subtype matching.
+ *
+ * @typeParam T Syntax category of the annotated declaration or binding.
+ * @param declaration Syntax node supplied by the compiler.
+ * @param spec Capability type references and/or a compile-time string tag.
+ * @returns The annotated node.
+ * @example `@Provide(Logger)` exports the instance as `Logger` within the
+ * current lexical scope; nested blocks may shadow the same exact key.
+ */
+export macro Provide<T extends Node>(declaration: T, ...spec: (TypeNode | String)[]): T

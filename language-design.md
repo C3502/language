@@ -1,6 +1,8 @@
 # TSP 语言规范
 
-规范基线 v0.1.66，更新于 2026-12-31。
+规范基线 v0.1.67，更新于 2027-01-01。
+
+本轮修订：引入 `@Throws` 同步可恢复错误效果与 `@Inject` / `@Provide` 内建能力宏契约（§1.7.6、§1.7.7、§1.13.10、§1.14.2、§1.15、§1.16、§4）。
 
 第 1 章定义语言规则，第 2 章列出候选方案，第 3 章记录仍需决定的问题，第 4 章提供形式化语法入口（唯一事实来源为 [grammar.ebnf](grammar.ebnf)）。编辑器行为和当前实现范围见 [项目 README](README.md)。
 
@@ -314,7 +316,7 @@ export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, E
 - Iterator 不强制继承 Disposable；for...of 提前退出（break、return、拒绝传播等）时自动释放具备 Disposable 能力的实际迭代器，而非原始 Iterable。正常耗尽不额外释放，continue 当前循环不释放。协议识别机制待定。
 - Generator 继承 Disposable<void>。Created 状态释放直接终止而不执行函数体；Running 状态释放报运行时错误（禁止重入）；Suspended 状态释放终止并执行清理（finally 与内部 using）；Completed/Disposed 状态释放无操作。Disposed 不可恢复。
 - V1 禁止 Generator 的 finally 中向该生成器产出值（包括委托产出）；属于 match 的 yield 不受影响。
-- 释放失败的传播与聚合见 1.14.2；不得恢复同步异常机制。
+- 释放失败的传播与聚合见 1.14.2；同步 `dispose()` 的 `@Throws(E)` 与异步释放拒绝遵循 1.7.6 的统一错误模型。
 
 ## 1.7.5 异步函数与类型安全 Promise
 
@@ -329,14 +331,37 @@ export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
 - for...of 仅接受确定同步的迭代器；for await...of 支持同步、异步及混合迭代，提前退出时等待释放。异步生成器 next 请求 FIFO 串行处理，dispose 纳入队列，不自动取消正在等待的操作。同步生成器禁止重入。
 - 保留协作式 AbortController/AbortSignal；AbortController 可通过 Disposable 释放时发出取消信号。不引入 Promise.cancel；第一版采用单执行上下文协作式并发，运行时与语言规范解耦，多线程和结构化并发后续设计。
 
-## 1.7.6 Promise 统一错误模型
+## 1.7.6 统一错误模型：`@Throws` 同步错误 + `Promise<T, E>` 异步错误
 
-- 删除 throw、@Throws、ThrowType、Throwable 及独立同步异常效果系统；不引入 Result 或额外错误传播运算符。Error 保留为普通错误对象，Promise<T,E extends Error = never> 是可恢复错误的统一通道。同步函数可以直接返回 Promise.resolve 或 Promise.reject，不必声明 async。
+- 不引入 Result 或额外错误传播运算符。Error 保留为普通错误对象，`Promise<T, E extends Error = never>` 是异步可恢复错误的统一通道；同步可恢复错误由编译器内建宏 `@Throws(E1, E2, ...)` 与 `throw` 语句构成独立的静态检查通道（完整宏规则见 1.13.10）。同步函数可以直接返回 Promise.resolve 或 Promise.reject，不必声明 async。
+- 未标注 `@Throws` 的同步函数、方法、构造器、getter、setter 与同步生成器依然保证绝不抛出可恢复错误；标注 `@Throws(E1, E2, ...)` 的声明（类型引用实参须为 Error 子类型，多个参数取并集）可抛出其中任一错误，函数体内 `throw e` 的错误类型必须被声明的错误集合覆盖。
+- 调用 `@Throws(E)` 的函数必须在 `try/catch` 中完整捕获，或由外层同步函数声明覆盖性的 `@Throws`，或在 `async` 函数/异步生成器中自动汇入其 `Promise` 拒绝类型 `E` 并触发同层 `try/catch`。顶层模块代码中未捕获的 `@Throws` 错误为编译期错误。
+- `async` 函数内允许 `throw e`，语义等价于 `return await Promise.reject(e)`：触发同层 `try/catch` 的拒绝处理，并与 `return Promise.reject(e)` 直接返回拒绝、不触发同层 `catch` 的语义明确区分。
 - await 成功产生 T；拒绝时中止当前路径，查找最近匹配的 catch，执行必要的 finally 与资源清理；未处理的拒绝自动拒绝当前 async 函数的 Promise。推导 E 时合并未处理的 await 拒绝与返回 Promise 的拒绝，消除冗余子类型。显式返回契约必须覆盖这些错误。
-- 保留 try/catch/finally、多 catch、类型模式、OR、守卫、推导绑定和末尾无绑定 catch；守卫不保证覆盖，未匹配继续传播，同组后续 catch 不捕获前一处理器产生的拒绝。同步函数允许 try/finally，无拒绝来源的 catch 不可用。
+- 保留 try/catch/finally、多 catch、类型模式、OR、守卫、推导绑定和末尾无绑定 catch；守卫不保证覆盖，未匹配继续传播，同组后续 catch 不捕获前一处理器产生的拒绝。同步函数允许 try/catch/finally：当 `try` 体存在可抛出的错误源时 `catch` 可用，否则沿用原规则不可用。同步 `try/catch` 与异步 `await` 拒绝统一共用同一套 `Error` 体系和 `try/catch/finally` 语法。
 - return Promise.reject(e) 直接返回拒绝并由 async 结果吸收，不触发同一 try 的 catch；return await Promise.reject(e) 或 await Promise.reject(e) 则触发正常拒绝处理。finally 保留原控制流覆盖语义；using 的释放失败处理见 1.14.2。
 - 保留 `Awaited<T>` 与 `AwaitedError<T>`（由 `std/types` 导出），以类型计算块递归提取成功值与拒绝类型（`AwaitedError<T>: Error` 声明期证明返回上界）；联合类型自动分发。Promise 的 resolve、then 与 async return 吸收真正的 Promise，不吸收 Thenable。
-- 不为 Disposable、Iterator 或普通函数接口增加同步异常泛型。运行时故障不是可捕获的 Promise 拒绝；故障边界、as 失败、索引越界与释放失败见 1.14。
+- 不为 Disposable、Iterator 或普通函数接口增加同步异常泛型（同步错误效果由 `@Throws` 宏表达，见 1.13.10）。运行时故障不是可捕获的 Promise 拒绝或 `@Throws` 错误；故障边界、as 失败、索引越界与释放失败见 1.14。
+
+```ts
+@Throws(ParseError)
+function parsePort(text: String): Int {
+  if (text.length == 0) throw ParseError()
+  return 0
+}
+
+function fallback(text: String): Int {
+  try {
+    return parsePort(text)
+  } catch (e: ParseError) {
+    return 0
+  }
+}
+
+async function load(text: String): Promise<Int, ParseError> {
+  return parsePort(text)
+}
+```
 
 ```ts
 async function load() {
@@ -356,7 +381,9 @@ async function load() {
 - 类构造器值及构造签名接口类型的值均可使用 `new C(args)` 或 `C(args)` 实例化，两者语义完全相同；静态类型决定调用类别，不引入自定义普通调用行为。禁止 `new T()` 和 `T()`，其中 T 为泛型类型参数。
 - 构造签名必须保留 `new`，支持泛型、重载及普通参数规则；允许附带静态侧具名属性和方法契约，不允许默认实现或混合普通匿名调用签名。静态侧契约无需写 static。
 - 构造器签名结构化兼容：参数逆变，实例返回协变，覆盖目标全部重载；静态成员满足契约，可变静态属性类型等价。公开可实例化构造签名不接受抽象类或私有/受保护构造器。V1 不引入 abstract new 或 static implements。
-- 构造表达式不传播同步可恢复异常。构造签名类型匹配必须引用具名接口。固定泛型参数 P 可表达参数元组，不属于泛型剩余参数。
+- 构造器可声明 `@Throws(E)`，此时 `new C(...)` / `C(...)` 成为可抛出 `E` 的表达式，调用与捕获规则同 1.7.6；类字段默认初始化表达式若调用 `@Throws(E)`，要求构造器声明覆盖性的 `@Throws`。
+- 类字段上的 `@Inject`（`@Inject readonly x: T` 或 `@Inject("tag") readonly x: T`）归入类构造器的能力需求；子类继承父类时自动合并父类字段的注入需求（能力宏详见 1.13.10）。
+- 构造签名类型匹配必须引用具名接口。固定泛型参数 P 可表达参数元组，不属于泛型剩余参数。
 - 标准库 `Constructor`、`InstanceType`、`ConstructorParameters` 由 `std/types` 导出，采用具名构造签名及 `type` 类型计算块；重载提取规则待定。
 
 ```ts
@@ -512,7 +539,7 @@ export interface IndexWritable<Index, Value> { set(index: Index, value: Value): 
 
 - 采用 ESM 链接、实例化、求值及缓存模型；每个模块实例仅求值一次。允许循环依赖；函数声明遵循既有提升规则。确定必然发生的 TDZ 访问编译报错，否则发生模块初始化故障（具体报告方式待定），不以 undefined 掩盖。
 - 顶层 await 使依赖模块等待异步初始化完成；循环依赖本身不是死锁。运行时检测可确定的模块初始化等待环，报告模块初始化死锁（具体报告方式待定）；不保证检测任意用户 Promise 或外部操作形成的间接死锁，不以任意超时判定死锁。
-- 推导顶层 await 未处理的拒绝及静态依赖的初始化失败；同步异常效果已删除。具体初始化故障与 Promise 拒绝边界待定。
+- 推导顶层 await 未处理的拒绝、静态依赖的初始化失败及顶层未捕获的 `@Throws` 错误（后者为编译期错误，见 1.7.6）。具体初始化故障与 Promise 拒绝边界待定。
 - 静态依赖初始化失败向导入者传播，阻止其继续求值；静态 import 不可由普通 try/catch 包裹。动态导入返回 `Promise<typeof import("./target"), Error | E>`（E 为目标模块及其依赖的初始化异常集合），保留原始异常类型，不统一包装；加载、链接或运行时依赖解析失败暂以 `Error` 表达。
 - 求值失败缓存原异常，不自动重试、不回滚已发生副作用；加载或链接失败的重试策略由加载器后续定义。
 
@@ -620,7 +647,7 @@ annotation Inject {}
 
 - `AnnotationRetention` 为 Source、Binary、Runtime；默认 Source（仅编译期），Binary 保留于编译产物但不开放运行时读取，Runtime 可由未来反射 API 读取。使用 @Retention 指定。
 - 默认禁止重复；@Repeatable 显式允许重复并保留源码顺序。默认不继承；@Inherited 仅沿类继承传播，不沿接口、方法重写或全局扩展传播。
-- 内建注解按声明身份识别，而非字符串名称；同名用户声明不能伪造编译器语义。@Target、@Retention、@Repeatable、@Inherited 为内建元注解；@Evaluation、@Platform、@Architecture 为编译器标准库内置宏，按声明身份识别。内置宏可拥有普通宏不具备的语义权限。
+- 内建注解按声明身份识别，而非字符串名称；同名用户声明不能伪造编译器语义。@Target、@Retention、@Repeatable、@Inherited 为内建元注解；@Evaluation、@Platform、@Architecture 为编译器标准库内置宏，@Throws、@Inject、@Provide 为编译器内建效果与能力宏，按声明身份识别。内置宏可拥有普通宏不具备的语义权限。
 
 ### 1.13.4 编译期宏与 AST
 
@@ -1011,6 +1038,20 @@ export interface TypeChecker {
 - `getImportedSourceFile` 默认相对当前宏调用所在模块解析 `from`，传入 `relativeTo` 时相对目标模块解析；不在静态依赖图中时返回 `undefined`。
 - `getAnnotations` 仅返回目标上生效的普通注解（不含已消费的 `@Macro` 标记），并包含沿类继承链传播的 `@Inherited` 注解。
 
+### 1.13.10 内建效果与能力宏：`@Throws`、`@Inject`、`@Provide`
+
+- **定位与语法（0 新关键字）**：`Throws`、`Inject`、`Provide` 均在 `"std"` 中声明为编译器内建 `export macro`，按声明身份识别并拥有普通宏不具备的语义权限；不新增关键字或专用语法，统一使用圆括号 `(...)`。注解实参支持类型引用（含 `interface`、泛型 `Repository<User>`、模块限定名）与编译期字符串字面量 Tag。
+- **`@Throws`**：同步函数、方法、构造器、getter、setter 与同步生成器的声明头可写 `@Throws(E1, E2, ...)`，类型引用参数须为 `Error` 子类型，多个参数取并集；省略表示该声明绝不抛出可恢复错误。错误传播、捕获、顶层检查及 `async` 汇入规则见 1.7.6，构造器与字段初始化规则见 1.7.7。
+- **精确键匹配与 Tag 规则**：能力匹配键为精确 `(Type, Tag?)`，无隐式子类型自动匹配，以免多实现歧义；需要按接口匹配时须通过 `@Provide(T1, T2, ...)` 显式导出。Tag 为编译期字符串字面量，未标注 Tag 时键为 `(Type)`，标注 Tag 时键为 `(Type, Tag)`。
+- **`@Provide`**：无参 `@Provide` 按绑定类型导出；`@Provide("tag")` 按绑定类型加 Tag 导出；`@Provide(T1, T2, ...)` 显式按指定接口导出同一实例，支持多接口无 Tag；`@Provide(T, "tag")` 显式按接口加 Tag 导出。
+- **`@Inject`**：函数体内无初始化器的 `const x: T` 或类字段 `readonly x: T` 上写 `@Inject`（按绑定类型）或 `@Inject("tag")`（绑定类型加 Tag）；函数、方法、类声明头与 `.d.tsp` 上写 `@Inject(T1, T2, ...)` 或 `@Inject(T, "tag")`，可重复声明，禁止在同一条 `@Inject(...)` 中混写多个类型与字符串 Tag（一条 `@Inject(...)` 仅支持纯类型列表 `@Inject(T1, T2, ...)` 或单个类型加 Tag `@Inject(T, "tag")` 两种形式）。
+- **一等函数类型与高阶透传**：`FunctionType` 可带前缀 `@Throws(...)` / `@Inject(...)`，按原子优先级处理；与 `[]` / `|` / `&` 组合时需括号包裹，如 `(@Throws(E) (x: A) => B)[]`。函数类型遵循协变子类型：更少错误、更少能力需求的函数可赋给更多错误、更多能力需求的位置。标准库同步即时高阶方法（如 `Array.map` / `filter` / `forEach` / `reduce`）支持自动透传回调的 `@Throws` 与 `@Inject`（类似 `rethrows`），返回类型保持纯净（如 `Array<Int>`）。
+- **闭包词法捕获与作用域隔离**：定义闭包时，当前词法作用域已 `@Provide` 的能力当场词法捕获并从闭包类型中消除；未提供的能力保留在闭包函数类型上，由调用点提供。同块重复提供同一精确键报编译错误；内层块遮蔽外层块；模块顶层 `@Provide` 仅作用于当前模块，不跨模块隐式泄露。
+- **私有聚合 vs `export` 显式契约**：私有函数允许自动向上聚合子调用链所需的 `@Inject` 能力；`export` 公开函数、接口方法及 `.d.tsp` 声明要求在声明头显式写出 `@Inject(...)`，防止内部改动悄悄破坏公共 SemVer 契约。
+- **OOP 覆写与函数重载**：子类/接口实现方法的 `throws` 与 `injects` 均须为父方法的子集（协变）。函数重载各签名独立携带 `throws` / `injects`，实现体所需的 `injects` 须为所有重载声明的子集。
+- **`@Provide using` 作用域逃逸禁止**：捕获了 `@Provide using` / `@Provide await using` 绑定的闭包、类实例或未 `await` 的 `Promise` 禁止逃逸出当前词法块（如 `return`、赋值外层变量、存入外部容器）。
+- **IR 独立能力通道（非位置混参）**：能力通过独立于普通参数与 `...rest` 的通道传递；静态直调零开销，函数值赋值与 OOP 接口/虚方法覆写若能力列表不同，则由编译器生成轻量重排 adapter。
+
 ## 1.14 Trap、资源失败与对象内存模型
 
 ### 1.14.1 Trap 与索引
@@ -1019,12 +1060,13 @@ export interface TypeChecker {
 - Trap 终止当前运行时实例；实例具有独立 GC 范围、全局状态、模块实例、事件循环与执行栈。宿主可获取诊断；宿主级不可隔离故障允许终止进程。编译期 Trap 转为编译诊断。
 - as 静态安全时直接转换，静态不可能时报编译错误，动态检查失败触发 Trap；安全检查使用 instanceof 或 match，不引入 as?。
 - Array、ReadonlyArray、String 的索引读取越界触发 Trap；数组索引必须为合法 `Int` 范围，负数直接索引无效。数组 `at(index: Int): Optional<T>` 支持负数从末尾计数，无效索引返回 undefined。元组静态越界编译错误，动态越界 Trap，动态结果为元素类型联合。Map 缺键返回 undefined；自定义容器遵循自身协议。
-- 未初始化绑定访问、栈溢出、内存耗尽属于 Trap；文件、网络、解析等可恢复失败通过 Promise 拒绝。
+- 未初始化绑定访问、栈溢出、内存耗尽属于 Trap；文件、网络、解析等可恢复失败通过 Promise 拒绝或 `@Throws` 同步错误通道表达。
 
 ### 1.14.2 资源释放失败
 
 - 释放顺序见 1.7.4。某次释放拒绝后，仍继续释放剩余资源。
 - 正常退出时释放拒绝替代原成功结果；已有拒绝时释放再次拒绝，以 `Error` 承载新错误，并通过 `cause`（`Optional<Error>`）串联先前错误，多次失败依次串联。暂不引入独立 `SuppressedError` 子类，自动推导不要求精确的 `cause` 链类型。
+- 同步 `using` 资源的 `dispose()` 若声明 `@Throws(E)`，其错误合并语义与 `await using` 保持一致：正常退出时释放错误替代原成功结果，已有错误时以 `Error` 承载新错误并通过 `cause` 串联先前错误，且继续释放剩余资源。
 - AbortSignal 保留 readonly aborted: Boolean 与 readonly reason: Optional<Error>，删除 throwIfAborted；调用者可返回 Promise.reject。可能失败的 Iterator.next 返回 Promise，通过 for await...of 消费，不增加同步异常泛型。
 
 ### 1.14.3 值与引用语义
@@ -1071,7 +1113,7 @@ export interface Cloneable<Output = this> {
 
 | 模块 | 主要导出 |
 | --- | --- |
-| `std` | Int（含 namespace Int 定宽整数）、Float（含 namespace Float 定宽浮点）、String、Boolean、Object、Error、RegExp、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、AnnotationRetention、Repeatable、Inherited、Implementation |
+| `std` | Int（含 namespace Int 定宽整数）、Float（含 namespace Float 定宽浮点）、String、Boolean、Object、Error、RegExp、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、AnnotationRetention、Repeatable、Inherited、Implementation、Throws、Inject、Provide |
 | `std/operator` | 20 个运算符协议（Addition、Subtraction 等）及 Ordering |
 | `std/types` | 工具类型：Optional、Nullable、Nullish、NonNullable、Exclude、Extract、Callable、Parameters、ReturnType、Constructor、InstanceType、ConstructorParameters、Awaitable、Awaited、AwaitedError；核心协议：Disposable、Cloneable、Hashable |
 | `std/collections` | Array（含 `namespace Array` 辅助接口）、ReadonlyArray、Map（含 `namespace Map` 辅助接口）、ReadonlyMap、Set（含 `namespace Set` 辅助接口）、ReadonlySet、ReadonlySetLike、Iterator（含 `Iterator.Object` 与工厂）、Iterable、Generator、IteratorResult |
@@ -1111,12 +1153,13 @@ const values: Array<Int> = [1, 2, 3]
 
 ### 1.15.4 内置宏与元注解的归属
 
-- `Platform`、`Architecture`、`Evaluation` 内置宏及其相关枚举归入 `std`；`Target`、`Retention`、`Repeatable`、`Inherited` 元注解及相关枚举同样归入 `std`，其原有语义不变。`Implementation` 为 `.d.tsp` 专用的声明实现链接内建注解，同样归入 `std`。上述内置宏与元注解均需显式导入，不属于 Prelude。`@Transparent` 已移除。
+- `Platform`、`Architecture`、`Evaluation` 内置宏及其相关枚举归入 `std`；`Target`、`Retention`、`Repeatable`、`Inherited` 元注解及相关枚举同样归入 `std`，其原有语义不变。`Implementation` 为 `.d.tsp` 专用的声明实现链接内建注解，`Throws`、`Inject`、`Provide` 为编译器内建效果与能力宏（契约见 1.13.10），同样归入 `std`。上述内置宏与元注解均需显式导入，不属于 Prelude。`@Transparent` 已移除。
 - `std/ast` 专用于 AST、语义类型查询、宏上下文及编译诊断 API，不作为通用内置宏的集中入口。`macro` 与 `quote` 仍是语言关键字。
 
 ### 1.15.5 核心模块 `std` 基础类型契约
 
 - **失败边界原则**：外部数据解析（`Int.parse`、`Float.parse`、`RegExp.parse`）通过 `Promise<T, Error>` 报告可恢复失败；合法缺失值（如 `at`、`charCodeAt`、`codePointAt`、`RegExp.exec`、`String.match`）返回 `Optional<T>`；违反调用前提的非法参数与越界（如 `radix` 超出 `2..36`、`toFixed`/`toExponential`/`toPrecision` 位数越界、`repeat` 负数、`fromCodePoint` 非法码点、`matchAll`/`replaceAll` 缺少 `g` 标志、`toInt` 非有限值或越界）保持同步并触发 Trap。
+- **迁移兼容**：现有 `Int.parse`、`Json.parse` 等纯同步解析 API 现阶段保持 `Promise<T, Error>` 兼容，后续可在独立里程碑按需迁移至 `@Throws(Error)`。
 - **协议实现**：
   - `Int`（含 `Int.*`）实现 `std/operator` 的全部算术（6）、位运算（6）、一元（`Positive`、`Negation`、`BitwiseNot`）、`Equatable`、`Comparable` 及 `std/types` 的 `Hashable`；
   - `Float`（含 `Float.Float32`）实现 `std/operator` 的全部算术（6）、一元（`Positive`、`Negation`）、`Equatable`、`Comparable` 及 `Hashable`（不含位运算）；
@@ -1233,6 +1276,7 @@ export enum JsonValue {
 - 在 `.d.tsp` 的 `interface` 中，不带 `default` 的方法与访问器为抽象成员（实现类必须实现）；复用 `default` 关键字修饰的方法与访问器（如 `default map<U>(...): ...`）表示已有默认实现，实现类可省略或重写，调用方保证其非空存在，并参与默认方法冲突检查。普通 `.tsp` 源码仍凭是否带有 `{ ... }` 方法体区分抽象与默认成员，无需书写 `default`。
 - `type` 类型计算块的 return/match 等编译期类型计算、联合/交叉类型别名及注解定义属于契约的一部分，允许保留；宏仅声明签名，通过 `@Implementation` 或同目录同名默认关联绑定到实际实现。
 - 普通源码使用 `.tsp`。标准库可通过 `index.d.tsp` 组织内部文件及公开导出。
+- `.d.tsp` 导出规范化后的 `@Throws(...)` 与 `@Inject(...)` 契约；`ContractOnly` 模式下直接用于跨包静态校验，无需读取实现源码。
 - **两层声明与实现链接（`@Implementation`）**：
   - `std` 提供内建编译器注解 `@Implementation(path: String, symbol?: String)`，仅允许在 `.d.tsp` 中使用；在普通 `.tsp` 源码中使用报编译错误。
   - `path` 为编译期常量字符串，表示相对于当前 `.d.tsp` 的 `.tsp` 实现模块路径（仅作声明元数据，不作为编辑器跳转入口）；若目标 `.tsp` 文件不存在，发出编译警告而不阻断声明检查；可选 `symbol` 指定目标模块中的声明名称，省略时按同名匹配。
@@ -1259,7 +1303,7 @@ export class HttpClient {
 ## 1.17 标准库 API 兼容与文档
 
 - 整个标准库（不限基础类型）以正式发布的 ECMAScript 标准 API 及相关 Web 标准 API 为兼容基准。原则上完整同步适用的方法、属性、静态常量、参数顺序、默认值、重载、返回值及可观察行为；不随意重命名。后续正式标准更新纳入兼容审查，不自动引入未定稿提案或 Annex B 历史兼容 API。
-- 本语言既有规范优先：不得因兼容而恢复 any、原型链、包装对象、`Symbol`、`Number`、`BigInt`、`valueOf()`、本地化方法、匿名对象/函数类型、Thenable、同步异常或已删除语法。使用具名接口、联合/交叉类型、Promise 拒绝及 Trap 等现有机制适配。std/ast 自主设计，不要求兼容 TypeScript Compiler API。实现不强制依赖 JS 引擎。
+- 本语言既有规范优先：不得因兼容而恢复 any、原型链、包装对象、`Symbol`、`Number`、`BigInt`、`valueOf()`、本地化方法、匿名对象/函数类型、Thenable、未声明的同步异常或已删除语法。使用具名接口、联合/交叉类型、Promise 拒绝、`@Throws` 及 Trap 等现有机制适配。std/ast 自主设计，不要求兼容 TypeScript Compiler API。实现不强制依赖 JS 引擎。
 - 每个标准库公开声明及其公开成员、泛型参数和重载都须有 JSDoc 风格的文档说明。注释说明用途、参数、返回值、约束、副作用和边界条件，并按需说明 Promise 拒绝、Trap、内存语义、宏展开规则或注解目标。非平凡 API 应提供使用示例。
 
 ## 1.18 Tree Shaking 与死代码消除
@@ -1514,6 +1558,12 @@ export function old<T>(expression: T): T
 - 4 处 `[no LineTerminator here]` 约束：`return` / `break` / `continue` / `yield` 与其可选操作数或标签之间；后缀 `"++"` / `"--"` 与其操作数之间；箭头函数参数与 `"=>"` 之间；调用表达式末尾与尾随闭包 `"{"` 之间。
 - 全局不允许尾随逗号；`ArrayLiteral` 与 `ArrayPattern` 中的连续逗号仅表示空位，末尾不得出现逗号。
 - 只覆盖第 1 章已确定的语法；第 1 章已删除的语法不进入产生式。
+
+本轮语法修订（产生式同步至 [grammar.ebnf](grammar.ebnf)）：
+
+- 恢复 `ThrowStatement ::= "throw" Expression EOS`。
+- `FunctionType` 规则前允许可选的 `@Throws(...)` / `@Inject(...)` 前缀，与 `[]` / `|` / `&` 组合时按原子优先级需括号包裹。
+- 注解与宏实参语法（`Annotation` / `Argument` 等）中，内建效果与能力宏支持类型引用与编译期字符串字面量 Tag 参数。
 
 分节导航：
 
