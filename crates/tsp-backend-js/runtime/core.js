@@ -256,13 +256,25 @@ function* __tsp_effect_delegate_value_sync(value) {
     let completed = false;
     try {
       while (current && current.__tsp_effect_pending === 1) {
-        const resumed = yield current.effect;
-        current = current.iterator.next(resumed);
+        let resumed;
+        let thrown = null;
+        let didThrow = false;
+        try {
+          resumed = yield current.effect;
+        } catch (error) {
+          thrown = error;
+          didThrow = true;
+        }
+        if (didThrow) {
+          current = current.iterator.throw(thrown);
+        } else {
+          current = current.iterator.next(resumed);
+        }
       }
       completed = true;
       return current;
     } finally {
-      if (!completed && current && current.iterator) {
+      if (!completed && current && current.iterator && current.__tsp_effect_pending === 1) {
         try {
           current.iterator.return();
         } catch (_) {
@@ -281,13 +293,25 @@ async function* __tsp_effect_delegate_value_async(value) {
     let completed = false;
     try {
       while (current && current.__tsp_effect_pending === 1) {
-        const resumed = yield current.effect;
-        current = await current.iterator.next(resumed);
+        let resumed;
+        let thrown = null;
+        let didThrow = false;
+        try {
+          resumed = yield current.effect;
+        } catch (error) {
+          thrown = error;
+          didThrow = true;
+        }
+        if (didThrow) {
+          current = await current.iterator.throw(thrown);
+        } else {
+          current = await current.iterator.next(resumed);
+        }
       }
       completed = true;
       return current;
     } finally {
-      if (!completed && current && current.iterator) {
+      if (!completed && current && current.iterator && current.__tsp_effect_pending === 1) {
         try {
           await current.iterator.return();
         } catch (_) {

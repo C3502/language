@@ -644,7 +644,7 @@ impl JsEmitter<'_> {
             "function*"
         };
         self.line(&format!(
-            "{keyword} {driver}($tsp_body, $tsp_has_resume, $tsp_resume_value) {{"
+            "{keyword} {driver}($tsp_body, $tsp_has_resume, $tsp_resume_value, $tsp_resume_throw) {{"
         ));
         self.indent();
         let scope = match self.scopes.last() {
@@ -654,6 +654,7 @@ impl JsEmitter<'_> {
         self.push_scope(scope);
         self.line("let $tsp_has = $tsp_has_resume;");
         self.line("let $tsp_value = $tsp_resume_value;");
+        self.line("let $tsp_throw = $tsp_resume_throw;");
         // Reserve driver-level slots for effect arguments and the error value
         // so recursive invocations never overwrite an outer handler's bindings.
         let mut arg_names = Vec::new();
@@ -683,12 +684,21 @@ impl JsEmitter<'_> {
                 format!("$tsp_body.next({value})")
             }
         };
+        let pull_throw = |value: &str| {
+            if is_async {
+                format!("await $tsp_body.throw({value})")
+            } else {
+                format!("$tsp_body.throw({value})")
+            }
+        };
         self.line(&format!(
-            "$tsp_step = $tsp_has ? {} : {};",
+            "$tsp_step = $tsp_has ? ($tsp_throw ? {} : {}) : {};",
+            pull_throw("$tsp_value"),
             pull("$tsp_value"),
             pull("")
         ));
         self.line("$tsp_has = false;");
+        self.line("$tsp_throw = false;");
         self.dedent();
         self.line("} catch ($tsp_error) {");
         self.indent();
@@ -811,7 +821,7 @@ impl JsEmitter<'_> {
             .unwrap_or_default();
         if loops.is_empty() {
             self.line(&format!(
-                "{result_name} = yield* {driver}({body_fn}, false, undefined);"
+                "{result_name} = yield* {driver}({body_fn}, false, undefined, false);"
             ));
             return;
         }
@@ -821,7 +831,7 @@ impl JsEmitter<'_> {
         self.line("try {");
         self.indent();
         self.line(&format!(
-            "{result_name} = yield* {driver}({body_fn}, false, undefined);"
+            "{result_name} = yield* {driver}({body_fn}, false, undefined, false);"
         ));
         self.dedent();
         self.line("} catch ($tsp_effect_jump) {");

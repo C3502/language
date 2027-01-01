@@ -70,7 +70,11 @@ impl JsEmitter<'_> {
                     args_text
                 )
             }
-            CoreExprKind::ResumeEffect { value, is_async } => {
+            CoreExprKind::ResumeEffect {
+                value,
+                is_throw,
+                is_async,
+            } => {
                 let value_text = self.emit_expr(value);
                 match self.effect_drivers.last().cloned() {
                     Some(driver) => {
@@ -78,12 +82,14 @@ impl JsEmitter<'_> {
                         let body = driver.body;
                         let driver = driver.driver;
                         format!(
-                            "(({resumed} = true), (yield* {driver}({body}, true, {value_text})))"
+                            "(({resumed} = true), (yield* {driver}({body}, true, {value_text}, {is_throw})))"
                         )
                     }
                     None => format!(
                         "(() => {{ throw new Error({}); }})()",
-                        js_string_literal(if *is_async {
+                        js_string_literal(if *is_throw {
+                            "throw outside handler"
+                        } else if *is_async {
                             "async resume outside handler"
                         } else {
                             "resume outside handler"

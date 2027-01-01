@@ -373,7 +373,7 @@ EffectDeclaration = { Annotation } , [ "export" ] , "effect" , Identifier , [ Ty
 EffectOperation = { Annotation } , MemberName , [ TypeParameters ] , ParameterList , ":" , TypeNode , EOS ;
 
 (* "effect" 为上下文关键字，仅在声明头生效；EffectDeclaration 仅允许继承其他 effect，
-   操作签名仅允许纯抽象同步方法（禁止字段、访问器、default 方法体及 @Throws）。 *)
+   操作签名仅允许纯抽象同步方法（禁止字段、访问器与 default 方法体；允许声明 @Throws）。 *)
 
 EnumDeclaration = { Annotation } , [ "export" ] , "enum" , Identifier , [ TypeParameters ] , "{" , [ ConstantEnumMemberList | TaggedEnumMemberList ] , "}" ;
 
@@ -520,8 +520,8 @@ EffectCatchPattern = TypeReference , "." , Identifier , "(" , [ Pattern , { "," 
 (* CatchBinding 优先识别双参数控制流效应捕获 EffectCatchPattern：
    TypeReference "." Identifier "(" ... ")" 匹配 effect 声明（支持泛型如 State<Int>.get()
    及无歧义时省略类型实参的 State.get()）的具体操作与参数模式，逗号后的 Identifier 为普通
-   标识符参数名（如 resume，非关键字），用于 one-shot 恢复；单参数或无参数仍按普通异常/拒绝
-   捕获 Pattern 解析。 *)
+   标识符参数名（如 ctx，非关键字），类型为 std::CatchContext，用于 one-shot 恢复或抛回错误；
+   单参数或无参数仍按普通异常/拒绝捕获 Pattern 解析。 *)
 
 ExpressionStatement = Expression , EOS ;
 

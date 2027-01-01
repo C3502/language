@@ -108,8 +108,9 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    /// Validates an `effect` declaration: it may only extend other effects
-    /// and its operations may not be annotated with `@Throws`.
+    /// Validates an `effect` declaration: it may only extend other effects.
+    /// Operation signatures are allowed to declare `@Throws(E)` to enable
+    /// `ctx.throw(error)` at handler sites.
     fn check_effect_contract(&mut self, effect: &'a tsp_syntax::ast::EffectDeclaration) {
         let Some(symbol) = self.symbol_at(effect.name.span) else {
             return;
@@ -134,18 +135,6 @@ impl<'a> TypeChecker<'a> {
                     ),
                     span,
                 );
-            }
-        }
-        // Reject `@Throws(...)` on operation signatures.
-        for operation in &effect.operations {
-            for annotation in &operation.annotations {
-                if self.is_capability_annotation(annotation, "Throws") {
-                    self.error(
-                        "E3010",
-                        "`@Throws` is not allowed on an `effect` operation",
-                        annotation.span,
-                    );
-                }
             }
         }
     }
@@ -232,6 +221,16 @@ impl<'a> TypeChecker<'a> {
                 .implements
                 .get(index)
                 .map_or(class.span, |node| node.span);
+            if let Some((symbol, _)) = self.nominal_parts(*ty) {
+                if self.well_known().is_catch_context(symbol) {
+                    self.error(
+                        "E3088",
+                        "`CatchContext` is a compiler-managed interface and cannot be implemented by a class",
+                        span,
+                    );
+                    continue;
+                }
+            }
             if !self.is_object_interface_type(*ty) {
                 let display = self.display(*ty);
                 self.error(

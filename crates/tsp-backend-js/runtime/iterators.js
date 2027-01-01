@@ -294,6 +294,29 @@ function __tsp_wrap_effect_generator(genFn, isAsync) {
         }
         return __tsp_iterator_result(true, step.value);
       },
+      async throw(error) {
+        if (disposed || finished) throw error;
+        if (running) __tsp_trap("generator is already running");
+        if (generator === null) generator = genFn();
+        running = true;
+        let step;
+        try {
+          step = await generator.throw(error);
+        } catch (caught) {
+          finished = true;
+          throw caught;
+        } finally {
+          running = false;
+        }
+        if (step.done) {
+          finished = true;
+          return __tsp_iterator_result(false, step.value);
+        }
+        if (step.value && step.value.__tsp_effect === 1) {
+          return { __tsp_effect_pending: 1, effect: step.value, iterator: wrapper };
+        }
+        return __tsp_iterator_result(true, step.value);
+      },
       async return(value) {
         if (disposed || finished) return __tsp_iterator_result(false, undefined);
         if (generator === null) {
@@ -339,6 +362,29 @@ function __tsp_wrap_effect_generator(genFn, isAsync) {
       } catch (error) {
         finished = true;
         throw error;
+      } finally {
+        running = false;
+      }
+      if (step.done) {
+        finished = true;
+        return __tsp_iterator_result(false, step.value);
+      }
+      if (step.value && step.value.__tsp_effect === 1) {
+        return { __tsp_effect_pending: 1, effect: step.value, iterator: wrapper };
+      }
+      return __tsp_iterator_result(true, step.value);
+    },
+    throw(error) {
+      if (disposed || finished) throw error;
+      if (running) __tsp_trap("generator is already running");
+      if (generator === null) generator = genFn();
+      running = true;
+      let step;
+      try {
+        step = generator.throw(error);
+      } catch (caught) {
+        finished = true;
+        throw caught;
       } finally {
         running = false;
       }

@@ -167,24 +167,37 @@ impl Lowerer<'_> {
         while let ExprKind::Paren(inner) = &direct_callee.kind {
             direct_callee = inner;
         }
-        if let ExprKind::Ident(ident) = &direct_callee.kind {
-            if let Some(symbol) = self.resolve_value_symbol(ctx, direct_callee.id, &ident.name) {
-                if let Some(is_async) = ctx.effect_resumes.get(&symbol).copied() {
-                    let value = core_args
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| CoreExpr::undefined(TypeId::UNDEFINED, *span));
-                    if let Some(func) = ctx.func {
-                        self.program.functions[func.0 as usize].effectful = true;
+        if let ExprKind::Member {
+            object, property, ..
+        } = &direct_callee.kind
+        {
+            if matches!(property.name.as_str(), "resume" | "throw") {
+                let receiver_symbol = match &object.kind {
+                    ExprKind::Ident(ident) => {
+                        self.resolve_value_symbol(ctx, object.id, &ident.name)
                     }
-                    return CoreExpr {
-                        kind: CoreExprKind::ResumeEffect {
-                            value: Box::new(value),
-                            is_async,
-                        },
-                        ty,
-                        span: *span,
-                    };
+                    _ => None,
+                };
+                if let Some(symbol) = receiver_symbol {
+                    if let Some(is_async) = ctx.effect_resumes.get(&symbol).copied() {
+                        let is_throw = property.name == "throw";
+                        let value = core_args
+                            .into_iter()
+                            .next()
+                            .unwrap_or_else(|| CoreExpr::undefined(TypeId::UNDEFINED, *span));
+                        if let Some(func) = ctx.func {
+                            self.program.functions[func.0 as usize].effectful = true;
+                        }
+                        return CoreExpr {
+                            kind: CoreExprKind::ResumeEffect {
+                                value: Box::new(value),
+                                is_throw,
+                                is_async,
+                            },
+                            ty,
+                            span: *span,
+                        };
+                    }
                 }
             }
         }

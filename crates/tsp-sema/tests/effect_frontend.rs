@@ -93,14 +93,187 @@ class C implements E {}
 }
 
 #[test]
-fn effect_operations_reject_throws() {
-    let model = model(
+fn effect_operations_allow_throws() {
+    let clean = clean(
         r#"
-import { Throws } from "std";
+import { Error, Throws } from "std";
 effect E { @Throws(Error) op(): void }
 "#,
     );
-    assert!(has_code(&model, "E3010"), "{}", render(&model));
+    let _ = clean;
+}
+
+#[test]
+fn effect_operation_throws_flow_to_handle_calls() {
+    let bad = model(
+        r#"
+import { Error, Inject, Throws } from "std";
+class NetworkError extends Error {}
+effect Http { @Throws(NetworkError) get(url: String): String }
+function loadUser(): String {
+  @Inject const h: Http
+  return h.get("/user")
+}
+"#,
+    );
+    assert!(
+        bad.has_errors(),
+        "calling an effect operation must contribute its @Throws type to the caller's flow:\n{}",
+        render(&bad)
+    );
+
+    clean(
+        r#"
+import { Error, Inject, Throws } from "std";
+import { Promise } from "std/async";
+class NetworkError extends Error {}
+effect Http { @Throws(NetworkError) get(url: String): String }
+@Throws(NetworkError)
+function loadUser(): String {
+  @Inject const h: Http
+  return h.get("/user")
+}
+async function loadUserAsync(): Promise<String, NetworkError> {
+  @Inject const h: Http
+  return h.get("/user")
+}
+"#,
+    );
+}
+
+#[test]
+fn ctx_throw_requires_operation_throws() {
+    let bad = model(
+        r#"
+import { Error, Inject } from "std";
+effect E { op(): void }
+function run(): void {
+  @Inject const h: E
+  try { h.op() } catch (E.op(), ctx) {
+    ctx.throw(new Error("nope"))
+  }
+}
+"#,
+    );
+    assert!(
+        bad.has_errors(),
+        "`ctx.throw` must be rejected when the operation does not declare @Throws:\n{}",
+        render(&bad)
+    );
+}
+
+#[test]
+fn ctx_throw_can_be_caught_by_inner_try_around_the_operation() {
+    clean(
+        r#"
+import { Error, Inject, Throws } from "std";
+class NetworkError extends Error { constructor(m: String) { super(m) } }
+effect Http {
+  @Throws(NetworkError)
+  get(url: String): String
+}
+function loadUser(): String {
+  @Inject const h: Http
+  return try {
+    try {
+      h.get("/user")
+    } catch ((e: NetworkError)) {
+      "cached"
+    }
+  } catch (Http.get(url), ctx) {
+    ctx.throw(new NetworkError("offline"))
+  }
+}
+"#,
+    );
+}
+
+#[test]
+fn ctx_throw_can_be_caught_by_sibling_catch_of_the_same_try() {
+    clean(
+        r#"
+import { Error, Inject, Throws } from "std";
+class NetworkError extends Error { constructor(m: String) { super(m) } }
+effect Http {
+  @Throws(NetworkError)
+  get(url: String): String
+}
+function loadUser(): String {
+  @Inject const h: Http
+  return try {
+    h.get("/user")
+  } catch (Http.get(url), ctx) {
+    ctx.throw(new NetworkError("offline"))
+  } catch ((e: NetworkError)) {
+    "unavailable"
+  }
+}
+"#,
+    );
+}
+
+#[test]
+fn async_ctx_throw_requires_await_and_runs_in_async_context() {
+    clean(
+        r#"
+import { Error, Inject, Throws } from "std";
+import { Promise } from "std/async";
+class NetworkError extends Error { constructor(m: String) { super(m) } }
+effect Http {
+  @Throws(NetworkError)
+  get(url: String): String
+}
+async function wait(): Promise<void, never> { return; }
+async function loadUser(): Promise<String, never> {
+  @Inject const h: Http
+  return try {
+    await wait();
+    h.get("/user")
+  } catch (Http.get(url), ctx) {
+    await ctx.throw(new NetworkError("offline"))
+  }
+}
+"#,
+    );
+}
+
+#[test]
+fn class_cannot_implement_catch_context() {
+    let bad = model(
+        r#"
+import { CatchContext } from "std";
+class Bad implements CatchContext<Int, Int> {}
+"#,
+    );
+    assert!(has_code(&bad, "E3088"), "{}", render(&bad));
+}
+
+#[test]
+fn ctx_resume_and_throw_share_one_shot_budget() {
+    let sequential = model(&format!(
+        r#"{CONFIRM}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), ctx) {{
+    ctx.resume(true);
+    ctx.throw(null)
+  }}
+}}
+"#
+    ));
+    assert!(has_code(&sequential, "E3084"), "{}", render(&sequential));
+
+    let branches = clean(&format!(
+        r#"{CONFIRM}
+function run(ok: Boolean): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), ctx) {{
+    if (ok) {{ ctx.resume(true) }} else {{ ctx.resume(false) }}
+  }}
+}}
+"#
+    ));
+    let _ = branches;
 }
 
 #[test]
@@ -164,8 +337,8 @@ function capture(): () => void {{
         r#"{CONFIRM}
 function run(): Boolean {{
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("ok") }} catch (AskConfirm.confirm(prompt), resume) {{
-    resume(true)
+  return try {{ ui.confirm("ok") }} catch (AskConfirm.confirm(prompt), ctx) {{
+    ctx.resume(true)
   }}
 }}
 "#
@@ -180,11 +353,11 @@ fn effect_catch_checks_target_operation_and_argument_patterns() {
 interface NotEffect {{ op(value: String): Boolean }}
 function run(): Boolean {{
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("x") }} catch (NotEffect.op(value), resume) {{ resume(true) }}
+  return try {{ ui.confirm("x") }} catch (NotEffect.op(value), ctx) {{ ctx.resume(true) }}
 }}
 function unknown(): Boolean {{
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("x") }} catch (AskConfirm.missing(value), resume) {{ resume(true) }}
+  return try {{ ui.confirm("x") }} catch (AskConfirm.missing(value), ctx) {{ ctx.resume(true) }}
 }}
 "#
     ));
@@ -200,7 +373,7 @@ import { Inject } from "std";
 effect State<T> { get(): T; put(value: T): void }
 function run(): Int {
   @Inject const state: State<Int>
-  return try { state.get() } catch (State<Int>.get(), resume) { resume(0) }
+  return try { state.get() } catch (State<Int>.get(), ctx) { ctx.resume(0) }
 }
 "#,
     );
@@ -212,7 +385,7 @@ import { Inject } from "std";
 effect State<T> { get(): T; put(value: T): void }
 function run(): Int {
   @Inject const state: State<Int>
-  return try { state.get() } catch (State.get(), resume) { resume(0) }
+  return try { state.get() } catch (State.get(), ctx) { ctx.resume(0) }
 }
 "#,
     );
@@ -224,13 +397,13 @@ import { Inject } from "std";
 effect State<T> { get(): T; put(value: T): void }
 function run(): Int {
   @Inject const state: State<Int>
-  return try { state.get() } catch (State<Int>.get(), resume) { resume("wrong") }
+  return try { state.get() } catch (State<Int>.get(), ctx) { ctx.resume("wrong") }
 }
 "#,
     );
     assert!(
         bad.has_errors(),
-        "resume value must have the operation return type"
+        "ctx value must have the operation return type"
     );
 
     let ambiguous = model(
@@ -240,7 +413,7 @@ effect State<T> { get(): T }
 function run(): Int {
   @Inject const a: State<Int>
   @Inject const b: State<String>
-  return try { unknownStateCall() } catch (State.get(), resume) { resume(0) }
+  return try { unknownStateCall() } catch (State.get(), ctx) { ctx.resume(0) }
 }
 function unknownStateCall(): Int { return 0 }
 "#,
@@ -314,9 +487,9 @@ fn resume_is_one_shot_along_each_execution_path() {
         r#"{CONFIRM}
 function run(): Boolean {{
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
-    resume(true);
-    resume(false)
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), ctx) {{
+    ctx.resume(true);
+    ctx.resume(false)
   }}
 }}
 "#
@@ -327,8 +500,8 @@ function run(): Boolean {{
         r#"{CONFIRM}
 function run(): Boolean {{
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
-    while (true) {{ resume(true) }}
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), ctx) {{
+    while (true) {{ ctx.resume(true) }}
   }}
 }}
 "#
@@ -339,9 +512,9 @@ function run(): Boolean {{
         r#"{CONFIRM}
 function run(): Boolean {{
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
-    if (prompt == "again") {{ resume(true) }}
-    resume(false)
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), ctx) {{
+    if (prompt == "again") {{ ctx.resume(true) }}
+    ctx.resume(false)
   }}
 }}
 "#
@@ -353,14 +526,14 @@ function run(): Boolean {{
     );
 
     for body in [
-        "if (prompt == \"ok\") { resume(true) } else { resume(false) }",
-        "match (prompt == \"ok\") { true => { resume(true) }, false => { resume(false) } }",
+        "if (prompt == \"ok\") { ctx.resume(true) } else { ctx.resume(false) }",
+        "match (prompt == \"ok\") { true => { ctx.resume(true) }, false => { ctx.resume(false) } }",
     ] {
         let source = format!(
             r#"{CONFIRM}
 function run(): Boolean {{
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), ctx) {{
     {body}
   }}
 }}
@@ -373,14 +546,19 @@ function run(): Boolean {{
 #[test]
 fn resume_cannot_escape_or_be_captured() {
     for body in [
-        "return resume",
-        "const saved = resume",
-        "return () => resume(true)",
-        "consume(resume)",
-        "const values = [resume]",
-        "saved = resume",
-        "const box = Box(); box.value = resume",
-        "const values = [null]; values[0] = resume",
+        "return ctx",
+        "const saved = ctx",
+        "return () => ctx.resume(true)",
+        "consume(ctx)",
+        "const values = [ctx]",
+        "saved = ctx",
+        "const box = Box(); box.value = ctx",
+        "const values = [null]; values[0] = ctx",
+        "const f = ctx.resume",
+        "const f = ctx.throw",
+        "return ctx.resume",
+        "consume(ctx.resume)",
+        "return () => ctx.throw(null)",
     ] {
         let source = format!(
             r#"{CONFIRM}
@@ -389,7 +567,7 @@ class Box {{ value: unknown = null }}
 function run(): Boolean {{
   let saved: unknown = null;
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), ctx) {{
     {body}
   }}
 }}
@@ -398,7 +576,7 @@ function run(): Boolean {{
         let model = model(&source);
         assert!(
             has_code(&model, "E3085"),
-            "expected resume escape in `{body}`:\n{}",
+            "expected ctx escape in `{body}`:\n{}",
             render(&model)
         );
     }
@@ -410,8 +588,8 @@ fn effect_propagation_is_operation_granular_and_guards_do_not_eliminate() {
         r#"{CONFIRM}
 function run(): Boolean {{
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) if (prompt == "ok") {{
-    resume(true)
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), ctx) if (prompt == "ok") {{
+    ctx.resume(true)
   }}
 }}
 "#
@@ -426,8 +604,8 @@ function run(): Boolean {{
 function run(): Boolean {{
   @Inject const ui: AskConfirm
   return try {{ ui.confirm("x") }}
-    catch (AskConfirm.confirm(prompt), resume) if (prompt == "ok") {{ resume(true) }}
-    catch (AskConfirm.confirm(prompt), resume) {{ resume(false) }}
+    catch (AskConfirm.confirm(prompt), ctx) if (prompt == "ok") {{ ctx.resume(true) }}
+    catch (AskConfirm.confirm(prompt), ctx) {{ ctx.resume(false) }}
 }}
 "#
     ));
@@ -440,7 +618,7 @@ effect State<T> { get(): T; put(value: T): void }
 function run(): Int {
   @Inject const state: State<Int>
   state.put(1)
-  return try { state.get() } catch (State<Int>.get(), resume) { resume(0) }
+  return try { state.get() } catch (State<Int>.get(), ctx) { ctx.resume(0) }
 }
 "#,
     );
@@ -464,8 +642,8 @@ async function run(): Promise<Boolean, never> {
   return try {
     await wait();
     ui.confirm("x")
-  } catch (AskConfirm.confirm(prompt), resume) {
-    return await resume(true)
+  } catch (AskConfirm.confirm(prompt), ctx) {
+    return await ctx.resume(true)
   }
 }
 "#,
@@ -478,8 +656,8 @@ effect AskConfirm { confirm(prompt: String): Boolean }
 async function wait(): Promise<void, never> { return; }
 function run(): Boolean {
   @Inject const ui: AskConfirm
-  return try { await wait(); ui.confirm("x") } catch (AskConfirm.confirm(prompt), resume) {
-    resume(true)
+  return try { await wait(); ui.confirm("x") } catch (AskConfirm.confirm(prompt), ctx) {
+    ctx.resume(true)
   }
 }
 "#,
@@ -497,15 +675,15 @@ async function run(): Promise<Boolean, never> {
   return try {
     await wait();
     ui.confirm("x")
-  } catch (AskConfirm.confirm(prompt), resume) {
-    resume(true)
+  } catch (AskConfirm.confirm(prompt), ctx) {
+    ctx.resume(true)
   }
 }
 "#,
     );
     assert!(
         missing_await.has_errors(),
-        "an async effect handler must explicitly await `resume(...)`:\n{}",
+        "an async effect handler must explicitly await `ctx.resume(...)`:\n{}",
         render(&missing_await)
     );
 }
@@ -518,8 +696,8 @@ function outer(): Boolean {{
   @Inject const ui: AskConfirm
   return try {{
     inner()
-  }} catch (AskConfirm.confirm(prompt), resume) {{
-    resume(true)
+  }} catch (AskConfirm.confirm(prompt), ctx) {{
+    ctx.resume(true)
   }}
 }}
 function inner(): Boolean {{
@@ -543,9 +721,9 @@ effect Audit {{ write(value: String): void }}
 function run(): Boolean {{
   @Inject const ui: AskConfirm
   @Inject const audit: Audit
-  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), ctx) {{
     audit.write(prompt);
-    resume(true)
+    ctx.resume(true)
   }}
 }}
 "#
@@ -556,11 +734,11 @@ function run(): Boolean {{
         r#"{CONFIRM}
 function run(): Boolean {{
   @Inject const ui: AskConfirm
-  return try {{ ui.confirm("first") }} catch (AskConfirm.confirm(prompt), resume) {{
+  return try {{ ui.confirm("first") }} catch (AskConfirm.confirm(prompt), ctx) {{
     if (prompt == "again") {{
       ui.confirm("from the handler")
     }} else {{
-      resume(true)
+      ctx.resume(true)
     }}
   }}
 }}
@@ -584,8 +762,8 @@ effect State<T> extends Base<Boxed<T>> { get(): T }
 
 function handled(fallback: Boxed<Int>): Boxed<Int> {
   @Inject const state: State<Int>
-  return try { state.read() } catch (State<Int>.read(), resume) {
-    resume(fallback)
+  return try { state.read() } catch (State<Int>.read(), ctx) {
+    ctx.resume(fallback)
   }
 }
 
@@ -610,8 +788,8 @@ effect Base<T> { read(): T }
 effect State<T> extends Base<Boxed<T>> { get(): T }
 function run(fallback: Boxed<Int>): Boxed<Int> {
   @Inject const state: State<Int>
-  return try { state.read() } catch (State<Int>.read(), resume) {
-    resume(0)
+  return try { state.read() } catch (State<Int>.read(), ctx) {
+    ctx.resume(0)
   }
 }
 "#,
@@ -636,8 +814,8 @@ function run(): void {{
   try {{
     const values = confirmations()
     for (const value of values) {{ consume(value) }}
-  }} catch (AskConfirm.confirm(prompt), resume) {{
-    resume(true)
+  }} catch (AskConfirm.confirm(prompt), ctx) {{
+    ctx.resume(true)
   }}
 }}
 function consume(value: Boolean): void {{}}
@@ -665,8 +843,8 @@ function consumeGenerator(values: Generator<Boolean, void>): void {{}}
 function run(): Generator<Boolean, void> {{
   return try {{
     {body}
-  }} catch (AskConfirm.confirm(prompt), resume) {{
-    resume(true)
+  }} catch (AskConfirm.confirm(prompt), ctx) {{
+    ctx.resume(true)
   }}
 }}
 "#
@@ -710,8 +888,8 @@ function handled(): Boolean {
   @Inject const ui: AskConfirm
   return try {
     ui.confirm("handled")
-  } catch (AskConfirm.confirm(prompt), resume) {
-    resume(true)
+  } catch (AskConfirm.confirm(prompt), ctx) {
+    ctx.resume(true)
   }
 }
 "#,
@@ -751,8 +929,8 @@ async function run(): Promise<void, never> {{
   try {{
     const values = confirmationsAsync()
     for await (const value of values) {{ consume(value) }}
-  }} catch (AskConfirm.confirm(prompt), resume) {{
-    await resume(true)
+  }} catch (AskConfirm.confirm(prompt), ctx) {{
+    await ctx.resume(true)
   }}
 }}
 function consume(value: Boolean): void {{}}
@@ -769,8 +947,8 @@ async function* confirmationsAsync() {{
 async function run(): Boolean {{
   const values = try {{
     confirmationsAsync()
-  }} catch (AskConfirm.confirm(prompt), resume) {{
-    await resume(true)
+  }} catch (AskConfirm.confirm(prompt), ctx) {{
+    await ctx.resume(true)
   }};
   return true
 }}

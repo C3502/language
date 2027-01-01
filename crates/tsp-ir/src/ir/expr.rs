@@ -256,8 +256,11 @@ pub enum CoreExprKind {
     },
     /// Resumes the body of the innermost enclosing effect handler. The emitter
     /// turns this into a recursive step of that try's deep-handler driver.
+    /// `is_throw` selects `ctx.throw(error)` (inject the error at the
+    /// suspended `PerformEffect` site) instead of `ctx.resume(value)`.
     ResumeEffect {
         value: Box<CoreExpr>,
+        is_throw: bool,
         is_async: bool,
     },
     /// Value payload of a non-local `return` originating in a synthetic

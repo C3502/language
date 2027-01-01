@@ -568,6 +568,24 @@ impl<'a> TypeChecker<'a> {
         self.arena_mut().union(&results)
     }
 
+    /// A concrete `never` parameter (for example `CatchContext.throw` when
+    /// the operation declares no `@Throws`) accepts no arguments.
+    /// `validate_expected` treats `never` as "no expectation", so diagnose the
+    /// mismatch here.
+    fn reject_concrete_never_argument(&mut self, raw: TypeId, checked_ty: TypeId, span: Span) {
+        if raw != TypeId::NEVER
+            || matches!(checked_ty, TypeId::NEVER | TypeId::UNKNOWN | TypeId::ERROR)
+        {
+            return;
+        }
+        let found = self.display(checked_ty);
+        self.error(
+            "E3055",
+            format!("type mismatch: expected `never`, found `{found}`"),
+            span,
+        );
+    }
+
     fn finish_untyped_arguments(
         &mut self,
         args: &[Argument],
@@ -657,26 +675,29 @@ impl<'a> TypeChecker<'a> {
                 }
                 continue;
             }
+            let inject_slot =
+                param_index.is_some_and(|index| candidate.inject_params.contains(&index));
+            let raw = param_ref.map(|reference| self.raw_param_type(&candidate, reference));
             if checked[expr_index] {
                 // Arguments already checked while preparing the candidate keep
                 // their recorded callable type for parameter-level `@Throws` /
                 // `@Inject` instantiation.
+                let recorded = self
+                    .result
+                    .expr_types
+                    .get(&(self.module, arg.expr.id))
+                    .copied();
                 if let Some(param_index) = param_index {
-                    if let Some(ty) = self
-                        .result
-                        .expr_types
-                        .get(&(self.module, arg.expr.id))
-                        .copied()
-                    {
+                    if let Some(ty) = recorded {
                         actual_callables.push((param_index, ty));
                     }
+                }
+                if let (Some(raw), Some(checked_ty)) = (raw, recorded) {
+                    self.reject_concrete_never_argument(raw, checked_ty, arg.span);
                 }
                 continue;
             }
             checked[expr_index] = true;
-            let inject_slot =
-                param_index.is_some_and(|index| candidate.inject_params.contains(&index));
-            let raw = param_ref.map(|reference| self.raw_param_type(&candidate, reference));
             let expected_ty = raw.and_then(|raw| {
                 self.argument_expected_type(
                     &candidate,
@@ -718,6 +739,8 @@ impl<'a> TypeChecker<'a> {
                         format!("type mismatch: expected `{wanted}`, found `{found}`"),
                         arg.span,
                     );
+                } else {
+                    self.reject_concrete_never_argument(raw, checked_ty, arg.span);
                 }
             }
         }

@@ -251,7 +251,9 @@ impl CEmitter<'_> {
                 operation,
                 args,
             } => self.emit_perform_effect(*effect_id, operation, args, dest),
-            CoreExprKind::ResumeEffect { value, .. } => self.emit_resume_effect(value, dest),
+            CoreExprKind::ResumeEffect {
+                value, is_throw, ..
+            } => self.emit_resume_effect(value, *is_throw, dest),
             CoreExprKind::EffectControlValue { value } => match value {
                 Some(value) => self.emit_expr(value, dest),
                 None => self.line(&format!("slots[{dest}] = tsp_undefined();")),

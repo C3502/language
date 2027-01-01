@@ -184,7 +184,15 @@ pub struct EffectCatchInfo {
     pub guarded: bool,
     /// Return type of the caught operation.
     pub operation_return: TypeId,
-    /// Inferred type of the `resume` binding.
+    /// Recoverable errors declared by the caught operation (`@Throws(E)`),
+    /// or `never` when the operation has no `@Throws`.
+    pub operation_throws: TypeId,
+    /// Unhandled recoverable errors that resuming may carry (`never` for an
+    /// async handler, where they flow into `Promise` rejection instead).
+    pub resume_error: TypeId,
+    /// Whether the enclosing `try` group required an async `Result`.
+    pub is_async: bool,
+    /// Inferred type of the `ctx` (`CatchContext<...>`) binding.
     pub resume_type: TypeId,
 }
 

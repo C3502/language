@@ -41,6 +41,10 @@ pub(crate) struct Resolver<'a> {
     pub(crate) diagnostics: &'a mut DiagnosticBag,
     pub(crate) module: ModuleId,
     pub(crate) std_module: ModuleId,
+    /// Modules that re-check files which duplicate the embedded standard
+    /// library (for example analyzing `stdlib/std/index.d.tsp` directly).
+    /// Built-in annotation macros declared there still count as std macros.
+    pub(crate) std_alias_modules: HashSet<ModuleId>,
     pub(crate) value_refs: HashMap<ModuleNodeId, SymbolId>,
     pub(crate) written_bindings: HashSet<SymbolId>,
     pub(crate) type_refs: HashMap<ModuleNodeId, SymbolId>,
@@ -63,6 +67,14 @@ pub(crate) fn resolve_modules(
         diagnostics,
         module: ModuleId(0),
         std_module: graph.std,
+        std_alias_modules: {
+            let std_path = graph.module(graph.std).path.clone();
+            graph
+                .iter()
+                .filter(|module| module.id != graph.std && module.path.ends_with(&std_path))
+                .map(|module| module.id)
+                .collect()
+        },
         value_refs: HashMap::new(),
         written_bindings: HashSet::new(),
         type_refs: HashMap::new(),

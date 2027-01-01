@@ -268,11 +268,16 @@ pub(super) fn format_expr_into(out: &mut String, expr: &CoreExpr, indent: usize)
             let _ = write!(out, "perform<{}>.{}", effect_id.0, operation);
             format_args_into(out, args, indent);
         }
-        CoreExprKind::ResumeEffect { value, is_async } => {
+        CoreExprKind::ResumeEffect {
+            value,
+            is_throw,
+            is_async,
+        } => {
             let _ = write!(
                 out,
-                "{}resume({})",
+                "{}{}({})",
                 if *is_async { "await " } else { "" },
+                if *is_throw { "throw" } else { "resume" },
                 format_expr(value)
             );
         }

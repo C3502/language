@@ -1,8 +1,8 @@
 # TSP 语言规范
 
-规范基线 v0.1.68，更新于 2027-01-01。
+规范基线 v0.1.69，更新于 2027-01-01。
 
-本轮修订：定稿 TSP 代数效应与能力系统——引入上下文关键字 `effect` 控制流效应声明、`try ... catch (Eff.op(...), resume)` 与 `TryExpression`、作用域效应生成器、高阶函数效应多态 `@Throws(fn)` / `@Inject(fn)`、以及 `Scoped Promise` 逃逸与丢弃检查（§1.7.6、§1.13.10、§1.15.4、§4）。
+本轮修订：完善代数效应与能力系统三项细则——引入 `std` 标准接口 `CatchContext`（`ctx.resume` / `ctx.throw` 替代裸 `resume`，`effect` 操作允许声明 `@Throws`）、高阶 Handler 复用的效应差集 `injects(arg) \ injects(param_type)`、以及 `.tsp` 声明允许省略 `@Throws(...)` 并自动聚合与 `.d.tsp` 合成（§1.7.6、§1.13.10、§1.15.4、§4）。
 
 第 1 章定义语言规则，第 2 章列出候选方案，第 3 章记录仍需决定的问题，第 4 章提供形式化语法入口（唯一事实来源为 [grammar.ebnf](grammar.ebnf)）。编辑器行为和当前实现范围见 [项目 README](README.md)。
 
@@ -334,8 +334,8 @@ export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
 ## 1.7.6 统一错误模型：`@Throws` 同步错误 + `Promise<T, E>` 异步错误
 
 - 不引入 Result 或额外错误传播运算符。Error 保留为普通错误对象，`Promise<T, E extends Error = never>` 是异步可恢复错误的统一通道；同步可恢复错误由编译器内建宏 `@Throws(E1, E2, ...)` 与 `throw` 语句构成独立的静态检查通道（完整宏规则见 1.13.10）。同步函数可以直接返回 Promise.resolve 或 Promise.reject，不必声明 async。
-- 未标注 `@Throws` 的同步函数、方法、构造器、getter、setter 与同步生成器依然保证绝不抛出可恢复错误；标注 `@Throws(E1, E2, ...)` 的声明（类型引用实参须为 Error 子类型，多个参数取并集）可抛出其中任一错误，函数体内 `throw e` 的错误类型必须被声明的错误集合覆盖。
-- 调用 `@Throws(E)` 的函数必须在 `try/catch` 中完整捕获，或由外层同步函数声明覆盖性的 `@Throws`，或在 `async` 函数/异步生成器中自动汇入其 `Promise` 拒绝类型 `E` 并触发同层 `try/catch`。顶层模块代码中未捕获的 `@Throws` 错误为编译期错误。
+- 在 `.d.tsp` 声明文件与 `interface` 中，未标注 `@Throws` 的同步声明表示绝不抛出可恢复错误（等价于 `@Throws(never)`）；在 `.tsp` 实现文件中，函数、方法、构造器与 getter/setter 的声明头**允许省略 `@Throws(...)`**（与 `@Inject(...)` 完全对称）：省略时编译器从函数体自动向上聚合所有未捕获的 `throw` 与下游 `@Throws` 错误（LSP Hover 实时展示完整推导结果，`.d.tsp` 生成器自动合成 `@Throws(...)`）；显式写 `@Throws(E1, E2, ...)` 视为契约上限（类型引用实参须为 `Error` 子类型，多个参数取并集，函数体超出声明则报错）；显式写 **`@Throws(never)`** 锁死为绝不抛出，漏写 `try/catch` 当场报错。
+- 模块顶层代码中未捕获的 `@Throws` 错误仍为编译期错误（在调用点报错并附根源次要位置）；在 `async` 函数/异步生成器中未捕获的 `@Throws` 自动汇入其 `Promise` 拒绝类型 `E` 并触发同层 `try/catch`。
 - `async` 函数内允许 `throw e`，语义等价于 `return await Promise.reject(e)`：触发同层 `try/catch` 的拒绝处理，并与 `return Promise.reject(e)` 直接返回拒绝、不触发同层 `catch` 的语义明确区分。
 - await 成功产生 T；拒绝时中止当前路径，查找最近匹配的 catch，执行必要的 finally 与资源清理；未处理的拒绝自动拒绝当前 async 函数的 Promise。推导 E 时合并未处理的 await 拒绝与返回 Promise 的拒绝，消除冗余子类型。显式返回契约必须覆盖这些错误。
 - 保留 try/catch/finally、多 catch、类型模式、OR、守卫、推导绑定和末尾无绑定 catch；守卫不保证覆盖，未匹配继续传播，同组后续 catch 不捕获前一处理器产生的拒绝。同步函数允许 try/catch/finally：当 `try` 体存在可抛出的错误源或 `effect` 控制流效应操作时 `catch` 可用，否则沿用原规则不可用。同步 `try/catch`、异步 `await` 拒绝与 `effect` 控制流效应统一共用同一套 `try/catch/finally` 语法（`try` 亦可作为表达式以尾表达式取值，`return` 始终表示从当前外层函数返回，详见 1.13.10）。
@@ -1043,24 +1043,27 @@ export interface TypeChecker {
 - **定位与语法**：`Throws`、`Inject`、`Provide` 均在 `"std"` 中声明为编译器内建 `export macro`，按声明身份识别并拥有普通宏不具备的语义权限，统一使用圆括号 `(...)`；控制流效应通过上下文关键字 **`effect`** 声明（仅在声明头生效，不影响 `effect` 作为普通标识符使用）。注解实参支持类型引用（含 `interface`、`effect`、泛型 `Repository<User>`、模块限定名）、编译期字符串字面量 Tag，以及（在 `@Throws` / `@Inject` 中）当前声明的回调参数名。
 - **普通能力与控制流效应严格分界（不做混用语法糖）**：
   - **普通 `interface` → `@Inject` + `@Provide`**：纯值/服务依赖传递，静态直调零状态机开销；禁止用 `try ... catch (Eff.op(...), resume)` 拦截普通 `interface`。
-  - **`effect Name<T> { ... }` → `@Inject` + `try ... catch (Eff.op(args...), resume)`**：可挂起、可中止、可二次包装结果、可跨 `await` 恢复的控制流效应声明；支持泛型参数与 `extends`（仅允许继承其他 `effect`，禁止与普通 `interface` 互继承，禁止 `class implements`）；体内仅允许声明纯抽象同步操作签名 `op(args...): ReturnType`（无字段、无 getter/setter、无 `default` 方法体、无 `@Throws`）。业务函数侧通过局部 `@Inject const h: Eff` 声明并仅限直接调用 `h.op(...)`（禁止类字段 `@Inject`、禁止字符串 Tag、禁止作为一等值返回/存储/传参），处理侧必须通过 `try ... catch (Eff.op(args...), resume)` 拦截，不支持 `@Provide`。
-- **`@Throws`**：同步函数、方法、构造器、getter、setter 与同步生成器的声明头可写 `@Throws(E1, E2, ...)`，类型引用参数须为 `Error` 子类型，多个参数取并集；省略表示该声明绝不抛出可恢复错误。错误传播、捕获、顶层检查及 `async` 汇入规则见 1.7.6，构造器与字段初始化规则见 1.7.7。
+  - **`effect Name<T> { ... }` → `@Inject` + `try ... catch (Eff.op(args...), ctx)`**：可挂起、可中止、可二次包装结果、可向调用点注回可恢复错误、可跨 `await` 恢复的控制流效应声明；支持泛型参数与 `extends`（仅允许继承其他 `effect`，禁止与普通 `interface` 互继承，禁止 `class implements`）；体内仅允许声明纯抽象同步操作签名 `op(args...): ReturnType`（无字段、无 getter/setter、无 `default` 方法体；操作方法允许声明 `@Throws(E)` 以开启处理器中的 `ctx.throw(E)`，未声明时 `ThrowError = never`）。业务函数侧通过局部 `@Inject const h: Eff` 声明并仅限直接调用 `h.op(...)`（禁止类字段 `@Inject`、禁止字符串 Tag、禁止作为一等值返回/存储/传参），处理侧必须通过 `try ... catch (Eff.op(args...), ctx)` 拦截，不支持 `@Provide`。
+- **`@Throws`**：同步函数、方法、构造器、getter、setter、同步生成器及 `effect` 操作方法均可声明 `@Throws(E1, E2, ...)`（类型引用参数须为 `Error` 子类型，多个参数取并集；`@Throws(never)` 显式锁死绝不抛出）。在 `.tsp` 实现文件中可省略 `@Throws(...)` 由编译器自动聚合、LSP Hover 展示并由 `.d.tsp` 自动合成；`.d.tsp` 与 `interface` 中省略仍表示 `@Throws(never)`。错误传播、捕获、顶层检查及 `async` 汇入规则见 1.7.6，构造器与字段初始化规则见 1.7.7。
 - **精确键匹配与 Tag 规则**：普通能力匹配键为精确 `(Type, Tag?)`，无隐式子类型自动匹配，以免多实现歧义；需要按接口匹配时须通过 `@Provide(T1, T2, ...)` 显式导出。Tag 为编译期字符串字面量（仅适用于普通能力，禁止用于 `effect`），未标注 Tag 时键为 `(Type)`，标注 Tag 时键为 `(Type, Tag)`。
 - **`@Provide`**：无参 `@Provide` 按绑定类型导出；`@Provide("tag")` 按绑定类型加 Tag 导出；`@Provide(T1, T2, ...)` 显式按指定接口导出同一实例，支持多接口无 Tag；`@Provide(T, "tag")` 显式按接口加 Tag 导出。仅适用于普通能力，不适用于 `effect`。
 - **`@Inject`**：函数体内无初始化器的 `const x: T` 或类字段 `readonly x: T` 上写 `@Inject`（按绑定类型）或 `@Inject("tag")`（绑定类型加 Tag，仅普通能力）；构造器、函数、方法、getter/setter 的声明头与函数类型上写 `@Inject(T1, T2, ...)` 或 `@Inject(T, "tag")`，可重复声明，禁止在同一条 `@Inject(...)` 中混写多个类型与字符串 Tag（一条 `@Inject(...)` 仅支持纯类型/回调参数名列表 `@Inject(T1, T2, ...)` 或单个普通能力类型加 Tag `@Inject(T, "tag")` 两种形式）。**`@Inject(...)` 不允许写在 `class` 声明头**；类的构造需求由 `@Inject` 实例字段、实例字段初始化表达式及 `constructor(...)` 共同表达。在 `.tsp` 实现文件中，`export` 构造器、函数与方法的声明头可以省略 `@Inject(...)`：编译器自动从构造器/函数体（含私有/公开下游调用链）、类字段与实例字段初始化表达式（含继承）聚合其完整能力与效应需求；声明头上显式写出的 `@Inject(...)` 视为显式契约上限，若函数体实际需要的能力超出显式声明，仍在具体缺失调用点报 `E4070`（声明头为次要位置）。`.d.tsp` 声明与 `interface` 方法没有函数体，其构造器/函数/方法声明头（以及 `.d.tsp` 中类的 `@Inject readonly` 字段及显式构造器契约）是能力契约来源，须显式注明；`.d.tsp` 通过 `@Implementation` 链接到 `.tsp` 实现时，实现体所需能力必须被 `.d.tsp` 契约覆盖，否则报 `E4070`。
 - **一等函数类型与高阶函数效应多态（`@Throws(fn)` + `@Inject(fn)`）**：
   - `FunctionType` 可带前缀 `@Throws(...)` / `@Inject(...)`，按原子优先级处理；与 `[]` / `|` / `&` 组合时需括号包裹，如 `(@Throws(E) (x: A) => B)[]`。函数类型遵循协变子类型：更少错误、更少能力需求的函数可赋给更多错误、更多能力需求的位置。
   - 通用高阶函数效应多态通过参数级效应引用表达，**彻底取代对 `Array.map` / `filter` / `forEach` / `reduce` / `reduceRight` 等内置高阶方法的编译器硬编码特判**：`@Throws(...)` 与 `@Inject(...)` 均允许直接引用当前声明（或函数类型）的回调参数名（兼容内联箭头类型与具名函数签名接口，如 `@Throws(fn)`、`@Inject(fn)`），并可与具体错误/能力类型混写（如 `@Throws(fn, TimeoutError)`、`@Inject(fn, Clock)`）。仅**即时**高阶方法（如 `Array`/`ReadonlyArray` 系列、`Map.forEach`、`Set.forEach`、`Iterator.forEach`/`reduce`）标注参数级透传；惰性方法（如 `Iterator.map`/`filter`）不标注。
-  - **非逃逸约束与调用点实例化**：被 `@Inject(fn)` 引用的回调形参在函数体内默认为调用期非逃逸（non-escaping），仅允许直接调用或转发给另一个 `@Inject(g)` 参数，禁止返回、存入字段/外部容器或被逃逸闭包捕获。调用点按传入实参回调的实际 `throws` / `injects` 实例化（实参纯净时调用结果保持纯净，如 `Array<Int>`）；在 `.tsp` 实现文件中，直接调用且未逃逸的回调参数可自动推导并由 `.d.tsp` 合成 `@Inject(fn)`。
-- **控制流效应（`effect` + `try ... catch (Eff.op(args...), resume)`）**：
-  - **双参数 `catch`（0 新增控制流关键字）**：`catch (Eff.op(argPatterns...), resume)` 支持泛型类型实参 `State<Int>.get()`（`try` 体内无歧义时可简写为 `State.get()` 自动推导），第二个参数 `resume` 为普通标识符参数名（非关键字，可自由命名）。支持 `if (cond)` 守卫（`false` 时落入下一 `catch` 或向外传播，带守卫分支不消除外层效应需求，除非同组存在无守卫兜底）。
-  - **Deep Handler 与处理器作用域**：按单个操作方法粒度分别 `catch`，同一 `try` 可混写普通 `@Throws` 异常 `catch (e: Error)` 与效应 `catch (Eff.op(...), resume)`，未拦截的操作自动向外层传播。`resume(...)` 恢复执行 `try` 剩余体时仍受**同一个 `try` 全部 `catch` 保护**（Deep Handler）；而 `catch` 处理器体自身执行在当前 `try` 之外（处理器内部再次触发同类效应传给更外层 `try`，避免自递归）。
-  - **`TryExpression` 与 `return` 语义**：`try ... catch ... finally` 可作为表达式使用（`TryExpression`；语句开头优先解析为 `TryStatement`）：`try` 块与各 `catch` 块以尾表达式产出整个 `try` 表达式的值，`finally` 仅执行清理不贡献值。`return` **永远只表示从当前外层函数返回**；若 `resume(...)` 恢复后的 `try` 体执行了 `return` / `break` / `continue`，按 LIFO 执行清理并直接穿出 `resume`，不再执行 `catch` 中 `resume` 之后的包装代码。
-  - **同步/异步与 `resume` 类型**：`try` 在 `async` 函数中直接内联求值（无需写 `await try`）。纯同步 `try`/`catch` 零 `Promise` 开销，`resume` 类型为 `(value: OpRet) => TryResult`（携带同 `try` 未捕获的 `@Throws`）；若 `try` 体或任一 `catch` 含 `await`，外层须为 `async` 上下文，且 `resume` 类型为 `(value: OpRet) => Promise<TryResult, UncaughtErr>`，须显式写 `await resume(value)`。
-  - **`resume` 安全边界**：
-    1. **One-shot**：单条控制流路径上 `resume` 最多调用一次（分支互斥允许，顺序两次或循环内调用报编译错误）。
-    2. **不可逃逸**：`resume` 禁止逃逸出当前 `catch` 块（不得赋值外层变量、存入容器、被逃逸闭包捕获或作为值返回）。
-    3. **提前中止自动清理**：未调用 `resume` 直接中止时，运行时按 LIFO 顺序自动执行被中止 `try` 块内所有尚未释放的 `using` / `await using` 与 `finally` 清理，再执行外层 `try` 自身的 `finally` 并产出 `catch` 结果。
+  - **非逃逸约束、效应差集与调用点实例化**：被 `@Inject(fn)` 引用的回调形参在函数体内默认为调用期非逃逸（non-escaping），仅允许直接调用或转发给另一个 `@Inject(g)` 参数，禁止返回、存入字段/外部容器或被逃逸闭包捕获。调用点按传入实参回调的实际 `throws` / `injects` 实例化（实参纯净时调用结果保持纯净，如 `Array<Int>`）；若形参类型本身已声明被该高阶函数内部提供或拦截的能力/效应（例如 `function withAutoConfirm<T>(fn: @Inject(AskConfirm) () => T): T`），则调用点按**效应差集 `injects(arg) \ injects(param_type)`** 仅向外层透传剩余需求（0 新语法，天然支持可复用 Handler 封装）。在 `.tsp` 实现文件中，直接调用且未逃逸的回调参数可自动推导并由 `.d.tsp` 合成 `@Inject(fn)`。
+- **控制流效应（`effect` + `try ... catch (Eff.op(args...), ctx)`）**：
+  - **双参数 `catch` 与 `CatchContext`（0 新增控制流关键字）**：`catch (Eff.op(argPatterns...), ctx)` 支持泛型类型实参 `State<Int>.get()`（`try` 体内无歧义时可简写为 `State.get()` 自动推导），第二个参数 `ctx` 为普通标识符参数名（非关键字，可自由命名），其类型为 `std` 导出的内建接口 `CatchContext<ResumeValue, Result, ThrowError extends Error = never, ResumeError extends Error = never>`（禁止用户 `class implements CatchContext`）：
+    - `ctx.resume(value)`：将 `value` 作为 `Eff.op(...)` 的返回值恢复挂起的 `try` 体继续执行；
+    - `ctx.throw(error)`：将 `error` 作为可恢复异常注回原 `Eff.op(...)` 调用点并恢复执行（触发调用点内层的局部 `try/catch`）；仅当该 `effect` 操作声明了 `@Throws(E)` 时可用，未声明时 `ThrowError = never` 禁止调用。注意与处理器内直接 `throw err` 的区别：直接 `throw` 中止当前 `try` 向外抛，而 `ctx.throw(err)` 是把错误抛回内层调用点。
+    - 支持 `if (cond)` 守卫（`false` 时落入下一 `catch` 或向外传播，带守卫分支不消除外层效应需求，除非同组存在无守卫兜底）。
+  - **Deep Handler 与处理器作用域**：按单个操作方法粒度分别 `catch`，同一 `try` 可混写普通 `@Throws` 异常 `catch (e: Error)` 与效应 `catch (Eff.op(...), ctx)`，未拦截的操作自动向外层传播。`ctx.resume(...)` / `ctx.throw(...)` 恢复执行 `try` 剩余体时仍受**同一个 `try` 全部 `catch` 保护**（Deep Handler）；而 `catch` 处理器体自身执行在当前 `try` 之外（处理器内部再次触发同类效应传给更外层 `try`，避免自递归）。
+  - **`TryExpression` 与 `return` 语义**：`try ... catch ... finally` 可作为表达式使用（`TryExpression`；语句开头优先解析为 `TryStatement`）：`try` 块与各 `catch` 块以尾表达式产出整个 `try` 表达式的值，`finally` 仅执行清理不贡献值。`return` **永远只表示从当前外层函数返回**；若 `ctx.resume(...)` / `ctx.throw(...)` 恢复后的 `try` 体执行了 `return` / `break` / `continue`，按 LIFO 执行清理并直接穿出调用，不再执行 `catch` 中其后的包装代码。
+  - **同步/异步与 `CatchContext` 实例化**：`try` 在 `async` 函数中直接内联求值（无需写 `await try`）。纯同步 `try`/`catch` 零 `Promise` 开销，`Result` 为 `TryResult`、`ResumeError` 为同 `try` 未捕获的 `@Throws`；若 `try` 体或任一 `catch` 含 `await`，外层须为 `async` 上下文，且 `Result` 实例化为 `Promise<TryResult, UncaughtErr>`，须显式写 `await ctx.resume(value)` / `await ctx.throw(error)`。
+  - **`CatchContext` 安全边界**：
+    1. **One-shot**：`ctx.resume(...)` 与 `ctx.throw(...)` **共享同一个 one-shot 预算**，单条控制流路径上合计最多调用一次（分支互斥允许，顺序两次或循环内调用报编译错误）。
+    2. **不可逃逸**：`ctx` 禁止逃逸出当前 `catch` 块（仅允许直接调用 `ctx.resume(...)` / `ctx.throw(...)`，不得赋值外层变量、存入容器、被逃逸闭包捕获或作为值返回）。
+    3. **提前中止自动清理**：未调用 `ctx.resume` / `ctx.throw` 直接中止时，运行时按 LIFO 顺序自动执行被中止 `try` 块内所有尚未释放的 `using` / `await using` 与 `finally` 清理，再执行外层 `try` 自身的 `finally` 并产出 `catch` 结果。
   - **作用域效应生成器（Scoped Effectful Generator）**：`function*` / `async function*` 内部允许调用 `effect` 操作；此类生成器实例与 `Scoped Promise` 一样受限于当前能处理该效应的 `try ... catch` 作用域（禁止逃逸出块），步进时遇到 `yield` 产出元素、遇到效应操作上抛给 `try ... catch`、`resume` 后继续步进至下一 `yield`，提前中止自动按 LIFO 执行生成器内部清理。
   - **按需状态机编译**：仅直接或间接依赖 `effect` 的调用链编译为可挂起状态机（对传入 `effect` 回调的用户 `@Inject(fn)` 多态函数按需生成 effectful 克隆，对即时 `Array` HOF 降级为可挂起内联循环）；不涉及 `effect` 的普通函数与普通 `@Provide`/`@Inject` 保持零额外状态机开销。
 - **闭包词法捕获与作用域隔离**：定义闭包时，当前词法作用域已 `@Provide` 的能力当场词法捕获并从闭包类型中消除；未提供的能力保留在闭包函数类型上，由调用点提供。同块重复提供同一精确键报编译错误；内层块遮蔽外层块；模块顶层 `@Provide` 仅作用于当前模块，不跨模块隐式泄露。
@@ -1077,14 +1080,14 @@ export function retry<T>(times: Int, fn: () => T): T {
   return fn()
 }
 
-// 2. 控制流效应：effect 声明 + try ... catch (Eff.op(...), resume)
+// 2. 控制流效应：effect 声明 + try ... catch (Eff.op(...), ctx)
 export effect AskConfirm {
   confirm(prompt: String): Boolean
 }
 
-export effect State<T> {
-  get(): T
-  set(value: T): void
+export effect Http {
+  @Throws(NetworkError)
+  get(url: String): String
 }
 
 function deleteAccount(userId: String): String {
@@ -1095,16 +1098,25 @@ function deleteAccount(userId: String): String {
   return `deleted:${userId}`
 }
 
+// 3. 可复用 Handler（效应差集：自动吃掉 AskConfirm，仅向外透传 fn 的剩余效应）
+function withAutoConfirm<T>(fn: @Inject(AskConfirm) () => T): T {
+  return try {
+    fn()
+  } catch (AskConfirm.confirm(_), ctx) {
+    ctx.resume(true)
+  }
+}
+
 async function runDelete(userId: String): Promise<String> {
   const result = try {
     using lock = acquireLock()
     deleteAccount(userId)
-  } catch (AskConfirm.confirm(prompt), resume) {
+  } catch (AskConfirm.confirm(prompt), ctx) {
     if (prompt.includes("admin")) {
-      "blocked" // 不调用 resume 直接中止：自动按 LIFO 释放 lock，尾表达式作为 try 值
+      "blocked" // 不调用 ctx.resume 直接中止：自动按 LIFO 释放 lock，尾表达式作为 try 值
     } else {
       const ok = await showModalDialog(prompt)
-      const out = await resume(ok) // 含 await 的 catch 中 resume 返回 Promise；one-shot 且不可逃逸
+      const out = await ctx.resume(ok) // 含 await 的 catch 中 ctx.resume 返回 Promise；one-shot 且不可逃逸
       `[audited] ${out}`
     }
   }

@@ -138,7 +138,7 @@ class MockDatabase implements Database {
 }
 
 // ============================================================
-// 5.5 代数效应：effect + try ... catch (Eff.op(...), resume)
+// 5.5 代数效应：effect + try ... catch (Eff.op(...), ctx)
 // ============================================================
 
 export effect Policy {
@@ -156,21 +156,21 @@ export function guardedScore(action: String): Int {
   return 1
 }
 
-// `resume(...)` re-enters the suspended try body and returns its result, so the
+// `ctx.resume(...)` re-enters the suspended try body and returns its result, so the
 // handler can wrap it; Array.map eagerly runs the effectful callback.
 export function effectDemo(): Int {
   const single = try {
     `[${guardedScore("save") + 1}]`
-  } catch (Policy.allow(action), resume) {
-    `[${resume(true)}audited:${action}]`
+  } catch (Policy.allow(action), ctx) {
+    `[${ctx.resume(true)}audited:${action}]`
   }
   Console.info(`effect try: ${single}`)
 
   const mapped = try {
     ["a", "bb", "ccc"].map(item => guardedScore(item))
-  } catch (Policy.allow(action), resume) {
+  } catch (Policy.allow(action), ctx) {
     Console.info(`effect map: ${action}`)
-    resume(true)
+    ctx.resume(true)
   }
   Console.info(`effect map result: ${mapped.join(",")}`)
   return mapped[0] + mapped[1] + mapped[2]
@@ -218,7 +218,7 @@ export async function main() {
     }
   } // 👈 离开作用域自动按 LIFO 顺序 await dispose() replica-db 和 primary-db
 
-  // (4) 代数效应：同步 resume、Array.map 的效应回调
+  // (4) 代数效应：同步 ctx.resume、Array.map 的效应回调
   Console.info(`effect total: ${effectDemo()}`)
 
   Console.info("done")

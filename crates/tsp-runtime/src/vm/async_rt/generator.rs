@@ -93,6 +93,7 @@ fn generator_new_with_kind(
         dispose_requested: false,
         input: VmValue::undefined(),
         pending_effect: false,
+        input_throw: false,
     };
     let _ = frame;
     let _root = RootGuard::new(self_val);
@@ -118,6 +119,16 @@ pub fn generator_next(value: VmValue) -> VmValue {
 }
 
 pub fn generator_next_with_input(value: VmValue, input: VmValue) -> VmValue {
+    generator_resume_with(value, input, false)
+}
+
+/// Resumes a generator by throwing `error` at its suspended `yield` /
+/// `PerformEffect` point (`generator.throw(error)` semantics).
+pub fn generator_throw_with_input(value: VmValue, error: VmValue) -> VmValue {
+    generator_resume_with(value, error, true)
+}
+
+fn generator_resume_with(value: VmValue, input: VmValue, input_throw: bool) -> VmValue {
     let id = value
         .as_obj()
         .unwrap_or_else(|| trap("expected a generator"));
@@ -128,6 +139,10 @@ pub fn generator_next_with_input(value: VmValue, input: VmValue) -> VmValue {
     if snapshot.status == VmGeneratorStatus::Completed
         || snapshot.status == VmGeneratorStatus::Disposed
     {
+        if input_throw {
+            error::raise(input);
+            return VmValue::undefined();
+        }
         return collections::iterator_result(false, VmValue::undefined());
     }
     if snapshot.status == VmGeneratorStatus::Running {
@@ -166,6 +181,7 @@ pub fn generator_next_with_input(value: VmValue, input: VmValue) -> VmValue {
         dispose_requested: snapshot.dispose_requested,
         input,
         pending_effect: false,
+        input_throw,
     };
     with_heap(|heap| {
         let _ = heap.with_object_mut(id, |object| {
@@ -238,14 +254,21 @@ pub fn is_effect_frame(value: VmValue) -> bool {
     })
 }
 
-pub fn effect_step(value: VmValue, has_input: bool, input: VmValue, done: &mut bool) -> VmValue {
-    let result = generator_next_with_input(
+pub fn effect_step(
+    value: VmValue,
+    has_input: bool,
+    input: VmValue,
+    input_throw: bool,
+    done: &mut bool,
+) -> VmValue {
+    let result = generator_resume_with(
         value,
         if has_input {
             input
         } else {
             VmValue::undefined()
         },
+        has_input && input_throw,
     );
     if error_pending() {
         *done = true;
@@ -401,7 +424,7 @@ pub fn effect_run(value: VmValue) -> VmValue {
     let has_input = false;
     let input = VmValue::undefined();
     let mut done = false;
-    let result = effect_step(value, has_input, input, &mut done);
+    let result = effect_step(value, has_input, input, false, &mut done);
     if error_pending() {
         if let Some(returned) = take_return_marker() {
             return if is_async {
@@ -456,6 +479,7 @@ pub fn generator_dispose(value: VmValue) -> VmValue {
                 dispose_requested: true,
                 input: VmValue::undefined(),
                 pending_effect: false,
+                input_throw: false,
             };
             with_heap(|heap| {
                 let _ = heap.with_object_mut(id, |object| {
@@ -508,6 +532,10 @@ pub fn generator_call_method(receiver: VmValue, name: &str, args: &[VmValue]) ->
     match name {
         "next" if is_async_generator => async_gen_next(receiver),
         "next" => generator_next_with_input(
+            receiver,
+            args.first().copied().unwrap_or_else(VmValue::undefined),
+        ),
+        "throw" if !is_async_generator => generator_throw_with_input(
             receiver,
             args.first().copied().unwrap_or_else(VmValue::undefined),
         ),

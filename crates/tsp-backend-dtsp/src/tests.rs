@@ -1672,13 +1672,17 @@ export const value = makeFoo()
     #[test]
     fn emits_effect_declarations_and_synthesizes_effect_injects() {
         let source = r#"
-import { Inject } from "std"
+import { Error, Inject, Throws } from "std"
+
+class NetworkError extends Error {}
 
 /**
  * Ask the user before continuing.
  */
 export effect AskConfirm {
   confirm(prompt: String): Boolean
+  @Throws(NetworkError)
+  fetch(): String
 }
 
 effect Base<T> {
@@ -1720,6 +1724,10 @@ export class Reader {
         assert!(
             generated.contains("confirm(prompt: String): Boolean;"),
             "{generated}"
+        );
+        assert!(
+            generated.contains("@Throws(NetworkError)\n  fetch(): String;"),
+            "effect operation throws annotation must survive emission: {generated}"
         );
         assert!(generated.contains("effect Base<T>"), "{generated}");
         assert!(

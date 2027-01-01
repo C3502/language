@@ -7550,7 +7550,7 @@ main()
 }
 
 // ---------------------------------------------------------------------------
-// Phase 4: algebraic effects (`effect` + `try ... catch (Eff.op(...), resume)`)
+// Phase 4: algebraic effects (`effect` + `try ... catch (Eff.op(...), ctx)`)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -7573,8 +7573,8 @@ function greet(name: String): String {
 function main(): String {
   return try {
     `[${greet("bob")}]`
-  } catch (Ask.confirm(p), resume) {
-    `[audited] ${resume(true)}`
+  } catch (Ask.confirm(p), ctx) {
+    `[audited] ${ctx.resume(true)}`
   }
 }
 
@@ -7619,7 +7619,7 @@ function main(): String {
     } finally {
       Console.info("inner-finally")
     }
-  } catch (Ask.confirm(), resume) {
+  } catch (Ask.confirm(), ctx) {
     Console.info("abort")
     "aborted"
   } finally {
@@ -7661,9 +7661,9 @@ function run(): String {
       total = total + ask("#" + `${i}`)
     }
     `total=${total}`
-  } catch (Ask.ask(label), resume) {
+  } catch (Ask.ask(label), ctx) {
     Console.info("handle " + label)
-    resume(10)
+    ctx.resume(10)
   }
 }
 
@@ -7685,10 +7685,10 @@ function readStr(): String {
 function state(): String {
   return try {
     `${readInt() + 1}:${readStr()}`
-  } catch (State<Int>.get(), resume) {
-    resume(41)
-  } catch (State<String>.get(), resume) {
-    resume("ok")
+  } catch (State<Int>.get(), ctx) {
+    ctx.resume(41)
+  } catch (State<String>.get(), ctx) {
+    ctx.resume("ok")
   }
 }
 
@@ -7720,16 +7720,16 @@ function work(): Int {
 function inner(): Int {
   return try {
     work()
-  } catch (Op.a(), resume) {
-    resume(1)
+  } catch (Op.a(), ctx) {
+    ctx.resume(1)
   }
 }
 
 function outer(): Int {
   return try {
     inner()
-  } catch (Op.b(), resume) {
-    resume(2)
+  } catch (Op.b(), ctx) {
+    ctx.resume(2)
   }
 }
 
@@ -7762,8 +7762,8 @@ function body(): String {
 function run(): String {
   return try {
     body()
-  } catch (Ask.ask(q), resume) {
-    `[ok] ${resume("boom")}`
+  } catch (Ask.ask(q), ctx) {
+    `[ok] ${ctx.resume("boom")}`
   } catch ((e: MyErr)) {
     "caught"
   }
@@ -7791,11 +7791,11 @@ function use(x: Int): Int {
 }
 
 function inner(x: Int): Int {
-  return try { use(x) } catch (Ask.ask(v), resume) if (v > 10) { resume(v) }
+  return try { use(x) } catch (Ask.ask(v), ctx) if (v > 10) { ctx.resume(v) }
 }
 
 function run(x: Int): Int {
-  return try { inner(x) } catch (Ask.ask(v), resume) { resume(v * 2) }
+  return try { inner(x) } catch (Ask.ask(v), ctx) { ctx.resume(v * 2) }
 }
 
 Console.info(run(3).toString())
@@ -7827,8 +7827,8 @@ function run(): String {
     using g = new Guard("inner")
     @Inject const a: Ask
     return a.ask()
-  } catch (Ask.ask(), resume) {
-    resume("yes")
+  } catch (Ask.ask(), ctx) {
+    ctx.resume("yes")
     Console.info("after-resume")
   } finally {
     Console.info("finally")
@@ -7862,9 +7862,9 @@ function breakAtTwo(): Int {
   for (let i = 0; i < 4; i = i + 1) {
     try {
       total = total + use(i)
-    } catch (Ask.ask(x), resume) {
+    } catch (Ask.ask(x), ctx) {
       if (x == 2) { break }
-      resume(1)
+      ctx.resume(1)
     }
   }
   return total
@@ -7875,9 +7875,9 @@ function continueOdd(): Int {
   for (let i = 0; i < 5; i = i + 1) {
     try {
       total = total + use(i)
-    } catch (Ask.ask(x), resume) {
+    } catch (Ask.ask(x), ctx) {
       if (x == 1 || x == 3) { continue }
-      resume(10)
+      ctx.resume(10)
     }
   }
   return total
@@ -7889,10 +7889,10 @@ function labeled(): Int {
     for (let j = 0; j < 4; j = j + 1) {
       try {
         total = total + use(i * 10 + j)
-      } catch (Ask.ask(x), resume) {
+      } catch (Ask.ask(x), ctx) {
         if (x == 12) { break outer }
         if (x == 1) { continue outer }
-        resume(1)
+        ctx.resume(1)
       }
     }
   }
@@ -7927,9 +7927,9 @@ async function run(): Promise<Int> {
       total = total + a.ask(`${i}`)
     }
     total
-  } catch (Ask.ask(label), resume) {
+  } catch (Ask.ask(label), ctx) {
     Console.info("handle " + label)
-    const value = await resume(10)
+    const value = await ctx.resume(10)
     await Promise.resolve(0)
     value
   }
@@ -7966,16 +7966,16 @@ function pure(x: Int): Int { return x + 1 }
 function viaRetry(): Int {
   return try {
     retry(2, () => pure(5)) + retry(1, () => ask(7))
-  } catch (Ask.ask(id), resume) {
-    resume(id * 3)
+  } catch (Ask.ask(id), ctx) {
+    ctx.resume(id * 3)
   }
 }
 
 function viaMap(ids: Int[]): Int[] {
   return try {
     ids.map(id => ask(id))
-  } catch (Ask.ask(id), resume) {
-    resume(id * 10)
+  } catch (Ask.ask(id), ctx) {
+    ctx.resume(id * 10)
   }
 }
 
@@ -8020,9 +8020,9 @@ function resumed(): Int {
       Console.info("got " + `${value}`)
       total = total + value
     }
-  } catch (Ask.ask(label), resume) {
+  } catch (Ask.ask(label), ctx) {
     Console.info("handle " + label)
-    resume(10)
+    ctx.resume(10)
   }
   return total
 }
@@ -8045,7 +8045,7 @@ function aborted(): String {
       Console.info("value " + `${value}`)
     }
     return "done"
-  } catch (Ask.ask(label), resume) {
+  } catch (Ask.ask(label), ctx) {
     return "aborted:" + label
   } finally {
     Console.info("outer-finally")
@@ -8089,8 +8089,8 @@ async function run(): Promise<Int> {
       total = total + v
     }
     total
-  } catch (Ask.ask(x), resume) {
-    (await resume(x * 2)) + 10
+  } catch (Ask.ask(x), ctx) {
+    (await ctx.resume(x * 2)) + 10
   }
 }
 
@@ -8128,8 +8128,8 @@ function runAll(): String {
     const allPositive = base.every(x => emit(x) > 0)
     const flat = [1, 2].flatMap(x => [emit(x), emit(x) * 10])
     mapped.join("|") + ";" + filtered.join("|") + ";" + total.toString() + ";" + sum.toString() + ";" + rsum.toString() + ";" + anyBig.toString() + ";" + allPositive.toString() + ";" + flat.join("|")
-  } catch (Ask.ask(n), resume) {
-    resume(n + 100)
+  } catch (Ask.ask(n), ctx) {
+    ctx.resume(n + 100)
   }
 }
 
@@ -8140,5 +8140,218 @@ Console.info(runAll())
     assert_eq!(
         stdout,
         "202|204|206;1|3;6;306;11421;true;true;101|1010|102|1020\n"
+    );
+}
+
+#[test]
+fn effect_ctx_throw_inside_body_caught_by_inner_try_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Error, Inject, Throws } from "std"
+
+class NetworkError extends Error { constructor(m: String) { super(m) } }
+
+effect Http {
+  @Throws(NetworkError)
+  get(url: String): String
+}
+
+function loadUser(): String {
+  @Inject const h: Http
+  return try {
+    const r = try {
+      "ok:" + h.get("/user")
+    } catch ((e: NetworkError)) {
+      "cached:" + e.message
+    }
+    r
+  } catch (Http.get(url), ctx) {
+    Console.info("handler " + url)
+    "handled:" + ctx.throw(new NetworkError("offline"))
+  }
+}
+
+Console.info(loadUser())
+"##,
+        "effect-ctx-throw-inner-try",
+    );
+    assert_eq!(stdout, "handler /user\nhandled:cached:offline\n");
+}
+
+#[test]
+fn effect_ctx_throw_unwinds_cleanup_and_hits_sibling_clause_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Error, Inject, Throws } from "std"
+import { type Disposable } from "std/types"
+
+class NetworkError extends Error { constructor(m: String) { super(m) } }
+
+class Res implements Disposable<void> {
+  public name: String
+  constructor(name: String) { this.name = name }
+  dispose(): void { Console.info("dispose " + this.name) }
+}
+
+effect Http {
+  @Throws(NetworkError)
+  get(url: String): String
+}
+
+@Throws(NetworkError)
+function loadUser(): String {
+  @Inject const h: Http
+  using r = new Res("body")
+  try {
+    return h.get("/user")
+  } finally {
+    Console.info("body-finally")
+  }
+}
+
+function run(): String {
+  return try {
+    loadUser()
+  } catch (Http.get(url), ctx) {
+    Console.info("handler " + url)
+    "handled:" + ctx.throw(new NetworkError("offline"))
+  } catch ((e: NetworkError)) {
+    "unavailable:" + e.message
+  }
+}
+
+Console.info(run())
+"##,
+        "effect-ctx-throw-deep-handler",
+    );
+    assert_eq!(
+        stdout,
+        "handler /user\nbody-finally\ndispose body\nhandled:unavailable:offline\n"
+    );
+}
+
+#[test]
+fn effect_async_handler_await_ctx_throw_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Error, Inject, Throws } from "std"
+import { Promise } from "std/async"
+
+class NetworkError extends Error { constructor(m: String) { super(m) } }
+
+effect Http {
+  @Throws(NetworkError)
+  get(url: String): String
+}
+
+async function loadUser(): Promise<String, never> {
+  @Inject const h: Http
+  await Promise.resolve(0)
+  return try {
+    h.get("/user")
+  } catch (Http.get(url), ctx) {
+    Console.info("handler " + url)
+    const outcome = await ctx.throw(new NetworkError("offline"))
+    "recovered:" + outcome
+  } catch ((e: NetworkError)) {
+    "unavailable:" + e.message
+  }
+}
+
+Console.info(await loadUser())
+"##,
+        "effect-async-ctx-throw",
+    );
+    assert_eq!(stdout, "handler /user\nrecovered:unavailable:offline\n");
+}
+
+#[test]
+fn effect_ctx_throw_uncaught_error_propagates_out_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Error, Inject, Throws } from "std"
+
+class NetworkError extends Error { constructor(m: String) { super(m) } }
+
+effect Http {
+  @Throws(NetworkError)
+  get(url: String): String
+}
+
+function run(): String {
+  @Inject const h: Http
+  try {
+    const r = try {
+      h.get("/user")
+    } catch (Http.get(url), ctx) {
+      Console.info("handler " + url)
+      ctx.throw(new NetworkError("offline"))
+    }
+    return "inner:" + r
+  } catch (e) {
+    return "outer:" + e.message
+  }
+}
+
+Console.info(run())
+"##,
+        "effect-ctx-throw-propagates",
+    );
+    assert_eq!(stdout, "handler /user\nouter:offline\n");
+}
+
+#[test]
+fn effect_ctx_throw_injects_into_generator_body_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Error, Inject, Throws } from "std"
+import { Generator } from "std/collections"
+
+class InjectedError extends Error { constructor(m: String) { super(m) } }
+
+effect Ask {
+  @Throws(InjectedError)
+  ask(label: String): Int
+}
+
+function* confirmations(): Generator<Int, void> {
+  @Inject const a: Ask
+  yield 1
+  try {
+    yield a.ask("g1")
+  } catch ((e: InjectedError)) {
+    yield 99
+  } finally {
+    Console.info("gen-finally")
+  }
+  yield 2
+}
+
+function run(): Int {
+  let total = 0
+  try {
+    for (const value of confirmations()) {
+      Console.info("got " + `${value}`)
+      total = total + value
+    }
+  } catch (Ask.ask(label), ctx) {
+    Console.info("handler " + label)
+    ctx.throw(new InjectedError("x"))
+  }
+  return total
+}
+
+Console.info(run().toString())
+"##,
+        "effect-ctx-throw-generator",
+    );
+    assert_eq!(
+        stdout,
+        "got 1\nhandler g1\ngot 99\ngen-finally\ngot 2\n102\n"
     );
 }

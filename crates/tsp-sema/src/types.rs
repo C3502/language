@@ -150,7 +150,7 @@ impl Resolver<'_> {
     fn is_type_annotation_macro(&self, symbol: SymbolId) -> bool {
         let symbol = self.symbols.symbol(symbol);
         symbol.kind == SymbolKind::Macro
-            && symbol.module == self.std_module
+            && (symbol.module == self.std_module || self.std_alias_modules.contains(&symbol.module))
             && matches!(symbol.name.as_str(), "Throws" | "Inject" | "Provide")
     }
 

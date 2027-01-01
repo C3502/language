@@ -39,13 +39,15 @@ impl CEmitter<'_> {
         self.indent += 1;
         self.line(&format!("slots[{inner_slot}] = slots[{value}];"));
         self.line("bool tsp_effect_has_input = false;");
+        self.line("bool tsp_effect_input_throw = false;");
         self.line("TspValue tsp_effect_input = tsp_undefined();");
         self.line(&format!("{loop_label}: ;"));
         self.line("bool tsp_effect_done = false;");
         self.line(&format!(
-            "TspValue tsp_effect_step = tsp_effect_next(slots[{inner_slot}], tsp_effect_has_input, tsp_effect_input, &tsp_effect_done);"
+            "TspValue tsp_effect_step = tsp_effect_next(slots[{inner_slot}], tsp_effect_has_input, tsp_effect_input, tsp_effect_input_throw, &tsp_effect_done);"
         ));
         self.line("tsp_effect_has_input = false;");
+        self.line("tsp_effect_input_throw = false;");
         self.line("if (tsp_error_pending()) {");
         self.indent += 1;
         self.line("int tsp_effect_control_kind = 0;");
@@ -83,6 +85,7 @@ impl CEmitter<'_> {
         self.line("}");
         self.line("tsp_effect_has_input = true;");
         self.line("tsp_effect_input = generator->input;");
+        self.line("tsp_effect_input_throw = generator->input_throw;");
         self.line(&format!("goto {loop_label};"));
         self.line(&format!("{done_label}: ;"));
         self.indent -= 1;
@@ -119,12 +122,13 @@ impl CEmitter<'_> {
         self.line("{");
         self.indent += 1;
         self.line("bool tsp_effect_has_input = false;");
+        self.line("bool tsp_effect_input_throw = false;");
         self.line("TspValue tsp_effect_input = tsp_undefined();");
         self.line("int tsp_effect_status = 0;");
         self.line(&format!("{drive_label}: ;"));
         let self_expr = self.current_self_expr();
         self.line(&format!(
-            "TspValue tsp_effect_value = {driver}(slots[{body_frame}], slots, {self_expr}, tsp_effect_has_input, tsp_effect_input, &tsp_effect_status);"
+            "TspValue tsp_effect_value = {driver}(slots[{body_frame}], slots, {self_expr}, tsp_effect_has_input, tsp_effect_input, tsp_effect_input_throw, &tsp_effect_status);"
         ));
         let enclosing_loops: Vec<tsp_ir::LoopId> = self
             .frames
@@ -199,6 +203,7 @@ impl CEmitter<'_> {
         self.line("}");
         self.line("tsp_effect_has_input = true;");
         self.line("tsp_effect_input = generator->input;");
+        self.line("tsp_effect_input_throw = generator->input_throw;");
         self.line(&format!("goto {drive_label};"));
         self.line(&format!("{done_label}: ;"));
         self.indent -= 1;
@@ -275,9 +280,10 @@ impl CEmitter<'_> {
         self.line("(void)tsp_effect_resumed;");
         self.line("TspValue tsp_effect_pending = tsp_effect_next(");
         self.line(
-            "    tsp_effect_body_arg, tsp_effect_has_input, tsp_effect_input, &tsp_effect_done);",
+            "    tsp_effect_body_arg, tsp_effect_has_input, tsp_effect_input, tsp_effect_input_throw, &tsp_effect_done);",
         );
         self.line("tsp_effect_has_input = false;");
+        self.line("tsp_effect_input_throw = false;");
         self.line(&format!("if (tsp_error_pending()) goto {error_dispatch};"));
         self.line("if (tsp_effect_done) {");
         self.indent += 1;
@@ -422,7 +428,7 @@ impl CEmitter<'_> {
         let helper_needs_ctrl = self.needs_ctrl;
         let helper_needs_loop = self.needs_ctrl_loop;
         let mut helper = format!(
-            "static TspValue {name}(TspValue tsp_effect_body_arg, TspValue *slots, TspValue tsp_effect_self_arg, bool tsp_effect_has_input, TspValue tsp_effect_input, int *tsp_effect_status_out) {{\n"
+            "static TspValue {name}(TspValue tsp_effect_body_arg, TspValue *slots, TspValue tsp_effect_self_arg, bool tsp_effect_has_input, TspValue tsp_effect_input, bool tsp_effect_input_throw, int *tsp_effect_status_out) {{\n"
         );
         helper.push_str("  (void)slots; (void)tsp_effect_self_arg;\n");
         if helper_needs_ctrl {
@@ -508,10 +514,16 @@ impl CEmitter<'_> {
         self.emit_generator_dispose_jump();
         self.indent -= 1;
         self.line("}");
+        self.line("if (generator->input_throw) {");
+        self.indent += 1;
+        self.line("tsp_raise(generator->input);");
+        self.emit_pending_jump();
+        self.indent -= 1;
+        self.line("}");
         self.line(&format!("slots[{dest}] = generator->input;"));
     }
 
-    pub(super) fn emit_resume_effect(&mut self, value: &CoreExpr, dest: usize) {
+    pub(super) fn emit_resume_effect(&mut self, value: &CoreExpr, is_throw: bool, dest: usize) {
         let Some(driver) = self.current_effect_driver.clone() else {
             self.line("tsp_trap(\"resume outside effect handler\");");
             self.line(&format!("slots[{dest}] = tsp_undefined();"));
@@ -537,7 +549,7 @@ impl CEmitter<'_> {
         self.line("TspValue tsp_effect_result = tsp_undefined();");
         self.line("int tsp_effect_status = 0;");
         self.line(&format!(
-            "tsp_effect_result = {driver}(tsp_effect_body_arg, slots, tsp_effect_self_arg, true, slots[{value_slot}], &tsp_effect_status);"
+            "tsp_effect_result = {driver}(tsp_effect_body_arg, slots, tsp_effect_self_arg, true, slots[{value_slot}], {is_throw}, &tsp_effect_status);"
         ));
         self.line(&format!(
             "tsp_gc_pop_roots(&tsp_effect_snapshot_roots_{snapshot});"
@@ -617,9 +629,19 @@ impl CEmitter<'_> {
         self.line("{");
         self.indent += 1;
         self.line("TspValue tsp_eg_input = generator->input;");
+        self.line("if (generator->input_throw) {");
+        self.indent += 1;
+        self.line(&format!(
+            "slots[{dest}] = tsp_call_method(slots[{receiver}], \"throw\", 1u, &tsp_eg_input);"
+        ));
+        self.indent -= 1;
+        self.line("} else {");
+        self.indent += 1;
         self.line(&format!(
             "slots[{dest}] = tsp_call_method(slots[{receiver}], \"next\", 1u, &tsp_eg_input);"
         ));
+        self.indent -= 1;
+        self.line("}");
         self.indent -= 1;
         self.line("}");
         self.emit_pending_jump();

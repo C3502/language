@@ -253,6 +253,9 @@ pub struct VmGeneratorFrame {
     /// Set by an effectful generator step when it returned a pending effect
     /// operation instead of a user-visible yield.
     pub pending_effect: bool,
+    /// True when the frame is resumed through `throw(error)`: `input` carries
+    /// the error to raise at the suspended `PerformEffect` / `yield` site.
+    pub input_throw: bool,
 }
 
 /// C-callable generated generator step signature.

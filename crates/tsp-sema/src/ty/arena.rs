@@ -239,6 +239,8 @@ pub struct WellKnownTypes {
     pub set: Option<SymbolId>,
     pub readonly_set: Option<SymbolId>,
     pub promise: Option<SymbolId>,
+    /// Compiler-managed handler context interface (`std::CatchContext`).
+    pub catch_context: Option<SymbolId>,
     pub instance_type: Option<SymbolId>,
     pub constructor_parameters: Option<SymbolId>,
 }
@@ -262,6 +264,7 @@ impl WellKnownTypes {
             object: exported(std, "Object"),
             regexp: exported(std, "RegExp"),
             error: exported(std, "Error"),
+            catch_context: exported(std, "CatchContext"),
             ..Self::default()
         };
         if let Some(int) = types.int {
@@ -296,6 +299,7 @@ impl WellKnownTypes {
 
     is_type!(is_int => int, is_float => float, is_string => string, is_boolean => boolean);
     is_type!(is_array => array, is_readonly_array => readonly_array, is_promise => promise);
+    is_type!(is_catch_context => catch_context);
     is_type!(is_readonly_map => readonly_map, is_readonly_set => readonly_set);
 
     /// Inclusive value range of a fixed-width integer type.

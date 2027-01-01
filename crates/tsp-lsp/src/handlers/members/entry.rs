@@ -117,8 +117,8 @@ pub(crate) fn entry_signature(
         DeclKind::ResumeBinding => {
             let ty = symbol.and_then(|symbol| symbol_type_text(model, Some(symbol)));
             Some(match ty {
-                Some(ty_text) => format!("(parameter) resume: {ty_text}"),
-                None => "(parameter) resume".to_string(),
+                Some(ty_text) => format!("(parameter) {}: {ty_text}", entry.name),
+                None => format!("(parameter) {}", entry.name),
             })
         }
         DeclKind::Enum(decl) => Some(format::enum_signature(decl, source)),

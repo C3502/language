@@ -785,7 +785,7 @@ function area(shape: Shape): Int {
         let symbol = analysis
             .symbols
             .iter_symbols()
-            .find(|symbol| symbol.name == expected)
+            .find(|symbol| symbol.name == expected && symbol.module == analysis.modules.entry)
             .unwrap();
         assert!(
             refs.contains(&symbol.id),

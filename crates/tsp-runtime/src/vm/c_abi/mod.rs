@@ -864,11 +864,12 @@ pub unsafe extern "C" fn tsp_effect_next(
     value: VmValue,
     has_input: bool,
     input: VmValue,
+    input_throw: bool,
     done: *mut bool,
 ) -> VmValue {
     c_abi_guard(VmValue::undefined(), || {
         let mut completed = false;
-        let result = async_rt::effect_step(value, has_input, input, &mut completed);
+        let result = async_rt::effect_step(value, has_input, input, input_throw, &mut completed);
         if !done.is_null() {
             *done = completed;
         }

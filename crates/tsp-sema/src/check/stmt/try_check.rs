@@ -2,8 +2,8 @@
 //! `catch (Eff.op(...), resume)` handlers.
 
 use tsp_syntax::ast::{
-    BlockStmt, CatchBinding, CatchClause, EffectCatchPattern, Expr, ExprKind, Statement, StmtKind,
-    TryExpr, TryStmt, TypeReference,
+    BlockStmt, CatchBinding, CatchClause, EffectCatchPattern, Expr, ExprKind, Pattern, PatternKind,
+    Statement, StmtKind, TryExpr, TryStmt, TypeReference,
 };
 use tsp_syntax::visit::{walk_expr, Visitor};
 
@@ -365,8 +365,10 @@ impl<'a> TypeChecker<'a> {
             );
         }
 
-        // `resume` is one-shot and non-escaping; its type is computed from the
-        // operation return type and the enclosing try result.
+        // `ctx` is one-shot and non-escaping. Its type is the compiler-managed
+        // `std::CatchContext<ResumeValue, Result, ThrowError, ResumeError>`
+        // interface, instantiated from the operation signature and the
+        // enclosing `try` group.
         if is_async && !self.await_allowed() {
             self.error(
                 "E3075",
@@ -382,26 +384,30 @@ impl<'a> TypeChecker<'a> {
         } else {
             result_ty
         };
-        let resume_type = self.arena_mut().intern(Type::Callable(CallableType {
-            is_constructor: false,
-            is_async,
-            type_params: Vec::new(),
-            params: vec![CallableParam {
-                name: "value".to_string(),
-                ty: op_return,
-                is_optional: false,
-                is_rest: false,
-            }],
-            return_type: resume_return,
-            // Resuming re-enters the protected body. A synchronous resumption
-            // must therefore carry forward the `@Throws` errors that were not
-            // absorbed by the `try` group. Async resumptions expose the same
-            // error channel through `Promise<T, UncaughtErr>` instead.
-            throws: if is_async { TypeId::NEVER } else { uncaught },
-            injects: Vec::new(),
-            throws_params: Vec::new(),
-            inject_params: Vec::new(),
-        }));
+        let operation_throws = callable.throws;
+        let resume_error = if is_async { TypeId::NEVER } else { uncaught };
+        let resume_type = match self.well_known().catch_context {
+            Some(catch_context) => self.arena_mut().nominal(
+                catch_context,
+                vec![op_return, resume_return, operation_throws, resume_error],
+            ),
+            None => self.arena_mut().intern(Type::Callable(CallableType {
+                is_constructor: false,
+                is_async,
+                type_params: Vec::new(),
+                params: vec![CallableParam {
+                    name: "value".to_string(),
+                    ty: op_return,
+                    is_optional: false,
+                    is_rest: false,
+                }],
+                return_type: resume_return,
+                throws: resume_error,
+                injects: Vec::new(),
+                throws_params: Vec::new(),
+                inject_params: Vec::new(),
+            })),
+        };
         let resume_symbol = self.analysis.span_refs.get(&effect.resume.span).copied();
         self.record_binding(resume_symbol, resume_type);
         self.bind_local(
@@ -421,6 +427,9 @@ impl<'a> TypeChecker<'a> {
                 operation: effect.operation.name.clone(),
                 guarded,
                 operation_return: op_return,
+                operation_throws,
+                resume_error,
+                is_async,
                 resume_type,
             },
         );
@@ -656,13 +665,12 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             StmtKind::Try(try_stmt) => {
-                self.collect_block_errors(&try_stmt.body, out);
-                for catch in &try_stmt.catches {
-                    self.collect_block_errors(&catch.body, out);
-                }
-                if let Some(finally) = &try_stmt.finally {
-                    self.collect_block_errors(finally, out);
-                }
+                self.collect_try_errors(
+                    &try_stmt.body,
+                    &try_stmt.catches,
+                    try_stmt.finally.as_ref(),
+                    out,
+                );
             }
             StmtKind::Expr { expr, .. } => self.collect_expr_errors(expr, out),
             _ => {}
@@ -717,15 +725,96 @@ impl<'a> TypeChecker<'a> {
                 self.collect_expr_errors(index, out);
             }
             ExprKind::Try(try_expr) => {
-                self.collect_block_errors(&try_expr.body, out);
-                for catch in &try_expr.catches {
-                    self.collect_block_errors(&catch.body, out);
-                }
-                if let Some(finally) = &try_expr.finally {
-                    self.collect_block_errors(finally, out);
-                }
+                self.collect_try_errors(
+                    &try_expr.body,
+                    &try_expr.catches,
+                    try_expr.finally.as_ref(),
+                    out,
+                );
             }
             _ => {}
+        }
+    }
+
+    /// Collects the errors that may escape a `try` group: the body's errors
+    /// minus those covered by an unguarded catch pattern, plus any errors
+    /// raised by guards, handler bodies, and `finally`.
+    fn collect_try_errors(
+        &self,
+        body: &BlockStmt,
+        catches: &[CatchClause],
+        finally: Option<&BlockStmt>,
+        out: &mut Vec<TypeId>,
+    ) {
+        let mut remaining = Vec::new();
+        self.collect_block_errors(body, &mut remaining);
+        remaining.sort_unstable();
+        remaining.dedup();
+        for catch in catches {
+            if let Some(guard) = &catch.guard {
+                self.collect_expr_errors(guard, out);
+            }
+            self.collect_block_errors(&catch.body, out);
+            if catch.guard.is_none() {
+                match &catch.binding {
+                    // Effect handlers cover every error that reaches them.
+                    Some(CatchBinding::Effect(_)) => remaining.clear(),
+                    Some(CatchBinding::Pattern(pattern)) => {
+                        self.clear_errors_covered_by_pattern(pattern, &mut remaining);
+                    }
+                    None => remaining.clear(),
+                }
+            }
+        }
+        out.extend(remaining);
+        if let Some(finally) = finally {
+            self.collect_block_errors(finally, out);
+        }
+    }
+
+    fn clear_errors_covered_by_pattern(&self, pattern: &Pattern, remaining: &mut Vec<TypeId>) {
+        let mut catches_all = false;
+        let mut covered = Vec::new();
+        self.collect_pattern_coverage(pattern, &mut catches_all, &mut covered, 0);
+        if catches_all {
+            remaining.clear();
+            return;
+        }
+        for ty in covered {
+            if matches!(ty, TypeId::ERROR | TypeId::UNKNOWN) {
+                continue;
+            }
+            remaining.retain(|member| !self.is_assignable(*member, ty));
+        }
+    }
+
+    fn collect_pattern_coverage(
+        &self,
+        pattern: &Pattern,
+        catches_all: &mut bool,
+        covered: &mut Vec<TypeId>,
+        depth: u32,
+    ) {
+        if depth > 32 || *catches_all {
+            return;
+        }
+        match &pattern.kind {
+            PatternKind::Ident { .. } | PatternKind::Wildcard => *catches_all = true,
+            PatternKind::Type { name, .. } => {
+                if let Some(ty) = self
+                    .symbol_at(name.span)
+                    .and_then(|symbol| self.result.binding_types.get(&symbol).copied())
+                {
+                    covered.push(ty);
+                }
+            }
+            PatternKind::Or(alternatives) => {
+                for alternative in alternatives {
+                    self.collect_pattern_coverage(alternative, catches_all, covered, depth + 1);
+                }
+            }
+            PatternKind::Literal(_) | PatternKind::FloatConstant(_) | PatternKind::Enum { .. } => {}
+            PatternKind::Array { .. } => {}
         }
     }
 

@@ -38,24 +38,24 @@ function ask(): Boolean {
   @Inject const ui: AskConfirm
   return try {
     ui.confirm(\"ready\")
-  } catch (AskConfirm.confirm(prompt), resume) {
-    resume(true)
+  } catch (AskConfirm.confirm(prompt), ctx) {
+    ctx.resume(true)
   }
 }
 async function askAsync(): Promise<Boolean, void> {
   @Inject const ui: AskConfirm
   return try {
     ui.confirm(\"ready\")
-  } catch (AskConfirm.confirm(prompt), resume) {
-    return await resume(true)
+  } catch (AskConfirm.confirm(prompt), ctx) {
+    return await ctx.resume(true)
   }
 }
 function stateful(): Int {
   @Inject const state: State<Int>
   const value = try {
     state.get()
-  } catch (State<Int>.get(), resume) {
-    resume(1)
+  } catch (State<Int>.get(), ctx) {
+    ctx.resume(1)
   }
   return value
 }
@@ -63,8 +63,8 @@ function fallback(): Int {
   @Inject const state: State<Int>
   return try {
     state.get()
-  } catch (State.get(), resume) {
-    resume(2)
+  } catch (State.get(), ctx) {
+    ctx.resume(2)
   }
 }
 ";
@@ -84,18 +84,13 @@ fn hover_shows_effect_declarations_and_operations() {
     let generic = hover_text(&mut server, uri, SOURCE, "State<T> {");
     assert!(generic.contains("effect State<T>"), "hover: {generic}");
 
-    let catch_target = hover_text(
-        &mut server,
-        uri,
-        SOURCE,
-        "AskConfirm.confirm(prompt), resume)",
-    );
+    let catch_target = hover_text(&mut server, uri, SOURCE, "AskConfirm.confirm(prompt), ctx)");
     assert!(
         catch_target.contains("effect AskConfirm"),
         "catch target hover: {catch_target}"
     );
 
-    let operation = hover_text(&mut server, uri, SOURCE, "confirm(prompt), resume)");
+    let operation = hover_text(&mut server, uri, SOURCE, "confirm(prompt), ctx)");
     assert!(
         operation.contains("confirm(prompt: String): Boolean"),
         "operation hover: {operation}"
@@ -110,30 +105,37 @@ fn hover_shows_effect_declarations_and_operations() {
 }
 
 #[test]
-fn hover_shows_resume_signatures() {
+fn hover_shows_catch_context_signatures() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/effect-resume-hover.tsp";
     let _ = open(&mut server, uri, SOURCE);
 
-    let sync_resume = hover_text(&mut server, uri, SOURCE, "resume(true)");
+    let sync_ctx = hover_text(&mut server, uri, SOURCE, "ctx.resume(true)");
     assert!(
-        sync_resume.contains("(parameter) resume: (")
-            && sync_resume.contains(": Boolean) => Boolean"),
-        "sync resume hover: {sync_resume}"
+        sync_ctx.contains("(parameter) ctx: CatchContext<")
+            && sync_ctx.contains("Boolean, Boolean"),
+        "sync ctx hover: {sync_ctx}"
     );
 
-    let async_at = SOURCE.find("await resume(true)").unwrap() + "await ".len();
-    let async_resume = hover_text_at(&mut server, uri, position_at(SOURCE, async_at));
+    let async_at = SOURCE.find("await ctx.resume(true)").unwrap() + "await ".len();
+    let async_ctx = hover_text_at(&mut server, uri, position_at(SOURCE, async_at));
     assert!(
-        async_resume.contains("=> Promise<Boolean"),
-        "async resume hover: {async_resume}"
+        async_ctx.contains("CatchContext<") && async_ctx.contains("Promise<Boolean"),
+        "async ctx hover: {async_ctx}"
     );
 
-    let generic_resume = hover_text(&mut server, uri, SOURCE, "resume(1)");
+    let generic_ctx = hover_text(&mut server, uri, SOURCE, "ctx.resume(1)");
     assert!(
-        generic_resume.contains("(parameter) resume: (")
-            && generic_resume.contains(": Int) => Int"),
-        "generic resume hover: {generic_resume}"
+        generic_ctx.contains("(parameter) ctx: CatchContext<") && generic_ctx.contains("Int, Int"),
+        "generic ctx hover: {generic_ctx}"
+    );
+
+    let method_at = SOURCE.find("ctx.resume(true)").unwrap() + "ctx.".len();
+    let method_hover = hover_text_at(&mut server, uri, position_at(SOURCE, method_at));
+    assert!(
+        method_hover.contains("CatchContext.resume(value: ResumeValue): Result")
+            && method_hover.contains("@Throws(ResumeError)"),
+        "resume method hover: {method_hover}"
     );
 }
 
@@ -197,7 +199,7 @@ fn hover_covers_try_expressions_and_handler_pattern_bindings() {
         "try expression hover: {try_hover}"
     );
 
-    let pattern = hover_text(&mut server, uri, SOURCE, "prompt), resume)");
+    let pattern = hover_text(&mut server, uri, SOURCE, "prompt), ctx)");
     assert!(
         pattern.contains("prompt") && pattern.contains("String"),
         "handler pattern hover: {pattern}"

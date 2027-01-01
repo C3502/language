@@ -1,7 +1,7 @@
 //! Flow and escape checks for control-flow effect handlers and effect handles.
 //!
 //! These checks run after type checking, when every use site has a stable
-//! symbol identity and the instantiated `resume` signature is known.
+//! symbol identity and the instantiated `CatchContext` type is known.
 
 use std::collections::HashSet;
 
@@ -156,7 +156,7 @@ impl<'a> SafetyPass<'a> {
                 symbol,
                 span,
                 &format!(
-                    "`resume` may only be invoked directly inside its handler; {reason} is not allowed"
+                    "`{name}` is a non-escaping `CatchContext` and may only be used for direct `{name}.resume(...)` or `{name}.throw(...)` calls; {reason} is not allowed"
                 ),
             );
         }
@@ -174,14 +174,14 @@ impl<'a> SafetyPass<'a> {
                 symbol,
                 span,
                 &format!(
-                    "`{name}` is one-shot and may be called at most once on any execution path"
+                    "`{name}` is one-shot: `{name}.resume(...)` and `{name}.throw(...)` share a single continuation and may be called at most once on any execution path"
                 ),
             );
         }
     }
 }
 
-/// Finds uses of a handle or `resume` binding outside the one legal direct-call
+/// Finds uses of a handle or `ctx` binding outside the one legal direct-call
 /// position. It also rejects a legal invocation nested in a closure, because
 /// that closure captures a non-escaping control-flow value.
 #[derive(Clone, Copy)]
@@ -254,16 +254,39 @@ impl<'a> Visitor<'a> for EscapeVisitor<'a> {
                     self.violations.push((
                         node.span,
                         match self.kind {
-                            TargetKind::Resume => "using the function as a value",
+                            TargetKind::Resume => "using the context as a value",
                             TargetKind::Handle => "using the handle as a value",
                         },
                     ));
                 }
                 return;
             }
+            ExprKind::Member { object, .. }
+                if matches!(self.kind, TargetKind::Resume)
+                    && matches!(unwrap_parens(object).kind, ExprKind::Ident(_))
+                    && self
+                        .analysis
+                        .value_refs
+                        .get(&(self.module, unwrap_parens(object).id))
+                        .copied()
+                        == Some(self.target) =>
+            {
+                self.violations.push((
+                    node.span,
+                    "reading a method as a detached value without calling it",
+                ));
+                return;
+            }
             _ => {}
         }
         walk_expr(self, node);
+    }
+}
+
+fn unwrap_parens(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::Paren(inner) => unwrap_parens(inner),
+        _ => expr,
     }
 }
 
@@ -275,23 +298,28 @@ fn callee_symbol(
     kind: TargetKind,
     target: SymbolId,
 ) -> bool {
-    fn unwrap(expr: &Expr) -> &Expr {
-        match &expr.kind {
-            ExprKind::Paren(inner) => unwrap(inner),
-            _ => expr,
-        }
-    }
+    let unwrap = unwrap_parens;
     match kind {
-        TargetKind::Resume => match &unwrap(callee).kind {
-            ExprKind::Ident(_) => {
-                analysis
-                    .value_refs
-                    .get(&(module, unwrap(callee).id))
-                    .copied()
-                    == Some(target)
+        // `ctx.resume(...)` / `ctx.throw(...)` direct member calls only.
+        TargetKind::Resume => {
+            let ExprKind::Member {
+                object, property, ..
+            } = &unwrap(callee).kind
+            else {
+                return false;
+            };
+            if !matches!(property.name.as_str(), "resume" | "throw") {
+                return false;
             }
-            _ => false,
-        },
+            let ExprKind::Ident(_) = &unwrap(object).kind else {
+                return false;
+            };
+            analysis
+                .value_refs
+                .get(&(module, unwrap(object).id))
+                .copied()
+                == Some(target)
+        }
         TargetKind::Handle => {
             let ExprKind::Member { object, .. } = &unwrap(callee).kind else {
                 return false;
@@ -399,17 +427,13 @@ struct ResumeCalls<'a> {
 
 impl<'a> ResumeCalls<'a> {
     fn is_call(&self, callee: &Expr) -> bool {
-        match &callee.kind {
-            ExprKind::Paren(inner) => self.is_call(inner),
-            ExprKind::Ident(_) => {
-                self.analysis
-                    .value_refs
-                    .get(&(self.module, callee.id))
-                    .copied()
-                    == Some(self.target)
-            }
-            _ => false,
-        }
+        callee_symbol(
+            self.analysis,
+            self.module,
+            callee,
+            TargetKind::Resume,
+            self.target,
+        )
     }
 
     fn count_block(&mut self, block: &BlockStmt, mut count: u8) -> u8 {

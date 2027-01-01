@@ -3376,3 +3376,41 @@ export macro Inject<T extends Node>(declaration: T, ...spec: (TypeNode | String)
  * current lexical scope; nested blocks may shadow the same exact key.
  */
 export macro Provide<T extends Node>(declaration: T, ...spec: (TypeNode | String)[]): T
+
+/**
+ * Compiler-managed one-shot handler context bound as the second parameter of
+ * an effect catch clause (`catch (Eff.op(...), ctx)`).
+ *
+ * `CatchContext` is non-escaping and cannot be implemented by user classes.
+ * `resume(value)` and `throw(error)` share a single one-shot continuation
+ * budget per handler invocation.
+ *
+ * @typeParam ResumeValue Return type expected by the suspended effect operation.
+ * @typeParam Result Value produced by resuming the enclosing `try` block
+ * (`Promise<...>` when the `try` or any `catch` contains `await`).
+ * @typeParam ThrowError Recoverable error type declared by `@Throws(...)` on
+ * the effect operation (`never` when the operation does not declare `@Throws`).
+ * @typeParam ResumeError Unhandled recoverable error type that resuming the
+ * `try` block may throw.
+ */
+export interface CatchContext<
+  ResumeValue,
+  Result,
+  ThrowError extends Error = never,
+  ResumeError extends Error = never
+> {
+  /**
+   * Resumes the suspended `try` body by returning `value` from the effect
+   * operation call site.
+   */
+  @Throws(ResumeError)
+  resume(value: ResumeValue): Result
+
+  /**
+   * Resumes the suspended `try` body by throwing `error` at the effect
+   * operation call site. Only callable when the effect operation declares a
+   * matching `@Throws(...)` error type.
+   */
+  @Throws(ResumeError)
+  throw(error: ThrowError): Result
+}
