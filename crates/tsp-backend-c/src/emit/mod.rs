@@ -9,6 +9,7 @@
 mod async_fn;
 mod async_gen;
 mod decl;
+mod effect;
 mod expr;
 mod fast;
 mod generator;
@@ -137,6 +138,17 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) current_is_async_sm: bool,
     pub(crate) current_is_async_gen: bool,
     pub(crate) current_is_generator: bool,
+    pub(crate) current_is_effect_frame: bool,
+    /// Whether the current effect frame is a user-visible generator whose
+    /// suspensions can be either user yields or pending effect operations.
+    pub(crate) current_is_effect_generator: bool,
+    /// Name of the generated C driver currently emitting an effect handler.
+    pub(crate) current_effect_driver: Option<String>,
+    pub(crate) effect_driver_error_label: Option<String>,
+    /// Driver helpers generated while emitting the enclosing function.
+    pub(crate) effect_helpers: String,
+    pub(crate) effect_helper_counter: u32,
+    pub(crate) effect_driver_depth: u32,
     pub(crate) finally_depth: usize,
     /// Error target for the currently emitted `finally` body. Pending errors
     /// raised there must be captured here before reaching an enclosing try so
@@ -208,6 +220,13 @@ impl<'a> CEmitter<'a> {
             current_is_async_sm: false,
             current_is_async_gen: false,
             current_is_generator: false,
+            current_is_effect_frame: false,
+            current_is_effect_generator: false,
+            current_effect_driver: None,
+            effect_driver_error_label: None,
+            effect_helpers: String::new(),
+            effect_helper_counter: 0,
+            effect_driver_depth: 0,
             finally_depth: 0,
             finally_error_target: None,
             generator_states: 0,
@@ -451,6 +470,11 @@ impl<'a> CEmitter<'a> {
         self.current_is_async_sm = false;
         self.current_is_async_gen = false;
         self.current_is_generator = false;
+        self.current_is_effect_frame = false;
+        self.current_is_effect_generator = false;
+        self.current_effect_driver = None;
+        self.effect_driver_error_label = None;
+        self.effect_driver_depth = 0;
         self.finally_depth = 0;
         self.finally_error_target = None;
         self.generator_states = 0;

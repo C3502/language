@@ -148,6 +148,7 @@ fn printer_includes_dispatch_alias_and_function_metadata() {
         mangled_name: "method$0".into(),
         is_async: false,
         is_generator: false,
+        effectful: false,
         is_macro: true,
         params: Vec::new(),
         captures: Vec::new(),

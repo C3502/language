@@ -247,6 +247,12 @@ pub struct VmGeneratorFrame {
     pub slots: *mut VmValue,
     pub self_val: VmValue,
     pub dispose_requested: bool,
+    /// Value supplied to the most recent `next(value)` call. Effect steppers
+    /// read it after a suspended `PerformEffect` as the `resume` argument.
+    pub input: VmValue,
+    /// Set by an effectful generator step when it returned a pending effect
+    /// operation instead of a user-visible yield.
+    pub pending_effect: bool,
 }
 
 /// C-callable generated generator step signature.
@@ -407,7 +413,7 @@ const _: () = {
     assert!(align_of::<VmEnumMeta>() == 8);
     assert!(size_of::<VmTypeDesc>() == 32);
     assert!(align_of::<VmTypeDesc>() == 8);
-    assert!(size_of::<VmGeneratorFrame>() == 48);
+    assert!(size_of::<VmGeneratorFrame>() == 72);
     assert!(align_of::<VmGeneratorFrame>() == 8);
     assert!(size_of::<VmAsyncFrame>() == 80);
     assert!(align_of::<VmAsyncFrame>() == 8);

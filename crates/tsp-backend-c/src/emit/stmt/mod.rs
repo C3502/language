@@ -47,14 +47,36 @@ impl CEmitter<'_> {
                 catch_body,
                 finally_body,
                 disposal,
-            } => self.emit_try(
-                body,
-                catch_local.as_ref().map(|(local, _)| *local),
-                catch_body,
-                finally_body,
-                *disposal,
-            ),
-            CoreStmt::Return(value) => self.emit_return(value.as_ref()),
+                effect,
+            } => {
+                if let Some(effect) = effect {
+                    self.emit_try_effect(
+                        &effect.body,
+                        &effect.clauses,
+                        effect.result,
+                        effect.error_local,
+                        effect.is_async,
+                    );
+                } else {
+                    self.emit_try(
+                        body,
+                        catch_local.as_ref().map(|(local, _)| *local),
+                        catch_body,
+                        finally_body,
+                        *disposal,
+                    );
+                }
+            }
+            CoreStmt::Return(value) => match value {
+                Some(expr) => {
+                    if let CoreExprKind::EffectControlValue { value } = &expr.kind {
+                        self.emit_effect_control_return(value.as_deref());
+                    } else {
+                        self.emit_return(Some(expr));
+                    }
+                }
+                None => self.emit_return(None),
+            },
             CoreStmt::Throw(value) => {
                 let temp = self.alloc_temp();
                 self.emit_expr(value, temp);

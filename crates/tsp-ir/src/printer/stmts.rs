@@ -90,20 +90,33 @@ pub(super) fn format_stmts(out: &mut String, stmts: &[CoreStmt], indent: usize) 
                 catch_local,
                 catch_body,
                 finally_body,
+                effect,
                 disposal: _,
             } => {
-                let _ = writeln!(out, "{pad}try {{");
-                format_stmts(out, body, indent + 1);
-                if let Some((local, name)) = catch_local {
-                    let _ = writeln!(out, "{pad}}} catch {} {name} {{", local_name(*local));
-                    format_stmts(out, catch_body, indent + 1);
-                }
-                if finally_body.is_empty() {
+                if let Some(effect) = effect {
+                    let _ = writeln!(
+                        out,
+                        "{pad}try-effect({}{}) {} {{",
+                        if effect.is_async { "async " } else { "" },
+                        format_expr(&effect.body),
+                        local_name(effect.result)
+                    );
+                    let _ = writeln!(out, "{pad}  // {} handler clause(s)", effect.clauses.len());
                     let _ = writeln!(out, "{pad}}}");
                 } else {
-                    let _ = writeln!(out, "{pad}}} finally {{");
-                    format_stmts(out, finally_body, indent + 1);
-                    let _ = writeln!(out, "{pad}}}");
+                    let _ = writeln!(out, "{pad}try {{");
+                    format_stmts(out, body, indent + 1);
+                    if let Some((local, name)) = catch_local {
+                        let _ = writeln!(out, "{pad}}} catch {} {name} {{", local_name(*local));
+                        format_stmts(out, catch_body, indent + 1);
+                    }
+                    if finally_body.is_empty() {
+                        let _ = writeln!(out, "{pad}}}");
+                    } else {
+                        let _ = writeln!(out, "{pad}}} finally {{");
+                        format_stmts(out, finally_body, indent + 1);
+                        let _ = writeln!(out, "{pad}}}");
+                    }
                 }
             }
             CoreStmt::Return(value) => {

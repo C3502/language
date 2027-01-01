@@ -138,6 +138,45 @@ class MockDatabase implements Database {
 }
 
 // ============================================================
+// 5.5 代数效应：effect + try ... catch (Eff.op(...), resume)
+// ============================================================
+
+export effect Policy {
+  allow(action: String): Boolean
+}
+
+export function guardedScore(action: String): Int {
+  @Inject const policy: Policy
+  if (!policy.allow(action)) {
+    return 0
+  }
+  if (action == "bb") {
+    return 2
+  }
+  return 1
+}
+
+// `resume(...)` re-enters the suspended try body and returns its result, so the
+// handler can wrap it; Array.map eagerly runs the effectful callback.
+export function effectDemo(): Int {
+  const single = try {
+    `[${guardedScore("save") + 1}]`
+  } catch (Policy.allow(action), resume) {
+    `[${resume(true)}audited:${action}]`
+  }
+  Console.info(`effect try: ${single}`)
+
+  const mapped = try {
+    ["a", "bb", "ccc"].map(item => guardedScore(item))
+  } catch (Policy.allow(action), resume) {
+    Console.info(`effect map: ${action}`)
+    resume(true)
+  }
+  Console.info(`effect map result: ${mapped.join(",")}`)
+  return mapped[0] + mapped[1] + mapped[2]
+}
+
+// ============================================================
 // 6. 全流程主入口：同步 try/catch + 并发 @Provide + await using
 // ============================================================
 
@@ -178,6 +217,9 @@ export async function main() {
       Console.info(`stream: ${row}`)
     }
   } // 👈 离开作用域自动按 LIFO 顺序 await dispose() replica-db 和 primary-db
+
+  // (4) 代数效应：同步 resume、Array.map 的效应回调
+  Console.info(`effect total: ${effectDemo()}`)
 
   Console.info("done")
 }

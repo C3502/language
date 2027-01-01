@@ -136,7 +136,27 @@ fn emit_free_function(
     let previous_constructor = emitter.current_constructor;
     emitter.current_constructor = current_class;
     let params = emitter.emit_params(&function.params);
-    if function.is_generator {
+    if function.effectful && !function.is_generator {
+        let need_async = function.is_async;
+        emitter.line(&format!("function {name}({params}) {{"));
+        emitter.indent();
+        emitter.line(&format!(
+            "const $tsp_effect_generator_{} = ({}function*() {{",
+            function.id.0,
+            if need_async { "async " } else { "" }
+        ));
+        emitter.indent();
+        let body = emitter.capture_function_body(function);
+        emitter.out.push_str(&body);
+        emitter.dedent();
+        emitter.line("}).bind(this)();");
+        emitter.line(&format!(
+            "return __tsp_effect_mark($tsp_effect_generator_{});",
+            function.id.0
+        ));
+        emitter.dedent();
+        emitter.line("}");
+    } else if function.is_generator {
         let bag_var = format!("$tsp_cap_bag_{}", function.id.0);
         let previous_cap_source = emitter.cap_source.replace(bag_var.clone());
         let inner_keyword = function_keyword(function.is_async, true);
@@ -145,9 +165,12 @@ fn emit_free_function(
         if !function.capabilities.is_empty() {
             emitter.line(&format!("const {bag_var} = __tsp_cap_current_bag();"));
         }
-        emitter.line(&format!(
-            "return __tsp_wrap_generator(({inner_keyword}() {{"
-        ));
+        let wrapper = if function.effectful {
+            "__tsp_wrap_effect_generator"
+        } else {
+            "__tsp_wrap_generator"
+        };
+        emitter.line(&format!("return {wrapper}(({inner_keyword}() {{"));
         emitter.indent();
         let body = emitter.capture_function_body(function);
         emitter.out.push_str(&body);
@@ -412,16 +435,34 @@ fn emit_method(
     }
     emitter.line(&format!("{prefix}{key}({params}) {{"));
     emitter.indent();
-    if function.is_generator {
+    if function.effectful && !function.is_generator {
+        emitter.line(&format!(
+            "const $tsp_effect_generator_{} = ({}function*() {{",
+            function.id.0,
+            if function.is_async { "async " } else { "" }
+        ));
+        emitter.indent();
+        let body = emitter.capture_function_body(function);
+        emitter.out.push_str(&body);
+        emitter.dedent();
+        emitter.line("}).bind(this)();");
+        emitter.line(&format!(
+            "return __tsp_effect_mark($tsp_effect_generator_{});",
+            function.id.0
+        ));
+    } else if function.is_generator {
         let bag_var = format!("$tsp_cap_bag_{}", function.id.0);
         if !function.capabilities.is_empty() {
             emitter.line(&format!("const {bag_var} = __tsp_cap_current_bag();"));
         }
         let previous_cap_source = emitter.cap_source.replace(bag_var.clone());
         let inner_keyword = function_keyword(function.is_async, true);
-        emitter.line(&format!(
-            "return __tsp_wrap_generator(({inner_keyword}() {{"
-        ));
+        let wrapper = if function.effectful {
+            "__tsp_wrap_effect_generator"
+        } else {
+            "__tsp_wrap_generator"
+        };
+        emitter.line(&format!("return {wrapper}(({inner_keyword}() {{"));
         emitter.indent();
         let body = emitter.capture_function_body(function);
         emitter.out.push_str(&body);

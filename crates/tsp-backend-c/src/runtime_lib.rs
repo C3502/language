@@ -332,7 +332,10 @@ fn resolve_runtime_lib(
         }
         let in_workspace_target = workspace.as_ref().is_some_and(|root| {
             let target = target_root(root);
-            executable.starts_with(fs::canonicalize(&target).unwrap_or(target))
+            let target = fs::canonicalize(&target).unwrap_or(target);
+            let executable =
+                fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
+            executable.starts_with(target)
         });
         if !in_workspace_target {
             if let Some(path) = first_existing_in(executable) {

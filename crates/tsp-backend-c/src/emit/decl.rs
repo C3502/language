@@ -25,11 +25,25 @@ pub(crate) fn arity_bounds(func: &CoreFunction) -> (u32, u32) {
 }
 
 pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> String {
-    if func.is_async && func.is_generator {
-        return super::async_gen::emit_async_generator_function(emitter, func);
-    }
     if func.is_generator {
+        if func.effectful {
+            // Effectful `async function*` bodies use the same stackless
+            // generator frame as synchronous ones. `await` inside this frame
+            // is driven by the effect protocol's continuation-safe await
+            // helper, while user `yield`s remain ordinary iterator values.
+            let code = super::generator::emit_effect_generator_function(emitter, func);
+            let helpers = std::mem::take(&mut emitter.effect_helpers);
+            return format!("{helpers}{code}");
+        }
+        if func.is_async {
+            return super::async_gen::emit_async_generator_function(emitter, func);
+        }
         return super::generator::emit_generator_function(emitter, func);
+    }
+    if func.effectful {
+        let code = super::generator::emit_effect_function(emitter, func);
+        let helpers = std::mem::take(&mut emitter.effect_helpers);
+        return format!("{helpers}{code}");
     }
     if func.is_async {
         return super::async_fn::emit_async_function(emitter, func);

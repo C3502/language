@@ -253,6 +253,10 @@ pub struct CoreFunction {
     pub is_async: bool,
     /// Whether the function is a generator.
     pub is_generator: bool,
+    /// Whether this function participates in the algebraic-effect state
+    /// machine protocol. Pure functions keep `effectful == false` and are
+    /// emitted exactly as before.
+    pub effectful: bool,
     /// Whether the function is a compile-time macro body.
     ///
     /// Macro functions execute only inside the compile-time evaluator and are

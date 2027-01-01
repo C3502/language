@@ -7548,3 +7548,597 @@ main()
     );
     assert_eq!(stdout, "caught:finally:true\nreturn:return-finally:true\n");
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4: algebraic effects (`effect` + `try ... catch (Eff.op(...), resume)`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn effect_try_expression_resume_wraps_result_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Ask {
+  confirm(prompt: String): Boolean
+}
+
+function greet(name: String): String {
+  @Inject const ask: Ask
+  if (ask.confirm(`hi ${name}`)) { return `yes ${name}` }
+  return `no ${name}`
+}
+
+function main(): String {
+  return try {
+    `[${greet("bob")}]`
+  } catch (Ask.confirm(p), resume) {
+    `[audited] ${resume(true)}`
+  }
+}
+
+Console.info(main())
+"##,
+        "effect-try-expr-resume",
+    );
+    assert_eq!(stdout, "[audited] [yes bob]\n");
+}
+
+#[test]
+fn effect_early_abort_runs_using_and_finally_in_lifo_order_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+import { type Disposable } from "std/types"
+
+effect Ask {
+  confirm(): Boolean
+}
+
+class Guard implements Disposable<void> {
+  public label: String
+  constructor(label: String) { this.label = label }
+  dispose(): void { Console.info("dispose " + this.label) }
+}
+
+function ask(): String {
+  @Inject const a: Ask
+  const ok = a.confirm()
+  if (ok) { return "ok" }
+  return "no"
+}
+
+function main(): String {
+  let r = ""
+  try {
+    using g = new Guard("inner")
+    try {
+      r = ask()
+    } finally {
+      Console.info("inner-finally")
+    }
+  } catch (Ask.confirm(), resume) {
+    Console.info("abort")
+    "aborted"
+  } finally {
+    Console.info("outer-finally")
+  }
+  return r
+}
+
+Console.info(main())
+"##,
+        "effect-abort-cleanup",
+    );
+    assert_eq!(
+        stdout,
+        "abort\ninner-finally\ndispose inner\nouter-finally\n\n"
+    );
+}
+
+#[test]
+fn effect_loop_repeated_operations_and_generic_state_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Ask {
+  ask(label: String): Int
+}
+
+function ask(label: String): Int {
+  @Inject const a: Ask
+  return a.ask(label)
+}
+
+function run(): String {
+  return try {
+    let total = 0
+    for (let i = 0; i < 3; i = i + 1) {
+      total = total + ask("#" + `${i}`)
+    }
+    `total=${total}`
+  } catch (Ask.ask(label), resume) {
+    Console.info("handle " + label)
+    resume(10)
+  }
+}
+
+effect State<T> {
+  get(): T
+  set(value: T): void
+}
+
+function readInt(): Int {
+  @Inject const s: State<Int>
+  return s.get()
+}
+
+function readStr(): String {
+  @Inject const s: State<String>
+  return s.get()
+}
+
+function state(): String {
+  return try {
+    `${readInt() + 1}:${readStr()}`
+  } catch (State<Int>.get(), resume) {
+    resume(41)
+  } catch (State<String>.get(), resume) {
+    resume("ok")
+  }
+}
+
+Console.info(run())
+Console.info(state())
+"##,
+        "effect-loop-generic-state",
+    );
+    assert_eq!(stdout, "handle #0\nhandle #1\nhandle #2\ntotal=30\n42:ok\n");
+}
+
+#[test]
+fn effect_multi_operation_inner_and_outer_handler_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Op {
+  a(): Int
+  b(): Int
+}
+
+function work(): Int {
+  @Inject const h: Op
+  return h.a() + h.b()
+}
+
+function inner(): Int {
+  return try {
+    work()
+  } catch (Op.a(), resume) {
+    resume(1)
+  }
+}
+
+function outer(): Int {
+  return try {
+    inner()
+  } catch (Op.b(), resume) {
+    resume(2)
+  }
+}
+
+Console.info(outer().toString())
+"##,
+        "effect-multi-operation",
+    );
+    assert_eq!(stdout, "3\n");
+}
+
+#[test]
+fn effect_deep_handler_resumed_error_caught_by_sibling_clause_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Error, Inject, Throws } from "std"
+
+class MyErr extends Error { constructor(m: String) { super(m) } }
+
+effect Ask { ask(q: String): String }
+
+@Throws(MyErr)
+function body(): String {
+  @Inject const a: Ask
+  const v = a.ask("q")
+  if (v == "boom") { throw new MyErr("bad") }
+  return "value:" + v
+}
+
+function run(): String {
+  return try {
+    body()
+  } catch (Ask.ask(q), resume) {
+    `[ok] ${resume("boom")}`
+  } catch ((e: MyErr)) {
+    "caught"
+  }
+}
+
+Console.info(run())
+"##,
+        "effect-deep-handler-sibling",
+    );
+    assert_eq!(stdout, "[ok] caught\n");
+}
+
+#[test]
+fn effect_guarded_handler_falls_through_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Ask { ask(x: Int): Int }
+
+function use(x: Int): Int {
+  @Inject const a: Ask
+  return a.ask(x)
+}
+
+function inner(x: Int): Int {
+  return try { use(x) } catch (Ask.ask(v), resume) if (v > 10) { resume(v) }
+}
+
+function run(x: Int): Int {
+  return try { inner(x) } catch (Ask.ask(v), resume) { resume(v * 2) }
+}
+
+Console.info(run(3).toString())
+Console.info(run(12).toString())
+"##,
+        "effect-guarded-handler",
+    );
+    assert_eq!(stdout, "6\n12\n");
+}
+
+#[test]
+fn effect_nonlocal_return_skips_post_resume_code_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+import { type Disposable } from "std/types"
+
+effect Ask { ask(): String }
+
+class Guard implements Disposable<void> {
+  public label: String
+  constructor(label: String) { this.label = label }
+  dispose(): void { Console.info("dispose " + this.label) }
+}
+
+function run(): String {
+  try {
+    using g = new Guard("inner")
+    @Inject const a: Ask
+    return a.ask()
+  } catch (Ask.ask(), resume) {
+    resume("yes")
+    Console.info("after-resume")
+  } finally {
+    Console.info("finally")
+  }
+  return "unreachable"
+}
+
+Console.info(run())
+"##,
+        "effect-nonlocal-return",
+    );
+    assert_eq!(stdout, "dispose inner\nfinally\nyes\n");
+}
+
+#[test]
+fn effect_nonlocal_break_and_continue_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Ask { ask(x: Int): Int }
+
+function use(x: Int): Int {
+  @Inject const a: Ask
+  return a.ask(x)
+}
+
+function breakAtTwo(): Int {
+  let total = 0
+  for (let i = 0; i < 4; i = i + 1) {
+    try {
+      total = total + use(i)
+    } catch (Ask.ask(x), resume) {
+      if (x == 2) { break }
+      resume(1)
+    }
+  }
+  return total
+}
+
+function continueOdd(): Int {
+  let total = 0
+  for (let i = 0; i < 5; i = i + 1) {
+    try {
+      total = total + use(i)
+    } catch (Ask.ask(x), resume) {
+      if (x == 1 || x == 3) { continue }
+      resume(10)
+    }
+  }
+  return total
+}
+
+function labeled(): Int {
+  let total = 0
+  outer: for (let i = 0; i < 4; i = i + 1) {
+    for (let j = 0; j < 4; j = j + 1) {
+      try {
+        total = total + use(i * 10 + j)
+      } catch (Ask.ask(x), resume) {
+        if (x == 12) { break outer }
+        if (x == 1) { continue outer }
+        resume(1)
+      }
+    }
+  }
+  return total
+}
+
+Console.info(breakAtTwo().toString())
+Console.info(continueOdd().toString())
+Console.info(labeled().toString())
+"##,
+        "effect-nonlocal-break-continue",
+    );
+    assert_eq!(stdout, "2\n30\n3\n");
+}
+
+#[test]
+fn effect_async_handler_await_resume_multiple_suspensions_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+import { Promise } from "std/async"
+
+effect Ask { ask(label: String): Int }
+
+async function run(): Promise<Int> {
+  return try {
+    let total = 0
+    for (let i = 0; i < 3; i = i + 1) {
+      await Promise.resolve(0)
+      @Inject const a: Ask
+      total = total + a.ask(`${i}`)
+    }
+    total
+  } catch (Ask.ask(label), resume) {
+    Console.info("handle " + label)
+    const value = await resume(10)
+    await Promise.resolve(0)
+    value
+  }
+}
+
+Console.info((await run()).toString())
+"##,
+        "effect-async-resume-loop",
+    );
+    assert_eq!(stdout, "handle 0\nhandle 1\nhandle 2\n30\n");
+}
+
+#[test]
+fn effect_higher_order_inject_and_array_map_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Ask { ask(id: Int): Int }
+
+function ask(id: Int): Int {
+  @Inject const a: Ask
+  return a.ask(id)
+}
+
+@Inject(fn)
+function retry<T>(times: Int, fn: () => T): T {
+  return fn()
+}
+
+function pure(x: Int): Int { return x + 1 }
+
+function viaRetry(): Int {
+  return try {
+    retry(2, () => pure(5)) + retry(1, () => ask(7))
+  } catch (Ask.ask(id), resume) {
+    resume(id * 3)
+  }
+}
+
+function viaMap(ids: Int[]): Int[] {
+  return try {
+    ids.map(id => ask(id))
+  } catch (Ask.ask(id), resume) {
+    resume(id * 10)
+  }
+}
+
+Console.info(viaRetry().toString())
+Console.info(viaMap([1, 2, 3]).join(","))
+"##,
+        "effect-hof-retry-map",
+    );
+    assert_eq!(stdout, "27\n10,20,30\n");
+}
+
+#[test]
+fn effect_generator_resumes_and_aborts_with_cleanup_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+import { Generator } from "std/collections"
+import { type Disposable } from "std/types"
+
+effect Ask { ask(label: String): Int }
+
+class Res implements Disposable<void> {
+  public name: String
+  constructor(name: String) { this.name = name }
+  dispose(): void { Console.info("dispose " + this.name) }
+}
+
+function* confirmations(): Generator<Int, void> {
+  @Inject const a: Ask
+  yield 1
+  yield a.ask("g1")
+  yield 2
+  yield a.ask("g2")
+  yield 3
+}
+
+function resumed(): Int {
+  let total = 0
+  try {
+    for (const value of confirmations()) {
+      Console.info("got " + `${value}`)
+      total = total + value
+    }
+  } catch (Ask.ask(label), resume) {
+    Console.info("handle " + label)
+    resume(10)
+  }
+  return total
+}
+
+function* guarded(): Generator<Int, void> {
+  using r = new Res("gen")
+  try {
+    yield 1
+    @Inject const b: Ask
+    yield b.ask("abort")
+    yield 2
+  } finally {
+    Console.info("gen-finally")
+  }
+}
+
+function aborted(): String {
+  try {
+    for (const value of guarded()) {
+      Console.info("value " + `${value}`)
+    }
+    return "done"
+  } catch (Ask.ask(label), resume) {
+    return "aborted:" + label
+  } finally {
+    Console.info("outer-finally")
+  }
+}
+
+Console.info(resumed().toString())
+Console.info(aborted())
+"##,
+        "effect-generator-resume-abort",
+    );
+    assert_eq!(
+        stdout,
+        "got 1\nhandle g1\ngot 10\ngot 2\nhandle g2\ngot 10\ngot 3\n26\n\
+value 1\ngen-finally\ndispose gen\nouter-finally\naborted:abort\n"
+    );
+}
+
+#[test]
+fn effect_async_generator_performs_effect_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+import { Promise } from "std/async"
+
+effect Ask { ask(x: Int): Int }
+
+async function* gen() {
+  @Inject const a: Ask
+  const x = a.ask(7)
+  await Promise.resolve(0)
+  yield x
+  yield x + 1
+}
+
+async function run(): Promise<Int> {
+  return try {
+    let total = 0
+    for await (const v of gen()) {
+      total = total + v
+    }
+    total
+  } catch (Ask.ask(x), resume) {
+    (await resume(x * 2)) + 10
+  }
+}
+
+Console.info((await run()).toString())
+"##,
+        "effect-async-generator",
+    );
+    assert_eq!(stdout, "39\n");
+}
+
+#[test]
+fn effect_eager_array_hof_combinators_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Ask { ask(n: Int): Int }
+
+function emit(n: Int): Int {
+  @Inject const a: Ask
+  return a.ask(n)
+}
+
+function runAll(): String {
+  return try {
+    const base = [1, 2, 3]
+    let total = 0
+    base.forEach(x => { total = total + x; return })
+    const mapped = base.map(x => emit(x) * 2)
+    const filtered = base.filter(x => emit(x) % 2 == 1)
+    const sum = base.reduce((acc, x) => acc + emit(x), 0)
+    const rsum = base.reduceRight((acc, x) => acc * 10 + emit(x), 0)
+    const anyBig = base.some(x => emit(x) > 3)
+    const allPositive = base.every(x => emit(x) > 0)
+    const flat = [1, 2].flatMap(x => [emit(x), emit(x) * 10])
+    mapped.join("|") + ";" + filtered.join("|") + ";" + total.toString() + ";" + sum.toString() + ";" + rsum.toString() + ";" + anyBig.toString() + ";" + allPositive.toString() + ";" + flat.join("|")
+  } catch (Ask.ask(n), resume) {
+    resume(n + 100)
+  }
+}
+
+Console.info(runAll())
+"##,
+        "effect-array-hof-combinators",
+    );
+    assert_eq!(
+        stdout,
+        "202|204|206;1|3;6;306;11421;true;true;101|1010|102|1020\n"
+    );
+}

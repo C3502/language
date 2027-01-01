@@ -59,6 +59,13 @@ impl CEmitter<'_> {
                     c_string_literal(name)
                 ));
             }
+            CoreExprKind::IsArray(value) => {
+                let temp = self.alloc_temp();
+                self.emit_expr(value, temp);
+                self.line(&format!(
+                    "slots[{dest}] = tsp_bool(tsp_is_obj_kind(slots[{temp}], TSP_OBJ_ARRAY));"
+                ));
+            }
             CoreExprKind::Unary { op, operand } => self.emit_unary(*op, operand, dest),
             CoreExprKind::Binary { op, left, right } => {
                 self.emit_binary(*op, left, right, dest);
@@ -236,6 +243,29 @@ impl CEmitter<'_> {
                 self.indent -= 1;
                 self.line("}");
             }
+            CoreExprKind::CallEffect { callee, args, .. } => {
+                self.emit_call(callee, args, dest);
+            }
+            CoreExprKind::PerformEffect {
+                effect_id,
+                operation,
+                args,
+            } => self.emit_perform_effect(*effect_id, operation, args, dest),
+            CoreExprKind::ResumeEffect { value, .. } => self.emit_resume_effect(value, dest),
+            CoreExprKind::EffectControlValue { value } => match value {
+                Some(value) => self.emit_expr(value, dest),
+                None => self.line(&format!("slots[{dest}] = tsp_undefined();")),
+            },
+        }
+        if matches!(
+            &expr.kind,
+            CoreExprKind::Call { .. }
+                | CoreExprKind::CallCap { .. }
+                | CoreExprKind::CallEffect { .. }
+                | CoreExprKind::CallMethod { .. }
+                | CoreExprKind::CallMethodCap { .. }
+        ) {
+            self.emit_effect_call_delegate(dest);
         }
     }
 }

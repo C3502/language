@@ -17,7 +17,13 @@ impl Lowerer<'_> {
     }
 
     pub(crate) fn capabilities_from_sema(&self, keys: &[CapabilityKey]) -> Vec<CoreCapability> {
-        let mut out: Vec<_> = keys.iter().map(Self::core_capability).collect();
+        // Control-flow effects are resolved by `try ... catch` handlers rather
+        // than through the runtime capability bag.
+        let mut out: Vec<_> = keys
+            .iter()
+            .filter(|key| !key.is_effect())
+            .map(Self::core_capability)
+            .collect();
         out.sort();
         out.dedup();
         out
@@ -107,6 +113,14 @@ impl Lowerer<'_> {
         let resolutions = self.model.effects().resolutions_at(module, node).to_vec();
         let mut out = Vec::with_capacity(resolutions.len());
         for resolution in resolutions {
+            // Control-flow effects never travel through the capability bag:
+            // no runtime value can represent a `try ... catch` handler.
+            // The receiver binding lowers to `undefined` and every
+            // `h.op(...)` becomes `PerformEffect`, dispatched by the
+            // dynamically enclosing handler driver.
+            if resolution.key.is_effect() {
+                continue;
+            }
             let key = Self::core_capability(&resolution.key);
             let value = match resolution.source {
                 CapabilitySource::LocalProvide { symbol }
@@ -232,6 +246,11 @@ impl Lowerer<'_> {
                     ty: resolution.key.ty,
                     span: statement.span,
                 }
+            }
+            CapabilitySource::FunctionParameter { .. } if resolution.key.is_effect() => {
+                // The receiver binding only marks a control-flow effect; every
+                // `h.op(...)` is rewritten to `PerformEffect` by lowering.
+                CoreExpr::undefined(resolution.key.ty, statement.span)
             }
             CapabilitySource::FunctionParameter { .. } => {
                 self.capability_expr(ctx, &key, statement.span)

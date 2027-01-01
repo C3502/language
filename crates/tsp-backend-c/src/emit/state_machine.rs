@@ -21,6 +21,17 @@ use super::CEmitter;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameKind {
     Generator,
+    /// A function whose body is a resumable algebraic-effect computation.
+    /// It shares the generator ABI shape but is created with an effect marker.
+    Effect,
+    /// An effectful async function. It is driven synchronously by the effect
+    /// protocol (awaiting values at suspension points), while its top-level
+    /// boundary returns a Promise.
+    AsyncEffect,
+    /// A `function*` whose body performs algebraic effects. Its value is a
+    /// user-visible iterator, but an effect operation suspends it as a pending
+    /// request to the enclosing handler instead of producing a user yield.
+    EffectGenerator,
     Async,
     AsyncGen,
 }
@@ -29,6 +40,9 @@ impl FrameKind {
     fn frame_type(self) -> &'static str {
         match self {
             FrameKind::Generator => "TspGenerator",
+            FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator => {
+                "TspGenerator"
+            }
             FrameKind::Async => "TspAsyncFrame",
             FrameKind::AsyncGen => "TspAsyncGenFrame",
         }
@@ -37,6 +51,7 @@ impl FrameKind {
     fn frame_name(self) -> &'static str {
         match self {
             FrameKind::Generator => "generator",
+            FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator => "generator",
             FrameKind::Async => "async_frame",
             FrameKind::AsyncGen => "async_gen",
         }
@@ -46,6 +61,7 @@ impl FrameKind {
     fn status_param(self) -> &'static str {
         match self {
             FrameKind::Generator => "bool *done",
+            FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator => "bool *done",
             FrameKind::Async => "bool *suspended",
             FrameKind::AsyncGen => "uint8_t *status",
         }
@@ -54,6 +70,7 @@ impl FrameKind {
     fn status_name(self) -> &'static str {
         match self {
             FrameKind::Generator => "done",
+            FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator => "done",
             FrameKind::Async => "suspended",
             FrameKind::AsyncGen => "status",
         }
@@ -63,6 +80,9 @@ impl FrameKind {
     fn label_prefix(self) -> &'static str {
         match self {
             FrameKind::Generator => "tsp_gen_state_",
+            FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator => {
+                "tsp_effect_state_"
+            }
             FrameKind::Async => "tsp_async_state_",
             FrameKind::AsyncGen => "tsp_async_gen_state_",
         }
@@ -92,6 +112,7 @@ impl FrameKind {
     pub(crate) fn status_done(self) -> String {
         self.status_assign(match self {
             FrameKind::Generator => "true",
+            FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator => "true",
             FrameKind::Async => "false",
             FrameKind::AsyncGen => "TSP_ASYNC_GEN_DONE",
         })
@@ -100,6 +121,9 @@ impl FrameKind {
     fn new_frame_call(self, step_name: &str, step_slots: usize, self_expr: &str) -> String {
         let constructor = match self {
             FrameKind::Generator => "tsp_generator_new",
+            FrameKind::Effect => "tsp_effect_new",
+            FrameKind::AsyncEffect => "tsp_effect_async_new",
+            FrameKind::EffectGenerator => "tsp_effect_generator_new",
             FrameKind::Async => "tsp_async_new",
             FrameKind::AsyncGen => "tsp_async_gen_new",
         };
@@ -109,6 +133,9 @@ impl FrameKind {
     fn set_slot_call(self, frame_slot: usize, index: u32) -> String {
         let setter = match self {
             FrameKind::Generator => "tsp_generator_set_slot",
+            FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator => {
+                "tsp_generator_set_slot"
+            }
             FrameKind::Async => "tsp_async_set_slot",
             FrameKind::AsyncGen => "tsp_async_gen_set_slot",
         };

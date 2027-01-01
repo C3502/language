@@ -239,6 +239,35 @@ pub enum CoreExprKind {
         /// Evaluated arguments.
         args: Vec<CoreExpr>,
     },
+    /// Invokes a value that is statically known to use the effect stepper
+    /// protocol (for example the callback in an inlined `Array.map` loop),
+    /// driving it through the enclosing effectful state machine.
+    CallEffect {
+        callee: Box<CoreExpr>,
+        args: Vec<CoreExpr>,
+        capabilities: Vec<CoreCapabilityArgument>,
+    },
+    /// Performs an algebraic-effect operation. The expression suspends the
+    /// enclosing stepper and evaluates to the value supplied to `resume`.
+    PerformEffect {
+        effect_id: TypeId,
+        operation: String,
+        args: Vec<CoreExpr>,
+    },
+    /// Resumes the body of the innermost enclosing effect handler. The emitter
+    /// turns this into a recursive step of that try's deep-handler driver.
+    ResumeEffect {
+        value: Box<CoreExpr>,
+        is_async: bool,
+    },
+    /// Value payload of a non-local `return` originating in a synthetic
+    /// try-body stepper. Such a return is carried as a control completion
+    /// through `resume(...)` and converted back to a normal return at the real
+    /// function boundary; it is never evaluated as an ordinary expression.
+    EffectControlValue { value: Option<Box<CoreExpr>> },
+    /// Runtime check that a value is an array. Used by the inlined effectful
+    /// `flatMap` loop to decide whether a callback result must be flattened.
+    IsArray(Box<CoreExpr>),
     /// Call carrying a dedicated capability bag. `args` contains only source
     /// arguments, so optional/default/rest parameter positions are untouched.
     CallCap {

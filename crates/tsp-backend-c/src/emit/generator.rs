@@ -18,6 +18,10 @@ use super::state_machine::FrameKind;
 use super::CEmitter;
 
 pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunction) -> String {
+    emit_generator_like(emitter, func, FrameKind::Generator)
+}
+
+fn emit_generator_like(emitter: &mut CEmitter, func: &CoreFunction, kind: FrameKind) -> String {
     let role = emitter.role_of(func);
     let facts = emitter.plan.function(func.id).cloned().unwrap_or_default();
     let locals = facts.locals;
@@ -37,6 +41,11 @@ pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunctio
         Some("generator->self".to_string()),
     );
     emitter.current_is_generator = true;
+    emitter.current_is_effect_frame = matches!(
+        kind,
+        FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator
+    );
+    emitter.current_is_effect_generator = matches!(kind, FrameKind::EffectGenerator);
     emitter.generator_states = 1;
 
     let mut capability_bindings = Vec::new();
@@ -52,8 +61,7 @@ pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunctio
     let state_count = emitter.generator_states;
     let step_body = std::mem::take(&mut emitter.out);
 
-    let step_code =
-        CEmitter::build_step_function(FrameKind::Generator, &step_name, state_count, &step_body);
+    let step_code = CEmitter::build_step_function(kind, &step_name, state_count, &step_body);
 
     // 2. Emit the lazy entry wrapper that allocates the generator object and
     //    transfers captures and evaluated arguments into `generator->slots`.
@@ -61,7 +69,7 @@ pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunctio
     emitter.emit_capture_bindings(func);
     emitter.emit_parameter_bindings(func);
     let gen_slot = emitter.emit_frame_setup(
-        FrameKind::Generator,
+        kind,
         func,
         &step_name,
         step_total_slots,
@@ -74,6 +82,25 @@ pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunctio
 
     let wrapper_code = emitter.finish_function(&fn_name);
     format!("{step_code}{wrapper_code}")
+}
+
+pub(super) fn emit_effect_generator_function(
+    emitter: &mut CEmitter,
+    func: &CoreFunction,
+) -> String {
+    emit_generator_like(emitter, func, FrameKind::EffectGenerator)
+}
+
+pub(super) fn emit_effect_function(emitter: &mut CEmitter, func: &CoreFunction) -> String {
+    emit_generator_like(
+        emitter,
+        func,
+        if func.is_async {
+            FrameKind::AsyncEffect
+        } else {
+            FrameKind::Effect
+        },
+    )
 }
 
 impl CEmitter<'_> {
@@ -102,10 +129,15 @@ impl CEmitter<'_> {
         }
         let state = self.generator_states;
         self.generator_states += 1;
+        let prefix = if self.current_is_effect_frame {
+            "tsp_effect_state_"
+        } else {
+            "tsp_gen_state_"
+        };
         self.line(&format!("generator->state = {state};"));
         self.line("*done = false;");
         self.line(&format!("return slots[{val_slot}];"));
-        self.line(&format!("tsp_gen_state_{state}: ;"));
+        self.line(&format!("{prefix}{state}: ;"));
         self.line("if (generator->dispose_requested) {");
         self.indent += 1;
         self.emit_generator_dispose_jump();
@@ -158,7 +190,12 @@ impl CEmitter<'_> {
         self.line(&format!("generator->state = {state};"));
         self.line("*done = false;");
         self.line(&format!("return slots[{val_slot}];"));
-        self.line(&format!("tsp_gen_state_{state}: ;"));
+        let prefix = if self.current_is_effect_frame {
+            "tsp_effect_state_"
+        } else {
+            "tsp_gen_state_"
+        };
+        self.line(&format!("{prefix}{state}: ;"));
         self.line("if (generator->dispose_requested) {");
         self.indent += 1;
         self.line(&format!(
@@ -177,6 +214,10 @@ impl CEmitter<'_> {
     /// a suspended generator is disposed early, or completes immediately if
     /// there is no enclosing `try`.
     pub(crate) fn emit_generator_dispose_jump(&mut self) {
-        self.emit_dispose_jump(FrameKind::Generator);
+        self.emit_dispose_jump(if self.current_is_effect_frame {
+            FrameKind::Effect
+        } else {
+            FrameKind::Generator
+        });
     }
 }

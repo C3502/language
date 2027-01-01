@@ -152,6 +152,15 @@ impl FunctionFlow<'_, '_> {
         self.block_into(body, &mut remaining);
         let mut catch_rejects = Vec::new();
         for catch in catches {
+            let is_effect = matches!(
+                catch.binding,
+                Some(tsp_syntax::ast::CatchBinding::Effect(_))
+            );
+            // `resume(value)` re-enters the protected body. Errors it can
+            // throw therefore remain subject to sibling catch clauses, while
+            // errors raised directly by the handler body run outside this
+            // `try` and must continue to escape it.
+            let resume_throws = remaining.clone();
             if catch.guard.is_none() {
                 let context = self.context;
                 apply_catch_pattern(context, catch.pattern(), &mut remaining);
@@ -161,6 +170,14 @@ impl FunctionFlow<'_, '_> {
                 self.expr(guard, &mut clause_rejects);
             }
             self.block_into(&catch.body, &mut clause_rejects);
+            if is_effect {
+                let context = self.context;
+                clause_rejects.retain(|reject| {
+                    !resume_throws
+                        .iter()
+                        .any(|uncaught| context.is_assignable(*reject, *uncaught))
+                });
+            }
             catch_rejects.extend(clause_rejects);
         }
         if let Some(finally) = finally {

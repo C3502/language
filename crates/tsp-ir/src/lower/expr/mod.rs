@@ -154,16 +154,7 @@ impl Lowerer<'_> {
             ExprKind::Match(match_expr) => self.lower_match(ctx, match_expr, ty, &span),
             ExprKind::Import(source) => self.lower_import(ctx, source, &span),
             ExprKind::Quote(quote) => self.lower_quote(ctx, quote, ty, span),
-            ExprKind::Try(try_expr) => {
-                self.program.diagnostics.push(
-                    tsp_diagnostics::Diagnostic::error(
-                        "`try` expressions require the Phase 4 effect state machine and are not supported by this backend yet",
-                    )
-                    .with_code("E5005")
-                    .with_primary(try_expr.span, "unsupported try expression"),
-                );
-                CoreExpr::undefined(TypeId::ERROR, span)
-            }
+            ExprKind::Try(try_expr) => self.lower_try_expr(ctx, try_expr, ty),
         };
         if let Some(index) = self.model.overload_projection(ctx.module, expr.id) {
             lowered = self.project_overload(lowered, index, ty);

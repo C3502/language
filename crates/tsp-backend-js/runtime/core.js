@@ -229,3 +229,224 @@ function __tsp_cap_call(bag, callee, args) {
     __tsp_cap_current = previous;
   }
 }
+
+// ---- Phase 4: algebraic-effect steppers ----
+// A normal effectful function evaluates to a stepper (a raw generator marked
+// with `__tsp_effect_stepper`). Effectful generators evaluate to an iterator
+// whose `next` may return a pending descriptor instead of an IteratorResult.
+function __tsp_effect_mark(stepper) {
+  if (stepper && (typeof stepper === "object" || typeof stepper === "function")) {
+    stepper.__tsp_effect_stepper = 1;
+  }
+  return stepper;
+}
+function __tsp_effect_return(value) {
+  return { __tsp_effect_return: true, value: value };
+}
+// Non-local `break` / `continue` raised inside a synthetic effect stepper or
+// handler driver. The marker propagates as an exception (running every
+// intervening `finally` / `using` cleanup) until the try-effect boundary whose
+// enclosing loop is the target converts it back into a real break/continue.
+function __tsp_effect_jump(kind, target) {
+  return { __tsp_effect_jump: kind, target: target };
+}
+function* __tsp_effect_delegate_value_sync(value) {
+  if (value && value.__tsp_effect_pending === 1) {
+    let current = value;
+    let completed = false;
+    try {
+      while (current && current.__tsp_effect_pending === 1) {
+        const resumed = yield current.effect;
+        current = current.iterator.next(resumed);
+      }
+      completed = true;
+      return current;
+    } finally {
+      if (!completed && current && current.iterator) {
+        try {
+          current.iterator.return();
+        } catch (_) {
+          // Disposal failures surface through the normal iterator protocol.
+        }
+      }
+    }
+  }
+  if (value && value.__tsp_effect_stepper === 1) return yield* value;
+  return value;
+}
+async function* __tsp_effect_delegate_value_async(value) {
+  value = await value;
+  if (value && value.__tsp_effect_pending === 1) {
+    let current = value;
+    let completed = false;
+    try {
+      while (current && current.__tsp_effect_pending === 1) {
+        const resumed = yield current.effect;
+        current = await current.iterator.next(resumed);
+      }
+      completed = true;
+      return current;
+    } finally {
+      if (!completed && current && current.iterator) {
+        try {
+          await current.iterator.return();
+        } catch (_) {
+          // Disposal failures surface through the normal iterator protocol.
+        }
+      }
+    }
+  }
+  if (value && value.__tsp_effect_stepper === 1) return yield* value;
+  return value;
+}
+function __tsp_effect_run(stepper, isAsync) {
+  if (!stepper || stepper.__tsp_effect_stepper !== 1) return stepper;
+  if (isAsync) {
+    return (async () => {
+      try {
+        while (true) {
+          const step = await stepper.next();
+          if (step.done) return step.value;
+          if (step.value && step.value.__tsp_effect) {
+            __tsp_trap("unhandled effect " + step.value.op);
+          }
+          __tsp_trap("user yield escaped an effectful function");
+        }
+      } catch (error) {
+        if (error && error.__tsp_effect_return) return error.value;
+        if (error && error.__tsp_effect_jump) __tsp_trap("break/continue outside effect target");
+        throw error;
+      }
+    })();
+  }
+  try {
+    while (true) {
+      const step = stepper.next();
+      if (step.done) return step.value;
+      if (step.value && step.value.__tsp_effect) {
+        __tsp_trap("unhandled effect " + step.value.op);
+      }
+      __tsp_trap("user yield escaped an effectful function");
+    }
+  } catch (error) {
+    if (error && error.__tsp_effect_return) return error.value;
+    if (error && error.__tsp_effect_jump) __tsp_trap("break/continue outside effect target");
+    throw error;
+  }
+}
+
+// Eager collection combinators must step an effectful callback in the
+// enclosing computation. These helpers are generators so they can delegate
+// each callback without allocating a Promise in synchronous code.
+function* __tsp_effect_hof_sync(method, receiver, args) {
+  const callback = args[0];
+  const length = receiver.length;
+  const wantsAccumulator = method === "reduce" || method === "reduceRight";
+  let result;
+  let accumulator;
+  let index;
+  if (wantsAccumulator) {
+    if (method === "reduce") {
+      index = args.length > 1 ? 0 : 1;
+      accumulator = args.length > 1 ? args[1] : receiver[0];
+      if (args.length <= 1) result = receiver[0];
+    } else {
+      index = args.length > 1 ? length - 1 : length - 2;
+      accumulator = args.length > 1 ? args[1] : receiver[length - 1];
+      if (args.length <= 1) result = receiver[length - 1];
+    }
+    if (length === 0 && args.length <= 1) __tsp_trap("reduce of empty array without an initial value");
+  } else {
+    index = 0;
+    if (method === "map" || method === "flatMap" || method === "filter") result = [];
+    else if (method === "some") result = false;
+    else if (method === "every") result = true;
+    else result = undefined;
+  }
+  const step = method === "reduceRight" ? -1 : 1;
+  while (wantsAccumulator ? (step > 0 ? index < length : index >= 0) : index < length) {
+    const item = receiver[index];
+    const callArgs = wantsAccumulator
+      ? [accumulator, item, index, receiver]
+      : [item, index, receiver];
+    const value = yield* __tsp_effect_delegate_value_sync(__tsp_call(callback, callArgs));
+    if (wantsAccumulator) {
+      accumulator = value;
+      result = value;
+    } else if (method === "map") {
+      result.push(value);
+    } else if (method === "flatMap") {
+      if (Array.isArray(value)) for (const element of value) result.push(element);
+      else result.push(value);
+    } else if (method === "filter") {
+      if (value) result.push(item);
+    } else if (method === "some") {
+      if (value) { result = true; break; }
+    } else if (method === "every") {
+      if (!value) { result = false; break; }
+    } else if (method === "find") {
+      if (value) { result = item; break; }
+    } else if (method === "findIndex") {
+      if (value) { result = index; break; }
+    }
+    index += step;
+  }
+  return result;
+}
+
+async function* __tsp_effect_hof_async(method, receiver, args) {
+  receiver = await receiver;
+  const callback = args[0];
+  const length = receiver.length;
+  const wantsAccumulator = method === "reduce" || method === "reduceRight";
+  let result;
+  let accumulator;
+  let index;
+  if (wantsAccumulator) {
+    if (method === "reduce") {
+      index = args.length > 1 ? 0 : 1;
+      accumulator = args.length > 1 ? args[1] : receiver[0];
+      if (args.length <= 1) result = receiver[0];
+    } else {
+      index = args.length > 1 ? length - 1 : length - 2;
+      accumulator = args.length > 1 ? args[1] : receiver[length - 1];
+      if (args.length <= 1) result = receiver[length - 1];
+    }
+    if (length === 0 && args.length <= 1) __tsp_trap("reduce of empty array without an initial value");
+  } else {
+    index = 0;
+    if (method === "map" || method === "flatMap" || method === "filter") result = [];
+    else if (method === "some") result = false;
+    else if (method === "every") result = true;
+    else result = undefined;
+  }
+  const step = method === "reduceRight" ? -1 : 1;
+  while (wantsAccumulator ? (step > 0 ? index < length : index >= 0) : index < length) {
+    const item = receiver[index];
+    const callArgs = wantsAccumulator
+      ? [accumulator, item, index, receiver]
+      : [item, index, receiver];
+    const value = yield* __tsp_effect_delegate_value_async(__tsp_call(callback, callArgs));
+    if (wantsAccumulator) {
+      accumulator = value;
+      result = value;
+    } else if (method === "map") {
+      result.push(value);
+    } else if (method === "flatMap") {
+      if (Array.isArray(value)) for (const element of value) result.push(element);
+      else result.push(value);
+    } else if (method === "filter") {
+      if (value) result.push(item);
+    } else if (method === "some") {
+      if (value) { result = true; break; }
+    } else if (method === "every") {
+      if (!value) { result = false; break; }
+    } else if (method === "find") {
+      if (value) { result = item; break; }
+    } else if (method === "findIndex") {
+      if (value) { result = index; break; }
+    }
+    index += step;
+  }
+  return result;
+}

@@ -43,6 +43,7 @@ impl Lowerer<'_> {
                                 variable.span,
                             )],
                             disposal: true,
+                            effect: None,
                         });
                     }
                 }
@@ -277,6 +278,7 @@ impl Lowerer<'_> {
                         catch_body: Vec::new(),
                         finally_body: vec![dispose],
                         disposal: true,
+                        effect: None,
                     });
                 } else {
                     out.push(loop_stmt);
@@ -302,7 +304,17 @@ impl Lowerer<'_> {
                     Some(ReturnValue::Expr(expr)) => Some(self.lower_expr(ctx, expr)),
                     Some(ReturnValue::Type(_)) | None => None,
                 };
-                vec![CoreStmt::Return(value)]
+                if ctx.effect_body_depth > 0 {
+                    vec![CoreStmt::Return(Some(CoreExpr {
+                        kind: CoreExprKind::EffectControlValue {
+                            value: value.map(Box::new),
+                        },
+                        ty: TypeId::UNKNOWN,
+                        span: statement.span,
+                    }))]
+                } else {
+                    vec![CoreStmt::Return(value)]
+                }
             }
             StmtKind::Break(break_stmt) => vec![CoreStmt::Break(self.jump_target(
                 ctx,

@@ -65,6 +65,19 @@ impl CEmitter<'_> {
         };
         self.indent += 1;
         let has_catch = catch_local.is_some() || !catch_body.is_empty();
+        if has_catch {
+            // Non-local effect control markers (return / break / continue) are
+            // not user errors: they skip every catch clause while still running
+            // this try's `finally` (the enclosing machinery re-raises them).
+            self.line(&format!(
+                "if (tsp_effect_marker_kind({err_value_expr}) != 0) {{"
+            ));
+            self.indent += 1;
+            self.line(&format!("tsp_raise({err_value_expr});"));
+            self.indent -= 1;
+            self.line("} else {");
+            self.indent += 1;
+        }
         if let Some(local) = catch_local {
             let slot = local.0;
             let is_boxed = self.boxed_locals.contains(&local);
@@ -89,6 +102,10 @@ impl CEmitter<'_> {
             }
         } else {
             self.line(&format!("tsp_raise({err_value_expr});"));
+        }
+        if has_catch {
+            self.indent -= 1;
+            self.line("}");
         }
         self.indent -= 1;
         self.line("}");

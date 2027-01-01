@@ -20,9 +20,11 @@ mod declarations;
 mod expr;
 mod function_bodies;
 mod helpers;
+mod hof;
 mod links;
 mod members;
 mod metadata;
+mod mut_visit;
 mod pattern;
 mod prelude;
 mod stmt;
@@ -84,6 +86,14 @@ pub(crate) struct FnCtx {
     /// inside that arm delivers into this slot instead of suspending a
     /// generator.
     pub(crate) match_result: Option<LocalId>,
+    /// Nesting depth of synthetic try-body functions. An explicit `return`
+    /// while non-zero must return from the real enclosing function, so it is
+    /// represented as a non-local control completion instead of returning from
+    /// the synthetic stepper.
+    pub(crate) effect_body_depth: usize,
+    /// `resume` bindings currently in scope. The boolean records whether the
+    /// enclosing try driver is asynchronous.
+    pub(crate) effect_resumes: HashMap<SymbolId, bool>,
 }
 
 impl FnCtx {
@@ -106,6 +116,8 @@ impl FnCtx {
             outer: None,
             in_trailing_closure: false,
             match_result: None,
+            effect_body_depth: 0,
+            effect_resumes: HashMap::new(),
         }
     }
 
@@ -224,6 +236,11 @@ pub(crate) struct Lowerer<'a> {
     /// Class/interface method-slot mapping, including the owning symbol so
     /// overloaded dispatch names never retain a `.d.tsp` identity.
     pub(crate) implementation_methods: HashMap<MethodKey, MethodKey>,
+    /// On-demand effectful specializations, keyed by origin function and the
+    /// bitmask of parameters that receive an effectful callback.
+    pub(crate) effect_specs: HashMap<(FuncId, u64), FuncId>,
+    /// Reverse index for every specialization clone: `(origin, mask)`.
+    pub(crate) effect_spec_info: HashMap<FuncId, (FuncId, u64)>,
 }
 
 /// Lowers a complete semantic snapshot into shared Core IR.
@@ -295,6 +312,8 @@ impl<'a> Lowerer<'a> {
             implementation_symbols: HashMap::new(),
             implementation_functions: HashMap::new(),
             implementation_methods: HashMap::new(),
+            effect_specs: HashMap::new(),
+            effect_spec_info: HashMap::new(),
         }
     }
 
@@ -341,6 +360,262 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// Propagates the on-demand effectful bit over the lowered call graph and
+    /// specializes user-defined higher-order functions on demand.
+    ///
+    /// Pure functions whose bodies neither perform operations nor call an
+    /// effectful callee stay untouched (`effectful == false`) and pay zero
+    /// state-machine overhead. When a user-defined function is called with an
+    /// effectful callback, a `func$effect` clone is generated whose calls
+    /// through that callback parameter use the effect stepper protocol; only
+    /// that clone (and its callers) become effectful.
+    fn color_effectful(&mut self) {
+        loop {
+            let mut changed = self.color_effectful_step();
+            changed |= self.specialize_effectful_callbacks();
+            if !changed {
+                break;
+            }
+        }
+        // The first colouring pass may have marked functions containing an
+        // eager array HOF with an effectful callback effectful. Rewrite those
+        // calls into inline suspendable loops, then colour again so the new
+        // `CallEffect` nodes propagate through the call graph.
+        self.inline_effectful_hofs();
+        loop {
+            let mut changed = self.color_effectful_step();
+            changed |= self.specialize_effectful_callbacks();
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// One colouring pass: marks every function that directly performs an
+    /// operation, calls an effectful callee, or runs an eager array HOF with an
+    /// effectful callback as effectful.
+    fn color_effectful_step(&mut self) -> bool {
+        let effectful_names: HashSet<String> = self
+            .program
+            .functions
+            .iter()
+            .filter(|function| function.effectful)
+            .map(|function| function.name.clone())
+            .collect();
+        let mut changed = false;
+        for index in 0..self.program.functions.len() {
+            if self.program.functions[index].is_macro || self.program.functions[index].effectful {
+                continue;
+            }
+            let function_id = self.program.functions[index].id;
+            let effectful_locals = self.effectful_param_locals(function_id);
+            let exprs = crate::ir::reachable_exprs(&self.program.functions[index].body);
+            let mut calls_effectful = false;
+            for expr in &exprs {
+                match &expr.kind {
+                    crate::ir::CoreExprKind::PerformEffect { .. }
+                    | crate::ir::CoreExprKind::CallEffect { .. } => {
+                        calls_effectful = true;
+                        break;
+                    }
+                    crate::ir::CoreExprKind::CallMethod { method, args, .. } => {
+                        if crate::lower::hof::is_eager_hof(method)
+                            && args.first().is_some_and(|arg| {
+                                self.effectful_callback_arg(arg, &effectful_locals)
+                            })
+                        {
+                            calls_effectful = true;
+                            break;
+                        }
+                        // Method values are dispatched dynamically in Core IR,
+                        // so the call edge is recovered by method name. A
+                        // conservative match is safe: it can only give an
+                        // additional caller the lightweight stepper protocol,
+                        // never change pure method implementations themselves.
+                        if effectful_names.contains(method) {
+                            calls_effectful = true;
+                            break;
+                        }
+                    }
+                    crate::ir::CoreExprKind::Call { callee, .. }
+                    | crate::ir::CoreExprKind::CallCap { callee, .. } => {
+                        if let crate::ir::CoreExprKind::FuncRef(target) = &callee.kind {
+                            if self
+                                .program
+                                .function(*target)
+                                .is_some_and(|function| function.effectful)
+                            {
+                                calls_effectful = true;
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if calls_effectful {
+                self.program.functions[index].effectful = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Patches call sites that pass an effectful callback into a user-defined
+    /// function so they target an on-demand effectful specialization instead
+    /// of the original pure function.
+    fn specialize_effectful_callbacks(&mut self) -> bool {
+        let mut changed = false;
+        let mut index = 0;
+        while index < self.program.functions.len() {
+            if !self.program.functions[index].is_macro {
+                let function_id = self.program.functions[index].id;
+                let effectful_locals = self.effectful_param_locals(function_id);
+                let mut body = std::mem::take(&mut self.program.functions[index].body);
+                changed |= self.specialize_call_sites(&mut body, &effectful_locals);
+                self.program.functions[index].body = body;
+            }
+            index += 1;
+        }
+        changed
+    }
+
+    fn specialize_call_sites(
+        &mut self,
+        stmts: &mut [CoreStmt],
+        effectful_locals: &HashSet<LocalId>,
+    ) -> bool {
+        let mut changed = false;
+        let mut callback = |expr: &mut CoreExpr| {
+            changed |= self.specialize_call_expr(expr, effectful_locals);
+        };
+        crate::lower::mut_visit::walk_stmts_mut(stmts, &mut callback);
+        changed
+    }
+
+    fn specialize_call_expr(
+        &mut self,
+        expr: &mut CoreExpr,
+        effectful_locals: &HashSet<LocalId>,
+    ) -> bool {
+        let (target, mask) = match &expr.kind {
+            CoreExprKind::Call { callee, args } | CoreExprKind::CallCap { callee, args, .. } => {
+                let CoreExprKind::FuncRef(target) = &callee.kind else {
+                    return false;
+                };
+                let mut mask = 0u64;
+                for (position, arg) in args.iter().enumerate() {
+                    if position < 64 && self.effectful_callback_arg(arg, effectful_locals) {
+                        mask |= 1u64 << position;
+                    }
+                }
+                if mask == 0 {
+                    return false;
+                }
+                (*target, mask)
+            }
+            _ => return false,
+        };
+        let (origin, base_mask) = match self.effect_spec_info.get(&target) {
+            Some((origin, existing)) => (*origin, *existing),
+            None => (target, 0),
+        };
+        let full_mask = base_mask | mask;
+        if self.effect_spec_info.get(&target).map(|(_, m)| *m) == Some(full_mask) {
+            return false;
+        }
+        let spec = self.ensure_effect_specialization(origin, full_mask);
+        if spec == target {
+            return false;
+        }
+        match &mut expr.kind {
+            CoreExprKind::Call { callee, .. } | CoreExprKind::CallCap { callee, .. } => {
+                **callee = CoreExpr {
+                    kind: CoreExprKind::FuncRef(spec),
+                    ty: callee.ty,
+                    span: callee.span,
+                };
+            }
+            _ => unreachable!("matched a call expression above"),
+        }
+        true
+    }
+
+    /// Returns (creating and caching on first use) the effectful clone of
+    /// `origin` whose parameter positions set in `mask` are called through the
+    /// effect stepper protocol.
+    fn ensure_effect_specialization(&mut self, origin: FuncId, mask: u64) -> FuncId {
+        if let Some(&existing) = self.effect_specs.get(&(origin, mask)) {
+            return existing;
+        }
+        let Some(source) = self.program.function(origin).cloned() else {
+            return origin;
+        };
+        if source.is_generator {
+            // Generator callbacks are driven through the ordinary generator
+            // protocol; only plain functions clone into steppers.
+            return origin;
+        }
+        let id = FuncId(self.program.functions.len() as u32);
+        let mut clone = source.clone();
+        clone.id = id;
+        clone.effectful = true;
+        clone.name = format!("{}${mask:016x}$effect", source.name);
+        clone.mangled_name = format!("{}_effect{mask:016x}", source.mangled_name);
+        let param_locals: HashSet<LocalId> = source
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| *position < 64 && mask & (1u64 << position) != 0)
+            .map(|(_, param)| param.local)
+            .collect();
+        let mut body = std::mem::take(&mut clone.body);
+        let mut rewrite = |expr: &mut CoreExpr| {
+            let is_param_call = matches!(
+                &expr.kind,
+                CoreExprKind::Call { callee, .. } if matches!(&callee.kind, CoreExprKind::Local(local) if param_locals.contains(local))
+            );
+            if is_param_call {
+                let old =
+                    std::mem::replace(&mut expr.kind, CoreExprKind::Const(CoreConst::Undefined));
+                if let CoreExprKind::Call { callee, args } = old {
+                    expr.kind = CoreExprKind::CallEffect {
+                        callee,
+                        args,
+                        capabilities: Vec::new(),
+                    };
+                }
+            }
+        };
+        crate::lower::mut_visit::walk_stmts_mut(&mut body, &mut rewrite);
+        clone.body = body;
+        self.program.functions.push(clone);
+        self.effect_specs.insert((origin, mask), id);
+        self.effect_spec_info.insert(id, (origin, mask));
+        id
+    }
+
+    /// The parameter locals of `function` that receive an effectful callback
+    /// because it is an on-demand specialization.
+    pub(crate) fn effectful_param_locals(&self, function: FuncId) -> HashSet<LocalId> {
+        let Some((_, mask)) = self.effect_spec_info.get(&function) else {
+            return HashSet::new();
+        };
+        if *mask == 0 {
+            return HashSet::new();
+        }
+        let Some(source) = self.program.function(function) else {
+            return HashSet::new();
+        };
+        source
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| *position < 64 && mask & (1u64 << position) != 0)
+            .map(|(_, param)| param.local)
+            .collect()
+    }
+
     pub(crate) fn run(&mut self) {
         self.index_symbols();
         self.index_implementation_links();
@@ -364,6 +639,7 @@ impl<'a> Lowerer<'a> {
             self.lower_module_globals_and_init(module);
         }
         self.link_virtual_methods();
+        self.color_effectful();
         self.fill_module_metadata(&modules);
     }
 }

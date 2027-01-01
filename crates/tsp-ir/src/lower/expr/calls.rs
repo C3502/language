@@ -163,6 +163,53 @@ impl Lowerer<'_> {
             let closure = self.lower_trailing_closure(ctx, block, span);
             core_args.push(closure);
         }
+        let mut direct_callee = callee;
+        while let ExprKind::Paren(inner) = &direct_callee.kind {
+            direct_callee = inner;
+        }
+        if let ExprKind::Ident(ident) = &direct_callee.kind {
+            if let Some(symbol) = self.resolve_value_symbol(ctx, direct_callee.id, &ident.name) {
+                if let Some(is_async) = ctx.effect_resumes.get(&symbol).copied() {
+                    let value = core_args
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| CoreExpr::undefined(TypeId::UNDEFINED, *span));
+                    if let Some(func) = ctx.func {
+                        self.program.functions[func.0 as usize].effectful = true;
+                    }
+                    return CoreExpr {
+                        kind: CoreExprKind::ResumeEffect {
+                            value: Box::new(value),
+                            is_async,
+                        },
+                        ty,
+                        span: *span,
+                    };
+                }
+            }
+        }
+        if let ExprKind::Member {
+            object, property, ..
+        } = &direct_callee.kind
+        {
+            let receiver = self.lower_expr(ctx, object);
+            if let Type::Nominal { symbol, .. } = self.model.types().get(receiver.ty) {
+                if self.model.world().registry.is_effect(*symbol) {
+                    if let Some(func) = ctx.func {
+                        self.program.functions[func.0 as usize].effectful = true;
+                    }
+                    return CoreExpr {
+                        kind: CoreExprKind::PerformEffect {
+                            effect_id: receiver.ty,
+                            operation: property.name.clone(),
+                            args: core_args,
+                        },
+                        ty,
+                        span: *span,
+                    };
+                }
+            }
+        }
         let call_module = ctx.module;
         let capabilities = self.call_capability_arguments(ctx, call_module, expr.id, *span);
         if let Some((enum_id, variant)) = self.enum_variant_target(ctx, callee) {

@@ -56,6 +56,23 @@ pub(crate) struct JsEmitter<'a> {
     /// recognize `super(...)` calls that target a built-in base class such as
     /// `Error`.
     pub(crate) current_constructor: Option<ClassId>,
+    /// True while emitting the body of a function that returns an effect
+    /// stepper rather than an ordinary value.
+    pub(crate) effect_stepper: bool,
+    /// Whether the active effect stepper is an async generator.
+    pub(crate) effect_stepper_async: bool,
+    /// Deep-handler drivers currently in emission scope.
+    pub(crate) effect_drivers: Vec<EffectDriverCtx>,
+    /// Deterministic per-emitter serial used to name generated effect helpers.
+    pub(crate) emit_serial: u64,
+}
+
+/// Names of the generated deep-handler driver surrounding a handler body.
+#[derive(Clone)]
+pub(crate) struct EffectDriverCtx {
+    pub(crate) driver: String,
+    pub(crate) body: String,
+    pub(crate) resumed: Option<String>,
 }
 
 impl<'a> JsEmitter<'a> {
@@ -110,6 +127,10 @@ impl<'a> JsEmitter<'a> {
             current_async_generator: false,
             cap_source: None,
             current_constructor: None,
+            effect_stepper: false,
+            effect_stepper_async: false,
+            effect_drivers: Vec::new(),
+            emit_serial: 0,
         }
     }
 
@@ -236,10 +257,22 @@ impl<'a> JsEmitter<'a> {
 
     pub(crate) fn capture_function_body(&mut self, function: &CoreFunction) -> String {
         let previous = self.current_async_generator;
+        let previous_effect = self.effect_stepper;
+        let previous_effect_async = self.effect_stepper_async;
+        let previous_drivers = std::mem::take(&mut self.effect_drivers);
         self.current_async_generator = function.is_async && function.is_generator;
+        // A nested pure function must not inherit the enclosing stepper's
+        // `yield*` protocol: its body executes as an ordinary call made by the
+        // stepper. This is particularly important for callbacks passed to
+        // an effect-polymorphic higher-order function.
+        self.effect_stepper = function.effectful;
+        self.effect_stepper_async = function.effectful && function.is_async;
         let body =
             self.capture_body_with_optional_temps(|emitter| emitter.emit_stmts(&function.body));
         self.current_async_generator = previous;
+        self.effect_stepper = previous_effect;
+        self.effect_stepper_async = previous_effect_async;
+        self.effect_drivers = previous_drivers;
         body
     }
 

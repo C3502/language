@@ -251,6 +251,40 @@ pub(super) fn format_expr_into(out: &mut String, expr: &CoreExpr, indent: usize)
             let _ = writeln!(out, "{}  tail {}", "  ".repeat(indent), format_expr(tail));
             let _ = write!(out, "{}}}", "  ".repeat(indent));
         }
+        CoreExprKind::CallEffect {
+            callee,
+            args,
+            capabilities,
+        } => {
+            let _ = write!(out, "effect-call {}", format_expr(callee));
+            format_args_into(out, args, indent);
+            format_capabilities_into(out, capabilities, indent);
+        }
+        CoreExprKind::PerformEffect {
+            effect_id,
+            operation,
+            args,
+        } => {
+            let _ = write!(out, "perform<{}>.{}", effect_id.0, operation);
+            format_args_into(out, args, indent);
+        }
+        CoreExprKind::ResumeEffect { value, is_async } => {
+            let _ = write!(
+                out,
+                "{}resume({})",
+                if *is_async { "await " } else { "" },
+                format_expr(value)
+            );
+        }
+        CoreExprKind::EffectControlValue { value } => match value {
+            Some(value) => {
+                let _ = write!(out, "effect-return({})", format_expr(value));
+            }
+            None => out.push_str("effect-return"),
+        },
+        CoreExprKind::IsArray(value) => {
+            let _ = write!(out, "is-array({})", format_expr(value));
+        }
     }
 }
 

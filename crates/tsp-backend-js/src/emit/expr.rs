@@ -28,28 +28,93 @@ impl JsEmitter<'_> {
             CoreExprKind::This => "this".to_string(),
             CoreExprKind::Super => "super".to_string(),
             CoreExprKind::StdBuiltin { name, .. } => std_builtin_path(name),
+            CoreExprKind::IsArray(value) => {
+                let value_text = self.emit_expr(value);
+                format!("Array.isArray({value_text})")
+            }
             CoreExprKind::Unary { op, operand } => self.emit_unary(*op, operand),
             CoreExprKind::Binary { op, left, right } => self.emit_binary(*op, left, right),
-            CoreExprKind::Call { callee, args } => self.emit_call(callee, args),
+            CoreExprKind::Call { callee, args } => {
+                let call = self.emit_call(callee, args);
+                self.emit_effect_call_result(call)
+            }
             CoreExprKind::CallCap {
                 callee,
                 args,
                 capabilities,
-            } => self.emit_call_cap(callee, args, capabilities),
+            } => {
+                let call = self.emit_call_cap(callee, args, capabilities);
+                self.emit_effect_call_result(call)
+            }
+            CoreExprKind::CallEffect {
+                callee,
+                args,
+                capabilities,
+            } => {
+                let _ = capabilities;
+                let callee_text = self.emit_expr(callee);
+                let args_text = self.emit_args(args);
+                let call = format!("__tsp_call({callee_text}, [{args_text}])");
+                self.emit_effect_call_result(call)
+            }
+            CoreExprKind::PerformEffect {
+                effect_id,
+                operation,
+                args,
+            } => {
+                let args_text = self.emit_args(args);
+                format!(
+                    "(yield {{ __tsp_effect: 1, effect: {}, op: {}, args: [{}] }})",
+                    effect_id.0,
+                    js_string_literal(operation),
+                    args_text
+                )
+            }
+            CoreExprKind::ResumeEffect { value, is_async } => {
+                let value_text = self.emit_expr(value);
+                match self.effect_drivers.last().cloned() {
+                    Some(driver) => {
+                        let resumed = driver.resumed.unwrap_or_else(|| "true".into());
+                        let body = driver.body;
+                        let driver = driver.driver;
+                        format!(
+                            "(({resumed} = true), (yield* {driver}({body}, true, {value_text})))"
+                        )
+                    }
+                    None => format!(
+                        "(() => {{ throw new Error({}); }})()",
+                        js_string_literal(if *is_async {
+                            "async resume outside handler"
+                        } else {
+                            "resume outside handler"
+                        })
+                    ),
+                }
+            }
+            CoreExprKind::EffectControlValue { value } => match value {
+                Some(value) => self.emit_expr(value),
+                None => "undefined".to_string(),
+            },
             CoreExprKind::Spread { value, .. } => format!("...{}", self.emit_expr(value)),
             CoreExprKind::CallMethod {
                 object,
                 method,
                 optional,
                 args,
-            } => self.emit_call_method(object, method, *optional, args),
+            } => {
+                let call = self.emit_call_method(object, method, *optional, args);
+                self.emit_effect_call_result(call)
+            }
             CoreExprKind::CallMethodCap {
                 object,
                 method,
                 optional,
                 args,
                 capabilities,
-            } => self.emit_call_method_cap(object, method, *optional, args, capabilities),
+            } => {
+                let call = self.emit_call_method_cap(object, method, *optional, args, capabilities);
+                self.emit_effect_call_result(call)
+            }
             CoreExprKind::NewValue {
                 callee,
                 args,
@@ -295,6 +360,19 @@ impl JsEmitter<'_> {
         }
     }
 
+    fn emit_effect_call_result(&self, call: String) -> String {
+        if self.effect_stepper {
+            let helper = if self.effect_stepper_async {
+                "__tsp_effect_delegate_value_async"
+            } else {
+                "__tsp_effect_delegate_value_sync"
+            };
+            format!("(yield* {helper}({call}))")
+        } else {
+            call
+        }
+    }
+
     fn emit_call(&mut self, callee: &CoreExpr, args: &[CoreExpr]) -> String {
         match &callee.kind {
             CoreExprKind::ClassRef(class) => {
@@ -310,7 +388,20 @@ impl JsEmitter<'_> {
             CoreExprKind::FuncRef(function) if self.names.functions.contains_key(function) => {
                 let function_name = self.function_reference(*function);
                 let args_text = self.emit_args(args);
-                format!("{function_name}({args_text})")
+                let call = format!("{function_name}({args_text})");
+                if !self.effect_stepper
+                    && self
+                        .program
+                        .function(*function)
+                        .is_some_and(|f| f.effectful && !f.is_generator)
+                {
+                    format!(
+                        "__tsp_effect_run({call}, {})",
+                        self.program.function(*function).is_some_and(|f| f.is_async)
+                    )
+                } else {
+                    call
+                }
             }
             CoreExprKind::StdBuiltin { module, name } => {
                 if let Some(class) = self.error_super_base(module, name) {
@@ -355,6 +446,33 @@ impl JsEmitter<'_> {
             let args_text = self.emit_args(args);
             return format!(
                 "__tsp_super_method(this, {class_name}, {}, [{args_text}])",
+                js_string_literal(method)
+            );
+        }
+        let eager_effect_hof = self.effect_stepper
+            && matches!(
+                method,
+                "map"
+                    | "filter"
+                    | "forEach"
+                    | "reduce"
+                    | "reduceRight"
+                    | "some"
+                    | "every"
+                    | "find"
+                    | "findIndex"
+                    | "flatMap"
+            );
+        if eager_effect_hof && !optional && !args.is_empty() {
+            let object_text = self.emit_expr(object);
+            let args_text = self.emit_args(args);
+            let helper = if self.effect_stepper_async {
+                "__tsp_effect_hof_async"
+            } else {
+                "__tsp_effect_hof_sync"
+            };
+            return format!(
+                "(yield* {helper}({}, {object_text}, [{args_text}]))",
                 js_string_literal(method)
             );
         }
@@ -412,7 +530,21 @@ impl JsEmitter<'_> {
             CoreExprKind::FuncRef(function) if self.names.functions.contains_key(function) => {
                 let function_name = self.function_reference(*function);
                 let args_text = self.emit_args(args);
-                format!("__tsp_cap_invoke({bag}, {function_name}, undefined, [{args_text}])")
+                let call =
+                    format!("__tsp_cap_invoke({bag}, {function_name}, undefined, [{args_text}])");
+                if !self.effect_stepper
+                    && self
+                        .program
+                        .function(*function)
+                        .is_some_and(|f| f.effectful && !f.is_generator)
+                {
+                    format!(
+                        "__tsp_effect_run({call}, {})",
+                        self.program.function(*function).is_some_and(|f| f.is_async)
+                    )
+                } else {
+                    call
+                }
             }
             CoreExprKind::StdBuiltin { module, name } => {
                 if let Some(class) = self.error_super_base(module, name) {
@@ -526,7 +658,7 @@ impl JsEmitter<'_> {
         self.pop_scope();
 
         let closing = "  ".repeat(indent_before);
-        if function.is_generator {
+        if function.effectful && !function.is_generator {
             let keyword = if function.is_async {
                 "async function*"
             } else {
@@ -543,7 +675,31 @@ impl JsEmitter<'_> {
                 format!("const {bag_var} = __tsp_cap_current_bag(); ")
             };
             format!(
-                "((...args) => {{ {capture}return __tsp_wrap_generator(({keyword} ({params}) {{{body}}}).bind(this, ...args), {}); }})",
+                "((...args) => {{ {capture}return __tsp_effect_mark(({keyword} ({params}) {{{body}}}).bind(this, ...args)()); }})"
+            )
+        } else if function.is_generator {
+            let keyword = if function.is_async {
+                "async function*"
+            } else {
+                "function*"
+            };
+            let body = if body.is_empty() {
+                String::new()
+            } else {
+                format!("\n{body}{closing}")
+            };
+            let capture = if function.capabilities.is_empty() {
+                String::new()
+            } else {
+                format!("const {bag_var} = __tsp_cap_current_bag(); ")
+            };
+            let wrapper = if function.effectful {
+                "__tsp_wrap_effect_generator"
+            } else {
+                "__tsp_wrap_generator"
+            };
+            format!(
+                "((...args) => {{ {capture}return {wrapper}(({keyword} ({params}) {{{body}}}).bind(this, ...args), {}); }})",
                 if function.is_async { "true" } else { "false" }
             )
         } else if body.is_empty() {
@@ -578,7 +734,10 @@ impl JsEmitter<'_> {
 
     fn emit_block_expr(&mut self, stmts: &[CoreStmt], tail: &CoreExpr) -> String {
         let has_await = stmts_contain_await(stmts) || expr_contains_await(tail);
-        let has_yield = stmts_contain_yield(stmts) || expr_contains_yield(tail);
+        // Inside an effect stepper a block expression must stay in the same
+        // generator activation so its handler/resume nodes can suspend.
+        let has_yield =
+            self.effect_stepper || stmts_contain_yield(stmts) || expr_contains_yield(tail);
 
         let indent_before = self.indent;
         self.indent += 1;

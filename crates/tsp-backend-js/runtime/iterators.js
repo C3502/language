@@ -260,3 +260,127 @@ function __tsp_to_array(iterable) {
   return values;
 }
 
+
+// Effectful generators distinguish ordinary user yields from a pending effect
+// request. `next` returns either a TSP IteratorResult or a pending descriptor
+// whose `iterator` is this wrapper, so a suspending consumer can drive it.
+function __tsp_wrap_effect_generator(genFn, isAsync) {
+  if (isAsync === true) {
+    let generator = null;
+    let finished = false;
+    let disposed = false;
+    let running = false;
+    const wrapper = {
+      async next(value) {
+        if (disposed || finished) return __tsp_iterator_result(false, undefined);
+        if (running) __tsp_trap("generator is already running");
+        if (generator === null) generator = genFn();
+        running = true;
+        let step;
+        try {
+          step = await generator.next(value);
+        } catch (error) {
+          finished = true;
+          throw error;
+        } finally {
+          running = false;
+        }
+        if (step.done) {
+          finished = true;
+          return __tsp_iterator_result(false, step.value);
+        }
+        if (step.value && step.value.__tsp_effect === 1) {
+          return { __tsp_effect_pending: 1, effect: step.value, iterator: wrapper };
+        }
+        return __tsp_iterator_result(true, step.value);
+      },
+      async return(value) {
+        if (disposed || finished) return __tsp_iterator_result(false, undefined);
+        if (generator === null) {
+          disposed = true;
+          return __tsp_iterator_result(false, undefined);
+        }
+        if (running) __tsp_trap("cannot dispose a running generator");
+        running = true;
+        try {
+          await generator.return(value);
+        } finally {
+          running = false;
+          disposed = true;
+          finished = true;
+        }
+        return __tsp_iterator_result(false, undefined);
+      },
+      dispose() {
+        return this.return();
+      },
+      iterator() {
+        return this;
+      },
+      [Symbol.iterator]() {
+        return this;
+      },
+    };
+    return wrapper;
+  }
+  let generator = null;
+  let finished = false;
+  let disposed = false;
+  let running = false;
+  const wrapper = {
+    next(value) {
+      if (disposed || finished) return __tsp_iterator_result(false, undefined);
+      if (running) __tsp_trap("generator is already running");
+      if (generator === null) generator = genFn();
+      running = true;
+      let step;
+      try {
+        step = generator.next(value);
+      } catch (error) {
+        finished = true;
+        throw error;
+      } finally {
+        running = false;
+      }
+      if (step.done) {
+        finished = true;
+        return __tsp_iterator_result(false, step.value);
+      }
+      if (step.value && step.value.__tsp_effect === 1) {
+        return { __tsp_effect_pending: 1, effect: step.value, iterator: wrapper };
+      }
+      return __tsp_iterator_result(true, step.value);
+    },
+    return(value) {
+      if (disposed || finished) return __tsp_iterator_result(false, undefined);
+      if (generator === null) {
+        disposed = true;
+        return __tsp_iterator_result(false, undefined);
+      }
+      if (running) __tsp_trap("cannot dispose a running generator");
+      running = true;
+      try {
+        generator.return(value);
+      } catch (error) {
+        disposed = true;
+        finished = true;
+        throw error;
+      } finally {
+        running = false;
+      }
+      disposed = true;
+      finished = true;
+      return __tsp_iterator_result(false, undefined);
+    },
+    dispose() {
+      return this.return();
+    },
+    iterator() {
+      return this;
+    },
+    [Symbol.iterator]() {
+      return this;
+    },
+  };
+  return wrapper;
+}

@@ -7,6 +7,16 @@ use crate::emit::ControlFrame;
 
 impl CEmitter<'_> {
     pub(crate) fn emit_pending_jump(&mut self) {
+        if self.frames.is_empty() {
+            if let Some(label) = self.effect_driver_error_label.clone() {
+                self.line("if (tsp_error_pending()) {");
+                self.indent += 1;
+                self.line(&format!("goto {label};"));
+                self.indent -= 1;
+                self.line("}");
+                return;
+            }
+        }
         let try_index =
             self.frames
                 .iter()
@@ -91,6 +101,21 @@ impl CEmitter<'_> {
             self.emit_expr(expr, temp);
             temp
         });
+        if self.current_effect_driver.is_some() {
+            // Driver helpers borrow the enclosing state-machine slots rather
+            // than owning a separate root frame. A source `return` here exits
+            // the generated C driver; caller code turns the retained control
+            // value into the real function-level return. A handler that
+            // returns without calling `resume` aborts the suspended try body
+            // first so its inner `using`/`finally` cleanup still runs.
+            self.line("if (!tsp_effect_resumed) { (void)tsp_effect_abort(tsp_effect_body_arg); }");
+            if let Some(temp) = value_temp {
+                self.line(&format!("return slots[{temp}];"));
+            } else {
+                self.line("return tsp_undefined();");
+            }
+            return;
+        }
         // An ordinary return must not clear a language-level pending error.
         // A return emitted while evaluating a finally body is the explicit
         // exception: it overrides the exception being unwound.
@@ -196,7 +221,7 @@ impl CEmitter<'_> {
         }
     }
 
-    pub(super) fn emit_loop_control(&mut self, target: Option<LoopId>, is_break: bool) {
+    pub(crate) fn emit_loop_control(&mut self, target: Option<LoopId>, is_break: bool) {
         let Some((loop_index, loop_uid)) =
             self.frames
                 .iter()
@@ -211,6 +236,21 @@ impl CEmitter<'_> {
                     _ => None,
                 })
         else {
+            // The target loop lives outside this generated frame (a synthetic
+            // try body stepper or an effect handler driver). Raise a non-local
+            // control marker that the enclosing try-effect boundary turns back
+            // into a real break/continue.
+            if let Some(target) = target {
+                if self.current_effect_driver.is_some() {
+                    self.line(
+                        "if (!tsp_effect_resumed) { (void)tsp_effect_abort(tsp_effect_body_arg); }",
+                    );
+                }
+                let kind = if is_break { 2 } else { 3 };
+                self.line(&format!("tsp_effect_raise_jump({}, {}u);", kind, target.0));
+                self.emit_pending_jump();
+                return;
+            }
             let what = if is_break { "break" } else { "continue" };
             self.line(&format!("tsp_trap(\"{what} outside loop\");"));
             return;

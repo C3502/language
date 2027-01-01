@@ -55,6 +55,7 @@ impl Lowerer<'_> {
                     catch_body: Vec::new(),
                     finally_body: vec![dispose],
                     disposal: true,
+                    effect: None,
                 },
             ]));
         }

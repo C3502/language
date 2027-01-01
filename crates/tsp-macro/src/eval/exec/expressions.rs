@@ -32,6 +32,10 @@ impl Evaluator<'_> {
             CoreExprKind::This => Ok(frame.this.clone()),
             CoreExprKind::Super => Ok(self.super_value(&frame.this, frame.owner)),
             CoreExprKind::StdBuiltin { module, name } => Ok(RuntimeValue::builtin(module, name)),
+            CoreExprKind::IsArray(value) => {
+                let value = self.eval_expr(frame, value)?;
+                Ok(RuntimeValue::Bool(matches!(value, RuntimeValue::Array(_))))
+            }
             CoreExprKind::Unary { op, operand } => {
                 let value = self.eval_expr(frame, operand)?;
                 self.eval_unary(*op, value)
@@ -39,6 +43,16 @@ impl Evaluator<'_> {
             CoreExprKind::Binary { op, left, right } => self.eval_binary(frame, *op, left, right),
             CoreExprKind::Call { callee, args } => self.eval_call(frame, callee, args),
             CoreExprKind::CallCap { callee, args, .. } => self.eval_call(frame, callee, args),
+            CoreExprKind::CallEffect { callee, args, .. } => self.eval_call(frame, callee, args),
+            CoreExprKind::PerformEffect { .. } => Err(Signal::Error(EvalError::Trap(
+                "control-flow effects cannot run in compile-time macros".to_string(),
+            ))),
+            CoreExprKind::ResumeEffect { .. } => Err(Signal::Error(EvalError::Trap(
+                "effect resume cannot run in compile-time macros".to_string(),
+            ))),
+            CoreExprKind::EffectControlValue { .. } => Err(Signal::Error(EvalError::Trap(
+                "control-flow effects cannot run in compile-time macros".to_string(),
+            ))),
             CoreExprKind::Spread { value, .. } => self.eval_expr(frame, value),
             CoreExprKind::CallMethod {
                 object,

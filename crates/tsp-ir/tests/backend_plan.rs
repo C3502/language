@@ -59,6 +59,7 @@ fn function(id: u32, body: Vec<CoreStmt>) -> CoreFunction {
         mangled_name: format!("function{id}"),
         is_async: false,
         is_generator: false,
+        effectful: false,
         is_macro: false,
         params: Vec::new(),
         captures: Vec::new(),

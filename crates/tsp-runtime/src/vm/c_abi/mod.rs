@@ -803,6 +803,154 @@ pub unsafe extern "C" fn tsp_generator_new(
         async_rt::generator_new(GeneratorStep::C(step), slots as usize, self_val)
     })
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_new(
+    step: VmGeneratorStep,
+    slots: u32,
+    self_val: VmValue,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::effect_new(GeneratorStep::C(step), slots as usize, self_val)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_async_new(
+    step: VmGeneratorStep,
+    slots: u32,
+    self_val: VmValue,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::effect_async_new(GeneratorStep::C(step), slots as usize, self_val)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_generator_new(
+    step: VmGeneratorStep,
+    slots: u32,
+    self_val: VmValue,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::effect_generator_new(GeneratorStep::C(step), slots as usize, self_val)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn tsp_effect_is(value: VmValue) -> bool {
+    async_rt::is_effect_frame(value)
+}
+
+/// Whether `value` is a pending-operation descriptor produced by stepping an
+/// effectful generator.
+#[no_mangle]
+pub extern "C" fn tsp_effect_generator_pending_is(value: VmValue) -> bool {
+    c_abi_guard(false, || async_rt::is_effect_generator_pending(value))
+}
+
+/// Extracts the `(effect_id, op, args)` operation tuple from a descriptor
+/// returned by an effectful generator.
+#[no_mangle]
+pub extern "C" fn tsp_effect_generator_pending_unwrap(value: VmValue) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::unwrap_effect_generator_pending(value)
+    })
+}
+
+/// Steps an effect frame without exposing a user iterator result.
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_next(
+    value: VmValue,
+    has_input: bool,
+    input: VmValue,
+    done: *mut bool,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        let mut completed = false;
+        let result = async_rt::effect_step(value, has_input, input, &mut completed);
+        if !done.is_null() {
+            *done = completed;
+        }
+        result
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_take_return(matched: *mut bool) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        let value = async_rt::take_effect_return();
+        if !matched.is_null() {
+            *matched = value.is_some();
+        }
+        value.unwrap_or_else(VmValue::undefined)
+    })
+}
+
+/// Removes a non-local effect control marker. Returns the return value for a
+/// `return` marker (kind 1); break (2) and continue (3) report the target loop
+/// id through `target_out`. Ordinary errors stay pending with kind 0.
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_take_control(
+    kind_out: *mut i32,
+    target_out: *mut i32,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        let mut kind = 0i64;
+        let mut target = 0i64;
+        let value = async_rt::take_effect_control(&mut kind, &mut target);
+        if !kind_out.is_null() {
+            *kind_out = kind as i32;
+        }
+        if !target_out.is_null() {
+            *target_out = target as i32;
+        }
+        value
+    })
+}
+
+/// Consumes a break/continue marker whose target matches `expected` and
+/// returns its kind (2 = break, 3 = continue), or 0 when the pending error is
+/// not a matching jump marker.
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_take_jump(expected: i32, kind_out: *mut i32) -> i32 {
+    let kind = async_rt::take_effect_jump(expected as i64);
+    if let Some(kind) = kind {
+        if !kind_out.is_null() {
+            *kind_out = kind as i32;
+        }
+        1
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_marker_kind(value: VmValue) -> i32 {
+    // `marker_kind` only inspects the value and never touches the pending
+    // error channel.
+    async_rt::marker_kind_public(value) as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_control_int(value: VmValue, index: i32) -> i32 {
+    async_rt::encoded_control_int(value, index as i64) as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tsp_effect_raise_jump(kind: i32, target: i32) {
+    async_rt::raise_effect_jump(kind as i64, target as i64);
+}
+
+#[no_mangle]
+pub extern "C" fn tsp_effect_run(value: VmValue) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || async_rt::effect_run(value))
+}
+
+#[no_mangle]
+pub extern "C" fn tsp_effect_abort(value: VmValue) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || async_rt::generator_dispose(value))
+}
 #[no_mangle]
 pub extern "C" fn tsp_generator_next(v: VmValue) -> VmValue {
     c_abi_guard(VmValue::undefined(), || async_rt::generator_next(v))

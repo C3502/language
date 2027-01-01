@@ -251,6 +251,9 @@ impl CEmitter<'_> {
         capabilities: &[CoreCapabilityArgument],
         dest: usize,
     ) {
+        if self.emit_effect_hof(object, method, args, dest) {
+            return;
+        }
         if let Some((module, name)) = builtin_call_name_from_method(object, method) {
             self.emit_builtin_call_with_caps(module, &name, args, capabilities, dest);
             return;
@@ -309,6 +312,9 @@ impl CEmitter<'_> {
             self.line("}");
         }
         self.emit_pending_jump();
+        if method == "next" {
+            self.emit_effect_generator_next_delegate(object_temp, dest);
+        }
     }
 
     pub(super) fn emit_new_cap(
@@ -437,6 +443,9 @@ impl CEmitter<'_> {
         args: &[CoreExpr],
         dest: usize,
     ) {
+        if self.emit_effect_hof(object, method, args, dest) {
+            return;
+        }
         if let Some((module, name)) = builtin_call_name_from_method(object, method) {
             self.emit_builtin_call(module, &name, args, dest);
             return;
@@ -487,6 +496,9 @@ impl CEmitter<'_> {
             self.line("}");
         }
         self.emit_pending_jump();
+        if method == "next" {
+            self.emit_effect_generator_next_delegate(object_temp, dest);
+        }
     }
 
     pub(super) fn emit_new(

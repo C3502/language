@@ -90,6 +90,7 @@ impl Lowerer<'_> {
             mangled_name: mangled,
             is_async: false,
             is_generator: false,
+            effectful: false,
             is_macro: false,
             params: Vec::new(),
             capabilities: Vec::new(),

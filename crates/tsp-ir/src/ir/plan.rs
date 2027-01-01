@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     ClassId, CoreClass, CoreExpr, CoreExprKind, CoreFunction, CoreProgram, CoreStmt, CoreTarget,
-    FuncId, GlobalId, LocalId,
+    EffectCatchClause, FuncId, GlobalId, LocalId,
 };
 
 /// One static field or static block in recovered source order.
@@ -468,15 +468,32 @@ fn stmt_start(stmt: &CoreStmt) -> Option<u32> {
             body,
             catch_body,
             finally_body,
+            effect,
             ..
-        } => [
-            block_start(body),
-            block_start(catch_body),
-            block_start(finally_body),
-        ]
-        .into_iter()
-        .flatten()
-        .min(),
+        } => {
+            let mut start = [
+                block_start(body),
+                block_start(catch_body),
+                block_start(finally_body),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            if let Some(effect) = effect {
+                let mut candidate = effect.body.span.start;
+                for clause in &effect.clauses {
+                    let block = match clause {
+                        EffectCatchClause::Effect { body, .. }
+                        | EffectCatchClause::Error { body, .. } => body,
+                    };
+                    if let Some(block_start) = block_start(block) {
+                        candidate = candidate.min(block_start);
+                    }
+                }
+                start = Some(start.map_or(candidate, |value| value.min(candidate)));
+            }
+            start
+        }
         CoreStmt::Return(value) => value.as_ref().map(|expr| expr.span.start),
         CoreStmt::Throw(value) => Some(value.span.start),
         CoreStmt::Trap { span, .. } => Some(span.start),
@@ -544,6 +561,29 @@ fn facts_for_function(program: &CoreProgram, function: &CoreFunction) -> Functio
 
     facts.assigned_locals = collect_assigned_locals_in_stmts(program, &function.body);
     facts
+}
+
+/// Highest local slot referenced by `function` plus one, across its params,
+/// captures, default expressions, and body.
+///
+/// Post-lowering rewrite passes that append synthetic locals use this bound as
+/// their first fresh slot so generated bindings never alias existing ones.
+pub fn function_local_bound(function: &CoreFunction) -> usize {
+    let mut facts = FunctionFacts::default();
+    let mut collector = LocalCollector {
+        max: &mut facts.locals,
+    };
+    for param in &function.params {
+        collector.on_local(param.local);
+        if let Some(default) = &param.default {
+            visit_expr(default, &mut collector);
+        }
+    }
+    for capture in &function.captures {
+        collector.on_local(capture.local);
+    }
+    visit_stmts(&function.body, &mut collector);
+    facts.locals
 }
 
 fn facts_for_expr(program: &CoreProgram, expr: &CoreExpr) -> FunctionFacts {
@@ -693,6 +733,7 @@ fn visit_stmt(stmt: &CoreStmt, visitor: &mut dyn FactVisitor) {
             catch_local,
             catch_body,
             finally_body,
+            effect,
             disposal: _,
         } => {
             visit_stmts(body, visitor);
@@ -701,6 +742,36 @@ fn visit_stmt(stmt: &CoreStmt, visitor: &mut dyn FactVisitor) {
             }
             visit_stmts(catch_body, visitor);
             visit_stmts(finally_body, visitor);
+            if let Some(effect) = effect {
+                visit_expr(&effect.body, visitor);
+                if let Some(error_local) = effect.error_local {
+                    visitor.on_local(error_local);
+                }
+                for clause in &effect.clauses {
+                    let (bindings, test, body) = match clause {
+                        EffectCatchClause::Effect {
+                            arg_locals,
+                            bindings,
+                            test,
+                            body,
+                            ..
+                        } => {
+                            for local in arg_locals {
+                                visitor.on_local(*local);
+                            }
+                            (bindings, test, body)
+                        }
+                        EffectCatchClause::Error {
+                            bindings,
+                            test,
+                            body,
+                        } => (bindings, test, body),
+                    };
+                    visit_stmts(bindings, visitor);
+                    visit_expr(test, visitor);
+                    visit_stmts(body, visitor);
+                }
+            }
         }
         CoreStmt::Return(value) => {
             if let Some(value) = value {
@@ -752,6 +823,31 @@ fn visit_expr(expr: &CoreExpr, visitor: &mut dyn FactVisitor) {
                 visit_expr(&capability.value, visitor);
             }
         }
+        CoreExprKind::CallEffect {
+            callee,
+            args,
+            capabilities,
+        } => {
+            visit_expr(callee, visitor);
+            for arg in args {
+                visit_expr(arg, visitor);
+            }
+            for capability in capabilities {
+                visit_expr(&capability.value, visitor);
+            }
+        }
+        CoreExprKind::PerformEffect { args, .. } => {
+            for arg in args {
+                visit_expr(arg, visitor);
+            }
+        }
+        CoreExprKind::ResumeEffect { value, .. } => visit_expr(value, visitor),
+        CoreExprKind::EffectControlValue { value } => {
+            if let Some(value) = value {
+                visit_expr(value, visitor);
+            }
+        }
+        CoreExprKind::IsArray(value) => visit_expr(value, visitor),
         CoreExprKind::Spread { value, .. } => visit_expr(value, visitor),
         CoreExprKind::CallMethod { object, args, .. } => {
             visit_expr(object, visitor);
@@ -884,6 +980,31 @@ fn visit_reachable_expr(expr: &CoreExpr, visit: &mut dyn FnMut(&CoreExpr)) {
                 visit_reachable_expr(&capability.value, visit);
             }
         }
+        CoreExprKind::CallEffect {
+            callee,
+            args,
+            capabilities,
+        } => {
+            visit_reachable_expr(callee, visit);
+            for arg in args {
+                visit_reachable_expr(arg, visit);
+            }
+            for capability in capabilities {
+                visit_reachable_expr(&capability.value, visit);
+            }
+        }
+        CoreExprKind::PerformEffect { args, .. } => {
+            for arg in args {
+                visit_reachable_expr(arg, visit);
+            }
+        }
+        CoreExprKind::ResumeEffect { value, .. } => visit_reachable_expr(value, visit),
+        CoreExprKind::EffectControlValue { value } => {
+            if let Some(value) = value {
+                visit_reachable_expr(value, visit);
+            }
+        }
+        CoreExprKind::IsArray(value) => visit_reachable_expr(value, visit),
         CoreExprKind::Spread { value, .. } => visit_reachable_expr(value, visit),
         CoreExprKind::CallMethod { object, args, .. } => {
             visit_reachable_expr(object, visit);
@@ -1014,11 +1135,33 @@ fn visit_reachable_stmts(stmts: &[CoreStmt], visit: &mut dyn FnMut(&CoreExpr)) {
                 body,
                 catch_body,
                 finally_body,
+                effect,
                 ..
             } => {
                 visit_reachable_stmts(body, visit);
                 visit_reachable_stmts(catch_body, visit);
                 visit_reachable_stmts(finally_body, visit);
+                if let Some(effect) = effect {
+                    visit_reachable_expr(&effect.body, visit);
+                    for clause in &effect.clauses {
+                        let (bindings, test, body) = match clause {
+                            EffectCatchClause::Effect {
+                                bindings,
+                                test,
+                                body,
+                                ..
+                            }
+                            | EffectCatchClause::Error {
+                                bindings,
+                                test,
+                                body,
+                            } => (bindings, test, body),
+                        };
+                        visit_reachable_stmts(bindings, visit);
+                        visit_reachable_expr(test, visit);
+                        visit_reachable_stmts(body, visit);
+                    }
+                }
             }
             CoreStmt::Return(value) => {
                 if let Some(value) = value {
@@ -1138,11 +1281,33 @@ impl AssignmentScan<'_> {
                 body,
                 catch_body,
                 finally_body,
+                effect,
                 ..
             } => {
                 self.stmts(body, aliases);
                 self.stmts(catch_body, aliases);
                 self.stmts(finally_body, aliases);
+                if let Some(effect) = effect {
+                    self.expr(&effect.body, aliases);
+                    for clause in &effect.clauses {
+                        let (bindings, test, body) = match clause {
+                            EffectCatchClause::Effect {
+                                bindings,
+                                test,
+                                body,
+                                ..
+                            }
+                            | EffectCatchClause::Error {
+                                bindings,
+                                test,
+                                body,
+                            } => (bindings, test, body),
+                        };
+                        self.stmts(bindings, aliases);
+                        self.expr(test, aliases);
+                        self.stmts(body, aliases);
+                    }
+                }
             }
             CoreStmt::Return(value) => {
                 if let Some(value) = value {
@@ -1194,6 +1359,31 @@ impl AssignmentScan<'_> {
                     self.expr(&capability.value, aliases);
                 }
             }
+            CoreExprKind::CallEffect {
+                callee,
+                args,
+                capabilities,
+            } => {
+                self.expr(callee, aliases);
+                for arg in args {
+                    self.expr(arg, aliases);
+                }
+                for capability in capabilities {
+                    self.expr(&capability.value, aliases);
+                }
+            }
+            CoreExprKind::PerformEffect { args, .. } => {
+                for arg in args {
+                    self.expr(arg, aliases);
+                }
+            }
+            CoreExprKind::ResumeEffect { value, .. } => self.expr(value, aliases),
+            CoreExprKind::EffectControlValue { value } => {
+                if let Some(value) = value {
+                    self.expr(value, aliases);
+                }
+            }
+            CoreExprKind::IsArray(value) => self.expr(value, aliases),
             CoreExprKind::Spread { value, .. } => self.expr(value, aliases),
             CoreExprKind::CallMethod { object, args, .. } => {
                 self.expr(object, aliases);
@@ -1369,4 +1559,23 @@ pub fn stmts_contain_yield(stmts: &[CoreStmt]) -> bool {
         }
     });
     found
+}
+
+/// Collects every expression reachable from `stmts` without descending into
+/// inline closure bodies. Used by the on-demand effect-coloring pass.
+pub fn reachable_exprs(stmts: &[CoreStmt]) -> Vec<CoreExpr> {
+    let mut out = Vec::new();
+    visit_reachable_stmts(stmts, &mut |expr| out.push(expr.clone()));
+    out
+}
+
+/// Returns whether a statement list directly contains an effect operation or
+/// handler resume (closure bodies are intentionally excluded).
+pub fn stmts_have_effect_constructs(stmts: &[CoreStmt]) -> bool {
+    reachable_exprs(stmts).iter().any(|expr| {
+        matches!(
+            expr.kind,
+            CoreExprKind::PerformEffect { .. } | CoreExprKind::ResumeEffect { .. }
+        )
+    })
 }

@@ -78,8 +78,16 @@ impl Evaluator<'_> {
                 catch_local,
                 catch_body,
                 finally_body,
+                effect,
                 disposal: _,
-            } => self.exec_try(frame, body, catch_local.clone(), catch_body, finally_body),
+            } => {
+                if effect.is_some() {
+                    return Err(Signal::Error(EvalError::Trap(
+                        "control-flow effects cannot run in compile-time macros".to_string(),
+                    )));
+                }
+                self.exec_try(frame, body, catch_local.clone(), catch_body, finally_body)
+            }
             CoreStmt::Return(value) => {
                 let value = if let Some(value) = value {
                     self.eval_expr(frame, value)?

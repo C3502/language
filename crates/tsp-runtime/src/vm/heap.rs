@@ -191,6 +191,14 @@ pub struct VmGenerator {
     pub ctrl: i32,
     pub ctrl_loop: u32,
     pub dispose_requested: bool,
+    /// Effect steppers use generator-shaped frames, but their suspensions are
+    /// requests to an enclosing handler rather than user-visible yields.
+    pub effectful: bool,
+    pub effect_async: bool,
+    /// A `function*` whose body performs algebraic effects. Unlike an effect
+    /// stepper, its value is a user-visible iterator; some suspensions are
+    /// pending operations rather than user yields.
+    pub effect_generator: bool,
     pub step: Option<super::async_rt::GeneratorStep>,
 }
 
