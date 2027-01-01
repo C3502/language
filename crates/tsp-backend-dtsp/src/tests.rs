@@ -1585,6 +1585,37 @@ mod inferred_type_imports {
     use std::path::Path;
     use tsp_sema::{MemoryFs, SemanticModel};
 
+    fn emit_and_load(source: &str) -> (String, SemanticModel, MemoryFs) {
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/index.tsp", source);
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "source must be valid: {:#?}",
+            source_model.diagnostics()
+        );
+        let generated = emit_declaration_file(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        let parsed = tsp_syntax::parse_declaration(tsp_diagnostics::SourceId(0), &generated);
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "generated declaration must parse cleanly: {:#?}\n{generated}",
+            parsed.diagnostics
+        );
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must load cleanly: {:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+        (generated, declaration_model, fs)
+    }
+
     #[test]
     fn synthesized_generator_return_imports_generator_and_iterator_result() {
         let mut fs = MemoryFs::new();
@@ -1751,6 +1782,161 @@ export class Reader {
         assert!(
             generated.contains("@Inject(State<Int>)\n  read(): Int;"),
             "synthesized effect inject on method: {generated}"
+        );
+
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must check cleanly: {:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn synthesizes_inferred_throws_for_exported_declarations() {
+        let source = r#"
+import { Error, Throws } from "std"
+
+export class ParseError extends Error {}
+export class IoError extends Error {}
+
+export function run(flag: Boolean): Int {
+  if (flag) { throw new ParseError() }
+  throw new IoError()
+}
+
+@Throws(ParseError)
+export function explicit(): Int { throw new ParseError() }
+
+@Throws(never)
+export function neverThrows(): Int { return 1 }
+
+export class Service {
+  value: Int = 0
+  constructor(flag: Boolean) {
+    if (flag) { throw new ParseError() }
+  }
+  method(): Int { throw new IoError() }
+  get current(): Int { throw new ParseError() }
+  set current(value: Int) {
+    if (value < 0) { throw new IoError() }
+  }
+}
+
+export class Defaults {
+  value: Int = run(false)
+}
+"#;
+        let (generated, _, _) = emit_and_load(source);
+
+        assert!(
+            generated.contains("import { Error, Throws } from \"std\";")
+                && !generated.contains("import { Throws } from \"std\";"),
+            "explicit and synthesized contracts must share the existing Throws import: {generated}"
+        );
+        assert!(
+            generated.contains(
+                "@Throws(IoError, ParseError)\n@Implementation(\"../src/index.tsp\")\nexport function run"
+            ),
+            "function throws must be normalized, sorted, and synthesized: {generated}"
+        );
+        assert!(
+            generated.contains(
+                "@Throws(ParseError)\n@Implementation(\"../src/index.tsp\")\nexport function explicit"
+            ),
+            "explicit throws contract must be preserved: {generated}"
+        );
+        assert!(
+            generated.contains(
+                "@Throws(never)\n@Implementation(\"../src/index.tsp\")\nexport function neverThrows"
+            ),
+            "explicit never must be preserved: {generated}"
+        );
+        assert!(
+            generated.contains("@Throws(ParseError)\n  constructor(flag: Boolean);"),
+            "constructor throws must be synthesized: {generated}"
+        );
+        assert!(
+            generated.contains("@Throws(IoError)\n  method(): Int;"),
+            "method throws must be synthesized: {generated}"
+        );
+        assert!(
+            generated.contains("@Throws(ParseError)\n  get current(): Int;"),
+            "getter throws must be synthesized: {generated}"
+        );
+        assert!(
+            generated.contains("@Throws(IoError)\n  set current(value: Int);"),
+            "setter throws must be synthesized: {generated}"
+        );
+        assert!(
+            generated.contains("@Throws(IoError, ParseError)\n  constructor();"),
+            "implicit default constructor throws must be synthesized: {generated}"
+        );
+    }
+
+    #[test]
+    fn synthesizing_throws_adds_missing_std_import() {
+        let source = r#"
+import { Error } from "std"
+export class ParseError extends Error {}
+export function parse(): Int { throw new ParseError() }
+"#;
+        let (generated, _, _) = emit_and_load(source);
+        assert!(
+            generated.contains("import { Throws } from \"std\";"),
+            "missing synthesized Throws import: {generated}"
+        );
+        assert!(
+            generated.contains(
+                "@Throws(ParseError)\n@Implementation(\"../src/index.tsp\")\nexport function parse"
+            ),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn synthesizes_throws_for_imported_error_types() {
+        let mut fs = MemoryFs::new();
+        fs.add(
+            "/app/src/errors.tsp",
+            r#"
+import { Error } from "std"
+export class ImportedError extends Error {}
+"#,
+        );
+        fs.add(
+            "/app/src/index.tsp",
+            r#"
+import { ImportedError } from "./errors.tsp"
+export function boom(): Int { throw new ImportedError() }
+"#,
+        );
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "source must be valid: {:#?}",
+            source_model.diagnostics()
+        );
+        let generated = emit_declaration_file(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        assert!(
+            generated.contains("import { Throws } from \"std\";"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("import { ImportedError } from \"../src/errors.tsp\";"),
+            "error type import must survive declaration emission: {generated}"
+        );
+        assert!(
+            generated.contains(
+                "@Throws(ImportedError)\n@Implementation(\"../src/index.tsp\")\nexport function boom"
+            ),
+            "{generated}"
         );
 
         fs.add("/app/dist/index.d.tsp", &generated);

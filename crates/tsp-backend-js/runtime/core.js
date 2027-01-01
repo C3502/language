@@ -160,9 +160,20 @@ function __tsp_cap_current_bag() {
   return __tsp_cap_current;
 }
 
+// Capability bags are lexical scopes, not replacements. A callee may receive
+// a narrower bag that adds or overrides capabilities supplied by its body
+// (for example a local `@Provide` in a higher-order handler), while
+// capabilities already visible at the call site remain available to the
+// callback. This mirrors the native runtime's nested capability scopes.
+function __tsp_cap_with(bag) {
+  if (bag === null || bag === undefined) return __tsp_cap_current;
+  if (__tsp_cap_current === null) return bag;
+  return Object.assign(Object.create(null), __tsp_cap_current, bag);
+}
+
 function __tsp_cap_invoke(bag, callee, thisArg, args) {
   const previous = __tsp_cap_current;
-  __tsp_cap_current = bag;
+  __tsp_cap_current = __tsp_cap_with(bag);
   try {
     return callee.apply(thisArg, args);
   } finally {
@@ -172,7 +183,7 @@ function __tsp_cap_invoke(bag, callee, thisArg, args) {
 
 function __tsp_cap_method(bag, receiver, key, args) {
   const previous = __tsp_cap_current;
-  __tsp_cap_current = bag;
+  __tsp_cap_current = __tsp_cap_with(bag);
   try {
     return __tsp_call_method(receiver, key, args);
   } finally {
@@ -182,7 +193,7 @@ function __tsp_cap_method(bag, receiver, key, args) {
 
 function __tsp_cap_new(bag, Class, constructor, args) {
   const previous = __tsp_cap_current;
-  __tsp_cap_current = bag;
+  __tsp_cap_current = __tsp_cap_with(bag);
   try {
     return __tsp_new(Class, constructor, args);
   } finally {
@@ -192,7 +203,7 @@ function __tsp_cap_new(bag, Class, constructor, args) {
 
 function __tsp_cap_new_value(bag, Class, args, targets) {
   const previous = __tsp_cap_current;
-  __tsp_cap_current = bag;
+  __tsp_cap_current = __tsp_cap_with(bag);
   try {
     return __tsp_new_value(Class, args, targets);
   } finally {
@@ -202,7 +213,7 @@ function __tsp_cap_new_value(bag, Class, args, targets) {
 
 function __tsp_cap_super_construct(bag, self, Derived, args, constructor) {
   const previous = __tsp_cap_current;
-  __tsp_cap_current = bag;
+  __tsp_cap_current = __tsp_cap_with(bag);
   try {
     return __tsp_super_construct(self, Derived, args, constructor);
   } finally {
@@ -212,7 +223,7 @@ function __tsp_cap_super_construct(bag, self, Derived, args, constructor) {
 
 function __tsp_cap_super_method(bag, self, Derived, key, args) {
   const previous = __tsp_cap_current;
-  __tsp_cap_current = bag;
+  __tsp_cap_current = __tsp_cap_with(bag);
   try {
     return __tsp_super_method(self, Derived, key, args);
   } finally {
@@ -222,7 +233,7 @@ function __tsp_cap_super_method(bag, self, Derived, key, args) {
 
 function __tsp_cap_call(bag, callee, args) {
   const previous = __tsp_cap_current;
-  __tsp_cap_current = bag;
+  __tsp_cap_current = __tsp_cap_with(bag);
   try {
     return __tsp_call(callee, args);
   } finally {

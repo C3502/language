@@ -146,6 +146,37 @@ fn annotation_arguments_support_generic_and_qualified_types() {
 }
 
 #[test]
+fn throws_accepts_never_keyword_type_argument() {
+    let file = parse_ok(
+        r#"
+        @Throws(never)
+        function pure(): Int { return 1; }
+        "#,
+    );
+    let ModuleItem::Statement(statement) = &file.items[0] else {
+        panic!("expected statement, got {:?}", file.items[0]);
+    };
+    let StmtKind::Decl(declaration) = &statement.kind else {
+        panic!("expected declaration, got {:?}", statement.kind);
+    };
+    let Declaration::Function(function) = &**declaration else {
+        panic!("expected function, got {declaration:?}");
+    };
+    let args = function.annotations[0]
+        .arguments
+        .as_ref()
+        .expect("throws arguments");
+    assert_eq!(args.len(), 1);
+    let AnnotationArg::Type(ty) = &args[0] else {
+        panic!("expected type annotation argument, got {:?}", args[0]);
+    };
+    assert!(
+        matches!(ty.kind, TypeKind::Keyword(KeywordType::Never)),
+        "expected never keyword type, got {ty:?}"
+    );
+}
+
+#[test]
 fn annotation_arguments_preserve_spread_markers() {
     let file = parse_ok(r#"@needsTwo(...[1, 2]) function f(): Int { return 1; }"#);
     let ModuleItem::Statement(statement) = &file.items[0] else {

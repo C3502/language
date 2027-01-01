@@ -5,7 +5,7 @@ use tsp_sema::ty::CapabilityKey;
 use tsp_sema::SymbolId;
 use tsp_syntax::ast::{ClassMember, InterfaceMember};
 
-use super::names::has_inject_annotation;
+use super::names::{has_inject_annotation, has_throws_annotation};
 use super::Emitter;
 use crate::render::{access_prefix, emit_member_prefix};
 
@@ -97,6 +97,9 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
+                if !has_throws_annotation(annotations) {
+                    self.emit_synthesized_throws(*span, indent, out);
+                }
                 out.push_str(indent);
                 emit_member_prefix(out, *access, *is_static, *is_abstract, false);
                 if *is_async {
@@ -141,6 +144,9 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
+                if !has_throws_annotation(annotations) {
+                    self.emit_synthesized_throws(*span, indent, out);
+                }
                 out.push_str(indent);
                 emit_member_prefix(out, *access, *is_static, *is_abstract, false);
                 out.push_str("get ");
@@ -175,6 +181,9 @@ impl Emitter<'_> {
                             .to_vec();
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
+                }
+                if !has_throws_annotation(annotations) {
+                    self.emit_synthesized_throws(*span, indent, out);
                 }
                 out.push_str(indent);
                 emit_member_prefix(out, *access, *is_static, *is_abstract, false);
@@ -223,6 +232,9 @@ impl Emitter<'_> {
                     .cloned()
                     .collect();
                 self.emit_synthesized_injects(&missing, indent, out);
+                if !has_throws_annotation(annotations) {
+                    self.emit_synthesized_throws(*span, indent, out);
+                }
                 *constructor_index += 1;
                 out.push_str(indent);
                 if let Some(access) = access {
@@ -305,6 +317,9 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
+                if !has_throws_annotation(annotations) {
+                    self.emit_synthesized_throws(*span, indent, out);
+                }
                 out.push_str(indent);
                 if *is_default || body.is_some() {
                     out.push_str("default ");
@@ -339,6 +354,9 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
+                if !has_throws_annotation(annotations) {
+                    self.emit_synthesized_throws(*span, indent, out);
+                }
                 out.push_str(indent);
                 if *is_default || body.is_some() {
                     out.push_str("default ");
@@ -369,6 +387,9 @@ impl Emitter<'_> {
                             .to_vec();
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
+                }
+                if !has_throws_annotation(annotations) {
+                    self.emit_synthesized_throws(*span, indent, out);
                 }
                 out.push_str(indent);
                 if *is_default || body.is_some() {

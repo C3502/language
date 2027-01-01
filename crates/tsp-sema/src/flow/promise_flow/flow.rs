@@ -292,13 +292,23 @@ impl FunctionFlow<'_, '_> {
                     self.expr(&argument.expr, rejects);
                 }
                 if let Some(closure) = trailing_closure {
-                    self.block_into(closure, rejects);
+                    if !self.sync_only {
+                        self.block_into(closure, rejects);
+                    }
                 }
                 let throws = self.context.call_throws(expr);
                 self.record_throw(throws, rejects);
             }
-            ExprKind::ArrowFunction(arrow) => self.arrow_function(expr.id, arrow),
-            ExprKind::GeneratorFunction(generator) => self.generator_function(expr.id, generator),
+            ExprKind::ArrowFunction(arrow) => {
+                if !self.sync_only {
+                    self.arrow_function(expr.id, arrow);
+                }
+            }
+            ExprKind::GeneratorFunction(generator) => {
+                if !self.sync_only {
+                    self.generator_function(expr.id, generator);
+                }
+            }
             ExprKind::Match(match_expr) => {
                 self.expr(&match_expr.scrutinee, rejects);
                 for arm in &match_expr.arms {

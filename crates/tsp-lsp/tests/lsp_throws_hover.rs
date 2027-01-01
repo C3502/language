@@ -30,3 +30,75 @@ cb(1)
     assert!(text.contains("function parse"), "hover: {declaration}");
     assert!(!text.is_empty());
 }
+
+#[test]
+fn hover_shows_inferred_throws_for_omitted_contracts() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/inferred-throws-hover.tsp";
+    let source = "\
+import { Throws, Error } from \"std\"
+class ParseError extends Error {}
+class IoError extends Error {}
+function parse(): Int { throw new ParseError() }
+class Service {
+  value: Int = 0
+  constructor() { throw new ParseError() }
+  run(): Int { throw new ParseError() }
+  get current(): Int { throw new IoError() }
+  set current(value: Int) { throw new IoError() }
+}
+class Implicit {
+  value: Int = parse()
+}
+const instance = new Implicit()
+";
+    let _ = open(&mut server, uri, source);
+
+    let function = hover_at(&mut server, uri, source, "parse(): Int {");
+    assert!(
+        function.contains("@Throws(ParseError)\nfunction parse(): Int"),
+        "function hover: {function}"
+    );
+
+    let constructor = hover_at(&mut server, uri, source, "constructor() {");
+    assert!(
+        constructor.contains("@Throws(ParseError)\n(constructor) Service.constructor()"),
+        "constructor hover: {constructor}"
+    );
+
+    let method = hover_at(&mut server, uri, source, "run(): Int {");
+    assert!(
+        method.contains("@Throws(ParseError)\n(method) Service.run(): Int"),
+        "method hover: {method}"
+    );
+
+    let getter = hover_at(&mut server, uri, source, "current(): Int");
+    assert!(
+        getter.contains("@Throws(IoError)\n(property) Service.current: Int"),
+        "getter hover: {getter}"
+    );
+
+    let setter = hover_at(&mut server, uri, source, "current(value: Int)");
+    assert!(
+        setter.contains("@Throws(IoError)") && setter.contains("Service.current"),
+        "setter hover: {setter}"
+    );
+
+    let implicit = hover_at(&mut server, uri, source, "Implicit()");
+    assert!(
+        implicit.contains("@Throws(ParseError)")
+            && implicit.contains("(constructor) Implicit.constructor()"),
+        "implicit constructor hover: {implicit}"
+    );
+}
+
+fn hover_at(server: &mut tsp_lsp::LspServer, uri: &str, source: &str, needle: &str) -> String {
+    let index = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("missing `{needle}`"));
+    let response = hover(server, uri, common::position_at(source, index));
+    response["contents"]["value"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}

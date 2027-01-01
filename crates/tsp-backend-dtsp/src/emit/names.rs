@@ -12,6 +12,19 @@ pub(super) fn has_inject_annotation(annotations: &[Annotation]) -> bool {
     annotations.iter().any(is_inject_annotation)
 }
 
+/// Whether a declaration head spells out an explicit `@Throws(...)` contract.
+pub(super) fn has_throws_annotation(annotations: &[Annotation]) -> bool {
+    annotations.iter().any(is_throws_annotation)
+}
+
+pub(super) fn is_throws_annotation(annotation: &Annotation) -> bool {
+    annotation
+        .name
+        .parts
+        .last()
+        .is_some_and(|part| part.name == "Throws")
+}
+
 pub(super) fn is_inject_annotation(annotation: &Annotation) -> bool {
     annotation
         .name

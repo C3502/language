@@ -63,14 +63,18 @@ fn annotation_line(annotation: &Annotation, source: &str) -> Option<String> {
 ///
 /// When `inject_lines` is non-empty it replaces the source `@Inject(...)`
 /// annotations with the canonical semantic lines; otherwise source `@Inject`
-/// annotations are rendered as written.
+/// annotations are rendered as written. `throws_lines` behaves the same way
+/// for `@Throws(...)`, surfacing contracts inferred from a `.tsp` body when
+/// the source omitted the annotation.
 pub fn declaration_annotation_prefix(
     annotations: &[Annotation],
     source: &str,
     inject_lines: &[String],
+    throws_lines: &[String],
 ) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut inject_position: Option<usize> = None;
+    let mut throws_position: Option<usize> = None;
     for annotation in annotations {
         let name = annotation.name.parts.last().map(|part| part.name.as_str());
         if !matches!(name, Some("Inject") | Some("Throws")) {
@@ -85,6 +89,14 @@ pub fn declaration_annotation_prefix(
                 continue;
             }
         }
+        if name == Some("Throws") {
+            if throws_position.is_none() {
+                throws_position = Some(lines.len());
+            }
+            if !throws_lines.is_empty() {
+                continue;
+            }
+        }
         if let Some(line) = annotation_line(annotation, source) {
             lines.push(line);
         }
@@ -94,6 +106,10 @@ pub fn declaration_annotation_prefix(
         // immediately before the declaration head when the source omitted it.
         let position = inject_position.unwrap_or(lines.len());
         lines.splice(position..position, inject_lines.iter().cloned());
+    }
+    if !throws_lines.is_empty() {
+        let position = throws_position.unwrap_or(lines.len());
+        lines.splice(position..position, throws_lines.iter().cloned());
     }
     if lines.is_empty() {
         String::new()

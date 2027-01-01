@@ -16,7 +16,7 @@ mod members;
 mod names;
 mod types;
 
-use imports::{collect_bound_type_names, imports_inject};
+use imports::{collect_bound_type_names, imports_inject, imports_throws};
 use names::collect_local_export_names;
 
 pub(super) struct Emitter<'a> {
@@ -29,6 +29,7 @@ pub(super) struct Emitter<'a> {
     pub(super) local_exports: HashSet<String>,
     pub(super) used_implementation: bool,
     pub(super) used_inject: bool,
+    pub(super) used_throws: bool,
     pub(super) docs: DocCommentIndex,
     pub(super) module_doc_start: Option<usize>,
     /// Names already bound at module scope (existing imports and local
@@ -79,6 +80,7 @@ pub(super) fn emit_module_declaration(
         local_exports,
         used_implementation: false,
         used_inject: false,
+        used_throws: false,
         docs,
         module_doc_start: None,
         bound_type_names,
@@ -131,6 +133,9 @@ impl Emitter<'_> {
         if self.used_inject && !imports_inject(&ast) {
             imports.push_str("import { Inject } from \"std\";\n");
         }
+        if self.used_throws && !imports_throws(&ast) {
+            imports.push_str("import { Throws } from \"std\";\n");
+        }
         if self.used_implementation {
             imports.push_str("import { Implementation } from \"std\";\n");
         }
@@ -169,6 +174,26 @@ impl Emitter<'_> {
             self.record_inferred_type(key.ty);
         }
         self.used_inject = true;
+        for line in lines {
+            out.push_str(indent);
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+
+    /// Emits a synthesized `@Throws(...)` contract for an exported
+    /// declaration whose source head omitted the annotation. `span` matches
+    /// the declaration span recorded by the throws-inference pass.
+    pub(super) fn emit_synthesized_throws(&mut self, span: Span, indent: &str, out: &mut String) {
+        let Some(ty) = self.model.inferred_throws_type(span) else {
+            return;
+        };
+        let lines = self.model.inferred_throws_annotation_lines(span);
+        if lines.is_empty() {
+            return;
+        }
+        self.record_inferred_type(ty);
+        self.used_throws = true;
         for line in lines {
             out.push_str(indent);
             out.push_str(&line);

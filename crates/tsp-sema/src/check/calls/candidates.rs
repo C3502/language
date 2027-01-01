@@ -1,5 +1,7 @@
 //! Call candidate construction from functions, callable values, and methods.
 
+use std::collections::HashMap;
+
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{ClassMember, FunctionDeclaration, InterfaceMember};
 
@@ -173,6 +175,7 @@ impl<'a> TypeChecker<'a> {
             params,
             return_type,
             throws: callable.throws,
+            owner_subst: HashMap::new(),
             throws_params: callable.throws_params,
             inject_params: callable.inject_params,
             return_template: None,
@@ -245,6 +248,7 @@ impl<'a> TypeChecker<'a> {
                 params,
                 return_type,
                 throws,
+                owner_subst: HashMap::new(),
                 throws_params,
                 inject_params,
                 return_template: None,
@@ -292,6 +296,7 @@ impl<'a> TypeChecker<'a> {
             params,
             return_type,
             throws: TypeId::NEVER,
+            owner_subst: HashMap::new(),
             throws_params: Vec::new(),
             inject_params: Vec::new(),
             return_template: None,
@@ -417,6 +422,7 @@ impl<'a> TypeChecker<'a> {
                 params,
                 return_type,
                 throws,
+                owner_subst: owner_subst_nominal,
                 throws_params,
                 inject_params,
                 return_template,

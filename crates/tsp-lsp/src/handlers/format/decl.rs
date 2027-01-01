@@ -22,8 +22,10 @@ pub fn function_signature(
     source: &str,
     inferred_return: Option<&str>,
     inject_lines: &[String],
+    throws_lines: &[String],
 ) -> String {
-    let inject = declaration_annotation_prefix(&decl.annotations, source, inject_lines);
+    let inject =
+        declaration_annotation_prefix(&decl.annotations, source, inject_lines, throws_lines);
     let type_params = type_params_text(&decl.type_params, source);
     let params = params_text(&decl.params, source);
     let ret = return_text(
@@ -69,7 +71,7 @@ pub fn class_signature(decl: &ClassDeclaration, source: &str) -> String {
         })
         .cloned()
         .collect();
-    let mut text = declaration_annotation_prefix(&annotations, source, &[]);
+    let mut text = declaration_annotation_prefix(&annotations, source, &[], &[]);
     if decl.is_abstract {
         text.push_str("abstract ");
     }
@@ -101,8 +103,9 @@ pub fn constructor_signature(
     params: &[Parameter],
     source: &str,
     inject_lines: &[String],
+    throws_lines: &[String],
 ) -> String {
-    let inject = declaration_annotation_prefix(annotations, source, inject_lines);
+    let inject = declaration_annotation_prefix(annotations, source, inject_lines, throws_lines);
     format!(
         "{inject}(constructor) {owner}.constructor{}{}",
         type_params_text(type_params, source),

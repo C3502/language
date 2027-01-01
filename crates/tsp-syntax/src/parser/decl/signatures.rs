@@ -53,6 +53,9 @@ impl Parser<'_> {
     }
 
     fn try_parse_annotation_type_argument(&mut self) -> Option<crate::ast::TypeNode> {
+        if self.at_keyword(Keyword::Never) {
+            return Some(self.parse_type());
+        }
         if !self.at_identifier() {
             return None;
         }

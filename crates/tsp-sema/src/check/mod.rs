@@ -146,6 +146,22 @@ pub struct TypeCheckResult {
     pub resolved_calls: HashMap<ModuleNodeId, ResolvedCall>,
     /// Synchronous error union produced by each call expression.
     pub call_throws: HashMap<ModuleNodeId, TypeId>,
+    /// Type of the callee expression for each call expression. Throws
+    /// inference uses this to re-evaluate callable-value calls after inferred
+    /// contracts grow.
+    pub(crate) call_callee_types: HashMap<ModuleNodeId, TypeId>,
+    /// Type-parameter substitutions selected for each call expression.
+    ///
+    /// The throws-inference pass re-evaluates call errors after inferred
+    /// contracts grow, without re-running overload resolution.
+    pub(crate) call_substitutions: HashMap<ModuleNodeId, HashMap<SymbolId, TypeId>>,
+    /// Contextual `@Throws` contract of arrow functions and trailing closures,
+    /// keyed by their source span. A missing entry means the body contract is
+    /// inferred rather than constrained by an expected callable type.
+    pub(crate) closure_context_throws: HashMap<Span, TypeId>,
+    /// Callable type produced for each trailing closure, keyed by block span.
+    /// Throws inference updates this entry together with expression types.
+    pub(crate) closure_types: HashMap<Span, TypeId>,
     /// Parameter-to-argument slots selected for each successful call. Effect
     /// analysis uses these mappings to instantiate parameter-level `@Throws`
     /// and `@Inject` polymorphism without re-running overload resolution.

@@ -25,6 +25,15 @@ impl<'a> TypeChecker<'a> {
         let expected_return = expected_callable
             .as_ref()
             .map(|callable| callable.return_type);
+        if let Some(expected_throws) = expected_callable
+            .as_ref()
+            .map(|callable| callable.throws)
+            .filter(|throws| *throws != TypeId::ERROR)
+        {
+            self.result
+                .closure_context_throws
+                .insert(block.span, expected_throws);
+        }
         let body_expected =
             expected_return.filter(|ty| *ty != TypeId::UNKNOWN && *ty != TypeId::ERROR);
 
@@ -107,7 +116,9 @@ impl<'a> TypeChecker<'a> {
             throws_params: Vec::new(),
             inject_params: Vec::new(),
         };
-        self.arena_mut().intern(Type::Callable(callable))
+        let ty = self.arena_mut().intern(Type::Callable(callable));
+        self.result.closure_types.insert(block.span, ty);
+        ty
     }
 
     // ------------------------------------------------------------------

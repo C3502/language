@@ -110,6 +110,7 @@ fn effect_operation_throws_flow_to_handle_calls() {
 import { Error, Inject, Throws } from "std";
 class NetworkError extends Error {}
 effect Http { @Throws(NetworkError) get(url: String): String }
+@Throws(never)
 function loadUser(): String {
   @Inject const h: Http
   return h.get("/user")
@@ -955,4 +956,154 @@ async function run(): Boolean {{
 "#
     ));
     assert!(has_code(&escaped, "E3087"), "{}", render(&escaped));
+}
+
+#[test]
+fn handler_reuse_subtracts_declared_effect_from_callback_requirements() {
+    let model = clean(
+        r#"
+import { Inject } from "std";
+effect AskConfirm { confirm(prompt: String): Boolean }
+effect State<T> { get(): T; put(value: T): void }
+function withAutoConfirm<T>(fn: @Inject(AskConfirm) () => T): T {
+  return try {
+    fn()
+  } catch (AskConfirm.confirm(_), ctx) {
+    ctx.resume(true)
+  }
+}
+function run(): String {
+  @Inject const ui: AskConfirm
+  @Inject const state: State<Int>
+  ui.confirm("ok?")
+  return `${state.get()}`
+}
+function caught(): String {
+  const out = try {
+    withAutoConfirm(() => run())
+  } catch (State<Int>.get(), ctx) {
+    ctx.resume(42)
+  }
+  return out
+}
+function uncaught(): String {
+  return withAutoConfirm(() => run())
+}
+"#,
+    );
+    assert!(
+        requirement_names(&model, "withAutoConfirm").is_empty(),
+        "{:?}",
+        requirement_names(&model, "withAutoConfirm")
+    );
+    assert!(
+        requirement_names(&model, "caught").is_empty(),
+        "`AskConfirm` is subtracted by the parameter contract and `State.get` is caught: {:?}",
+        requirement_names(&model, "caught")
+    );
+    assert_eq!(
+        requirement_names(&model, "uncaught"),
+        vec!["State<Int>.get".to_string()],
+        "only the unhandled remainder escapes to the caller"
+    );
+}
+
+#[test]
+fn handler_reuse_subtracts_declared_capability_from_callback_requirements() {
+    let model = clean(
+        r#"
+import { Inject, Provide } from "std";
+interface Clock { now(): Int; }
+interface Logger { log(): String; }
+class C implements Clock { now(): Int { return 2; } }
+function withClock<T>(fn: @Inject(Clock) () => T): T {
+  @Provide const clock: Clock = new C();
+  return fn();
+}
+function work(): String {
+  @Inject const clock: Clock
+  @Inject const logger: Logger
+  return `${clock.now()}${logger.log()}`
+}
+function outer(): String {
+  return withClock(() => work())
+}
+"#,
+    );
+    assert_eq!(
+        requirement_names(&model, "outer"),
+        vec!["Logger".to_string()],
+        "Clock is satisfied by the handler, only Logger remains"
+    );
+}
+
+#[test]
+fn handler_reuse_subtracts_auto_inferred_inject_param_contract() {
+    let model = clean(
+        r#"
+import { Inject, Provide } from "std";
+interface Clock { now(): Int; }
+interface Logger { log(): String; }
+class C implements Clock { now(): Int { return 2; } }
+function withClock<T>(fn: @Inject(Clock) () => T): T {
+  @Provide const clock: Clock = new C();
+  return fn();
+}
+function work(): String {
+  @Inject const clock: Clock
+  @Inject const logger: Logger
+  return `${clock.now()}${logger.log()}`
+}
+function outer(): String {
+  return withClock(() => work())
+}
+"#,
+    );
+    // `withClock` never mentions `@Inject(fn)`; the fixed-point inference in
+    // `check/param_effects.rs` adds the callback parameter index, and the
+    // effects pass must observe the same contract for subtraction.
+    assert_eq!(
+        requirement_names(&model, "outer"),
+        vec!["Logger".to_string()],
+        "Clock is satisfied by the auto-inferred handler parameter"
+    );
+}
+
+#[test]
+fn handler_reuse_effect_subtraction_respects_generic_ancestry() {
+    // `Base<Int>` is a parent of `Sub`, but `Base<String>` is a different
+    // instantiation and must not cover `Sub`'s inherited `Base<Int>.read`.
+    let model = model(
+        r#"
+import { Inject } from "std";
+interface Boxed<T> { readonly value: T }
+effect Base<T> { read(): T }
+effect Sub extends Base<Int> { only(): Int }
+function withWrong(fn: @Inject(Base<String>) () => Int): Int {
+  return fn()
+}
+function withRight(fn: @Inject(Base<Int>) () => Int): Int {
+  return fn()
+}
+function work(): Int {
+  @Inject const sub: Sub
+  return sub.read()
+}
+function wrong(): Int {
+  return withWrong(() => work())
+}
+function right(): Int {
+  return withRight(() => work())
+}
+"#,
+    );
+    assert!(
+        requirement_names(&model, "right").is_empty(),
+        "`Base<Int>` in the parameter contract covers the inherited `read` operation: {:?}",
+        requirement_names(&model, "right")
+    );
+    assert!(
+        requirement_names(&model, "wrong").contains(&"Sub.read".to_string()),
+        "`Base<String>` must not cover the inherited `Base<Int>.read` operation"
+    );
 }

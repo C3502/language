@@ -242,6 +242,11 @@ impl<'a> TypeChecker<'a> {
                     .insert((self.module, expr.id), throws);
             }
             self.record_call(expr, candidate.kind.clone().into_resolved());
+            let mut call_subst = candidate.owner_subst.clone();
+            call_subst.extend(subst.iter().map(|(symbol, ty)| (*symbol, *ty)));
+            self.result
+                .call_substitutions
+                .insert((self.module, expr.id), call_subst);
             if let super::CallKind::Method(key) = &candidate.kind {
                 self.result
                     .resolved_methods

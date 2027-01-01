@@ -122,6 +122,11 @@ struct Candidate {
     params: Vec<ParamSpec>,
     return_type: TypeId,
     throws: TypeId,
+    /// Receiver-level generic substitution applied when this candidate's
+    /// declaration was lowered. The throws-inference pass re-reads raw
+    /// registry signatures after bodies are inferred, so it needs this map to
+    /// recover concrete method contracts such as `CatchContext<..., never>`.
+    owner_subst: HashMap<SymbolId, TypeId>,
     throws_params: Vec<usize>,
     inject_params: Vec<usize>,
     return_template: Option<ReturnTemplate>,
@@ -438,6 +443,15 @@ impl<'a> TypeChecker<'a> {
         // this marker before the result is consumed by IR lowering.
         self.record_call(expr, ResolvedCall::CallableValue);
         let resolution = self.resolve_callee(callee, is_new, is_optional);
+        let callee_ty = self
+            .result
+            .expr_types
+            .get(&(self.module, callee.id))
+            .copied()
+            .unwrap_or(TypeId::UNKNOWN);
+        self.result
+            .call_callee_types
+            .insert((self.module, expr.id), callee_ty);
         let CalleeResolution {
             lookup,
             optional_result,

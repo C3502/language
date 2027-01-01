@@ -21,8 +21,18 @@ impl<'a> TypeChecker<'a> {
                 callable.params.clone(),
                 callable.return_type,
                 callable.is_async,
+                callable.throws,
             )
         });
+        if let Some((_, _, _, expected_throws)) = &expected_signature {
+            // `error` is the wildcard produced for `@Throws(fn)` callback
+            // parameters; it must not narrow the closure's inferred set.
+            if *expected_throws != TypeId::ERROR {
+                self.result
+                    .closure_context_throws
+                    .insert(arrow.span, *expected_throws);
+            }
+        }
 
         let saved_trailing = self.in_trailing_closure;
         self.in_trailing_closure = false;
@@ -65,7 +75,7 @@ impl<'a> TypeChecker<'a> {
             .map(|(index, param)| {
                 let expected = expected_signature
                     .as_ref()
-                    .and_then(|(params, _, _)| params.get(index));
+                    .and_then(|(params, _, _, _)| params.get(index));
                 match param {
                     ArrowParam::Simple(_) => expected.map(|param| param.ty),
                     ArrowParam::Full(param) => param
@@ -86,7 +96,7 @@ impl<'a> TypeChecker<'a> {
         for (index, (param, base)) in params.iter().zip(bases).enumerate() {
             let expected_param = expected_signature
                 .as_ref()
-                .and_then(|(params, _, _)| params.get(index))
+                .and_then(|(params, _, _, _)| params.get(index))
                 .cloned();
             match param {
                 ArrowParam::Simple(ident) => {
@@ -137,7 +147,7 @@ impl<'a> TypeChecker<'a> {
             .return_type
             .as_ref()
             .map(|ty| self.lower_type_in(ty, &env));
-        let expected_return = expected_signature.as_ref().map(|(_, ret, _)| *ret);
+        let expected_return = expected_signature.as_ref().map(|(_, ret, _, _)| *ret);
         let (body_expected, declared_return) = match (arrow.is_async, annotation_return) {
             (false, Some(annotation)) => (annotation, annotation),
             (false, None) => (
@@ -277,7 +287,9 @@ impl<'a> TypeChecker<'a> {
             throws_params: Vec::new(),
             inject_params: Vec::new(),
         };
-        self.arena_mut().intern(Type::Callable(callable))
+        let ty = self.arena_mut().intern(Type::Callable(callable));
+        self.result.closure_types.insert(arrow.span, ty);
+        ty
     }
 
     pub(crate) fn accepts_no_return(&self, ty: TypeId) -> bool {
@@ -374,7 +386,7 @@ impl<'a> TypeChecker<'a> {
             .iter()
             .filter_map(|param| self.world.span_symbols.get(&param.name.span).copied())
             .collect();
-        self.arena_mut().intern(Type::Callable(CallableType {
+        let ty = self.arena_mut().intern(Type::Callable(CallableType {
             is_constructor: false,
             is_async: generator.is_async,
             type_params,
@@ -384,7 +396,9 @@ impl<'a> TypeChecker<'a> {
             injects: Vec::new(),
             throws_params: Vec::new(),
             inject_params: Vec::new(),
-        }))
+        }));
+        self.result.closure_types.insert(generator.span, ty);
+        ty
     }
 
     pub(super) fn spread_element_types(&mut self, ty: TypeId, span: Span) -> Vec<TypeId> {

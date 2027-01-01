@@ -1,5 +1,7 @@
 //! Callee resolution for identifiers, members, constructors, and `super`.
 
+use std::collections::HashMap;
+
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{ClassDeclaration, Expr, ExprKind, Ident};
 
@@ -250,6 +252,7 @@ impl<'a> TypeChecker<'a> {
                                 params,
                                 return_type,
                                 throws: TypeId::NEVER,
+                                owner_subst: HashMap::new(),
                                 throws_params: Vec::new(),
                                 inject_params: Vec::new(),
                                 return_template: None,

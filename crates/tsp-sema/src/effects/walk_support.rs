@@ -41,6 +41,7 @@ impl Analyzer<'_> {
     /// forwarded by `owner`'s `@Inject(fn)` contract.
     pub(super) fn is_owner_inject_param(
         &self,
+        module: crate::ModuleId,
         owner: Option<&super::EffectNode>,
         expr: &Expr,
     ) -> bool {
@@ -57,8 +58,9 @@ impl Analyzer<'_> {
                 ExprKind::Ident(ident) => {
                     return self
                         .analysis
-                        .span_refs
-                        .get(&ident.span)
+                        .value_refs
+                        .get(&(module, expr.id))
+                        .or_else(|| self.analysis.span_refs.get(&ident.span))
                         .is_some_and(|symbol| symbols.contains(symbol));
                 }
                 _ => return false,
@@ -324,6 +326,58 @@ impl Analyzer<'_> {
         params.sort_unstable();
         params.dedup();
         params
+    }
+
+    /// Requirements declared by the parameter type at `param_index` of the
+    /// selected callee (`@Inject(...)` on a callback parameter's function
+    /// type). Call-site forwardng subtracts these from the supplied callback's
+    /// own requirements: `injects(arg) \ injects(param_type)`.
+    pub(super) fn call_param_injects(
+        &self,
+        callee_ty: TypeId,
+        resolved: Option<&ResolvedCall>,
+        overload: Option<usize>,
+        param_index: usize,
+    ) -> Vec<CapabilityKey> {
+        let param_ty = match resolved {
+            Some(ResolvedCall::Function { symbol, .. }) => {
+                self.binding_type(*symbol).and_then(|ty| {
+                    selected_callable_param_type(self.arena(), ty, overload, param_index)
+                })
+            }
+            Some(ResolvedCall::Method { owner, name, .. }) => self
+                .world
+                .registry
+                .member(*owner, name)
+                .and_then(|member| overload.and_then(|index| member.overloads.get(index)))
+                .and_then(|signature| {
+                    selected_callable_param_type(self.arena(), signature.ty, None, param_index)
+                }),
+            Some(ResolvedCall::Constructor {
+                class_symbol,
+                overload_index,
+            }) => self
+                .world
+                .registry
+                .class(*class_symbol)
+                .and_then(|class| class.constructors.get(*overload_index))
+                .and_then(|constructor| constructor.params.get(param_index))
+                .map(|param| param.ty),
+            Some(ResolvedCall::ConstructValue { targets }) => {
+                targets.iter().find_map(|(class, index)| {
+                    self.world
+                        .registry
+                        .class(*class)
+                        .and_then(|class| class.constructors.get(*index))
+                        .and_then(|constructor| constructor.params.get(param_index))
+                        .map(|param| param.ty)
+                })
+            }
+            _ => selected_callable_param_type(self.arena(), callee_ty, overload, param_index),
+        };
+        param_ty
+            .map(|ty| callable_injects_in(self.arena(), ty, None))
+            .unwrap_or_default()
     }
 
     pub(super) fn check_scoped_return(
@@ -615,6 +669,30 @@ impl Analyzer<'_> {
             }
             _ => {}
         }
+    }
+}
+
+/// Selects the parameter type at `param_index` from a callable, overload set,
+/// or callable union/intersection.
+fn selected_callable_param_type(
+    arena: &crate::ty::TypeArena,
+    ty: TypeId,
+    overload: Option<usize>,
+    param_index: usize,
+) -> Option<TypeId> {
+    match arena.get(ty) {
+        Type::Callable(callable) => callable.params.get(param_index).map(|param| param.ty),
+        Type::OverloadSet(signatures) => {
+            let signature = overload
+                .and_then(|index| signatures.get(index))
+                .or_else(|| signatures.first())
+                .copied()?;
+            selected_callable_param_type(arena, signature, None, param_index)
+        }
+        Type::Union(items) | Type::Intersection(items) => items
+            .iter()
+            .find_map(|item| selected_callable_param_type(arena, *item, overload, param_index)),
+        _ => None,
     }
 }
 

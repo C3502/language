@@ -65,16 +65,29 @@ pub fn property_signature(
     text
 }
 
+/// Extra display context for a class member signature.
+pub struct ClassMemberDisplay<'a> {
+    pub is_readonly: bool,
+    pub fallback_type: Option<&'a str>,
+    pub inferred_return: Option<&'a str>,
+    pub inject_lines: &'a [String],
+    pub throws_lines: &'a [String],
+}
+
 /// Formats a class member declaration.
 pub fn class_member_signature(
     owner: &str,
     member: &ClassMember,
     source: &str,
-    is_readonly: bool,
-    fallback_type: Option<&str>,
-    inferred_return: Option<&str>,
-    inject_lines: &[String],
+    display: &ClassMemberDisplay<'_>,
 ) -> Option<String> {
+    let ClassMemberDisplay {
+        is_readonly,
+        fallback_type,
+        inferred_return,
+        inject_lines,
+        throws_lines,
+    } = *display;
     let annotations: &[Annotation] = match member {
         ClassMember::Field { annotations, .. }
         | ClassMember::Method { annotations, .. }
@@ -83,7 +96,7 @@ pub fn class_member_signature(
         | ClassMember::Constructor { annotations, .. } => annotations,
         ClassMember::StaticBlock { .. } => &[],
     };
-    let inject = declaration_annotation_prefix(annotations, source, inject_lines);
+    let inject = declaration_annotation_prefix(annotations, source, inject_lines, throws_lines);
     let signature = match member {
         ClassMember::Field {
             name,
@@ -173,6 +186,7 @@ pub fn interface_member_signature(
     source: &str,
     is_readonly: bool,
     inject_lines: &[String],
+    throws_lines: &[String],
 ) -> Option<String> {
     let annotations: &[Annotation] = match member {
         InterfaceMember::Field { annotations, .. }
@@ -182,7 +196,7 @@ pub fn interface_member_signature(
         | InterfaceMember::CallSignature { annotations, .. }
         | InterfaceMember::ConstructSignature { annotations, .. } => annotations,
     };
-    let inject = declaration_annotation_prefix(annotations, source, inject_lines);
+    let inject = declaration_annotation_prefix(annotations, source, inject_lines, throws_lines);
     let signature = match member {
         InterfaceMember::Field {
             name,
@@ -249,7 +263,7 @@ pub fn effect_operation_signature(
     operation: &EffectOperation,
     source: &str,
 ) -> String {
-    let inject = declaration_annotation_prefix(&operation.annotations, source, &[]);
+    let inject = declaration_annotation_prefix(&operation.annotations, source, &[], &[]);
     let signature = method_signature(
         owner,
         &operation.name.name,

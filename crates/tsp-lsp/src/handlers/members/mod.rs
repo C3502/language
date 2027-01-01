@@ -75,11 +75,39 @@ fn member_completion_detail(
             return method_completion_detail(model, cache, item)
                 .unwrap_or_else(|| model.display_type(item.ty));
         }
+        if member_uses_declaration_signature(model, cache, item.symbol) {
+            return target.signature.clone();
+        }
         if item.ty != TypeId::UNKNOWN {
             return model.display_type(item.ty);
         }
     }
     target.signature.clone()
+}
+
+fn member_uses_declaration_signature(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    symbol: SymbolId,
+) -> bool {
+    let info = model.symbols().symbol(symbol);
+    let module = model.modules().module(info.module);
+    let index = cache.get(module.source_id, &module.ast);
+    index.decl_by_span(info.decl_span).is_some_and(|entry| {
+        matches!(
+            entry.kind,
+            DeclKind::ClassMember {
+                member: tsp_syntax::ast::ClassMember::Getter { .. }
+                    | tsp_syntax::ast::ClassMember::Setter { .. }
+                    | tsp_syntax::ast::ClassMember::Constructor { .. },
+                ..
+            } | DeclKind::InterfaceMember {
+                member: tsp_syntax::ast::InterfaceMember::Getter { .. }
+                    | tsp_syntax::ast::InterfaceMember::Setter { .. },
+                ..
+            }
+        )
+    })
 }
 
 fn method_completion_detail(

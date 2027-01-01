@@ -135,12 +135,39 @@ impl Analyzer<'_> {
         span: Span,
         closure: bool,
     ) {
+        self.add_edge_subtracted(
+            owner,
+            target,
+            BTreeSet::new(),
+            env,
+            module,
+            node,
+            span,
+            closure,
+        );
+    }
+
+    /// Adds an edge whose forwarded requirements subtract `subtracted`
+    /// (`injects(arg) \ injects(param_type)`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_edge_subtracted(
+        &mut self,
+        owner: &EffectNode,
+        target: EffectNode,
+        subtracted: BTreeSet<CapabilityKey>,
+        env: &LexicalEnv,
+        module: ModuleId,
+        node: NodeId,
+        span: Span,
+        closure: bool,
+    ) {
         let suppressed: BTreeSet<CapabilityKey> =
             self.handled_effects.iter().flatten().cloned().collect();
         self.edges.push(Edge {
             owner: owner.clone(),
             target,
             suppressed,
+            subtracted,
             offers: env.offers.clone(),
             module,
             node,
@@ -159,6 +186,9 @@ impl Analyzer<'_> {
                     .collect();
                 for key in targets {
                     if edge.suppressed.contains(&key) {
+                        continue;
+                    }
+                    if self.key_subtracted(&key, &edge.subtracted) {
                         continue;
                     }
                     if let Some(offer) = edge.offers.get(&key) {

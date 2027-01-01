@@ -8355,3 +8355,100 @@ Console.info(run().toString())
         "got 1\nhandler g1\ngot 99\ngen-finally\ngot 2\n102\n"
     );
 }
+
+#[test]
+fn effect_reusable_handler_auto_confirm_subtraction_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect AskConfirm {
+  confirm(prompt: String): Boolean
+}
+
+effect State<T> {
+  get(): T
+  put(value: T): void
+}
+
+function withAutoConfirm<T>(fn: @Inject(AskConfirm) () => T): T {
+  return try {
+    fn()
+  } catch (AskConfirm.confirm(_), ctx) {
+    ctx.resume(true)
+  }
+}
+
+function run(): String {
+  @Inject const ui: AskConfirm
+  @Inject const state: State<Int>
+  ui.confirm("ok?")
+  return `${state.get()}`
+}
+
+function outer(): String {
+  return try {
+    withAutoConfirm(() => run())
+  } catch (State<Int>.get(), ctx) {
+    ctx.resume(42)
+  }
+}
+
+function nested(): String {
+  return try {
+    withAutoConfirm(() => withAutoConfirm(() => run()))
+  } catch (State<Int>.get(), ctx) {
+    ctx.resume(7)
+  }
+}
+
+Console.info(outer())
+Console.info(nested())
+"##,
+        "effect-reusable-handler-auto-confirm",
+    );
+    assert_eq!(stdout, "42\n7\n");
+}
+
+#[test]
+fn effect_reusable_handler_auto_clock_capability_subtraction_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject, Provide } from "std"
+
+interface Clock { now(): Int }
+interface Logger { log(message: String): void }
+
+class FixedClock implements Clock {
+  now(): Int { return 5 }
+}
+
+class ConsoleLogger implements Logger {
+  log(message: String): void { Console.info(message) }
+}
+
+function withClock<T>(fn: @Inject(Clock) () => T): T {
+  @Provide const clock: Clock = new FixedClock()
+  return fn()
+}
+
+function work(): String {
+  @Inject const clock: Clock
+  @Inject const logger: Logger
+  logger.log("work")
+  return `${clock.now()}`
+}
+
+function main(): String {
+  return withClock(() => work())
+}
+
+@Provide const logger: Logger = new ConsoleLogger()
+Console.info(main())
+"##,
+        "effect-reusable-handler-clock",
+    );
+    assert_eq!(stdout, "work\n5\n");
+}

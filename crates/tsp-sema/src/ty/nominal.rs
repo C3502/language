@@ -346,6 +346,60 @@ impl NominalRegistry {
         true
     }
 
+    /// Replaces the inferred synchronous `throws` set of one constructor.
+    pub(crate) fn replace_constructor_throws(
+        &mut self,
+        symbol: SymbolId,
+        overload_index: usize,
+        throws: TypeId,
+    ) -> bool {
+        let Some(constructor) = self
+            .classes
+            .get_mut(&symbol)
+            .and_then(|info| info.constructors.get_mut(overload_index))
+        else {
+            return false;
+        };
+        if constructor.throws == throws {
+            return false;
+        }
+        constructor.throws = throws;
+        true
+    }
+
+    /// Replaces the inferred synchronous `throws` set of one getter or
+    /// setter accessor.
+    pub(crate) fn replace_accessor_throws(
+        &mut self,
+        symbol: SymbolId,
+        name: &str,
+        is_getter: bool,
+        throws: TypeId,
+    ) -> bool {
+        let member = self
+            .classes
+            .get_mut(&symbol)
+            .and_then(|info| info.members.get_mut(name))
+            .or_else(|| {
+                self.interfaces
+                    .get_mut(&symbol)
+                    .and_then(|info| info.members.get_mut(name))
+            });
+        let Some(member) = member else {
+            return false;
+        };
+        let slot = if is_getter {
+            &mut member.read_throws
+        } else {
+            &mut member.write_throws
+        };
+        if *slot == throws {
+            return false;
+        }
+        *slot = throws;
+        true
+    }
+
     fn params_mut(&mut self, symbol: SymbolId) -> Option<&mut Vec<TypeParamInfo>> {
         if let Some(info) = self.classes.get_mut(&symbol) {
             return Some(&mut info.type_params);

@@ -409,12 +409,20 @@ impl Analyzer<'_> {
             // Calling a forwarded `@Inject(fn)` parameter consumes a callback
             // supplied by our caller. Its concrete capability requirements are
             // checked at the instantiation site outside this body.
-            if !self.is_owner_inject_param(Some(owner), callee) {
-                for capability in callable_injects_in(self.arena(), callee_ty, overload) {
-                    self.add_requirement(
-                        owner, capability, env, module, expr.id, expr.span, closure, true,
-                    );
+            let forwarded_inject_param = self.is_owner_inject_param(module, Some(owner), callee);
+            for capability in callable_injects_in(self.arena(), callee_ty, overload) {
+                // Invoking a forwarded `@Inject(fn)` callback consumes a
+                // callback supplied by our caller. It does not add the
+                // callback's contract to our own requirements, but a provider
+                // supplied by this lexical scope (for example the local
+                // `@Provide` in `withClock`) must still be recorded so the
+                // callback can be invoked with the handler's capability bag.
+                if forwarded_inject_param && !env.offers.contains_key(&capability) {
+                    continue;
                 }
+                self.add_requirement(
+                    owner, capability, env, module, expr.id, expr.span, closure, true,
+                );
             }
         }
 
@@ -459,6 +467,19 @@ impl Analyzer<'_> {
                     if !inject_params.contains(&slot.param_index) {
                         continue;
                     }
+                    // Requirements declared by the parameter's own callable
+                    // type (`@Inject(Eff)` on the parameter type) are handled
+                    // by the callee; only the difference is forwarded to the
+                    // caller: `injects(arg) \ injects(param_type)`.
+                    let handled: std::collections::BTreeSet<_> = self
+                        .call_param_injects(
+                            callee_ty,
+                            resolved.as_ref(),
+                            overload,
+                            slot.param_index,
+                        )
+                        .into_iter()
+                        .collect();
                     match slot.argument {
                         CallArgument::Expr(node) => {
                             if let Some(argument) = args.iter().find(|arg| arg.expr.id == node) {
@@ -466,7 +487,7 @@ impl Analyzer<'_> {
                                 // `@Inject(g)` slot preserves the caller-supplied
                                 // capability rather than making it a requirement
                                 // of this body.
-                                if self.is_owner_inject_param(owner, &argument.expr) {
+                                if self.is_owner_inject_param(module, owner, &argument.expr) {
                                     continue;
                                 }
                                 self.propagate_callback_requirement(
@@ -477,15 +498,17 @@ impl Analyzer<'_> {
                                     closure,
                                     expr.id,
                                     expr.span,
+                                    &handled,
                                 );
                             }
                         }
                         CallArgument::TrailingClosure(span) => {
                             if let (Some(owner), Some(body)) = (owner, trailing_closure) {
                                 if body.span == span {
-                                    self.add_edge(
+                                    self.add_edge_subtracted(
                                         owner,
                                         EffectNode::Span(body.span),
+                                        handled.clone(),
                                         env,
                                         module,
                                         expr.id,
@@ -512,6 +535,7 @@ impl Analyzer<'_> {
         closure: bool,
         call_node: tsp_syntax::ast::NodeId,
         call_span: tsp_diagnostics::Span,
+        handled: &std::collections::BTreeSet<crate::ty::CapabilityKey>,
     ) {
         let Some(owner) = owner else {
             return;
@@ -520,9 +544,10 @@ impl Analyzer<'_> {
             callback.kind,
             ExprKind::ArrowFunction(_) | ExprKind::GeneratorFunction(_)
         ) {
-            self.add_edge(
+            self.add_edge_subtracted(
                 owner,
                 EffectNode::Span(callback.span),
+                handled.clone(),
                 env,
                 module,
                 call_node,
@@ -537,6 +562,9 @@ impl Analyzer<'_> {
             .copied()
             .unwrap_or(TypeId::UNKNOWN);
         for capability in callable_injects_in(self.arena(), ty, None) {
+            if self.key_subtracted(&capability, handled) {
+                continue;
+            }
             self.add_requirement(
                 owner, capability, env, module, call_node, call_span, closure, true,
             );

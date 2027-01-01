@@ -78,7 +78,11 @@ impl FunctionFlow<'_, '_> {
                 None
             }
         } else {
-            Some(self.symbol_throws(symbol))
+            Some(
+                self.context
+                    .body_throw_contract(function.span)
+                    .unwrap_or_else(|| self.symbol_throws(symbol)),
+            )
         };
         let name = function
             .name
@@ -107,7 +111,20 @@ impl FunctionFlow<'_, '_> {
             .name
             .as_ref()
             .and_then(|name| self.context.symbol_at_span(name.span));
-        for member in &class.members {
+        for (member_index, member) in class.members.iter().enumerate() {
+            let method_index = match member {
+                ClassMember::Method { name, .. } => class.members[..member_index]
+                    .iter()
+                    .filter(|earlier| {
+                        matches!(earlier, ClassMember::Method { name: prior, .. } if prior.name == name.name)
+                    })
+                    .count(),
+                _ => 0,
+            };
+            let constructor_index = class.members[..member_index]
+                .iter()
+                .filter(|earlier| matches!(earlier, ClassMember::Constructor { .. }))
+                .count();
             match member {
                 ClassMember::Field {
                     default: Some(default),
@@ -118,7 +135,7 @@ impl FunctionFlow<'_, '_> {
                         TypeId::NEVER
                     } else {
                         owner
-                            .map(|owner| self.constructor_throws(owner))
+                            .map(|owner| self.constructor_field_throws(owner))
                             .unwrap_or(TypeId::NEVER)
                     };
                     self.analyze_child(
@@ -148,11 +165,13 @@ impl FunctionFlow<'_, '_> {
                     let declared_error = if *is_async {
                         self.method_declared_error(owner, &name.name, return_type.is_some())
                     } else {
-                        Some(
+                        Some(self.context.body_throw_contract(*span).unwrap_or_else(|| {
                             owner
-                                .map(|owner| self.member_throws(owner, &name.name))
-                                .unwrap_or(TypeId::NEVER),
-                        )
+                                .map(|owner| {
+                                    self.member_overload_throws(owner, &name.name, method_index)
+                                })
+                                .unwrap_or(TypeId::NEVER)
+                        }))
                     };
                     let has_parameter_throws = self.member_has_parameter_throws(owner, &name.name);
                     self.analyze_child(
@@ -178,9 +197,11 @@ impl FunctionFlow<'_, '_> {
                             is_async: false,
                             symbol: None,
                             declared_error: Some(
-                                owner
-                                    .map(|owner| self.member_throws(owner, &name.name))
-                                    .unwrap_or(TypeId::NEVER),
+                                self.context.body_throw_contract(*span).unwrap_or_else(|| {
+                                    owner
+                                        .map(|owner| self.member_throws(owner, &name.name))
+                                        .unwrap_or(TypeId::NEVER)
+                                }),
                             ),
                             has_parameter_throws: false,
                             span: *span,
@@ -200,9 +221,11 @@ impl FunctionFlow<'_, '_> {
                             is_async: false,
                             symbol: None,
                             declared_error: Some(
-                                owner
-                                    .map(|owner| self.member_throws(owner, &name.name))
-                                    .unwrap_or(TypeId::NEVER),
+                                self.context.body_throw_contract(*span).unwrap_or_else(|| {
+                                    owner
+                                        .map(|owner| self.member_throws(owner, &name.name))
+                                        .unwrap_or(TypeId::NEVER)
+                                }),
                             ),
                             has_parameter_throws: false,
                             span: *span,
@@ -222,9 +245,16 @@ impl FunctionFlow<'_, '_> {
                             is_async: false,
                             symbol: None,
                             declared_error: Some(
-                                owner
-                                    .map(|owner| self.constructor_throws(owner))
-                                    .unwrap_or(TypeId::NEVER),
+                                self.context.body_throw_contract(*span).unwrap_or_else(|| {
+                                    owner
+                                        .and_then(|owner| {
+                                            self.constructor_overload_throws(
+                                                owner,
+                                                constructor_index,
+                                            )
+                                        })
+                                        .unwrap_or(TypeId::NEVER)
+                                }),
                             ),
                             has_parameter_throws,
                             span: *span,
@@ -253,7 +283,16 @@ impl FunctionFlow<'_, '_> {
 
     fn interface_declaration(&mut self, interface: &InterfaceDeclaration) {
         let owner = self.context.symbol_at_span(interface.name.span);
-        for member in &interface.members {
+        for (member_index, member) in interface.members.iter().enumerate() {
+            let method_index = match member {
+                InterfaceMember::Method { name, .. } => interface.members[..member_index]
+                    .iter()
+                    .filter(|earlier| {
+                        matches!(earlier, InterfaceMember::Method { name: prior, .. } if prior.name == name.name)
+                    })
+                    .count(),
+                _ => 0,
+            };
             match member {
                 InterfaceMember::Method {
                     name,
@@ -261,11 +300,14 @@ impl FunctionFlow<'_, '_> {
                     span,
                     ..
                 } => {
-                    let declared_error = Some(
-                        owner
-                            .map(|owner| self.member_throws(owner, &name.name))
-                            .unwrap_or(TypeId::NEVER),
-                    );
+                    let declared_error =
+                        Some(self.context.body_throw_contract(*span).unwrap_or_else(|| {
+                            owner
+                                .map(|owner| {
+                                    self.member_overload_throws(owner, &name.name, method_index)
+                                })
+                                .unwrap_or(TypeId::NEVER)
+                        }));
                     let has_parameter_throws = self.member_has_parameter_throws(owner, &name.name);
                     self.analyze_child(
                         FunctionSpec {
@@ -290,9 +332,11 @@ impl FunctionFlow<'_, '_> {
                             is_async: false,
                             symbol: None,
                             declared_error: Some(
-                                owner
-                                    .map(|owner| self.member_throws(owner, &name.name))
-                                    .unwrap_or(TypeId::NEVER),
+                                self.context.body_throw_contract(*span).unwrap_or_else(|| {
+                                    owner
+                                        .map(|owner| self.member_throws(owner, &name.name))
+                                        .unwrap_or(TypeId::NEVER)
+                                }),
                             ),
                             has_parameter_throws: false,
                             span: *span,
@@ -312,9 +356,11 @@ impl FunctionFlow<'_, '_> {
                             is_async: false,
                             symbol: None,
                             declared_error: Some(
-                                owner
-                                    .map(|owner| self.member_throws(owner, &name.name))
-                                    .unwrap_or(TypeId::NEVER),
+                                self.context.body_throw_contract(*span).unwrap_or_else(|| {
+                                    owner
+                                        .map(|owner| self.member_throws(owner, &name.name))
+                                        .unwrap_or(TypeId::NEVER)
+                                }),
                             ),
                             has_parameter_throws: false,
                             span: *span,
@@ -341,8 +387,12 @@ impl FunctionFlow<'_, '_> {
         } else {
             Some(
                 self.context
-                    .expr_type_id(arrow.span.source, id)
-                    .map(|ty| self.body_throws_from_type(ty))
+                    .closure_context_throws(arrow.span)
+                    .or_else(|| {
+                        self.context
+                            .expr_type_id(arrow.span.source, id)
+                            .map(|ty| self.body_throws_from_type(ty))
+                    })
                     .unwrap_or(TypeId::NEVER),
             )
         };
@@ -392,8 +442,12 @@ impl FunctionFlow<'_, '_> {
         } else {
             Some(
                 self.context
-                    .expr_type_id(generator.span.source, id)
-                    .map(|ty| self.body_throws_from_type(ty))
+                    .closure_context_throws(generator.span)
+                    .or_else(|| {
+                        self.context
+                            .expr_type_id(generator.span.source, id)
+                            .map(|ty| self.body_throws_from_type(ty))
+                    })
                     .unwrap_or(TypeId::NEVER),
             )
         };

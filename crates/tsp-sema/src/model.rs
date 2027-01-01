@@ -170,7 +170,7 @@ impl SemanticModel {
             mut checked,
         } = crate::check::check_analysis(analysis);
         ensure_declaration_types(&analysis, &mut world);
-        let flow = crate::flow::check_flow_mut(&analysis, &mut world, &checked);
+        let flow = crate::flow::check_flow_mut(&analysis, &mut world, &mut checked);
         let effects = crate::effects::check_effects_mut(&analysis, &mut world, &mut checked);
         let type_alias_displays = precompute_type_alias_display_types(&analysis, &mut world);
         Self {
@@ -412,6 +412,45 @@ impl SemanticModel {
         }
         lines.extend(self.inject_annotation_lines(keys));
         lines
+    }
+
+    /// Inferred `@Throws(...)` type for a body-bearing declaration that
+    /// omitted the annotation. Returns `None` when the declaration cannot
+    /// throw (`never`), when its error set is not concrete, or when the
+    /// declaration spelled out an explicit contract.
+    pub fn inferred_throws_type(&self, span: Span) -> Option<TypeId> {
+        let ty = *self.flow.inferred_throws.get(&span)?;
+        if matches!(ty, TypeId::NEVER | TypeId::ERROR | TypeId::UNKNOWN) {
+            return None;
+        }
+        Some(ty)
+    }
+
+    /// Canonical, deduplicated, deterministically sorted `@Throws(...)`
+    /// annotation line for a declaration that omitted the annotation.
+    ///
+    /// Shared by LSP hover/completion and the `.d.tsp` declaration generator
+    /// so both surface the same derived failure contract.
+    pub fn inferred_throws_annotation_lines(&self, span: Span) -> Vec<String> {
+        let Some(ty) = self.inferred_throws_type(span) else {
+            return Vec::new();
+        };
+        let mut displays: Vec<String> = match self.world.arena.get(ty) {
+            Type::Union(members) => members
+                .iter()
+                .filter(|member| {
+                    !matches!(**member, TypeId::NEVER | TypeId::ERROR | TypeId::UNKNOWN)
+                })
+                .map(|member| self.display_type(*member))
+                .collect(),
+            _ => vec![self.display_type(ty)],
+        };
+        displays.sort();
+        displays.dedup();
+        if displays.is_empty() {
+            return Vec::new();
+        }
+        vec![format!("@Throws({})", displays.join(", "))]
     }
 
     /// Name analysis output (references, scopes, module scopes).

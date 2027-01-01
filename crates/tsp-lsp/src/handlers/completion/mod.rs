@@ -379,7 +379,13 @@ fn lexical_completions(
                 "label": symbol.name,
                 "kind": completion_kind(symbol.kind),
             });
-            if let Some(ty) = model.type_of_symbol(symbol_id) {
+            if symbol.kind == SymbolKind::Function {
+                if let Some(target) =
+                    members::resolve_symbol_cached(model, &semantic.document.cache, symbol_id, None)
+                {
+                    item["detail"] = json!(target.signature);
+                }
+            } else if let Some(ty) = model.type_of_symbol(symbol_id) {
                 item["detail"] = json!(model.display_type(ty));
             }
             let tier = if model.modules().module(symbol.module).is_stdlib {

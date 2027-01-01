@@ -17,6 +17,7 @@
 mod disposal;
 mod match_check;
 mod promise_flow;
+mod throws;
 
 use std::collections::HashMap;
 
@@ -36,6 +37,9 @@ pub struct FlowCheckResult {
     pub diagnostics: DiagnosticBag,
     /// Unhandled rejection type left at each named function/method boundary.
     pub inferred_async_errors: HashMap<SymbolId, TypeId>,
+    /// Inferred `@Throws` type for body-bearing declarations that omitted the
+    /// annotation, keyed by declaration span.
+    pub inferred_throws: HashMap<Span, TypeId>,
 }
 
 impl FlowCheckResult {
@@ -68,13 +72,39 @@ pub fn check_flow(
 pub(crate) fn check_flow_mut(
     analysis: &NameAnalysis,
     world: &mut TypeWorld,
-    checked: &TypeCheckResult,
+    checked: &mut TypeCheckResult,
 ) -> FlowCheckResult {
+    let targets = throws::collect_targets(analysis, world, checked);
+    if targets.iter().any(|target| target.infer) {
+        for _ in 0..64 {
+            let mut throw_bodies: HashMap<Span, Vec<TypeId>> = HashMap::new();
+            for module in analysis.modules.iter() {
+                if module.is_declaration_file {
+                    continue;
+                }
+                let context = FlowContext::new(analysis, world, checked);
+                promise_flow::infer_module(&context, &module.ast, &mut throw_bodies);
+            }
+            let signatures = throws::apply_round(analysis, world, checked, &targets, &throw_bodies);
+            let calls = throws::refresh_call_throws(analysis, world, checked);
+            if !signatures && !calls {
+                break;
+            }
+        }
+        throws::refresh_call_throws(analysis, world, checked);
+    }
+    let inferred_throws = throws::inferred_throws(analysis, world, checked, &targets);
+    let inferred_spans: std::collections::HashSet<Span> = inferred_throws.keys().copied().collect();
+    let contract_diagnostics =
+        throws::check_contracts(analysis, world, checked, &targets, &inferred_spans);
     let raw = {
         let context = FlowContext::new(analysis, world, checked);
         run_checks(&context)
     };
-    finalize_mut(raw, &mut world.arena)
+    let mut result = finalize_mut(raw, &mut world.arena);
+    result.inferred_throws = inferred_throws;
+    result.diagnostics.extend(contract_diagnostics.into_vec());
+    result
 }
 
 /// Raw per-function rejection member lists before union interning.
@@ -98,6 +128,7 @@ fn run_checks(context: &FlowContext<'_>) -> RawFlow {
             &module.ast,
             &mut raw.diagnostics,
             &mut raw.pending_errors,
+            &mut HashMap::new(),
         );
         disposal::check_module(context, &module.ast, &mut raw.diagnostics);
     }
@@ -122,6 +153,7 @@ fn finalize_mut(raw: RawFlow, arena: &mut TypeArena) -> FlowCheckResult {
     FlowCheckResult {
         diagnostics: raw.diagnostics,
         inferred_async_errors,
+        inferred_throws: HashMap::new(),
     }
 }
 
@@ -143,6 +175,7 @@ fn finalize_readonly(raw: RawFlow, arena: &TypeArena) -> FlowCheckResult {
     FlowCheckResult {
         diagnostics: raw.diagnostics,
         inferred_async_errors,
+        inferred_throws: HashMap::new(),
     }
 }
 
@@ -153,6 +186,7 @@ pub(crate) struct FlowContext<'a> {
     pub(crate) checked: &'a TypeCheckResult,
     span_symbols: HashMap<Span, SymbolId>,
     module_by_source: HashMap<SourceId, ModuleId>,
+    throw_contracts: HashMap<Span, TypeId>,
 }
 
 impl<'a> FlowContext<'a> {
@@ -166,12 +200,14 @@ impl<'a> FlowContext<'a> {
             .iter()
             .map(|module| (module.source_id, module.id))
             .collect();
+        let throw_contracts = throws::body_contracts(analysis, world, checked);
         Self {
             analysis,
             world,
             checked,
             span_symbols,
             module_by_source,
+            throw_contracts,
         }
     }
 
@@ -200,6 +236,16 @@ impl<'a> FlowContext<'a> {
     }
 
     /// Returns the synchronous error union produced by a call expression.
+    /// Effective declaration contract of a synchronous body, when the body
+    /// belongs to a top-level function, method, constructor, or accessor.
+    pub(crate) fn body_throw_contract(&self, span: Span) -> Option<TypeId> {
+        self.throw_contracts.get(&span).copied()
+    }
+
+    pub(crate) fn closure_context_throws(&self, span: Span) -> Option<TypeId> {
+        self.checked.closure_context_throws.get(&span).copied()
+    }
+
     pub(crate) fn call_throws(&self, expr: &Expr) -> TypeId {
         self.expr_type_id(expr.span.source, expr.id)
             .and_then(|_| {

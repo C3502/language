@@ -14,13 +14,24 @@ use crate::render::{quote_string, render_import_specifier};
 /// the standard library. A file that aliases it would need a second import to
 /// bind the synthesized annotation name.
 pub(super) fn imports_inject(ast: &SourceFile) -> bool {
+    imports_unaliased_std_name(ast, "Inject")
+}
+
+/// Whether the source module already imports the unaliased `Throws` macro from
+/// the standard library. A file that aliases it would need a second import to
+/// bind the synthesized annotation name.
+pub(super) fn imports_throws(ast: &SourceFile) -> bool {
+    imports_unaliased_std_name(ast, "Throws")
+}
+
+fn imports_unaliased_std_name(ast: &SourceFile, name: &str) -> bool {
     ast.items.iter().any(|item| match item {
         ModuleItem::Import(import) => {
             tsp_syntax::decode_string_literal(&import.source) == "std"
                 && import.clause.as_ref().is_some_and(|clause| {
                     clause.named.as_ref().is_some_and(|named| {
                         named.iter().any(|specifier| {
-                            specifier.alias.is_none() && specifier.name.name == "Inject"
+                            specifier.alias.is_none() && specifier.name.name == name
                         })
                     })
                 })

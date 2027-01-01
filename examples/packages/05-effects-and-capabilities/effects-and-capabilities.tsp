@@ -177,6 +177,44 @@ export function effectDemo(): Int {
 }
 
 // ============================================================
+// 5.6 Handler 复用：injects(arg) \ injects(param_type) 效应减法
+// ============================================================
+
+export effect AskConfirm {
+  confirm(prompt: String): Boolean
+}
+
+export effect State<T> {
+  get(): T
+  put(value: T): void
+}
+
+// `withAutoConfirm` 自己处理 AskConfirm 需求，因此从回调参数的类型中减掉。
+function withAutoConfirm<T>(fn: @Inject(AskConfirm) () => T): T {
+  return try {
+    fn()
+  } catch (AskConfirm.confirm(_), ctx) {
+    ctx.resume(true)
+  }
+}
+
+function confirmAndRead(): Int {
+  @Inject const ui: AskConfirm
+  @Inject const state: State<Int>
+  ui.confirm("continue?")
+  return state.get()
+}
+
+// 调用点只透传 { AskConfirm, State<Int> } \ { AskConfirm } = { State<Int> }
+export function autoConfirmDemo(): Int {
+  return try {
+    withAutoConfirm(() => confirmAndRead())
+  } catch (State<Int>.get(), ctx) {
+    ctx.resume(42)
+  }
+}
+
+// ============================================================
 // 6. 全流程主入口：同步 try/catch + 并发 @Provide + await using
 // ============================================================
 
@@ -220,6 +258,9 @@ export async function main() {
 
   // (4) 代数效应：同步 ctx.resume、Array.map 的效应回调
   Console.info(`effect total: ${effectDemo()}`)
+
+  // (5) Handler 复用 + 效应减法
+  Console.info(`auto confirm: ${autoConfirmDemo()}`)
 
   Console.info("done")
 }

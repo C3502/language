@@ -189,6 +189,7 @@ fn constructor_hover(
             .sources()
             .try_get(semantic.raw_module.source_id)?
             .text();
+        let throws_lines = model.inferred_throws_annotation_lines(span);
         let signature = format::constructor_signature(
             owner.name(),
             annotations,
@@ -196,6 +197,7 @@ fn constructor_hover(
             params,
             source,
             &inject_lines,
+            &throws_lines,
         );
         let doc = jsdoc::extract(source, span.start);
         return Some((jsdoc::render_hover(&signature, doc.as_ref()), word));
@@ -255,6 +257,8 @@ fn constructor_hover(
         selected.unwrap_or((&[], &[], &[], None));
     let inject_lines =
         model.inject_annotation_lines(model.effects().class_requirements_of(*class_symbol));
+    let throws_lines =
+        model.inferred_throws_annotation_lines(constructor_span.unwrap_or(class.span));
     let signature = format::constructor_signature(
         owner_name,
         annotations,
@@ -262,6 +266,7 @@ fn constructor_hover(
         params,
         source,
         &inject_lines,
+        &throws_lines,
     );
     let doc = constructor_span.and_then(|span| jsdoc::extract(source, span.start));
     Some((jsdoc::render_hover(&signature, doc.as_ref()), word))

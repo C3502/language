@@ -63,14 +63,16 @@ import { Throws, Error } from "std";
 class ParseError extends Error {}
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
+@Throws(never)
 function unsafe(): Int { return parse(); }
 "#,
     );
     assert!(!codes(&missing, "E4031").is_empty(), "{}", render(&missing));
     let unannotated = model_of(
         r#"
-import { Error } from "std";
+import { Throws, Error } from "std";
 class E1 extends Error {}
+@Throws(never)
 function bad() { throw new E1(); }
 "#,
     );
@@ -137,7 +139,7 @@ class C {
   value = parsePort();
   @Throws(ParseError) constructor() {}
 }
-class D { value = parsePort(); constructor() {} }
+class D { value = parsePort(); @Throws(never) constructor() {} }
 "#,
     );
     assert!(!codes(&ctor, "E4031").is_empty(), "{}", render(&ctor));
@@ -217,6 +219,7 @@ class ParseError extends Error {}
 class R {
   @Throws(ParseError) dispose(): void {}
 }
+@Throws(never)
 function use() {
   using r = new R();
 }
@@ -284,6 +287,7 @@ class ParseError extends Error {}
 function call(fn: () => Int): Int { return fn(); }
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
+@Throws(never)
 function unsafe(): Int { return call(parse); }
 "#,
     );
@@ -307,6 +311,7 @@ function timeout(): Int { throw new TimeoutError(); }
 function mixed(fn: () => Int): Int { return fn() + timeout(); }
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
+@Throws(never)
 function unsafeBoth(): Int { return mixed(parse); }
 "#,
     );
@@ -360,6 +365,7 @@ interface Mapper { (value: Int): Int }
 function apply(mapper: Mapper): Int { return mapper(1); }
 @Throws(ParseError)
 function parse(value: Int): Int { throw new ParseError(); }
+@Throws(never)
 function unsafe(): Int { return apply(parse); }
 "#,
     );
@@ -440,10 +446,12 @@ class Runner {
 }
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
+@Throws(never)
 function unsafeType(): Int {
   const typed: Apply = apply;
   return typed(parse);
 }
+@Throws(never)
 function unsafeConstructor(): Int {
   const runner = new Runner(parse);
   return runner.value;

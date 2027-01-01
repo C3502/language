@@ -29,11 +29,15 @@ pub(crate) fn check_module(
     file: &SourceFile,
     diagnostics: &mut DiagnosticBag,
     inferred: &mut HashMap<SymbolId, Vec<TypeId>>,
+    throw_bodies: &mut HashMap<Span, Vec<TypeId>>,
 ) {
     let mut flow = FunctionFlow {
         context,
         diagnostics,
         inferred,
+        throw_bodies,
+        inference: false,
+        record_body: false,
         is_async: true,
         sync_only: false,
         symbol: None,
@@ -52,6 +56,9 @@ pub(crate) fn check_module(
         context,
         diagnostics,
         inferred,
+        throw_bodies,
+        inference: false,
+        record_body: false,
         is_async: true,
         sync_only: true,
         symbol: None,
@@ -63,6 +70,36 @@ pub(crate) fn check_module(
     };
     let sync_rejects = sync_flow.module_items(&file.items);
     sync_flow.finish(sync_rejects);
+}
+
+/// Runs one read-only throws-inference sweep over every function-like body in
+/// `file`. Diagnostics are suppressed; the caller consumes `throw_bodies` to
+/// grow inferred contracts until a fixed point is reached.
+pub(crate) fn infer_module(
+    context: &FlowContext<'_>,
+    file: &SourceFile,
+    throw_bodies: &mut HashMap<Span, Vec<TypeId>>,
+) {
+    let mut inferred = HashMap::new();
+    let mut diagnostics = DiagnosticBag::new();
+    let mut flow = FunctionFlow {
+        context,
+        diagnostics: &mut diagnostics,
+        inferred: &mut inferred,
+        throw_bodies,
+        inference: true,
+        record_body: false,
+        is_async: true,
+        sync_only: false,
+        symbol: None,
+        declared_error: None,
+        span: file.span,
+        name: "<module>".to_string(),
+        saw_rejection_source: false,
+        catch_spans: Vec::new(),
+    };
+    let rejects = flow.module_items(&file.items);
+    flow.finish(rejects);
 }
 
 /// Metadata describing one function-like body for flow analysis.
@@ -80,6 +117,9 @@ struct FunctionFlow<'a, 'c> {
     context: &'a FlowContext<'c>,
     diagnostics: &'a mut DiagnosticBag,
     inferred: &'a mut HashMap<SymbolId, Vec<TypeId>>,
+    throw_bodies: &'a mut HashMap<Span, Vec<TypeId>>,
+    inference: bool,
+    record_body: bool,
     is_async: bool,
     /// Module-level pass that only tracks synchronous throw sources so
     /// `await` rejections are not reported as top-level errors.
@@ -96,6 +136,8 @@ fn analyze_function<'c>(
     context: &FlowContext<'c>,
     diagnostics: &mut DiagnosticBag,
     inferred: &mut HashMap<SymbolId, Vec<TypeId>>,
+    throw_bodies: &mut HashMap<Span, Vec<TypeId>>,
+    inference: bool,
     spec: FunctionSpec,
     body: impl FnOnce(&mut FunctionFlow<'_, 'c>) -> Vec<TypeId>,
 ) {
@@ -103,6 +145,9 @@ fn analyze_function<'c>(
         context,
         diagnostics,
         inferred,
+        throw_bodies,
+        inference,
+        record_body: true,
         is_async: spec.is_async,
         sync_only: false,
         symbol: spec.symbol,
@@ -126,6 +171,8 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
             self.context,
             &mut *self.diagnostics,
             &mut *self.inferred,
+            &mut *self.throw_bodies,
+            self.inference,
             spec,
             body,
         );
@@ -136,6 +183,15 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
     fn finish(mut self, mut rejects: Vec<TypeId>) {
         rejects.sort_unstable();
         rejects.dedup();
+        if self.inference {
+            if self.record_body && !self.is_async {
+                self.throw_bodies
+                    .entry(self.span)
+                    .or_default()
+                    .extend(rejects);
+            }
+            return;
+        }
         if self.is_async {
             if let Some(declared) = self.declared_error {
                 for member in &rejects {
@@ -401,14 +457,60 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
         }
     }
 
-    pub(super) fn constructor_throws(&self, owner: SymbolId) -> TypeId {
+    pub(super) fn member_overload_throws(
+        &self,
+        owner: SymbolId,
+        member: &str,
+        index: usize,
+    ) -> TypeId {
+        let Some(signal) = self.context.registry().member(owner, member) else {
+            return TypeId::NEVER;
+        };
+        let Some(overload) = signal.overloads.get(index) else {
+            return TypeId::NEVER;
+        };
+        self.body_throws_from_type(overload.ty)
+    }
+
+    pub(super) fn constructor_overload_throws(
+        &self,
+        owner: SymbolId,
+        index: usize,
+    ) -> Option<TypeId> {
+        let class = self.context.registry().class(owner)?;
+        let constructor = class.constructors.get(index)?;
+        let mut members = Vec::new();
+        self.collect_body_throws_from_callable(constructor, &mut members);
+        let arena = self.context.arena();
+        Some(match members.as_slice() {
+            [] => TypeId::NEVER,
+            [only] => *only,
+            _ => arena.lookup_union(&members).unwrap_or(TypeId::UNKNOWN),
+        })
+    }
+
+    /// Error set an instance field initializer must fit within. Field
+    /// initializers run on every construction path, so an explicitly locked
+    /// `never` constructor (or a constructor with no own throw contract)
+    /// cannot absorb errors declared by another overload.
+    pub(super) fn constructor_field_throws(&self, owner: SymbolId) -> TypeId {
         let Some(info) = self.context.registry().class(owner) else {
             return TypeId::NEVER;
         };
         let arena = self.context.arena();
         let mut members = Vec::new();
         for constructor in &info.constructors {
-            self.collect_body_throws_from_callable(constructor, &mut members);
+            let mut own = Vec::new();
+            self.collect_body_throws_from_callable(constructor, &mut own);
+            let throws = match own.as_slice() {
+                [] => TypeId::NEVER,
+                [only] => *only,
+                _ => arena.lookup_union(&own).unwrap_or(TypeId::UNKNOWN),
+            };
+            if throws == TypeId::NEVER {
+                return TypeId::NEVER;
+            }
+            members.push(throws);
         }
         match members.as_slice() {
             [] => TypeId::NEVER,

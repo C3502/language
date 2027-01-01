@@ -193,6 +193,7 @@ impl<'a> TypeChecker<'a> {
                 params,
                 return_type,
                 throws,
+                owner_subst: HashMap::new(),
                 throws_params,
                 inject_params,
                 return_template: None,

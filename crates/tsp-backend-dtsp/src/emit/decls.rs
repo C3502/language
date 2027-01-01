@@ -12,7 +12,7 @@ use tsp_syntax::ast::{
 use super::members::ClassMemberEmitContext;
 use super::names::{
     binding_names, declaration_is_exported, declaration_name, has_inject_annotation,
-    is_inject_annotation, is_supporting_type_declaration,
+    has_throws_annotation, is_inject_annotation, is_supporting_type_declaration,
 };
 use super::Emitter;
 use crate::render::{child_indent, export_prefix, quote_string, render_import_specifier};
@@ -218,6 +218,9 @@ impl Emitter<'_> {
                 self.emit_synthesized_injects(&keys, indent, out);
             }
         }
+        if !has_throws_annotation(&function.annotations) {
+            self.emit_synthesized_throws(function.span, indent, out);
+        }
         if top_level {
             let symbol_override =
                 if function.export == ExportModifier::ExportDefault && function.name.is_none() {
@@ -336,10 +339,14 @@ impl Emitter<'_> {
                 },
             )?;
         }
-        if !has_explicit_constructor && !constructor_injects.is_empty() {
-            self.emit_synthesized_injects(&constructor_injects, &member_indent, out);
-            out.push_str(&member_indent);
-            out.push_str("constructor();\n");
+        if !has_explicit_constructor {
+            let implicit_throws = self.model.inferred_throws_type(class.span).is_some();
+            if !constructor_injects.is_empty() || implicit_throws {
+                self.emit_synthesized_injects(&constructor_injects, &member_indent, out);
+                self.emit_synthesized_throws(class.span, &member_indent, out);
+                out.push_str(&member_indent);
+                out.push_str("constructor();\n");
+            }
         }
         out.push_str(indent);
         out.push_str("}\n\n");

@@ -110,6 +110,7 @@ class C {
   @Throws(E) get v(): Int { throw new E(); }
   @Throws(E) set v(x: Int) { throw new E(); }
 }
+@Throws(never)
 function unsafe(c: C) {
   c.m();
   let a = c.v;
@@ -144,6 +145,7 @@ function* gen(): Generator<Int, void> {
   yield 1;
   throw new E();
 }
+@Throws(never)
 function unsafe() {
   const it = gen();
   it.next();
@@ -228,6 +230,7 @@ class E extends Error {}
 class R {
   @Throws(E) dispose(): void {}
 }
+@Throws(never)
 function f(flag: Boolean) {
   if (flag) {
     using r = new R();
@@ -274,6 +277,7 @@ import { Throws, Error } from "std";
 class MyError<T> extends Error {}
 @Throws(MyError<Int>)
 function f(): Int { throw new MyError<Int>(); }
+@Throws(never)
 function unsafe() { f(); }
 "#,
     );
@@ -325,6 +329,7 @@ class C {
   @Throws(E) get v(): Int { throw new E(); }
   set v(x: Int) {}
 }
+@Throws(never)
 function read(c: C): Int { return c.v; }
 "#,
     );
@@ -362,6 +367,7 @@ class C {
   @Throws(E) get v(): Int { throw new E(); }
   set v(x: Int) {}
 }
+@Throws(never)
 function bump(c: C): void { c.v += 1; }
 "#,
     );
@@ -379,6 +385,7 @@ class C {
   get v(): Int { return 0; }
   @Throws(E) set v(x: Int) { throw new E(); }
 }
+@Throws(never)
 function write(c: C): void { c.v = 1; }
 "#,
     );

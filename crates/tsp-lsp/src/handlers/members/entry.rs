@@ -97,6 +97,7 @@ pub(crate) fn entry_signature(
                     .map(|symbol| model.effects().requirements_of(symbol))
                     .unwrap_or(&[]),
             );
+            let throws_lines = model.inferred_throws_annotation_lines(decl.span);
             Some(format::function_signature(
                 decl,
                 &entry.name,
@@ -104,6 +105,7 @@ pub(crate) fn entry_signature(
                 source,
                 inferred_return_text(model, decl.span, decl.is_async).as_deref(),
                 &inject_lines,
+                &throws_lines,
             ))
         }
         DeclKind::Class(decl) => Some(format::class_signature(decl, source)),
@@ -266,14 +268,26 @@ pub(crate) fn entry_signature(
                 }
                 _ => Vec::new(),
             };
+            let throws_lines = match member {
+                ClassMember::Method { span, .. }
+                | ClassMember::Getter { span, .. }
+                | ClassMember::Setter { span, .. }
+                | ClassMember::Constructor { span, .. } => {
+                    model.inferred_throws_annotation_lines(*span)
+                }
+                _ => Vec::new(),
+            };
             format::class_member_signature(
                 owner_name,
                 member,
                 source,
-                is_readonly,
-                fallback.as_deref(),
-                inferred_return_text_for_member(model, member).as_deref(),
-                &inject_lines,
+                &format::ClassMemberDisplay {
+                    is_readonly,
+                    fallback_type: fallback.as_deref(),
+                    inferred_return: inferred_return_text_for_member(model, member).as_deref(),
+                    inject_lines: &inject_lines,
+                    throws_lines: &throws_lines,
+                },
             )
         }
         DeclKind::InterfaceMember { owner, member } => {
@@ -322,12 +336,21 @@ pub(crate) fn entry_signature(
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
+            let throws_lines = match member {
+                InterfaceMember::Method { span, .. }
+                | InterfaceMember::Getter { span, .. }
+                | InterfaceMember::Setter { span, .. } => {
+                    model.inferred_throws_annotation_lines(*span)
+                }
+                _ => Vec::new(),
+            };
             format::interface_member_signature(
                 owner_name,
                 member,
                 source,
                 is_readonly,
                 &inject_lines,
+                &throws_lines,
             )
         }
     }
@@ -385,7 +408,16 @@ pub(crate) fn completion_method_signature(
                     )
                 })
                 .unwrap_or_default();
-            let prefix = format::declaration_annotation_prefix(annotations, source, &inject_lines);
+            let throws_lines = match member {
+                ClassMember::Method { span, .. } => model.inferred_throws_annotation_lines(*span),
+                _ => Vec::new(),
+            };
+            let prefix = format::declaration_annotation_prefix(
+                annotations,
+                source,
+                &inject_lines,
+                &throws_lines,
+            );
             Some(format::completion_method_signature(
                 &name.name,
                 type_params,
@@ -409,6 +441,7 @@ pub(crate) fn completion_method_signature(
                     type_params,
                     params,
                     return_type,
+                    span,
                     ..
                 },
             ..
@@ -428,7 +461,13 @@ pub(crate) fn completion_method_signature(
                     )
                 })
                 .unwrap_or_default();
-            let prefix = format::declaration_annotation_prefix(annotations, source, &inject_lines);
+            let throws_lines = model.inferred_throws_annotation_lines(*span);
+            let prefix = format::declaration_annotation_prefix(
+                annotations,
+                source,
+                &inject_lines,
+                &throws_lines,
+            );
             Some(format::completion_method_signature(
                 &name.name,
                 type_params,

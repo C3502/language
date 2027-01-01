@@ -167,6 +167,11 @@ pub(crate) struct Edge {
     /// Effect operation keys handled by an enclosing `try` whose body
     /// contains this edge; they are not propagated to the owner.
     pub(crate) suppressed: BTreeSet<CapabilityKey>,
+    /// Capability/effect keys handled by the callee's parameter contract
+    /// (`@Inject(Eff)` on the parameter type). Callback requirements covered
+    /// here are subtracted from what is forwarded to the owner
+    /// (`injects(arg) \ injects(param_type)`).
+    pub(crate) subtracted: BTreeSet<CapabilityKey>,
     pub(crate) offers: HashMap<CapabilityKey, Offer>,
     pub(crate) module: ModuleId,
     pub(crate) node: NodeId,
@@ -262,6 +267,100 @@ impl<'a> Analyzer<'a> {
                 .handled_effects
                 .iter()
                 .any(|handled| handled.contains(key))
+    }
+
+    /// Whether `key` is covered by a capability/effect contract in `handled`.
+    ///
+    /// Exact keys always match. An `effect` entry covers every operation of
+    /// that effect type (including operations inherited from parent effects),
+    /// so `@Inject(AskConfirm)` subtracts both `(AskConfirm, "confirm")` and
+    /// any inherited parent operation keys.
+    pub(crate) fn key_subtracted(
+        &self,
+        key: &CapabilityKey,
+        handled: &BTreeSet<CapabilityKey>,
+    ) -> bool {
+        if handled.is_empty() {
+            return false;
+        }
+        if handled.contains(key) {
+            return true;
+        }
+        let Some(key_symbol) = nominal_type_symbol(self.arena(), key.ty) else {
+            return false;
+        };
+        if !self.world.registry.is_effect(key_symbol) {
+            return false;
+        }
+        for candidate in handled {
+            if candidate.tag.is_some() || key.tag.is_some() {
+                continue;
+            }
+            let Some(candidate_symbol) = nominal_type_symbol(self.arena(), candidate.ty) else {
+                continue;
+            };
+            if !self.world.registry.is_effect(candidate_symbol) {
+                continue;
+            }
+            if let (Some(candidate_op), Some(key_op)) = (&candidate.operation, &key.operation) {
+                if candidate_op != key_op {
+                    continue;
+                }
+            }
+            if self.effect_type_covers(candidate.ty, candidate_symbol, key.ty, key_symbol) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `candidate` (an effect type in a parameter contract) covers `key` when
+    /// the two instantiated effect types are identical, or when `candidate` is
+    /// a strict ancestor effect of `key`.
+    fn effect_type_covers(
+        &self,
+        candidate_ty: TypeId,
+        candidate_symbol: SymbolId,
+        key_ty: TypeId,
+        key_symbol: SymbolId,
+    ) -> bool {
+        if candidate_ty == key_ty {
+            return true;
+        }
+        if candidate_symbol == key_symbol {
+            // Same effect with different type arguments: only an exact
+            // instantiation matches.
+            return false;
+        }
+        let mut pending = vec![key_ty];
+        let mut visited = HashSet::new();
+        while let Some(current) = pending.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+            let Some((current_symbol, current_args)) = nominal_parts(self.arena(), current) else {
+                continue;
+            };
+            let Some(info) = self.world.registry.effect(current_symbol) else {
+                continue;
+            };
+            let subst: HashMap<SymbolId, TypeId> = info
+                .type_params
+                .iter()
+                .zip(current_args.iter())
+                .map(|(param, arg)| (param.symbol, *arg))
+                .collect();
+            for parent in &info.extends {
+                let parent_ty = self.arena().substitute_lookup(*parent, &subst);
+                if parent_ty == candidate_ty {
+                    return true;
+                }
+                if nominal_type_symbol(self.arena(), parent_ty).is_some() {
+                    pending.push(parent_ty);
+                }
+            }
+        }
+        false
     }
 
     pub(crate) fn arena(&self) -> &'a TypeArena {
@@ -469,6 +568,20 @@ impl<'a> Analyzer<'a> {
             EffectNode::Module(module) => (2, module.0),
         };
         (span.source.0, span.start, span.end, kind, id)
+    }
+}
+
+fn nominal_type_symbol(arena: &TypeArena, ty: TypeId) -> Option<SymbolId> {
+    match arena.get(ty) {
+        Type::Nominal { symbol, .. } => Some(*symbol),
+        _ => None,
+    }
+}
+
+fn nominal_parts(arena: &TypeArena, ty: TypeId) -> Option<(SymbolId, &[TypeId])> {
+    match arena.get(ty) {
+        Type::Nominal { symbol, args } => Some((*symbol, args.as_slice())),
+        _ => None,
     }
 }
 

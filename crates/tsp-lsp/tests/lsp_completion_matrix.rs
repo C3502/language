@@ -872,6 +872,57 @@ service.‸",
 }
 
 #[test]
+fn completion_details_include_inferred_throws_for_functions_and_accessors() {
+    let function_items = complete_at(
+        "import { Throws, Error } from \"std\"\n\
+class ParseError extends Error {}\n\
+function parse(): Int { throw new ParseError() }\n\
+const value = par‸",
+    );
+    let function_detail = function_items
+        .iter()
+        .find(|item| item["label"] == "parse")
+        .unwrap_or_else(|| panic!("missing parse in {function_items:?}"))["detail"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        function_detail, "@Throws(ParseError)\nfunction parse(): Int",
+        "function completion must show inferred throws above the signature"
+    );
+
+    let member_items = complete_at(
+        "import { Throws, Error } from \"std\"\n\
+class ParseError extends Error {}\n\
+class Service {\n\
+  run(): Int { throw new ParseError() }\n\
+  get current(): Int { throw new ParseError() }\n\
+  set current(value: Int) { throw new ParseError() }\n\
+}\n\
+const service = Service();\n\
+service.‸",
+    );
+    let detail = |label: &str| {
+        member_items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label} in {member_items:?}"))["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(
+        detail("run"),
+        "@Throws(ParseError)\nrun(): Int",
+        "method completion must show inferred throws"
+    );
+    let accessor = detail("current");
+    assert!(
+        accessor.starts_with("@Throws(ParseError)\n") && accessor.contains("current"),
+        "accessor completion must show inferred throws: {accessor}"
+    );
+}
+
+#[test]
 fn merged_class_namespace_members_complete_with_signatures_kinds_and_jsdoc() {
     let items = complete_at("export function main(): void {\n  Int.‸\n}");
     let item = |label: &str| {
