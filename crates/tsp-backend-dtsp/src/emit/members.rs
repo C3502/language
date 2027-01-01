@@ -75,7 +75,7 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
-                if !has_inject_annotation(annotations) {
+                if !has_inject_annotation(self.model, annotations) {
                     if let Some(owner) = owner {
                         let indices = self
                             .model
@@ -97,7 +97,7 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
-                if !has_throws_annotation(annotations) {
+                if !has_throws_annotation(self.model, annotations) {
                     self.emit_synthesized_throws(*span, indent, out);
                 }
                 out.push_str(indent);
@@ -134,7 +134,7 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
-                if !has_inject_annotation(annotations) {
+                if !has_inject_annotation(self.model, annotations) {
                     if let Some(owner) = owner {
                         let keys = self
                             .model
@@ -144,7 +144,7 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
-                if !has_throws_annotation(annotations) {
+                if !has_throws_annotation(self.model, annotations) {
                     self.emit_synthesized_throws(*span, indent, out);
                 }
                 out.push_str(indent);
@@ -172,7 +172,7 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
-                if !has_inject_annotation(annotations) {
+                if !has_inject_annotation(self.model, annotations) {
                     if let Some(owner) = owner {
                         let keys = self
                             .model
@@ -182,7 +182,7 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
-                if !has_throws_annotation(annotations) {
+                if !has_throws_annotation(self.model, annotations) {
                     self.emit_synthesized_throws(*span, indent, out);
                 }
                 out.push_str(indent);
@@ -212,7 +212,7 @@ impl Emitter<'_> {
                     })
                     .map(|constructor| constructor.injects.clone())
                     .unwrap_or_default();
-                if !has_inject_annotation(annotations) && owner.is_some() {
+                if !has_inject_annotation(self.model, annotations) && owner.is_some() {
                     let params_indices = owner
                         .and_then(|owner| {
                             self.model
@@ -232,7 +232,7 @@ impl Emitter<'_> {
                     .cloned()
                     .collect();
                 self.emit_synthesized_injects(&missing, indent, out);
-                if !has_throws_annotation(annotations) {
+                if !has_throws_annotation(self.model, annotations) {
                     self.emit_synthesized_throws(*span, indent, out);
                 }
                 *constructor_index += 1;
@@ -295,7 +295,7 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
-                if !has_inject_annotation(annotations) {
+                if !has_inject_annotation(self.model, annotations) {
                     if let Some(owner) = owner {
                         let indices = self
                             .model
@@ -317,7 +317,7 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
-                if !has_throws_annotation(annotations) {
+                if !has_throws_annotation(self.model, annotations) {
                     self.emit_synthesized_throws(*span, indent, out);
                 }
                 out.push_str(indent);
@@ -344,7 +344,7 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
-                if !has_inject_annotation(annotations) {
+                if !has_inject_annotation(self.model, annotations) {
                     if let Some(owner) = owner {
                         let keys = self
                             .model
@@ -354,7 +354,7 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
-                if !has_throws_annotation(annotations) {
+                if !has_throws_annotation(self.model, annotations) {
                     self.emit_synthesized_throws(*span, indent, out);
                 }
                 out.push_str(indent);
@@ -378,7 +378,7 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
-                if !has_inject_annotation(annotations) {
+                if !has_inject_annotation(self.model, annotations) {
                     if let Some(owner) = owner {
                         let keys = self
                             .model
@@ -388,7 +388,7 @@ impl Emitter<'_> {
                         self.emit_synthesized_injects(&keys, indent, out);
                     }
                 }
-                if !has_throws_annotation(annotations) {
+                if !has_throws_annotation(self.model, annotations) {
                     self.emit_synthesized_throws(*span, indent, out);
                 }
                 out.push_str(indent);

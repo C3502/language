@@ -7,30 +7,28 @@ use tsp_syntax::ast::{
     ModuleItem, SourceFile,
 };
 
+use tsp_sema::SemanticModel;
+
 /// Whether a declaration head spells out an explicit `@Inject(...)` contract.
-pub(super) fn has_inject_annotation(annotations: &[Annotation]) -> bool {
-    annotations.iter().any(is_inject_annotation)
+pub(super) fn has_inject_annotation(model: &SemanticModel, annotations: &[Annotation]) -> bool {
+    annotations
+        .iter()
+        .any(|annotation| is_inject_annotation(model, annotation))
 }
 
 /// Whether a declaration head spells out an explicit `@Throws(...)` contract.
-pub(super) fn has_throws_annotation(annotations: &[Annotation]) -> bool {
-    annotations.iter().any(is_throws_annotation)
+pub(super) fn has_throws_annotation(model: &SemanticModel, annotations: &[Annotation]) -> bool {
+    annotations
+        .iter()
+        .any(|annotation| is_throws_annotation(model, annotation))
 }
 
-pub(super) fn is_throws_annotation(annotation: &Annotation) -> bool {
-    annotation
-        .name
-        .parts
-        .last()
-        .is_some_and(|part| part.name == "Throws")
+pub(super) fn is_throws_annotation(model: &SemanticModel, annotation: &Annotation) -> bool {
+    model.is_std_macro_annotation(annotation, "Throws")
 }
 
-pub(super) fn is_inject_annotation(annotation: &Annotation) -> bool {
-    annotation
-        .name
-        .parts
-        .last()
-        .is_some_and(|part| part.name == "Inject")
+pub(super) fn is_inject_annotation(model: &SemanticModel, annotation: &Annotation) -> bool {
+    model.is_std_macro_annotation(annotation, "Inject")
 }
 
 pub(super) fn declaration_is_exported(declaration: &Declaration) -> bool {

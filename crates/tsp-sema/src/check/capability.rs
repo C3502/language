@@ -23,30 +23,17 @@ enum CapabilityMacro {
 
 impl TypeChecker<'_> {
     fn capability_macro(&self, annotation: &Annotation) -> Option<CapabilityMacro> {
-        let symbol = self
-            .analysis
-            .span_refs
-            .get(&annotation.name.span)
-            .copied()?;
-        let symbol = self.analysis.symbols.symbol(symbol);
-        if symbol.kind != crate::SymbolKind::Macro || symbol.module != self.analysis.modules.std {
-            return None;
-        }
-        match symbol.name.as_str() {
-            "Inject" => Some(CapabilityMacro::Inject),
-            "Provide" => Some(CapabilityMacro::Provide),
-            _ => None,
+        if crate::is_std_macro_annotation(self.analysis, annotation, "Inject") {
+            Some(CapabilityMacro::Inject)
+        } else if crate::is_std_macro_annotation(self.analysis, annotation, "Provide") {
+            Some(CapabilityMacro::Provide)
+        } else {
+            None
         }
     }
 
     pub(crate) fn is_capability_annotation(&self, annotation: &Annotation, name: &str) -> bool {
-        let Some(symbol) = self.analysis.span_refs.get(&annotation.name.span).copied() else {
-            return false;
-        };
-        let symbol = self.analysis.symbols.symbol(symbol);
-        symbol.kind == crate::SymbolKind::Macro
-            && symbol.module == self.analysis.modules.std
-            && symbol.name == name
+        crate::is_std_macro_annotation(self.analysis, annotation, name)
     }
 
     /// Returns the `effect` declaration symbol when `ty` is an instantiated

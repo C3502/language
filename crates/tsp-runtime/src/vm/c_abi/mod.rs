@@ -939,8 +939,37 @@ pub unsafe extern "C" fn tsp_effect_control_int(value: VmValue, index: i32) -> i
 }
 
 #[no_mangle]
+pub extern "C" fn tsp_effect_ctrl_new(kind: i32, target: i32, value: VmValue) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        async_rt::effect_control_new(kind as i64, target as i64, value)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn tsp_effect_ctrl_kind(value: VmValue) -> i32 {
+    async_rt::effect_control_kind(value) as i32
+}
+
+#[no_mangle]
+pub extern "C" fn tsp_effect_ctrl_target(value: VmValue) -> i32 {
+    async_rt::effect_control_target(value) as i32
+}
+
+#[no_mangle]
+pub extern "C" fn tsp_effect_ctrl_value(value: VmValue) -> VmValue {
+    async_rt::effect_control_value(value)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn tsp_effect_raise_jump(kind: i32, target: i32) {
     async_rt::raise_effect_jump(kind as i64, target as i64);
+}
+
+#[no_mangle]
+pub extern "C" fn tsp_effect_raise_control(kind: i32, target: i32, value: VmValue) {
+    c_abi_guard((), || {
+        async_rt::raise_effect_control(kind as i64, target as i64, value)
+    });
 }
 
 #[no_mangle]

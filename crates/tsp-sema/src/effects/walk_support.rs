@@ -69,20 +69,9 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn capability_macro_name(&self, annotation: &Annotation) -> Option<&'static str> {
-        let symbol = self
-            .analysis
-            .span_refs
-            .get(&annotation.name.span)
-            .copied()?;
-        let symbol = self.analysis.symbols.symbol(symbol);
-        if symbol.kind != crate::SymbolKind::Macro || symbol.module != self.analysis.modules.std {
-            return None;
-        }
-        match symbol.name.as_str() {
-            "Inject" => Some("Inject"),
-            "Provide" => Some("Provide"),
-            _ => None,
-        }
+        ["Inject", "Provide"]
+            .into_iter()
+            .find(|name| crate::is_std_macro_annotation(self.analysis, annotation, name))
     }
 
     pub(super) fn annotation_tag(&self, annotation: &Annotation) -> Option<Option<String>> {

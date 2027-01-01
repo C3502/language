@@ -87,7 +87,9 @@ impl Analyzer<'_> {
             .unwrap_or_default();
         self.register_inject_param_symbols(&node, &function.params, &inject_params);
         if let Some(body) = &function.body {
-            self.walk_block(body, module, env, Some(&node), false, depth + 1);
+            self.without_handled_effects(|analyzer| {
+                analyzer.walk_block(body, module, env, Some(&node), false, depth + 1);
+            });
         }
     }
 
@@ -187,7 +189,9 @@ impl Analyzer<'_> {
                         self.register_inject_param_symbols(&node, params, &inject_params);
                     }
                     if let Some(body) = body {
-                        self.walk_block(body, module, env, Some(&node), false, depth + 1);
+                        self.without_handled_effects(|analyzer| {
+                            analyzer.walk_block(body, module, env, Some(&node), false, depth + 1);
+                        });
                     }
                 }
                 ClassMember::Constructor {
@@ -239,7 +243,9 @@ impl Analyzer<'_> {
                         .or_default()
                         .push(node.clone());
                     if let Some(body) = body {
-                        self.walk_block(body, module, env, Some(&node), false, depth + 1);
+                        self.without_handled_effects(|analyzer| {
+                            analyzer.walk_block(body, module, env, Some(&node), false, depth + 1);
+                        });
                     }
                 }
                 ClassMember::Getter {
@@ -260,7 +266,9 @@ impl Analyzer<'_> {
                         node.clone(),
                     );
                     if let Some(body) = body {
-                        self.walk_block(body, module, env, Some(&node), false, depth + 1);
+                        self.without_handled_effects(|analyzer| {
+                            analyzer.walk_block(body, module, env, Some(&node), false, depth + 1);
+                        });
                     }
                 }
                 ClassMember::Setter {
@@ -281,12 +289,16 @@ impl Analyzer<'_> {
                         node.clone(),
                     );
                     if let Some(body) = body {
-                        self.walk_block(body, module, env, Some(&node), false, depth + 1);
+                        self.without_handled_effects(|analyzer| {
+                            analyzer.walk_block(body, module, env, Some(&node), false, depth + 1);
+                        });
                     }
                 }
                 ClassMember::StaticBlock { body, .. } => {
                     let owner = EffectNode::Module(module);
-                    self.walk_block(body, module, env, Some(&owner), false, depth + 1);
+                    self.without_handled_effects(|analyzer| {
+                        analyzer.walk_block(body, module, env, Some(&owner), false, depth + 1);
+                    });
                 }
             }
         }

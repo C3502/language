@@ -101,7 +101,8 @@ pub(super) fn declaration_class(
         }
         DeclKind::Class(_) => Some(CLASS),
         DeclKind::Interface(_) | DeclKind::Effect(_) => Some(INTERFACE),
-        DeclKind::EffectOperation { .. } | DeclKind::ResumeBinding => Some(FUNCTION),
+        DeclKind::EffectOperation { .. } => Some(FUNCTION),
+        DeclKind::ResumeBinding => Some(PARAMETER),
         DeclKind::Enum(_) => Some(ENUM),
         DeclKind::EnumMember { .. } => Some(ENUM_MEMBER),
         DeclKind::TypeAlias(_) | DeclKind::TypeBlock(_) => Some(TYPE),

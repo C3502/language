@@ -213,3 +213,56 @@ class Runner {
         "method hover must synthesize the inferred callback inject contract: {inferred_method_hover}"
     );
 }
+
+#[test]
+fn hover_reports_each_overloads_own_inject_parameters() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/overload-inject-hover.tsp";
+    let source = "\
+import { Inject } from \"std\"
+class Runner {
+  @Inject(cb)
+  run(cb: () => Int): Int { return cb() }
+  run(value: Int): Int { return value }
+}
+class Built {
+  @Inject(make)
+  constructor(make: () => Int) {}
+  constructor(value: Int) {}
+}
+";
+    let _ = open(&mut server, uri, source);
+
+    let first_method = hover_text(&mut server, uri, source, "run(cb");
+    assert!(
+        first_method.contains("@Inject(cb)")
+            && first_method.contains("Runner.run(cb: () => Int): Int"),
+        "first overload hover: {first_method}"
+    );
+
+    let second_method = hover_text(&mut server, uri, source, "run(value");
+    assert!(
+        !second_method.contains("@Inject"),
+        "second overload must not inherit another overload's inject parameters: {second_method}"
+    );
+    assert!(
+        second_method.contains("Runner.run(value: Int): Int"),
+        "second overload hover: {second_method}"
+    );
+
+    let first_constructor = hover_text(&mut server, uri, source, "constructor(make");
+    assert!(
+        first_constructor.contains("@Inject(make)"),
+        "first constructor overload hover: {first_constructor}"
+    );
+
+    let second_constructor = hover_text(&mut server, uri, source, "constructor(value");
+    assert!(
+        !second_constructor.contains("@Inject"),
+        "second constructor overload must not inherit another overload's inject parameters: {second_constructor}"
+    );
+    assert!(
+        second_constructor.contains("Built.constructor(value: Int)"),
+        "second constructor overload hover: {second_constructor}"
+    );
+}

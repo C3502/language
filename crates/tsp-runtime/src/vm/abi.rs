@@ -189,6 +189,7 @@ pub enum VmObjKind {
     MethodGroup = 23,
     AsyncTask = 24,
     AsyncGenerator = 25,
+    EffectControl = 26,
 }
 
 impl VmObjKind {
@@ -220,6 +221,7 @@ impl VmObjKind {
             23 => Self::MethodGroup,
             24 => Self::AsyncTask,
             25 => Self::AsyncGenerator,
+            26 => Self::EffectControl,
             _ => return None,
         })
     }

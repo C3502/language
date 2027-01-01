@@ -116,6 +116,19 @@ pub(crate) struct TypeDescEntry {
     pub(crate) members: Vec<usize>,
 }
 
+/// Lexical context for an algebraic-effect handler while its body is emitted.
+///
+/// Handler code runs inside a heap-backed resumable driver frame. The body
+/// stepper and continuation-resume slot live in the enclosing function's
+/// shared slot vector, so nested handlers and `ctx.resume` calls can suspend
+/// and resume without retaining a native C stack frame.
+#[derive(Clone, Debug)]
+pub(crate) struct EffectHandlerContext {
+    pub(crate) driver_step: String,
+    pub(crate) body_slot: usize,
+    pub(crate) resumed_slot: usize,
+}
+
 pub(crate) struct CEmitter<'a> {
     pub(crate) program: &'a CoreProgram,
     pub(crate) out: String,
@@ -142,8 +155,8 @@ pub(crate) struct CEmitter<'a> {
     /// Whether the current effect frame is a user-visible generator whose
     /// suspensions can be either user yields or pending effect operations.
     pub(crate) current_is_effect_generator: bool,
-    /// Name of the generated C driver currently emitting an effect handler.
-    pub(crate) current_effect_driver: Option<String>,
+    /// Enclosing algebraic-effect handler currently being emitted.
+    pub(crate) current_effect_handler: Option<EffectHandlerContext>,
     pub(crate) effect_driver_error_label: Option<String>,
     /// Driver helpers generated while emitting the enclosing function.
     pub(crate) effect_helpers: String,
@@ -222,7 +235,7 @@ impl<'a> CEmitter<'a> {
             current_is_generator: false,
             current_is_effect_frame: false,
             current_is_effect_generator: false,
-            current_effect_driver: None,
+            current_effect_handler: None,
             effect_driver_error_label: None,
             effect_helpers: String::new(),
             effect_helper_counter: 0,
@@ -472,7 +485,7 @@ impl<'a> CEmitter<'a> {
         self.current_is_generator = false;
         self.current_is_effect_frame = false;
         self.current_is_effect_generator = false;
-        self.current_effect_driver = None;
+        self.current_effect_handler = None;
         self.effect_driver_error_label = None;
         self.effect_driver_depth = 0;
         self.finally_depth = 0;

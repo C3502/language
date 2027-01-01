@@ -289,8 +289,8 @@ function __tsp_wrap_effect_generator(genFn, isAsync) {
           finished = true;
           return __tsp_iterator_result(false, step.value);
         }
-        if (step.value && step.value.__tsp_effect === 1) {
-          return { __tsp_effect_pending: 1, effect: step.value, iterator: wrapper };
+        if (__tsp_effect_is_request(step.value)) {
+          return __tsp_effect_pending(step.value, wrapper);
         }
         return __tsp_iterator_result(true, step.value);
       },
@@ -312,8 +312,8 @@ function __tsp_wrap_effect_generator(genFn, isAsync) {
           finished = true;
           return __tsp_iterator_result(false, step.value);
         }
-        if (step.value && step.value.__tsp_effect === 1) {
-          return { __tsp_effect_pending: 1, effect: step.value, iterator: wrapper };
+        if (__tsp_effect_is_request(step.value)) {
+          return __tsp_effect_pending(step.value, wrapper);
         }
         return __tsp_iterator_result(true, step.value);
       },
@@ -369,8 +369,8 @@ function __tsp_wrap_effect_generator(genFn, isAsync) {
         finished = true;
         return __tsp_iterator_result(false, step.value);
       }
-      if (step.value && step.value.__tsp_effect === 1) {
-        return { __tsp_effect_pending: 1, effect: step.value, iterator: wrapper };
+      if (__tsp_effect_is_request(step.value)) {
+        return __tsp_effect_pending(step.value, wrapper);
       }
       return __tsp_iterator_result(true, step.value);
     },
@@ -392,8 +392,8 @@ function __tsp_wrap_effect_generator(genFn, isAsync) {
         finished = true;
         return __tsp_iterator_result(false, step.value);
       }
-      if (step.value && step.value.__tsp_effect === 1) {
-        return { __tsp_effect_pending: 1, effect: step.value, iterator: wrapper };
+      if (__tsp_effect_is_request(step.value)) {
+        return __tsp_effect_pending(step.value, wrapper);
       }
       return __tsp_iterator_result(true, step.value);
     },

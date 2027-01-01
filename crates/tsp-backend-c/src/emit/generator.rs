@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use tsp_ir::{CoreExpr, CoreFunction};
+use tsp_ir::{CoreExpr, CoreFunction, LocalId};
 
 use super::state_machine::FrameKind;
 use super::CEmitter;
@@ -25,7 +25,19 @@ fn emit_generator_like(emitter: &mut CEmitter, func: &CoreFunction, kind: FrameK
     let role = emitter.role_of(func);
     let facts = emitter.plan.function(func.id).cloned().unwrap_or_default();
     let locals = facts.locals;
-    let boxed = facts.boxed_locals;
+    let mut boxed = facts.boxed_locals;
+    if matches!(
+        kind,
+        FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator
+    ) {
+        // Handler drivers and the enclosing frame share lexical variables by
+        // copying their slot cells. Boxing every function local makes those
+        // cells shareable across heap-backed driver activations while keeping
+        // handler-local bindings isolated to their own frame.
+        for index in 0..locals {
+            boxed.insert(LocalId(index as u32));
+        }
+    }
     let capture_locals: HashSet<_> = func.captures.iter().map(|capture| capture.local).collect();
 
     let fn_name = emitter.func_c_name(func.id);
@@ -59,7 +71,12 @@ fn emit_generator_like(emitter: &mut CEmitter, func: &CoreFunction, kind: FrameK
 
     let step_total_slots = emitter.temp_base + emitter.temp_count;
     let state_count = emitter.generator_states;
-    let step_body = std::mem::take(&mut emitter.out);
+    let mut step_body = std::mem::take(&mut emitter.out);
+    let slot_count = step_total_slots.to_string();
+    step_body = step_body.replace("TSP_EFFECT_SLOT_COUNT", &slot_count);
+    emitter.effect_helpers = emitter
+        .effect_helpers
+        .replace("TSP_EFFECT_SLOT_COUNT", &slot_count);
 
     let step_code = CEmitter::build_step_function(kind, &step_name, state_count, &step_body);
 

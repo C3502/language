@@ -773,6 +773,7 @@ fn format_object(value: VmValue, output: &mut Vec<u8>) {
         HeapObject::AbortSignal(_) => output.extend_from_slice(b"[AbortSignal]"),
         HeapObject::Timer(_) => output.extend_from_slice(b"[Timer]"),
         HeapObject::AbortListener(_) => output.extend_from_slice(b"[AbortListener]"),
+        HeapObject::EffectControl(_) => output.extend_from_slice(b"[EffectControl]"),
     }
 }
 

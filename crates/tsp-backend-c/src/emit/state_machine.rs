@@ -184,10 +184,20 @@ impl CEmitter<'_> {
     /// Emits the capture-copy prologue shared by every function entry.
     pub(crate) fn emit_capture_bindings(&mut self, func: &CoreFunction) {
         for (index, capture) in func.captures.iter().enumerate() {
-            self.line(&format!(
-                "if (closure.tag == TSP_VAL_OBJ) {{ slots[{}] = tsp_closure_capture(closure, {index}); }}",
-                capture.local.0
-            ));
+            let slot = capture.local.0;
+            let value = format!("tsp_closure_capture(closure, {index})");
+            if self.boxed_locals.contains(&capture.local) && !capture.mutable {
+                // Effect frames box every local so handler drivers can copy
+                // slot cells. An immutable capture carries its value, not an
+                // outer cell, so give it a private cell of its own.
+                self.line(&format!(
+                    "if (closure.tag == TSP_VAL_OBJ) {{ slots[{slot}] = tsp_box_new({value}); }}"
+                ));
+            } else {
+                self.line(&format!(
+                    "if (closure.tag == TSP_VAL_OBJ) {{ slots[{slot}] = {value}; }}"
+                ));
+            }
         }
     }
 
@@ -270,8 +280,8 @@ impl CEmitter<'_> {
         let mut copy_indices: Vec<u32> = Vec::new();
         copy_indices.extend(func.captures.iter().map(|capture| capture.local.0));
         copy_indices.extend(func.params.iter().map(|param| param.local.0));
-        for index in copy_indices {
-            self.line(&kind.set_slot_call(frame_slot, index));
+        for index in &copy_indices {
+            self.line(&kind.set_slot_call(frame_slot, *index));
         }
         for (local, key) in capability_bindings {
             self.line(&format!(
@@ -279,8 +289,34 @@ impl CEmitter<'_> {
                 local.0,
                 super::c_string_literal(&key.runtime_key())
             ));
+            if self.boxed_locals.contains(local) {
+                self.line(&format!(
+                    "slots[{}] = tsp_box_new(slots[{}]);",
+                    local.0, local.0
+                ));
+            }
             self.emit_pending_jump();
             self.line(&kind.set_slot_call(frame_slot, local.0));
+        }
+        if matches!(
+            kind,
+            FrameKind::Effect | FrameKind::AsyncEffect | FrameKind::EffectGenerator
+        ) {
+            // Effect frames box every local so handler drivers can share
+            // lexical cells. Locals not populated above still need their cell
+            // before a handler or continuation can address them.
+            let initialized: std::collections::HashSet<u32> = copy_indices
+                .into_iter()
+                .chain(capability_bindings.iter().map(|(local, _)| local.0))
+                .collect();
+            for index in 0..self.locals as u32 {
+                let local = LocalId(index);
+                if self.boxed_locals.contains(&local) && !initialized.contains(&index) {
+                    self.line(&format!(
+                        "tsp_generator_set_slot(slots[{frame_slot}], {index}u, tsp_box_new(tsp_undefined()));"
+                    ));
+                }
+            }
         }
         self.indent -= 1;
         self.line("}");

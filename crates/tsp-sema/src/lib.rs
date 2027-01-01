@@ -41,7 +41,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use tsp_diagnostics::{DiagnosticBag, SourceMap, Span};
-use tsp_syntax::ast::NodeId;
+use tsp_syntax::ast::{Annotation, NodeId};
 
 /// Identifies an AST node within a specific module.
 ///
@@ -60,6 +60,26 @@ pub use target::{
     filter_source_file, filter_source_file_with_inactive, target_from_cli, ArchitectureTarget,
     CompilationTarget, EvaluationPhase, InactiveRegion, PlatformTarget,
 };
+
+/// Whether `annotation` resolves to the standard-library `@name` macro.
+///
+/// Annotations are identified by the symbol their name resolved to, not by
+/// their surface spelling: a user-declared `@Throws`-lookalike macro in a
+/// project module must not be confused with the built-in `std` annotation.
+/// This is the single canonical recognizer shared by the throws inference
+/// pass, parameter-effect inference, the capability effects pass, and the
+/// `.d.tsp` emitter.
+pub fn is_std_macro_annotation(
+    analysis: &NameAnalysis,
+    annotation: &Annotation,
+    name: &str,
+) -> bool {
+    let Some(symbol) = analysis.span_refs.get(&annotation.name.span).copied() else {
+        return false;
+    };
+    let info = analysis.symbols.symbol(symbol);
+    info.kind == SymbolKind::Macro && info.module == analysis.modules.std && info.name == name
+}
 
 /// Read-only result of loading modules and resolving every name.
 #[derive(Clone, Debug)]

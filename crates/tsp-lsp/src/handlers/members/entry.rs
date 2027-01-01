@@ -1,6 +1,6 @@
 //! Overload selection and per-declaration signature rendering.
 
-use tsp_syntax::ast::{ClassMember, InterfaceMember};
+use tsp_syntax::ast::{ClassDeclaration, ClassMember, InterfaceDeclaration, InterfaceMember};
 
 use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, OwnerKind};
 use crate::handlers::format;
@@ -210,10 +210,17 @@ pub(crate) fn entry_signature(
                 .and_then(|name| model.analysis().span_refs.get(&name.span).copied());
             let inject_lines = match member {
                 ClassMember::Method { name, params, .. } => {
+                    // Resolve the overload selected by this declaration rather
+                    // than the merged member type, which unions the inject
+                    // parameters of every overload.
+                    let overload = class_method_overload_index(owner, member);
                     let ty = owner_symbol
                         .and_then(|owner| model.registry().class(owner))
                         .and_then(|info| info.members.get(&name.name))
-                        .map(|member| member.ty);
+                        .and_then(|member| match overload {
+                            Some(index) => member.overloads.get(index).map(|sig| sig.ty),
+                            None => Some(member.ty),
+                        });
                     model.callable_inject_annotation_lines(
                         params,
                         ty,
@@ -245,17 +252,15 @@ pub(crate) fn entry_signature(
                     let keys = owner_symbol
                         .map(|symbol| model.effects().class_requirements_of(symbol))
                         .unwrap_or(&[]);
+                    // Each constructor overload has its own inject parameter
+                    // set; never union them across the constructor list.
+                    let overload = constructor_overload_index(owner, member);
                     let indices: Vec<usize> = owner_symbol
-                        .and_then(|owner| model.registry().class(owner))
-                        .map(|info| {
-                            let mut indices: Vec<usize> = info
-                                .constructors
-                                .iter()
-                                .flat_map(|constructor| constructor.inject_params.iter().copied())
-                                .collect();
-                            indices.sort_unstable();
-                            indices.dedup();
-                            indices
+                        .and_then(|symbol| model.registry().class(symbol))
+                        .and_then(|info| {
+                            info.constructors
+                                .get(overload.unwrap_or(0))
+                                .map(|constructor| constructor.inject_params.clone())
                         })
                         .unwrap_or_default();
                     let mut lines = Vec::new();
@@ -303,10 +308,14 @@ pub(crate) fn entry_signature(
             let owner_symbol = model.analysis().span_refs.get(&owner.name.span).copied();
             let inject_lines = match member {
                 InterfaceMember::Method { name, params, .. } => {
+                    let overload = interface_method_overload_index(owner, member);
                     let ty = owner_symbol
                         .and_then(|owner| model.registry().interface(owner))
                         .and_then(|info| info.members.get(&name.name))
-                        .map(|member| member.ty);
+                        .and_then(|member| match overload {
+                            Some(index) => member.overloads.get(index).map(|sig| sig.ty),
+                            None => Some(member.ty),
+                        });
                     model.callable_inject_annotation_lines(
                         params,
                         ty,
@@ -484,6 +493,50 @@ pub(crate) fn completion_method_signature(
         }
         _ => None,
     }
+}
+
+/// Position of `member` among the same-named method overloads declared by
+/// `class`, matching the order stored in `MemberSig::overloads`.
+fn class_method_overload_index(class: &ClassDeclaration, member: &ClassMember) -> Option<usize> {
+    let ClassMember::Method { name, .. } = member else {
+        return None;
+    };
+    class
+        .members
+        .iter()
+        .filter(|other| {
+            matches!(other, ClassMember::Method { name: other_name, .. } if other_name.name == name.name)
+        })
+        .position(|other| std::ptr::eq(other, member))
+}
+
+fn interface_method_overload_index(
+    interface: &InterfaceDeclaration,
+    member: &InterfaceMember,
+) -> Option<usize> {
+    let InterfaceMember::Method { name, .. } = member else {
+        return None;
+    };
+    interface
+        .members
+        .iter()
+        .filter(|other| {
+            matches!(other, InterfaceMember::Method { name: other_name, .. } if other_name.name == name.name)
+        })
+        .position(|other| std::ptr::eq(other, member))
+}
+
+/// Position of `member` among the class's constructor overloads, matching the
+/// order stored in `ClassInfo::constructors`.
+fn constructor_overload_index(class: &ClassDeclaration, member: &ClassMember) -> Option<usize> {
+    if !matches!(member, ClassMember::Constructor { .. }) {
+        return None;
+    }
+    class
+        .members
+        .iter()
+        .filter(|other| matches!(other, ClassMember::Constructor { .. }))
+        .position(|other| std::ptr::eq(other, member))
 }
 
 pub(super) fn overload_total(index: &ModuleIndex<'_>, entry: &DeclEntry<'_>) -> usize {

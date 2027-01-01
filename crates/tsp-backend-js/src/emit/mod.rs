@@ -13,6 +13,7 @@ use tsp_sema::SymbolId;
 use crate::runtime::emit_runtime;
 
 mod decl;
+mod effect;
 mod expr;
 pub(crate) mod features;
 

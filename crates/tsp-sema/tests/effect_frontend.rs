@@ -1107,3 +1107,58 @@ function right(): Int {
         "`Base<String>` must not cover the inherited `Base<Int>.read` operation"
     );
 }
+
+#[test]
+fn handler_subtraction_does_not_leak_into_nested_closures() {
+    let model = clean(&format!(
+        r#"{CONFIRM}
+function needs(): Boolean {{
+  @Inject const ui: AskConfirm
+  return ui.confirm("x")
+}}
+function escaping(): () => Boolean {{
+  const f = try {{
+    () => needs()
+  }} catch (AskConfirm.confirm(prompt), ctx) {{
+    ctx.resume(true)
+  }}
+  return f
+}}
+function withAuto<T>(fn: @Inject(AskConfirm) () => T): T {{
+  return fn()
+}}
+function inlineHandled(): Boolean {{
+  return try {{
+    withAuto(() => needs())
+  }} catch (AskConfirm.confirm(prompt), ctx) {{
+    ctx.resume(true)
+  }}
+}}
+"#
+    ));
+    // The closure created inside the handled `try` still carries its own
+    // requirement in the closure requirement set that is consulted when the
+    // closure is called after it has escaped the `try`.
+    let carries_requirement = model.effects().closure_requirements.values().any(|keys| {
+        keys.iter()
+            .any(|key| key.operation.as_deref() == Some("confirm"))
+    });
+    assert!(
+        carries_requirement,
+        "a closure created inside a handled `try` must keep `AskConfirm.confirm`: {:?}",
+        model.effects().closure_requirements
+    );
+    // The enclosing function does not itself require the handled effect.
+    assert!(
+        requirement_names(&model, "escaping").is_empty(),
+        "{:?}",
+        requirement_names(&model, "escaping")
+    );
+    // A closure passed to an `@Inject(fn)` callback inside the `try` is
+    // still handled at that dynamic call site.
+    assert!(
+        requirement_names(&model, "inlineHandled").is_empty(),
+        "an immediately-invoked closure inside the `try` is still handled: {:?}",
+        requirement_names(&model, "inlineHandled")
+    );
+}

@@ -14,10 +14,12 @@ pub(super) fn analyze(
 ) -> super::EffectsResult {
     let mut analyzer = Analyzer::new(analysis, world, checked);
     for module in analysis.modules.iter() {
+        if module.is_stdlib {
+            continue;
+        }
         let env = LexicalEnv::default();
         let mut locals = HashSet::new();
         analyzer.walk_module_items(&module.ast.items, module.id, &env, &mut locals);
-        let _ = module;
     }
     analyzer.finish()
 }

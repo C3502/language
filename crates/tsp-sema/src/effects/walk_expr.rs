@@ -50,7 +50,9 @@ impl Analyzer<'_> {
                 if let Some(body) = trailing_closure {
                     let node = EffectNode::Span(body.span);
                     self.register_callable(node.clone(), None, Vec::new(), false);
-                    self.walk_block(body, module, env, Some(&node), true, depth + 1);
+                    self.without_handled_effects(|analyzer| {
+                        analyzer.walk_block(body, module, env, Some(&node), true, depth + 1);
+                    });
                 }
             }
             ExprKind::Paren(inner)
@@ -588,14 +590,14 @@ impl Analyzer<'_> {
         let explicit = callable_injects_in(self.arena(), ty, None);
         let node = EffectNode::Span(arrow.span);
         self.register_callable(node.clone(), None, explicit, false);
-        match &arrow.body {
+        self.without_handled_effects(|analyzer| match &arrow.body {
             ArrowBody::Block(block) => {
-                self.walk_block(block, module, env, Some(&node), true, depth + 1);
+                analyzer.walk_block(block, module, env, Some(&node), true, depth + 1);
             }
             ArrowBody::Expr(expr) => {
-                self.walk_expr(expr, module, env, Some(&node), true, depth);
+                analyzer.walk_expr(expr, module, env, Some(&node), true, depth);
             }
-        }
+        });
     }
 
     pub(super) fn analyze_generator(
@@ -615,6 +617,8 @@ impl Analyzer<'_> {
         let explicit = callable_injects_in(self.arena(), ty, None);
         let node = EffectNode::Span(generator.span);
         self.register_callable(node.clone(), None, explicit, false);
-        self.walk_block(&generator.body, module, env, Some(&node), true, depth + 1);
+        self.without_handled_effects(|analyzer| {
+            analyzer.walk_block(&generator.body, module, env, Some(&node), true, depth + 1);
+        });
     }
 }

@@ -147,6 +147,18 @@ impl Analyzer<'_> {
         );
     }
 
+    /// Runs `walk` with the active `try` handler suppression stack saved and
+    /// cleared. Handler subtraction applies at the dynamic call site inside
+    /// the `try`, not permanently inside a nested callable definition: a
+    /// closure created inside a handled `try` still carries its own
+    /// requirements if it escapes and is called outside the `try`.
+    pub(super) fn without_handled_effects<T>(&mut self, walk: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::take(&mut self.handled_effects);
+        let result = walk(self);
+        self.handled_effects = saved;
+        result
+    }
+
     /// Adds an edge whose forwarded requirements subtract `subtracted`
     /// (`injects(arg) \ injects(param_type)`).
     #[allow(clippy::too_many_arguments)]

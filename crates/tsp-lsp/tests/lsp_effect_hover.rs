@@ -4,7 +4,8 @@
 mod common;
 
 use common::{
-    completion_labels, definition, hover, open, position_at, position_in, server_with_stdlib,
+    assert_token, completion_labels, definition, hover, line_of, open, position_at, position_in,
+    semantic_tokens, server_with_stdlib,
 };
 use serde_json::Value;
 use tsp_lsp::LspServer;
@@ -204,4 +205,15 @@ fn hover_covers_try_expressions_and_handler_pattern_bindings() {
         pattern.contains("prompt") && pattern.contains("String"),
         "handler pattern hover: {pattern}"
     );
+}
+
+#[test]
+fn resume_binding_is_classified_as_a_parameter_token() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/effect-resume-tokens.tsp";
+    let _ = open(&mut server, uri, SOURCE);
+
+    let tokens = semantic_tokens(&mut server, uri, SOURCE);
+    let catch_line = line_of(SOURCE, "AskConfirm.confirm(prompt), ctx)");
+    assert_token(&tokens, catch_line, "ctx", "parameter", Some("declaration"));
 }

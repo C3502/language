@@ -59,7 +59,7 @@ __tsp_promise_namespace.SettledResult = Object.freeze({
       // Traps are interpreter aborts and must not become recoverable Promise
       // rejections. Ordinary TSP exceptions, including iterator/next/return
       // failures, are specified to produce an already-rejected Promise.
-      if (error && error.__tsp_trap) throw error;
+      if (__tsp_is_internal_throw(error)) throw error;
       return { rejection: __tsp_native_promise.reject(error) };
     }
   }

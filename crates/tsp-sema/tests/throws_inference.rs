@@ -286,3 +286,126 @@ function bad(): Int { return forward(1); }
     );
     assert!(has_code(&locked, "E4031"), "{}", render(&locked));
 }
+
+#[test]
+fn linked_top_level_overload_throws_are_checked_per_overload() {
+    let fs = MemoryFs::new()
+        .with(
+            "/project/errors.d.tsp",
+            r#"
+import { Error } from "std";
+export class A extends Error {}
+export class B extends Error {}
+"#,
+        )
+        .with(
+            "/project/lib.d.tsp",
+            r#"
+import { Implementation, Throws } from "std";
+import { A, B } from "./errors";
+@Implementation("./lib.tsp")
+@Throws(A)
+export function run(value: Int): Int;
+@Implementation("./lib.tsp")
+@Throws(B)
+export function run(value: String): Int;
+"#,
+        )
+        .with(
+            "/project/lib.tsp",
+            r#"
+import { Throws } from "std";
+import { A, B } from "./errors";
+export function run(value: Int): Int { throw new A(); }
+export function run(value: String): Int { throw new B(); }
+"#,
+        );
+    let aligned = SemanticModel::analyze_project("/project/lib.d.tsp", &fs);
+    assert!(
+        !aligned.has_errors(),
+        "matching per-overload contracts should be accepted:\n{}",
+        render(&aligned)
+    );
+
+    // Swapping `@Throws(A)` and `@Throws(B)` between the two overloads keeps
+    // the union of declared errors identical to the union of implemented
+    // errors, so only a per-overload comparison can catch it.
+    let swapped_fs = MemoryFs::new()
+        .with(
+            "/project/errors.d.tsp",
+            r#"
+import { Error } from "std";
+export class A extends Error {}
+export class B extends Error {}
+"#,
+        )
+        .with(
+            "/project/lib.d.tsp",
+            r#"
+import { Implementation, Throws } from "std";
+import { A, B } from "./errors";
+@Implementation("./lib.tsp")
+@Throws(B)
+export function run(value: Int): Int;
+@Implementation("./lib.tsp")
+@Throws(A)
+export function run(value: String): Int;
+"#,
+        )
+        .with(
+            "/project/lib.tsp",
+            r#"
+import { Throws } from "std";
+import { A, B } from "./errors";
+export function run(value: Int): Int { throw new A(); }
+export function run(value: String): Int { throw new B(); }
+"#,
+        );
+    let swapped = SemanticModel::analyze_project("/project/lib.d.tsp", &swapped_fs);
+    assert!(
+        has_code(&swapped, "E4031"),
+        "swapped per-overload throws contracts must be rejected:\n{}",
+        render(&swapped)
+    );
+}
+
+#[test]
+fn derived_setter_must_not_exceed_inferred_base_setter_throws() {
+    let accepted = model_of(
+        r#"
+import { Throws, Error } from "std";
+class A extends Error {}
+class B extends A {}
+class Base {
+  set value(next: Int) { throw new A(); }
+}
+class Child extends Base {
+  @Throws(B) set value(next: Int) { throw new B(); }
+}
+"#,
+    );
+    assert!(
+        !accepted.has_errors(),
+        "a narrower derived setter throws type is compatible with the inferred base setter:\n{}",
+        render(&accepted)
+    );
+
+    let rejected = model_of(
+        r#"
+import { Throws, Error } from "std";
+class A extends Error {}
+class B extends Error {}
+class Base {
+  set value(next: Int) { throw new A(); }
+}
+class Child extends Base {
+  @Throws(B) set value(next: Int) { throw new B(); }
+}
+"#,
+    );
+    assert!(
+        has_code(&rejected, "E3014"),
+        "a derived setter exceeding the inferred base setter's throws must be rejected:\n{}",
+        render(&rejected)
+    );
+}

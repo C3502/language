@@ -458,6 +458,15 @@ impl SemanticModel {
         &self.analysis
     }
 
+    /// Whether `annotation` resolves to the standard-library `@name` macro.
+    pub fn is_std_macro_annotation(
+        &self,
+        annotation: &tsp_syntax::ast::Annotation,
+        name: &str,
+    ) -> bool {
+        crate::is_std_macro_annotation(&self.analysis, annotation, name)
+    }
+
     /// Type world (arena, registry, diagnostics).
     pub fn world(&self) -> &TypeWorld {
         &self.world

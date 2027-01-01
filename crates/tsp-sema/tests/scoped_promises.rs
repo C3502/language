@@ -375,3 +375,92 @@ queryAll();
     ));
     assert!(!model.has_errors(), "{}", render(&model));
 }
+
+#[test]
+fn overwriting_a_binding_keeps_the_earlier_promise_obligation() {
+    let leaked = model_of(&format!(
+        r#"{PRELUDE}
+async function leak(): Promise<void> {{
+  @Provide(Db) await using db: Db = new MockDb();
+  let p = load();
+  p = load();
+  await p;
+}}
+leak();
+"#
+    ));
+    assert!(has_code(&leaked, "E4073"), "{}", render(&leaked));
+
+    let accepted = model_of(&format!(
+        r#"{PRELUDE}
+async function ok(): Promise<void> {{
+  @Provide(Db) await using db: Db = new MockDb();
+  let p = load();
+  await p;
+  p = load();
+  await p;
+}}
+ok();
+"#
+    ));
+    assert!(!accepted.has_errors(), "{}", render(&accepted));
+}
+
+#[test]
+fn awaiting_a_conditional_promise_only_consumes_tokens_present_on_all_paths() {
+    let leaked = model_of(&format!(
+        r#"{PRELUDE}
+async function leak(flag: Boolean): Promise<void> {{
+  @Provide(Db) await using db: Db = new MockDb();
+  const p = load();
+  await (flag ? p : undefined);
+}}
+leak;
+"#
+    ));
+    assert!(has_code(&leaked, "E4073"), "{}", render(&leaked));
+
+    let all_paths = model_of(&format!(
+        r#"{PRELUDE}
+async function ok(flag: Boolean): Promise<void> {{
+  @Provide(Db) await using db: Db = new MockDb();
+  const p = load();
+  if (flag) {{
+    await p;
+  }} else {{
+    await p;
+  }}
+}}
+ok;
+"#
+    ));
+    assert!(!all_paths.has_errors(), "{}", render(&all_paths));
+}
+
+#[test]
+fn awaiting_one_indexed_element_does_not_consume_the_whole_container() {
+    let leaked = model_of(&format!(
+        r#"{PRELUDE}
+async function leak(): Promise<void> {{
+  @Provide(Db) await using db: Db = new MockDb();
+  const tasks = [load(), load()];
+  await tasks[0];
+}}
+leak();
+"#
+    ));
+    assert!(has_code(&leaked, "E4073"), "{}", render(&leaked));
+
+    let accepted = model_of(&format!(
+        r#"{PRELUDE}
+async function ok(): Promise<void> {{
+  @Provide(Db) await using db: Db = new MockDb();
+  const tasks = [load(), load()];
+  await tasks[0];
+  await tasks[1];
+}}
+ok();
+"#
+    ));
+    assert!(!accepted.has_errors(), "{}", render(&accepted));
+}

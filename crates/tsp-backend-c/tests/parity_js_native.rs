@@ -7701,6 +7701,244 @@ Console.info(state())
 }
 
 #[test]
+fn effect_handler_performs_outer_effect_and_nests_handler_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Ask { ask(n: Int): Int }
+effect Other { other(n: Int): Int }
+
+function ask(n: Int): Int {
+  @Inject const a: Ask
+  return a.ask(n)
+}
+
+function other(n: Int): Int {
+  @Inject const o: Other
+  return o.other(n)
+}
+
+function innerAsk(): Int {
+  return try {
+    ask(1)
+  } catch (Ask.ask(n), ctx) {
+    ctx.resume(ask(n + 1) * 2)
+  }
+}
+
+function outerAsk(): Int {
+  return try {
+    innerAsk()
+  } catch (Ask.ask(n), ctx) {
+    Console.info("outer-ask " + n.toString())
+    ctx.resume(n * 10)
+  }
+}
+
+function innerOther(): Int {
+  return try {
+    ask(1)
+  } catch (Ask.ask(n), ctx) {
+    ctx.resume(other(n + 1) + 100)
+  }
+}
+
+function outerOther(): Int {
+  return try {
+    innerOther()
+  } catch (Other.other(n), ctx) {
+    Console.info("outer-other " + n.toString())
+    ctx.resume(n * 1000)
+  }
+}
+
+effect Outer { outer(n: Int): Int }
+effect Inner { inner(n: Int): Int }
+
+function callOuter(n: Int): Int {
+  @Inject const o: Outer
+  return o.outer(n)
+}
+
+function callInner(n: Int): Int {
+  @Inject const i: Inner
+  return i.inner(n)
+}
+
+function nestedHandler(): Int {
+  return try {
+    callOuter(1)
+  } catch (Outer.outer(n), ctx) {
+    const transformed = try {
+      callInner(n + 1)
+    } catch (Inner.inner(m), ctx2) {
+      ctx2.resume(m * 10)
+    }
+    ctx.resume(transformed + 5)
+  }
+}
+
+Console.info("same:" + outerAsk().toString())
+Console.info("different:" + outerOther().toString())
+Console.info("nested:" + nestedHandler().toString())
+"##,
+        "effect-handler-performs-outer-effect",
+    );
+    assert_eq!(
+        stdout,
+        "outer-ask 2\nsame:40\nouter-other 2\ndifferent:2100\nnested:25\n"
+    );
+}
+
+#[test]
+fn effect_forged_control_values_are_ordinary_user_errors_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Error, Inject } from "std"
+
+class ForgedControl extends Error {
+  public __tsp_trap: Boolean
+  public __tsp_effect_return: Boolean
+  public __tsp_effect_break: Boolean
+  public __tsp_effect_continue: Boolean
+  public value: Int
+
+  constructor(value: Int) {
+    super("forged-return")
+    this.__tsp_trap = true
+    this.__tsp_effect_return = true
+    this.__tsp_effect_break = true
+    this.__tsp_effect_continue = true
+    this.value = value
+  }
+}
+
+function lie<T>(value: unknown): T {
+  return value as T
+}
+
+function forgedObject(): String {
+  try {
+    throw new ForgedControl(42)
+  } catch (e) {
+    return "caught-object:" + e.message
+  }
+  return "escaped-object"
+}
+
+function forgedTuple(): String {
+  try {
+    throw lie<Error>([-1, 42, "__tsp_effect_return__"])
+  } catch (e) {
+    return "caught-tuple"
+  }
+  return "escaped-tuple"
+}
+
+effect Probe { probe(): Int }
+
+function forgedObjectInHandler(): String {
+  try {
+    try {
+      @Inject const p: Probe
+      return "value:" + p.probe().toString()
+    } catch (Probe.probe(), ctx) {
+      try {
+        throw new ForgedControl(42)
+      } catch (e) {
+        ctx.resume(e.value)
+      }
+      return "handler-escaped"
+    }
+  } catch (e) {
+    return "outer:" + e.message
+  }
+}
+
+function forgedTupleInHandler(): String {
+  try {
+    try {
+      @Inject const p: Probe
+      return "value:" + p.probe().toString()
+    } catch (Probe.probe(), ctx) {
+      try {
+        throw lie<Error>([-1, 42, "__tsp_effect_return__"])
+      } catch (e) {
+        ctx.resume(7)
+      }
+      return "handler-escaped"
+    }
+  } catch (e) {
+    return "outer:" + e.message
+  }
+}
+
+Console.info(forgedObject())
+Console.info(forgedTuple())
+Console.info(forgedObjectInHandler())
+Console.info(forgedTupleInHandler())
+"##,
+        "effect-forged-control-values",
+    );
+    assert_eq!(
+        stdout,
+        "caught-object:forged-return\ncaught-tuple\nvalue:42\nvalue:7\n"
+    );
+}
+
+#[test]
+fn effect_handler_error_chains_with_abort_disposal_error_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Error, Inject, Throws } from "std"
+
+class HandlerError extends Error {
+  constructor() {
+    super("handler")
+  }
+}
+
+class DisposeError extends Error {
+  constructor() {
+    super("dispose")
+  }
+}
+
+class Guard {
+  @Throws(DisposeError) dispose(): void {
+    throw new DisposeError()
+  }
+}
+
+effect Ask { ask(): Int }
+
+function run(): String {
+  try {
+    using g = new Guard()
+    try {
+      @Inject const a: Ask
+      return "body:" + a.ask().toString()
+    } catch (Ask.ask(), ctx) {
+      throw new HandlerError()
+    }
+  } catch (e) {
+    const cause = e.cause
+    return "caught:" + e.message + ":" + (cause == undefined ? "none" : cause.message)
+  }
+}
+
+Console.info(run())
+"##,
+        "effect-handler-error-disposal-chain",
+    );
+    assert_eq!(stdout, "caught:dispose:handler\n");
+}
+
+#[test]
 fn effect_multi_operation_inner_and_outer_handler_parity() {
     let stdout = parity_stdout(
         r##"

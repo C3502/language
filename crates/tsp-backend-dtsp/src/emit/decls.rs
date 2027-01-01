@@ -192,7 +192,7 @@ impl Emitter<'_> {
     ) {
         self.emit_doc_comment(function.span.start, indent, out);
         self.emit_annotations(&function.annotations, indent, out);
-        if !has_inject_annotation(&function.annotations) {
+        if !has_inject_annotation(self.model, &function.annotations) {
             if let Some(symbol) = function
                 .name
                 .as_ref()
@@ -218,7 +218,7 @@ impl Emitter<'_> {
                 self.emit_synthesized_injects(&keys, indent, out);
             }
         }
-        if !has_throws_annotation(&function.annotations) {
+        if !has_throws_annotation(self.model, &function.annotations) {
             self.emit_synthesized_throws(function.span, indent, out);
         }
         if top_level {
@@ -265,7 +265,7 @@ impl Emitter<'_> {
         let class_annotations: Vec<_> = class
             .annotations
             .iter()
-            .filter(|annotation| !is_inject_annotation(annotation))
+            .filter(|annotation| !is_inject_annotation(self.model, annotation))
             .cloned()
             .collect();
         self.emit_annotations(&class_annotations, indent, out);

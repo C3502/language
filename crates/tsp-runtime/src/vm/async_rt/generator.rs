@@ -222,26 +222,19 @@ fn generator_resume_with(value: VmValue, input: VmValue, input_throw: bool) -> V
 }
 
 fn wrap_effect_generator_pending(pending: VmValue) -> VmValue {
-    let marker = crate::vm::primitive::str_from_str("__tsp_effect_pending__");
-    crate::vm::object::tuple_new(&[marker, pending], false)
+    alloc_effect_control(4, 0, pending)
 }
 
 pub fn is_effect_generator_pending(value: VmValue) -> bool {
-    let Some(HeapObject::Tuple(tuple)) = crate::vm::object::object_snapshot(value) else {
-        return false;
-    };
-    if tuple.items.len() != 2 {
-        return false;
-    }
     matches!(
-        crate::vm::object::object_snapshot(tuple.items[0]),
-        Some(HeapObject::String(text)) if text.bytes == b"__tsp_effect_pending__"
+        crate::vm::object::object_snapshot(value),
+        Some(HeapObject::EffectControl(control)) if control.kind == 4
     )
 }
 
 pub fn unwrap_effect_generator_pending(value: VmValue) -> VmValue {
     match crate::vm::object::object_snapshot(value) {
-        Some(HeapObject::Tuple(tuple)) if tuple.items.len() == 2 => tuple.items[1],
+        Some(HeapObject::EffectControl(control)) if control.kind == 4 => control.value,
         _ => trap("invalid effect generator pending descriptor"),
     }
 }
@@ -287,35 +280,56 @@ pub fn marker_kind_public(value: VmValue) -> i64 {
     marker_kind(value)
 }
 
-/// Reads an integer field out of an encoded control tuple `(kind, target)`.
-pub fn encoded_control_int(value: VmValue, index: i64) -> i64 {
+pub fn effect_control_new(kind: i64, target: i64, value: VmValue) -> VmValue {
+    if !(1..=3).contains(&kind) {
+        trap("invalid effect control kind");
+    }
+    alloc_effect_control(kind as u8, target, value)
+}
+
+fn alloc_effect_control(kind: u8, target: i64, value: VmValue) -> VmValue {
+    let _root = RootGuard::new(value);
+    alloc_object(HeapObject::EffectControl(crate::vm::VmEffectControl {
+        kind,
+        target,
+        value,
+    }))
+}
+
+pub fn effect_control_kind(value: VmValue) -> i64 {
     match crate::vm::object::object_snapshot(value) {
-        Some(HeapObject::Tuple(tuple)) => tuple
-            .items
-            .get(index as usize)
-            .and_then(|item| item.as_int())
-            .unwrap_or(0),
+        Some(HeapObject::EffectControl(control)) => i64::from(control.kind),
+        _ => 0,
+    }
+}
+
+pub fn effect_control_target(value: VmValue) -> i64 {
+    match crate::vm::object::object_snapshot(value) {
+        Some(HeapObject::EffectControl(control)) => control.target,
+        _ => 0,
+    }
+}
+
+pub fn effect_control_value(value: VmValue) -> VmValue {
+    match crate::vm::object::object_snapshot(value) {
+        Some(HeapObject::EffectControl(control)) => control.value,
+        _ => VmValue::undefined(),
+    }
+}
+
+/// Reads an integer field out of a runtime-private control object.
+pub fn encoded_control_int(value: VmValue, index: i64) -> i64 {
+    match index {
+        0 => effect_control_kind(value),
+        1 => effect_control_target(value),
         _ => 0,
     }
 }
 
 fn marker_kind(value: VmValue) -> i64 {
-    let Some(object) = crate::vm::object::object_snapshot(value) else {
-        return 0;
-    };
-    let HeapObject::Tuple(tuple) = object else {
-        return 0;
-    };
-    if tuple.items.len() != 3 || tuple.items[0].as_int() != Some(-1) {
-        return 0;
-    }
-    match crate::vm::object::object_snapshot(tuple.items[2]) {
-        Some(HeapObject::String(text)) => match text.bytes.as_slice() {
-            b"__tsp_effect_return__" => 1,
-            b"__tsp_effect_break__" => 2,
-            b"__tsp_effect_continue__" => 3,
-            _ => 0,
-        },
+    let kind = effect_control_kind(value);
+    match kind {
+        1..=3 => kind,
         _ => 0,
     }
 }
@@ -337,10 +351,8 @@ pub fn take_effect_control(kind_out: &mut i64, target_out: &mut i64) -> VmValue 
         error::raise(pending);
         return VmValue::undefined();
     }
-    let (payload, target) = match crate::vm::object::object_snapshot(pending) {
-        Some(HeapObject::Tuple(tuple)) => (tuple.items[1], tuple.items[1].as_int().unwrap_or(0)),
-        _ => (VmValue::undefined(), 0),
-    };
+    let payload = effect_control_value(pending);
+    let target = effect_control_target(pending);
     *kind_out = kind;
     *target_out = target;
     if kind == 1 {
@@ -360,10 +372,7 @@ pub fn take_effect_jump(expected: i64) -> Option<i64> {
     let pending = error::try_take().value;
     let kind = marker_kind(pending);
     if kind == 2 || kind == 3 {
-        let target = match crate::vm::object::object_snapshot(pending) {
-            Some(HeapObject::Tuple(tuple)) => tuple.items[1].as_int().unwrap_or(0),
-            _ => 0,
-        };
+        let target = effect_control_target(pending);
         if target == expected {
             return Some(kind);
         }
@@ -375,20 +384,13 @@ pub fn take_effect_jump(expected: i64) -> Option<i64> {
 /// Re-raises a non-local jump marker after it propagated through an effect
 /// frame whose driver does not own the target loop.
 pub fn raise_effect_jump(kind: i64, target: i64) {
-    let label = match kind {
-        2 => "__tsp_effect_break__",
-        3 => "__tsp_effect_continue__",
-        _ => "__tsp_effect_return__",
-    };
-    let marker = crate::vm::object::tuple_new(
-        &[
-            VmValue::int(-1),
-            VmValue::int(target),
-            crate::vm::primitive::str_from_str(label),
-        ],
-        false,
-    );
-    error::raise(marker);
+    error::raise(effect_control_new(kind, target, VmValue::undefined()));
+}
+
+/// Re-raises a non-local return marker after an enclosing driver has
+/// inspected or temporarily unwrapped it.
+pub fn raise_effect_control(kind: i64, target: i64, value: VmValue) {
+    error::raise(effect_control_new(kind, target, value));
 }
 
 fn take_return_marker() -> Option<VmValue> {

@@ -64,7 +64,7 @@ impl JsEmitter<'_> {
             } => {
                 let args_text = self.emit_args(args);
                 format!(
-                    "(yield {{ __tsp_effect: 1, effect: {}, op: {}, args: [{}] }})",
+                    "(yield __tsp_effect_request({}, {}, [{}]))",
                     effect_id.0,
                     js_string_literal(operation),
                     args_text

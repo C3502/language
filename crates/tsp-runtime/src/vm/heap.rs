@@ -43,6 +43,19 @@ pub struct VmTuple {
     pub is_readonly: bool,
 }
 
+/// Runtime-private algebraic-effect protocol value.
+///
+/// User code cannot construct this heap kind. In particular, throwing a
+/// user-created tuple or object with similar-looking fields must remain an
+/// ordinary error and must never be mistaken for non-local effect control.
+#[derive(Clone, Debug)]
+pub struct VmEffectControl {
+    /// 1 = return, 2 = break, 3 = continue, 4 = pending generator operation.
+    pub kind: u8,
+    pub target: i64,
+    pub value: VmValue,
+}
+
 #[derive(Clone, Debug)]
 pub struct VmField {
     pub name: String,
@@ -336,6 +349,7 @@ pub enum HeapObject {
     String(VmString),
     Array(VmArray),
     Tuple(VmTuple),
+    EffectControl(VmEffectControl),
     Object(VmObject),
     Enum(VmEnum),
     Closure(VmClosure),
@@ -367,6 +381,7 @@ impl HeapObject {
             Self::String(_) => VmObjKind::String,
             Self::Array(_) => VmObjKind::Array,
             Self::Tuple(_) => VmObjKind::Tuple,
+            Self::EffectControl(_) => VmObjKind::EffectControl,
             Self::Object(_) => VmObjKind::Object,
             Self::Enum(_) => VmObjKind::Enum,
             Self::Closure(_) => VmObjKind::Closure,
@@ -417,6 +432,7 @@ impl HeapObject {
             Self::String(string) => string.bytes.capacity(),
             Self::Array(array) => values(array.items.capacity()),
             Self::Tuple(tuple) => values(tuple.items.capacity()),
+            Self::EffectControl(_) => 0,
             Self::Object(object) => fields(&object.fields).saturating_add(
                 object
                     .bound_cache
@@ -488,6 +504,7 @@ impl HeapObject {
                 .iter()
                 .copied()
                 .for_each(|value| push_value_child(output, value)),
+            Self::EffectControl(control) => push_value_child(output, control.value),
             Self::Object(object) => {
                 object
                     .fields

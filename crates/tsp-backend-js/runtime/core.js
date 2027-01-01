@@ -12,11 +12,15 @@ const __TSP_TEXT_ENCODING_ENUM = 4294967289;
 const __TSP_PROMISE_SETTLED_RESULT_ENUM = 4294967288;
 const __TSP_SETTLE_MODE_ENUM = 4294967287;
 
+// Runtime traps are branded privately so a source-level object with a
+// lookalike `__tsp_trap` property can never bypass a user `catch` clause.
+const __TSP_TRAPS = new WeakSet();
+
 class __TspTrap extends Error {
   constructor(message) {
     super(String(message));
     this.name = "Trap";
-    this.__tsp_trap = true;
+    __TSP_TRAPS.add(this);
   }
 }
 
@@ -242,114 +246,185 @@ function __tsp_cap_call(bag, callee, args) {
 }
 
 // ---- Phase 4: algebraic-effect steppers ----
+// Effect-protocol values are branded in module-private WeakMaps and WeakSets.
+// User code can throw or yield objects with any property names it likes, but
+// it cannot acquire membership in these brands, so a lookalike marker stays an
+// ordinary user value and is never mistaken for internal control flow.
+const __TSP_EFFECT_STEPPERS = new WeakSet();
+const __TSP_EFFECT_REQUESTS = new WeakSet();
+const __TSP_EFFECT_PENDING = new WeakMap();
+const __TSP_EFFECT_CONTROLS = new WeakMap();
+
 // A normal effectful function evaluates to a stepper (a raw generator marked
-// with `__tsp_effect_stepper`). Effectful generators evaluate to an iterator
-// whose `next` may return a pending descriptor instead of an IteratorResult.
+// here). Effectful generators evaluate to an iterator whose `next` may return
+// a pending descriptor instead of an IteratorResult.
 function __tsp_effect_mark(stepper) {
-  if (stepper && (typeof stepper === "object" || typeof stepper === "function")) {
-    stepper.__tsp_effect_stepper = 1;
+  if (stepper !== null && (typeof stepper === "object" || typeof stepper === "function")) {
+    __TSP_EFFECT_STEPPERS.add(stepper);
   }
   return stepper;
 }
+
+function __tsp_effect_is_stepper(value) {
+  return __TSP_EFFECT_STEPPERS.has(value);
+}
+
+// A pending operation yielded by a generated stepper. Only requests allocated
+// here are recognized by the handler driver.
+function __tsp_effect_request(effect, op, args) {
+  const request = { effect: effect, op: op, args: args };
+  __TSP_EFFECT_REQUESTS.add(request);
+  return request;
+}
+
+function __tsp_effect_is_request(value) {
+  return __TSP_EFFECT_REQUESTS.has(value);
+}
+
+// A suspended effectful generator handed to the enclosing stepper: the
+// `effect` request was yielded by `iterator`, which resumes it. The payload is
+// kept out of the marker object so even a leaked marker reveals nothing.
+function __tsp_effect_pending(effect, iterator) {
+  const pending = {};
+  __TSP_EFFECT_PENDING.set(pending, { effect: effect, iterator: iterator });
+  return pending;
+}
+
+function __tsp_effect_is_pending(value) {
+  return __TSP_EFFECT_PENDING.has(value);
+}
+
+function __tsp_effect_pending_parts(value) {
+  return __TSP_EFFECT_PENDING.get(value);
+}
+
+// Non-local `return` / `break` / `continue` markers propagated as exceptions.
+// `kind` is "return" (value is the result) or "jump" (value is the keyword and
+// target is the loop id). They run every intervening `finally` / `using`
+// cleanup until the try-effect boundary that owns them converts them back.
 function __tsp_effect_return(value) {
-  return { __tsp_effect_return: true, value: value };
+  const marker = {};
+  __TSP_EFFECT_CONTROLS.set(marker, { kind: "return", value: value, target: 0 });
+  return marker;
 }
-// Non-local `break` / `continue` raised inside a synthetic effect stepper or
-// handler driver. The marker propagates as an exception (running every
-// intervening `finally` / `using` cleanup) until the try-effect boundary whose
-// enclosing loop is the target converts it back into a real break/continue.
+
 function __tsp_effect_jump(kind, target) {
-  return { __tsp_effect_jump: kind, target: target };
+  const marker = {};
+  __TSP_EFFECT_CONTROLS.set(marker, { kind: "jump", value: kind, target: target });
+  return marker;
 }
+
+function __tsp_effect_control(value) {
+  return __TSP_EFFECT_CONTROLS.get(value);
+}
+
+function __tsp_effect_jump_info(value) {
+  const control = __TSP_EFFECT_CONTROLS.get(value);
+  return control !== undefined && control.kind === "jump" ? control : undefined;
+}
+
+// Internal throws bypass user `catch` clauses: traps abort the program and
+// effect-control markers belong to the enclosing effect protocol only.
+function __tsp_is_internal_throw(value) {
+  return __TSP_TRAPS.has(value) || __TSP_EFFECT_CONTROLS.has(value);
+}
+
 function* __tsp_effect_delegate_value_sync(value) {
-  if (value && value.__tsp_effect_pending === 1) {
+  if (__tsp_effect_is_pending(value)) {
     let current = value;
     let completed = false;
     try {
-      while (current && current.__tsp_effect_pending === 1) {
+      while (__tsp_effect_is_pending(current)) {
+        const pending = __tsp_effect_pending_parts(current);
         let resumed;
         let thrown = null;
         let didThrow = false;
         try {
-          resumed = yield current.effect;
+          resumed = yield pending.effect;
         } catch (error) {
           thrown = error;
           didThrow = true;
         }
         if (didThrow) {
-          current = current.iterator.throw(thrown);
+          current = pending.iterator.throw(thrown);
         } else {
-          current = current.iterator.next(resumed);
+          current = pending.iterator.next(resumed);
         }
       }
       completed = true;
       return current;
     } finally {
-      if (!completed && current && current.iterator && current.__tsp_effect_pending === 1) {
+      if (!completed && __tsp_effect_is_pending(current)) {
         try {
-          current.iterator.return();
+          __tsp_effect_pending_parts(current).iterator.return();
         } catch (_) {
           // Disposal failures surface through the normal iterator protocol.
         }
       }
     }
   }
-  if (value && value.__tsp_effect_stepper === 1) return yield* value;
+  if (__tsp_effect_is_stepper(value)) return yield* value;
   return value;
 }
+
 async function* __tsp_effect_delegate_value_async(value) {
   value = await value;
-  if (value && value.__tsp_effect_pending === 1) {
+  if (__tsp_effect_is_pending(value)) {
     let current = value;
     let completed = false;
     try {
-      while (current && current.__tsp_effect_pending === 1) {
+      while (__tsp_effect_is_pending(current)) {
+        const pending = __tsp_effect_pending_parts(current);
         let resumed;
         let thrown = null;
         let didThrow = false;
         try {
-          resumed = yield current.effect;
+          resumed = yield pending.effect;
         } catch (error) {
           thrown = error;
           didThrow = true;
         }
         if (didThrow) {
-          current = await current.iterator.throw(thrown);
+          current = await pending.iterator.throw(thrown);
         } else {
-          current = await current.iterator.next(resumed);
+          current = await pending.iterator.next(resumed);
         }
       }
       completed = true;
       return current;
     } finally {
-      if (!completed && current && current.iterator && current.__tsp_effect_pending === 1) {
+      if (!completed && __tsp_effect_is_pending(current)) {
         try {
-          await current.iterator.return();
+          await __tsp_effect_pending_parts(current).iterator.return();
         } catch (_) {
           // Disposal failures surface through the normal iterator protocol.
         }
       }
     }
   }
-  if (value && value.__tsp_effect_stepper === 1) return yield* value;
+  if (__tsp_effect_is_stepper(value)) return yield* value;
   return value;
 }
+
 function __tsp_effect_run(stepper, isAsync) {
-  if (!stepper || stepper.__tsp_effect_stepper !== 1) return stepper;
+  if (!__tsp_effect_is_stepper(stepper)) return stepper;
   if (isAsync) {
     return (async () => {
       try {
         while (true) {
           const step = await stepper.next();
           if (step.done) return step.value;
-          if (step.value && step.value.__tsp_effect) {
+          if (__tsp_effect_is_request(step.value)) {
             __tsp_trap("unhandled effect " + step.value.op);
           }
           __tsp_trap("user yield escaped an effectful function");
         }
       } catch (error) {
-        if (error && error.__tsp_effect_return) return error.value;
-        if (error && error.__tsp_effect_jump) __tsp_trap("break/continue outside effect target");
+        const control = __tsp_effect_control(error);
+        if (control !== undefined) {
+          if (control.kind === "return") return control.value;
+          __tsp_trap("break/continue outside effect target");
+        }
         throw error;
       }
     })();
@@ -358,130 +433,134 @@ function __tsp_effect_run(stepper, isAsync) {
     while (true) {
       const step = stepper.next();
       if (step.done) return step.value;
-      if (step.value && step.value.__tsp_effect) {
+      if (__tsp_effect_is_request(step.value)) {
         __tsp_trap("unhandled effect " + step.value.op);
       }
       __tsp_trap("user yield escaped an effectful function");
     }
   } catch (error) {
-    if (error && error.__tsp_effect_return) return error.value;
-    if (error && error.__tsp_effect_jump) __tsp_trap("break/continue outside effect target");
+    const control = __tsp_effect_control(error);
+    if (control !== undefined) {
+      if (control.kind === "return") return control.value;
+      __tsp_trap("break/continue outside effect target");
+    }
     throw error;
   }
 }
 
 // Eager collection combinators must step an effectful callback in the
-// enclosing computation. These helpers are generators so they can delegate
-// each callback without allocating a Promise in synchronous code.
-function* __tsp_effect_hof_sync(method, receiver, args) {
-  const callback = args[0];
+// enclosing computation. The iteration state machine is shared between the
+// sync and async delegates; only the delegation primitive differs.
+function __tsp_effect_hof_state(method, receiver, args) {
   const length = receiver.length;
   const wantsAccumulator = method === "reduce" || method === "reduceRight";
-  let result;
-  let accumulator;
-  let index;
+  const state = {
+    method: method,
+    receiver: receiver,
+    callback: args[0],
+    wantsAccumulator: wantsAccumulator,
+    length: length,
+    index: 0,
+    step: method === "reduceRight" ? -1 : 1,
+    accumulator: undefined,
+    result: undefined,
+    done: false,
+  };
   if (wantsAccumulator) {
     if (method === "reduce") {
-      index = args.length > 1 ? 0 : 1;
-      accumulator = args.length > 1 ? args[1] : receiver[0];
-      if (args.length <= 1) result = receiver[0];
+      state.index = args.length > 1 ? 0 : 1;
+      state.accumulator = args.length > 1 ? args[1] : receiver[0];
+      if (args.length <= 1) state.result = receiver[0];
     } else {
-      index = args.length > 1 ? length - 1 : length - 2;
-      accumulator = args.length > 1 ? args[1] : receiver[length - 1];
-      if (args.length <= 1) result = receiver[length - 1];
+      state.index = args.length > 1 ? length - 1 : length - 2;
+      state.accumulator = args.length > 1 ? args[1] : receiver[length - 1];
+      if (args.length <= 1) state.result = receiver[length - 1];
     }
-    if (length === 0 && args.length <= 1) __tsp_trap("reduce of empty array without an initial value");
-  } else {
-    index = 0;
-    if (method === "map" || method === "flatMap" || method === "filter") result = [];
-    else if (method === "some") result = false;
-    else if (method === "every") result = true;
-    else result = undefined;
-  }
-  const step = method === "reduceRight" ? -1 : 1;
-  while (wantsAccumulator ? (step > 0 ? index < length : index >= 0) : index < length) {
-    const item = receiver[index];
-    const callArgs = wantsAccumulator
-      ? [accumulator, item, index, receiver]
-      : [item, index, receiver];
-    const value = yield* __tsp_effect_delegate_value_sync(__tsp_call(callback, callArgs));
-    if (wantsAccumulator) {
-      accumulator = value;
-      result = value;
-    } else if (method === "map") {
-      result.push(value);
-    } else if (method === "flatMap") {
-      if (Array.isArray(value)) for (const element of value) result.push(element);
-      else result.push(value);
-    } else if (method === "filter") {
-      if (value) result.push(item);
-    } else if (method === "some") {
-      if (value) { result = true; break; }
-    } else if (method === "every") {
-      if (!value) { result = false; break; }
-    } else if (method === "find") {
-      if (value) { result = item; break; }
-    } else if (method === "findIndex") {
-      if (value) { result = index; break; }
+    if (length === 0 && args.length <= 1) {
+      __tsp_trap("reduce of empty array without an initial value");
     }
-    index += step;
+  } else if (method === "map" || method === "flatMap" || method === "filter") {
+    state.result = [];
+  } else if (method === "some") {
+    state.result = false;
+  } else if (method === "every") {
+    state.result = true;
   }
-  return result;
+  return state;
+}
+
+function __tsp_effect_hof_has_next(state) {
+  if (state.done) return false;
+  if (state.wantsAccumulator) {
+    return state.step > 0 ? state.index < state.length : state.index >= 0;
+  }
+  return state.index < state.length;
+}
+
+function __tsp_effect_hof_args(state) {
+  const item = state.receiver[state.index];
+  return state.wantsAccumulator
+    ? [state.accumulator, item, state.index, state.receiver]
+    : [item, state.index, state.receiver];
+}
+
+function __tsp_effect_hof_apply(state, value) {
+  const method = state.method;
+  if (state.wantsAccumulator) {
+    state.accumulator = value;
+    state.result = value;
+    return;
+  }
+  if (method === "map") {
+    state.result.push(value);
+  } else if (method === "flatMap") {
+    if (Array.isArray(value)) for (const element of value) state.result.push(element);
+    else state.result.push(value);
+  } else if (method === "filter") {
+    if (value) state.result.push(state.receiver[state.index]);
+  } else if (method === "some") {
+    if (value) {
+      state.result = true;
+      state.done = true;
+    }
+  } else if (method === "every") {
+    if (!value) {
+      state.result = false;
+      state.done = true;
+    }
+  } else if (method === "find") {
+    if (value) {
+      state.result = state.receiver[state.index];
+      state.done = true;
+    }
+  } else if (method === "findIndex") {
+    if (value) {
+      state.result = state.index;
+      state.done = true;
+    }
+  }
+}
+
+function* __tsp_effect_hof_sync(method, receiver, args) {
+  const state = __tsp_effect_hof_state(method, receiver, args);
+  while (__tsp_effect_hof_has_next(state)) {
+    const value = yield* __tsp_effect_delegate_value_sync(
+      __tsp_call(state.callback, __tsp_effect_hof_args(state))
+    );
+    __tsp_effect_hof_apply(state, value);
+    state.index += state.step;
+  }
+  return state.result;
 }
 
 async function* __tsp_effect_hof_async(method, receiver, args) {
-  receiver = await receiver;
-  const callback = args[0];
-  const length = receiver.length;
-  const wantsAccumulator = method === "reduce" || method === "reduceRight";
-  let result;
-  let accumulator;
-  let index;
-  if (wantsAccumulator) {
-    if (method === "reduce") {
-      index = args.length > 1 ? 0 : 1;
-      accumulator = args.length > 1 ? args[1] : receiver[0];
-      if (args.length <= 1) result = receiver[0];
-    } else {
-      index = args.length > 1 ? length - 1 : length - 2;
-      accumulator = args.length > 1 ? args[1] : receiver[length - 1];
-      if (args.length <= 1) result = receiver[length - 1];
-    }
-    if (length === 0 && args.length <= 1) __tsp_trap("reduce of empty array without an initial value");
-  } else {
-    index = 0;
-    if (method === "map" || method === "flatMap" || method === "filter") result = [];
-    else if (method === "some") result = false;
-    else if (method === "every") result = true;
-    else result = undefined;
+  const state = __tsp_effect_hof_state(method, await receiver, args);
+  while (__tsp_effect_hof_has_next(state)) {
+    const value = yield* __tsp_effect_delegate_value_async(
+      __tsp_call(state.callback, __tsp_effect_hof_args(state))
+    );
+    __tsp_effect_hof_apply(state, value);
+    state.index += state.step;
   }
-  const step = method === "reduceRight" ? -1 : 1;
-  while (wantsAccumulator ? (step > 0 ? index < length : index >= 0) : index < length) {
-    const item = receiver[index];
-    const callArgs = wantsAccumulator
-      ? [accumulator, item, index, receiver]
-      : [item, index, receiver];
-    const value = yield* __tsp_effect_delegate_value_async(__tsp_call(callback, callArgs));
-    if (wantsAccumulator) {
-      accumulator = value;
-      result = value;
-    } else if (method === "map") {
-      result.push(value);
-    } else if (method === "flatMap") {
-      if (Array.isArray(value)) for (const element of value) result.push(element);
-      else result.push(value);
-    } else if (method === "filter") {
-      if (value) result.push(item);
-    } else if (method === "some") {
-      if (value) { result = true; break; }
-    } else if (method === "every") {
-      if (!value) { result = false; break; }
-    } else if (method === "find") {
-      if (value) { result = item; break; }
-    } else if (method === "findIndex") {
-      if (value) { result = index; break; }
-    }
-    index += step;
-  }
-  return result;
+  return state.result;
 }
