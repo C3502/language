@@ -4,10 +4,10 @@ use std::collections::{BTreeSet, HashSet};
 
 use tsp_diagnostics::{Diagnostic, Span};
 
-use super::{all_injects, Analyzer, CapabilityKey, EffectNode};
+use super::{all_injects, AccessorKind, Analyzer, CapabilityKey, EffectNode};
 use crate::module_graph::ModuleId;
 use crate::symbol::SymbolId;
-use crate::ty::{Type, TypeId};
+use crate::ty::Type;
 
 impl Analyzer<'_> {
     pub(super) fn check_explicit_contracts(&mut self) {
@@ -269,8 +269,8 @@ impl Analyzer<'_> {
                     let Some(base_member) = base_members.get(name) else {
                         continue;
                     };
-                    let sub_keys = self.member_effective_requirements(class, name, member.ty);
-                    let sup_keys = self.member_effective_requirements(base, name, base_member.ty);
+                    let sub_keys = self.member_effective_requirements(class, name, member);
+                    let sup_keys = self.member_effective_requirements(base, name, base_member);
                     if !sub_keys.is_subset(&sup_keys) {
                         self.diagnostics.push(
                             Diagnostic::error(format!(
@@ -294,8 +294,27 @@ impl Analyzer<'_> {
         &self,
         owner: SymbolId,
         name: &str,
-        fallback_ty: TypeId,
+        member: &crate::ty::MemberSig,
     ) -> BTreeSet<CapabilityKey> {
+        if member.is_accessor {
+            let mut keys = BTreeSet::new();
+            let mut found = false;
+            for (kind, present) in [
+                (AccessorKind::Getter, member.read_ty.is_some()),
+                (AccessorKind::Setter, member.write_ty.is_some()),
+            ] {
+                if !present {
+                    continue;
+                }
+                if let Some(node) = self.accessor_nodes.get(&(owner, name.to_string(), kind)) {
+                    found = true;
+                    keys.extend(self.effective_requirements(node));
+                }
+            }
+            if found {
+                return keys;
+            }
+        }
         if let Some(symbol) = self
             .analysis
             .symbols
@@ -306,7 +325,7 @@ impl Analyzer<'_> {
                 return self.effective_requirements(&node);
             }
         }
-        all_injects(self.arena(), fallback_ty)
+        all_injects(self.arena(), member.ty)
     }
 
     pub(super) fn overload_explicit_sets(&self, symbol: SymbolId) -> Vec<BTreeSet<CapabilityKey>> {

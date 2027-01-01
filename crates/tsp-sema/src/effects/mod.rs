@@ -29,6 +29,13 @@ use crate::NameAnalysis;
 
 pub use escape::ScopedBinding;
 
+/// Which accessor direction of a property is being read or written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AccessorKind {
+    Getter,
+    Setter,
+}
+
 /// Where a call-site capability value comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CapabilitySource {
@@ -103,6 +110,9 @@ pub struct EffectsResult {
     /// Constructor requirements of each class, including inherited injected
     /// fields.
     pub class_requirements: HashMap<SymbolId, Vec<CapabilityKey>>,
+    /// Effective requirements of each class/interface getter and setter,
+    /// keyed by owning symbol, property name, and accessor direction.
+    pub accessor_requirements: HashMap<(SymbolId, String, AccessorKind), Vec<CapabilityKey>>,
     /// Selected source for injected bindings and call sites.
     pub resolutions: HashMap<(ModuleId, NodeId), Vec<CapabilityResolution>>,
     /// Captures selected while analyzing each closure.
@@ -121,6 +131,17 @@ impl EffectsResult {
     pub fn class_requirements_of(&self, symbol: SymbolId) -> &[CapabilityKey] {
         self.class_requirements
             .get(&symbol)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn accessor_requirements_of(
+        &self,
+        owner: SymbolId,
+        name: &str,
+        kind: AccessorKind,
+    ) -> &[CapabilityKey] {
+        self.accessor_requirements
+            .get(&(owner, name.to_string(), kind))
             .map_or(&[], Vec::as_slice)
     }
 
@@ -170,6 +191,11 @@ pub(crate) struct Analyzer<'a> {
     pub(crate) class_declared: HashMap<SymbolId, BTreeSet<CapabilityKey>>,
     /// Constructor effect nodes registered for each class.
     pub(crate) class_constructors: HashMap<SymbolId, Vec<EffectNode>>,
+    /// Effect nodes of getter/setter accessors, keyed by owning class or
+    /// interface symbol, property name, and direction.
+    pub(crate) accessor_nodes: HashMap<(SymbolId, String, AccessorKind), EffectNode>,
+    /// Effect nodes created for instance field initializers, keyed by class.
+    pub(crate) class_initializers: HashMap<SymbolId, Vec<EffectNode>>,
     pub(crate) scoped: escape::ScopedTracker,
     /// Lexical block depth at which a local binding was declared. Used to
     /// decide whether an assignment writes to an outer variable.
@@ -197,6 +223,8 @@ impl<'a> Analyzer<'a> {
             class_requirements: HashMap::new(),
             class_declared: HashMap::new(),
             class_constructors: HashMap::new(),
+            accessor_nodes: HashMap::new(),
+            class_initializers: HashMap::new(),
             scoped: escape::ScopedTracker::default(),
             decl_depths: HashMap::new(),
         }
@@ -250,7 +278,6 @@ impl<'a> Analyzer<'a> {
         self.check_implementation_contracts();
         self.check_overloads();
         self.check_overrides();
-        self.diagnostics.extend(self.scoped.finish());
 
         let requirements = self
             .infos
@@ -285,19 +312,87 @@ impl<'a> Analyzer<'a> {
                 Some((*span, keys))
             })
             .collect();
+        let accessor_requirements = self
+            .accessor_nodes
+            .iter()
+            .map(|(key, node)| {
+                let mut keys: Vec<_> = self.effective_requirements(node).into_iter().collect();
+                keys.sort();
+                keys.dedup();
+                (key.clone(), keys)
+            })
+            .collect();
         let class_requirements = self
             .class_requirements
             .into_iter()
             .map(|(symbol, keys)| (symbol, keys.into_iter().collect()))
             .collect();
+        self.diagnostics.extend(self.scoped.finish());
         EffectsResult {
             diagnostics: self.diagnostics,
             requirements,
             closure_requirements,
             class_requirements,
+            accessor_requirements,
             resolutions: self.resolutions,
             closure_resolutions: self.closure_resolutions,
         }
+    }
+
+    /// Resolves the effect node backing the getter or setter `name` on a value
+    /// of type `receiver_ty`. Fields shadow inherited accessors; a partial
+    /// accessor override continues the search into base declarations for the
+    /// direction it does not declare.
+    pub(crate) fn accessor_effect_node(
+        &self,
+        receiver_ty: TypeId,
+        name: &str,
+        kind: AccessorKind,
+    ) -> Option<EffectNode> {
+        let arena = self.arena();
+        let mut members = Vec::new();
+        collect_non_nullish(arena, receiver_ty, &mut members, 0);
+        members.sort_unstable();
+        members.dedup();
+        for member_ty in members {
+            let mut found: Option<Option<EffectNode>> = None;
+            crate::ty::query::visit_members(
+                arena,
+                &self.world.registry,
+                member_ty,
+                crate::ty::query::MemberQuery {
+                    filter: crate::ty::query::MemberFilter::Receiver,
+                    include_private: true,
+                    ..crate::ty::query::MemberQuery::INSTANCE_PUBLIC_RAW
+                },
+                |member| {
+                    if member.name != name {
+                        return true;
+                    }
+                    if !member.signature.is_accessor {
+                        found = Some(None);
+                        return false;
+                    }
+                    let present = match kind {
+                        AccessorKind::Getter => member.signature.read_ty.is_some(),
+                        AccessorKind::Setter => member.signature.write_ty.is_some(),
+                    };
+                    if !present {
+                        return true;
+                    }
+                    found = Some(
+                        self.accessor_nodes
+                            .get(&(member.owner, name.to_string(), kind))
+                            .cloned(),
+                    );
+                    false
+                },
+            );
+            if let Some(node) = found {
+                return node;
+            }
+        }
+        None
     }
 
     fn span_of(&self, node: &EffectNode) -> Span {
@@ -377,6 +472,21 @@ pub(crate) fn callable_injects_in(
 
 fn all_injects(arena: &TypeArena, ty: TypeId) -> BTreeSet<CapabilityKey> {
     callable_injects_in(arena, ty, None).into_iter().collect()
+}
+
+fn collect_non_nullish(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+    if depth > 32 {
+        return;
+    }
+    match arena.get(ty) {
+        Type::Union(members) => {
+            for &member in members {
+                collect_non_nullish(arena, member, out, depth + 1);
+            }
+        }
+        Type::Null | Type::Undefined | Type::Never => {}
+        _ => out.push(ty),
+    }
 }
 
 /// Runs the mutable post-pass and updates inferred private/closure callable

@@ -11,7 +11,7 @@ use tsp_syntax::ast::{
     EnumDeclaration, InterfaceDeclaration, InterfaceMember, Parameter, TypeNode, TypeParameter,
 };
 
-use crate::ty::arena::{CallableParam, CallableType, Type, TypeId};
+use crate::ty::arena::{CallableParam, CallableType, CapabilityKey, Type, TypeId};
 use crate::ty::lower::{DeclRef, TypeEnv, TypeLowerer};
 use crate::ty::TypeWorld;
 use crate::{NameAnalysis, ScopeId, SymbolId, SymbolKind};
@@ -64,6 +64,8 @@ struct MemberSpec {
     has_default: bool,
     /// `@Throws` type of a getter/setter accessor (`NEVER` for other members).
     throws: TypeId,
+    /// `@Inject` capabilities declared on a getter/setter accessor.
+    injects: Vec<CapabilityKey>,
 }
 
 /// An individual method declaration, in lexical overload order.
@@ -90,6 +92,10 @@ pub struct MemberSig {
     pub read_throws: TypeId,
     /// `@Throws` type of the setter accessor (`NEVER` when it throws nothing).
     pub write_throws: TypeId,
+    /// `@Inject` capabilities declared by the getter accessor.
+    pub read_injects: Vec<CapabilityKey>,
+    /// `@Inject` capabilities declared by the setter accessor.
+    pub write_injects: Vec<CapabilityKey>,
     /// Whether this declaration is made up of accessors rather than a field.
     ///
     /// This distinction matters when resolving a partial accessor override:
@@ -455,6 +461,7 @@ impl<'a> TypeLowerer<'a> {
                             is_abstract: *is_abstract,
                             has_default: false,
                             throws: TypeId::NEVER,
+                            injects: Vec::new(),
                         },
                     );
                 }
@@ -494,6 +501,7 @@ impl<'a> TypeLowerer<'a> {
                             is_abstract: *is_abstract,
                             has_default: false,
                             throws: TypeId::NEVER,
+                            injects: Vec::new(),
                         },
                     );
                 }
@@ -508,6 +516,7 @@ impl<'a> TypeLowerer<'a> {
                 } => {
                     let ty = self.lower_or_unknown(return_type.as_ref(), &env);
                     let throws = self.throws_from_annotations(annotations, &env, false);
+                    let injects = self.injects_from_annotations(annotations, &env);
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -520,6 +529,7 @@ impl<'a> TypeLowerer<'a> {
                             is_abstract: *is_abstract,
                             has_default: false,
                             throws,
+                            injects,
                         },
                     );
                 }
@@ -534,6 +544,7 @@ impl<'a> TypeLowerer<'a> {
                 } => {
                     let ty = self.lower_param(param, &env);
                     let throws = self.throws_from_annotations(annotations, &env, false);
+                    let injects = self.injects_from_annotations(annotations, &env);
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -546,6 +557,7 @@ impl<'a> TypeLowerer<'a> {
                             is_abstract: *is_abstract,
                             has_default: false,
                             throws,
+                            injects,
                         },
                     );
                 }
@@ -582,6 +594,7 @@ impl<'a> TypeLowerer<'a> {
                                 is_abstract: false,
                                 has_default: false,
                                 throws: TypeId::NEVER,
+                                injects: Vec::new(),
                             },
                         );
                     }
@@ -636,6 +649,7 @@ impl<'a> TypeLowerer<'a> {
                             is_abstract: true,
                             has_default: false,
                             throws: TypeId::NEVER,
+                            injects: Vec::new(),
                         },
                     );
                 }
@@ -671,6 +685,7 @@ impl<'a> TypeLowerer<'a> {
                             is_abstract: !*is_default,
                             has_default: *is_default,
                             throws: TypeId::NEVER,
+                            injects: Vec::new(),
                         },
                     );
                 }
@@ -683,6 +698,7 @@ impl<'a> TypeLowerer<'a> {
                 } => {
                     let ty = self.lower_or_unknown(return_type.as_ref(), &env);
                     let throws = self.throws_from_annotations(annotations, &env, false);
+                    let injects = self.injects_from_annotations(annotations, &env);
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -695,6 +711,7 @@ impl<'a> TypeLowerer<'a> {
                             is_abstract: !*is_default,
                             has_default: *is_default,
                             throws,
+                            injects,
                         },
                     );
                 }
@@ -707,6 +724,7 @@ impl<'a> TypeLowerer<'a> {
                 } => {
                     let ty = self.lower_param(param, &env);
                     let throws = self.throws_from_annotations(annotations, &env, false);
+                    let injects = self.injects_from_annotations(annotations, &env);
                     self.add_member(
                         &mut members,
                         &name.name,
@@ -719,6 +737,7 @@ impl<'a> TypeLowerer<'a> {
                             is_abstract: !*is_default,
                             has_default: *is_default,
                             throws,
+                            injects,
                         },
                     );
                 }
@@ -989,6 +1008,8 @@ impl<'a> TypeLowerer<'a> {
             write_ty: None,
             read_throws: TypeId::NEVER,
             write_throws: TypeId::NEVER,
+            read_injects: Vec::new(),
+            write_injects: Vec::new(),
             is_accessor: matches!(spec.kind, MemberKind::Getter | MemberKind::Setter),
             read_access: spec.access,
             write_access: spec.access,
@@ -1012,11 +1033,13 @@ impl<'a> TypeLowerer<'a> {
                 sig.read_ty = Some(ty);
                 sig.read_is_abstract = spec.is_abstract;
                 sig.read_throws = spec.throws;
+                sig.read_injects = spec.injects;
             }
             MemberKind::Setter => {
                 sig.write_ty = Some(ty);
                 sig.write_is_abstract = spec.is_abstract;
                 sig.write_throws = spec.throws;
+                sig.write_injects = spec.injects;
             }
             MemberKind::Method { is_generator } => {
                 sig.overloads.push(MethodSig {
@@ -1073,12 +1096,14 @@ impl<'a> TypeLowerer<'a> {
                 existing.read_access = sig.read_access;
                 existing.read_is_abstract = sig.read_is_abstract;
                 existing.read_throws = sig.read_throws;
+                existing.read_injects = sig.read_injects;
             }
             if existing.write_ty.is_none() {
                 existing.write_ty = sig.write_ty;
                 existing.write_access = sig.write_access;
                 existing.write_is_abstract = sig.write_is_abstract;
                 existing.write_throws = sig.write_throws;
+                existing.write_injects = sig.write_injects;
             }
             existing.ty = existing.read_ty.or(existing.write_ty).unwrap_or(ty);
         }

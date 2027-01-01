@@ -4,6 +4,7 @@ use tsp_syntax::ast::{ClassMember, InterfaceMember};
 
 use crate::handlers::ast_index::{DeclEntry, DeclKind, ModuleIndex, OwnerKind};
 use crate::handlers::format;
+use tsp_sema::effects::AccessorKind;
 use tsp_sema::ty::Type;
 use tsp_sema::ty::TypeId;
 use tsp_sema::{SemanticModel, SymbolId};
@@ -192,10 +193,32 @@ pub(crate) fn entry_signature(
                 _ => false,
             };
             let fallback = symbol_type_text(model, symbol);
+            let owner_symbol = owner
+                .name
+                .as_ref()
+                .and_then(|name| model.analysis().span_refs.get(&name.span).copied());
             let inject_lines = match member {
                 ClassMember::Method { .. } => symbol
                     .map(|symbol| {
                         model.inject_annotation_lines(model.effects().requirements_of(symbol))
+                    })
+                    .unwrap_or_default(),
+                ClassMember::Getter { name, .. } => owner_symbol
+                    .map(|symbol| {
+                        model.inject_annotation_lines(model.effects().accessor_requirements_of(
+                            symbol,
+                            &name.name,
+                            AccessorKind::Getter,
+                        ))
+                    })
+                    .unwrap_or_default(),
+                ClassMember::Setter { name, .. } => owner_symbol
+                    .map(|symbol| {
+                        model.inject_annotation_lines(model.effects().accessor_requirements_of(
+                            symbol,
+                            &name.name,
+                            AccessorKind::Setter,
+                        ))
                     })
                     .unwrap_or_default(),
                 _ => Vec::new(),
@@ -220,10 +243,29 @@ pub(crate) fn entry_signature(
                 InterfaceMember::Getter { .. } => !has_setter,
                 _ => false,
             };
+            let owner_symbol = model.analysis().span_refs.get(&owner.name.span).copied();
             let inject_lines = match member {
                 InterfaceMember::Method { .. } => symbol
                     .map(|symbol| {
                         model.inject_annotation_lines(model.effects().requirements_of(symbol))
+                    })
+                    .unwrap_or_default(),
+                InterfaceMember::Getter { name, .. } => owner_symbol
+                    .map(|symbol| {
+                        model.inject_annotation_lines(model.effects().accessor_requirements_of(
+                            symbol,
+                            &name.name,
+                            AccessorKind::Getter,
+                        ))
+                    })
+                    .unwrap_or_default(),
+                InterfaceMember::Setter { name, .. } => owner_symbol
+                    .map(|symbol| {
+                        model.inject_annotation_lines(model.effects().accessor_requirements_of(
+                            symbol,
+                            &name.name,
+                            AccessorKind::Setter,
+                        ))
                     })
                     .unwrap_or_default(),
                 _ => Vec::new(),
@@ -248,11 +290,13 @@ pub(crate) fn completion_method_signature(
     entry: &DeclEntry<'_>,
     is_static: bool,
     source: &str,
+    symbol: Option<SymbolId>,
 ) -> Option<String> {
     match &entry.kind {
         DeclKind::ClassMember {
             member:
                 member @ ClassMember::Method {
+                    annotations,
                     name,
                     type_params,
                     params,
@@ -263,6 +307,12 @@ pub(crate) fn completion_method_signature(
             ..
         } => {
             let inferred = inferred_return_text_for_member(model, member);
+            let inject_lines = symbol
+                .map(|symbol| {
+                    model.inject_annotation_lines(model.effects().requirements_of(symbol))
+                })
+                .unwrap_or_default();
+            let prefix = format::declaration_annotation_prefix(annotations, source, &inject_lines);
             Some(format::completion_method_signature(
                 &name.name,
                 type_params,
@@ -274,11 +324,13 @@ pub(crate) fn completion_method_signature(
                 },
                 is_static,
                 source,
+                &prefix,
             ))
         }
         DeclKind::InterfaceMember {
             member:
                 InterfaceMember::Method {
+                    annotations,
                     name,
                     type_params,
                     params,
@@ -286,18 +338,27 @@ pub(crate) fn completion_method_signature(
                     ..
                 },
             ..
-        } => Some(format::completion_method_signature(
-            &name.name,
-            type_params,
-            params,
-            format::ReturnDisplay {
-                return_type: return_type.as_ref(),
-                is_async: false,
-                inferred: None,
-            },
-            is_static,
-            source,
-        )),
+        } => {
+            let inject_lines = symbol
+                .map(|symbol| {
+                    model.inject_annotation_lines(model.effects().requirements_of(symbol))
+                })
+                .unwrap_or_default();
+            let prefix = format::declaration_annotation_prefix(annotations, source, &inject_lines);
+            Some(format::completion_method_signature(
+                &name.name,
+                type_params,
+                params,
+                format::ReturnDisplay {
+                    return_type: return_type.as_ref(),
+                    is_async: false,
+                    inferred: None,
+                },
+                is_static,
+                source,
+                &prefix,
+            ))
+        }
         _ => None,
     }
 }

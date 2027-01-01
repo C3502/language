@@ -169,6 +169,7 @@ impl Lowerer<'_> {
                 catch_local: None,
                 catch_body: Vec::new(),
                 finally_body: vec![dispose],
+                disposal: true,
             });
         } else {
             body.extend(iteration_body);
@@ -229,6 +230,7 @@ impl Lowerer<'_> {
             catch_local: None,
             catch_body: Vec::new(),
             finally_body: vec![dispose_if_incomplete],
+            disposal: false,
         });
         out
     }
@@ -352,6 +354,7 @@ impl Lowerer<'_> {
                 catch_local: None,
                 catch_body: Vec::new(),
                 finally_body: vec![dispose],
+                disposal: true,
             });
         } else {
             body.extend(iteration_body);

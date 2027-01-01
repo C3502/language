@@ -78,6 +78,7 @@ impl Evaluator<'_> {
                 catch_local,
                 catch_body,
                 finally_body,
+                disposal: _,
             } => self.exec_try(frame, body, catch_local.clone(), catch_body, finally_body),
             CoreStmt::Return(value) => {
                 let value = if let Some(value) = value {

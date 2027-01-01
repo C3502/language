@@ -314,3 +314,108 @@ try { parse(); } catch (e) {}
         render(&model)
     );
 }
+
+#[test]
+fn accessor_throws_propagate_at_property_read_and_write() {
+    let throwing_getter = model_of(
+        r#"
+import { Throws, Error } from "std";
+class E extends Error {}
+class C {
+  @Throws(E) get v(): Int { throw new E(); }
+  set v(x: Int) {}
+}
+function read(c: C): Int { return c.v; }
+"#,
+    );
+    assert!(
+        !codes(&throwing_getter, "E4031").is_empty(),
+        "reading a `@Throws` getter must require handling: {}",
+        render(&throwing_getter)
+    );
+
+    let plain_write = model_of(
+        r#"
+import { Throws, Error } from "std";
+class E extends Error {}
+class C {
+  @Throws(E) get v(): Int { throw new E(); }
+  set v(x: Int) {}
+}
+function write(c: C): void { c.v = 1; }
+function safe(c: C): Int {
+  try { return c.v; } catch (e) { return 0; }
+}
+"#,
+    );
+    assert!(
+        codes(&plain_write, "E4031").is_empty(),
+        "a plain property write must not read a throwing getter: {}",
+        render(&plain_write)
+    );
+
+    let compound = model_of(
+        r#"
+import { Throws, Error } from "std";
+class E extends Error {}
+class C {
+  @Throws(E) get v(): Int { throw new E(); }
+  set v(x: Int) {}
+}
+function bump(c: C): void { c.v += 1; }
+"#,
+    );
+    assert!(
+        !codes(&compound, "E4031").is_empty(),
+        "a compound assignment reads the throwing getter: {}",
+        render(&compound)
+    );
+
+    let throwing_setter = model_of(
+        r#"
+import { Throws, Error } from "std";
+class E extends Error {}
+class C {
+  get v(): Int { return 0; }
+  @Throws(E) set v(x: Int) { throw new E(); }
+}
+function write(c: C): void { c.v = 1; }
+"#,
+    );
+    assert!(
+        !codes(&throwing_setter, "E4031").is_empty(),
+        "writing a `@Throws` setter must require handling: {}",
+        render(&throwing_setter)
+    );
+
+    let read_only = model_of(
+        r#"
+import { Throws, Error } from "std";
+class E extends Error {}
+class C {
+  get v(): Int { return 0; }
+  @Throws(E) set v(x: Int) { throw new E(); }
+}
+function read(c: C): Int { return c.v; }
+"#,
+    );
+    assert!(
+        codes(&read_only, "E4031").is_empty(),
+        "a getter read must not pick up the setter's `@Throws`: {}",
+        render(&read_only)
+    );
+
+    clean(
+        r#"
+import { Throws, Error } from "std";
+class E extends Error {}
+class C {
+  @Throws(E) get v(): Int { throw new E(); }
+  @Throws(E) set v(x: Int) { throw new E(); }
+}
+function safe(c: C) {
+  try { let a = c.v; c.v = 1; c.v += 1; } catch (e) {}
+}
+"#,
+    );
+}

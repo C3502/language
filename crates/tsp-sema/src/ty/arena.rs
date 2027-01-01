@@ -447,6 +447,65 @@ impl TypeArena {
         }
         Some(args[0])
     }
+
+    /// The callback argument index of a standard `Array` / `ReadonlyArray`
+    /// higher-order method, keyed by method name.
+    pub fn array_hof_callback_index_by_name(method: &str) -> Option<usize> {
+        match method {
+            "map" | "filter" | "forEach" | "reduce" | "reduceRight" | "some" | "every" | "find"
+            | "findIndex" | "flatMap" => Some(0),
+            _ => None,
+        }
+    }
+
+    /// Returns the callback argument index when `receiver_ty` is a standard
+    /// `Array` / `ReadonlyArray` and `method` is a higher-order method.
+    pub fn array_hof_callback_index(&self, receiver_ty: TypeId, method: &str) -> Option<usize> {
+        let index = Self::array_hof_callback_index_by_name(method)?;
+        match self.get(receiver_ty) {
+            Type::Nominal { symbol, .. } => {
+                if self.well_known.is_array(*symbol) || self.well_known.is_readonly_array(*symbol) {
+                    Some(index)
+                } else {
+                    None
+                }
+            }
+            Type::Union(items) => {
+                let mut saw_array = false;
+                for &item in items {
+                    if matches!(self.get(item), Type::Null | Type::Undefined) {
+                        continue;
+                    }
+                    match self.get(item) {
+                        Type::Nominal { symbol, .. }
+                            if self.well_known.is_array(*symbol)
+                                || self.well_known.is_readonly_array(*symbol) =>
+                        {
+                            saw_array = true;
+                        }
+                        _ => return None,
+                    }
+                }
+                saw_array.then_some(index)
+            }
+            _ => None,
+        }
+    }
+
+    /// Variant of [`Self::array_hof_callback_index`] for call checkers that only
+    /// know the resolved owner symbol.
+    pub fn array_hof_callback_index_for_owner(
+        &self,
+        owner: SymbolId,
+        method: &str,
+    ) -> Option<usize> {
+        let index = Self::array_hof_callback_index_by_name(method)?;
+        if self.well_known.is_array(owner) || self.well_known.is_readonly_array(owner) {
+            Some(index)
+        } else {
+            None
+        }
+    }
     pub fn array(&mut self, element: TypeId, is_readonly: bool) -> TypeId {
         let symbol = if is_readonly {
             self.well_known.readonly_array

@@ -7207,3 +7207,267 @@ main()
         "bad\nParseError\ntrue\ntrue\nParseError: bad\nouter\nCausedError\nfalse\ntrue\ntrue\n[]\nEmptyError\ntrue\ntrue\n[]\nDefaultError\ntrue\ntrue\n"
     );
 }
+
+#[test]
+fn using_disposal_error_chain_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Error, Throws } from "std"
+
+function causeMessage(error: Error): String {
+  const cause = error.cause
+  return cause == undefined ? "none" : cause.message
+}
+
+function rootCauseMessage(error: Error): String {
+  const first = error.cause
+  if (first == undefined) return "none"
+  const second = first.cause
+  return second == undefined ? "none" : second.message
+}
+
+class BoomError extends Error {
+  constructor(message: String) {
+    super(message)
+  }
+}
+
+class Boom {
+  public label: String
+
+  constructor(label: String) {
+    this.label = label
+  }
+
+  @Throws(Error) dispose(): void {
+    Console.info("dispose " + this.label)
+    if (this.label == "existing") {
+      throw new Error("outer", new Error("own"))
+    }
+    throw new BoomError("dispose-" + this.label)
+  }
+}
+
+class Guard {
+  public label: String
+
+  constructor(label: String) {
+    this.label = label
+  }
+
+  dispose(): void {
+    Console.info("dispose " + this.label)
+  }
+}
+
+function twoDisposers(): void {
+  try {
+    using a = new Boom("a")
+    using b = new Boom("b")
+    Console.info("two:body")
+  } catch (e) {
+    Console.info("two:" + e.message + ":" + causeMessage(e))
+  }
+}
+
+function bodyAndDispose(): void {
+  try {
+    using a = new Boom("body")
+    throw new Error("body-error")
+  } catch (e) {
+    Console.info("body:" + e.message + ":" + causeMessage(e))
+  }
+}
+
+function existingCause(): void {
+  try {
+    using a = new Boom("existing")
+    throw new Error("previous")
+  } catch (e) {
+    Console.info("existing:" + e.message + ":" + causeMessage(e) + ":" + rootCauseMessage(e))
+  }
+}
+
+function earlyReturn(): String {
+  using a = new Guard("early")
+  Console.info("early:body")
+  return "value"
+}
+
+function throwingReturn(): String {
+  try {
+    using a = new Boom("override")
+    return "discarded"
+  } catch (e) {
+    return "override:" + e.message
+  }
+}
+
+function main(): void {
+  twoDisposers()
+  bodyAndDispose()
+  existingCause()
+  Console.info("early:" + earlyReturn())
+  Console.info(throwingReturn())
+}
+
+main()
+"#,
+        "using-disposal-chain",
+    );
+    assert_eq!(
+        stdout,
+        "two:body\ndispose b\ndispose a\ntwo:dispose-a:dispose-b\n\
+dispose body\nbody:dispose-body:body-error\ndispose existing\n\
+existing:outer:own:previous\nearly:body\ndispose early\nearly:value\n\
+dispose override\noverride:dispose-override\n"
+    );
+}
+
+#[test]
+fn await_using_disposal_error_chain_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Error, Throws } from "std"
+import { Promise } from "std/async"
+import { Generator } from "std/collections"
+
+function causeMessage(error: Error): String {
+  const cause = error.cause
+  return cause == undefined ? "none" : cause.message
+}
+
+class AsyncBoom {
+  public label: String
+
+  constructor(label: String) {
+    this.label = label
+  }
+
+  @Throws(Error) dispose(): Promise<void, Error> {
+    Console.info("dispose " + this.label)
+    return Promise.reject<void, Error>(new Error("dispose-" + this.label))
+  }
+}
+
+class AsyncGuard {
+  public label: String
+
+  constructor(label: String) {
+    this.label = label
+  }
+
+  dispose(): Promise<void> {
+    Console.info("dispose " + this.label)
+    const report: Promise.Handler<Int, void> = (_value: Int): void => {}
+    return Promise.resolve(0).then(report)
+  }
+}
+
+async function twoDisposers(): Promise<void> {
+  try {
+    await using a = new AsyncBoom("a")
+    await using b = new AsyncBoom("b")
+    await Promise.resolve(0)
+    Console.info("two:body")
+  } catch (e) {
+    Console.info("two:" + e.message + ":" + causeMessage(e))
+  }
+}
+
+async function bodyAndDispose(): Promise<void> {
+  try {
+    await using a = new AsyncBoom("body")
+    const value: Int = await Promise.reject<Int, Error>(new Error("body-error"))
+    Console.info(value.toString())
+  } catch (e) {
+    Console.info("body:" + e.message + ":" + causeMessage(e))
+  }
+}
+
+async function earlyReturn(): Promise<String> {
+  await using a = new AsyncGuard("early")
+  await Promise.resolve(0)
+  return "value"
+}
+
+async function* generated(): Generator<Int> {
+  await using a = new AsyncBoom("ga")
+  await using b = new AsyncBoom("gb")
+  await Promise.resolve(0)
+  Console.info("gen:body")
+  yield 1
+}
+
+async function main(): Promise<void> {
+  await twoDisposers()
+  await bodyAndDispose()
+  Console.info("early:" + (await earlyReturn()))
+  const stream = generated()
+  const first = await stream.next()
+  try {
+    const second = await stream.next()
+    Console.info("gen:unexpected")
+  } catch (e) {
+    Console.info("gen:" + e.message + ":" + causeMessage(e))
+  }
+}
+
+await main()
+"#,
+        "await-using-disposal-chain",
+    );
+    assert_eq!(
+        stdout,
+        "two:body\ndispose b\ndispose a\ntwo:dispose-a:dispose-b\n\
+dispose body\nbody:dispose-body:body-error\ndispose early\nearly:value\n\
+gen:body\ndispose gb\ndispose ga\ngen:dispose-ga:dispose-gb\n"
+    );
+}
+
+#[test]
+fn finally_throw_overrides_saved_error_without_chaining_parity() {
+    let stdout = parity_stdout(
+        r#"
+import { Console } from "std/process"
+import { Error, Throws } from "std"
+
+function replaced(): String {
+  try {
+    try {
+      throw new Error("saved")
+    } finally {
+      throw new Error("finally")
+    }
+  } catch (e) {
+    return e.message + ":" + (e.cause == undefined).toString()
+  }
+  return "unreachable"
+}
+
+@Throws(Error)
+function replacedReturn(): String {
+  try {
+    return "discarded"
+  } finally {
+    throw new Error("return-finally")
+  }
+}
+
+function main(): void {
+  Console.info("caught:" + replaced())
+  try {
+    Console.info("unexpected:" + replacedReturn())
+  } catch (e) {
+    Console.info("return:" + e.message + ":" + (e.cause == undefined).toString())
+  }
+}
+
+main()
+"#,
+        "finally-overrides-saved",
+    );
+    assert_eq!(stdout, "caught:finally:true\nreturn:return-finally:true\n");
+}

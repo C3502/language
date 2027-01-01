@@ -687,3 +687,310 @@ export class Service {
     let model = SemanticModel::analyze_project("/project/index.d.tsp", &extra);
     assert!(has_code(&model, "E4070"), "{}", render(&model));
 }
+
+#[test]
+fn array_reduce_right_callback_injects_propagate_for_array_and_readonly_array() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+import type { ReadonlyArray } from "std/collections";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+function foldMutable(values: Int[]): Int {
+  return values.reduceRight((acc: Int, value: Int): Int => {
+    @Inject const logger: Logger;
+    return acc + value + logger.log();
+  }, 0);
+}
+function foldReadonly(values: ReadonlyArray<Int>): Int {
+  return values.reduceRight((acc: Int, value: Int): Int => {
+    @Inject const logger: Logger;
+    return acc + value + logger.log();
+  }, 0);
+}
+"#,
+    );
+    for name in ["foldMutable", "foldReadonly"] {
+        assert!(
+            requirement_names(&model, entry_symbol(&model, name))
+                .iter()
+                .any(|key| key == "Logger"),
+            "reduceRight callback `Logger` must propagate to `{name}`: {}",
+            render(&model)
+        );
+    }
+}
+
+#[test]
+fn custom_class_map_does_not_propagate_callback_injects() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+class Custom {
+  map(callback: (value: Int) => Int): Int { return callback(1); }
+  reduce(callback: (acc: Int, value: Int) => Int): Int { return callback(0, 1); }
+}
+function drive(custom: Custom): Int {
+  return custom.map((value: Int): Int => {
+    @Inject const logger: Logger;
+    return value + logger.log();
+  });
+}
+function fold(custom: Custom): Int {
+  return custom.reduce((acc: Int, value: Int): Int => {
+    @Inject const logger: Logger;
+    return acc + value + logger.log();
+  });
+}
+"#,
+    );
+    for name in ["drive", "fold"] {
+        assert!(
+            !requirement_names(&model, entry_symbol(&model, name))
+                .iter()
+                .any(|key| key == "Logger"),
+            "a custom class `{name}` must not inherit Array callback propagation: {}",
+            render(&model)
+        );
+    }
+}
+
+#[test]
+fn accessor_body_injects_propagate_to_reads_and_writes() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+class C implements Clock { now(): Int { return 2; } }
+class Reader {
+  get time(): Int {
+    @Inject const clock: Clock;
+    return clock.now();
+  }
+  set time(value: Int) {
+    @Inject const logger: Logger;
+    logger.log();
+  }
+}
+function read(r: Reader): Int { return r.time; }
+function write(r: Reader, value: Int): void { r.time = value; }
+function bump(r: Reader): void { r.time += 1; }
+"#,
+    );
+    let keys = |name: &str| requirement_names(&model, entry_symbol(&model, name));
+    assert_eq!(
+        keys("read"),
+        vec!["Clock".to_string()],
+        "{}",
+        render(&model)
+    );
+    assert_eq!(
+        keys("write"),
+        vec!["Logger".to_string()],
+        "{}",
+        render(&model)
+    );
+    assert_eq!(
+        keys("bump"),
+        vec!["Clock".to_string(), "Logger".to_string()],
+        "{}",
+        render(&model)
+    );
+}
+
+#[test]
+fn declared_accessor_contracts_propagate_from_interfaces_and_classes() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+interface Clock { now(): Int; }
+interface TimeSource {
+  @Inject(Clock) get time(): Int;
+  @Inject(Clock) set time(value: Int);
+}
+class DeclarationOnly {
+  @Inject(Clock) get time(): Int;
+  @Inject(Clock) set time(value: Int);
+}
+function readInterface(source: TimeSource): Int { return source.time; }
+function writeInterface(source: TimeSource, value: Int): void { source.time = value; }
+function readClass(source: DeclarationOnly): Int { return source.time; }
+function writeClass(source: DeclarationOnly, value: Int): void { source.time = value; }
+"#,
+    );
+    for name in ["readInterface", "writeInterface", "readClass", "writeClass"] {
+        assert_eq!(
+            requirement_names(&model, entry_symbol(&model, name)),
+            vec!["Clock".to_string()],
+            "declared accessor contract must propagate to `{name}`: {}",
+            render(&model)
+        );
+    }
+}
+
+#[test]
+fn instance_field_initializer_capabilities_aggregate_into_the_class() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+interface Clock { now(): Int; }
+class C implements Clock { now(): Int { return 1; } }
+@Inject(Clock)
+function readClock(): Int {
+  @Inject const clock: Clock;
+  return clock.now();
+}
+class Reader {
+  readonly value: Int = readClock();
+}
+function build(): Reader {
+  return new Reader();
+}
+"#,
+    );
+    assert!(
+        requirement_names(&model, entry_symbol(&model, "build"))
+            .iter()
+            .any(|key| key == "Clock"),
+        "instance field initializer capability must flow into `new Reader()` callers: {}",
+        render(&model)
+    );
+    let reader = entry_symbol(&model, "Reader");
+    assert!(
+        model
+            .effects()
+            .class_requirements_of(reader)
+            .iter()
+            .any(|key| key_name(&model, key) == "Clock"),
+        "field initializer requirements belong to the class: {}",
+        render(&model)
+    );
+}
+
+#[test]
+fn static_field_initializer_requirements_are_checked_at_module_scope() {
+    let bad = model_of(
+        r#"
+import { Inject } from "std";
+interface Clock { now(): Int; }
+class C implements Clock { now(): Int { return 1; } }
+@Inject(Clock)
+function readClock(): Int {
+  @Inject const clock: Clock;
+  return clock.now();
+}
+class Config {
+  static value: Int = readClock();
+}
+"#,
+    );
+    assert!(
+        has_code(&bad, "E4070"),
+        "static field initializer needing an unprovided capability must report E4070: {}",
+        render(&bad)
+    );
+}
+
+#[test]
+fn scoped_provider_escape_through_member_and_index_writes_is_rejected() {
+    let member = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+interface Box {{ slot: Logger; }}
+function leak(box: Box) {{
+  @Provide using res: Logger = new L();
+  box.slot = res;
+}}
+leak;
+"#
+    ));
+    assert!(has_code(&member, "E4073"), "{}", render(&member));
+
+    let index = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+function leak(arr: Logger[]) {{
+  @Provide using res: Logger = new L();
+  arr[0] = res;
+}}
+leak;
+"#
+    ));
+    assert!(has_code(&index, "E4073"), "{}", render(&index));
+}
+
+#[test]
+fn scoped_provider_escape_through_container_calls_is_rejected() {
+    let push = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+function leak(arr: Logger[]) {{
+  @Provide using res: Logger = new L();
+  arr.push(res);
+}}
+leak;
+"#
+    ));
+    assert!(has_code(&push, "E4073"), "{}", render(&push));
+
+    let set = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+interface Store {{ set(value: Logger): void; }}
+function leak(store: Store) {{
+  @Provide using res: Logger = new L();
+  store.set(res);
+}}
+leak;
+"#
+    ));
+    assert!(has_code(&set, "E4073"), "{}", render(&set));
+}
+
+#[test]
+fn scoped_provider_escape_through_returned_containers_is_rejected() {
+    let returned = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+function leak(): Logger[] {{
+  @Provide using res: Logger = new L();
+  return [res];
+}}
+leak;
+"#
+    ));
+    assert!(has_code(&returned, "E4073"), "{}", render(&returned));
+
+    let container = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+function leak(outer: Logger[]) {{
+  @Provide using res: Logger = new L();
+  outer = [res];
+}}
+leak;
+"#
+    ));
+    assert!(has_code(&container, "E4073"), "{}", render(&container));
+}
+
+#[test]
+fn scoped_provider_local_containers_and_read_only_calls_stay_valid() {
+    let model = model_of(&format!(
+        r#"{SCOPED_PRELUDE}
+function useDb(res: Logger): Int {{
+  return res.log();
+}}
+function ok(flag: Boolean): Int {{
+  @Provide using res: Logger = new L();
+  const arr: Logger[] = [];
+  arr.push(res);
+  arr[0] = res;
+  if (flag) {{
+    arr.push(res);
+  }}
+  return res.log() + useDb(res);
+}}
+ok(true);
+"#
+    ));
+    assert!(!model.has_errors(), "{}", render(&model));
+}

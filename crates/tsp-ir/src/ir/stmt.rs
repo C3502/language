@@ -89,6 +89,10 @@ pub enum CoreStmt {
         catch_body: Vec<CoreStmt>,
         /// Statements executed on every exit path.
         finally_body: Vec<CoreStmt>,
+        /// Whether `finally_body` releases `using` resources. A disposal
+        /// failure overrides an earlier pending error by chaining it through
+        /// `Error.cause`; an ordinary `finally` throw simply overrides it.
+        disposal: bool,
     },
     /// Returns from the enclosing function with an optional value.
     Return(Option<CoreExpr>),

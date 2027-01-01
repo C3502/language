@@ -1,10 +1,10 @@
 //! Expression, call, closure, and generator traversal.
 
 use tsp_syntax::ast::{
-    Argument, ArrowBody, ArrowFnExpr, BlockStmt, Expr, ExprKind, GeneratorFnExpr,
+    Argument, ArrowBody, ArrowFnExpr, AssignOp, BlockStmt, Expr, ExprKind, GeneratorFnExpr, Ident,
 };
 
-use super::{callable_injects_in, Analyzer, EffectNode, LexicalEnv};
+use super::{callable_injects_in, AccessorKind, Analyzer, EffectNode, LexicalEnv};
 use crate::check::ResolvedCall;
 use crate::ty::TypeId;
 
@@ -31,6 +31,7 @@ impl Analyzer<'_> {
                 trailing_closure,
                 ..
             } => {
+                self.check_scoped_call(callee, args, env, module, expr.span);
                 self.analyze_call(
                     expr,
                     callee,
@@ -55,18 +56,32 @@ impl Analyzer<'_> {
             ExprKind::Paren(inner)
             | ExprKind::Await(inner)
             | ExprKind::Unary { operand: inner, .. }
-            | ExprKind::Update { operand: inner, .. }
             | ExprKind::As { expr: inner, .. }
             | ExprKind::InstanceOf { expr: inner, .. } => {
                 self.walk_expr(inner, module, env, owner, closure, depth);
+            }
+            ExprKind::Update { operand, .. } => {
+                self.walk_assign_target(
+                    operand,
+                    AssignOp::AddAssign,
+                    expr.id,
+                    expr.span,
+                    module,
+                    env,
+                    owner,
+                    closure,
+                    depth,
+                );
             }
             ExprKind::Binary { left, right, .. } => {
                 self.walk_expr(left, module, env, owner, closure, depth);
                 self.walk_expr(right, module, env, owner, closure, depth);
             }
-            ExprKind::Assign { left, right, .. } => {
+            ExprKind::Assign { op, left, right } => {
                 self.check_scoped_assignment(left, right, env, module, depth);
-                self.walk_expr(left, module, env, owner, closure, depth);
+                self.walk_assign_target(
+                    left, *op, expr.id, expr.span, module, env, owner, closure, depth,
+                );
                 self.walk_expr(right, module, env, owner, closure, depth);
             }
             ExprKind::Conditional {
@@ -78,8 +93,21 @@ impl Analyzer<'_> {
                 self.walk_expr(then_branch, module, env, owner, closure, depth);
                 self.walk_expr(else_branch, module, env, owner, closure, depth);
             }
-            ExprKind::Member { object, .. } => {
+            ExprKind::Member {
+                object, property, ..
+            } => {
                 self.walk_expr(object, module, env, owner, closure, depth);
+                self.add_accessor_edge(
+                    object,
+                    property,
+                    AccessorKind::Getter,
+                    expr.id,
+                    expr.span,
+                    module,
+                    env,
+                    owner,
+                    closure,
+                );
             }
             ExprKind::Index { object, index, .. } => {
                 self.walk_expr(object, module, env, owner, closure, depth);
@@ -122,6 +150,89 @@ impl Analyzer<'_> {
             | ExprKind::Import(_)
             | ExprKind::Quote(_) => {}
         }
+    }
+
+    /// Walks an assignment target. A plain `obj.prop = value` property write
+    /// resolves the setter only; compound assignments and updates read the
+    /// getter and write the setter.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_assign_target(
+        &mut self,
+        target: &Expr,
+        op: AssignOp,
+        node: tsp_syntax::ast::NodeId,
+        span: tsp_diagnostics::Span,
+        module: crate::ModuleId,
+        env: &LexicalEnv,
+        owner: Option<&EffectNode>,
+        closure: bool,
+        depth: usize,
+    ) {
+        match &target.kind {
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                self.walk_expr(object, module, env, owner, closure, depth);
+                self.add_accessor_edge(
+                    object,
+                    property,
+                    AccessorKind::Setter,
+                    node,
+                    span,
+                    module,
+                    env,
+                    owner,
+                    closure,
+                );
+                if op != AssignOp::Assign {
+                    self.add_accessor_edge(
+                        object,
+                        property,
+                        AccessorKind::Getter,
+                        node,
+                        span,
+                        module,
+                        env,
+                        owner,
+                        closure,
+                    );
+                }
+            }
+            ExprKind::Paren(inner) | ExprKind::As { expr: inner, .. } => {
+                self.walk_assign_target(inner, op, node, span, module, env, owner, closure, depth);
+            }
+            _ => self.walk_expr(target, module, env, owner, closure, depth),
+        }
+    }
+
+    /// Adds a capability edge from the current owner to the getter or setter
+    /// effect node resolved for `object.property`.
+    #[allow(clippy::too_many_arguments)]
+    fn add_accessor_edge(
+        &mut self,
+        object: &Expr,
+        property: &Ident,
+        kind: AccessorKind,
+        node: tsp_syntax::ast::NodeId,
+        span: tsp_diagnostics::Span,
+        module: crate::ModuleId,
+        env: &LexicalEnv,
+        owner: Option<&EffectNode>,
+        closure: bool,
+    ) {
+        let Some(owner) = owner else {
+            return;
+        };
+        let receiver_ty = self
+            .checked
+            .expr_types
+            .get(&(module, object.id))
+            .copied()
+            .unwrap_or(TypeId::UNKNOWN);
+        let Some(target) = self.accessor_effect_node(receiver_ty, &property.name, kind) else {
+            return;
+        };
+        self.add_edge(owner, target, env, module, node, span, closure);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -237,20 +348,21 @@ impl Analyzer<'_> {
         // call site. The callback closure's own `needs` are joined through an
         // edge so lexical captures computed while walking the closure remain
         // respected by fixed-point propagation.
-        if let ExprKind::Member { property, .. } = &callee.kind {
-            if matches!(
-                property.name.as_str(),
-                "map"
-                    | "filter"
-                    | "forEach"
-                    | "reduce"
-                    | "some"
-                    | "every"
-                    | "find"
-                    | "findIndex"
-                    | "flatMap"
-            ) {
-                for argument in args {
+        if let ExprKind::Member {
+            object, property, ..
+        } = &callee.kind
+        {
+            let receiver_ty = self
+                .checked
+                .expr_types
+                .get(&(module, object.id))
+                .copied()
+                .unwrap_or(TypeId::UNKNOWN);
+            if let Some(index) = self
+                .arena()
+                .array_hof_callback_index(receiver_ty, &property.name)
+            {
+                if let Some(argument) = args.get(index) {
                     self.propagate_callback_requirement(
                         &argument.expr,
                         module,

@@ -12,6 +12,7 @@ impl CEmitter<'_> {
         catch_local: Option<LocalId>,
         catch_body: &[CoreStmt],
         finally_body: &[CoreStmt],
+        disposal: bool,
     ) {
         let try_id = self.label_counter;
         self.label_counter += 1;
@@ -136,11 +137,33 @@ impl CEmitter<'_> {
             self.indent -= 1;
             self.line("}");
         }
+        let error_label = self.fresh_label("try_finally_error");
+        let previous_target = self.finally_error_target.take();
+        self.finally_error_target = Some(crate::emit::FinallyErrorTarget {
+            label: error_label.clone(),
+            frame_depth: self.frames.len(),
+            used: false,
+        });
         self.finally_depth += 1;
         for stmt in finally_body {
             self.emit_stmt(stmt);
         }
         self.finally_depth -= 1;
+        let target_used = self
+            .finally_error_target
+            .take()
+            .is_some_and(|target| target.used);
+        self.finally_error_target = previous_target;
+        if target_used {
+            self.emit_cleanup_error(
+                &error_label,
+                &saved_err_flag,
+                saved_err_flag_slot,
+                saved_err_slot,
+                ctrl_used,
+                disposal,
+            );
+        }
         if ctrl_used {
             self.emit_try_dispatch();
         }
@@ -158,6 +181,47 @@ impl CEmitter<'_> {
             self.line("}");
         }
         self.emit_pending_jump();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_cleanup_error(
+        &mut self,
+        label: &str,
+        saved_err_flag: &str,
+        saved_err_flag_slot: Option<usize>,
+        saved_err_slot: usize,
+        ctrl_used: bool,
+        disposal: bool,
+    ) {
+        let result_name = self.fresh_label("try_finally_result");
+        let error_slot = self.alloc_temp();
+        self.line(&format!("{label}: ;"));
+        self.line(&format!("TspResult {result_name} = tsp_try_take();"));
+        self.line(&format!("if ({result_name}.rejected) {{"));
+        self.indent += 1;
+        self.line(&format!("slots[{error_slot}] = {result_name}.value;"));
+        if ctrl_used {
+            let ctrl = self.ctrl_var();
+            self.line(&format!("{ctrl} = 0;"));
+        }
+        if disposal {
+            let has_saved = if let Some(flag_slot) = saved_err_flag_slot {
+                format!("tsp_truthy_inline(slots[{flag_slot}])")
+            } else {
+                saved_err_flag.to_string()
+            };
+            self.line(&format!("if ({has_saved}) {{"));
+            self.indent += 1;
+            self.line(&format!(
+                "slots[{error_slot}] = tsp_dispose_chain(slots[{saved_err_slot}], slots[{error_slot}]);"
+            ));
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.line(&format!("tsp_raise(slots[{error_slot}]);"));
+        self.emit_pending_jump();
+        self.indent -= 1;
+        self.line("}");
     }
 
     pub(super) fn emit_try_dispatch(&mut self) {

@@ -90,6 +90,7 @@ pub(super) fn format_stmts(out: &mut String, stmts: &[CoreStmt], indent: usize) 
                 catch_local,
                 catch_body,
                 finally_body,
+                disposal: _,
             } => {
                 let _ = writeln!(out, "{pad}try {{");
                 format_stmts(out, body, indent + 1);

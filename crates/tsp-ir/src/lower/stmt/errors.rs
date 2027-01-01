@@ -28,6 +28,7 @@ impl Lowerer<'_> {
                 catch_local: None,
                 catch_body: Vec::new(),
                 finally_body,
+                disposal: false,
             }];
         }
         let catch_local = ctx.new_local();
@@ -43,6 +44,7 @@ impl Lowerer<'_> {
             catch_local: Some((catch_local, "$error".to_string())),
             catch_body,
             finally_body,
+            disposal: false,
         }]
     }
 

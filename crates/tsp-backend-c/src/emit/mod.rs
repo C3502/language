@@ -99,6 +99,14 @@ pub(crate) enum ControlFrame {
     },
 }
 
+#[derive(Debug)]
+pub(crate) struct FinallyErrorTarget {
+    pub(crate) label: String,
+    /// Number of enclosing control frames when the finally body began.
+    pub(crate) frame_depth: usize,
+    pub(crate) used: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct TypeDescEntry {
     pub(crate) kind: &'static str,
@@ -130,6 +138,10 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) current_is_async_gen: bool,
     pub(crate) current_is_generator: bool,
     pub(crate) finally_depth: usize,
+    /// Error target for the currently emitted `finally` body. Pending errors
+    /// raised there must be captured here before reaching an enclosing try so
+    /// they can override (or, for disposal, be chained with) a saved error.
+    pub(crate) finally_error_target: Option<FinallyErrorTarget>,
     pub(crate) generator_states: usize,
     pub(crate) async_states: usize,
     pub(crate) self_override: Option<String>,
@@ -197,6 +209,7 @@ impl<'a> CEmitter<'a> {
             current_is_async_gen: false,
             current_is_generator: false,
             finally_depth: 0,
+            finally_error_target: None,
             generator_states: 0,
             async_states: 0,
             self_override: None,
@@ -439,6 +452,7 @@ impl<'a> CEmitter<'a> {
         self.current_is_async_gen = false;
         self.current_is_generator = false;
         self.finally_depth = 0;
+        self.finally_error_target = None;
         self.generator_states = 0;
         self.async_states = 0;
     }

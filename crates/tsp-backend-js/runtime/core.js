@@ -81,6 +81,53 @@ function __tsp_concat(left, right) {
   return __tsp_str(left) + __tsp_str(right);
 }
 
+// Resource cleanup reports the latest failure and retains earlier failures as
+// Error causes. Existing causes are preserved, and malformed non-Error causes
+// are boxed so every generated link satisfies Error.cause's Optional<Error>
+// contract in both the JS and native runtimes.
+function __tsp_dispose_error(value) {
+  return value instanceof Error ? value : new Error(__tsp_str(value));
+}
+
+function __tsp_dispose_chain(previous, next) {
+  const older = __tsp_dispose_error(previous);
+  const newer = __tsp_dispose_error(next);
+  if (newer === older) return newer;
+
+  const newerLinks = new Set([newer]);
+  let cursor = newer;
+  let tail;
+  while (true) {
+    const cause = cursor.cause;
+    if (cause == undefined) {
+      tail = cursor;
+      break;
+    }
+    if (cause === older) return newer;
+    if (!(cause instanceof Error)) {
+      const boxed = new Error(__tsp_str(cause));
+      cursor.cause = boxed;
+      cursor = boxed;
+    } else {
+      if (newerLinks.has(cause)) return newer;
+      newerLinks.add(cause);
+      cursor = cause;
+    }
+  }
+
+  // Appending to an existing cause chain must not introduce a cycle when an
+  // application has already reused an Error object in its own cause links.
+  const olderLinks = new Set();
+  let probe = older;
+  while (probe instanceof Error && !olderLinks.has(probe)) {
+    if (newerLinks.has(probe)) return newer;
+    olderLinks.add(probe);
+    probe = probe.cause;
+  }
+  tail.cause = older;
+  return newer;
+}
+
 
 function __tsp_is_map(value) {
   return value instanceof Map || (typeof __TspMap !== "undefined" && value instanceof __TspMap);

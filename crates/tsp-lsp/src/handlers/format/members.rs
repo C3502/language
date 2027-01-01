@@ -31,12 +31,13 @@ pub fn completion_method_signature(
     return_display: ReturnDisplay<'_>,
     is_static: bool,
     source: &str,
+    annotation_prefix: &str,
 ) -> String {
     let type_params = type_params_text(type_params, source);
     let params = params_text(params, source);
     let ret = return_text(return_display, source);
     let static_prefix = if is_static { "static " } else { "" };
-    format!("{static_prefix}{name}{type_params}{params}{ret}")
+    format!("{annotation_prefix}{static_prefix}{name}{type_params}{params}{ret}")
 }
 
 /// Formats a property (field, getter, or setter) signature.

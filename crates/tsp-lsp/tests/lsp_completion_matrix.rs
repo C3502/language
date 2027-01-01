@@ -794,6 +794,46 @@ fn ordinary_member_completion_keeps_method_field_kinds_and_adds_jsdoc() {
 }
 
 #[test]
+fn method_completion_details_include_inject_and_throws_contracts() {
+    let items = complete_at(
+        "import { Inject, Throws, Error } from \"std\"\n\
+class ParseError extends Error {}\n\
+interface Logger { log(): Int }\n\
+class Service {\n\
+  @Throws(ParseError) run(): Int { throw new ParseError() }\n\
+  save(): Int { @Inject const logger: Logger; return logger.log() }\n\
+  @Inject(Logger) explicit(): Int { return 1 }\n\
+}\n\
+const service = Service();\n\
+service.‸",
+    );
+    let detail = |label: &str| {
+        items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label} in {items:?}"))["detail"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        detail("run"),
+        "@Throws(ParseError)\nrun(): Int",
+        "throws contract must appear in completion detail"
+    );
+    assert_eq!(
+        detail("save"),
+        "@Inject(Logger)\nsave(): Int",
+        "synthesized inject contract must appear in completion detail"
+    );
+    assert_eq!(
+        detail("explicit"),
+        "@Inject(Logger)\nexplicit(): Int",
+        "explicit inject contract must appear in completion detail"
+    );
+}
+
+#[test]
 fn merged_class_namespace_members_complete_with_signatures_kinds_and_jsdoc() {
     let items = complete_at("export function main(): void {\n  Int.‸\n}");
     let item = |label: &str| {
@@ -821,7 +861,7 @@ fn merged_class_namespace_members_complete_with_signatures_kinds_and_jsdoc() {
     let parse = item("parse");
     assert_eq!(parse["kind"], 2, "static method kind: {parse}");
     assert_eq!(
-        parse["detail"], "static parse(text: String, radix?: Int): Int",
+        parse["detail"], "@Throws(Error)\nstatic parse(text: String, radix?: Int): Int",
         "unexpected parse detail: {parse}"
     );
 

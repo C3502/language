@@ -691,6 +691,12 @@ pub extern "C" fn tsp_raise(v: VmValue) {
     error::raise(v)
 }
 #[no_mangle]
+pub extern "C" fn tsp_dispose_chain(previous: VmValue, next: VmValue) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        error::dispose_chain(previous, next)
+    })
+}
+#[no_mangle]
 pub unsafe extern "C" fn tsp_std_error_new(name: *const c_char, message: *const c_char) -> VmValue {
     c_abi_guard(VmValue::undefined(), || {
         error::std_error_new(&cstr(name), &cstr(message))

@@ -205,7 +205,14 @@ impl JsEmitter<'_> {
                 catch_local,
                 catch_body,
                 finally_body,
-            } => self.emit_try(body, catch_local.as_ref(), catch_body, finally_body),
+                disposal,
+            } => self.emit_try(
+                body,
+                catch_local.as_ref(),
+                catch_body,
+                finally_body,
+                *disposal,
+            ),
             CoreStmt::Return(value) => match value {
                 Some(expr) => {
                     let text = self.emit_expr(expr);
@@ -376,7 +383,12 @@ impl JsEmitter<'_> {
         catch_local: Option<&(LocalId, String)>,
         catch_body: &[CoreStmt],
         finally_body: &[CoreStmt],
+        disposal: bool,
     ) {
+        if disposal {
+            self.emit_disposal_try(body, catch_local, catch_body, finally_body);
+            return;
+        }
         let has_catch = catch_local.is_some() || !catch_body.is_empty();
 
         self.line("try {");
@@ -409,6 +421,113 @@ impl JsEmitter<'_> {
             self.dedent();
         }
 
+        self.line("}");
+    }
+
+    fn emit_disposal_try(
+        &mut self,
+        body: &[CoreStmt],
+        catch_local: Option<&(LocalId, String)>,
+        catch_body: &[CoreStmt],
+        finally_body: &[CoreStmt],
+    ) {
+        let saved_error = self
+            .current_scope_mut()
+            .allocator
+            .allocate("__tsp_disposal_error");
+        let has_saved_error = self
+            .current_scope_mut()
+            .allocator
+            .allocate("__tsp_disposal_has_error");
+        let caught_error = self
+            .current_scope_mut()
+            .allocator
+            .allocate("__tsp_disposal_caught");
+        let cleanup_error = self
+            .current_scope_mut()
+            .allocator
+            .allocate("__tsp_disposal_failure");
+        self.line(&format!("let {saved_error};"));
+        self.line(&format!("let {has_saved_error} = false;"));
+        self.line("try {");
+        self.indent();
+
+        let has_catch = catch_local.is_some() || !catch_body.is_empty();
+        if has_catch {
+            self.line("try {");
+            self.indent();
+            self.emit_stmts(body);
+            self.dedent();
+            let catch_name = match catch_local {
+                Some((local, name)) => self.declare_local(*local, name),
+                None => self
+                    .current_scope_mut()
+                    .allocator
+                    .allocate("__tsp_disposal_body_error"),
+            };
+            self.line(&format!("}} catch ({catch_name}) {{"));
+            self.indent();
+            self.line(&format!("if ({catch_name} && {catch_name}.__tsp_trap) {{"));
+            self.indent();
+            self.line(&format!("throw {catch_name};"));
+            self.indent -= 1;
+            self.line("}");
+            self.emit_stmts(catch_body);
+            self.dedent();
+            self.line("}");
+        } else {
+            self.emit_stmts(body);
+        }
+
+        self.dedent();
+        self.line(&format!("}} catch ({caught_error}) {{"));
+        self.indent();
+        // A trap is an interpreter abort, not a user error which may take part
+        // in disposal chaining. Rethrowing here still enters `finally`, as an
+        // ordinary JavaScript `try/finally` would.
+        self.line(&format!(
+            "if ({caught_error} && {caught_error}.__tsp_trap) {{"
+        ));
+        self.indent();
+        self.line(&format!("throw {caught_error};"));
+        self.dedent();
+        self.line("}");
+        self.line(&format!("{saved_error} = {caught_error};"));
+        self.line(&format!("{has_saved_error} = true;"));
+        self.dedent();
+        self.line("} finally {");
+        self.indent();
+        self.line("try {");
+        self.indent();
+        self.emit_stmts(finally_body);
+        self.dedent();
+        self.line(&format!("}} catch ({cleanup_error}) {{"));
+        self.indent();
+        self.line(&format!(
+            "if ({cleanup_error} && {cleanup_error}.__tsp_trap) {{"
+        ));
+        self.indent();
+        self.line(&format!("throw {cleanup_error};"));
+        self.dedent();
+        self.line("}");
+        self.line(&format!("if ({has_saved_error}) {{"));
+        self.indent();
+        // Throwing from the finally block is essential: it overrides a pending
+        // return/break/continue instead of allowing that completion to resume.
+        self.line(&format!(
+            "throw __tsp_dispose_chain({saved_error}, {cleanup_error});"
+        ));
+        self.dedent();
+        self.line("}");
+        self.line(&format!("throw {cleanup_error};"));
+        self.dedent();
+        self.line("}");
+        self.dedent();
+        self.line("}");
+        self.line(&format!("if ({has_saved_error}) {{"));
+        self.indent();
+        self.line(&format!("throw {saved_error};"));
+        self.dedent();
         self.line("}");
     }
 }

@@ -278,6 +278,53 @@ impl<'a> FlowContext<'a> {
         }
     }
 
+    /// `@Throws` types declared by a getter and setter named `name` on `ty`.
+    ///
+    /// Returns `(read_throws, write_throws)`; a direction is
+    /// [`TypeId::NEVER`] when there is no accessor for it or it declares no
+    /// throws. Fields shadow inherited accessors and never throw.
+    pub(crate) fn accessor_throws(&self, ty: TypeId, name: &str) -> (TypeId, TypeId) {
+        let arena = self.arena();
+        let mut reads = Vec::new();
+        let mut writes = Vec::new();
+        for member_ty in non_nullish_members(arena, ty) {
+            let mut read = None;
+            let mut write = None;
+            crate::ty::query::visit_members(
+                arena,
+                self.registry(),
+                member_ty,
+                crate::ty::query::MemberQuery {
+                    filter: crate::ty::query::MemberFilter::Receiver,
+                    include_private: true,
+                    ..crate::ty::query::MemberQuery::INSTANCE_PUBLIC_RAW
+                },
+                |found| {
+                    if found.name != name {
+                        return true;
+                    }
+                    if !found.signature.is_accessor {
+                        return false;
+                    }
+                    if read.is_none() && found.signature.read_ty.is_some() {
+                        read = Some(found.signature.read_throws);
+                    }
+                    if write.is_none() && found.signature.write_ty.is_some() {
+                        write = Some(found.signature.write_throws);
+                    }
+                    read.is_none() || write.is_none()
+                },
+            );
+            if let Some(ty) = read {
+                reads.push(ty);
+            }
+            if let Some(ty) = write {
+                writes.push(ty);
+            }
+        }
+        (union_throws(arena, reads), union_throws(arena, writes))
+    }
+
     /// Displays a type for diagnostics.
     pub(crate) fn display(&self, ty: TypeId) -> String {
         self.arena().display(ty, self.symbols())
@@ -386,6 +433,17 @@ pub(crate) fn non_nullish_members(arena: &TypeArena, ty: TypeId) -> Vec<TypeId> 
     out.sort_unstable();
     out.dedup();
     out
+}
+
+fn union_throws(arena: &TypeArena, mut values: Vec<TypeId>) -> TypeId {
+    values.retain(|&ty| !matches!(ty, TypeId::NEVER | TypeId::ERROR | TypeId::UNKNOWN));
+    values.sort_unstable();
+    values.dedup();
+    match values.as_slice() {
+        [] => TypeId::NEVER,
+        [only] => *only,
+        _ => arena.lookup_union(&values).unwrap_or(TypeId::UNKNOWN),
+    }
 }
 
 fn collect_non_nullish(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {

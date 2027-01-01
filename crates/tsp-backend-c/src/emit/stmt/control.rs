@@ -16,6 +16,24 @@ impl CEmitter<'_> {
                     ControlFrame::Try { .. } => Some(index),
                     _ => None,
                 });
+        let use_finally_target = self
+            .finally_error_target
+            .as_ref()
+            .is_some_and(|target| try_index.is_none_or(|index| index < target.frame_depth));
+        if use_finally_target {
+            let target = self
+                .finally_error_target
+                .as_mut()
+                .expect("finally error target");
+            target.used = true;
+            let label = target.label.clone();
+            self.line("if (tsp_error_pending()) {");
+            self.indent += 1;
+            self.line(&format!("goto {label};"));
+            self.indent -= 1;
+            self.line("}");
+            return;
+        }
         if let Some(try_index) = try_index {
             if let ControlFrame::Try {
                 finally_label,

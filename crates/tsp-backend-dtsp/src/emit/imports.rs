@@ -6,7 +6,6 @@ use std::path::Path;
 use tsp_sema::stdlib::PRELUDE_NAMES;
 use tsp_syntax::ast::{ImportClause, ImportDeclaration, ModuleItem, SourceFile, StmtKind};
 
-use super::names::{binding_names, declaration_name};
 use super::Emitter;
 use crate::paths::{join_posix, path_to_posix, relative_posix_path};
 use crate::render::{quote_string, render_import_specifier};
@@ -215,12 +214,27 @@ pub(super) fn collect_bound_type_names(ast: &SourceFile) -> HashSet<String> {
             }
             ModuleItem::Statement(statement) => match &statement.kind {
                 StmtKind::Decl(declaration) => {
-                    if let Some(name) = declaration_name(declaration) {
-                        names.insert(name.to_owned());
-                    }
-                }
-                StmtKind::Variable(variable) => {
-                    for name in binding_names(&variable.pattern) {
+                    // TSP keeps value and type namespaces separate. Value-only
+                    // declarations (`function`, `const`) never shadow a type
+                    // name, so only type-space declarations suppress the
+                    // synthesized `import type`.
+                    let type_name = match declaration.as_ref() {
+                        tsp_syntax::ast::Declaration::Class(item) => {
+                            item.name.as_ref().map(|name| name.name.as_str())
+                        }
+                        tsp_syntax::ast::Declaration::Interface(item) => {
+                            Some(item.name.name.as_str())
+                        }
+                        tsp_syntax::ast::Declaration::Enum(item) => Some(item.name.name.as_str()),
+                        tsp_syntax::ast::Declaration::TypeBlock(item) => {
+                            Some(item.name.name.as_str())
+                        }
+                        tsp_syntax::ast::Declaration::Namespace(item) => {
+                            item.name.parts.first().map(|part| part.name.as_str())
+                        }
+                        _ => None,
+                    };
+                    if let Some(name) = type_name {
                         names.insert(name.to_owned());
                     }
                 }

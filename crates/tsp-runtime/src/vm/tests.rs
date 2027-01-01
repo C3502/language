@@ -445,6 +445,30 @@ fn error_construction_roots_intermediate_strings_during_gc() {
 }
 
 #[test]
+fn disposal_chaining_preserves_existing_causes_and_boxes_non_errors() {
+    reset_runtime_for_tests();
+    let previous = error::std_error_new("Error", "previous");
+    let own_cause = error::std_error_new("Error", "own");
+    let newer = error::std_error_create(&[primitive::str_from_bytes(b"newer"), own_cause]);
+    let chained = error::dispose_chain(previous, newer);
+    assert_eq!(chained, newer);
+    assert_eq!(object::member_get(chained, "cause"), own_cause);
+    assert_eq!(object::member_get(own_cause, "cause"), previous);
+
+    let boxed_newer = error::dispose_chain(previous, VmValue::int(7));
+    assert_eq!(primitive::value_to_string(boxed_newer), b"Error: 7");
+    assert_eq!(object::member_get(boxed_newer, "cause"), previous);
+
+    let fresh_error = error::std_error_new("Error", "next");
+    let boxed_previous = error::dispose_chain(VmValue::int(5), fresh_error);
+    assert_eq!(boxed_previous, fresh_error);
+    assert_eq!(
+        primitive::value_to_string(object::member_get(boxed_previous, "cause")),
+        b"Error: 5"
+    );
+}
+
+#[test]
 fn heap_children_are_safe_owned_values() {
     reset_runtime_for_tests();
     let child = super::alloc_object(HeapObject::String(super::VmString {

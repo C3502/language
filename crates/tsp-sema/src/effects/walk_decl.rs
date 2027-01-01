@@ -7,7 +7,7 @@ use tsp_syntax::ast::{
     InterfaceMember, NamespaceItem,
 };
 
-use super::{Analyzer, EffectNode, LexicalEnv};
+use super::{AccessorKind, Analyzer, EffectNode, LexicalEnv};
 
 impl Analyzer<'_> {
     pub(super) fn walk_declaration(
@@ -122,7 +122,12 @@ impl Analyzer<'_> {
         for member in &class.members {
             match member {
                 ClassMember::Field {
-                    name, annotations, ..
+                    name,
+                    annotations,
+                    is_static,
+                    default,
+                    span,
+                    ..
                 } => {
                     let Some(field_symbol) = self.analysis.span_refs.get(&name.span).copied()
                     else {
@@ -130,6 +135,24 @@ impl Analyzer<'_> {
                     };
                     if let Some(key) = self.injected_field_key(annotations, field_symbol) {
                         declared.insert(key);
+                    }
+                    if let Some(init) = default {
+                        if *is_static {
+                            // Static initializers run at module initialization,
+                            // so their requirements are checked at top level.
+                            let owner = EffectNode::Module(module);
+                            self.walk_expr(init, module, env, Some(&owner), false, depth);
+                        } else {
+                            // Instance initializers run as part of construction;
+                            // their requirements flow into the class.
+                            let node = EffectNode::Span(*span);
+                            self.register_callable(node.clone(), None, Vec::new(), false);
+                            self.class_initializers
+                                .entry(symbol)
+                                .or_default()
+                                .push(node.clone());
+                            self.walk_expr(init, module, env, Some(&node), false, depth + 1);
+                        }
                     }
                 }
                 ClassMember::Method { name, body, .. } => {
@@ -183,19 +206,51 @@ impl Analyzer<'_> {
                         self.walk_block(body, module, env, Some(&node), false, depth + 1);
                     }
                 }
-                ClassMember::Getter { span, body, .. } | ClassMember::Setter { span, body, .. } => {
-                    let node = EffectNode::Span(*span);
+                ClassMember::Getter {
+                    name, span, body, ..
+                } => {
+                    let explicit = self
+                        .world
+                        .registry
+                        .class(symbol)
+                        .and_then(|info| info.members.get(&name.name))
+                        .map(|member| member.read_injects.clone())
+                        .unwrap_or_default();
                     let contract_only = declaration_file || body.is_none();
-                    self.register_callable(node.clone(), None, Vec::new(), contract_only);
+                    let node = EffectNode::Span(*span);
+                    self.register_callable(node.clone(), None, explicit, contract_only);
+                    self.accessor_nodes.insert(
+                        (symbol, name.name.clone(), AccessorKind::Getter),
+                        node.clone(),
+                    );
+                    if let Some(body) = body {
+                        self.walk_block(body, module, env, Some(&node), false, depth + 1);
+                    }
+                }
+                ClassMember::Setter {
+                    name, span, body, ..
+                } => {
+                    let explicit = self
+                        .world
+                        .registry
+                        .class(symbol)
+                        .and_then(|info| info.members.get(&name.name))
+                        .map(|member| member.write_injects.clone())
+                        .unwrap_or_default();
+                    let contract_only = declaration_file || body.is_none();
+                    let node = EffectNode::Span(*span);
+                    self.register_callable(node.clone(), None, explicit, contract_only);
+                    self.accessor_nodes.insert(
+                        (symbol, name.name.clone(), AccessorKind::Setter),
+                        node.clone(),
+                    );
                     if let Some(body) = body {
                         self.walk_block(body, module, env, Some(&node), false, depth + 1);
                     }
                 }
                 ClassMember::StaticBlock { body, .. } => {
-                    let owner = EffectNode::Symbol(symbol);
-                    if self.infos.contains_key(&owner) {
-                        self.walk_block(body, module, env, Some(&owner), false, depth + 1);
-                    }
+                    let owner = EffectNode::Module(module);
+                    self.walk_block(body, module, env, Some(&owner), false, depth + 1);
                 }
             }
         }
@@ -226,6 +281,28 @@ impl Analyzer<'_> {
                 InterfaceMember::CallSignature { span, .. }
                 | InterfaceMember::ConstructSignature { span, .. } => (None, *span),
             };
+            let accessor = match member {
+                InterfaceMember::Getter { .. } => Some(AccessorKind::Getter),
+                InterfaceMember::Setter { .. } => Some(AccessorKind::Setter),
+                _ => None,
+            };
+            if let (Some(kind), Some(name)) = (accessor, name) {
+                let explicit = self
+                    .world
+                    .registry
+                    .interface(symbol)
+                    .and_then(|info| info.members.get(&name.name))
+                    .map(|member| match kind {
+                        AccessorKind::Getter => member.read_injects.clone(),
+                        AccessorKind::Setter => member.write_injects.clone(),
+                    })
+                    .unwrap_or_default();
+                let node = EffectNode::Span(span);
+                self.register_callable(node.clone(), None, explicit, true);
+                self.accessor_nodes
+                    .insert((symbol, name.name.clone(), kind), node);
+                continue;
+            }
             let member_symbol =
                 name.and_then(|name| self.analysis.span_refs.get(&name.span).copied());
             let node = if let Some(symbol) = member_symbol {

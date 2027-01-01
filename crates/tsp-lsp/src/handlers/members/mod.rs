@@ -93,7 +93,13 @@ fn method_completion_detail(
     let index = cache.get(module.source_id, &module.ast);
     let base = index.decl_by_span(info.decl_span)?;
     let entry = select_overload_entry(&index, base, None);
-    let mut signature = entry::completion_method_signature(model, entry, item.is_static, source)?;
+    let mut signature = entry::completion_method_signature(
+        model,
+        entry,
+        item.is_static,
+        source,
+        Some(item.symbol),
+    )?;
     signature.push_str(&format::overload_suffix(overload_total(&index, entry)));
     Some(signature)
 }

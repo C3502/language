@@ -1,5 +1,7 @@
 //! Class and interface member emission.
 
+use tsp_sema::effects::AccessorKind;
+use tsp_sema::SymbolId;
 use tsp_syntax::ast::{ClassMember, InterfaceMember};
 
 use super::names::has_inject_annotation;
@@ -10,6 +12,7 @@ impl Emitter<'_> {
     pub(super) fn emit_class_member(
         &mut self,
         member: &ClassMember,
+        owner: Option<SymbolId>,
         indent: &str,
         out: &mut String,
     ) -> Result<(), String> {
@@ -96,6 +99,16 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
+                if !has_inject_annotation(annotations) {
+                    if let Some(owner) = owner {
+                        let keys = self
+                            .model
+                            .effects()
+                            .accessor_requirements_of(owner, &name.name, AccessorKind::Getter)
+                            .to_vec();
+                        self.emit_synthesized_injects(&keys, indent, out);
+                    }
+                }
                 out.push_str(indent);
                 emit_member_prefix(out, *access, *is_static, *is_abstract, false);
                 out.push_str("get ");
@@ -121,6 +134,16 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
+                if !has_inject_annotation(annotations) {
+                    if let Some(owner) = owner {
+                        let keys = self
+                            .model
+                            .effects()
+                            .accessor_requirements_of(owner, &name.name, AccessorKind::Setter)
+                            .to_vec();
+                        self.emit_synthesized_injects(&keys, indent, out);
+                    }
+                }
                 out.push_str(indent);
                 emit_member_prefix(out, *access, *is_static, *is_abstract, false);
                 out.push_str("set ");
@@ -153,8 +176,9 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_interface_member(
-        &self,
+        &mut self,
         member: &InterfaceMember,
+        owner: Option<SymbolId>,
         indent: &str,
         out: &mut String,
     ) {
@@ -220,6 +244,16 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
+                if !has_inject_annotation(annotations) {
+                    if let Some(owner) = owner {
+                        let keys = self
+                            .model
+                            .effects()
+                            .accessor_requirements_of(owner, &name.name, AccessorKind::Getter)
+                            .to_vec();
+                        self.emit_synthesized_injects(&keys, indent, out);
+                    }
+                }
                 out.push_str(indent);
                 if *is_default || body.is_some() {
                     out.push_str("default ");
@@ -241,6 +275,16 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
+                if !has_inject_annotation(annotations) {
+                    if let Some(owner) = owner {
+                        let keys = self
+                            .model
+                            .effects()
+                            .accessor_requirements_of(owner, &name.name, AccessorKind::Setter)
+                            .to_vec();
+                        self.emit_synthesized_injects(&keys, indent, out);
+                    }
+                }
                 out.push_str(indent);
                 if *is_default || body.is_some() {
                     out.push_str("default ");

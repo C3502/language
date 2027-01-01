@@ -6,7 +6,7 @@
 //! `Promise<T, E>`; ordinary nested expressions just propagate the accumulator.
 
 use tsp_syntax::ast::{
-    Expr, ExprKind, MatchArmBody, Pattern, PatternKind, Statement, StmtKind, TryStmt,
+    AssignOp, Expr, ExprKind, MatchArmBody, Pattern, PatternKind, Statement, StmtKind, TryStmt,
 };
 
 use crate::ty::TypeId;
@@ -166,11 +166,17 @@ impl FunctionFlow<'_, '_> {
                     }
                 }
             }
-            ExprKind::Unary { operand, .. } | ExprKind::Update { operand, .. } => {
-                self.expr(operand, rejects)
+            ExprKind::Unary { operand, .. } => self.expr(operand, rejects),
+            ExprKind::Update { operand, .. } => {
+                // Updates both read and write the target property.
+                self.assign_target(operand, AssignOp::AddAssign, rejects);
             }
-            ExprKind::Binary { left, right, .. } | ExprKind::Assign { left, right, .. } => {
+            ExprKind::Binary { left, right, .. } => {
                 self.expr(left, rejects);
+                self.expr(right, rejects);
+            }
+            ExprKind::Assign { op, left, right } => {
+                self.assign_target(left, *op, rejects);
                 self.expr(right, rejects);
             }
             ExprKind::Conditional {
@@ -203,7 +209,15 @@ impl FunctionFlow<'_, '_> {
                     self.expr(inner, rejects);
                 }
             }
-            ExprKind::Member { object, .. } => self.expr(object, rejects),
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                self.expr(object, rejects);
+                if let Some(ty) = self.context.expr_type(object) {
+                    let (read, _) = self.context.accessor_throws(ty, &property.name);
+                    self.record_throw(read, rejects);
+                }
+            }
             ExprKind::Index { object, index, .. } => {
                 self.expr(object, rejects);
                 self.expr(index, rejects);
@@ -222,10 +236,7 @@ impl FunctionFlow<'_, '_> {
                     self.block_into(closure, rejects);
                 }
                 let throws = self.context.call_throws(expr);
-                if throws != TypeId::NEVER && throws != TypeId::ERROR && throws != TypeId::UNKNOWN {
-                    self.saw_rejection_source = true;
-                    rejects.push(throws);
-                }
+                self.record_throw(throws, rejects);
             }
             ExprKind::ArrowFunction(arrow) => self.arrow_function(expr.id, arrow),
             ExprKind::GeneratorFunction(generator) => self.generator_function(expr.id, generator),
@@ -249,6 +260,37 @@ impl FunctionFlow<'_, '_> {
                     }
                 }
             }
+        }
+    }
+
+    fn record_throw(&mut self, ty: TypeId, rejects: &mut Vec<TypeId>) {
+        if !matches!(ty, TypeId::NEVER | TypeId::ERROR | TypeId::UNKNOWN) {
+            self.saw_rejection_source = true;
+            rejects.push(ty);
+        }
+    }
+
+    /// Walks an assignment target without treating a plain `obj.prop = value`
+    /// property write as a getter read. Compound assignments and updates both
+    /// read and write the property.
+    fn assign_target(&mut self, target: &Expr, op: AssignOp, rejects: &mut Vec<TypeId>) {
+        match &target.kind {
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                self.expr(object, rejects);
+                if let Some(ty) = self.context.expr_type(object) {
+                    let (read, write) = self.context.accessor_throws(ty, &property.name);
+                    if op != AssignOp::Assign {
+                        self.record_throw(read, rejects);
+                    }
+                    self.record_throw(write, rejects);
+                }
+            }
+            ExprKind::Paren(inner) | ExprKind::As { expr: inner, .. } => {
+                self.assign_target(inner, op, rejects);
+            }
+            _ => self.expr(target, rejects),
         }
     }
 }

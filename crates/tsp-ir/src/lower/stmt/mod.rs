@@ -42,6 +42,7 @@ impl Lowerer<'_> {
                                 variable.is_await,
                                 variable.span,
                             )],
+                            disposal: true,
                         });
                     }
                 }
@@ -275,6 +276,7 @@ impl Lowerer<'_> {
                         catch_local: None,
                         catch_body: Vec::new(),
                         finally_body: vec![dispose],
+                        disposal: true,
                     });
                 } else {
                     out.push(loop_stmt);

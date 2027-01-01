@@ -1180,6 +1180,41 @@ export function saveEndpoint(rawPort: String): Int {
     }
 
     #[test]
+    fn synthesizes_inject_annotations_for_accessor_contracts() {
+        let source = r#"
+import { Inject } from "std"
+export interface Logger { log(): Int }
+export interface Clock { now(): Int }
+class L implements Logger { log(): Int { return 1 } }
+class C implements Clock { now(): Int { return 2 } }
+export class Service {
+  get time(): Int {
+    @Inject const clock: Clock;
+    return clock.now();
+  }
+  set logger(value: Int) {
+    @Inject const logger: Logger;
+    const logged: Int = logger.log();
+  }
+}
+"#;
+        let (generated, declaration_model, _fs) = emit_and_load(source);
+        assert!(
+            generated.contains("  @Inject(Clock)\n  get time(): Int;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("  @Inject(Logger)\n  set logger(value: Int);"),
+            "{generated}"
+        );
+        assert!(
+            !declaration_model.has_errors(),
+            "{:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
     fn synthesizes_inject_import_for_cross_module_requirements() {
         let log = r#"
 import { Inject } from "std"
@@ -1382,6 +1417,53 @@ export async function* streamSnapshots(count: Int) {
         assert!(
             generated
                 .contains("import type { Generator, IteratorResult } from \"std/collections\";"),
+            "{generated}"
+        );
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must check cleanly: {:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn value_only_bindings_do_not_suppress_synthesized_type_imports() {
+        let mut fs = MemoryFs::new();
+        fs.add(
+            "/app/src/a.tsp",
+            r#"
+export class Foo {}
+export function makeFoo(): Foo { return new Foo() }
+"#,
+        );
+        fs.add(
+            "/app/src/index.tsp",
+            r#"
+import { makeFoo } from "./a"
+const Foo = 1
+export const value = makeFoo()
+"#,
+        );
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "source must be valid: {:#?}",
+            source_model.diagnostics()
+        );
+        let generated = emit_declaration_file(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        assert!(
+            generated.contains("import type { Foo } from \"../src/a.tsp\";"),
+            "a value-only binding named `Foo` must not shadow the imported type: {generated}"
+        );
+        assert!(
+            generated.contains("export const value: Foo;"),
             "{generated}"
         );
         fs.add("/app/dist/index.d.tsp", &generated);

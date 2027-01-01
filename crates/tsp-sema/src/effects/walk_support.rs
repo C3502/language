@@ -213,19 +213,108 @@ impl Analyzer<'_> {
         module: crate::ModuleId,
         depth: usize,
     ) {
-        if !matches!(left.kind, ExprKind::Ident(_)) {
+        match &left.kind {
+            ExprKind::Ident(_) => {
+                // Only assignments that write to a binding declared outside the
+                // current lexical block can let a scoped value escape. A local
+                // variable of the same block stays inside the block.
+                let lhs = self.analysis.value_refs.get(&(module, left.id)).copied();
+                let outer = match lhs {
+                    Some(symbol) => self.decl_depths.get(&symbol).copied().unwrap_or(0) < depth,
+                    None => true,
+                };
+                if outer {
+                    self.report_scoped_escape(right, env, module, left.span);
+                }
+            }
+            // Writing through a property or index of an object that outlives
+            // the block stores the scoped value into that outer container.
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                let container_depth = self.root_declaration_depth(object, module);
+                self.report_scoped_escape_limited(
+                    right,
+                    env,
+                    module,
+                    left.span,
+                    Some(container_depth),
+                );
+            }
+            ExprKind::Paren(inner) | ExprKind::As { expr: inner, .. } => {
+                self.check_scoped_assignment(inner, right, env, module, depth);
+            }
+            _ => {}
+        }
+    }
+
+    /// Lexical block depth at which the root object of a property/index chain
+    /// was declared. Objects that are not tracked local bindings (`this`,
+    /// parameters, globals, call results) report `0`, the outermost depth.
+    pub(super) fn root_declaration_depth(&self, expr: &Expr, module: crate::ModuleId) -> usize {
+        match &expr.kind {
+            ExprKind::Ident(_) => match self.analysis.value_refs.get(&(module, expr.id)).copied() {
+                Some(symbol) => self.decl_depths.get(&symbol).copied().unwrap_or(0),
+                None => 0,
+            },
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                self.root_declaration_depth(object, module)
+            }
+            ExprKind::Paren(inner) | ExprKind::As { expr: inner, .. } => {
+                self.root_declaration_depth(inner, module)
+            }
+            // `this`, `super`, parameters, globals, and temporaries are all
+            // treated as outliving the innermost scoped binding.
+            _ => 0,
+        }
+    }
+
+    /// Rejects passing a scoped `@Provide using` value to a mutating method of
+    /// an outer-scope container (`outer.items.push(resource)`,
+    /// `outer.set(resource)`, ...). Read-only calls on the resource itself and
+    /// `resource.query()` style calls stay valid.
+    pub(super) fn check_scoped_call(
+        &mut self,
+        callee: &Expr,
+        args: &[tsp_syntax::ast::Argument],
+        env: &LexicalEnv,
+        module: crate::ModuleId,
+        span: Span,
+    ) {
+        let ExprKind::Member {
+            object, property, ..
+        } = &callee.kind
+        else {
+            return;
+        };
+        if !matches!(
+            property.name.as_str(),
+            "push"
+                | "unshift"
+                | "splice"
+                | "fill"
+                | "copyWithin"
+                | "set"
+                | "add"
+                | "insert"
+                | "append"
+                | "prepend"
+                | "put"
+                | "putIfAbsent"
+                | "enqueue"
+                | "pushBack"
+                | "push_back"
+                | "update"
+        ) {
             return;
         }
-        // Only assignments that write to a binding declared outside the
-        // current lexical block can let a scoped value escape. A local
-        // variable of the same block stays inside the block.
-        let lhs = self.analysis.value_refs.get(&(module, left.id)).copied();
-        let outer = match lhs {
-            Some(symbol) => self.decl_depths.get(&symbol).copied().unwrap_or(0) < depth,
-            None => true,
-        };
-        if outer {
-            self.report_scoped_escape(right, env, module, left.span);
+        let container_depth = self.root_declaration_depth(object, module);
+        for argument in args {
+            self.report_scoped_escape_limited(
+                &argument.expr,
+                env,
+                module,
+                span,
+                Some(container_depth),
+            );
         }
     }
 
@@ -244,6 +333,21 @@ impl Analyzer<'_> {
         module: crate::ModuleId,
         span: Span,
     ) {
+        self.report_scoped_escape_limited(expr, env, module, span, None);
+    }
+
+    /// Reports scoped escapes in `expr`, optionally restricted to bindings
+    /// declared deeper than `min_binding_depth`. A value stored into a
+    /// container declared at depth `d` only escapes when the binding lives in
+    /// a strictly inner block (`binding.depth > d`).
+    fn report_scoped_escape_limited(
+        &mut self,
+        expr: &Expr,
+        env: &LexicalEnv,
+        module: crate::ModuleId,
+        span: Span,
+        min_binding_depth: Option<usize>,
+    ) {
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Reason {
             Direct,
@@ -254,12 +358,13 @@ impl Analyzer<'_> {
 
         let mut found: Vec<(SymbolId, Reason)> = Vec::new();
 
-        // 1. The expression is the scoped binding itself.
-        if let ExprKind::Ident(_) = &expr.kind {
-            if let Some(symbol) = self.analysis.value_refs.get(&(module, expr.id)).copied() {
-                if self.scoped.get(symbol).is_some() {
-                    found.push((symbol, Reason::Direct));
-                }
+        // 1. The expression is the scoped binding itself, possibly wrapped in
+        // container literals such as `[resource]` or `{ slot: resource }`.
+        let mut direct = Vec::new();
+        self.collect_direct_scoped_symbols(expr, module, &mut direct);
+        for symbol in direct {
+            if self.scoped.get(symbol).is_some() {
+                found.push((symbol, Reason::Direct));
             }
         }
 
@@ -338,6 +443,11 @@ impl Analyzer<'_> {
             let Some(binding) = self.scoped.get(symbol).cloned() else {
                 continue;
             };
+            if let Some(min_depth) = min_binding_depth {
+                if binding.depth <= min_depth {
+                    continue;
+                }
+            }
             let (message, hint) = match reason {
                 Reason::Direct | Reason::Closure => (
                     "`@Provide using` binding escapes its lexical block through a returned or captured value",
@@ -353,6 +463,42 @@ impl Analyzer<'_> {
                 ),
             };
             self.scoped.escape(&binding, span, message, Some(hint));
+        }
+    }
+
+    /// Collects identifiers that directly evaluate to a binding (unwrapping
+    /// parentheses, casts, conditional branches, and array literals) without
+    /// descending into calls or member accesses, so `resource.query()` does not
+    /// count as returning the resource itself.
+    fn collect_direct_scoped_symbols(
+        &self,
+        expr: &Expr,
+        module: crate::ModuleId,
+        out: &mut Vec<SymbolId>,
+    ) {
+        match &expr.kind {
+            ExprKind::Ident(_) => {
+                if let Some(symbol) = self.analysis.value_refs.get(&(module, expr.id)).copied() {
+                    out.push(symbol);
+                }
+            }
+            ExprKind::Paren(inner) | ExprKind::As { expr: inner, .. } => {
+                self.collect_direct_scoped_symbols(inner, module, out);
+            }
+            ExprKind::Array(elements) => {
+                for element in elements.iter().flatten() {
+                    self.collect_direct_scoped_symbols(&element.expr, module, out);
+                }
+            }
+            ExprKind::Conditional {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.collect_direct_scoped_symbols(then_branch, module, out);
+                self.collect_direct_scoped_symbols(else_branch, module, out);
+            }
+            _ => {}
         }
     }
 }

@@ -693,6 +693,7 @@ fn visit_stmt(stmt: &CoreStmt, visitor: &mut dyn FactVisitor) {
             catch_local,
             catch_body,
             finally_body,
+            disposal: _,
         } => {
             visit_stmts(body, visitor);
             if let Some((local, _)) = catch_local {

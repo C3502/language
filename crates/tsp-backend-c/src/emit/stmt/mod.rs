@@ -46,11 +46,13 @@ impl CEmitter<'_> {
                 catch_local,
                 catch_body,
                 finally_body,
+                disposal,
             } => self.emit_try(
                 body,
                 catch_local.as_ref().map(|(local, _)| *local),
                 catch_body,
                 finally_body,
+                *disposal,
             ),
             CoreStmt::Return(value) => self.emit_return(value.as_ref()),
             CoreStmt::Throw(value) => {

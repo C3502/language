@@ -234,12 +234,12 @@ impl Emitter<'_> {
     ) -> Result<(), String> {
         self.emit_doc_comment(class.span.start, indent, out);
         self.emit_annotations(&class.annotations, indent, out);
+        let class_symbol = class
+            .name
+            .as_ref()
+            .and_then(|name| self.model.analysis().span_refs.get(&name.span).copied());
         if !has_inject_annotation(&class.annotations) {
-            if let Some(symbol) = class
-                .name
-                .as_ref()
-                .and_then(|name| self.model.analysis().span_refs.get(&name.span).copied())
-            {
+            if let Some(symbol) = class_symbol {
                 // `@Inject readonly` fields and constructor annotations are
                 // copied into the declaration body below, so only the extra
                 // aggregated capabilities belong on the class head.
@@ -303,7 +303,7 @@ impl Emitter<'_> {
         out.push_str(" {\n");
         let member_indent = child_indent(indent);
         for member in &class.members {
-            self.emit_class_member(member, &member_indent, out)?;
+            self.emit_class_member(member, class_symbol, &member_indent, out)?;
         }
         out.push_str(indent);
         out.push_str("}\n\n");
@@ -311,13 +311,19 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_interface(
-        &self,
+        &mut self,
         interface: &InterfaceDeclaration,
         indent: &str,
         out: &mut String,
     ) {
         self.emit_doc_comment(interface.span.start, indent, out);
         self.emit_annotations(&interface.annotations, indent, out);
+        let interface_symbol = self
+            .model
+            .analysis()
+            .span_refs
+            .get(&interface.name.span)
+            .copied();
         out.push_str(indent);
         if interface.is_export {
             out.push_str("export ");
@@ -339,7 +345,7 @@ impl Emitter<'_> {
         out.push_str(" {\n");
         let member_indent = child_indent(indent);
         for member in &interface.members {
-            self.emit_interface_member(member, &member_indent, out);
+            self.emit_interface_member(member, interface_symbol, &member_indent, out);
         }
         out.push_str(indent);
         out.push_str("}\n\n");

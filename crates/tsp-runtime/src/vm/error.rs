@@ -110,6 +110,79 @@ fn std_error_new_bytes(name: &[u8], message: &[u8]) -> VmValue {
     error
 }
 
+fn is_error_value(value: VmValue) -> bool {
+    match super::object::object_snapshot(value) {
+        Some(HeapObject::Error(_)) => true,
+        Some(HeapObject::Object(object)) => super::object::meta_is_error(object.meta_id),
+        _ => false,
+    }
+}
+
+fn ensure_error(roots: &mut RootGuard, value: VmValue) -> VmValue {
+    if is_error_value(value) {
+        return value;
+    }
+    let message = super::primitive::to_string(value);
+    let message_index = roots.push(message);
+    let message = roots
+        .get(message_index)
+        .and_then(super::primitive::as_string_bytes)
+        .unwrap_or_default();
+    let error = std_error_new_bytes(b"Error", &message);
+    let error_index = roots.push(error);
+    roots.get(error_index).unwrap_or_else(VmValue::undefined)
+}
+
+/// Chains a later resource-disposal failure onto earlier failures.
+///
+/// The latest error remains the reported value. An existing cause chain is
+/// preserved and the earlier error is appended to its tail; non-Error values
+/// are boxed as `Error(String(value))`. Reused or cyclic errors are left
+/// unchanged when adding a link would create a cycle.
+pub fn dispose_chain(previous: VmValue, next: VmValue) -> VmValue {
+    let mut roots = RootGuard::new_many(&[previous, next]);
+    let older = ensure_error(&mut roots, previous);
+    let newer = ensure_error(&mut roots, next);
+    if newer == older {
+        return newer;
+    }
+
+    let mut newer_links = vec![newer];
+    let mut cursor = newer;
+    let tail = loop {
+        let cause = super::object::member_get(cursor, "cause");
+        if cause.is_nullish() {
+            break cursor;
+        }
+        if cause == older {
+            return newer;
+        }
+        if !is_error_value(cause) {
+            let boxed = ensure_error(&mut roots, cause);
+            super::object::member_set(cursor, "cause", boxed);
+            cursor = boxed;
+            continue;
+        }
+        if newer_links.contains(&cause) {
+            return newer;
+        }
+        newer_links.push(cause);
+        cursor = cause;
+    };
+
+    let mut older_links = Vec::new();
+    let mut probe = older;
+    while is_error_value(probe) && !older_links.contains(&probe) {
+        if newer_links.contains(&probe) {
+            return newer;
+        }
+        older_links.push(probe);
+        probe = super::object::member_get(probe, "cause");
+    }
+    super::object::member_set(tail, "cause", older);
+    newer
+}
+
 /// Construct `Error(String(args[0]))`, optionally assigning `cause=args[1]`.
 pub fn std_error_create(args: &[VmValue]) -> VmValue {
     let mut roots = RootGuard::new_many(args);

@@ -723,23 +723,9 @@ impl<'a> TypeChecker<'a> {
         let CallKind::Method(key) = &candidate.kind else {
             return false;
         };
-        let well_known = self.well_known();
-        if !well_known.is_array(key.owner) && !well_known.is_readonly_array(key.owner) {
-            return false;
-        }
-        matches!(
-            key.name.as_str(),
-            "map"
-                | "filter"
-                | "forEach"
-                | "reduce"
-                | "reduceRight"
-                | "some"
-                | "every"
-                | "find"
-                | "findIndex"
-                | "flatMap"
-        )
+        self.arena()
+            .array_hof_callback_index_for_owner(key.owner, &key.name)
+            .is_some()
     }
 
     fn array_callback_error_type(&mut self) -> TypeId {

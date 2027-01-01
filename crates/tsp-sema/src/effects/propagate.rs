@@ -246,6 +246,11 @@ impl Analyzer<'_> {
                 keys.extend(self.effective_requirements(constructor));
             }
         }
+        if let Some(initializers) = self.class_initializers.get(&class) {
+            for initializer in initializers {
+                keys.extend(self.effective_requirements(initializer));
+            }
+        }
         if let Some(info) = self.world.registry.class(class) {
             if let Some(base) = info.base_class {
                 if let Type::Nominal { symbol, .. } = self.arena().get(base) {
