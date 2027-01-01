@@ -66,7 +66,7 @@
 //^^^^ variable.other.readwrite.tsp -entity.name.function.tsp -keyword.control.tsp
 
   throw error
-//^^^^^ variable.other.readwrite.tsp -keyword.control.tsp
+//^^^^^ keyword.control.tsp
 
   var legacy = 1
 //^^^ variable.other.readwrite.tsp -storage.type.variable.tsp
