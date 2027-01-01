@@ -185,20 +185,30 @@ impl ExpandedModel {
     }
 }
 
+/// Returns whether `symbol` is a compiler built-in macro rather than a user
+/// macro to be executed by the macro evaluator.
+pub(crate) fn is_builtin_compiler_macro(model: &SemanticModel, symbol: tsp_sema::SymbolId) -> bool {
+    let info = model.symbols().symbol(symbol);
+    let module = model.modules().module(info.module);
+    if module.is_stdlib {
+        return model
+            .implementation_for_symbol(symbol)
+            .is_none_or(|link| model.modules().module(link.target_module).is_stdlib);
+    }
+    module.is_declaration_file
+        && model.implementation_for_symbol(symbol).is_none()
+        && matches!(
+            info.name.as_str(),
+            "Evaluation" | "Platform" | "Architecture" | "Throws" | "Inject" | "Provide"
+        )
+}
+
 /// Fast O(symbols) check for any non-standard-library macro declaration.
 ///
 /// When this returns `false`, callers can skip expansion with zero work.
 pub fn has_user_macros(model: &SemanticModel) -> bool {
     model.symbols().iter_symbols().any(|symbol| {
-        if symbol.kind != SymbolKind::Macro {
-            return false;
-        }
-        if !model.modules().module(symbol.module).is_stdlib {
-            return true;
-        }
-        model
-            .implementation_for_symbol(symbol.id)
-            .is_some_and(|link| !model.modules().module(link.target_module).is_stdlib)
+        symbol.kind == SymbolKind::Macro && !is_builtin_compiler_macro(model, symbol.id)
     })
 }
 

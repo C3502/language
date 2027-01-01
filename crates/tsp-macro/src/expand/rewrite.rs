@@ -395,7 +395,7 @@ fn resolve_macro_symbol(
     if declared.kind != SymbolKind::Macro {
         return None;
     }
-    if model.modules().module(declared.module).is_stdlib {
+    if super::is_builtin_compiler_macro(model, symbol) {
         return None;
     }
     Some(symbol)
