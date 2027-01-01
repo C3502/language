@@ -186,8 +186,9 @@ pub(crate) struct Analyzer<'a> {
     pub(crate) resolutions: HashMap<(ModuleId, NodeId), Vec<CapabilityResolution>>,
     pub(crate) closure_resolutions: HashMap<Span, Vec<CapabilityResolution>>,
     pub(crate) class_requirements: HashMap<SymbolId, BTreeSet<CapabilityKey>>,
-    /// Capability keys declared directly on a class: class-head `@Inject(...)`,
-    /// `@Inject readonly` field bindings, and constructor `@Inject(...)`.
+    /// Capability keys declared directly on a class: `@Inject readonly` field
+    /// bindings (constructor contracts are aggregated from their effect
+    /// nodes).
     pub(crate) class_declared: HashMap<SymbolId, BTreeSet<CapabilityKey>>,
     /// Constructor effect nodes registered for each class.
     pub(crate) class_constructors: HashMap<SymbolId, Vec<EffectNode>>,

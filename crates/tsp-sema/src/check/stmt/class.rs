@@ -11,7 +11,10 @@ use crate::ty::lower::TypeEnv;
 
 impl<'a> TypeChecker<'a> {
     pub(super) fn check_class_declaration(&mut self, class: &ClassDeclaration) {
-        self.check_declaration_capability_annotations(&class.annotations, true);
+        // Class construction requirements are declared by injected fields,
+        // field initializers, and constructors. A class declaration itself is
+        // not a callable contract.
+        self.check_declaration_capability_annotations(&class.annotations, false);
         let Some(symbol) = self.class_declaration_symbol(class) else {
             return;
         };

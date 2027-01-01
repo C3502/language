@@ -466,6 +466,108 @@ class Derived extends Base {
 }
 
 #[test]
+fn class_fields_and_initializers_apply_to_every_constructor() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+@Inject(Clock)
+function readClock(): Int {
+  @Inject const clock: Clock;
+  return clock.now();
+}
+class Service {
+  @Inject readonly logger: Logger;
+  private value: Int = readClock();
+  constructor() {}
+  constructor(seed: Int) { const total: Int = seed + this.value; }
+}
+function zero(): Service { return new Service(); }
+function seeded(): Service { return new Service(1); }
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    for name in ["zero", "seeded"] {
+        assert_eq!(
+            requirement_names(&model, entry_symbol(&model, name)),
+            vec!["Clock".to_string(), "Logger".to_string()],
+            "`{name}` must require fields and initializers on every constructor: {}",
+            render(&model)
+        );
+    }
+}
+
+#[test]
+fn explicit_constructor_contract_must_cover_fields_initializers_and_body() {
+    let good = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+@Inject(Clock)
+function readClock(): Int {
+  @Inject const clock: Clock;
+  return clock.now();
+}
+class Service {
+  @Inject readonly logger: Logger;
+  private value: Int = readClock();
+  @Inject(Logger, Clock)
+  constructor() {
+    @Inject const clock: Clock;
+    const total: Int = clock.now() + this.value;
+  }
+}
+"#,
+    );
+    assert!(!good.has_errors(), "{}", render(&good));
+
+    let missing_initializer = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+@Inject(Clock)
+function readClock(): Int {
+  @Inject const clock: Clock;
+  return clock.now();
+}
+class Service {
+  private value: Int = readClock();
+  @Inject(Logger)
+  constructor() {}
+}
+"#,
+    );
+    assert!(
+        has_code(&missing_initializer, "E4070"),
+        "explicit constructor contract must cover initializers: {}",
+        render(&missing_initializer)
+    );
+
+    let missing_body = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+class Service {
+  @Inject(Logger)
+  constructor() {
+    @Inject const clock: Clock;
+    const value: Int = clock.now();
+  }
+}
+"#,
+    );
+    assert!(
+        has_code(&missing_body, "E4070"),
+        "explicit constructor contract must cover body needs: {}",
+        render(&missing_body)
+    );
+}
+
+#[test]
 fn overload_implementation_must_fit_every_overload_signature() {
     let bad = model_of(
         r#"
@@ -685,6 +787,70 @@ export class Service {
 "#,
         );
     let model = SemanticModel::analyze_project("/project/index.d.tsp", &extra);
+    assert!(has_code(&model, "E4070"), "{}", render(&model));
+}
+
+#[test]
+fn declaration_constructor_contract_must_cover_implementation_construction() {
+    let covered = MemoryFs::new()
+        .with(
+            "/project/index.d.tsp",
+            r#"
+import { Implementation, Inject } from "std";
+interface Clock { now(): Int; }
+@Implementation("./impl.tsp")
+export class Service {
+  @Inject(Clock)
+  constructor();
+}
+"#,
+        )
+        .with(
+            "/project/impl.tsp",
+            r#"
+import { Inject } from "std";
+interface Clock { now(): Int; }
+@Inject(Clock)
+function readClock(): Int {
+  @Inject const clock: Clock;
+  return clock.now();
+}
+export class Service {
+  private value: Int = readClock();
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/index.d.tsp", &covered);
+    assert!(!model.has_errors(), "{}", render(&model));
+
+    let omitted = MemoryFs::new()
+        .with(
+            "/project/index.d.tsp",
+            r#"
+import { Implementation } from "std";
+interface Clock { now(): Int; }
+@Implementation("./impl.tsp")
+export class Service {
+  constructor();
+}
+"#,
+        )
+        .with(
+            "/project/impl.tsp",
+            r#"
+import { Inject } from "std";
+interface Clock { now(): Int; }
+@Inject(Clock)
+function readClock(): Int {
+  @Inject const clock: Clock;
+  return clock.now();
+}
+export class Service {
+  private value: Int = readClock();
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/index.d.tsp", &omitted);
     assert!(has_code(&model, "E4070"), "{}", render(&model));
 }
 

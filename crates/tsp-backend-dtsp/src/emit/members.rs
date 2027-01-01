@@ -1,6 +1,7 @@
 //! Class and interface member emission.
 
 use tsp_sema::effects::AccessorKind;
+use tsp_sema::ty::CapabilityKey;
 use tsp_sema::SymbolId;
 use tsp_syntax::ast::{ClassMember, InterfaceMember};
 
@@ -13,6 +14,8 @@ impl Emitter<'_> {
         &mut self,
         member: &ClassMember,
         owner: Option<SymbolId>,
+        constructor_injects: &[CapabilityKey],
+        constructor_index: &mut usize,
         indent: &str,
         out: &mut String,
     ) -> Result<(), String> {
@@ -162,6 +165,22 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
+                let declared_by_constructor: Vec<CapabilityKey> = owner
+                    .and_then(|owner| {
+                        self.model
+                            .registry()
+                            .class(owner)
+                            .and_then(|info| info.constructors.get(*constructor_index))
+                    })
+                    .map(|constructor| constructor.injects.clone())
+                    .unwrap_or_default();
+                let missing: Vec<CapabilityKey> = constructor_injects
+                    .iter()
+                    .filter(|key| !declared_by_constructor.contains(*key))
+                    .cloned()
+                    .collect();
+                self.emit_synthesized_injects(&missing, indent, out);
+                *constructor_index += 1;
                 out.push_str(indent);
                 if let Some(access) = access {
                     out.push_str(access_prefix(*access));

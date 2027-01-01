@@ -19,6 +19,29 @@ fn has_code(model: &SemanticModel, code: &str) -> bool {
 }
 
 #[test]
+fn class_declaration_inject_is_rejected_as_invalid_target() {
+    let source = r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+@Inject(Logger)
+class Service {
+  @Inject readonly logger: Logger;
+}
+"#;
+    let model = model_of(source);
+    assert!(has_code(&model, "E4051"), "{}", render(&model));
+    let diagnostic = model
+        .diagnostics()
+        .into_iter()
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("E4051"))
+        .expect("E4051 diagnostic");
+    assert_eq!(
+        diagnostic.message,
+        "`@Inject` is not valid on this declaration"
+    );
+}
+
+#[test]
 fn binding_injection_aggregates_into_private_callers() {
     let model = model_of(
         r#"

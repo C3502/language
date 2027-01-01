@@ -6,10 +6,13 @@
 
 use serde_json::{json, Value};
 use tsp_diagnostics::{SourceId, Span};
-use tsp_sema::{ModuleId, SemanticModel};
+use tsp_sema::{ModuleId, ResolvedCall, SemanticModel};
+use tsp_syntax::ast::{ClassMember, ExprKind};
 
+use crate::handlers::ast_index::DeclKind;
+use crate::handlers::format;
 use crate::handlers::jsdoc;
-use crate::handlers::members::{self, ResolvedDecl};
+use crate::handlers::members::{self, cursor_word, word_bytes, ResolvedDecl};
 use crate::handlers::semantic_position::{
     unquote, EditorModels, EntityKind, QueryDocument, SemanticPosition,
 };
@@ -55,6 +58,12 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
 }
 
 fn hover_at(semantic: &SemanticPosition<'_>, offset: u32) -> Option<(String, Option<Range>)> {
+    if let Some((markdown, word)) = constructor_hover(semantic, offset) {
+        return Some((
+            markdown,
+            Some(semantic.document.range(word.start..word.end)),
+        ));
+    }
     if let Some((specifier, span)) = semantic.raw_index.module_specifier_at(offset) {
         let markdown = module_hover(semantic.raw_model(), semantic.raw_module.id, specifier);
         return Some((
@@ -88,6 +97,130 @@ fn hover_at(semantic: &SemanticPosition<'_>, offset: u32) -> Option<(String, Opt
     }
 
     None
+}
+
+/// Hovering the `constructor` keyword, or a `new Name()` callee, shows the
+/// constructor's resolved capability contract. Classes themselves only show
+/// their declaration signature.
+fn constructor_hover(
+    semantic: &SemanticPosition<'_>,
+    offset: u32,
+) -> Option<(String, std::ops::Range<u32>)> {
+    let text = semantic.document.text.as_ref();
+    let word = word_bytes(text, offset);
+    let word_text = cursor_word(text, offset);
+
+    if word_text == "constructor" {
+        let owner = semantic.raw_index.enclosing_owner_at(offset)?;
+        let crate::handlers::ast_index::EnclosingDeclaration::Class(class) = owner.declaration
+        else {
+            return None;
+        };
+        let (annotations, type_params, params, span) = class.members.iter().find_map(|member| {
+            let ClassMember::Constructor {
+                annotations,
+                type_params,
+                params,
+                span,
+                ..
+            } = member
+            else {
+                return None;
+            };
+            (span.start <= offset && offset <= span.end).then_some((
+                annotations.as_slice(),
+                type_params.as_slice(),
+                params.as_slice(),
+                *span,
+            ))
+        })?;
+        let model = semantic.raw_model();
+        let symbol = model.analysis().span_refs.get(&owner.name_span).copied();
+        let inject_lines = symbol
+            .map(|symbol| {
+                model.inject_annotation_lines(model.effects().class_requirements_of(symbol))
+            })
+            .unwrap_or_default();
+        let source = model
+            .sources()
+            .try_get(semantic.raw_module.source_id)?
+            .text();
+        let signature = format::constructor_signature(
+            owner.name(),
+            annotations,
+            type_params,
+            params,
+            source,
+            &inject_lines,
+        );
+        let doc = jsdoc::extract(source, span.start);
+        return Some((jsdoc::render_hover(&signature, doc.as_ref()), word));
+    }
+
+    let call = semantic.raw_index.call_at(offset)?;
+    // `super(...)` also resolves to a constructor call but hovers as the base
+    // class declaration, so only `new Name(...)` callees use constructor hover.
+    let ExprKind::Call { is_new: true, .. } = call.call.kind else {
+        return None;
+    };
+    let model = semantic.raw_model();
+    let ResolvedCall::Constructor {
+        class_symbol,
+        overload_index,
+    } = model.resolved_call(semantic.raw_module.id, call.call.id)?
+    else {
+        return None;
+    };
+    let symbol = model.symbols().symbol(*class_symbol);
+    let module = model.modules().module(symbol.module);
+    let source = model.sources().try_get(module.source_id)?.text();
+    let index = semantic.document.cache.get(module.source_id, &module.ast);
+    let entry = index.decl_by_span(symbol.decl_span)?;
+    let DeclKind::Class(class) = entry.kind else {
+        return None;
+    };
+    let owner_name = class.name.as_ref()?.name.as_str();
+    let constructor = class.members.iter().filter_map(|member| {
+        let member @ ClassMember::Constructor { .. } = member else {
+            return None;
+        };
+        Some(member)
+    });
+    let selected = constructor
+        .enumerate()
+        .find_map(|(index, member)| (index == *overload_index).then_some(member))
+        .and_then(|member| {
+            let ClassMember::Constructor {
+                annotations,
+                type_params,
+                params,
+                span,
+                ..
+            } = member
+            else {
+                return None;
+            };
+            Some((
+                annotations.as_slice(),
+                type_params.as_slice(),
+                params.as_slice(),
+                Some(*span),
+            ))
+        });
+    let (annotations, type_params, params, constructor_span) =
+        selected.unwrap_or((&[], &[], &[], None));
+    let inject_lines =
+        model.inject_annotation_lines(model.effects().class_requirements_of(*class_symbol));
+    let signature = format::constructor_signature(
+        owner_name,
+        annotations,
+        type_params,
+        params,
+        source,
+        &inject_lines,
+    );
+    let doc = constructor_span.and_then(|span| jsdoc::extract(source, span.start));
+    Some((jsdoc::render_hover(&signature, doc.as_ref()), word))
 }
 
 fn module_hover(model: &SemanticModel, module_id: ModuleId, specifier: &str) -> String {

@@ -1,0 +1,22 @@
+{
+  "name": "@examples/metaprogramming",
+  "version": "0.1.0",
+  "private": true,
+  "exports": {
+    "./compile-time-macros": "./compile-time-macros.tsp",
+    "./platform-compilation": "./platform-compilation.tsp"
+  },
+  "bin": {
+    "compile-time-macros": "./compile-time-macros.tsp",
+    "platform-compilation": "./platform-compilation.tsp"
+  },
+  "build": {
+    "entry": [
+      "./compile-time-macros.tsp",
+      "./platform-compilation.tsp"
+    ],
+    "outDir": "dist",
+    "target": "js",
+    "dtsp": true
+  }
+}

@@ -738,9 +738,9 @@ jobs:
           version="$("$binary" --version)"
           test -n "$version"
           printf '%s\n' "$version"
-          "$binary" parse examples/01-basics/numbers-and-strings.tsp >/dev/null
-          "$binary" check examples/01-basics/numbers-and-strings.tsp >/dev/null
-          "$binary" ir examples/01-basics/numbers-and-strings.tsp >/dev/null
+          "$binary" parse examples/packages/01-basics/numbers-and-strings.tsp >/dev/null
+          "$binary" check examples/packages/01-basics/numbers-and-strings.tsp >/dev/null
+          "$binary" ir examples/packages/01-basics/numbers-and-strings.tsp >/dev/null
 
       - name: Smoke CLI on Unix absolute paths
         if: ${{ (matrix.core == true || needs.resolve-runners.outputs.full_matrix == 'true') && (matrix.test && runner.os != 'Windows') }}
@@ -914,9 +914,9 @@ jobs:
           version="$(dist/tsp-universal-apple-darwin --version)"
           test -n "$version"
           printf '%s\n' "$version"
-          dist/tsp-universal-apple-darwin parse examples/01-basics/numbers-and-strings.tsp >/dev/null
-          dist/tsp-universal-apple-darwin check examples/01-basics/numbers-and-strings.tsp >/dev/null
-          dist/tsp-universal-apple-darwin ir examples/01-basics/numbers-and-strings.tsp >/dev/null
+          dist/tsp-universal-apple-darwin parse examples/packages/01-basics/numbers-and-strings.tsp >/dev/null
+          dist/tsp-universal-apple-darwin check examples/packages/01-basics/numbers-and-strings.tsp >/dev/null
+          dist/tsp-universal-apple-darwin ir examples/packages/01-basics/numbers-and-strings.tsp >/dev/null
 
       - name: Smoke universal CLI absolute paths
         run: |

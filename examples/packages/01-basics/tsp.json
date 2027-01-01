@@ -1,0 +1,25 @@
+{
+  "name": "@examples/basics",
+  "version": "0.1.0",
+  "private": true,
+  "exports": {
+    "./numbers-and-strings": "./numbers-and-strings.tsp",
+    "./enums-and-match": "./enums-and-match.tsp",
+    "./overloads": "./overloads.tsp"
+  },
+  "bin": {
+    "numbers-and-strings": "./numbers-and-strings.tsp",
+    "enums-and-match": "./enums-and-match.tsp",
+    "overloads": "./overloads.tsp"
+  },
+  "build": {
+    "entry": [
+      "./numbers-and-strings.tsp",
+      "./enums-and-match.tsp",
+      "./overloads.tsp"
+    ],
+    "outDir": "dist",
+    "target": "js",
+    "dtsp": true
+  }
+}

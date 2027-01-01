@@ -1,0 +1,25 @@
+{
+  "name": "@examples/runtime-and-async",
+  "version": "0.1.0",
+  "private": true,
+  "exports": {
+    "./async-and-promises": "./async-and-promises.tsp",
+    "./generators": "./generators.tsp",
+    "./using-disposal": "./using-disposal.tsp"
+  },
+  "bin": {
+    "async-and-promises": "./async-and-promises.tsp",
+    "generators": "./generators.tsp",
+    "using-disposal": "./using-disposal.tsp"
+  },
+  "build": {
+    "entry": [
+      "./async-and-promises.tsp",
+      "./generators.tsp",
+      "./using-disposal.tsp"
+    ],
+    "outDir": "dist",
+    "target": "js",
+    "dtsp": true
+  }
+}

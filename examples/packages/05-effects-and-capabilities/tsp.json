@@ -1,0 +1,17 @@
+{
+  "name": "@examples/effects-and-capabilities",
+  "version": "0.1.0",
+  "private": true,
+  "exports": {
+    ".": "./effects-and-capabilities.tsp"
+  },
+  "bin": {
+    "effects-and-capabilities": "./effects-and-capabilities.tsp"
+  },
+  "build": {
+    "entry": "./effects-and-capabilities.tsp",
+    "outDir": "dist",
+    "target": "js",
+    "dtsp": true
+  }
+}

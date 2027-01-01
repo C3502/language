@@ -172,7 +172,7 @@ pub fn verify(root: &Path) -> Result<(), String> {
                 "parse",
                 "check",
                 "ir",
-                "examples/01-basics/numbers-and-strings.tsp",
+                "examples/packages/01-basics/numbers-and-strings.tsp",
             ]
             .as_slice(),
             &mut e,

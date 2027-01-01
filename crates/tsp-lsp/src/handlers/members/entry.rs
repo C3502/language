@@ -103,14 +103,7 @@ pub(crate) fn entry_signature(
                 &inject_lines,
             ))
         }
-        DeclKind::Class(decl) => {
-            let inject_lines = symbol
-                .map(|symbol| {
-                    model.inject_annotation_lines(model.effects().class_requirements_of(symbol))
-                })
-                .unwrap_or_default();
-            Some(format::class_signature(decl, source, &inject_lines))
-        }
+        DeclKind::Class(decl) => Some(format::class_signature(decl, source)),
         DeclKind::Interface(decl) => Some(format::interface_signature(decl, source)),
         DeclKind::Enum(decl) => Some(format::enum_signature(decl, source)),
         DeclKind::EnumMember { owner, member } => Some(format::enum_member_signature(
@@ -219,6 +212,11 @@ pub(crate) fn entry_signature(
                             &name.name,
                             AccessorKind::Setter,
                         ))
+                    })
+                    .unwrap_or_default(),
+                ClassMember::Constructor { .. } => owner_symbol
+                    .map(|symbol| {
+                        model.inject_annotation_lines(model.effects().class_requirements_of(symbol))
                     })
                     .unwrap_or_default(),
                 _ => Vec::new(),

@@ -1079,7 +1079,6 @@ import { Inject } from "std"
 export interface Logger { log(): Int }
 export interface Clock { now(): Int }
 export class L implements Logger { log(): Int { return 1 } }
-@Inject(Clock)
 export class Worker {
   @Inject(Logger, Clock)
   constructor() {}
@@ -1109,10 +1108,14 @@ export type Handler = @Inject(Logger) (value: Int) => Int
         )
         .expect("emit declaration file");
         assert!(
-            generated.contains(
+            generated.contains("@Implementation(\"../src/index.tsp\")\nexport class Worker"),
+            "{generated}"
+        );
+        assert!(
+            !generated.contains(
                 "@Inject(Clock)\n@Implementation(\"../src/index.tsp\")\nexport class Worker"
             ),
-            "{generated}"
+            "class declarations must not carry @Inject: {generated}"
         );
         assert!(
             generated.contains("  @Inject(Logger, Clock)\n  constructor();"),
@@ -1276,9 +1279,11 @@ export class Service {
 "#;
         let (generated, declaration_model, _fs) = emit_and_load(source);
         assert!(
-            generated.contains(
-                "@Inject(Database)\n@Implementation(\"../src/index.tsp\")\nexport class Service"
-            ),
+            generated.contains("@Implementation(\"../src/index.tsp\")\nexport class Service"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("  @Inject(Database)\n  constructor();"),
             "{generated}"
         );
         assert!(
@@ -1294,13 +1299,141 @@ export class Service {
             "{generated}"
         );
         assert!(
-            !generated.contains("@Inject(Database)\n@Inject"),
-            "field capabilities should not be repeated on the class head: {generated}"
+            !generated.contains("@Inject(Database)\n@Implementation"),
+            "class declarations must not carry @Inject: {generated}"
         );
         assert!(
             !declaration_model.has_errors(),
             "{:#?}\n{generated}",
             declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn synthesizes_constructor_inject_for_implicit_constructor_field_initializer() {
+        let source = r#"
+import { Inject } from "std"
+export interface Clock { now(): Int }
+@Inject(Clock)
+function readClock(): Int { @Inject const clock: Clock; return clock.now() }
+export class Service {
+  private value: Int = readClock()
+}
+"#;
+        let (generated, declaration_model, _fs) = emit_and_load(source);
+        assert!(
+            generated.contains("  @Inject(Clock)\n  constructor();"),
+            "{generated}"
+        );
+        assert!(
+            !generated.contains("@Inject(Clock)\n@Implementation"),
+            "class declarations must not carry @Inject: {generated}"
+        );
+        assert!(
+            !declaration_model.has_errors(),
+            "{:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn synthesizes_constructor_inject_for_constructor_body_capability() {
+        let source = r#"
+import { Inject } from "std"
+export interface Clock { now(): Int }
+export class Service {
+  constructor() {
+    @Inject const clock: Clock;
+    const value: Int = clock.now();
+  }
+}
+"#;
+        let (generated, declaration_model, _fs) = emit_and_load(source);
+        assert!(
+            generated.contains("  @Inject(Clock)\n  constructor();"),
+            "{generated}"
+        );
+        assert!(
+            !declaration_model.has_errors(),
+            "{:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    fn class_requirement_names(model: &SemanticModel) -> Vec<String> {
+        let symbol = model
+            .symbols()
+            .iter_symbols()
+            .find(|symbol| symbol.module == model.modules().entry && symbol.name == "Service")
+            .expect("missing `Service` symbol");
+        let mut names: Vec<String> = model
+            .effects()
+            .class_requirements_of(symbol.id)
+            .iter()
+            .map(|key| {
+                let ty = model.types().display(key.ty, model.symbols());
+                match &key.tag {
+                    Some(tag) => format!("{ty}@{tag}"),
+                    None => ty,
+                }
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn round_trips_class_construction_requirements_onto_constructor() {
+        let source = r#"
+import { Inject } from "std"
+export interface Logger { log(): Int }
+export interface Database { query(): Int }
+export interface Clock { now(): Int }
+@Inject(Clock)
+function readClock(): Int { @Inject const clock: Clock; return clock.now() }
+export class Service {
+  @Inject readonly logger: Logger
+  @Inject private readonly db: Database
+  private value: Int = readClock()
+  constructor() {
+    @Inject const clock: Clock;
+    const total: Int = clock.now() + this.value
+  }
+}
+"#;
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/index.tsp", source);
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "{:#?}",
+            source_model.diagnostics()
+        );
+        let generated = emit_declaration_file(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        assert!(
+            generated.contains("  @Inject(Clock)\n  constructor();"),
+            "{generated}"
+        );
+        assert!(
+            !generated.contains("@Inject(Logger, Database, Clock)\n@Implementation"),
+            "class declarations must not carry @Inject: {generated}"
+        );
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "{:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+        assert_eq!(
+            class_requirement_names(&source_model),
+            class_requirement_names(&declaration_model),
+            "constructor contract must preserve construction requirements: {generated}"
         );
     }
 

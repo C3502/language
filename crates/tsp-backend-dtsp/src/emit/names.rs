@@ -9,13 +9,15 @@ use tsp_syntax::ast::{
 
 /// Whether a declaration head spells out an explicit `@Inject(...)` contract.
 pub(super) fn has_inject_annotation(annotations: &[Annotation]) -> bool {
-    annotations.iter().any(|annotation| {
-        annotation
-            .name
-            .parts
-            .last()
-            .is_some_and(|part| part.name == "Inject")
-    })
+    annotations.iter().any(is_inject_annotation)
+}
+
+pub(super) fn is_inject_annotation(annotation: &Annotation) -> bool {
+    annotation
+        .name
+        .parts
+        .last()
+        .is_some_and(|part| part.name == "Inject")
 }
 
 pub(super) fn declaration_is_exported(declaration: &Declaration) -> bool {

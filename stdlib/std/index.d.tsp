@@ -3338,9 +3338,11 @@ export macro Architecture<T extends Node>(declaration: T, ...architectures: Arch
 export macro Throws<T extends Node>(declaration: T, errorType: TypeNode, ...moreErrorTypes: TypeNode[]): T
 
 /**
- * Declares capability requirements for a function, method, or class
- * declaration, or injects a capability into an uninitialized variable or a
- * readonly class field. Capabilities are matched by the exact `(Type, Tag?)`
+ * Declares capability requirements for a constructor, function, method, or
+ * accessor declaration (and function types), or injects a capability into an
+ * uninitialized local `const` binding or a readonly class field. It is not
+ * valid on a `class` declaration itself. Capabilities are matched by the exact
+ * `(Type, Tag?)`
  * key: type arguments select the capability type, and an optional compile-time
  * string tag distinguishes implementations of the same type. `@Inject` on a
  * binding requests the binding type, and `@Inject("tag")` requests the binding

@@ -23,8 +23,8 @@ fn hover_shows_inject_on_declarations_and_callback_variables() {
 import { Inject } from \"std\"
 interface Logger { log(): Int }
 interface Clock { now(): Int }
-@Inject(Clock)
 class Worker {
+  @Inject(Logger) readonly logger: Logger;
   @Inject(Logger, Clock) constructor() {}
   @Inject(Logger) work(): Int { return 1 }
   @Inject(Logger, \"primary\") tagged(): Int { return 2 }
@@ -32,9 +32,14 @@ class Worker {
 interface Service {
   @Inject(Logger) serve(): Int
 }
+class Implicit {
+  @Inject readonly clock: Clock;
+}
 @Inject(Logger)
 export function run(): Int { @Inject const logger: Logger; return logger.log() }
 const callback: @Inject(Logger, Clock) () => Int = run
+function create(): Worker { return new Worker() }
+function buildTarget(): Implicit { return new Implicit() }
 ";
     let _ = open(&mut server, uri, source);
 
@@ -63,9 +68,34 @@ const callback: @Inject(Logger, Clock) () => Int = run
     );
 
     let class = hover_text(&mut server, uri, source, "Worker {");
+    assert!(class.contains("class Worker"), "hover: {class}");
     assert!(
-        class.contains("@Inject(Clock, Logger)\nclass Worker"),
-        "hover: {class}"
+        !class.contains("@Inject"),
+        "class hover must not carry @Inject: {class}"
+    );
+
+    let field = hover_text(&mut server, uri, source, "logger: Logger");
+    assert!(field.contains("@Inject(Logger)"), "hover: {field}");
+
+    let constructor = hover_text(&mut server, uri, source, "constructor()");
+    assert!(
+        constructor.contains("@Inject(Clock, Logger)")
+            && constructor.contains("(constructor) Worker.constructor()"),
+        "hover: {constructor}"
+    );
+
+    let constructed = hover_text(&mut server, uri, source, "Worker()");
+    assert!(
+        constructed.contains("@Inject(Clock, Logger)")
+            && constructed.contains("(constructor) Worker.constructor()"),
+        "hover: {constructed}"
+    );
+
+    let implicit = hover_text(&mut server, uri, source, "Implicit()");
+    assert!(
+        implicit.contains("@Inject(Clock)")
+            && implicit.contains("(constructor) Implicit.constructor()"),
+        "hover: {implicit}"
     );
 
     let callback = hover_text(&mut server, uri, source, "callback");
@@ -111,4 +141,23 @@ const callback: @Inject(Clock) () => Int = run
         callback.contains("@Inject(Clock) () => Int"),
         "hover: {callback}"
     );
+}
+
+#[test]
+fn class_hover_omits_invalid_class_head_inject_annotation() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/inject-hover-class-head.tsp";
+    let source = "\
+import { Inject } from \"std\"
+interface Clock { now(): Int }
+@Inject(Clock)
+class AuditService {
+  audit(): Int { return 1 }
+}
+";
+    let _ = open(&mut server, uri, source);
+
+    let class = hover_text(&mut server, uri, source, "AuditService {");
+    assert!(class.contains("class AuditService"), "hover: {class}");
+    assert!(!class.contains("@Inject"), "hover: {class}");
 }

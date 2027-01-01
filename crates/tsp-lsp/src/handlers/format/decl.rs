@@ -1,7 +1,7 @@
 //! Formatting for functions, nominal declarations, variables, and parameters.
 
 use tsp_syntax::ast::{
-    AnnotationDeclaration, ClassDeclaration, ConstantEnumMember, EnumConstantValue,
+    Annotation, AnnotationDeclaration, ClassDeclaration, ConstantEnumMember, EnumConstantValue,
     EnumDeclaration, FunctionDeclaration, InterfaceDeclaration, MacroDeclaration,
     NamespaceDeclaration, Parameter, TaggedEnumMember, TypeAliasStmt, TypeDeclaration,
     TypeParameter, VariableKind,
@@ -48,13 +48,28 @@ pub fn function_signature(
     format!("{inject}{prefix} {name}{type_params}{params}{ret}")
 }
 
-pub fn class_signature(decl: &ClassDeclaration, source: &str, inject_lines: &[String]) -> String {
+pub fn class_signature(decl: &ClassDeclaration, source: &str) -> String {
     let name = decl
         .name
         .as_ref()
         .map(|name| name.name.as_str())
         .unwrap_or("default");
-    let mut text = declaration_annotation_prefix(&decl.annotations, source, inject_lines);
+    // Class declarations never carry a construction contract on their head.
+    // Even if an invalid source still contains `@Inject`, hover stays focused
+    // on the class declaration itself.
+    let annotations: Vec<Annotation> = decl
+        .annotations
+        .iter()
+        .filter(|annotation| {
+            !annotation
+                .name
+                .parts
+                .last()
+                .is_some_and(|part| part.name == "Inject")
+        })
+        .cloned()
+        .collect();
+    let mut text = declaration_annotation_prefix(&annotations, source, &[]);
     if decl.is_abstract {
         text.push_str("abstract ");
     }
@@ -75,6 +90,24 @@ pub fn class_signature(decl: &ClassDeclaration, source: &str, inject_lines: &[St
         text.push_str(&parts.join(", "));
     }
     text
+}
+
+/// Formats a class constructor hover signature with its resolved capability
+/// contract.
+pub fn constructor_signature(
+    owner: &str,
+    annotations: &[Annotation],
+    type_params: &[TypeParameter],
+    params: &[Parameter],
+    source: &str,
+    inject_lines: &[String],
+) -> String {
+    let inject = declaration_annotation_prefix(annotations, source, inject_lines);
+    format!(
+        "{inject}(constructor) {owner}.constructor{}{}",
+        type_params_text(type_params, source),
+        params_text(params, source)
+    )
 }
 
 /// Formats an interface declaration line.

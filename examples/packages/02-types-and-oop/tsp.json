@@ -1,0 +1,25 @@
+{
+  "name": "@examples/types-and-oop",
+  "version": "0.1.0",
+  "private": true,
+  "exports": {
+    "./classes-and-protocols": "./classes-and-protocols.tsp",
+    "./closures": "./closures.tsp",
+    "./generics-and-collections": "./generics-and-collections.tsp"
+  },
+  "bin": {
+    "classes-and-protocols": "./classes-and-protocols.tsp",
+    "closures": "./closures.tsp",
+    "generics-and-collections": "./generics-and-collections.tsp"
+  },
+  "build": {
+    "entry": [
+      "./classes-and-protocols.tsp",
+      "./closures.tsp",
+      "./generics-and-collections.tsp"
+    ],
+    "outDir": "dist",
+    "target": "js",
+    "dtsp": true
+  }
+}

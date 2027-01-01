@@ -48,7 +48,7 @@ function main(): void {
   }
   Console.info("array sum=" + sum.toString() + " indices=" + indices)
 
-  const counts: Map<String, Int> = new Map<String, Int>()
+  const counts = new Map<String, Int>()
   counts.set("alpha", 1).set("beta", 2).set("alpha", 3)
   let mapDump = ""
   for (const entry of counts) {
@@ -59,7 +59,7 @@ function main(): void {
   }
   Console.info("map size=" + counts.size.toString() + " " + mapDump)
 
-  const unique: Set<Int> = new Set<Int>()
+  const unique = new Set<Int>()
   unique.add(3).add(1).add(3).add(5)
   let setDump = ""
   for (const member of unique) {

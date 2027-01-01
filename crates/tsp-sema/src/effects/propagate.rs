@@ -1,6 +1,6 @@
 //! Capability requirement propagation and class-constructor aggregation.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::NodeId;
@@ -208,11 +208,69 @@ impl Analyzer<'_> {
                     }
                 }
             }
+            changed |= self.propagate_class_initializers();
             changed |= self.refresh_class_requirements();
             if !changed {
                 break;
             }
         }
+    }
+
+    /// Instance field initializers execute on every construction path, so
+    /// their capabilities belong to every constructor of the class. An
+    /// explicit constructor contract must therefore mention them as well.
+    pub(super) fn propagate_class_initializers(&mut self) -> bool {
+        let classes: Vec<SymbolId> = self
+            .class_initializers
+            .keys()
+            .filter(|class| self.class_constructors.contains_key(class))
+            .copied()
+            .collect();
+        let mut changed = false;
+        for class in classes {
+            let Some(initializers) = self.class_initializers.get(&class).cloned() else {
+                continue;
+            };
+            let Some(constructors) = self.class_constructors.get(&class).cloned() else {
+                continue;
+            };
+            let mut required: BTreeMap<CapabilityKey, Vec<Span>> = BTreeMap::new();
+            for initializer in initializers {
+                for key in self.effective_requirements(&initializer) {
+                    let sites = self
+                        .derived_sites
+                        .get(&(initializer.clone(), key.clone()))
+                        .cloned()
+                        .unwrap_or_default();
+                    required.entry(key).or_default().extend(sites);
+                }
+            }
+            for constructor in constructors {
+                for (key, sites) in &required {
+                    changed |= self
+                        .needs
+                        .entry(constructor.clone())
+                        .or_default()
+                        .insert(key.clone());
+                    changed |= self
+                        .derived
+                        .entry(constructor.clone())
+                        .or_default()
+                        .insert(key.clone());
+                    for span in sites {
+                        let recorded = self
+                            .derived_sites
+                            .entry((constructor.clone(), key.clone()))
+                            .or_default();
+                        if !recorded.contains(span) {
+                            recorded.push(*span);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        changed
     }
 
     /// Recomputes every class's constructor requirement set from its declared

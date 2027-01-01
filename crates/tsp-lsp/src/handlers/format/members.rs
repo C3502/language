@@ -150,7 +150,16 @@ pub fn class_member_signature(
                 owner, &name.name, false, false, &ty_text,
             ))
         }
-        ClassMember::Constructor { .. } | ClassMember::StaticBlock { .. } => None,
+        ClassMember::Constructor {
+            type_params,
+            params,
+            ..
+        } => Some(format!(
+            "(constructor) {owner}.constructor{}{}",
+            type_params_text(type_params, source),
+            params_text(params, source)
+        )),
+        ClassMember::StaticBlock { .. } => None,
     };
     signature.map(|signature| format!("{inject}{signature}"))
 }

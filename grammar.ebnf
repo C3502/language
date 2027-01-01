@@ -339,6 +339,7 @@ ExportDefaultDeclaration = { Annotation } , "export" , "default" , Expression , 
 
 Declaration = ClassDeclaration
             | InterfaceDeclaration
+            | EffectDeclaration
             | EnumDeclaration
             | TypeDeclaration
             | FunctionDeclaration
@@ -366,6 +367,13 @@ ClassDeclaration = { Annotation } , [ ExportModifier ] , [ "abstract" ] , "class
 (* Identifier 仅在 export default class 时可省略。 *)
 
 InterfaceDeclaration = { Annotation } , [ "export" ] , "interface" , Identifier , [ TypeParameters ] , [ "extends" , TypeNode , { "," , TypeNode } ] , "{" , { InterfaceMember } , "}" ;
+
+EffectDeclaration = { Annotation } , [ "export" ] , "effect" , Identifier , [ TypeParameters ] , [ "extends" , TypeReference , { "," , TypeReference } ] , "{" , { EffectOperation } , "}" ;
+
+EffectOperation = { Annotation } , MemberName , [ TypeParameters ] , ParameterList , ":" , TypeNode , EOS ;
+
+(* "effect" 为上下文关键字，仅在声明头生效；EffectDeclaration 仅允许继承其他 effect，
+   操作签名仅允许纯抽象同步方法（禁止字段、访问器、default 方法体及 @Throws）。 *)
 
 EnumDeclaration = { Annotation } , [ "export" ] , "enum" , Identifier , [ TypeParameters ] , "{" , [ ConstantEnumMemberList | TaggedEnumMemberList ] , "}" ;
 
@@ -502,7 +510,18 @@ ContinueStatement = "continue" , ? no LineTerminator here ? , [ Identifier ] , E
 
 TryStatement = "try" , BlockStatement , ( CatchClause , { CatchClause } , [ "finally" , BlockStatement ] | "finally" , BlockStatement ) ;
 
-CatchClause = "catch" , [ "(" , Pattern , ")" ] , [ "if" , "(" , Expression , ")" ] , BlockStatement ;
+CatchClause = "catch" , [ "(" , CatchBinding , ")" ] , [ "if" , "(" , Expression , ")" ] , BlockStatement ;
+
+CatchBinding = EffectCatchPattern
+             | Pattern ;
+
+EffectCatchPattern = TypeReference , "." , Identifier , "(" , [ Pattern , { "," , Pattern } ] , ")" , "," , Identifier ;
+
+(* CatchBinding 优先识别双参数控制流效应捕获 EffectCatchPattern：
+   TypeReference "." Identifier "(" ... ")" 匹配 effect 声明（支持泛型如 State<Int>.get()
+   及无歧义时省略类型实参的 State.get()）的具体操作与参数模式，逗号后的 Identifier 为普通
+   标识符参数名（如 resume，非关键字），用于 one-shot 恢复；单参数或无参数仍按普通异常/拒绝
+   捕获 Pattern 解析。 *)
 
 ExpressionStatement = Expression , EOS ;
 
@@ -634,6 +653,7 @@ PrimaryExpression = Literal
                   | ParenthesizedExpression
                   | GeneratorFunctionExpression
                   | MatchExpression
+                  | TryExpression
                   | ImportExpression
                   | QuoteExpression ;
 
@@ -666,6 +686,11 @@ MatchArm = Pattern , [ Guard ] , "=>" , MatchArmBody ;
 
 MatchArmBody = BlockStatement
              | Expression ;
+
+TryExpression = "try" , BlockStatement , ( CatchClause , { CatchClause } , [ "finally" , BlockStatement ] | "finally" , BlockStatement ) ;
+
+(* TryExpression 与 TryStatement 共享块与 catch/finally 结构；作为表达式求值时，
+   try 块与各 catch 块以末尾尾表达式交付值，return 始终表示从当前外层函数返回。 *)
 
 Guard = "if" , "(" , Expression , ")" ;
 

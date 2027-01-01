@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "workspace": {
+    "members": [
+      "packages/*"
+    ]
+  }
+}

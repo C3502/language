@@ -129,6 +129,10 @@ pub struct ClassInfo {
     pub base_class: Option<TypeId>,
     pub implements: Vec<TypeId>,
     pub members: HashMap<String, MemberSig>,
+    /// Capability keys declared by non-static `@Inject` fields. These are
+    /// shared by every constructor and let declaration-file emission avoid
+    /// repeating requirements already carried by emitted fields.
+    pub field_injects: Vec<CapabilityKey>,
     pub constructors: Vec<CallableType>,
     pub constructor_access: Vec<AccessModifier>,
     pub is_abstract: bool,
@@ -289,6 +293,7 @@ impl<'a> TypeLowerer<'a> {
                         base_class: None,
                         implements: Vec::new(),
                         members: HashMap::new(),
+                        field_injects: Vec::new(),
                         constructors: Vec::new(),
                         constructor_access: Vec::new(),
                         is_abstract: c.is_abstract,
@@ -417,7 +422,7 @@ impl<'a> TypeLowerer<'a> {
     fn fill_class(&mut self, symbol: SymbolId, class: &ClassDeclaration) {
         let env = self.decl_env(symbol, &class.type_params);
         let instance = self.instance_type_of(symbol);
-        let mut class_injects = self.injects_from_annotations(&class.annotations, &env);
+        let mut field_injects = Vec::new();
         for member in &class.members {
             if let ClassMember::Field {
                 annotations,
@@ -427,10 +432,10 @@ impl<'a> TypeLowerer<'a> {
             } = member
             {
                 let field_ty = self.lower(ty, &env);
-                class_injects.extend(self.binding_injects_from_annotations(annotations, field_ty));
+                field_injects.extend(self.binding_injects_from_annotations(annotations, field_ty));
             }
         }
-        crate::ty::arena::normalize_capabilities(&mut class_injects);
+        crate::ty::arena::normalize_capabilities(&mut field_injects);
         let mut members = HashMap::new();
         let mut constructors = Vec::new();
         let mut constructor_access = Vec::new();
@@ -607,11 +612,12 @@ impl<'a> TypeLowerer<'a> {
             constructor_access.push(AccessModifier::Public);
         }
         for constructor in &mut constructors {
-            constructor.injects.extend(class_injects.iter().cloned());
+            constructor.injects.extend(field_injects.iter().cloned());
             crate::ty::arena::normalize_capabilities(&mut constructor.injects);
         }
         if let Some(info) = self.world.registry.classes.get_mut(&symbol) {
             info.members = members;
+            info.field_injects = field_injects;
             info.constructors = constructors;
             info.constructor_access = constructor_access;
         }

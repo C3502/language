@@ -100,23 +100,12 @@ impl Analyzer<'_> {
             return;
         };
         let declaration_file = self.is_declaration_file(module);
-        // Whether the class or one of its constructors spells out an explicit
-        // `@Inject(...)` contract at the declaration head.
-        let explicit_head = class
-            .annotations
-            .iter()
-            .any(|annotation| self.capability_macro_name(annotation) == Some("Inject"))
-            || class.members.iter().any(|member| match member {
-                ClassMember::Constructor { annotations, .. } => annotations
-                    .iter()
-                    .any(|annotation| self.capability_macro_name(annotation) == Some("Inject")),
-                _ => false,
-            });
         let mut declared = std::collections::BTreeSet::new();
+        // Field injection capabilities are lowered into the class registry and
+        // are shared by every constructor, including in `.d.tsp` files where
+        // member symbols do not carry checked binding types.
         if let Some(info) = self.world.registry.class(symbol) {
-            for constructor in &info.constructors {
-                declared.extend(constructor.injects.iter().cloned());
-            }
+            declared.extend(info.field_injects.iter().cloned());
         }
         let mut constructor_index = 0usize;
         for member in &class.members {
@@ -182,22 +171,44 @@ impl Analyzer<'_> {
                         self.walk_block(body, module, env, Some(&node), false, depth + 1);
                     }
                 }
-                ClassMember::Constructor { span, body, .. } => {
+                ClassMember::Constructor {
+                    annotations,
+                    span,
+                    body,
+                    ..
+                } => {
                     let contract_only = declaration_file || body.is_none();
-                    let explicit = if contract_only || explicit_head {
+                    let explicit_annotation = annotations
+                        .iter()
+                        .any(|annotation| self.capability_macro_name(annotation) == Some("Inject"));
+                    let explicit = if contract_only || explicit_annotation {
                         self.world
                             .registry
                             .class(symbol)
                             .and_then(|info| info.constructors.get(constructor_index))
                             .map_or_else(Vec::new, |ctor| ctor.injects.clone())
                     } else {
-                        // A `.tsp` class without a declaration-head contract
-                        // auto-aggregates its fields and constructor body.
+                        // An unannotated `.tsp` constructor auto-aggregates
+                        // its body requirements.
                         Vec::new()
                     };
                     constructor_index += 1;
                     let node = EffectNode::Span(*span);
                     self.register_callable(node.clone(), None, explicit, contract_only);
+                    // Injected fields are shared by every constructor even
+                    // when this constructor auto-aggregates its body.
+                    if self
+                        .infos
+                        .get(&node)
+                        .is_some_and(|info| info.explicit.is_empty())
+                    {
+                        if let Some(info) = self.world.registry.class(symbol) {
+                            self.needs
+                                .entry(node.clone())
+                                .or_default()
+                                .extend(info.field_injects.iter().cloned());
+                        }
+                    }
                     self.class_constructors
                         .entry(symbol)
                         .or_default()

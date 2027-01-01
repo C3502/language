@@ -1,5 +1,8 @@
 //! Module item, export, function, class, namespace, macro, and variable emission.
 
+use std::collections::BTreeSet;
+
+use tsp_sema::ty::{CapabilityKey, Type};
 use tsp_syntax::ast::{
     Annotation, ClassDeclaration, Declaration, ExportDeclaration, ExportKind, ExportModifier,
     FunctionDeclaration, InterfaceDeclaration, MacroDeclaration, ModuleItem, NamespaceDeclaration,
@@ -8,7 +11,7 @@ use tsp_syntax::ast::{
 
 use super::names::{
     binding_names, declaration_is_exported, declaration_name, has_inject_annotation,
-    is_supporting_type_declaration,
+    is_inject_annotation, is_supporting_type_declaration,
 };
 use super::Emitter;
 use crate::render::{child_indent, export_prefix, quote_string, render_import_specifier};
@@ -233,38 +236,17 @@ impl Emitter<'_> {
         out: &mut String,
     ) -> Result<(), String> {
         self.emit_doc_comment(class.span.start, indent, out);
-        self.emit_annotations(&class.annotations, indent, out);
+        let class_annotations: Vec<_> = class
+            .annotations
+            .iter()
+            .filter(|annotation| !is_inject_annotation(annotation))
+            .cloned()
+            .collect();
+        self.emit_annotations(&class_annotations, indent, out);
         let class_symbol = class
             .name
             .as_ref()
             .and_then(|name| self.model.analysis().span_refs.get(&name.span).copied());
-        if !has_inject_annotation(&class.annotations) {
-            if let Some(symbol) = class_symbol {
-                // `@Inject readonly` fields and constructor annotations are
-                // copied into the declaration body below, so only the extra
-                // aggregated capabilities belong on the class head.
-                let body_declared: Vec<tsp_sema::ty::CapabilityKey> = self
-                    .model
-                    .registry()
-                    .class(symbol)
-                    .map(|info| {
-                        info.constructors
-                            .iter()
-                            .flat_map(|ctor| ctor.injects.iter().cloned())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let keys: Vec<tsp_sema::ty::CapabilityKey> = self
-                    .model
-                    .effects()
-                    .class_requirements_of(symbol)
-                    .iter()
-                    .filter(|key| !body_declared.contains(key))
-                    .cloned()
-                    .collect();
-                self.emit_synthesized_injects(&keys, indent, out);
-            }
-        }
         if top_level {
             let symbol_override =
                 if class.export == ExportModifier::ExportDefault && class.name.is_none() {
@@ -302,12 +284,63 @@ impl Emitter<'_> {
         }
         out.push_str(" {\n");
         let member_indent = child_indent(indent);
+        let constructor_injects = self.class_constructor_injects(class_symbol);
+        let mut constructor_index = 0usize;
+        let mut has_explicit_constructor = false;
         for member in &class.members {
-            self.emit_class_member(member, class_symbol, &member_indent, out)?;
+            if matches!(member, tsp_syntax::ast::ClassMember::Constructor { .. }) {
+                has_explicit_constructor = true;
+            }
+            self.emit_class_member(
+                member,
+                class_symbol,
+                &constructor_injects,
+                &mut constructor_index,
+                &member_indent,
+                out,
+            )?;
+        }
+        if !has_explicit_constructor && !constructor_injects.is_empty() {
+            self.emit_synthesized_injects(&constructor_injects, &member_indent, out);
+            out.push_str(&member_indent);
+            out.push_str("constructor();\n");
         }
         out.push_str(indent);
         out.push_str("}\n\n");
         Ok(())
+    }
+
+    /// Capabilities that construction must declare in addition to emitted
+    /// `@Inject` fields and inherited construction requirements.
+    pub(super) fn class_constructor_injects(
+        &self,
+        symbol: Option<tsp_sema::SymbolId>,
+    ) -> Vec<CapabilityKey> {
+        let Some(symbol) = symbol else {
+            return Vec::new();
+        };
+        let mut already_declared = BTreeSet::new();
+        if let Some(info) = self.model.registry().class(symbol) {
+            already_declared.extend(info.field_injects.iter().cloned());
+            if let Some(base) = info.base_class {
+                if let Type::Nominal { symbol: base, .. } = self.model.types().get(base) {
+                    already_declared.extend(
+                        self.model
+                            .effects()
+                            .class_requirements_of(*base)
+                            .iter()
+                            .cloned(),
+                    );
+                }
+            }
+        }
+        self.model
+            .effects()
+            .class_requirements_of(symbol)
+            .iter()
+            .filter(|key| !already_declared.contains(*key))
+            .cloned()
+            .collect()
     }
 
     pub(super) fn emit_interface(

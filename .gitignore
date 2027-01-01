@@ -5,6 +5,8 @@
 /packages/native/npm/*/node_modules
 /tools/*/node_modules
 /packages/*/dist
+/examples/dist
+/examples/packages/*/dist
 /packages/*/.vite
 /packages/*/*.vsix
 /packages/vscode/server
