@@ -31,9 +31,13 @@ pub(super) fn collect_call_nodes(
             ..
         } => {
             out.push((expr.id, awaited));
-            collect_call_nodes(callee, false, out);
+            // Awaiting a Promise combinator or chain consumes the promises
+            // supplied to it as well as the outer call's result. This is the
+            // same rule the `Scoped Promise` pass applies when tracking taint.
+            let consumes_inputs = awaited && is_promise_chain_call(callee);
+            collect_call_nodes(callee, consumes_inputs, out);
             for argument in args {
-                collect_call_nodes(&argument.expr, false, out);
+                collect_call_nodes(&argument.expr, consumes_inputs, out);
             }
             if let Some(block) = trailing_closure {
                 for statement in &block.statements {
@@ -95,6 +99,16 @@ pub(super) fn collect_call_nodes(
         | ExprKind::Import(_)
         | ExprKind::Quote(_) => {}
     }
+}
+
+fn is_promise_chain_call(callee: &Expr) -> bool {
+    let ExprKind::Member { property, .. } = &callee.kind else {
+        return false;
+    };
+    matches!(
+        property.name.as_str(),
+        "all" | "race" | "any" | "allSettled" | "then" | "catch" | "finally"
+    )
 }
 
 pub(super) fn collect_statement_call_nodes(

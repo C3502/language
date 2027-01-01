@@ -52,6 +52,9 @@ impl Analyzer<'_> {
                 if let Some(default) = &variable.default {
                     self.walk_expr(default, module, env, owner, closure, depth);
                 }
+                if variable.kind == tsp_syntax::ast::VariableKind::Using {
+                    self.record_using(&variable.span, module);
+                }
                 let symbol = binding_symbol(self.analysis, &variable.pattern);
                 if let Some(symbol) = symbol {
                     locals.insert(symbol);
@@ -183,10 +186,19 @@ impl Analyzer<'_> {
         depth: usize,
     ) {
         match target {
-            ForTarget::Variable(_) => {}
+            ForTarget::Variable(declaration) => {
+                if declaration.kind == tsp_syntax::ast::VariableKind::Using {
+                    self.record_using(&declaration.span, module);
+                }
+            }
             ForTarget::Expr(expr) => {
                 self.walk_expr(expr, module, env, owner, closure, depth);
             }
         }
+    }
+
+    fn record_using(&mut self, span: &tsp_diagnostics::Span, module: crate::ModuleId) {
+        self.using_modules.insert(module);
+        self.using_spans.entry(module).or_default().push(*span);
     }
 }

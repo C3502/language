@@ -9,6 +9,7 @@ mod contracts;
 mod escape;
 mod implementation;
 mod propagate;
+mod scoped_promise;
 mod walk;
 mod walk_decl;
 mod walk_expr;
@@ -206,6 +207,13 @@ pub(crate) struct Analyzer<'a> {
     /// forwarding one of these parameters must not add the callback's concrete
     /// capability requirements to the enclosing body.
     pub(crate) inject_param_symbols: HashMap<EffectNode, HashSet<SymbolId>>,
+    /// Modules that declare at least one `using` / `await using` binding.
+    /// The `Scoped Promise` pass only needs to walk these modules.
+    pub(crate) using_modules: HashSet<ModuleId>,
+    /// Source spans of `using` / `await using` declarations, grouped by module.
+    /// The `Scoped Promise` pass uses these to skip subtrees that cannot
+    /// introduce a scoped resource.
+    pub(crate) using_spans: HashMap<ModuleId, Vec<Span>>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -234,6 +242,8 @@ impl<'a> Analyzer<'a> {
             scoped: escape::ScopedTracker::default(),
             decl_depths: HashMap::new(),
             inject_param_symbols: HashMap::new(),
+            using_modules: HashSet::new(),
+            using_spans: HashMap::new(),
         }
     }
 
@@ -280,6 +290,12 @@ impl<'a> Analyzer<'a> {
 
     fn finish(mut self) -> EffectsResult {
         self.propagate();
+        // Report scoped-resource escapes first so the `Scoped Promise` pass
+        // can avoid emitting a duplicate diagnostic at the same primary span.
+        let scoped_diagnostics = std::mem::take(&mut self.scoped).finish();
+        self.diagnostics.extend(scoped_diagnostics);
+        let scoped_promise_diagnostics = scoped_promise::check(&self);
+        self.diagnostics.extend(scoped_promise_diagnostics);
         self.check_explicit_contracts();
         self.check_module_requirements();
         self.check_implementation_contracts();
@@ -334,7 +350,6 @@ impl<'a> Analyzer<'a> {
             .into_iter()
             .map(|(symbol, keys)| (symbol, keys.into_iter().collect()))
             .collect();
-        self.diagnostics.extend(self.scoped.finish());
         EffectsResult {
             diagnostics: self.diagnostics,
             requirements,

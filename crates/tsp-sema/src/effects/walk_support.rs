@@ -394,25 +394,7 @@ impl Analyzer<'_> {
         else {
             return;
         };
-        if !matches!(
-            property.name.as_str(),
-            "push"
-                | "unshift"
-                | "splice"
-                | "fill"
-                | "copyWithin"
-                | "set"
-                | "add"
-                | "insert"
-                | "append"
-                | "prepend"
-                | "put"
-                | "putIfAbsent"
-                | "enqueue"
-                | "pushBack"
-                | "push_back"
-                | "update"
-        ) {
+        if !is_container_mutator(&property.name) {
             return;
         }
         let container_depth = self.root_declaration_depth(object, module);
@@ -610,4 +592,29 @@ impl Analyzer<'_> {
             _ => {}
         }
     }
+}
+
+/// Names of methods that store an argument into the receiver container.
+/// Calls to these methods are the mutating-container escape channel for both
+/// scoped resources and `Scoped Promise` values.
+pub(super) fn is_container_mutator(name: &str) -> bool {
+    matches!(
+        name,
+        "push"
+            | "unshift"
+            | "splice"
+            | "fill"
+            | "copyWithin"
+            | "set"
+            | "add"
+            | "insert"
+            | "append"
+            | "prepend"
+            | "put"
+            | "putIfAbsent"
+            | "enqueue"
+            | "pushBack"
+            | "push_back"
+            | "update"
+    )
 }

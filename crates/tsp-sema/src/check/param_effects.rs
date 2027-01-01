@@ -507,21 +507,28 @@ fn direct_ident(expr: &Expr) -> Option<(&tsp_syntax::ast::Ident, tsp_syntax::ast
 /// rechecked after each fixed-point round so forwarding through another
 /// inferred higher-order function becomes visible.
 pub(crate) fn infer(analysis: &NameAnalysis, world: &mut TypeWorld) -> Option<TypeCheckResult> {
+    let declarations = collect_declarations(analysis);
+    if !declarations
+        .iter()
+        .any(|d| !d.params.is_empty() && !has_inject_annotation(analysis, d.annotations))
+    {
+        return None;
+    }
+
     let base_world_diagnostics = world.diagnostics.len();
+    let mut checked = TypeChecker::new(analysis, world).check_modules();
+    let mut any_changed = false;
     for _ in 0..32 {
-        let mut trial = world.clone();
-        let checked = TypeChecker::new(analysis, &mut trial).check_modules();
-        let declarations = collect_declarations(analysis);
         let mut inferred = Vec::<(Target, Vec<usize>)>::new();
         for declaration in &declarations {
-            let Some(infos) = parameter_infos(analysis, &trial, &checked, declaration) else {
+            let Some(infos) = parameter_infos(analysis, world, &checked, declaration) else {
                 continue;
             };
             if has_inject_annotation(analysis, declaration.annotations) {
                 continue;
             }
             let mut scanner =
-                UsageScanner::new(analysis, &trial, &checked, declaration.module, &infos);
+                UsageScanner::new(analysis, world, &checked, declaration.module, &infos);
             scan_parameters(&mut scanner, declaration);
             let indices: Vec<usize> = infos
                 .iter()
@@ -539,16 +546,25 @@ pub(crate) fn infer(analysis: &NameAnalysis, world: &mut TypeWorld) -> Option<Ty
 
         let mut changed = false;
         for (target, indices) in inferred {
-            changed |= add_inject_params(&mut trial, target, &indices);
+            changed |= add_inject_params(world, &mut checked, target, &indices);
         }
         if !changed {
-            *world = trial;
-            return Some(checked);
+            break;
         }
-        trial.diagnostics.truncate(base_world_diagnostics);
-        *world = trial;
+        any_changed = true;
     }
-    None
+    let needs_recheck = any_changed
+        && checked.diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic.code.as_deref(),
+                Some("E3014" | "E3018" | "E3019" | "E3024" | "E3055")
+            )
+        });
+    if needs_recheck {
+        world.diagnostics.truncate(base_world_diagnostics);
+        return Some(TypeChecker::new(analysis, world).check_modules());
+    }
+    Some(checked)
 }
 
 /// Validate explicit `@Inject(fn)` parameters after the final type-check.
@@ -957,7 +973,12 @@ fn collect_declaration<'a>(
     }
 }
 
-fn add_inject_params(world: &mut TypeWorld, target: Target, indices: &[usize]) -> bool {
+fn add_inject_params(
+    world: &mut TypeWorld,
+    checked: &mut TypeCheckResult,
+    target: Target,
+    indices: &[usize],
+) -> bool {
     match target {
         Target::Function {
             symbol,
@@ -974,6 +995,9 @@ fn add_inject_params(world: &mut TypeWorld, target: Target, indices: &[usize]) -
                 return false;
             }
             world.value_types.insert(symbol, new);
+            if checked.binding_types.contains_key(&symbol) {
+                checked.binding_types.insert(symbol, new);
+            }
             true
         }
         Target::Method {
