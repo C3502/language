@@ -57,11 +57,14 @@ pub fn encoding_builtin(name: &str, args: &[VmValue]) -> VmValue {
                 encoding::Base64Alphabet::Standard
             };
             match encoding::base64_decode(&text, alphabet) {
-                Ok(bytes) => crate::vm::async_rt::promise_resolved(array_bytes(&bytes)),
-                Err(_) => crate::vm::async_rt::promise_rejected(error::std_error_new(
-                    "Error",
-                    "Base64.decode: invalid base64 text",
-                )),
+                Ok(bytes) => array_bytes(&bytes),
+                Err(_) => {
+                    error::raise(error::std_error_new(
+                        "Error",
+                        "Base64.decode: invalid base64 text",
+                    ));
+                    VmValue::undefined()
+                }
             }
         }
         "TextEncoding.encode" => {
@@ -74,13 +77,14 @@ pub fn encoding_builtin(name: &str, args: &[VmValue]) -> VmValue {
         "TextEncoding.decode" => {
             let bytes = byte_values(args.first().copied().unwrap_or_else(VmValue::undefined));
             match encoding::utf8_decode(&bytes) {
-                Ok(text) => crate::vm::async_rt::promise_resolved(
-                    crate::vm::primitive::str_from_bytes(&text),
-                ),
-                Err(_) => crate::vm::async_rt::promise_rejected(error::std_error_new(
-                    "Error",
-                    "TextEncoding.decode: invalid UTF-8",
-                )),
+                Ok(text) => crate::vm::primitive::str_from_bytes(&text),
+                Err(_) => {
+                    error::raise(error::std_error_new(
+                        "Error",
+                        "TextEncoding.decode: invalid UTF-8",
+                    ));
+                    VmValue::undefined()
+                }
             }
         }
         _ => trap(&format!("unknown encoding builtin: {name}")),

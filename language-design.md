@@ -1158,8 +1158,7 @@ const values: Array<Int> = [1, 2, 3]
 
 ### 1.15.5 核心模块 `std` 基础类型契约
 
-- **失败边界原则**：外部数据解析（`Int.parse`、`Float.parse`、`RegExp.parse`）通过 `Promise<T, Error>` 报告可恢复失败；合法缺失值（如 `at`、`charCodeAt`、`codePointAt`、`RegExp.exec`、`String.match`）返回 `Optional<T>`；违反调用前提的非法参数与越界（如 `radix` 超出 `2..36`、`toFixed`/`toExponential`/`toPrecision` 位数越界、`repeat` 负数、`fromCodePoint` 非法码点、`matchAll`/`replaceAll` 缺少 `g` 标志、`toInt` 非有限值或越界）保持同步并触发 Trap。
-- **迁移兼容**：现有 `Int.parse`、`Json.parse` 等纯同步解析 API 现阶段保持 `Promise<T, Error>` 兼容，后续可在独立里程碑按需迁移至 `@Throws(Error)`。
+- **失败边界原则**：纯同步解析、格式化与构造 API（`Int.parse` 及 `Int.*.parse`、`Float.parse`、`Float.Float32.parse`、`RegExp.parse`、`Date.parse`、`Date.create`、`Date.with*`、`Json.parse`、`Json.stringify`、`Base64.decode`、`TextEncoding.decode`，共 24 个）采用 `@Throws(Error)` 同步返回 `T`：成功直接返回结果，可恢复失败抛出 `Error`，可被同步 `try`/`catch` 捕获，并在 `async` 函数中自动并入 `Promise` 拒绝。合法缺失值（如 `at`、`charCodeAt`、`codePointAt`、`RegExp.exec`、`String.match`）返回 `Optional<T>`；违反调用前提的非法参数与越界（如 `radix` 超出 `2..36`、`toFixed`/`toExponential`/`toPrecision` 位数越界、`repeat` 负数、`fromCodePoint` 非法码点、`matchAll`/`replaceAll` 缺少 `g` 标志、`toInt` 非有限值或越界）保持同步并触发 Trap。
 - **协议实现**：
   - `Int`（含 `Int.*`）实现 `std/operator` 的全部算术（6）、位运算（6）、一元（`Positive`、`Negation`、`BitwiseNot`）、`Equatable`、`Comparable` 及 `std/types` 的 `Hashable`；
   - `Float`（含 `Float.Float32`）实现 `std/operator` 的全部算术（6）、一元（`Positive`、`Negation`）、`Equatable`、`Comparable` 及 `Hashable`（不含位运算）；
@@ -1169,13 +1168,13 @@ const values: Array<Int> = [1, 2, 3]
   - **`Boolean`**：`toString(): String`。
   - **`Object`**：暂不提供任何静态或实例方法，留待后续规划。
   - **`Int`**（含 `namespace Int` 下同构定宽类型 `Int8`、`Int16`、`Int32`、`UInt8`、`UInt16`、`UInt32`、`UInt64`）：
-    - 静态方法：`static getMinValue(): Int`、`static getMaxValue(): Int`、`static parse(text: String, radix?: Int): Promise<Int, Error>`；
+    - 静态方法：`static getMinValue(): Int`、`static getMaxValue(): Int`、`@Throws(Error) static parse(text: String, radix?: Int): Int`（`Int.Int8`/`Int16`/`Int32`/`UInt8`/`UInt16`/`UInt32`/`UInt64` 的 `parse` 同为 `@Throws(Error)` 同步方法并返回对应定宽类型）；
     - 实例方法：`toString(radix?: Int): String`、`toFloat(): Float` 及细分定宽转换方法（`toInt8()` / `toInt16()` / `toInt32()` / `toUInt8()` / `toUInt16()` / `toUInt32()` / `toUInt64()`，越界 Trap）。
   - **`Float`**（含 `namespace Float` 下同构定宽类型 `Float32`）：
-    - 静态方法：`static getEpsilon(): Float`、`static getMinValue(): Float`、`static getMaxValue(): Float`、`static getNaN(): Float`、`static getPositiveInfinity(): Float`、`static getNegativeInfinity(): Float`、`static parse(text: String): Promise<Float, Error>`；
+    - 静态方法：`static getEpsilon(): Float`、`static getMinValue(): Float`、`static getMaxValue(): Float`、`static getNaN(): Float`、`static getPositiveInfinity(): Float`、`static getNegativeInfinity(): Float`、`@Throws(Error) static parse(text: String): Float`（`Float.Float32.parse` 同为 `@Throws(Error)` 并返回 `Float32`）；
     - 实例方法：`isFinite(): Boolean`、`isNaN(): Boolean`、`isInteger(): Boolean`、`toExponential(fractionDigits?: Int): String`、`toFixed(fractionDigits?: Int): String`、`toPrecision(precision?: Int): String`、`toString(radix?: Int): String`、`toInt(): Int`（向零截断，非有限或越界 Trap）。
   - **`RegExp`**（辅助类型收纳于 `namespace RegExp`：`RegExp.Match`、`RegExp.MatchIndices`、`RegExp.MatchRange`、`RegExp.Groups`、`RegExp.ReplacementCallback`）：
-    - 静态方法：`static parse(pattern: String, flags?: String): Promise<RegExp, Error>`、`static escape(text: String): String`；
+    - 静态方法：`@Throws(Error) static parse(pattern: String, flags?: String): RegExp`、`static escape(text: String): String`；
     - 实例属性：只读 `source`、`flags`、`dotAll`、`global`、`hasIndices`、`ignoreCase`、`multiline`、`sticky`、`unicode`、`unicodeSets` 与可变 `lastIndex: Int`；
     - 实例方法：`exec(text: String): Optional<RegExp.Match>`、`test(text: String): Boolean`、`toString(): String`。
   - **`String`**：
@@ -1239,9 +1238,9 @@ const values: Array<Int> = [1, 2, 3]
 
 - **不可变日期时间**：抛弃旧 ES 可变 `Date`、0 起始月份及 `Invalid Date` 机制；保留类名 `Date` 并设计为不可变类（`private constructor()`），实现 `Equatable`、`Comparable`、`Hashable`。V1 暂不引入 `Duration` 与单调时钟。
 - **数字常量枚举**：`Month`（`January = 1` 至 `December = 12`）与 `Weekday`（`Monday = 1` 至 `Sunday = 7`）。
-- **静态方法**：`Date.now(): Date`（本地当前时间）、`Date.utc(): Date`（UTC 当前时间）、`Date.timestamp(): Int`（当前 UTC 毫秒时间戳）、`Date.fromTimestamp(milliseconds: Int): Date`、`Date.parse(text: String): Promise<Date, Error>`（解析 ISO 8601，非法时拒绝）、`Date.create(year: Int, month: Month, day: Int, hour?: Int, minute?: Int, second?: Int, millisecond?: Int, offsetMinutes?: Int): Promise<Date, Error>`（校验合法日历，非法时拒绝）。
+- **静态方法**：`Date.now(): Date`（本地当前时间）、`Date.utc(): Date`（UTC 当前时间）、`Date.timestamp(): Int`（当前 UTC 毫秒时间戳）、`Date.fromTimestamp(milliseconds: Int): Date`、`@Throws(Error) Date.parse(text: String): Date`（解析 ISO 8601，非法时抛出 `Error`）、`@Throws(Error) Date.create(year: Int, month: Month, day: Int, hour?: Int, minute?: Int, second?: Int, millisecond?: Int, offsetMinutes?: Int): Date`（校验合法日历，非法时抛出 `Error`）。
 - **实例读取方法**：`getTimestamp(): Int`、`getYear(): Int`、`getMonth(): Month`、`getDay(): Int`、`getWeekday(): Weekday`、`getHour(): Int`、`getMinute(): Int`、`getSecond(): Int`、`getMillisecond(): Int`、`getTimezoneOffsetMinutes(): Int`。
-- **转换与派生方法**：`toUtc(): Date`、`toLocal(): Date`、`toIsoString(): String`（同步且不失败）、`addMilliseconds(milliseconds: Int): Date`；`withYear`、`withMonth`、`withDay`、`withHour`、`withMinute`、`withSecond`、`withMillisecond` 返回新的 `Date`，需要日历合法性校验的派生在非法时通过 `Promise<Date, Error>` 拒绝。
+- **转换与派生方法**：`toUtc(): Date`、`toLocal(): Date`、`toIsoString(): String`（同步且不失败）、`addMilliseconds(milliseconds: Int): Date`；`withYear`、`withMonth`、`withDay`、`withHour`、`withMinute`、`withSecond`、`withMillisecond` 均标注 `@Throws(Error)` 并同步返回新的 `Date`，需要日历合法性校验的派生在非法时抛出 `Error`。
 
 ### 1.15.10 编解码模块 `std/encoding` 契约
 
@@ -1258,9 +1257,9 @@ export enum JsonValue {
 }
 ```
 
-  `namespace Json` 提供 `parse(text: String): Promise<JsonValue, Error>` 与 `stringify(value: JsonValue, indent?: Int): Promise<String, Error>`（循环引用或非有限浮点拒绝）；类实例与 `JsonValue` 的自动映射留由编译期宏承担。
-- **`Base64`**：`namespace Base64` 抛弃 `atob` / `btoa`，直接面向字节数组 `Int.UInt8[]`；提供枚举 `Base64.Alphabet { Standard, UrlSafe }`、`encode(bytes: ReadonlyArray<Int.UInt8>, alphabet?: Base64.Alphabet): String` 与 `decode(text: String, alphabet?: Base64.Alphabet): Promise<Array<Int.UInt8>, Error>`。
-- **`TextEncoding`**：采用枚举与同名命名空间合并（`export enum TextEncoding { Utf8 }` + `export namespace TextEncoding`），提供 `TextEncoding.encode(text: String, encoding?: TextEncoding): Array<Int.UInt8>` 与 `TextEncoding.decode(bytes: ReadonlyArray<Int.UInt8>, encoding?: TextEncoding): Promise<String, Error>`（默认 `TextEncoding.Utf8`）。
+  `namespace Json` 提供 `@Throws(Error) parse(text: String): JsonValue` 与 `@Throws(Error) stringify(value: JsonValue, indent?: Int): String`（非法 JSON、循环引用或非有限浮点抛出 `Error`）；类实例与 `JsonValue` 的自动映射留由编译期宏承担。
+- **`Base64`**：`namespace Base64` 抛弃 `atob` / `btoa`，直接面向字节数组 `Int.UInt8[]`；提供枚举 `Base64.Alphabet { Standard, UrlSafe }`、`encode(bytes: ReadonlyArray<Int.UInt8>, alphabet?: Base64.Alphabet): String` 与 `@Throws(Error) decode(text: String, alphabet?: Base64.Alphabet): Array<Int.UInt8>`。
+- **`TextEncoding`**：采用枚举与同名命名空间合并（`export enum TextEncoding { Utf8 }` + `export namespace TextEncoding`），提供 `TextEncoding.encode(text: String, encoding?: TextEncoding): Array<Int.UInt8>` 与 `@Throws(Error) TextEncoding.decode(bytes: ReadonlyArray<Int.UInt8>, encoding?: TextEncoding): String`（默认 `TextEncoding.Utf8`）。
 
 ### 1.15.11 进程与控制台模块 `std/process` 契约
 

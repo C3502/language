@@ -31,6 +31,7 @@ impl<'a> TypeChecker<'a> {
             variable.is_await,
             injected,
         );
+        self.finalize_provide_annotations(variable, declared, annotations);
     }
 
     pub(super) fn check_variable_declaration(&mut self, declaration: &VariableDeclaration) {

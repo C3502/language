@@ -68,11 +68,9 @@ const __tsp_base64 = Object.freeze({
     return __tsp_base64_encode_bytes(bytes, __tsp_encoding_alphabet(alphabet));
   },
   decode(text, alphabet) {
-    return new Promise((resolve, reject) => {
-      const bytes = __tsp_base64_decode_bytes(String(text), __tsp_encoding_alphabet(alphabet));
-      if (bytes === null) reject(new Error("Base64.decode: invalid base64 text"));
-      else resolve(bytes.map((byte) => BigInt(byte)));
-    });
+    const bytes = __tsp_base64_decode_bytes(String(text), __tsp_encoding_alphabet(alphabet));
+    if (bytes === null) throw new Error("Base64.decode: invalid base64 text");
+    return bytes.map((byte) => BigInt(byte));
   },
   encodeString(text) {
     return globalThis.Buffer.from(String(text), "utf8").toString("base64");
@@ -87,16 +85,13 @@ const __tsp_text_encoding = Object.freeze({
     return [...globalThis.Buffer.from(String(text), "utf8")].map((byte) => BigInt(byte));
   },
   decode(bytes) {
-    return new Promise((resolve, reject) => {
-      try {
-        const decoded = new TextDecoder("utf-8", { fatal: true }).decode(
-          Uint8Array.from(__tsp_encoding_bytes(bytes))
-        );
-        resolve(decoded);
-      } catch (error) {
-        reject(new Error("TextEncoding.decode: invalid UTF-8"));
-      }
-    });
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        Uint8Array.from(__tsp_encoding_bytes(bytes))
+      );
+    } catch (error) {
+      throw new Error("TextEncoding.decode: invalid UTF-8");
+    }
   },
   encodeUtf8(text) {
     return this.encode(text);

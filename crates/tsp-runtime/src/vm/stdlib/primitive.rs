@@ -1,5 +1,65 @@
 use super::*;
-use crate::vm::error::error_pending;
+use crate::vm::error::{error_pending, raise, std_error_new};
+
+fn raise_error(message: &str) -> VmValue {
+    raise(std_error_new("Error", message));
+    VmValue::undefined()
+}
+
+fn parse_int_builtin(name: &str, args: &[VmValue]) -> VmValue {
+    let radix = args.get(1).and_then(|v| v.as_int()).unwrap_or(10);
+    if !(2..=36).contains(&radix) {
+        trap(&format!("{name} radix out of range"));
+    }
+    let Some(value) = args
+        .first()
+        .copied()
+        .filter(|value| crate::vm::primitive::is_string(*value))
+    else {
+        return raise_error(&format!("{name} expects a String"));
+    };
+    let text = string_bytes(value, "String");
+    let range = match name {
+        "Int.parse" => Some((i64::MIN, i64::MAX)),
+        "Int.Int8.parse" => Some((i64::from(i8::MIN), i64::from(i8::MAX))),
+        "Int.Int16.parse" => Some((i64::from(i16::MIN), i64::from(i16::MAX))),
+        "Int.Int32.parse" => Some((i64::from(i32::MIN), i64::from(i32::MAX))),
+        "Int.UInt8.parse" => Some((0, i64::from(u8::MAX))),
+        "Int.UInt16.parse" => Some((0, i64::from(u16::MAX))),
+        "Int.UInt32.parse" => Some((0, i64::from(u32::MAX))),
+        "Int.UInt64.parse" => Some((0, i64::MAX)),
+        _ => None,
+    };
+    let type_name = name
+        .strip_prefix("Int.")
+        .and_then(|rest| rest.strip_suffix(".parse"))
+        .unwrap_or("Int");
+    match parse::int(&text, radix) {
+        Ok(value) if range.is_none_or(|(min, max)| (min..=max).contains(&value)) => {
+            VmValue::int(value)
+        }
+        _ => raise_error(&format!("invalid {type_name} text")),
+    }
+}
+
+fn parse_float_builtin(name: &str, args: &[VmValue]) -> VmValue {
+    let Some(value) = args
+        .first()
+        .copied()
+        .filter(|value| crate::vm::primitive::is_string(*value))
+    else {
+        return raise_error(&format!("{name} expects a String"));
+    };
+    let type_name = if name == "Float.Float32.parse" {
+        "Float32"
+    } else {
+        "Float"
+    };
+    match parse::float(&string_bytes(value, "String")) {
+        Ok(value) => VmValue::float(value),
+        Err(_) => raise_error(&format!("invalid {type_name} text")),
+    }
+}
 
 pub fn primitive_member_get(value: VmValue, name: &str) -> VmValue {
     crate::vm::object::bound_method(value, name)
@@ -176,48 +236,11 @@ pub fn primitive_builtin(name: &str, args: &[VmValue]) -> VmValue {
             args.first().copied().unwrap_or_else(VmValue::undefined),
         ),
         "Error" => crate::vm::error::std_error_create(args),
-        "Int.parse" => {
-            let radix = args.get(1).and_then(|v| v.as_int()).unwrap_or(10);
-            if !(2..=36).contains(&radix) {
-                trap("Int.parse radix out of range");
-            }
-            let Some(value) = args
-                .first()
-                .copied()
-                .filter(|value| crate::vm::primitive::is_string(*value))
-            else {
-                return crate::vm::async_rt::promise_rejected(crate::vm::error::std_error_new(
-                    "Error",
-                    "Int.parse expects a String",
-                ));
-            };
-            match parse::int(&string_bytes(value, "String"), radix) {
-                Ok(value) => crate::vm::async_rt::promise_resolved(VmValue::int(value)),
-                Err(_) => crate::vm::async_rt::promise_rejected(crate::vm::error::std_error_new(
-                    "Error",
-                    "invalid Int text",
-                )),
-            }
+        "Int.parse" | "Int.Int8.parse" | "Int.Int16.parse" | "Int.Int32.parse"
+        | "Int.UInt8.parse" | "Int.UInt16.parse" | "Int.UInt32.parse" | "Int.UInt64.parse" => {
+            parse_int_builtin(name, args)
         }
-        "Float.parse" => {
-            let Some(value) = args
-                .first()
-                .copied()
-                .filter(|value| crate::vm::primitive::is_string(*value))
-            else {
-                return crate::vm::async_rt::promise_rejected(crate::vm::error::std_error_new(
-                    "Error",
-                    "Float.parse expects a String",
-                ));
-            };
-            match parse::float(&string_bytes(value, "String")) {
-                Ok(value) => crate::vm::async_rt::promise_resolved(VmValue::float(value)),
-                Err(_) => crate::vm::async_rt::promise_rejected(crate::vm::error::std_error_new(
-                    "Error",
-                    "invalid Float text",
-                )),
-            }
-        }
+        "Float.parse" | "Float.Float32.parse" => parse_float_builtin(name, args),
         "Int.getMinValue" => VmValue::int(i64::MIN),
         "Int.getMaxValue" => VmValue::int(i64::MAX),
         "Float.getEpsilon" => VmValue::float(f64::EPSILON),

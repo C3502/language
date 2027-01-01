@@ -967,17 +967,17 @@ async function main(): Promise<void, Error> {
   entries.set("items", JsonValue.Array([JsonValue.Boolean(true), JsonValue.Null()]))
   const root = JsonValue.Object(entries)
 
-  const compact: String = await Json.stringify(root)
+  const compact: String = Json.stringify(root)
   Console.info(compact)
-  Console.info(await Json.stringify(root, 2))
+  Console.info(Json.stringify(root, 2))
 
-  const parsed: JsonValue = await Json.parse(compact)
+  const parsed: JsonValue = Json.parse(compact)
   Console.info(describe(parsed))
-  const reparsed: String = await Json.stringify(parsed)
+  const reparsed: String = Json.stringify(parsed)
   Console.info(reparsed == compact ? "same" : "different")
 
   try {
-    const bad: JsonValue = await Json.parse("nope")
+    const bad: JsonValue = Json.parse("nope")
     Console.info("unexpected:" + describe(bad))
   } catch (e) {
     Console.info("rejected:" + e.name + ":" + e.message.startsWith("Json.parse failed:").toString())
@@ -1362,7 +1362,7 @@ async function main(): Promise<void, Error> {
   Console.info(range[0].toString())
 
   try {
-    const unicodeSets = await RegExp.parse("[a]", "v")
+    const unicodeSets = RegExp.parse("[a]", "v")
     Console.info("v=" + unicodeSets.unicodeSets.toString())
   } catch {
     Console.info("v=unsupported")
@@ -1593,10 +1593,17 @@ fn regexp_match_all_clones_cursor_and_keeps_done_state() {
     let mut code = compile_source(
         r#"
 import { Int, RegExp } from "std"
-const re = await RegExp.parse("a", "g")
+function parse(pattern: String, flags: String): RegExp {
+  try {
+    return RegExp.parse(pattern, flags)
+  } catch (e) {
+    return /a/g
+  }
+}
+const re = parse("a", "g")
 re.lastIndex = 1
-const empty = await RegExp.parse("", "g")
-const huge = await RegExp.parse("a", "g")
+const empty = parse("", "g")
+const huge = parse("a", "g")
 huge.lastIndex = Int.getMaxValue()
 "#,
     );
@@ -1679,7 +1686,7 @@ import { Console } from "std/process"
 import { Date } from "std/time"
 import { Error } from "std"
 try {
-  await Date.parse("+275760-09-14T00:00:00Z")
+  Date.parse("+275760-09-14T00:00:00Z")
   Console.info("unexpected")
 } catch {
   Console.info("rejected")

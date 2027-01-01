@@ -233,24 +233,22 @@ impl Evaluator<'_> {
                 "stringify" => {
                     let indent = int_arg(&args, 1, 0)?.clamp(0, 10) as usize;
                     let value = args.first().unwrap_or(&RuntimeValue::Null);
-                    Ok(match json_stringify(value, indent) {
-                        Ok(text) => {
-                            RuntimeValue::PromiseResolved(Box::new(RuntimeValue::String(text)))
-                        }
-                        Err(message) => rejected_builtin(format!("Json.stringify: {message}")),
-                    })
+                    match json_stringify(value, indent) {
+                        Ok(text) => Ok(RuntimeValue::String(text)),
+                        Err(message) => Err(builtin_throw(format!("Json.stringify: {message}"))),
+                    }
                 }
                 "parse" => {
                     let Some(RuntimeValue::String(text)) = args.first() else {
-                        return Ok(rejected_builtin("Json.parse expects a String".to_string()));
+                        return Err(builtin_throw("Json.parse expects a String".to_string()));
                     };
-                    Ok(match json_parse(text) {
-                        Ok(value) => RuntimeValue::PromiseResolved(Box::new(value)),
-                        Err(error) => rejected_builtin(format!(
+                    match json_parse(text) {
+                        Ok(value) => Ok(value),
+                        Err(error) => Err(builtin_throw(format!(
                             "Json.parse: {} at byte {}",
                             error.message, error.position
-                        )),
-                    })
+                        ))),
+                    }
                 }
                 _ => Err(Signal::Error(EvalError::Trap(format!(
                     "unknown Json method `{method}`"
@@ -313,26 +311,26 @@ impl Evaluator<'_> {
                     )));
                 }
                 let Some(RuntimeValue::String(text)) = args.first() else {
-                    return Ok(rejected_builtin(format!("{name}.parse expects a String")));
+                    return Err(builtin_throw(format!("{name}.parse expects a String")));
                 };
                 let parsed = if name == "Int" {
                     parse::int(text.as_bytes(), radix).map(RuntimeValue::Int)
                 } else {
                     parse::float(text.as_bytes()).map(RuntimeValue::Float)
                 };
-                Ok(match parsed {
-                    Ok(value) => RuntimeValue::PromiseResolved(Box::new(value)),
-                    Err(_) => rejected_builtin(format!("invalid {name} text")),
-                })
+                match parsed {
+                    Ok(value) => Ok(value),
+                    Err(_) => Err(builtin_throw(format!("invalid {name} text"))),
+                }
             }
             _ => self.call_builtin("std", name, args),
         }
     }
 }
 
-pub(super) fn rejected_builtin(message: String) -> RuntimeValue {
+pub(super) fn builtin_throw(message: String) -> Signal {
     let error = RuntimeValue::builtin("std", "Error");
     error.set_field("name", RuntimeValue::String("Error".to_string()));
     error.set_field("message", RuntimeValue::String(message));
-    RuntimeValue::PromiseRejected(Box::new(error))
+    Signal::Throw(error)
 }

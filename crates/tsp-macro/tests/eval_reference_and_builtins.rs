@@ -202,7 +202,7 @@ import { Error } from "std"
 
 async function escaped(): Promise<String, Error> {
   const value = JsonValue.String("a\"b\\c\nd\te\x01")
-  const text: String = await Json.stringify(value)
+  const text: String = Json.stringify(value)
   return text
 }
 
@@ -212,7 +212,7 @@ async function nested(): Promise<String, Error> {
     JsonValue.Boolean(true),
     JsonValue.Null()
   ])
-  const text: String = await Json.stringify(value)
+  const text: String = Json.stringify(value)
   return text
 }
 "#,
@@ -367,15 +367,15 @@ import { Error, Int, Float } from "std"
 import { Promise } from "std/async"
 
 async function roundtrip(): Promise<String, Error> {
-  const integer = await Int.parse("\u00a0ff ", 16)
-  const decimal = await Float.parse(" 1.25e-7 ")
-  const source = await Json.parse("{\"items\":[null,true,\"\\n\"]}")
-  return integer.toString(16) + " " + (await Json.stringify(JsonValue.Number(decimal))) + " " + (await Json.stringify(source))
+  const integer = Int.parse("\u00a0ff ", 16)
+  const decimal = Float.parse(" 1.25e-7 ")
+  const source = Json.parse("{\"items\":[null,true,\"\\n\"]}")
+  return integer.toString(16) + " " + Json.stringify(JsonValue.Number(decimal)) + " " + Json.stringify(source)
 }
 
 async function rejectsMalformedNumber(): Promise<Boolean, Error> {
   try {
-    await Float.parse("inf")
+    Float.parse("inf")
     return false
   } catch (error) {
     return true

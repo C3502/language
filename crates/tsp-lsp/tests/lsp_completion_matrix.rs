@@ -821,7 +821,7 @@ fn merged_class_namespace_members_complete_with_signatures_kinds_and_jsdoc() {
     let parse = item("parse");
     assert_eq!(parse["kind"], 2, "static method kind: {parse}");
     assert_eq!(
-        parse["detail"], "static parse(text: String, radix?: Int): Promise<Int, Error>",
+        parse["detail"], "static parse(text: String, radix?: Int): Int",
         "unexpected parse detail: {parse}"
     );
 

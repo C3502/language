@@ -353,9 +353,16 @@ fn optional_parameters_forward_to_optional_callees() {
 export function main() {
   type A = typeof Int.parse
   const a: A = (text: String, radix?: Int) => {
-    return Int.parse(text, radix)
+    try {
+      return Int.parse(text, radix)
+    } catch (e) {
+      return 0
+    }
   }
-  const _ = a("10")
+  try {
+    const _ = a("10")
+  } catch (e) {
+  }
 }
 "#,
     );

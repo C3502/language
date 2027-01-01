@@ -341,9 +341,9 @@ export function main() {
             "{scope} A still echoes source text: {hover}"
         );
         assert!(
-            hover.contains("type A = (")
+            hover.contains("type A = @Throws(Error) (")
                 && hover.contains("String")
-                && hover.contains("Promise<Int, Error>"),
+                && hover.contains("=> Int"),
             "{scope} A should render the resolved callable: {hover}"
         );
 
@@ -375,7 +375,7 @@ export function main() {
     let offset = source.find("type RefA = A;").expect("RefA declaration") + "type RefA = ".len();
     let hover = hover_at_offset(&mut server, uri, source, offset).to_string();
     assert!(
-        hover.contains("String") && hover.contains("Promise<Int, Error>"),
+        hover.contains("String") && hover.contains("@Throws(Error)"),
         "reference hover should render the resolved callable: {hover}"
     );
 }

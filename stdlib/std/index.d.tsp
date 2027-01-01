@@ -37,7 +37,6 @@ import type {
 } from "std/operator"
 import type { Hashable, Optional } from "std/types"
 import type { Array, Iterable, Iterator, ReadonlyArray } from "std/collections"
-import type { Promise } from "std/async"
 
 /**
  * Primitive 64-bit signed integer (`i64`). Arithmetic overflow, division by
@@ -68,12 +67,13 @@ export class Int implements Addition, Subtraction, Multiplication, Division, Rem
    * sign are accepted, and parsing stops at the first invalid digit.
    * @param text Integer text to parse.
    * @param radix Base from `2` through `36`. Defaults to `10`.
-   * @returns A promise fulfilled with the parsed value, or rejected with an
-   * `Error` when the text is invalid or the value is outside the `Int` range.
+   * @returns The parsed integer value.
+   * @throws `Error` When the text is invalid or the value is outside the `Int` range.
    * @trap If a supplied radix is outside `2` through `36`.
-   * @example `await Int.parse("101", 2)` fulfills with `5`.
+   * @example `Int.parse("101", 2)` returns `5`.
    */
-  static parse(text: String, radix?: Int): Promise<Int, Error>
+  @Throws(Error)
+  static parse(text: String, radix?: Int): Int
 
   /**
    * Formats the integer in the selected positional base with lowercase digits.
@@ -303,12 +303,13 @@ export namespace Int {
      * sign are accepted, and parsing stops at the first invalid digit.
      * @param text Integer text to parse.
      * @param radix Base from `2` through `36`. Defaults to `10`.
-     * @returns A promise fulfilled with the parsed value, or rejected with an
-     * `Error` when the text is invalid, the radix is out of range, or the
-     * value is outside the Int8 range.
+     * @returns The parsed integer value.
+     * @throws `Error` When the text is invalid, the radix is out of range, or
+     * the value is outside the Int8 range.
      * @trap If a supplied radix is outside `2` through `36`.
      */
-    static parse(text: String, radix?: Int): Promise<Int8, Error>
+    @Throws(Error)
+    static parse(text: String, radix?: Int): Int8
 
     /**
      * Formats the value as text in the selected base.
@@ -536,12 +537,13 @@ export namespace Int {
      * sign are accepted, and parsing stops at the first invalid digit.
      * @param text Integer text to parse.
      * @param radix Base from `2` through `36`. Defaults to `10`.
-     * @returns A promise fulfilled with the parsed value, or rejected with an
-     * `Error` when the text is invalid, the radix is out of range, or the
-     * value is outside the Int16 range.
+     * @returns The parsed integer value.
+     * @throws `Error` When the text is invalid, the radix is out of range, or
+     * the value is outside the Int16 range.
      * @trap If a supplied radix is outside `2` through `36`.
      */
-    static parse(text: String, radix?: Int): Promise<Int16, Error>
+    @Throws(Error)
+    static parse(text: String, radix?: Int): Int16
 
     /**
      * Formats the value as text in the selected base.
@@ -769,12 +771,13 @@ export namespace Int {
      * sign are accepted, and parsing stops at the first invalid digit.
      * @param text Integer text to parse.
      * @param radix Base from `2` through `36`. Defaults to `10`.
-     * @returns A promise fulfilled with the parsed value, or rejected with an
-     * `Error` when the text is invalid, the radix is out of range, or the
-     * value is outside the Int32 range.
+     * @returns The parsed integer value.
+     * @throws `Error` When the text is invalid, the radix is out of range, or
+     * the value is outside the Int32 range.
      * @trap If a supplied radix is outside `2` through `36`.
      */
-    static parse(text: String, radix?: Int): Promise<Int32, Error>
+    @Throws(Error)
+    static parse(text: String, radix?: Int): Int32
 
     /**
      * Formats the value as text in the selected base.
@@ -1002,12 +1005,13 @@ export namespace Int {
      * sign are accepted, and parsing stops at the first invalid digit.
      * @param text Integer text to parse.
      * @param radix Base from `2` through `36`. Defaults to `10`.
-     * @returns A promise fulfilled with the parsed value, or rejected with an
-     * `Error` when the text is invalid, the radix is out of range, or the
-     * value is outside the UInt8 range.
+     * @returns The parsed integer value.
+     * @throws `Error` When the text is invalid, the radix is out of range, or
+     * the value is outside the UInt8 range.
      * @trap If a supplied radix is outside `2` through `36`.
      */
-    static parse(text: String, radix?: Int): Promise<UInt8, Error>
+    @Throws(Error)
+    static parse(text: String, radix?: Int): UInt8
 
     /**
      * Formats the value as text in the selected base.
@@ -1235,12 +1239,13 @@ export namespace Int {
      * sign are accepted, and parsing stops at the first invalid digit.
      * @param text Integer text to parse.
      * @param radix Base from `2` through `36`. Defaults to `10`.
-     * @returns A promise fulfilled with the parsed value, or rejected with an
-     * `Error` when the text is invalid, the radix is out of range, or the
-     * value is outside the UInt16 range.
+     * @returns The parsed integer value.
+     * @throws `Error` When the text is invalid, the radix is out of range, or
+     * the value is outside the UInt16 range.
      * @trap If a supplied radix is outside `2` through `36`.
      */
-    static parse(text: String, radix?: Int): Promise<UInt16, Error>
+    @Throws(Error)
+    static parse(text: String, radix?: Int): UInt16
 
     /**
      * Formats the value as text in the selected base.
@@ -1468,12 +1473,13 @@ export namespace Int {
      * sign are accepted, and parsing stops at the first invalid digit.
      * @param text Integer text to parse.
      * @param radix Base from `2` through `36`. Defaults to `10`.
-     * @returns A promise fulfilled with the parsed value, or rejected with an
-     * `Error` when the text is invalid, the radix is out of range, or the
-     * value is outside the UInt32 range.
+     * @returns The parsed integer value.
+     * @throws `Error` When the text is invalid, the radix is out of range, or
+     * the value is outside the UInt32 range.
      * @trap If a supplied radix is outside `2` through `36`.
      */
-    static parse(text: String, radix?: Int): Promise<UInt32, Error>
+    @Throws(Error)
+    static parse(text: String, radix?: Int): UInt32
 
     /**
      * Formats the value as text in the selected base.
@@ -1701,12 +1707,13 @@ export namespace Int {
      * sign are accepted, and parsing stops at the first invalid digit.
      * @param text Integer text to parse.
      * @param radix Base from `2` through `36`. Defaults to `10`.
-     * @returns A promise fulfilled with the parsed value, or rejected with an
-     * `Error` when the text is invalid, the radix is out of range, or the
-     * value is outside the UInt64 range.
+     * @returns The parsed integer value.
+     * @throws `Error` When the text is invalid, the radix is out of range, or
+     * the value is outside the UInt64 range.
      * @trap If a supplied radix is outside `2` through `36`.
      */
-    static parse(text: String, radix?: Int): Promise<UInt64, Error>
+    @Throws(Error)
+    static parse(text: String, radix?: Int): UInt64
 
     /**
      * Formats the value as text in the selected base.
@@ -1962,11 +1969,12 @@ export class Float implements Addition, Subtraction, Multiplication, Division, R
    * optional sign are accepted, and parsing stops at the first invalid
    * character. `Infinity`, `-Infinity`, and `NaN` spellings are recognized.
    * @param text Floating-point text to parse.
-   * @returns A promise fulfilled with the parsed value, or rejected with an
-   * `Error` when no valid prefix exists.
-   * @example `await Float.parse(" -1.25e2ms")` fulfills with `-125`.
+   * @returns The parsed floating-point value.
+   * @throws `Error` When no valid prefix exists.
+   * @example `Float.parse(" -1.25e2ms")` returns `-125`.
    */
-  static parse(text: String): Promise<Float, Error>
+  @Throws(Error)
+  static parse(text: String): Float
 
   /**
    * Tests whether this value is finite, including both signed zeros.
@@ -2173,10 +2181,11 @@ export namespace Float {
     /**
      * Parses floating-point text into a `Float32`.
      * @param text Floating-point text to parse.
-     * @returns A promise fulfilled with the parsed value, or rejected with an
-     * `Error` when no valid prefix exists.
+     * @returns The parsed floating-point value.
+     * @throws `Error` When no valid prefix exists.
      */
-    static parse(text: String): Promise<Float32, Error>
+    @Throws(Error)
+    static parse(text: String): Float32
 
     /**
      * Tests whether this value is finite, including both signed zeros.
@@ -2433,11 +2442,12 @@ export class RegExp {
    * @param pattern Source text for the expression.
    * @param flags A sequence of `d`, `g`, `i`, `m`, `s`, `u`, `v`, and `y`.
    * Defaults to no flags.
-   * @returns A promise fulfilled with the compiled expression, or rejected
-   * with an `Error` when the pattern or flags are invalid.
-   * @example `await RegExp.parse("\\d+", "g")` compiles a global match for digits.
+   * @returns The compiled regular expression.
+   * @throws `Error` When the pattern or flags are invalid.
+   * @example `RegExp.parse("\\d+", "g")` compiles a global match for digits.
    */
-  static parse(pattern: String, flags?: String): Promise<RegExp, Error>
+  @Throws(Error)
+  static parse(pattern: String, flags?: String): RegExp
 
   /**
    * Produces pattern text that matches the input literally. Characters
@@ -2445,7 +2455,7 @@ export class RegExp {
    * whitespace, and lone surrogates.
    * @param text Literal text to embed in a regular-expression pattern.
    * @returns The escaped pattern fragment.
-   * @example `(await RegExp.parse("^" + RegExp.escape("a.b") + "$")).test("a.b")` is `true`.
+   * @example `RegExp.parse("^" + RegExp.escape("a.b") + "$").test("a.b")` is `true`.
    */
   static escape(text: String): String
 
@@ -2512,7 +2522,7 @@ export class RegExp {
    * zero on failure. Without those flags the search starts at zero.
    * @param text The complete input text.
    * @returns The match with its capture metadata, or `undefined` when there is no match.
-   * @example `(await RegExp.parse("(a)?b", "d")).exec("b")` has `"b"` at index zero
+   * @example `RegExp.parse("(a)?b", "d").exec("b")` has `"b"` at index zero
    * and `undefined` for capture one and its range.
    */
   exec(text: String): Optional<RegExp.Match>
@@ -2881,7 +2891,7 @@ export class String implements Addition, Equatable, Comparable, Hashable, IndexR
    * @param separator A regular expression or a literal separator. Omission returns the entire string as one item.
    * @param limit The maximum result length, including captures. Zero returns an empty array.
    * @returns A new array of segments and any captured values.
-   * @example `"a1b".split(await RegExp.parse("(\\d)"))` produces `["a", "1", "b"]`.
+   * @example `"a1b".split(RegExp.parse("(\\d)"))` produces `["a", "1", "b"]`.
    */
   split(separator?: String | RegExp, limit?: Int): Array<Optional<String>>
 

@@ -302,30 +302,15 @@ function __tsp_json_stringify_value(value, indent, depth, active) {
 
 const __tsp_json = {
   parse(text) {
-    return new Promise((resolve, reject) => {
-      if (typeof text !== "string") {
-        reject(new Error("Json.parse expects a String"));
-        return;
-      }
-      try {
-        resolve(__tsp_json_parse_text(text));
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
+    if (typeof text !== "string") throw new Error("Json.parse expects a String");
+    return __tsp_json_parse_text(text);
   },
   stringify(value, indent) {
-    return new Promise((resolve, reject) => {
-      try {
-        const space = __tsp_optional_int(indent, "indent");
-        let clamped = space === undefined ? 0 : space;
-        if (clamped < 0) clamped = 0;
-        if (clamped > 10) clamped = 10;
-        resolve(__tsp_json_stringify_value(value, clamped, 0, new Set()));
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
+    const space = __tsp_optional_int(indent, "indent");
+    let clamped = space === undefined ? 0 : space;
+    if (clamped < 0) clamped = 0;
+    if (clamped > 10) clamped = 10;
+    return __tsp_json_stringify_value(value, clamped, 0, new Set());
   },
 };
 

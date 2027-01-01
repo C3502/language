@@ -42,15 +42,16 @@ pub fn date_builtin(name: &str, args: &[VmValue]) -> VmValue {
         "Date.parse" => {
             let text = string_bytes(string_arg(args, 0, "Date.parse expects a String"), "String");
             let Some(parsed) = date::parse_iso(&text) else {
-                return crate::vm::async_rt::promise_rejected(error::std_error_new(
+                error::raise(error::std_error_new(
                     "Error",
                     &format!(
                         "Date.parse: invalid date \"{}\"",
                         String::from_utf8_lossy(&text)
                     ),
                 ));
+                return VmValue::undefined();
             };
-            date::resolve(parsed, |y, m, d, h, mi, s| {
+            let Some(milliseconds) = date::resolve(parsed, |y, m, d, h, mi, s| {
                 local_milliseconds(&date::Components {
                     year: y,
                     month_index: m,
@@ -61,14 +62,11 @@ pub fn date_builtin(name: &str, args: &[VmValue]) -> VmValue {
                     second: s,
                     millisecond: 0,
                 })
-            })
-            .map(|value| crate::vm::async_rt::promise_resolved(date_new(value, false)))
-            .unwrap_or_else(|| {
-                crate::vm::async_rt::promise_rejected(error::std_error_new(
-                    "Error",
-                    "Date.parse: invalid date",
-                ))
-            })
+            }) else {
+                error::raise(error::std_error_new("Error", "Date.parse: invalid date"));
+                return VmValue::undefined();
+            };
+            date_new(milliseconds, false)
         }
         "Date.create" => {
             let year = int_arg(args[0], "Date.create year");
@@ -79,10 +77,11 @@ pub fn date_builtin(name: &str, args: &[VmValue]) -> VmValue {
                 .unwrap_or_else(|| trap("Date.create month must be Int"));
             let day = int_arg(args[2], "Date.create day");
             if !(i32::MIN as i64..=i32::MAX as i64).contains(&day) {
-                return crate::vm::async_rt::promise_rejected(error::std_error_new(
+                error::raise(error::std_error_new(
                     "Error",
                     "Date.create: invalid calendar date",
                 ));
+                return VmValue::undefined();
             }
             let c = date::Components {
                 year,
@@ -95,10 +94,11 @@ pub fn date_builtin(name: &str, args: &[VmValue]) -> VmValue {
                 millisecond: args.get(6).map_or(0, |v| int_arg(*v, "millisecond")) as i32,
             };
             if !date::valid_components(&c) {
-                return crate::vm::async_rt::promise_rejected(error::std_error_new(
+                error::raise(error::std_error_new(
                     "Error",
                     "Date.create: invalid calendar date",
                 ));
+                return VmValue::undefined();
             }
             let milliseconds = if args.get(7).is_some_and(|value| !value.is_nullish()) {
                 date::utc_milliseconds(&c)
@@ -106,7 +106,7 @@ pub fn date_builtin(name: &str, args: &[VmValue]) -> VmValue {
             } else {
                 local_milliseconds(&c).unwrap_or_else(|| trap("invalid Date"))
             };
-            crate::vm::async_rt::promise_resolved(date_new(milliseconds, false))
+            date_new(milliseconds, false)
         }
         _ => trap(&format!("unknown Date builtin: {name}")),
     }
@@ -117,10 +117,8 @@ pub fn date_member_get(receiver: VmValue, name: &str) -> VmValue {
 
 fn derived_date(receiver: &VmDate, components: date::Components, offset: Option<i64>) -> VmValue {
     if !date::valid_components(&components) {
-        return crate::vm::async_rt::promise_rejected(error::std_error_new(
-            "Error",
-            "Date: invalid calendar date",
-        ));
+        error::raise(error::std_error_new("Error", "Date: invalid calendar date"));
+        return VmValue::undefined();
     }
     let milliseconds = match offset {
         Some(minutes) => date::utc_milliseconds(&components) - minutes as f64 * 60_000.0,
@@ -129,7 +127,7 @@ fn derived_date(receiver: &VmDate, components: date::Components, offset: Option<
             local_milliseconds(&components).unwrap_or_else(|| trap("Date: invalid calendar date"))
         }
     };
-    crate::vm::async_rt::promise_resolved(date_new(milliseconds, receiver.utc))
+    date_new(milliseconds, receiver.utc)
 }
 
 pub fn date_call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {

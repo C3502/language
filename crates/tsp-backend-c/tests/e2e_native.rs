@@ -1242,21 +1242,21 @@ async function main(): Promise<void, Error> {
   Console.info(clamp(12, 0, 10).toString())
 
   const json = JsonValue.Array([JsonValue.Number(1.5), JsonValue.String("x"), JsonValue.Boolean(true), JsonValue.Null()])
-  const text: String = await Json.stringify(json)
+  const text: String = Json.stringify(json)
   Console.info(text)
 
-  const parsed: Int = await Int.parse("42")
+  const parsed: Int = Int.parse("42")
   Console.info(parsed.toString())
   try {
-    const bad: Int = await Int.parse("nope")
+    const bad: Int = Int.parse("nope")
     Console.info(bad.toString())
   } catch (e) {
     Console.info(e.message)
   }
-  const f: Float = await Float.parse("2.5")
+  const f: Float = Float.parse("2.5")
   Console.info(f.toString())
   try {
-    const badF: Float = await Float.parse("oops")
+    const badF: Float = Float.parse("oops")
     Console.info(badF.toString())
   } catch (e) {
     Console.info("float-failed:" + e.message)
@@ -1594,18 +1594,18 @@ async function main(): Promise<void, Error> {
   }
   Console.info(items.join(","))
 
-  const parsed: JsonValue = await Json.parse("{\"a\":[1,true,null,\"x\\u00e9\\ud83d\\ude00\"]}")
-  Console.info(await Json.stringify(parsed))
-  Console.info(await Json.stringify(parsed, 2))
+  const parsed: JsonValue = Json.parse("{\"a\":[1,true,null,\"x\\u00e9\\ud83d\\ude00\"]}")
+  Console.info(Json.stringify(parsed))
+  Console.info(Json.stringify(parsed, 2))
 
   try {
-    const bad: JsonValue = await Json.parse("{")
+    const bad: JsonValue = Json.parse("{")
     Console.info("unexpected")
   } catch (e) {
     Console.info("parse-rejected")
   }
   try {
-    const badText: String = await Json.stringify(JsonValue.Number(Float.getNaN()))
+    const badText: String = Json.stringify(JsonValue.Number(Float.getNaN()))
     Console.info("unexpected:" + badText)
   } catch (e) {
     Console.info("nan-rejected")
@@ -1640,10 +1640,10 @@ async function main(): Promise<void, Error> {
     i = i + 1
   }
 
-  const parsedArrays: JsonValue = await Json.parse(arrays)
-  const parsedObjects: JsonValue = await Json.parse(objects)
-  const roundArrays: String = await Json.stringify(parsedArrays)
-  const roundObjects: String = await Json.stringify(parsedObjects)
+  const parsedArrays: JsonValue = Json.parse(arrays)
+  const parsedObjects: JsonValue = Json.parse(objects)
+  const roundArrays: String = Json.stringify(parsedArrays)
+  const roundObjects: String = Json.stringify(parsedObjects)
   Console.info((roundArrays == arrays).toString())
   Console.info((roundObjects == objects).toString())
   Console.info(roundArrays.length.toString())
@@ -1672,8 +1672,8 @@ async function main(): Promise<void, Error> {
     valid = "[" + valid + "]"
     i = i + 1
   }
-  const parsed: JsonValue = await Json.parse(valid)
-  const round: String = await Json.stringify(parsed)
+  const parsed: JsonValue = Json.parse(valid)
+  const round: String = Json.stringify(parsed)
   Console.info((round == valid).toString())
 
   let tooDeep: String = "{\"a\":1}"
@@ -1683,7 +1683,7 @@ async function main(): Promise<void, Error> {
     i = i + 1
   }
   try {
-    const rejected: JsonValue = await Json.parse(tooDeep)
+    const rejected: JsonValue = Json.parse(tooDeep)
     Console.info("unexpected")
   } catch (e) {
     Console.info("too-deep-rejected")
@@ -1706,12 +1706,12 @@ import { Promise } from "std/async"
 
 async function main(): Promise<void, Error> {
   const text: String = "😀a"
-  const plain = await RegExp.parse("a")
+  const plain = RegExp.parse("a")
   const hit = plain.exec(text)
   Console.info(hit?.index?.toString() ?? "missing")
   Console.info(hit?.input?.length?.toString() ?? "missing")
 
-  const sticky = await RegExp.parse("a", "y")
+  const sticky = RegExp.parse("a", "y")
   sticky.lastIndex = 2
   const stickyHit = sticky.exec(text)
   Console.info((stickyHit?.index?.toString() ?? "missing") + ":" + sticky.lastIndex.toString())
@@ -1734,33 +1734,33 @@ import { Promise } from "std/async"
 async function main(): Promise<void, Error> {
   const text: String = "aba"
   const csv: String = "a,b,c"
-  const global = await RegExp.parse("a", "g")
+  const global = RegExp.parse("a", "g")
   const matches = text.match(global)
   Console.info((matches != undefined).toString())
   Console.info(global.lastIndex.toString())
 
-  const sticky = await RegExp.parse("a", "y")
+  const sticky = RegExp.parse("a", "y")
   sticky.lastIndex = 2
   Console.info((text.match(sticky) != undefined).toString())
   Console.info(sticky.lastIndex.toString())
 
-  const searched = await RegExp.parse("b", "g")
+  const searched = RegExp.parse("b", "g")
   searched.lastIndex = 99
   const abc: String = "abc"
   Console.info(abc.search(searched).toString())
   Console.info(searched.lastIndex.toString())
 
-  const split = await RegExp.parse("(,)", "g")
+  const split = RegExp.parse("(,)", "g")
   split.lastIndex = 7
   const pieces = csv.split(split)
   Console.info(pieces.join("|"))
   Console.info(split.lastIndex.toString())
   const empty: String = ""
-  Console.info(empty.split(await RegExp.parse(""), 10).length.toString())
+  Console.info(empty.split(RegExp.parse(""), 10).length.toString())
   const letters: String = "abc"
-  Console.info(letters.split(await RegExp.parse("")).join("|"))
+  Console.info(letters.split(RegExp.parse("")).join("|"))
 
-  const source = await RegExp.parse("/\n")
+  const source = RegExp.parse("/\n")
   Console.info(source.source)
   Console.info(source.toString())
 }
@@ -2124,11 +2124,11 @@ import { Date, Month } from "std/time"
 async function main(): Promise<void, Error> {
   let i = 0
   while (i < 100) {
-    const parsed: JsonValue = await Json.parse("{\"a\":[1,true,null]}")
-    const text: String = await Json.stringify(parsed)
-    const date: Date = await Date.create(2024, Month.January, 1)
+    const parsed: JsonValue = Json.parse("{\"a\":[1,true,null]}")
+    const text: String = Json.stringify(parsed)
+    const date: Date = Date.create(2024, Month.January, 1)
     const encoded = TextEncoding.encode(text)
-    const decoded: String = await TextEncoding.decode(encoded)
+    const decoded: String = TextEncoding.decode(encoded)
     const error = new Error(decoded)
     Console.info((date.getYear() + error.message.length).toString())
     i = i + 1

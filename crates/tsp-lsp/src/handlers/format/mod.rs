@@ -31,20 +31,19 @@ pub(super) fn slice_span(source: &str, start: u32, end: u32) -> String {
     collapse_whitespace(&source[start..end])
 }
 
-/// Renders the `@Inject(...)` annotations of a declaration head in canonical
-/// form so hover signatures surface capability contracts.
+/// Renders the `@Inject(...)` and `@Throws(...)` annotations of a declaration
+/// head in canonical form so hover signatures surface capability and failure
+/// contracts.
 pub fn inject_prefix(annotations: &[Annotation], source: &str) -> String {
     let mut text = String::new();
     for annotation in annotations {
-        let is_inject = annotation
-            .name
-            .parts
-            .last()
-            .is_some_and(|part| part.name == "Inject");
-        if !is_inject {
+        let name = annotation.name.parts.last().map(|part| part.name.as_str());
+        let is_capability = matches!(name, Some("Inject") | Some("Throws"));
+        if !is_capability {
             continue;
         }
-        text.push_str("@Inject");
+        text.push('@');
+        text.push_str(name.unwrap_or_default());
         if let Some(arguments) = &annotation.arguments {
             if !arguments.is_empty() {
                 let rendered: Vec<String> = arguments

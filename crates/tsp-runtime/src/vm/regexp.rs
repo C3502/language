@@ -869,10 +869,8 @@ pub fn call_regexp_builtin(name: &str, args: &[VmValue]) -> VmValue {
             let pattern_units = string_units(pattern);
             let flags_units = string_units(flags);
             if let Err(error) = Regex::compile_units(&pattern_units, &flags_units) {
-                return super::async_rt::promise_rejected(super::error::std_error_new(
-                    "Error",
-                    &error.to_string(),
-                ));
+                super::error::raise(super::error::std_error_new("Error", &error.to_string()));
+                return VmValue::undefined();
             }
         }
         let regexp = regexp_new_values(pattern, flags);

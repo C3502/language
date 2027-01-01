@@ -3371,53 +3371,53 @@ async function main(): Promise<void, Error> {
   entries.set("list", JsonValue.Array([JsonValue.Number(1.0), JsonValue.Number(2.0), JsonValue.String("a\"b\\c\nd")]))
   const root = JsonValue.Object(entries)
 
-  const compact: String = await Json.stringify(root)
+  const compact: String = Json.stringify(root)
   Console.info(compact)
-  const indented: String = await Json.stringify(root, 2)
+  const indented: String = Json.stringify(root, 2)
   Console.info(indented)
-  const negative: String = await Json.stringify(root, -3)
+  const negative: String = Json.stringify(root, -3)
   Console.info(negative)
 
-  const parsed: JsonValue = await Json.parse(compact)
+  const parsed: JsonValue = Json.parse(compact)
   Console.info(describe(parsed))
-  const reparsed: String = await Json.stringify(parsed)
+  const reparsed: String = Json.stringify(parsed)
   Console.info(reparsed)
 
-  const nested: JsonValue = await Json.parse("{\"a\":[1,true,null,\"x\\u00e9\\ud83d\\ude00\"],\"b\":{\"c\":-2.5e2}}")
+  const nested: JsonValue = Json.parse("{\"a\":[1,true,null,\"x\\u00e9\\ud83d\\ude00\"],\"b\":{\"c\":-2.5e2}}")
   Console.info(describe(nested))
-  const nestedText: String = await Json.stringify(nested)
+  const nestedText: String = Json.stringify(nested)
   Console.info(nestedText)
-  Console.info(describe(await Json.parse(nestedText)))
+  Console.info(describe(Json.parse(nestedText)))
 
-  const scalars: JsonValue = await Json.parse("  [ 0, -0, 1.0, 1e3, \"\\u0041\" ]  ")
-  Console.info(await Json.stringify(scalars))
+  const scalars: JsonValue = Json.parse("  [ 0, -0, 1.0, 1e3, \"\\u0041\" ]  ")
+  Console.info(Json.stringify(scalars))
 
   try {
-    const bad: JsonValue = await Json.parse("{\"a\":")
+    const bad: JsonValue = Json.parse("{\"a\":")
     Console.info("unexpected:" + describe(bad))
   } catch (e) {
     Console.info("parse-rejected")
   }
   try {
-    const bad2: JsonValue = await Json.parse("[1,2,]")
+    const bad2: JsonValue = Json.parse("[1,2,]")
     Console.info("unexpected:" + describe(bad2))
   } catch (e) {
     Console.info("trailing-comma-rejected")
   }
   try {
-    const bad3: JsonValue = await Json.parse("")
+    const bad3: JsonValue = Json.parse("")
     Console.info("unexpected:" + describe(bad3))
   } catch (e) {
     Console.info("empty-rejected")
   }
   try {
-    const text: String = await Json.stringify(JsonValue.Number(Float.getNaN()))
+    const text: String = Json.stringify(JsonValue.Number(Float.getNaN()))
     Console.info("unexpected:" + text)
   } catch (e) {
     Console.info("nan-rejected")
   }
   try {
-    const text: String = await Json.stringify(JsonValue.Number(Float.getPositiveInfinity()))
+    const text: String = Json.stringify(JsonValue.Number(Float.getPositiveInfinity()))
     Console.info("unexpected:" + text)
   } catch (e) {
     Console.info("inf-rejected")
@@ -3466,7 +3466,7 @@ import { Json, JsonValue } from "std/encoding"
 import { Promise } from "std/async"
 
 async function show(value: Float): Promise<void, Error> {
-  const text: String = await Json.stringify(JsonValue.Number(value))
+  const text: String = Json.stringify(JsonValue.Number(value))
   Console.info(text)
 }
 
@@ -3488,13 +3488,13 @@ async function main(): Promise<void, Error> {
   await show(-123456789.125)
   await show(12345678901234567890.0)
 
-  const parsed: JsonValue = await Json.parse("[1e21,1e-7,1e-6,0.000001,1.5e-7,5e-324,1.7976931348623157e308,-0,0.30000000000000004,123456789012345678901234567890]")
-  Console.info(await Json.stringify(parsed))
+  const parsed: JsonValue = Json.parse("[1e21,1e-7,1e-6,0.000001,1.5e-7,5e-324,1.7976931348623157e308,-0,0.30000000000000004,123456789012345678901234567890]")
+  Console.info(Json.stringify(parsed))
 
-  const strs: JsonValue = await Json.parse("[\"a\\u0001b\\u001fc\",\"\\u2028\\u2029\",\"\\ud83d\\ude00\",\"\\ud83d\",\"quote\\\"slash\\\\tab\\t\"]")
-  Console.info(await Json.stringify(strs))
-  const round: JsonValue = await Json.parse(await Json.stringify(strs))
-  Console.info(await Json.stringify(round))
+  const strs: JsonValue = Json.parse("[\"a\\u0001b\\u001fc\",\"\\u2028\\u2029\",\"\\ud83d\\ude00\",\"\\ud83d\",\"quote\\\"slash\\\\tab\\t\"]")
+  Console.info(Json.stringify(strs))
+  const round: JsonValue = Json.parse(Json.stringify(strs))
+  Console.info(Json.stringify(round))
 }
 
 await main()
@@ -3529,35 +3529,29 @@ await main()
 
 #[test]
 fn json_promise_contract_deep_nesting_and_lone_surrogate_parity() {
-    // `Json.parse`/`Json.stringify` return real Promises: callbacks run as
-    // asynchronous microtasks, invalid JSON rejects with an `Error`, and the
-    // error carries the same kind/prefix on both backends.
-    let promises = r#"
+    // `Json.parse`/`Json.stringify` are synchronous: they return values or
+    // throw an `Error` immediately, and the error carries the same kind and
+    // prefix on both backends.
+    let sync_contract = r#"
 import { Console } from "std/process"
 import { Error } from "std"
 import { Json, JsonValue } from "std/encoding"
 import { Promise } from "std/async"
 
-const onValue: Promise.Handler<String, void> = (v: String): void => {
-  Console.info("then-ran:" + v)
-}
-
-const onError: Promise.Handler<Error, void> = (e: Error): void => {
-  Console.info("rejected-prefix:" + e.message.startsWith("Json.parse failed:").toString())
-}
-
 async function main(): Promise<void, Error> {
   Console.info("before-stringify")
-  Json.stringify(JsonValue.Null()).then(onValue)
+  Console.info("stringify:" + Json.stringify(JsonValue.Null()))
   Console.info("after-stringify")
-  Json.parse("{bad").catch(onError)
+  try {
+    Json.parse("{bad")
+    Console.info("unexpected")
+  } catch (e) {
+    Console.info("rejected-prefix:" + e.message.startsWith("Json.parse failed:").toString())
+  }
   Console.info("after-parse")
-  await Promise.resolve(0)
-  Console.info("after-await")
-  await Promise.resolve(0)
 
   try {
-    const bad: JsonValue = await Json.parse("[1,")
+    const bad: JsonValue = Json.parse("[1,")
     Console.info("unexpected")
   } catch (e) {
     Console.info("name=" + e.name)
@@ -3567,10 +3561,10 @@ async function main(): Promise<void, Error> {
 
 await main()
 "#;
-    let stdout = parity_stdout(promises, "json-promise-contract");
+    let stdout = parity_stdout(sync_contract, "json-sync-contract");
     assert_eq!(
         stdout,
-        "before-stringify\nafter-stringify\nafter-parse\nthen-ran:null\nrejected-prefix:true\nafter-await\nname=Error\nprefix=true\n"
+        "before-stringify\nstringify:null\nafter-stringify\nrejected-prefix:true\nafter-parse\nname=Error\nprefix=true\n"
     );
 
     // Nesting beyond the old hard-coded 64-level limit round-trips intact.
@@ -3587,11 +3581,11 @@ async function main(): Promise<void, Error> {
     text = "[" + text + "]"
     i = i + 1
   }
-  const value: JsonValue = await Json.parse(text)
-  const out: String = await Json.stringify(value)
+  const value: JsonValue = Json.parse(text)
+  const out: String = Json.stringify(value)
   Console.info((out == text ? "same" : "different"))
   Console.info(out.length.toString())
-  const pretty: String = await Json.stringify(value, 1)
+  const pretty: String = Json.stringify(value, 1)
   Console.info((pretty.length > text.length ? "grown" : "short"))
 }
 
@@ -3609,16 +3603,16 @@ import { Json, JsonValue } from "std/encoding"
 import { Promise } from "std/async"
 
 async function main(): Promise<void, Error> {
-  const lone: JsonValue = await Json.parse("\"\\ud83d\"")
-  const text: String = await Json.stringify(lone)
+  const lone: JsonValue = Json.parse("\"\\ud83d\"")
+  const text: String = Json.stringify(lone)
   Console.info(text)
-  const round: JsonValue = await Json.parse(text)
-  Console.info((await Json.stringify(round) == text ? "round" : "diff"))
-  const pair: JsonValue = await Json.parse("\"\\ud83d\\ude00\"")
-  Console.info(await Json.stringify(pair))
+  const round: JsonValue = Json.parse(text)
+  Console.info((Json.stringify(round) == text ? "round" : "diff"))
+  const pair: JsonValue = Json.parse("\"\\ud83d\\ude00\"")
+  Console.info(Json.stringify(pair))
   const raw: JsonValue = JsonValue.String("a" + String.fromCharCode(0xD83D, 0xDE00) + "b")
-  Console.info(await Json.stringify(raw))
-  Console.info((await Json.stringify(JsonValue.Number(0.0 - 0.0))) + "|" + (await Json.stringify(JsonValue.Number(-0.0))))
+  Console.info(Json.stringify(raw))
+  Console.info((Json.stringify(JsonValue.Number(0.0 - 0.0))) + "|" + (Json.stringify(JsonValue.Number(-0.0))))
 }
 
 await main()
@@ -3969,7 +3963,7 @@ import { IteratorResult } from "std/collections"
 async function main(): Promise<void, Error> {
   const literal = /foo([0-9]+)/i
   Console.info(literal.test("FOO7").toString())
-  const re = await RegExp.parse("foo(\\d+)", "i")
+  const re = RegExp.parse("foo(\\d+)", "i")
   Console.info(re.source)
   Console.info(re.flags)
   Console.info(re.toString())
@@ -3979,7 +3973,7 @@ async function main(): Promise<void, Error> {
   Console.info(RegExp.escape("a.b+c"))
   const text: String = "foo7"
   Console.info(text.match(re) == undefined ? "none" : "matched")
-  const global = await RegExp.parse("foo([0-9]+)", "gi")
+  const global = RegExp.parse("foo([0-9]+)", "gi")
   const step = text.matchAll(global).next()
   Console.info(match (step) {
     IteratorResult.Yield(_) => "matched",
@@ -4221,26 +4215,26 @@ async function main(): Promise<void, Error> {
   const raw: Array<Int.UInt8> = [0, 1, 2, 250, 251, 252, 253, 254, 255]
   Console.info(Base64.encode(raw))
   Console.info(Base64.encode(raw, Base64.Alphabet.UrlSafe))
-  const decoded: Array<Int.UInt8> = await Base64.decode("AAEC+vv8/f7/")
+  const decoded: Array<Int.UInt8> = Base64.decode("AAEC+vv8/f7/")
   Console.info(decoded.length.toString() + ":" + decoded[0].toString() + ":" + decoded[8].toString())
-  const decoded_url: Array<Int.UInt8> = await Base64.decode("AAEC-vv8_f7_", Base64.Alphabet.UrlSafe)
+  const decoded_url: Array<Int.UInt8> = Base64.decode("AAEC-vv8_f7_", Base64.Alphabet.UrlSafe)
   Console.info(decoded_url.length.toString() + ":" + decoded_url[3].toString())
-  const empty: Array<Int.UInt8> = await Base64.decode("")
+  const empty: Array<Int.UInt8> = Base64.decode("")
   Console.info(empty.length.toString())
   try {
-    const bad: Array<Int.UInt8> = await Base64.decode("aGk")
+    const bad: Array<Int.UInt8> = Base64.decode("aGk")
     Console.info(bad.length.toString())
   } catch (e) {
     Console.info("b64-rejected:" + e.message)
   }
   try {
-    const bad: Array<Int.UInt8> = await Base64.decode("aGk*")
+    const bad: Array<Int.UInt8> = Base64.decode("aGk*")
     Console.info(bad.length.toString())
   } catch (e) {
     Console.info("b64-rejected:" + e.message)
   }
   try {
-    const bad: Array<Int.UInt8> = await Base64.decode("aGk+", Base64.Alphabet.UrlSafe)
+    const bad: Array<Int.UInt8> = Base64.decode("aGk+", Base64.Alphabet.UrlSafe)
     Console.info(bad.length.toString())
   } catch (e) {
     Console.info("b64-rejected:" + e.message)
@@ -4249,23 +4243,23 @@ async function main(): Promise<void, Error> {
   const text: String = "héllo 世界 😀"
   const bytes: Array<Int.UInt8> = TextEncoding.encode(text)
   Console.info(bytes.length.toString())
-  const back: String = await TextEncoding.decode(bytes)
+  const back: String = TextEncoding.decode(bytes)
   Console.info(back)
   Console.info(Base64.encode(TextEncoding.encode(text)))
-  const tabbed: String = await TextEncoding.decode(TextEncoding.encode("a\tb"))
+  const tabbed: String = TextEncoding.decode(TextEncoding.encode("a\tb"))
   Console.info(tabbed.length.toString())
-  const explicit: String = await TextEncoding.decode(TextEncoding.encode(text, TextEncoding.Utf8), TextEncoding.Utf8)
+  const explicit: String = TextEncoding.decode(TextEncoding.encode(text, TextEncoding.Utf8), TextEncoding.Utf8)
   Console.info(explicit)
   const invalid: Array<Int.UInt8> = [0xff, 0xfe]
   try {
-    const bad: String = await TextEncoding.decode(invalid)
+    const bad: String = TextEncoding.decode(invalid)
     Console.info(bad)
   } catch (e) {
     Console.info("utf8-rejected:" + e.message)
   }
   const surrogate: Array<Int.UInt8> = [0xed, 0xa0, 0x80]
   try {
-    const bad: String = await TextEncoding.decode(surrogate)
+    const bad: String = TextEncoding.decode(surrogate)
     Console.info(bad)
   } catch (e) {
     Console.info("utf8-rejected:" + e.message)
@@ -4318,62 +4312,62 @@ async function main(): Promise<void, Error> {
   Console.info((Date.now().getTimestamp() > 0).toString())
   Console.info((Date.utc().getTimestamp() > 0).toString())
 
-  const created: Date = await Date.create(2024, Month.February, 29, 12, 30, 45, 678, 0)
+  const created: Date = Date.create(2024, Month.February, 29, 12, 30, 45, 678, 0)
   Console.info(created.toIsoString())
-  const local_created: Date = await Date.create(2024, Month.February, 29)
+  const local_created: Date = Date.create(2024, Month.February, 29)
   Console.info((local_created.getMonth() == Month.February).toString())
   Console.info((local_created.getDay() == 29).toString())
-  const offset_created: Date = await Date.create(2024, Month.February, 29, 12, 30, 45, 678, 480)
+  const offset_created: Date = Date.create(2024, Month.February, 29, 12, 30, 45, 678, 480)
   Console.info(offset_created.toIsoString())
-  const parsed: Date = await Date.parse("2024-02-29T12:00:00.000Z")
+  const parsed: Date = Date.parse("2024-02-29T12:00:00.000Z")
   Console.info(parsed.toIsoString())
-  const parsed_date: Date = await Date.parse("2024-02-29")
+  const parsed_date: Date = Date.parse("2024-02-29")
   Console.info(parsed_date.toIsoString())
-  const parsed_offset: Date = await Date.parse("2024-02-29T12:00:00+08:00")
+  const parsed_offset: Date = Date.parse("2024-02-29T12:00:00+08:00")
   Console.info(parsed_offset.toIsoString())
-  const parsed_compact: Date = await Date.parse("2024-02-29T12:00:00-0530")
+  const parsed_compact: Date = Date.parse("2024-02-29T12:00:00-0530")
   Console.info(parsed_compact.toIsoString())
-  const parsed_fraction: Date = await Date.parse("2024-02-29t12:00:00.1z")
+  const parsed_fraction: Date = Date.parse("2024-02-29t12:00:00.1z")
   Console.info(parsed_fraction.toIsoString())
   try {
-    const bad: Date = await Date.parse("2024-02-30")
+    const bad: Date = Date.parse("2024-02-30")
     Console.info(bad.toIsoString())
   } catch (e) {
     Console.info("parse-rejected:" + e.message)
   }
   try {
-    const bad: Date = await Date.parse("not-a-date")
+    const bad: Date = Date.parse("not-a-date")
     Console.info(bad.toIsoString())
   } catch (e) {
     Console.info("parse-rejected:" + e.message)
   }
   try {
-    const bad: Date = await Date.create(2023, Month.February, 29)
+    const bad: Date = Date.create(2023, Month.February, 29)
     Console.info(bad.toIsoString())
   } catch (e) {
     Console.info("create-rejected:" + e.message)
   }
   try {
-    const bad: Date = await Date.create(2024, Month.January, 1, 24)
+    const bad: Date = Date.create(2024, Month.January, 1, 24)
     Console.info(bad.toIsoString())
   } catch (e) {
     Console.info("create-rejected:" + e.message)
   }
-  const derived: Date = await created.withMonth(Month.March)
+  const derived: Date = created.withMonth(Month.March)
   Console.info(derived.toIsoString())
-  const derived_utc: Date = await utc.withHour(5)
+  const derived_utc: Date = utc.withHour(5)
   Console.info(derived_utc.toIsoString())
   Console.info(derived_utc.getHour().toString())
-  const derived_utc_day: Date = await utc.withDay(15)
+  const derived_utc_day: Date = utc.withDay(15)
   Console.info(derived_utc_day.toIsoString())
   try {
-    const bad: Date = await created.withYear(2023)
+    const bad: Date = created.withYear(2023)
     Console.info(bad.toIsoString())
   } catch (e) {
     Console.info("with-rejected:" + e.message)
   }
   try {
-    const bad: Date = await created.withDay(31)
+    const bad: Date = created.withDay(31)
     Console.info(bad.toIsoString())
   } catch (e) {
     Console.info("with-rejected:" + e.message)
@@ -4443,8 +4437,8 @@ import { Error } from "std"
 import { Date, Month } from "std/time"
 
 async function main(): Promise<void, Error> {
-  const spring: Date = await Date.create(2024, Month.March, 10, 2, 30)
-  const fall: Date = await Date.create(2024, Month.November, 3, 1, 30)
+  const spring: Date = Date.create(2024, Month.March, 10, 2, 30)
+  const fall: Date = Date.create(2024, Month.November, 3, 1, 30)
   Console.info(spring.getTimestamp().toString())
   Console.info(fall.getTimestamp().toString())
 }
@@ -4482,9 +4476,9 @@ async function main(): Promise<void, Error> {
   Console.info((lone.toWellFormed() == String.fromCharCode(0xFFFD)).toString())
   Console.info(lone.toWellFormed().length.toString())
   const bom: Array<Int.UInt8> = [239, 187, 191, 104, 105]
-  Console.info(await TextEncoding.decode(bom))
+  Console.info(TextEncoding.decode(bom))
   const twice: Array<Int.UInt8> = [239, 187, 191, 239, 187, 191, 104, 105]
-  Console.info((await TextEncoding.decode(twice)).length.toString())
+  Console.info((TextEncoding.decode(twice)).length.toString())
   Console.info(Float.getMinValue().toString())
   const f255: Float = 255.0
   const f11: Float = 1.1
@@ -4877,68 +4871,68 @@ import { Promise } from "std/async"
 import { Error } from "std"
 
 async function main(): Promise<void, Error> {
-  Console.info((await Int.parse("42")).toString())
-  Console.info((await Int.parse("-ff", 16)).toString())
-  Console.info((await Int.parse("101", 2)).toString())
-  Console.info((await Int.parse("+7")).toString())
+  Console.info((Int.parse("42")).toString())
+  Console.info((Int.parse("-ff", 16)).toString())
+  Console.info((Int.parse("101", 2)).toString())
+  Console.info((Int.parse("+7")).toString())
   const padded = String.fromCharCode(0x00A0, 0xFEFF, 0x20) + "13" +
     String.fromCharCode(0x09, 0x2003)
-  Console.info((await Int.parse(padded)).toString())
+  Console.info((Int.parse(padded)).toString())
   try {
-    const value: Int = await Int.parse("0x10", 16)
+    const value: Int = Int.parse("0x10", 16)
     Console.info("unexpected:" + value.toString())
   } catch (e) {
     Console.info("hex-rejected")
   }
   try {
-    const value: Int = await Int.parse("12z", 16)
+    const value: Int = Int.parse("12z", 16)
     Console.info("unexpected:" + value.toString())
   } catch (e) {
     Console.info("digit-rejected")
   }
   try {
-    const value: Int = await Int.parse("   ")
+    const value: Int = Int.parse("   ")
     Console.info("unexpected:" + value.toString())
   } catch (e) {
     Console.info("empty-rejected")
   }
   try {
-    const value: Int = await Int.parse("9223372036854775808")
+    const value: Int = Int.parse("9223372036854775808")
     Console.info("unexpected:" + value.toString())
   } catch (e) {
     Console.info("overflow-rejected")
   }
-  Console.info((await Int.parse("-9223372036854775808")).toString())
+  Console.info((Int.parse("-9223372036854775808")).toString())
 
-  Console.info((await Float.parse("1.25")).toString())
-  Console.info((await Float.parse("-2e3")).toString())
+  Console.info((Float.parse("1.25")).toString())
+  Console.info((Float.parse("-2e3")).toString())
   const fpadded = String.fromCharCode(0x00A0) + ".5" + String.fromCharCode(0x2003)
-  Console.info((await Float.parse(fpadded)).toString())
-  Console.info((await Float.parse("1e400")).toString())
-  Console.info((await Float.parse("1e-400")).toString())
-  Console.info((await Float.parse("-1e400")).toString())
+  Console.info((Float.parse(fpadded)).toString())
+  Console.info((Float.parse("1e400")).toString())
+  Console.info((Float.parse("1e-400")).toString())
+  Console.info((Float.parse("-1e400")).toString())
   try {
-    Console.info((await Float.parse("inf")).toString())
+    Console.info((Float.parse("inf")).toString())
   } catch (e) {
     Console.info("inf-rejected")
   }
   try {
-    Console.info((await Float.parse("nan")).toString())
+    Console.info((Float.parse("nan")).toString())
   } catch (e) {
     Console.info("nan-rejected")
   }
   try {
-    Console.info((await Float.parse("Infinity")).toString())
+    Console.info((Float.parse("Infinity")).toString())
   } catch (e) {
     Console.info("infinity-rejected")
   }
   try {
-    Console.info((await Float.parse("1.2.3")).toString())
+    Console.info((Float.parse("1.2.3")).toString())
   } catch (e) {
     Console.info("syntax-rejected")
   }
   try {
-    Console.info((await Float.parse("1e")).toString())
+    Console.info((Float.parse("1e")).toString())
   } catch (e) {
     Console.info("exponent-rejected")
   }
@@ -4958,7 +4952,7 @@ import { Error } from "std"
 
 async function main(): Promise<void, Error> {
   Console.info("before")
-  const value: Int = await Int.parse("10", 1)
+  const value: Int = Int.parse("10", 1)
   Console.info(value.toString())
 }
 
@@ -4974,7 +4968,7 @@ import { Error } from "std"
 
 async function main(): Promise<void, Error> {
   Console.info("before")
-  const value: Int = await Int.parse("10", 37)
+  const value: Int = Int.parse("10", 37)
   Console.info(value.toString())
 }
 
@@ -4993,17 +4987,17 @@ import { Error } from "std"
 import { Json, JsonValue } from "std/encoding"
 
 async function main(): Promise<void, Error> {
-  const parsed: JsonValue = await Json.parse("{\"2\":1,\"1\":2,\"a\":3,\"0\":4}")
-  Console.info(await Json.stringify(parsed))
-  const nested: JsonValue = await Json.parse(
+  const parsed: JsonValue = Json.parse("{\"2\":1,\"1\":2,\"a\":3,\"0\":4}")
+  Console.info(Json.stringify(parsed))
+  const nested: JsonValue = Json.parse(
     "{\"z\":{\"2\":1,\"1\":2},\"a\":true,\"10\":null,\"2\":[1,2]}"
   )
-  Console.info(await Json.stringify(nested))
+  Console.info(Json.stringify(nested))
   match (parsed) {
     JsonValue.Object(entries) => {
       let trace: String = ""
       for (const entry of entries.entries()) {
-        trace = trace + entry[0] + "=" + (await Json.stringify(entry[1])) + ";"
+        trace = trace + entry[0] + "=" + (Json.stringify(entry[1])) + ";"
       }
       Console.info(trace)
     },
@@ -5119,7 +5113,7 @@ import { Promise } from "std/async"
 import { IteratorResult } from "std/collections"
 
 async function main(): Promise<void, Error> {
-  const plain = await RegExp.parse("a")
+  const plain = RegExp.parse("a")
   const emojiText: String = "😀a"
   const emojiHit = plain.exec(emojiText)
   // Derive the UTF-16 position from the same matched input so both backends
@@ -5127,7 +5121,7 @@ async function main(): Promise<void, Error> {
   // backend-specific property dispatcher.
   Console.info("index=" + emojiText.indexOf("a").toString())
 
-  const sticky = await RegExp.parse("a", "y")
+  const sticky = RegExp.parse("a", "y")
   Console.info("sticky-zero=" + (sticky.exec(emojiText) == undefined).toString())
   Console.info("sticky-reset=" + sticky.lastIndex.toString())
   sticky.lastIndex = 2
@@ -5136,7 +5130,7 @@ async function main(): Promise<void, Error> {
   Console.info("sticky-end=" + (sticky.exec(emojiText) == undefined).toString())
   Console.info("sticky-final=" + sticky.lastIndex.toString())
 
-  const empty = await RegExp.parse("", "g")
+  const empty = RegExp.parse("", "g")
   const first = empty.exec("ab")
   Console.info("empty-exec=" + (first == undefined).toString() + ":" + empty.lastIndex.toString())
   const text: String = "ab"
@@ -5176,14 +5170,14 @@ import { Promise } from "std/async"
 import { IteratorResult } from "std/collections"
 
 async function main(): Promise<void, Error> {
-  const plain = await RegExp.parse("a")
+  const plain = RegExp.parse("a")
   plain.lastIndex = 1
   const plainHit = plain.exec("ab")
   Console.info(plainHit == undefined ? "none" : plainHit.index.toString() + ":" + plain.lastIndex.toString())
-  const ordered = await RegExp.parse("a", "ig")
+  const ordered = RegExp.parse("a", "ig")
   Console.info(ordered.flags)
 
-  const named = await RegExp.parse("(?<word>[a-z]+)", "di")
+  const named = RegExp.parse("(?<word>[a-z]+)", "di")
   const namedHit = named.exec("AbC")
   Console.info((namedHit?.groups?.get("word")?.toString() ?? "none") + ":" +
     (namedHit?.indices?.length?.toString() ?? "none"))
@@ -5196,16 +5190,16 @@ async function main(): Promise<void, Error> {
   }
 
   const lone = String.fromCharCode(0xD83D)
-  const loneRe = await RegExp.parse(lone)
+  const loneRe = RegExp.parse(lone)
   Console.info((loneRe.exec(lone) == undefined ? "lone:no" : "lone:yes"))
 
-  const empty = await RegExp.parse("", "gu")
+  const empty = RegExp.parse("", "gu")
   empty.lastIndex = 1
   const emoji = String.fromCharCode(0xD83D, 0xDE00)
   const first = empty.exec(emoji)
   Console.info(first == undefined ? "empty:none" : first.index.toString() + ":" + empty.lastIndex.toString())
 
-  const global = await RegExp.parse("a", "g")
+  const global = RegExp.parse("a", "g")
   global.lastIndex = 1
   const text: String = "aba"
   const all = text.matchAll(global)
@@ -5223,7 +5217,7 @@ async function main(): Promise<void, Error> {
 
   for (const flags of ["u", "v", "z", "uv"]) {
     try {
-      const bad = await RegExp.parse("a", flags)
+      const bad = RegExp.parse("a", flags)
       Console.info("accepted:" + bad.flags)
     } catch (_) {
       Console.info("rejected:" + flags)
@@ -5251,7 +5245,7 @@ import { Date, Month } from "std/time"
 
 async function main(): Promise<void, Error> {
   try {
-    const bad: Date = await Date.create(2024, Month.January, 4294967297)
+    const bad: Date = Date.create(2024, Month.January, 4294967297)
     Console.info("unexpected:" + bad.toIsoString())
   } catch (e) {
     Console.info("rejected:" + e.message)
@@ -5285,16 +5279,16 @@ async function main(): Promise<void, Error> {
     return "|" + index.toString()
   })
   Console.info(literalEmpty)
-  const regexp = await RegExp.parse("(a)(?<x>b)", "")
+  const regexp = RegExp.parse("(a)(?<x>b)", "")
   const regexpCallback: RegExp.ReplacementCallback =
     (matched: String, ...rest: (Optional<String> | Int | RegExp.Groups<String>)[]): String => {
       return "[" + matched + "]"
     }
   Console.info(abText.replace(regexp, regexpCallback))
-  const globalRegexp = await RegExp.parse("(a)(?<x>b)", "g")
+  const globalRegexp = RegExp.parse("(a)(?<x>b)", "g")
   const repeatedText: String = "ab ab"
   Console.info(repeatedText.replaceAll(globalRegexp, regexpCallback))
-  const emptyGlobal = await RegExp.parse("", "g")
+  const emptyGlobal = RegExp.parse("", "g")
   Console.info(abText.replaceAll(emptyGlobal, regexpCallback))
   Console.info((await Promise.race<Int>([11, 22])).toString())
   const p11: Promise<Int, Error> = Promise.resolve(11)
@@ -5305,24 +5299,24 @@ async function main(): Promise<void, Error> {
   Console.info((await Promise.race<Promise<Int, Error> | Int>([22, mixed11])).toString())
   const rejected: Promise<Int, Error> = Promise.reject(Error("rejected"))
   Console.info((await Promise.any<Promise<Int, Error> | Int>([rejected, 22])).toString())
-  const unicode = await RegExp.parse("k", "iu")
+  const unicode = RegExp.parse("k", "iu")
   Console.info(unicode.exec("K") == undefined ? "fold:no" : "fold:yes")
-  const legacy = await RegExp.parse("k", "i")
+  const legacy = RegExp.parse("k", "i")
   Console.info(legacy.exec("K") == undefined ? "legacy:no" : "legacy:yes")
-  const word = await RegExp.parse("\\w", "iu")
+  const word = RegExp.parse("\\w", "iu")
   Console.info(word.exec("ſ") == undefined ? "word:no" : "word:yes")
-  const duplicate = await RegExp.parse("(?<x>a)|(?<x>b)", "u")
+  const duplicate = RegExp.parse("(?<x>a)|(?<x>b)", "u")
   Console.info(duplicate.exec("a")?.groups?.get("x")?.toString() ?? "none")
   Console.info(duplicate.exec("b")?.groups?.get("x")?.toString() ?? "none")
   try {
-    await RegExp.parse("(?<x>a)(?<x>b)", "u")
+    RegExp.parse("(?<x>a)(?<x>b)", "u")
     Console.info("duplicate:accepted")
   } catch (_) {
     Console.info("duplicate:rejected")
   }
-  const sets = await RegExp.parse("[[a-z]&&[^aeiou]]", "v")
+  const sets = RegExp.parse("[[a-z]&&[^aeiou]]", "v")
   Console.info(sets.exec("b") == undefined ? "set:no" : "set:yes")
-  const subtraction = await RegExp.parse("[[a-z]--[aeiou]]", "v")
+  const subtraction = RegExp.parse("[[a-z]--[aeiou]]", "v")
   Console.info(subtraction.exec("a") == undefined ? "subtract:yes" : "subtract:no")
   try {
     const bad: Promise<Int, Error> = Promise.reject(Error("iter"))
@@ -6130,7 +6124,7 @@ async function main(): Promise<void, Error> {
   Console.info(RegExp.escape(" " + String.fromCharCode(0x0a) +
     String.fromCharCode(0xd800) + "😀"))
   const escaped = "[" + RegExp.escape("-") + "a]"
-  Console.info((await RegExp.parse(escaped, "v")).test("-").toString())
+  Console.info((RegExp.parse(escaped, "v")).test("-").toString())
 
   const global = /a/g
   global.lastIndex = 1
@@ -6247,7 +6241,7 @@ async function main(): Promise<void, Error> {
   const pieces = text.split(split, 4294967296)
   Console.info(pieces.length.toString() + ":" + split.lastIndex.toString())
 
-  const source: RegExp = await RegExp.parse("")
+  const source: RegExp = RegExp.parse("")
   Console.info(source.source + ":" + source.toString())
 }
 

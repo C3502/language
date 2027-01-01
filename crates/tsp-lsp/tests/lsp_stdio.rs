@@ -1202,7 +1202,7 @@ let ord = Ordering.Less;
         &mut server,
         uri,
         parse_position,
-        "(method) Int.parse(text: String, radix?: Int): Promise<Int, Error>",
+        "@Throws(Error) (method) Int.parse(text: String, radix?: Int): Int",
     );
 
     let length_position = find_after(source, "s.length", "length");
@@ -1599,7 +1599,7 @@ let combined = combine(1, 2);
         &mut server,
         uri,
         find_after(source, "Int.parse", "parse"),
-        "(method) Int.parse(text: String, radix?: Int): Promise<Int, Error>",
+        "@Throws(Error) (method) Int.parse(text: String, radix?: Int): Int",
     );
     assert!(
         parse_hover.contains("*@param* `text` — Integer text to parse."),
@@ -1610,8 +1610,12 @@ let combined = combine(1, 2);
         "{parse_hover}"
     );
     assert!(
+        parse_hover.contains("*@returns* — The parsed integer value."),
+        "{parse_hover}"
+    );
+    assert!(
         parse_hover.contains(
-            "*@returns* — A promise fulfilled with the parsed value, or rejected with an `Error` when the text is invalid or the value is outside the `Int` range."
+            "*@throws* — `Error` When the text is invalid or the value is outside the `Int` range."
         ),
         "{parse_hover}"
     );
@@ -1620,7 +1624,7 @@ let combined = combine(1, 2);
         "{parse_hover}"
     );
     assert!(
-        parse_hover.contains("*@example*\n\n`await Int.parse(\"101\", 2)` fulfills with `5`."),
+        parse_hover.contains("*@example*\n\n`Int.parse(\"101\", 2)` returns `5`."),
         "{parse_hover}"
     );
 }

@@ -3,11 +3,11 @@
  *
  * `Date` is an immutable instant stored as whole milliseconds since the Unix
  * epoch. Derivation returns a new `Date` instead of mutating the receiver.
- * Recoverable calendar validation failures reject with `Error`.
+ * Recoverable calendar validation failures throw `Error`.
  */
 
+import { Throws } from "std"
 import type { Error } from "std"
-import type { Promise } from "std/async"
 import type { Comparable, Equatable, Ordering } from "std/operator"
 import type { Hashable } from "std/types"
 
@@ -140,11 +140,12 @@ export class Date implements Equatable<Date>, Comparable<Date>, Hashable {
   /**
    * Parses an ISO 8601 date-time string.
    * @param text The ISO 8601 text to parse.
-   * @returns A promise fulfilled with the parsed date, or rejected with
-   * `Error` when the text is not a valid ISO 8601 date-time.
-   * @example `await Date.parse("2024-02-29T12:00:00.000Z")`
+   * @returns The parsed date.
+   * @throws `Error` When the text is not a valid ISO 8601 date-time.
+   * @example `Date.parse("2024-02-29T12:00:00.000Z")`
    */
-  static parse(text: String): Promise<Date, Error>
+  @Throws(Error)
+  static parse(text: String): Date
 
   /**
    * Creates a date from validated calendar components.
@@ -157,10 +158,11 @@ export class Date implements Equatable<Date>, Comparable<Date>, Hashable {
    * @param millisecond The millisecond within the second, defaulting to `0`.
    * @param offsetMinutes The offset from UTC in minutes, defaulting to the host
    * time zone when omitted. Positive values denote zones ahead of UTC.
-   * @returns A promise fulfilled with the created date, or rejected with
-   * `Error` when any component is outside its legal range or the calendar date
-   * does not exist.
+   * @returns The created date.
+   * @throws `Error` When any component is outside its legal range or the
+   * calendar date does not exist.
    */
+  @Throws(Error)
   static create(
     year: Int,
     month: Month,
@@ -170,7 +172,7 @@ export class Date implements Equatable<Date>, Comparable<Date>, Hashable {
     second?: Int,
     millisecond?: Int,
     offsetMinutes?: Int
-  ): Promise<Date, Error>
+  ): Date
 
   /**
    * Returns the UTC epoch timestamp of this instant.
@@ -269,59 +271,66 @@ export class Date implements Equatable<Date>, Comparable<Date>, Hashable {
    * Derives a date with a different year, validating the resulting calendar
    * date.
    * @param year The replacement year.
-   * @returns A promise fulfilled with the new date, or rejected with `Error`
-   * when the resulting date is invalid, such as February 29 in a non-leap year.
+   * @returns The new date.
+   * @throws `Error` When the resulting date is invalid, such as February 29 in a non-leap year.
    */
-  withYear(year: Int): Promise<Date, Error>
+  @Throws(Error)
+  withYear(year: Int): Date
 
   /**
    * Derives a date with a different month, validating the resulting calendar
    * date.
    * @param month The replacement month.
-   * @returns A promise fulfilled with the new date, or rejected with `Error`
-   * when the resulting day does not exist in the selected month.
+   * @returns The new date.
+   * @throws `Error` When the resulting day does not exist in the selected month.
    */
-  withMonth(month: Month): Promise<Date, Error>
+  @Throws(Error)
+  withMonth(month: Month): Date
 
   /**
    * Derives a date with a different day of the month.
    * @param day The replacement one-based day.
-   * @returns A promise fulfilled with the new date, or rejected with `Error`
-   * when the day is outside the legal range for the selected month.
+   * @returns The new date.
+   * @throws `Error` When the day is outside the legal range for the selected month.
    */
-  withDay(day: Int): Promise<Date, Error>
+  @Throws(Error)
+  withDay(day: Int): Date
 
   /**
    * Derives a date with a different hour.
    * @param hour The replacement hour from `0` through `23`.
-   * @returns A promise fulfilled with the new date, or rejected with `Error`
-   * when the hour is outside its legal range.
+   * @returns The new date.
+   * @throws `Error` When the hour is outside its legal range.
    */
-  withHour(hour: Int): Promise<Date, Error>
+  @Throws(Error)
+  withHour(hour: Int): Date
 
   /**
    * Derives a date with a different minute.
    * @param minute The replacement minute from `0` through `59`.
-   * @returns A promise fulfilled with the new date, or rejected with `Error`
-   * when the minute is outside its legal range.
+   * @returns The new date.
+   * @throws `Error` When the minute is outside its legal range.
    */
-  withMinute(minute: Int): Promise<Date, Error>
+  @Throws(Error)
+  withMinute(minute: Int): Date
 
   /**
    * Derives a date with a different second.
    * @param second The replacement second from `0` through `59`.
-   * @returns A promise fulfilled with the new date, or rejected with `Error`
-   * when the second is outside its legal range.
+   * @returns The new date.
+   * @throws `Error` When the second is outside its legal range.
    */
-  withSecond(second: Int): Promise<Date, Error>
+  @Throws(Error)
+  withSecond(second: Int): Date
 
   /**
    * Derives a date with a different millisecond.
    * @param millisecond The replacement millisecond from `0` through `999`.
-   * @returns A promise fulfilled with the new date, or rejected with `Error`
-   * when the millisecond is outside its legal range.
+   * @returns The new date.
+   * @throws `Error` When the millisecond is outside its legal range.
    */
-  withMillisecond(millisecond: Int): Promise<Date, Error>
+  @Throws(Error)
+  withMillisecond(millisecond: Int): Date
 
   /**
    * Implements `Equatable<Date>`.

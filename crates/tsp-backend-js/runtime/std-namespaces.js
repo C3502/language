@@ -1,28 +1,38 @@
 // ----- Scalar and Error namespaces -----
 
-function __tsp_parse_int(text, radix) {
-  if (typeof text !== "string") __tsp_trap("Int.parse expects a String");
+function __tsp_parse_int(text, radix, label = "Int.parse") {
+  if (typeof text !== "string") throw new Error(`${label} expects a String`);
   let source = text.trim();
-  if (source.length === 0) throw new Error("Int.parse: empty string");
+  if (source.length === 0) throw new Error(`${label}: empty string`);
   let negative = false;
   if (source[0] === "+" || source[0] === "-") {
     negative = source[0] === "-";
     source = source.slice(1);
   }
-  if (source.length === 0) throw new Error("Int.parse: missing digits");
+  if (source.length === 0) throw new Error(`${label}: missing digits`);
   const base = BigInt(radix);
   let value = 0n;
   for (const character of source) {
     const digit = parseInt(character, 36);
     if (Number.isNaN(digit) || digit >= radix) {
-      throw new Error(`Int.parse: invalid digit "${character}"`);
+      throw new Error(`${label}: invalid digit "${character}"`);
     }
     value = value * base + BigInt(digit);
-    if (value > __TSP_I64_MAX + 1n) throw new Error("Int.parse: value out of range");
+    if (value > __TSP_I64_MAX + 1n) throw new Error(`${label}: value out of range`);
   }
   if (negative) value = -value;
   if (value < __TSP_I64_MIN || value > __TSP_I64_MAX) {
-    throw new Error("Int.parse: value out of range");
+    throw new Error(`${label}: value out of range`);
+  }
+  return value;
+}
+
+function __tsp_parse_int_bounded(text, radix, label, minimum, maximum) {
+  const base = __tsp_int_count(radix, "radix");
+  if (base < 2 || base > 36) __tsp_trap(`radix ${base} is out of range 2..36`);
+  const value = __tsp_parse_int(text, base, label);
+  if (value < minimum || value > maximum) {
+    throw new Error(`${label}: value out of range`);
   }
   return value;
 }
@@ -37,13 +47,48 @@ const __tsp_int_namespace = {
   parse(text, radix = 10n) {
     const base = __tsp_int_count(radix, "radix");
     if (base < 2 || base > 36) __tsp_trap(`radix ${base} is out of range 2..36`);
-    return new Promise((resolve, reject) => {
-      try {
-        resolve(__tsp_parse_int(text, base));
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
+    return __tsp_parse_int(text, base);
+  },
+  Int8: {
+    parse(text, radix = 10n) {
+      return __tsp_parse_int_bounded(text, radix, "Int.Int8.parse", -128n, 127n);
+    },
+  },
+  Int16: {
+    parse(text, radix = 10n) {
+      return __tsp_parse_int_bounded(text, radix, "Int.Int16.parse", -32768n, 32767n);
+    },
+  },
+  Int32: {
+    parse(text, radix = 10n) {
+      return __tsp_parse_int_bounded(
+        text,
+        radix,
+        "Int.Int32.parse",
+        -2147483648n,
+        2147483647n,
+      );
+    },
+  },
+  UInt8: {
+    parse(text, radix = 10n) {
+      return __tsp_parse_int_bounded(text, radix, "Int.UInt8.parse", 0n, 255n);
+    },
+  },
+  UInt16: {
+    parse(text, radix = 10n) {
+      return __tsp_parse_int_bounded(text, radix, "Int.UInt16.parse", 0n, 65535n);
+    },
+  },
+  UInt32: {
+    parse(text, radix = 10n) {
+      return __tsp_parse_int_bounded(text, radix, "Int.UInt32.parse", 0n, 4294967295n);
+    },
+  },
+  UInt64: {
+    parse(text, radix = 10n) {
+      return __tsp_parse_int_bounded(text, radix, "Int.UInt64.parse", 0n, __TSP_I64_MAX);
+    },
   },
 };
 
@@ -70,21 +115,24 @@ const __tsp_float_namespace = {
     return -Infinity;
   },
   parse(text) {
-    if (typeof text !== "string") __tsp_trap("Float.parse expects a String");
-    return new Promise((resolve, reject) => {
-      const trimmed = text.trim();
-      if (trimmed.length === 0) {
-        reject(new Error("Float.parse: empty string"));
-        return;
-      }
-      if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(trimmed)) {
-        reject(new Error(`Float.parse: invalid float "${text}"`));
-        return;
-      }
-      resolve(Number(trimmed));
-    });
+    return __tsp_parse_float(text, "Float.parse");
+  },
+  Float32: {
+    parse(text) {
+      return __tsp_parse_float(text, "Float.Float32.parse");
+    },
   },
 };
+
+function __tsp_parse_float(text, label = "Float.parse") {
+  if (typeof text !== "string") throw new Error(`${label} expects a String`);
+  const trimmed = text.trim();
+  if (trimmed.length === 0) throw new Error(`${label}: empty string`);
+  if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(trimmed)) {
+    throw new Error(`${label}: invalid float "${text}"`);
+  }
+  return Number(trimmed);
+}
 
 function __tsp_error_constructor(message, cause) {
   const error = new globalThis.Error(message === undefined ? "" : __tsp_str(message));

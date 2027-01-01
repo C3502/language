@@ -36,11 +36,7 @@ fn string_utf16_and_callbacks() {
 fn primitive_math_and_formatting() {
     reset_runtime_for_tests();
     assert_eq!(
-        super::async_rt::await_value(stdlib::primitive_builtin(
-            "Int.parse",
-            &[s("ff"), VmValue::int(16)],
-        ))
-        .as_int(),
+        stdlib::primitive_builtin("Int.parse", &[s("ff"), VmValue::int(16)]).as_int(),
         Some(255)
     );
     assert_eq!(
@@ -77,9 +73,31 @@ fn primitive_math_and_formatting() {
 }
 
 #[test]
+fn synchronous_parsing_errors_are_raised() {
+    reset_runtime_for_tests();
+    let value = stdlib::primitive_builtin("Int.parse", &[s("nope")]);
+    assert!(value.is_undefined());
+    assert!(super::error::error_pending());
+    let error = super::error::try_take().value;
+    assert_eq!(
+        primitive::as_string_bytes(object::member_get(error, "message")),
+        Some(b"invalid Int text".to_vec())
+    );
+
+    let decoded = stdlib::encoding_builtin("Base64.decode", &[s("@@")]);
+    assert!(decoded.is_undefined());
+    assert!(super::error::error_pending());
+    let error = super::error::try_take().value;
+    assert_eq!(
+        primitive::as_string_bytes(object::member_get(error, "message")),
+        Some(b"Base64.decode: invalid base64 text".to_vec())
+    );
+}
+
+#[test]
 fn date_and_encoding() {
     reset_runtime_for_tests();
-    let date = super::async_rt::await_value(stdlib::date_builtin(
+    let date = stdlib::date_builtin(
         "Date.create",
         &[
             VmValue::int(2024),
@@ -91,7 +109,7 @@ fn date_and_encoding() {
             VmValue::int(0),
             VmValue::int(0),
         ],
-    ));
+    );
     assert_eq!(
         primitive::as_string_bytes(stdlib::date_call_method(date, "toIsoString", &[])),
         Some(b"2024-02-29T00:00:00.000Z".to_vec())
@@ -108,10 +126,7 @@ fn date_and_encoding() {
     );
     let bytes = stdlib::encoding_builtin("TextEncoding.encode", &[s("hi")]);
     assert_eq!(
-        primitive::as_string_bytes(super::async_rt::await_value(stdlib::encoding_builtin(
-            "TextEncoding.decode",
-            &[bytes],
-        ))),
+        primitive::as_string_bytes(stdlib::encoding_builtin("TextEncoding.decode", &[bytes])),
         Some(b"hi".to_vec())
     );
 }

@@ -164,22 +164,18 @@ class __TspDate {
     return new __TspDate(this._milliseconds + Number(__tsp_i64(milliseconds)), this._utc);
   }
   _derive(year, monthIndex, day, hour, minute, second, millisecond) {
-    return new Promise((resolve, reject) => {
-      const millis = __tsp_date_from_parts(year, monthIndex, day, hour, minute, second, millisecond, undefined);
-      if (millis === null) reject(new Error("Date: invalid calendar date"));
-      else resolve(new __TspDate(millis, this._utc));
-    });
+    const millis = __tsp_date_from_parts(year, monthIndex, day, hour, minute, second, millisecond, undefined);
+    if (millis === null) throw new Error("Date: invalid calendar date");
+    return new __TspDate(millis, this._utc);
   }
   _deriveLocal(replacer) {
-    return new Promise((resolve, reject) => {
-      const [year, monthIndex, day, , hour, minute, second, millisecond] = this._components();
-      const next = replacer(year, monthIndex, day, hour, minute, second, millisecond);
-      const millis = __tsp_date_from_parts(
-        next[0], next[1], next[2], next[3], next[4], next[5], next[6], this._utc ? 0 : undefined
-      );
-      if (millis === null) reject(new Error("Date: invalid calendar date"));
-      else resolve(new __TspDate(millis, this._utc));
-    });
+    const [year, monthIndex, day, , hour, minute, second, millisecond] = this._components();
+    const next = replacer(year, monthIndex, day, hour, minute, second, millisecond);
+    const millis = __tsp_date_from_parts(
+      next[0], next[1], next[2], next[3], next[4], next[5], next[6], this._utc ? 0 : undefined
+    );
+    if (millis === null) throw new Error("Date: invalid calendar date");
+    return new __TspDate(millis, this._utc);
   }
   withYear(year) {
     const value = Number(__tsp_i64(year));
@@ -239,34 +235,29 @@ const __tsp_date_namespace = {
     return new __TspDate(Number(__tsp_i64(milliseconds)));
   },
   parse(text) {
-    return new Promise((resolve, reject) => {
-      const source = String(text);
-      const value = __tsp_parse_iso(source);
-      if (
-        value === null ||
-        !Number.isFinite(value) ||
-        Math.abs(value) > 8640000000000000
-      ) {
-        reject(new Error(`Date.parse: invalid date "${source}"`));
-      } else {
-        resolve(new __TspDate(value));
-      }
-    });
+    const source = String(text);
+    const value = __tsp_parse_iso(source);
+    if (
+      value === null ||
+      !Number.isFinite(value) ||
+      Math.abs(value) > 8640000000000000
+    ) {
+      throw new Error(`Date.parse: invalid date "${source}"`);
+    }
+    return new __TspDate(value);
   },
   create(year, month, day, hour, minute, second, millisecond, offsetMinutes) {
-    return new Promise((resolve, reject) => {
-      const y = Number(__tsp_i64(year));
-      const mo = __tsp_month_index(month, "month");
-      const d = Number(__tsp_i64(day));
-      const h = hour === undefined ? 0 : Number(__tsp_i64(hour));
-      const mi = minute === undefined ? 0 : Number(__tsp_i64(minute));
-      const s = second === undefined ? 0 : Number(__tsp_i64(second));
-      const ms = millisecond === undefined ? 0 : Number(__tsp_i64(millisecond));
-      const offset = offsetMinutes === undefined ? undefined : Number(__tsp_i64(offsetMinutes));
-      const millis = __tsp_date_from_parts(y, mo, d, h, mi, s, ms, offset);
-      if (millis === null) reject(new Error("Date.create: invalid calendar date"));
-      else resolve(new __TspDate(millis));
-    });
+    const y = Number(__tsp_i64(year));
+    const mo = __tsp_month_index(month, "month");
+    const d = Number(__tsp_i64(day));
+    const h = hour === undefined ? 0 : Number(__tsp_i64(hour));
+    const mi = minute === undefined ? 0 : Number(__tsp_i64(minute));
+    const s = second === undefined ? 0 : Number(__tsp_i64(second));
+    const ms = millisecond === undefined ? 0 : Number(__tsp_i64(millisecond));
+    const offset = offsetMinutes === undefined ? undefined : Number(__tsp_i64(offsetMinutes));
+    const millis = __tsp_date_from_parts(y, mo, d, h, mi, s, ms, offset);
+    if (millis === null) throw new Error("Date.create: invalid calendar date");
+    return new __TspDate(millis);
   },
 };
 

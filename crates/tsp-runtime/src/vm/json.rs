@@ -354,18 +354,10 @@ pub fn json_value_construct(variant: &str, args: &[VmValue]) -> VmValue {
 
 pub fn call_json_builtin(name: &str, args: &[VmValue]) -> VmValue {
     if name == "Json.parse" {
-        let value = json_parse(args);
-        if super::error::error_pending() {
-            return super::async_rt::promise_rejected(super::error::try_take().value);
-        }
-        return super::async_rt::promise_resolved(value);
+        return json_parse(args);
     }
     if name == "Json.stringify" {
-        let value = json_stringify(args);
-        if super::error::error_pending() {
-            return super::async_rt::promise_rejected(super::error::try_take().value);
-        }
-        return super::async_rt::promise_resolved(value);
+        return json_stringify(args);
     }
     if let Some(variant) = name.strip_prefix("JsonValue.") {
         return json_value_construct(variant, args);

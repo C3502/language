@@ -6,13 +6,11 @@ function __tsp_regexp_constructor(pattern, flags) {
   }
 }
 __tsp_regexp_constructor.parse = function parse(pattern, flags) {
-  return new Promise((resolve, reject) => {
-    try {
-      resolve(new RegExp(String(pattern), flags === undefined ? "" : String(flags)));
-    } catch (error) {
-      reject(new Error(`RegExp.parse failed: ${error.message}`));
-    }
-  });
+  try {
+    return new RegExp(String(pattern), flags === undefined ? "" : String(flags));
+  } catch (error) {
+    throw new Error(`RegExp.parse failed: ${error.message}`);
+  }
 };
 __tsp_regexp_constructor.escape = function escape(text) {
   // TC39 RegExp.escape, evaluated over UTF-16 code units.  Do not delegate

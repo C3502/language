@@ -172,17 +172,6 @@ impl TypeChecker<'_> {
                             annotation.span,
                         );
                     }
-                    if let Some(binding) =
-                        declared.filter(|ty| !matches!(*ty, TypeId::UNKNOWN | TypeId::ERROR))
-                    {
-                        if let Some(keys) =
-                            self.capability_provide_keys(annotation, binding, "Provide")
-                        {
-                            self.result
-                                .capability_annotations
-                                .insert(annotation.span, CapabilityAnnotation::Provide { keys });
-                        }
-                    }
                 }
             }
         }
@@ -201,6 +190,49 @@ impl TypeChecker<'_> {
             }
         }
         injected
+    }
+
+    /// Resolves `@Provide` capability keys after the binding's initializer has
+    /// been checked so inferred bindings (without an explicit `: Type`) work.
+    pub(crate) fn finalize_provide_annotations(
+        &mut self,
+        variable: &VariableStmt,
+        declared: Option<TypeId>,
+        annotations: &[Annotation],
+    ) {
+        let inferred = match &variable.pattern {
+            BindingPattern::Ident { name, .. } => self
+                .analysis
+                .span_refs
+                .get(&name.span)
+                .copied()
+                .and_then(|symbol| self.result.binding_types.get(&symbol).copied()),
+            _ => None,
+        };
+        let Some(binding) = declared
+            .or(inferred)
+            .filter(|ty| !matches!(*ty, TypeId::UNKNOWN | TypeId::ERROR))
+        else {
+            return;
+        };
+        let mut seen = false;
+        for annotation in annotations {
+            if !matches!(
+                self.capability_macro(annotation),
+                Some(CapabilityMacro::Provide)
+            ) {
+                continue;
+            }
+            if seen {
+                continue;
+            }
+            seen = true;
+            if let Some(keys) = self.capability_provide_keys(annotation, binding, "Provide") {
+                self.result
+                    .capability_annotations
+                    .insert(annotation.span, CapabilityAnnotation::Provide { keys });
+            }
+        }
     }
 
     pub(crate) fn class_field_capability_macro(
