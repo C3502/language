@@ -359,6 +359,56 @@ impl SemanticModel {
         lines
     }
 
+    /// Parameter indices forwarded through a callable type's `@Inject(fn)`
+    /// contract. `overload` selects one overload of an overload set.
+    pub fn callable_inject_param_indices(&self, ty: TypeId, overload: Option<usize>) -> Vec<usize> {
+        crate::effects::callable_inject_params_in(&self.world.arena, ty, overload)
+    }
+
+    /// Parameter indices forwarded through a callable type's `@Throws(fn)`
+    /// contract. `overload` selects one overload of an overload set.
+    pub fn callable_throws_param_indices(&self, ty: TypeId, overload: Option<usize>) -> Vec<usize> {
+        crate::effects::callable_throws_params_in(&self.world.arena, ty, overload)
+    }
+
+    /// Authored parameter names for the supplied `@Inject(fn)` indices.
+    /// Callable type metadata stores indices so downstream surfaces use the
+    /// declaration's spelling rather than a canonicalized type parameter name.
+    pub fn inject_param_names(
+        params: &[tsp_syntax::ast::Parameter],
+        indices: &[usize],
+    ) -> Vec<String> {
+        indices
+            .iter()
+            .filter_map(|index| params.get(*index))
+            .filter_map(|param| match &param.pattern {
+                tsp_syntax::ast::BindingPattern::Ident { name, .. } => Some(name.name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Canonical display lines for a callable's `@Inject(...)` surface,
+    /// including authored callback parameter names and concrete requirements.
+    pub fn callable_inject_annotation_lines(
+        &self,
+        params: &[tsp_syntax::ast::Parameter],
+        ty: Option<TypeId>,
+        overload: Option<usize>,
+        keys: &[CapabilityKey],
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        let indices = ty
+            .map(|ty| self.callable_inject_param_indices(ty, overload))
+            .unwrap_or_default();
+        let names = Self::inject_param_names(params, &indices);
+        if !names.is_empty() {
+            lines.push(format!("@Inject({})", names.join(", ")));
+        }
+        lines.extend(self.inject_annotation_lines(keys));
+        lines
+    }
+
     /// Name analysis output (references, scopes, module scopes).
     pub fn analysis(&self) -> &NameAnalysis {
         &self.analysis

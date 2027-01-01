@@ -7145,6 +7145,83 @@ main()
 }
 
 #[test]
+fn inject_throws_higher_order_retry_parity() {
+    let source = r#"
+import { Inject, Provide, Throws, Error } from "std"
+import { Console } from "std/process"
+
+interface Clock { now(): Int }
+class TickingClock implements Clock {
+  private tick: Int = 0
+  now(): Int {
+    this.tick = this.tick + 1
+    return this.tick
+  }
+}
+class ParseError extends Error {
+  constructor(message: String) {
+    super(message)
+  }
+}
+
+@Provide const clock: Clock = new TickingClock()
+
+@Throws(fn)
+@Inject(fn)
+function retry<T>(times: Int, fn: () => T): T {
+  if (times <= 0) {
+    return fn()
+  }
+  try {
+    return fn()
+  } catch (error) {
+    return fn()
+  }
+}
+
+@Throws(ParseError)
+@Inject(Clock)
+function parseAfterFirstTick(): Int {
+  @Inject const clock: Clock
+  const tick = clock.now()
+  if (tick == 1) {
+    throw new ParseError("first")
+  }
+  return tick * 10
+}
+
+@Throws(ParseError)
+@Inject(Clock)
+function alwaysFail(): Int {
+  @Inject const clock: Clock
+  clock.now()
+  throw new ParseError("always")
+}
+
+function main(): void {
+  try {
+    Console.info("retry=" + retry(1, parseAfterFirstTick).toString())
+  } catch (error) {
+    Console.info("unexpected=" + error.message)
+  }
+  try {
+    retry(1, alwaysFail)
+  } catch (error) {
+    if (error instanceof ParseError) {
+      Console.info("caught=" + error.message)
+    } else {
+      Console.info("caught=other")
+    }
+  }
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "inject-throws-higher-order-retry");
+    assert_eq!(stdout, "retry=20\ncaught=always\n");
+}
+
+#[test]
 fn error_subclass_super_and_instanceof_parity() {
     let source = r#"
 import { Console } from "std/process"

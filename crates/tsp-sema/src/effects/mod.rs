@@ -16,7 +16,7 @@ mod walk_stmt;
 mod walk_support;
 mod walk_symbols;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use tsp_diagnostics::{DiagnosticBag, Span};
 use tsp_syntax::ast::NodeId;
@@ -201,6 +201,11 @@ pub(crate) struct Analyzer<'a> {
     /// Lexical block depth at which a local binding was declared. Used to
     /// decide whether an assignment writes to an outer variable.
     pub(crate) decl_depths: HashMap<SymbolId, usize>,
+    /// Parameter symbols whose callback effects are forwarded to the caller
+    /// through the enclosing declaration's `@Inject(fn)` contract. Invoking or
+    /// forwarding one of these parameters must not add the callback's concrete
+    /// capability requirements to the enclosing body.
+    pub(crate) inject_param_symbols: HashMap<EffectNode, HashSet<SymbolId>>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -228,6 +233,7 @@ impl<'a> Analyzer<'a> {
             class_initializers: HashMap::new(),
             scoped: escape::ScopedTracker::default(),
             decl_depths: HashMap::new(),
+            inject_param_symbols: HashMap::new(),
         }
     }
 
@@ -466,6 +472,80 @@ pub(crate) fn callable_injects_in(
             // callers that need them use the constructor-specific path.
             let _ = symbol;
             Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Parameter indices whose callback capabilities are forwarded by a callable
+/// type. Overload sets are optionally projected to one selected overload.
+pub(crate) fn callable_inject_params_in(
+    arena: &TypeArena,
+    ty: TypeId,
+    overload: Option<usize>,
+) -> Vec<usize> {
+    match arena.get(ty) {
+        Type::Callable(callable) => callable.inject_params.clone(),
+        Type::OverloadSet(signatures) => {
+            if let Some(index) = overload {
+                signatures
+                    .get(index)
+                    .map_or_else(Vec::new, |ty| callable_inject_params_in(arena, *ty, None))
+            } else {
+                let mut params = Vec::new();
+                for signature in signatures {
+                    params.extend(callable_inject_params_in(arena, *signature, None));
+                }
+                params.sort_unstable();
+                params.dedup();
+                params
+            }
+        }
+        Type::Union(items) | Type::Intersection(items) => {
+            let mut params = Vec::new();
+            for item in items {
+                params.extend(callable_inject_params_in(arena, *item, overload));
+            }
+            params.sort_unstable();
+            params.dedup();
+            params
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Parameter indices whose callback throws are forwarded by a callable type.
+/// Overload sets are optionally projected to one selected overload.
+pub(crate) fn callable_throws_params_in(
+    arena: &TypeArena,
+    ty: TypeId,
+    overload: Option<usize>,
+) -> Vec<usize> {
+    match arena.get(ty) {
+        Type::Callable(callable) => callable.throws_params.clone(),
+        Type::OverloadSet(signatures) => {
+            if let Some(index) = overload {
+                signatures
+                    .get(index)
+                    .map_or_else(Vec::new, |ty| callable_throws_params_in(arena, *ty, None))
+            } else {
+                let mut params = Vec::new();
+                for signature in signatures {
+                    params.extend(callable_throws_params_in(arena, *signature, None));
+                }
+                params.sort_unstable();
+                params.dedup();
+                params
+            }
+        }
+        Type::Union(items) | Type::Intersection(items) => {
+            let mut params = Vec::new();
+            for item in items {
+                params.extend(callable_throws_params_in(arena, *item, overload));
+            }
+            params.sort_unstable();
+            params.dedup();
+            params
         }
         _ => Vec::new(),
     }

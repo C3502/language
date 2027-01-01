@@ -8,6 +8,7 @@ use crate::symbol::SymbolId;
 use crate::ty::arena::{CallableType, Type, TypeId};
 use crate::ty::lower::TypeEnv;
 
+use super::generics::callable_params_from_specs;
 use super::{
     CallKind, CalleeLookup, Candidate, ConstructorArgs, MethodDecl, ParamSpec, ReturnTemplate,
 };
@@ -172,6 +173,8 @@ impl<'a> TypeChecker<'a> {
             params,
             return_type,
             throws: callable.throws,
+            throws_params: callable.throws_params,
+            inject_params: callable.inject_params,
             return_template: None,
             is_constructor: callable.is_constructor,
             is_async: callable.is_async,
@@ -217,7 +220,23 @@ impl<'a> TypeChecker<'a> {
                 return_type
             };
             let generics = self.lower_generics(&function.type_params, &env);
-            let throws = self.annotation_throws(&function.annotations, &env, function.is_async);
+            let callable_params = callable_params_from_specs(&function.params, &params);
+            let (throws, throws_params) = self.annotation_throws_and_params(
+                &function.annotations,
+                &env,
+                function.is_async,
+                &callable_params,
+            );
+            let (_, mut inject_params) =
+                self.annotation_injects_and_params(&function.annotations, &env, &callable_params);
+            if let Some(previous) = self.world.value_types.get(&symbol).copied() {
+                let inferred = crate::effects::callable_inject_params_in(
+                    &self.world.arena,
+                    previous,
+                    Some(overload_index),
+                );
+                crate::ty::arena::merge_param_indices(&mut inject_params, inferred);
+            }
             candidates.push(Candidate {
                 kind: CallKind::Function {
                     symbol,
@@ -226,6 +245,8 @@ impl<'a> TypeChecker<'a> {
                 params,
                 return_type,
                 throws,
+                throws_params,
+                inject_params,
                 return_template: None,
                 is_constructor: false,
                 is_async: function.is_async,
@@ -271,6 +292,8 @@ impl<'a> TypeChecker<'a> {
             params,
             return_type,
             throws: TypeId::NEVER,
+            throws_params: Vec::new(),
+            inject_params: Vec::new(),
             return_template: None,
             is_constructor: false,
             is_async: declaration.is_async,
@@ -355,8 +378,29 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             let generics = self.lower_generics(&declaration.type_params, &env);
-            let throws =
-                self.annotation_throws(&declaration.annotations, &env, declaration.is_async);
+            let callable_params = callable_params_from_specs(&declaration.params, &params);
+            let (throws, throws_params) = self.annotation_throws_and_params(
+                &declaration.annotations,
+                &env,
+                declaration.is_async,
+                &callable_params,
+            );
+            let (_, mut inject_params) = self.annotation_injects_and_params(
+                &declaration.annotations,
+                &env,
+                &callable_params,
+            );
+            if let Some(previous) = self
+                .world
+                .registry
+                .member(decl_owner, name)
+                .and_then(|member| member.overloads.get(overload_index))
+                .map(|signature| signature.ty)
+            {
+                let inferred =
+                    crate::effects::callable_inject_params_in(&self.world.arena, previous, None);
+                crate::ty::arena::merge_param_indices(&mut inject_params, inferred);
+            }
             let return_template = if declaration.is_generator || declaration.return_type.is_none() {
                 None
             } else {
@@ -373,6 +417,8 @@ impl<'a> TypeChecker<'a> {
                 params,
                 return_type,
                 throws,
+                throws_params,
+                inject_params,
                 return_template,
                 is_constructor: false,
                 is_async: declaration.is_async,

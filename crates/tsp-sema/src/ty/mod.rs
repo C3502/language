@@ -148,16 +148,6 @@ impl TypeWorld {
         TypeLowerer::new(analysis, self).lower_type_blocks();
     }
 
-    pub(crate) fn lower_throws(
-        &mut self,
-        analysis: &NameAnalysis,
-        annotations: &[tsp_syntax::ast::Annotation],
-        env: &TypeEnv,
-        is_async: bool,
-    ) -> TypeId {
-        TypeLowerer::new(analysis, self).throws_from_annotations(annotations, env, is_async)
-    }
-
     /// Lowers the value type of a symbol that was not visited by the body
     /// checker, such as a declaration-file namespace member.
     pub(crate) fn lower_symbol_value_type(

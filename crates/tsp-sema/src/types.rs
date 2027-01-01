@@ -9,9 +9,9 @@ use std::collections::HashSet;
 
 use tsp_diagnostics::{Diagnostic, Span};
 use tsp_syntax::ast::{
-    Annotation, AnnotationArg, Expr, ExprKind, Ident, NodeId, QualifiedName, TypeKind, TypeMatch,
-    TypeMatchArmBody, TypeMatchBlock, TypeMatchBlockItem, TypeMatchPattern, TypeNode, TypeQuery,
-    TypeReference,
+    Annotation, AnnotationArg, BindingPattern, Expr, ExprKind, Ident, NodeId, Parameter,
+    QualifiedName, TypeKind, TypeMatch, TypeMatchArmBody, TypeMatchBlock, TypeMatchBlockItem,
+    TypeMatchPattern, TypeNode, TypeQuery, TypeReference,
 };
 
 use crate::bindings::declare_type_alias;
@@ -25,6 +25,86 @@ impl Resolver<'_> {
 
     /// Resolves annotation names and their argument expressions.
     pub(crate) fn resolve_annotations(&mut self, annotations: &[Annotation], scope: ScopeId) {
+        self.resolve_annotations_for_params(annotations, scope, &[]);
+    }
+
+    /// Resolves annotations on a callable whose `@Throws(...)` / `@Inject(...)`
+    /// arguments may name one of its callable parameters instead of a type.
+    pub(crate) fn resolve_callable_annotations(
+        &mut self,
+        annotations: &[Annotation],
+        scope: ScopeId,
+        params: &[Parameter],
+    ) {
+        let names: Vec<&str> = params
+            .iter()
+            .filter_map(|param| match &param.pattern {
+                BindingPattern::Ident { name, .. } if !name.name.is_empty() => {
+                    Some(name.name.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        for annotation in annotations {
+            let mut annotation_symbol = None;
+            match self.lookup_qualified_segments(scope, &annotation.name, false) {
+                Some(segments) => {
+                    self.record_qualified_refs(&annotation.name, &segments);
+                    annotation_symbol = segments.last().map(|&(_, symbol)| symbol);
+                }
+                None => {
+                    let display = display_qualified(&annotation.name);
+                    self.diagnostics.push(
+                        Diagnostic::error(format!("cannot find annotation `{display}`"))
+                            .with_code("E2008")
+                            .with_primary(annotation.name.span, "annotation not found"),
+                    );
+                }
+            }
+            let type_arguments = annotation_symbol
+                .map(|symbol| self.is_type_annotation_macro(symbol))
+                .unwrap_or(false);
+            if let Some(arguments) = &annotation.arguments {
+                for argument in arguments {
+                    match argument {
+                        AnnotationArg::Type(ty) => {
+                            if type_arguments
+                                && !names.is_empty()
+                                && type_node_is_param_reference(ty, &names)
+                            {
+                                continue;
+                            }
+                            self.resolve_type(ty, scope);
+                        }
+                        AnnotationArg::Expr(expr) | AnnotationArg::Spread(expr) => {
+                            if type_arguments {
+                                if let Some(reference) = expr_as_type_reference(expr) {
+                                    if names.contains(&reference.name.parts[0].name.as_str())
+                                        && reference.name.parts.len() == 1
+                                        && reference.type_args.is_empty()
+                                    {
+                                        continue;
+                                    }
+                                    self.resolve_type_reference(&reference, scope, Some(expr.id));
+                                } else {
+                                    self.resolve_expr(expr, scope);
+                                }
+                            } else {
+                                self.resolve_expr(expr, scope);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn resolve_annotations_for_params(
+        &mut self,
+        annotations: &[Annotation],
+        scope: ScopeId,
+        _params: &[Parameter],
+    ) {
         for annotation in annotations {
             let mut annotation_symbol = None;
             match self.lookup_qualified_segments(scope, &annotation.name, false) {
@@ -128,7 +208,11 @@ impl Resolver<'_> {
             TypeKind::Match(type_match) => self.resolve_type_match(type_match, scope),
             TypeKind::Function(function) => {
                 let param_scope = self.resolve_type_params(&function.type_params, scope);
-                self.resolve_annotations(&function.annotations, param_scope);
+                self.resolve_callable_annotations(
+                    &function.annotations,
+                    param_scope,
+                    &function.params,
+                );
                 for parameter in &function.params {
                     self.resolve_annotations(&parameter.annotations, param_scope);
                     if let Some(ty) = &parameter.ty {
@@ -450,4 +534,16 @@ pub(crate) fn expr_as_type_reference(expr: &Expr) -> Option<TypeReference> {
         type_args: Vec::new(),
         span,
     })
+}
+
+fn type_node_is_param_reference(ty: &TypeNode, names: &[&str]) -> bool {
+    match &ty.kind {
+        TypeKind::Paren(inner) => type_node_is_param_reference(inner, names),
+        TypeKind::Reference(reference) => {
+            reference.name.parts.len() == 1
+                && reference.type_args.is_empty()
+                && names.contains(&reference.name.parts[0].name.as_str())
+        }
+        _ => false,
+    }
 }

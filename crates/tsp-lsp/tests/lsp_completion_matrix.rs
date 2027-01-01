@@ -834,6 +834,44 @@ service.‸",
 }
 
 #[test]
+fn method_completion_details_include_callback_effect_parameter_contracts() {
+    let items = complete_at(
+        "import { Throws, Inject } from \"std\"\n\
+class Service {\n\
+  @Throws(callback) runCallback(callback: () => Int): Int { return callback() }\n\
+  withCallback(callback: () => Int): Int { return callback() }\n\
+  @Throws(callback) @Inject(callback) both(callback: () => Int): Int { return callback() }\n\
+}\n\
+const service = Service();\n\
+service.‸",
+    );
+    let detail = |label: &str| {
+        items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label} in {items:?}"))["detail"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        detail("runCallback"),
+        "@Throws(callback)\n@Inject(callback)\nrunCallback(callback: () => Int): Int",
+        "completion must preserve @Throws(callback) and synthesize @Inject(callback)"
+    );
+    assert_eq!(
+        detail("withCallback"),
+        "@Inject(callback)\nwithCallback(callback: () => Int): Int",
+        "completion must synthesize the inferred callback inject contract"
+    );
+    assert_eq!(
+        detail("both"),
+        "@Throws(callback)\n@Inject(callback)\nboth(callback: () => Int): Int",
+        "completion must deduplicate an explicit callback inject contract"
+    );
+}
+
+#[test]
 fn merged_class_namespace_members_complete_with_signatures_kinds_and_jsdoc() {
     let items = complete_at("export function main(): void {\n  Int.‸\n}");
     let item = |label: &str| {

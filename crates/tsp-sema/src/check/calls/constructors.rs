@@ -27,9 +27,12 @@ pub(super) struct ConstructorDecl {
     access: AccessModifier,
     annotations: Vec<tsp_syntax::ast::Annotation>,
     lowered_throws: TypeId,
+    lowered_throws_params: Vec<usize>,
+    lowered_inject_params: Vec<usize>,
     params: ConstructorParams,
 }
 
+use super::generics::callable_params_from_specs;
 use super::{CallKind, CalleeLookup, Candidate, ConstructorArgs, GenericSpec, ParamSpec};
 
 impl<'a> TypeChecker<'a> {
@@ -116,7 +119,7 @@ impl<'a> TypeChecker<'a> {
         let mut candidates = Vec::with_capacity(accessible.len());
         for (overload_index, declaration) in accessible {
             let mut candidate_generics = generics.clone();
-            let (params, throws) = match &declaration.params {
+            let (params, throws, throws_params, mut inject_params) = match &declaration.params {
                 ConstructorParams::Ast {
                     type_params,
                     params,
@@ -127,9 +130,20 @@ impl<'a> TypeChecker<'a> {
                     if !type_params.is_empty() {
                         candidate_generics.extend(self.lower_generics(type_params, &ctor_env));
                     }
-                    let params = self.parameter_specs(params, &ctor_env, Some(instance));
-                    let throws = self.annotation_throws(&declaration.annotations, &ctor_env, false);
-                    (params, throws)
+                    let specs = self.parameter_specs(params, &ctor_env, Some(instance));
+                    let callable_params = callable_params_from_specs(params, &specs);
+                    let (throws, throws_params) = self.annotation_throws_and_params(
+                        &declaration.annotations,
+                        &ctor_env,
+                        false,
+                        &callable_params,
+                    );
+                    let (_, inject_params) = self.annotation_injects_and_params(
+                        &declaration.annotations,
+                        &ctor_env,
+                        &callable_params,
+                    );
+                    (specs, throws, throws_params, inject_params)
                 }
                 ConstructorParams::Lowered {
                     type_params,
@@ -157,9 +171,20 @@ impl<'a> TypeChecker<'a> {
                         });
                     }
                     let throws = self.substitute_type(declaration.lowered_throws, &class_subst);
-                    (specs, throws)
+                    (
+                        specs,
+                        throws,
+                        declaration.lowered_throws_params.clone(),
+                        declaration.lowered_inject_params.clone(),
+                    )
                 }
             };
+            if let Some(constructor) = info.constructors.get(overload_index) {
+                crate::ty::arena::merge_param_indices(
+                    &mut inject_params,
+                    constructor.inject_params.iter().copied(),
+                );
+            }
             candidates.push(Candidate {
                 kind: CallKind::Constructor {
                     class_symbol: symbol,
@@ -168,6 +193,8 @@ impl<'a> TypeChecker<'a> {
                 params,
                 return_type,
                 throws,
+                throws_params,
+                inject_params,
                 return_template: None,
                 is_constructor: true,
                 is_async: false,
@@ -263,6 +290,8 @@ impl<'a> TypeChecker<'a> {
                         access: access.unwrap_or(AccessModifier::Public),
                         annotations: annotations.clone(),
                         lowered_throws: TypeId::NEVER,
+                        lowered_throws_params: Vec::new(),
+                        lowered_inject_params: Vec::new(),
                         params: ConstructorParams::Ast {
                             type_params: type_params.clone(),
                             params: params.clone(),
@@ -279,6 +308,8 @@ impl<'a> TypeChecker<'a> {
                 access: AccessModifier::Public,
                 annotations: Vec::new(),
                 lowered_throws: TypeId::NEVER,
+                lowered_throws_params: Vec::new(),
+                lowered_inject_params: Vec::new(),
                 params: ConstructorParams::Lowered {
                     type_params: Vec::new(),
                     params: Vec::new(),
@@ -296,6 +327,8 @@ impl<'a> TypeChecker<'a> {
                     .unwrap_or(AccessModifier::Public),
                 annotations: Vec::new(),
                 lowered_throws: signature.throws,
+                lowered_throws_params: signature.throws_params.clone(),
+                lowered_inject_params: signature.inject_params.clone(),
                 params: ConstructorParams::Lowered {
                     type_params: signature.type_params.clone(),
                     params: signature.params.clone(),

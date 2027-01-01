@@ -1516,6 +1516,67 @@ main();
             "calling an imported `@Inject` function without a provider leaves the need on the caller"
         );
     }
+    #[test]
+    fn preserves_callback_effect_parameters_and_synthesizes_inferred_injects() {
+        let source = r#"
+import { Throws, Inject, Error } from "std";
+export class ParseError extends Error {}
+export interface Clock { now(): Int; }
+@Throws(fn, ParseError)
+@Inject(fn, Clock)
+export function retry<T>(times: Int, fn: () => T): T {
+  @Inject const clock: Clock;
+  if (times < 0) { throw new ParseError(); }
+  clock.now();
+  return fn();
+}
+export function withClock(fn: () => Int): Int { return fn(); }
+export class Runner {
+  run(fn: () => Int): Int { return fn(); }
+  @Throws(fn)
+  @Inject(fn)
+  static twice(fn: () => Int): Int { return fn() + fn(); }
+}
+export interface Service {
+  @Throws(fn)
+  @Inject(fn)
+  handle(fn: () => Int): Int
+}
+"#;
+        let (generated, declaration_model, _) = emit_and_load(source);
+
+        assert!(
+            generated.contains("@Throws(fn, ParseError)"),
+            "explicit callback throws must be preserved:\n{generated}"
+        );
+        assert!(
+            generated.contains("@Inject(fn, Clock)"),
+            "explicit callback inject must be preserved:\n{generated}"
+        );
+        assert!(
+            generated.contains("@Inject(fn)\n@Implementation"),
+            "inferred callback inject on an exported function must be synthesized:\n{generated}"
+        );
+        assert!(
+            generated.contains("@Inject(fn)\n  run("),
+            "inferred callback inject on an exported class method must be synthesized:\n{generated}"
+        );
+        assert_eq!(
+            generated.matches("@Throws(fn)").count(),
+            2,
+            "explicit method and interface callback throws must be preserved:\n{generated}"
+        );
+        assert_eq!(
+            generated.matches("@Inject(fn)").count(),
+            4,
+            "withClock and Runner.run plus the explicit method and interface parameter contracts:\n{generated}"
+        );
+        assert!(
+            !declaration_model.has_errors(),
+            "round-tripped declarations must check cleanly:\n{generated}\n{:#?}",
+            declaration_model.diagnostics()
+        );
+    }
 }
 
 #[cfg(test)]

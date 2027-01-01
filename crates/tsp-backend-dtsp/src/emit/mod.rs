@@ -176,6 +176,25 @@ impl Emitter<'_> {
         }
     }
 
+    /// Emits an inferred `@Inject(fn, ...)` contract for callback parameters
+    /// borrowed by this declaration. The names come from the authored AST so
+    /// the generated declaration round-trips to the same parameter indices.
+    pub(super) fn emit_synthesized_inject_params(
+        &mut self,
+        names: &[String],
+        indent: &str,
+        out: &mut String,
+    ) {
+        if names.is_empty() {
+            return;
+        }
+        self.used_inject = true;
+        out.push_str(indent);
+        out.push_str("@Inject(");
+        out.push_str(&names.join(", "));
+        out.push_str(")\n");
+    }
+
     pub(super) fn slice(&self, span: Span) -> String {
         let start = (span.start as usize).min(self.source.len());
         let end = (span.end as usize).min(self.source.len());

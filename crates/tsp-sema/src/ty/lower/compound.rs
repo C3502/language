@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, Span};
 use tsp_syntax::ast::{
-    Annotation, AnnotationArg, BindingPattern, ClassMember, ExprKind, FunctionType, LiteralKind,
-    TypeKind, TypeNode, TypeQuery,
+    Annotation, AnnotationArg, BindingPattern, ClassMember, ExprKind, FunctionType,
+    InterfaceMember, LiteralKind, TypeKind, TypeNode, TypeQuery,
 };
 
 use super::{DeclRef, TypeEnv, TypeLowerer};
@@ -254,8 +254,14 @@ impl<'a> TypeLowerer<'a> {
         if function.is_async && !function.is_generator {
             return_type = self.async_query_return(return_type);
         }
-        let throws = self.throws_from_annotations(&function.annotations, &env, function.is_async);
-        let injects = self.injects_from_annotations(&function.annotations, &env);
+        let (throws, throws_params) = self.throws_and_params_from_annotations(
+            &function.annotations,
+            &env,
+            function.is_async,
+            &params,
+        );
+        let (injects, inject_params) =
+            self.injects_and_params_from_annotations(&function.annotations, &env, &params);
         self.world.arena.intern(Type::Callable(CallableType {
             is_constructor: false,
             is_async: function.is_async,
@@ -264,6 +270,8 @@ impl<'a> TypeLowerer<'a> {
             return_type,
             throws,
             injects,
+            throws_params,
+            inject_params,
         }))
     }
 
@@ -277,8 +285,10 @@ impl<'a> TypeLowerer<'a> {
         let type_params = self.record_type_params(&function.type_params, &child);
         let params = self.lower_params(&function.params, &child);
         let return_type = self.lower(&function.return_type, &child);
-        let throws = self.throws_from_annotations(&function.annotations, &child, false);
-        let injects = self.injects_from_annotations(&function.annotations, &child);
+        let (throws, throws_params) =
+            self.throws_and_params_from_annotations(&function.annotations, &child, false, &params);
+        let (injects, inject_params) =
+            self.injects_and_params_from_annotations(&function.annotations, &child, &params);
         self.world.arena.intern(Type::Callable(CallableType {
             is_constructor: false,
             is_async: false,
@@ -287,6 +297,8 @@ impl<'a> TypeLowerer<'a> {
             return_type,
             throws,
             injects,
+            throws_params,
+            inject_params,
         }))
     }
 
@@ -299,7 +311,20 @@ impl<'a> TypeLowerer<'a> {
         annotations: &[Annotation],
         env: &TypeEnv,
     ) -> Vec<CapabilityKey> {
+        self.injects_and_params_from_annotations(annotations, env, &[])
+            .0
+    }
+
+    /// Resolves `@Inject(...)` annotation arguments, distinguishing capability
+    /// types from references to callable parameters of the enclosing callable.
+    pub(crate) fn injects_and_params_from_annotations(
+        &mut self,
+        annotations: &[Annotation],
+        env: &TypeEnv,
+        params: &[CallableParam],
+    ) -> (Vec<CapabilityKey>, Vec<usize>) {
         let mut keys: Vec<CapabilityKey> = Vec::new();
+        let mut param_refs: Vec<usize> = Vec::new();
         for annotation in annotations {
             let Some(&symbol) = self.analysis.span_refs.get(&annotation.name.span) else {
                 continue;
@@ -325,7 +350,28 @@ impl<'a> TypeLowerer<'a> {
             let mut types: Vec<TypeId> = Vec::new();
             let mut tag: Option<String> = None;
             let mut invalid = false;
+            let mut saw_parameter_reference = false;
             for argument in arguments {
+                if let Some((name, span)) = annotation_param_name(argument) {
+                    if let Some(index) = params
+                        .iter()
+                        .position(|param| !param.name.is_empty() && param.name == name)
+                    {
+                        saw_parameter_reference = true;
+                        if !self.param_type_is_callable(params[index].ty) {
+                            self.error(
+                                "E4046",
+                                format!(
+                                    "`@Inject` argument `{name}` refers to parameter `{name}`, which is not callable"
+                                ),
+                                span,
+                            );
+                        } else {
+                            param_refs.push(index);
+                        }
+                        continue;
+                    }
+                }
                 match self.capability_argument(argument, env) {
                     Some(CapabilityArgument::Type(ty)) => types.push(ty),
                     Some(CapabilityArgument::Tag(text)) => {
@@ -346,23 +392,42 @@ impl<'a> TypeLowerer<'a> {
             if invalid {
                 continue;
             }
-            match (types.len(), tag) {
-                (0, _) => self.error(
+            if let Some(tag) = tag {
+                if !param_refs.is_empty() {
+                    self.error(
+                        "E4042",
+                        "`@Inject(...)` may not mix callback parameter references with a string tag",
+                        annotation.span,
+                    );
+                    continue;
+                }
+                match types.len() {
+                    0 => self.error(
+                        "E4040",
+                        "`@Inject` requires at least one capability type argument",
+                        annotation.span,
+                    ),
+                    1 => keys.push(CapabilityKey::new(types[0], Some(tag))),
+                    _ => self.error(
+                        "E4042",
+                        "`@Inject(...)` may not mix multiple capability types with a string tag;                      write `@Inject(T, \"tag\")` for a tagged key",
+                        annotation.span,
+                    ),
+                }
+            } else if types.is_empty() && param_refs.is_empty() && !saw_parameter_reference {
+                self.error(
                     "E4040",
-                    "`@Inject` requires at least one capability type argument",
+                    "`@Inject` requires at least one capability type or callback parameter argument",
                     annotation.span,
-                ),
-                (1, Some(tag)) => keys.push(CapabilityKey::new(types[0], Some(tag))),
-                (_, Some(_)) => self.error(
-                    "E4042",
-                    "`@Inject(...)` may not mix multiple capability types with a string tag;                      write `@Inject(T, \"tag\")` for a tagged key",
-                    annotation.span,
-                ),
-                (_, None) => keys.extend(types.into_iter().map(|ty| CapabilityKey::new(ty, None))),
+                );
+            } else {
+                keys.extend(types.into_iter().map(|ty| CapabilityKey::new(ty, None)));
             }
         }
         normalize_capabilities(&mut keys);
-        keys
+        param_refs.sort_unstable();
+        param_refs.dedup();
+        (keys, param_refs)
     }
 
     fn capability_argument(
@@ -410,7 +475,21 @@ impl<'a> TypeLowerer<'a> {
         env: &TypeEnv,
         is_async: bool,
     ) -> TypeId {
+        self.throws_and_params_from_annotations(annotations, env, is_async, &[])
+            .0
+    }
+
+    /// Resolves `@Throws(...)`, accepting both error types and callable
+    /// parameter references of the enclosing callable.
+    pub(crate) fn throws_and_params_from_annotations(
+        &mut self,
+        annotations: &[Annotation],
+        env: &TypeEnv,
+        is_async: bool,
+        params: &[CallableParam],
+    ) -> (TypeId, Vec<usize>) {
         let mut members: Vec<TypeId> = Vec::new();
+        let mut param_refs: Vec<usize> = Vec::new();
         for annotation in annotations {
             let Some(&symbol) = self.analysis.span_refs.get(&annotation.name.span) else {
                 continue;
@@ -448,6 +527,25 @@ impl<'a> TypeLowerer<'a> {
                 .error
                 .map(|error| self.world.arena.nominal(error, Vec::new()));
             for argument in arguments {
+                if let Some((name, span)) = annotation_param_name(argument) {
+                    if let Some(index) = params
+                        .iter()
+                        .position(|param| !param.name.is_empty() && param.name == name)
+                    {
+                        if !self.param_type_is_callable(params[index].ty) {
+                            self.error(
+                                "E4038",
+                                format!(
+                                    "`@Throws` argument `{name}` refers to parameter `{name}`, which is not callable"
+                                ),
+                                span,
+                            );
+                        } else {
+                            param_refs.push(index);
+                        }
+                        continue;
+                    }
+                }
                 let ty = match argument {
                     AnnotationArg::Type(ty) => self.lower(ty, env),
                     AnnotationArg::Expr(expr) | AnnotationArg::Spread(expr) => {
@@ -489,10 +587,61 @@ impl<'a> TypeLowerer<'a> {
                 members.push(ty);
             }
         }
+        param_refs.sort_unstable();
+        param_refs.dedup();
         if members.is_empty() {
-            return TypeId::NEVER;
+            return (TypeId::NEVER, param_refs);
         }
-        self.world.arena.union(&members)
+        (self.world.arena.union(&members), param_refs)
+    }
+
+    fn param_type_is_callable(&mut self, ty: TypeId) -> bool {
+        if !self.signatures_of(ty, false).is_empty() {
+            return true;
+        }
+        match self.world.arena.get(ty).clone() {
+            Type::Union(items) => {
+                !items.is_empty()
+                    && items.iter().all(|item| {
+                        matches!(self.world.arena.get(*item), Type::Null | Type::Undefined)
+                            || self.param_type_is_callable(*item)
+                    })
+            }
+            Type::Intersection(items) => {
+                !items.is_empty() && items.iter().any(|item| self.param_type_is_callable(*item))
+            }
+            // The nominal registry fills interfaces in symbol order, so an
+            // interface's call signatures may not be lowered yet when an
+            // earlier declaration references it. Fall back to the declaration
+            // surface, which is available before member lowering completes.
+            Type::Nominal { symbol, .. } => self.nominal_declares_call_signature(symbol, 0),
+            _ => false,
+        }
+    }
+
+    fn nominal_declares_call_signature(&self, symbol: SymbolId, depth: u32) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let Some(DeclRef::Interface(interface)) = self.decl_ref(symbol) else {
+            return false;
+        };
+        if interface
+            .members
+            .iter()
+            .any(|member| matches!(member, InterfaceMember::CallSignature { .. }))
+        {
+            return true;
+        }
+        interface.extends.iter().any(|base| {
+            let Some(module) = self.world.module_for_source(base.span.source) else {
+                return false;
+            };
+            let Some(base_symbol) = self.analysis.type_refs.get(&(module, base.id)).copied() else {
+                return false;
+            };
+            self.nominal_declares_call_signature(base_symbol, depth + 1)
+        })
     }
 
     fn async_query_return(&mut self, ty: TypeId) -> TypeId {
@@ -975,6 +1124,38 @@ impl<'a> TypeLowerer<'a> {
 enum CapabilityArgument {
     Type(TypeId),
     Tag(String),
+}
+
+/// Returns the bare identifier named by an annotation argument, when the
+/// argument can denote a callable parameter of the enclosing declaration.
+pub(crate) fn annotation_param_name(argument: &AnnotationArg) -> Option<(String, Span)> {
+    match argument {
+        AnnotationArg::Expr(expr) => {
+            let mut expr = expr;
+            while let ExprKind::Paren(inner) = &expr.kind {
+                expr = inner;
+            }
+            match &expr.kind {
+                ExprKind::Ident(ident) => Some((ident.name.clone(), argument.span())),
+                _ => None,
+            }
+        }
+        AnnotationArg::Type(ty) => {
+            let mut ty = ty;
+            while let TypeKind::Paren(inner) = &ty.kind {
+                ty = inner;
+            }
+            match &ty.kind {
+                TypeKind::Reference(reference)
+                    if reference.type_args.is_empty() && reference.name.parts.len() == 1 =>
+                {
+                    Some((reference.name.parts[0].name.clone(), argument.span()))
+                }
+                _ => None,
+            }
+        }
+        AnnotationArg::Spread(_) => None,
+    }
 }
 
 /// Extracts a compile-time string literal from an annotation argument

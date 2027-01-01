@@ -214,8 +214,9 @@ impl<'a> TypeChecker<'a> {
 
     pub(crate) fn function_value_type(&mut self, symbol: SymbolId) -> TypeId {
         let info = self.analysis.symbols.symbol(symbol);
+        let previous = self.world.value_types.get(&symbol).copied();
         let mut lowerer = crate::ty::TypeLowerer::new(self.analysis, self.world);
-        let signatures = info
+        let mut signatures: Vec<TypeId> = info
             .overloads
             .iter()
             .filter_map(|&node| {
@@ -227,6 +228,26 @@ impl<'a> TypeChecker<'a> {
             })
             .collect();
         self.world.check_pending_bounds(self.analysis);
+        // A fresh syntactic lowering only knows explicit annotations. Keep
+        // effect parameters inferred from implementation bodies in earlier
+        // passes when the checker re-materializes the function value type.
+        if let Some(previous) = previous {
+            for (index, signature) in signatures.iter_mut().enumerate() {
+                let extra = crate::effects::callable_inject_params_in(
+                    &self.world.arena,
+                    previous,
+                    Some(index),
+                );
+                if extra.is_empty() {
+                    continue;
+                }
+                if let Type::Callable(mut callable) = self.world.arena.get(*signature).clone() {
+                    if crate::ty::arena::merge_param_indices(&mut callable.inject_params, extra) {
+                        *signature = self.world.arena.intern(Type::Callable(callable));
+                    }
+                }
+            }
+        }
         self.overload_value_type(signatures)
     }
 

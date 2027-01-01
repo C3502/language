@@ -11,7 +11,7 @@ use tsp_syntax::ast::{
     EnumDeclaration, InterfaceDeclaration, InterfaceMember, Parameter, TypeNode, TypeParameter,
 };
 
-use crate::ty::arena::{CallableParam, CallableType, CapabilityKey, Type, TypeId};
+use crate::ty::arena::{CallableParam, CallableType, CapabilityKey, Type, TypeArena, TypeId};
 use crate::ty::lower::{DeclRef, TypeEnv, TypeLowerer};
 use crate::ty::TypeWorld;
 use crate::{NameAnalysis, ScopeId, SymbolId, SymbolKind};
@@ -253,6 +253,73 @@ impl NominalRegistry {
             .map(|i| i.extends.clone())
             .unwrap_or_default()
     }
+
+    /// Replaces one method overload's signature while preserving any wrapper
+    /// (such as an optional union) that referred to the previous `TypeId`.
+    pub(crate) fn replace_method_overload(
+        &mut self,
+        arena: &mut TypeArena,
+        symbol: SymbolId,
+        name: &str,
+        overload_index: usize,
+        new_type: TypeId,
+    ) -> bool {
+        let member = self
+            .classes
+            .get_mut(&symbol)
+            .and_then(|info| info.members.get_mut(name))
+            .or_else(|| {
+                self.interfaces
+                    .get_mut(&symbol)
+                    .and_then(|info| info.members.get_mut(name))
+            });
+        let Some(member) = member else {
+            return false;
+        };
+        let Some(overload) = member.overloads.get_mut(overload_index) else {
+            return false;
+        };
+        let old_type = overload.ty;
+        if old_type == new_type {
+            return false;
+        }
+        overload.ty = new_type;
+        member.ty = replace_direct_type(arena, member.ty, old_type, new_type);
+        member.read_ty = member
+            .read_ty
+            .map(|ty| replace_direct_type(arena, ty, old_type, new_type));
+        member.write_ty = member
+            .write_ty
+            .map(|ty| replace_direct_type(arena, ty, old_type, new_type));
+        true
+    }
+
+    /// Appends inferred callback slots to one class constructor signature.
+    pub(crate) fn add_constructor_inject_params(
+        &mut self,
+        symbol: SymbolId,
+        overload_index: usize,
+        indices: &[usize],
+    ) -> bool {
+        let Some(constructor) = self
+            .classes
+            .get_mut(&symbol)
+            .and_then(|info| info.constructors.get_mut(overload_index))
+        else {
+            return false;
+        };
+        if indices
+            .iter()
+            .all(|index| constructor.inject_params.contains(index))
+        {
+            return false;
+        }
+        constructor.inject_params.extend(indices.iter().copied());
+        constructor.inject_params.sort_unstable();
+        constructor.inject_params.dedup();
+        true
+    }
+
     fn params_mut(&mut self, symbol: SymbolId) -> Option<&mut Vec<TypeParamInfo>> {
         if let Some(info) = self.classes.get_mut(&symbol) {
             return Some(&mut info.type_params);
@@ -263,6 +330,32 @@ impl NominalRegistry {
         self.enums
             .get_mut(&symbol)
             .map(|info| &mut info.type_params)
+    }
+}
+
+/// Replaces `old` below transparent union/intersection wrappers. Callable
+/// declaration types themselves are kept opaque: callers update their chosen
+/// overload explicitly so structurally shared signatures are not rewritten.
+fn replace_direct_type(arena: &mut TypeArena, ty: TypeId, old: TypeId, new: TypeId) -> TypeId {
+    if ty == old {
+        return new;
+    }
+    match arena.get(ty).clone() {
+        Type::Union(items) => {
+            let items = items
+                .into_iter()
+                .map(|item| replace_direct_type(arena, item, old, new))
+                .collect::<Vec<_>>();
+            arena.union(&items)
+        }
+        Type::Intersection(items) => {
+            let items = items
+                .into_iter()
+                .map(|item| replace_direct_type(arena, item, old, new))
+                .collect::<Vec<_>>();
+            arena.intersection(&items)
+        }
+        _ => ty,
     }
 }
 
@@ -915,8 +1008,10 @@ impl<'a> TypeLowerer<'a> {
         let callable_env = TypeEnv::new(type_scope);
         let type_params = self.record_type_params(type_params, &callable_env);
         let params = self.lower_params(params, &callable_env);
-        let throws = self.throws_from_annotations(annotations, &callable_env, false);
-        let injects = self.injects_from_annotations(annotations, &callable_env);
+        let (throws, throws_params) =
+            self.throws_and_params_from_annotations(annotations, &callable_env, false, &params);
+        let (injects, inject_params) =
+            self.injects_and_params_from_annotations(annotations, &callable_env, &params);
         CallableType {
             is_constructor: true,
             is_async: false,
@@ -925,6 +1020,8 @@ impl<'a> TypeLowerer<'a> {
             return_type: instance,
             throws,
             injects,
+            throws_params,
+            inject_params,
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -942,8 +1039,10 @@ impl<'a> TypeLowerer<'a> {
         let type_params = self.record_type_params(type_params, &env);
         let params = self.lower_params(params, &env);
         let return_type = self.lower_or_unknown(return_type, &env);
-        let throws = self.throws_from_annotations(annotations, &env, is_async);
-        let injects = self.injects_from_annotations(annotations, &env);
+        let (throws, throws_params) =
+            self.throws_and_params_from_annotations(annotations, &env, is_async, &params);
+        let (injects, inject_params) =
+            self.injects_and_params_from_annotations(annotations, &env, &params);
         CallableType {
             is_constructor,
             is_async,
@@ -952,6 +1051,8 @@ impl<'a> TypeLowerer<'a> {
             return_type,
             throws,
             injects,
+            throws_params,
+            inject_params,
         }
     }
 

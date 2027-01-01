@@ -81,6 +81,11 @@ impl Analyzer<'_> {
         let contract_only = self.is_declaration_file(module) || function.body.is_none();
         let node = EffectNode::Symbol(symbol);
         self.register_callable(node.clone(), Some(symbol), explicit, contract_only);
+        let inject_params = self
+            .binding_type(symbol)
+            .map(|ty| super::callable_inject_params_in(self.arena(), ty, None))
+            .unwrap_or_default();
+        self.register_inject_param_symbols(&node, &function.params, &inject_params);
         if let Some(body) = &function.body {
             self.walk_block(body, module, env, Some(&node), false, depth + 1);
         }
@@ -108,6 +113,7 @@ impl Analyzer<'_> {
             declared.extend(info.field_injects.iter().cloned());
         }
         let mut constructor_index = 0usize;
+        let mut method_overloads = std::collections::HashMap::<String, usize>::new();
         for member in &class.members {
             match member {
                 ClassMember::Field {
@@ -149,15 +155,20 @@ impl Analyzer<'_> {
                     else {
                         continue;
                     };
-                    // Class member symbols do not carry recorded binding
-                    // types; their eagerly-lowered registry signature is the
-                    // authoritative source for declaration-head `@Inject`.
-                    let explicit = self
+                    let overload_index = method_overloads.entry(name.name.clone()).or_default();
+                    let selected_ty = self
                         .world
                         .registry
                         .class(symbol)
                         .and_then(|info| info.members.get(&name.name))
-                        .map(|member| self.member_injects(member.ty))
+                        .and_then(|member| member.overloads.get(*overload_index))
+                        .map(|signature| signature.ty);
+                    *overload_index += 1;
+                    // Class member symbols do not carry recorded binding
+                    // types; their eagerly-lowered registry signature is the
+                    // authoritative source for declaration-head `@Inject`.
+                    let explicit = selected_ty
+                        .map(|ty| self.member_injects(ty))
                         .unwrap_or_else(|| self.declared_injects(method_symbol));
                     let contract_only = declaration_file || body.is_none();
                     let node = EffectNode::Symbol(method_symbol);
@@ -167,6 +178,14 @@ impl Analyzer<'_> {
                         explicit,
                         contract_only,
                     );
+                    let inject_params = selected_ty
+                        .map(|ty| super::callable_inject_params_in(self.arena(), ty, None))
+                        .unwrap_or_default();
+                    // Recover the authored parameter list for this method from
+                    // the AST to map indices to parameter symbols.
+                    if let ClassMember::Method { params, .. } = member {
+                        self.register_inject_param_symbols(&node, params, &inject_params);
+                    }
                     if let Some(body) = body {
                         self.walk_block(body, module, env, Some(&node), false, depth + 1);
                     }
@@ -175,26 +194,32 @@ impl Analyzer<'_> {
                     annotations,
                     span,
                     body,
+                    params,
                     ..
                 } => {
                     let contract_only = declaration_file || body.is_none();
                     let explicit_annotation = annotations
                         .iter()
                         .any(|annotation| self.capability_macro_name(annotation) == Some("Inject"));
+                    let constructor = self
+                        .world
+                        .registry
+                        .class(symbol)
+                        .and_then(|info| info.constructors.get(constructor_index));
                     let explicit = if contract_only || explicit_annotation {
-                        self.world
-                            .registry
-                            .class(symbol)
-                            .and_then(|info| info.constructors.get(constructor_index))
-                            .map_or_else(Vec::new, |ctor| ctor.injects.clone())
+                        constructor.map_or_else(Vec::new, |ctor| ctor.injects.clone())
                     } else {
                         // An unannotated `.tsp` constructor auto-aggregates
                         // its body requirements.
                         Vec::new()
                     };
-                    constructor_index += 1;
                     let node = EffectNode::Span(*span);
                     self.register_callable(node.clone(), None, explicit, contract_only);
+                    let inject_params = constructor
+                        .map(|ctor| ctor.inject_params.clone())
+                        .unwrap_or_default();
+                    self.register_inject_param_symbols(&node, params, &inject_params);
+                    constructor_index += 1;
                     // Injected fields are shared by every constructor even
                     // when this constructor auto-aggregates its body.
                     if self

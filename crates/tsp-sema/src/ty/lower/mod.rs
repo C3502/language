@@ -14,6 +14,7 @@ mod literals;
 mod nominal;
 mod substitution;
 
+pub(crate) use compound::annotation_param_name;
 pub(crate) use literals::{parse_float, parse_int};
 pub use substitution::substitute;
 pub(crate) use substitution::substitute_callable;

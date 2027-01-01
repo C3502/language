@@ -40,6 +40,37 @@ impl<'a> TypeChecker<'a> {
         ty
     }
 
+    /// Checks a call argument in a parameter-polymorphic `@Inject(fn)` slot.
+    /// Capability requirements may exceed the parameter's declared callable
+    /// type because the callee forwards them to its caller.
+    pub(crate) fn check_expr_allowing_capabilities(
+        &mut self,
+        expr: &Expr,
+        expected: Option<TypeId>,
+    ) -> TypeId {
+        self.result
+            .overload_projections
+            .remove(&(self.module, expr.id));
+        let ty = self.check_expr_kind(expr, expected);
+        let ty = self.contextual_overload_value(expr, ty, expected);
+        self.record_expr(expr, ty);
+        if let Some(expected) = expected {
+            if !matches!(ty, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER)
+                && !matches!(expected, TypeId::ERROR | TypeId::UNKNOWN | TypeId::NEVER)
+                && !self.is_assignable_allowing_capabilities(ty, expected)
+            {
+                let found = self.display(ty);
+                let wanted = self.display(expected);
+                self.error(
+                    "E3055",
+                    format!("type mismatch: expected `{wanted}`, found `{found}`"),
+                    expr.span,
+                );
+            }
+        }
+        ty
+    }
+
     /// Checks an expression in the `return` position of an `async` function.
     ///
     /// Contextual typing still uses the unwrapped fulfillment type, so an

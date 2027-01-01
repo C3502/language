@@ -222,6 +222,8 @@ fn lower_function_signature(
         return_type,
         throws: TypeId::NEVER,
         injects: Vec::new(),
+        throws_params: Vec::new(),
+        inject_params: Vec::new(),
     }
 }
 
@@ -248,6 +250,8 @@ pub(super) fn lower_macro_signature(
         return_type,
         throws: TypeId::NEVER,
         injects: Vec::new(),
+        throws_params: Vec::new(),
+        inject_params: Vec::new(),
     }
 }
 

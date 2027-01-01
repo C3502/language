@@ -70,6 +70,7 @@ struct FunctionSpec {
     is_async: bool,
     symbol: Option<SymbolId>,
     declared_error: Option<TypeId>,
+    has_parameter_throws: bool,
     span: Span,
     name: String,
 }
@@ -108,7 +109,7 @@ fn analyze_function<'c>(
         declared_error: spec.declared_error,
         span: spec.span,
         name: spec.name,
-        saw_rejection_source: false,
+        saw_rejection_source: spec.has_parameter_throws,
         catch_spans: Vec::new(),
     };
     let rejects = body(&mut flow);
@@ -265,24 +266,103 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
     }
 
     pub(super) fn callable_throws_from_type(&self, ty: TypeId) -> TypeId {
+        let mut errors = Vec::new();
+        self.collect_callable_throws(ty, &mut errors, 0);
+        let arena = self.context.arena();
+        match errors.as_slice() {
+            [] => TypeId::NEVER,
+            [only] => *only,
+            _ => arena.lookup_union(&errors).unwrap_or(TypeId::UNKNOWN),
+        }
+    }
+
+    fn collect_callable_throws(&self, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+        if depth > 32 {
+            return;
+        }
         let arena = self.context.arena();
         match arena.get(ty) {
-            crate::ty::Type::Callable(callable) => callable.throws,
-            crate::ty::Type::OverloadSet(signatures) => {
-                let mut members = Vec::new();
-                for &signature in signatures {
-                    let throws = self.callable_throws_from_type(signature);
-                    if throws != TypeId::NEVER {
-                        members.push(throws);
-                    }
-                }
-                match members.as_slice() {
-                    [] => TypeId::NEVER,
-                    [only] => *only,
-                    _ => arena.lookup_union(&members).unwrap_or(TypeId::UNKNOWN),
+            crate::ty::Type::Callable(callable) => {
+                if callable.throws != TypeId::NEVER {
+                    out.push(callable.throws);
                 }
             }
-            _ => TypeId::NEVER,
+            crate::ty::Type::OverloadSet(signatures) => {
+                for &signature in signatures {
+                    self.collect_callable_throws(signature, out, depth + 1);
+                }
+            }
+            crate::ty::Type::Union(items) | crate::ty::Type::Intersection(items) => {
+                for &item in items {
+                    if !matches!(
+                        arena.get(item),
+                        crate::ty::Type::Null | crate::ty::Type::Undefined
+                    ) {
+                        self.collect_callable_throws(item, out, depth + 1);
+                    }
+                }
+            }
+            crate::ty::Type::Nominal { symbol, args } => {
+                let _ = args;
+                if let Some(signatures) = self.context.registry().call_signatures(*symbol) {
+                    for signature in signatures {
+                        if signature.throws != TypeId::NEVER {
+                            out.push(signature.throws);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Throws accepted in the body of a declaration. Parameter-polymorphic
+    /// errors (`@Throws(fn)`) are concrete here only for the declaration's
+    /// authored callback type; call sites instantiate the actual callback.
+    pub(super) fn body_throws_from_type(&self, ty: TypeId) -> TypeId {
+        let arena = self.context.arena();
+        let mut errors = Vec::new();
+        self.collect_body_throws(ty, &mut errors, 0);
+        match errors.as_slice() {
+            [] => TypeId::NEVER,
+            [only] => *only,
+            _ => arena.lookup_union(&errors).unwrap_or(TypeId::UNKNOWN),
+        }
+    }
+
+    fn collect_body_throws(&self, ty: TypeId, errors: &mut Vec<TypeId>, depth: u32) {
+        if depth > 32 {
+            return;
+        }
+        let arena = self.context.arena();
+        match arena.get(ty) {
+            crate::ty::Type::Callable(callable) => {
+                self.collect_body_throws_from_callable(callable, errors);
+            }
+            crate::ty::Type::OverloadSet(signatures) => {
+                for &signature in signatures {
+                    self.collect_body_throws(signature, errors, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_body_throws_from_callable(
+        &self,
+        callable: &crate::ty::CallableType,
+        errors: &mut Vec<TypeId>,
+    ) {
+        if callable.throws != TypeId::NEVER {
+            errors.push(callable.throws);
+        }
+        for &index in &callable.throws_params {
+            if let Some(param) = callable.params.get(index) {
+                let throws = self.callable_throws_from_type(param.ty);
+                if throws != TypeId::NEVER {
+                    errors.push(throws);
+                }
+            }
         }
     }
 
@@ -292,7 +372,7 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
         };
         self.context
             .symbol_value_type(symbol)
-            .map(|ty| self.callable_throws_from_type(ty))
+            .map(|ty| self.body_throws_from_type(ty))
             .unwrap_or(TypeId::NEVER)
     }
 
@@ -302,7 +382,7 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
         };
         let mut members = Vec::new();
         for overload in &sig.overloads {
-            let throws = self.callable_throws_from_type(overload.ty);
+            let throws = self.body_throws_from_type(overload.ty);
             if throws != TypeId::NEVER {
                 members.push(throws);
             }
@@ -328,15 +408,45 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
         let arena = self.context.arena();
         let mut members = Vec::new();
         for constructor in &info.constructors {
-            if constructor.throws != TypeId::NEVER {
-                members.push(constructor.throws);
-            }
+            self.collect_body_throws_from_callable(constructor, &mut members);
         }
         match members.as_slice() {
             [] => TypeId::NEVER,
             [only] => *only,
             _ => arena.lookup_union(&members).unwrap_or(TypeId::UNKNOWN),
         }
+    }
+
+    pub(super) fn symbol_has_parameter_throws(&self, symbol: Option<SymbolId>) -> bool {
+        symbol
+            .and_then(|symbol| self.context.symbol_value_type(symbol))
+            .is_some_and(|ty| self.context.callable_has_throws_params(ty))
+    }
+
+    pub(super) fn member_has_parameter_throws(
+        &self,
+        owner: Option<SymbolId>,
+        member: &str,
+    ) -> bool {
+        owner
+            .and_then(|owner| self.context.registry().member(owner, member))
+            .is_some_and(|signature| {
+                signature
+                    .overloads
+                    .iter()
+                    .any(|overload| self.context.callable_has_throws_params(overload.ty))
+            })
+    }
+
+    pub(super) fn constructor_has_parameter_throws(&self, owner: Option<SymbolId>) -> bool {
+        owner
+            .and_then(|owner| self.context.registry().class(owner))
+            .is_some_and(|class| {
+                class
+                    .constructors
+                    .iter()
+                    .any(|constructor| !constructor.throws_params.is_empty())
+            })
     }
 
     pub(super) fn declared_error_from_symbol(&self, symbol: Option<SymbolId>) -> Option<TypeId> {

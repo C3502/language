@@ -78,7 +78,11 @@ pub fn check_disk_file_with_target(
 /// Runs type lowering and bidirectional checking over a finished name analysis.
 pub(crate) fn check_analysis(analysis: NameAnalysis) -> TypeCheckOutput {
     let mut world = build_type_world(&analysis);
-    let mut checked = TypeChecker::new(&analysis, &mut world).check_modules();
+    let mut checked = super::param_effects::infer(&analysis, &mut world)
+        .unwrap_or_else(|| TypeChecker::new(&analysis, &mut world).check_modules());
+    checked
+        .diagnostics
+        .extend(super::param_effects::check_non_escaping(&analysis, &world, &checked).into_vec());
     crate::impl_links::check_implementation_links(&analysis, &mut world, &mut checked);
     TypeCheckOutput {
         analysis,

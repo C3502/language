@@ -888,15 +888,15 @@ function foldReadonly(values: ReadonlyArray<Int>): Int {
 }
 
 #[test]
-fn custom_class_map_does_not_propagate_callback_injects() {
+fn bodyless_custom_hof_does_not_propagate_callback_injects() {
     let model = model_of(
         r#"
 import { Inject } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
-class Custom {
-  map(callback: (value: Int) => Int): Int { return callback(1); }
-  reduce(callback: (acc: Int, value: Int) => Int): Int { return callback(0, 1); }
+interface Custom {
+  map(callback: (value: Int) => Int): Int;
+  reduce(callback: (acc: Int, value: Int) => Int): Int;
 }
 function drive(custom: Custom): Int {
   return custom.map((value: Int): Int => {
@@ -917,7 +917,7 @@ function fold(custom: Custom): Int {
             !requirement_names(&model, entry_symbol(&model, name))
                 .iter()
                 .any(|key| key == "Logger"),
-            "a custom class `{name}` must not inherit Array callback propagation: {}",
+            "a bodyless declaration `{name}` must not inherit Array callback propagation: {}",
             render(&model)
         );
     }
@@ -1159,4 +1159,411 @@ ok(true);
 "#
     ));
     assert!(!model.has_errors(), "{}", render(&model));
+}
+
+#[test]
+fn explicit_inject_param_forwards_direct_and_forwarded_requirements() {
+    let model = model_of(
+        r#"
+import { Inject, Provide } from "std";
+interface Clock { now(): Int; }
+class C implements Clock { now(): Int { return 2; } }
+@Inject(fn)
+function call(fn: () => Int): Int {
+  return fn();
+}
+@Inject(g)
+function inner(g: () => Int): Int {
+  return g();
+}
+@Inject(fn)
+function forward(fn: () => Int): Int {
+  return inner(fn);
+}
+@Inject(fn)
+function viaMatch(flag: Boolean, fn: () => Int): Int {
+  return match (flag) {
+    true => fn(),
+    false => 0
+  };
+}
+function direct(): Int {
+  return call((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+}
+function relayed(): Int {
+  return forward((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+}
+function main(): Int {
+  @Provide const clock: Clock = new C();
+  return direct() + relayed();
+}
+main();
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    for (name, expected_index) in [("call", 0), ("inner", 0), ("forward", 0), ("viaMatch", 1)] {
+        assert!(
+            requirement_names(&model, entry_symbol(&model, name)).is_empty(),
+            "callback capabilities stay with the caller of `{name}`: {}",
+            render(&model)
+        );
+        let ty = model
+            .type_of_symbol(entry_symbol(&model, name))
+            .expect("callable type");
+        assert_eq!(
+            model.callable_inject_param_indices(ty, None),
+            vec![expected_index],
+            "`{name}` must record the callback parameter index"
+        );
+    }
+    for name in ["direct", "relayed"] {
+        assert_eq!(
+            requirement_names(&model, entry_symbol(&model, name)),
+            vec!["Clock".to_string()],
+            "`{name}` must acquire the callback's `Clock` requirement: {}",
+            render(&model)
+        );
+    }
+    assert!(
+        requirement_names(&model, entry_symbol(&model, "main")).is_empty(),
+        "the local provider satisfies the forwarded requirement: {}",
+        render(&model)
+    );
+}
+
+#[test]
+fn explicit_inject_param_mixes_with_concrete_capability() {
+    let model = model_of(
+        r#"
+import { Inject, Provide } from "std";
+interface Clock { now(): Int; }
+class C implements Clock { now(): Int { return 2; } }
+@Inject(fn, Clock)
+function both(fn: () => Int): Int {
+  @Inject const clock: Clock;
+  return fn() + clock.now();
+}
+function run(): Int {
+  return both((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+}
+function main(): Int {
+  @Provide const clock: Clock = new C();
+  return run();
+}
+main();
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    let both = entry_symbol(&model, "both");
+    assert_eq!(
+        requirement_names(&model, both),
+        vec!["Clock".to_string()],
+        "{}",
+        render(&model)
+    );
+    assert_eq!(
+        requirement_names(&model, entry_symbol(&model, "run")),
+        vec!["Clock".to_string()],
+        "{}",
+        render(&model)
+    );
+    assert!(requirement_names(&model, entry_symbol(&model, "main")).is_empty());
+    let ty = model.type_of_symbol(both).expect("callable type");
+    assert_eq!(model.callable_inject_param_indices(ty, None), vec![0]);
+}
+
+#[test]
+fn tsp_bodies_infer_inject_params_for_non_escaping_callbacks() {
+    let model = model_of(
+        r#"
+import { Inject, Provide, Throws } from "std";
+interface Clock { now(): Int; }
+class C implements Clock { now(): Int { return 2; } }
+function withClock(fn: () => Int): Int {
+  return fn();
+}
+function forward(fn: () => Int): Int {
+  return withClock(fn);
+}
+class Runner {
+  run(fn: () => Int): Int { return fn(); }
+}
+@Throws(fn)
+function retry<T>(times: Int, fn: () => T): T {
+  return fn();
+}
+function useAll(runner: Runner): Int {
+  const a: Int = withClock((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+  const b: Int = forward((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+  const c: Int = runner.run((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+  const d: Int = retry(1, (): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+  return a + b + c + d;
+}
+function main(): Int {
+  @Provide const clock: Clock = new C();
+  return useAll(new Runner());
+}
+main();
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    for name in ["withClock", "forward"] {
+        let symbol = entry_symbol(&model, name);
+        let ty = model.type_of_symbol(symbol).expect("callable type");
+        assert_eq!(
+            model.callable_inject_param_indices(ty, None),
+            vec![0],
+            "`{name}` infers `@Inject(fn)` from its body"
+        );
+        assert!(
+            requirement_names(&model, symbol).is_empty(),
+            "inferred forwarding keeps the capability on the caller: {}",
+            render(&model)
+        );
+    }
+    let runner = entry_symbol(&model, "Runner");
+    let run_ty = model
+        .registry()
+        .class(runner)
+        .and_then(|info| info.members.get("run"))
+        .and_then(|member| member.overloads.first())
+        .map(|signature| signature.ty)
+        .expect("Runner.run signature");
+    assert_eq!(model.callable_inject_param_indices(run_ty, None), vec![0]);
+    let retry_ty = model
+        .type_of_symbol(entry_symbol(&model, "retry"))
+        .expect("retry callable");
+    assert_eq!(
+        model.callable_inject_param_indices(retry_ty, None),
+        vec![1],
+        "`retry` infers `@Inject(fn)` for its second parameter"
+    );
+    assert_eq!(
+        requirement_names(&model, entry_symbol(&model, "useAll")),
+        vec!["Clock".to_string()],
+        "{}",
+        render(&model)
+    );
+    assert!(requirement_names(&model, entry_symbol(&model, "main")).is_empty());
+}
+
+#[test]
+fn function_type_and_constructor_forward_callback_injects() {
+    let model = model_of(
+        r#"
+import { Inject, Provide } from "std";
+interface Clock { now(): Int; }
+class C implements Clock { now(): Int { return 2; } }
+type Apply = @Inject(fn) (fn: () => Int) => Int;
+@Inject(fn)
+function apply(fn: () => Int): Int { return fn(); }
+class Runner {
+  value: Int;
+  @Inject(fn)
+  constructor(fn: () => Int) {
+    this.value = fn();
+  }
+}
+function viaType(): Int {
+  const typed: Apply = apply;
+  return typed((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+}
+function viaConstructor(): Int {
+  const runner = new Runner((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+  return runner.value;
+}
+function main(): Int {
+  @Provide const clock: Clock = new C();
+  return viaType() + viaConstructor();
+}
+main();
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    for name in ["viaType", "viaConstructor"] {
+        assert_eq!(
+            requirement_names(&model, entry_symbol(&model, name)),
+            vec!["Clock".to_string()],
+            "`{name}` must acquire the callback's `Clock` requirement: {}",
+            render(&model)
+        );
+    }
+    assert!(
+        requirement_names(&model, entry_symbol(&model, "main")).is_empty(),
+        "the provider satisfies both forwarded requirements: {}",
+        render(&model)
+    );
+}
+
+#[test]
+fn escaping_callback_is_never_inferred_and_explicit_escapes_are_rejected() {
+    let inferred = model_of(
+        r#"
+import { Inject } from "std";
+class Box {
+  slot: (() => Int) = () => 1;
+}
+function escapeReturn(fn: () => Int): () => Int { return fn; }
+function escapeClosure(fn: () => Int): () => Int { return () => fn(); }
+function escapeField(box: Box, fn: () => Int): void { box.slot = fn; }
+function escapeIndex(arr: (() => Int)[], fn: () => Int): void { arr[0] = fn; }
+function escapePush(arr: (() => Int)[], fn: () => Int): void { arr.push(fn); }
+"#,
+    );
+    for name in [
+        "escapeReturn",
+        "escapeClosure",
+        "escapeField",
+        "escapeIndex",
+        "escapePush",
+    ] {
+        let ty = inferred
+            .type_of_symbol(entry_symbol(&inferred, name))
+            .expect("callable type");
+        assert!(
+            inferred.callable_inject_param_indices(ty, None).is_empty(),
+            "escaping parameters must not be inferred as `@Inject`: {name}"
+        );
+    }
+
+    let cases = [
+        r#"
+import { Inject } from "std";
+@Inject(fn)
+function leak(fn: () => Int): () => Int { return fn; }
+"#,
+        r#"
+import { Inject } from "std";
+@Inject(fn)
+function leak(fn: () => Int): () => Int { return () => fn(); }
+"#,
+        r#"
+import { Inject } from "std";
+class Box { slot: (() => Int) = () => 1; }
+@Inject(fn)
+function leak(box: Box, fn: () => Int): void { box.slot = fn; }
+"#,
+        r#"
+import { Inject } from "std";
+@Inject(fn)
+function leak(arr: (() => Int)[], fn: () => Int): void { arr.push(fn); }
+"#,
+    ];
+    for source in cases {
+        let model = model_of(source);
+        assert!(
+            has_code(&model, "E4075"),
+            "explicit `@Inject(fn)` escape must report E4075: {}",
+            render(&model)
+        );
+    }
+
+    let ok = model_of(
+        r#"
+import { Inject } from "std";
+interface Clock { now(): Int; }
+@Inject(g)
+function inner(g: () => Int): Int { return g(); }
+@Inject(fn)
+function ok(fn: () => Int): Int { return fn() + inner(fn); }
+"#,
+    );
+    assert!(!ok.has_errors(), "{}", render(&ok));
+}
+
+#[test]
+fn inject_parameter_reference_must_be_callable() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+@Inject(x)
+function bad(x: Int): Int { return x; }
+"#,
+    );
+    assert!(has_code(&model, "E4046"), "{}", render(&model));
+    assert!(
+        !has_code(&model, "E4075"),
+        "a non-callable argument is not a non-escaping callback: {}",
+        render(&model)
+    );
+}
+
+#[test]
+fn map_and_set_for_each_forward_callback_injects_while_lazy_iterator_does_not() {
+    let model = model_of(
+        r#"
+import { Inject } from "std";
+import type { Map, Set } from "std/collections";
+interface Logger { log(): Int; }
+class L implements Logger { log(): Int { return 1; } }
+function eachMap(map: Map<String, Int>): void {
+  map.forEach((value: Int, key: String): void => {
+    @Inject const logger: Logger;
+    logger.log();
+  });
+}
+function eachSet(set: Set<Int>): void {
+  set.forEach((value: Int): void => {
+    @Inject const logger: Logger;
+    logger.log();
+  });
+}
+function lazyMap(values: Int[]): Int {
+  const mapped = values.values().map((value: Int): Int => {
+    @Inject const logger: Logger;
+    return value + logger.log();
+  });
+  return 0;
+}
+function lazyFilter(values: Int[]): Int {
+  const filtered = values.values().filter((value: Int): Boolean => {
+    @Inject const logger: Logger;
+    return value > logger.log();
+  });
+  return 0;
+}
+"#,
+    );
+    for name in ["eachMap", "eachSet"] {
+        assert_eq!(
+            requirement_names(&model, entry_symbol(&model, name)),
+            vec!["Logger".to_string()],
+            "eager `{name}` must propagate the callback's `Logger` need: {}",
+            render(&model)
+        );
+    }
+    for name in ["lazyMap", "lazyFilter"] {
+        assert!(
+            requirement_names(&model, entry_symbol(&model, name)).is_empty(),
+            "lazy `{name}` must not propagate callback capabilities: {}",
+            render(&model)
+        );
+    }
 }

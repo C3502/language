@@ -26,11 +26,13 @@ impl FunctionFlow<'_, '_> {
                 };
                 let symbol = self.context.symbol_at_span(macro_decl.name.span);
                 let declared_error = self.declared_error_from_symbol(symbol);
+                let has_parameter_throws = self.symbol_has_parameter_throws(symbol);
                 self.analyze_child(
                     FunctionSpec {
                         is_async: macro_decl.is_async,
                         symbol,
                         declared_error,
+                        has_parameter_throws,
                         span: macro_decl.span,
                         name: macro_decl.name.name.clone(),
                     },
@@ -80,11 +82,13 @@ impl FunctionFlow<'_, '_> {
             .as_ref()
             .map(|name| name.name.clone())
             .unwrap_or_else(|| "<anonymous>".to_string());
+        let has_parameter_throws = self.symbol_has_parameter_throws(symbol);
         self.analyze_child(
             FunctionSpec {
                 is_async: function.is_async,
                 symbol,
                 declared_error,
+                has_parameter_throws,
                 span: function.span,
                 name,
             },
@@ -119,6 +123,7 @@ impl FunctionFlow<'_, '_> {
                             is_async: false,
                             symbol: None,
                             declared_error: Some(field_throws),
+                            has_parameter_throws: false,
                             span: default.span,
                             name: "<field initializer>".to_string(),
                         },
@@ -146,11 +151,13 @@ impl FunctionFlow<'_, '_> {
                                 .unwrap_or(TypeId::NEVER),
                         )
                     };
+                    let has_parameter_throws = self.member_has_parameter_throws(owner, &name.name);
                     self.analyze_child(
                         FunctionSpec {
                             is_async: *is_async,
                             symbol: None,
                             declared_error,
+                            has_parameter_throws,
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -172,6 +179,7 @@ impl FunctionFlow<'_, '_> {
                                     .map(|owner| self.member_throws(owner, &name.name))
                                     .unwrap_or(TypeId::NEVER),
                             ),
+                            has_parameter_throws: false,
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -193,6 +201,7 @@ impl FunctionFlow<'_, '_> {
                                     .map(|owner| self.member_throws(owner, &name.name))
                                     .unwrap_or(TypeId::NEVER),
                             ),
+                            has_parameter_throws: false,
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -204,6 +213,7 @@ impl FunctionFlow<'_, '_> {
                     span,
                     ..
                 } => {
+                    let has_parameter_throws = self.constructor_has_parameter_throws(owner);
                     self.analyze_child(
                         FunctionSpec {
                             is_async: false,
@@ -213,6 +223,7 @@ impl FunctionFlow<'_, '_> {
                                     .map(|owner| self.constructor_throws(owner))
                                     .unwrap_or(TypeId::NEVER),
                             ),
+                            has_parameter_throws,
                             span: *span,
                             name: "constructor".to_string(),
                         },
@@ -225,6 +236,7 @@ impl FunctionFlow<'_, '_> {
                             is_async: false,
                             symbol: None,
                             declared_error: Some(TypeId::NEVER),
+                            has_parameter_throws: false,
                             span: *span,
                             name: "<static block>".to_string(),
                         },
@@ -251,11 +263,13 @@ impl FunctionFlow<'_, '_> {
                             .map(|owner| self.member_throws(owner, &name.name))
                             .unwrap_or(TypeId::NEVER),
                     );
+                    let has_parameter_throws = self.member_has_parameter_throws(owner, &name.name);
                     self.analyze_child(
                         FunctionSpec {
                             is_async: false,
                             symbol: None,
                             declared_error,
+                            has_parameter_throws,
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -277,6 +291,7 @@ impl FunctionFlow<'_, '_> {
                                     .map(|owner| self.member_throws(owner, &name.name))
                                     .unwrap_or(TypeId::NEVER),
                             ),
+                            has_parameter_throws: false,
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -298,6 +313,7 @@ impl FunctionFlow<'_, '_> {
                                     .map(|owner| self.member_throws(owner, &name.name))
                                     .unwrap_or(TypeId::NEVER),
                             ),
+                            has_parameter_throws: false,
                             span: *span,
                             name: name.name.clone(),
                         },
@@ -323,15 +339,20 @@ impl FunctionFlow<'_, '_> {
             Some(
                 self.context
                     .expr_type_id(arrow.span.source, id)
-                    .map(|ty| self.callable_throws_from_type(ty))
+                    .map(|ty| self.body_throws_from_type(ty))
                     .unwrap_or(TypeId::NEVER),
             )
         };
+        let has_parameter_throws = self
+            .context
+            .expr_type_id(arrow.span.source, id)
+            .is_some_and(|ty| self.context.callable_has_throws_params(ty));
         self.analyze_child(
             FunctionSpec {
                 is_async: arrow.is_async,
                 symbol: None,
                 declared_error,
+                has_parameter_throws,
                 span: arrow.span,
                 name: "<arrow>".to_string(),
             },
@@ -369,15 +390,20 @@ impl FunctionFlow<'_, '_> {
             Some(
                 self.context
                     .expr_type_id(generator.span.source, id)
-                    .map(|ty| self.callable_throws_from_type(ty))
+                    .map(|ty| self.body_throws_from_type(ty))
                     .unwrap_or(TypeId::NEVER),
             )
         };
+        let has_parameter_throws = self
+            .context
+            .expr_type_id(generator.span.source, id)
+            .is_some_and(|ty| self.context.callable_has_throws_params(ty));
         self.analyze_child(
             FunctionSpec {
                 is_async: generator.is_async,
                 symbol: None,
                 declared_error,
+                has_parameter_throws,
                 span: generator.span,
                 name: "<generator>".to_string(),
             },

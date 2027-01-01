@@ -8,6 +8,7 @@
 import type { Optional } from "std/types"
 import type { IndexReadable, IndexWritable } from "std/operator"
 import type { Comparable, Ordering } from "std/operator"
+import { Throws, Inject } from "std"
 import type { Error } from "std"
 import type { Awaitable, Awaited, Disposable, Cloneable } from "std/types"
 import type { Promise } from "std/async"
@@ -64,6 +65,7 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * mapper result rejects the promise with that reason.
    * @example `await Array.from([1, 2], async (value) => value * 2)` produces `[2, 4]`.
    */
+  @Inject(mapper)
   static from<T, U, R = void>(
     items: Iterable<T, R> | Array.IndexedSource<T>,
     mapper: Array.IndexedCallback<T, Promise<U, Error>>
@@ -81,6 +83,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @returns A new array of mapped values.
    * @example `Array.from([2, 3], (value, index) => value + index)` produces `[2, 4]`.
    */
+  @Throws(mapper)
+  @Inject(mapper)
   static from<T, U, R = void>(
     items: Iterable<T, R> | Array.IndexedSource<T>,
     mapper: Array.IndexedCallback<T, U>
@@ -101,6 +105,7 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @returns A promise for a new array in source order. A rejected step,
    * element, or mapper result rejects the promise with `Error`.
    */
+  @Inject(mapper)
   static from<
     T,
     U,
@@ -197,6 +202,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @param callback Receives the element, index, and this array.
    * @returns `true` if every visited element passes, including on an empty array.
    */
+  @Throws(callback)
+  @Inject(callback)
   every(callback: Array.Predicate<T, Array<T>>): Boolean
 
   /**
@@ -216,6 +223,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @returns A new shallow array of the selected elements, possibly empty.
    * @example `[3, 1, 4].filter((value) => value > 2)` produces `[3, 4]`.
    */
+  @Throws(callback)
+  @Inject(callback)
   filter(callback: Array.Predicate<T, Array<T>>): Array<T>
 
   /**
@@ -224,6 +233,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @param predicate Receives the element, index, and this array and returns whether it matches.
    * @returns The matching element or `undefined`, including for an empty array.
    */
+  @Throws(predicate)
+  @Inject(predicate)
   findFirst(predicate: Array.Predicate<T, Array<T>>): Optional<T>
 
   /**
@@ -232,6 +243,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @param predicate Receives the element, index, and this array and returns whether it matches.
    * @returns The zero-based matching index or `-1` when none matches.
    */
+  @Throws(predicate)
+  @Inject(predicate)
   findFirstIndex(predicate: Array.Predicate<T, Array<T>>): Int
 
   /**
@@ -240,6 +253,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @param predicate Receives the element, index, and this array and returns whether it matches.
    * @returns The last matching element or `undefined` when none matches.
    */
+  @Throws(predicate)
+  @Inject(predicate)
   findLast(predicate: Array.Predicate<T, Array<T>>): Optional<T>
 
   /**
@@ -248,6 +263,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @param predicate Receives the element, index, and this array and returns whether it matches.
    * @returns The last zero-based matching index or `-1` when none matches.
    */
+  @Throws(predicate)
+  @Inject(predicate)
   findLastIndex(predicate: Array.Predicate<T, Array<T>>): Int
 
   /**
@@ -275,6 +292,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @returns A new array. An empty array returned by the mapper contributes no elements.
    * @example `[1, 2].flatMap((value) => [value, value])` produces `[1, 1, 2, 2]`.
    */
+  @Throws(mapper)
+  @Inject(mapper)
   flatMap<U>(mapper: Array.Mapper<T, U, Array<T>>): Array<Array.FlattenElement<U>>
 
   /**
@@ -283,6 +302,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @param callback Receives the element, index, and this array. Calls are synchronous.
    * @returns No value.
    */
+  @Throws(callback)
+  @Inject(callback)
   forEach(callback: Array.ForEachCallback<T, Array<T>>): void
 
   /**
@@ -336,6 +357,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @param mapper Receives the element, index, and this array.
    * @returns A new array holding the mapped values.
    */
+  @Throws(mapper)
+  @Inject(mapper)
   map<U>(mapper: Array.Mapper<T, U, Array<T>>): Array<U>
 
   /**
@@ -359,6 +382,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @trap If the array is empty: calling `reduce` without an initial value on
    * an empty container triggers a Trap.
    */
+  @Throws(callback)
+  @Inject(callback)
   reduce(callback: Array.Reducer<T, T, Array<T>>): T
 
   /**
@@ -369,6 +394,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @returns The final accumulator, or `initialValue` on an empty array.
    * @example `[1, 2, 3].reduce((sum, value) => sum + value, 0)` produces `6`.
    */
+  @Throws(callback)
+  @Inject(callback)
   reduce<A>(callback: Array.Reducer<T, A, Array<T>>, initialValue: A): A
 
   /**
@@ -379,6 +406,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @trap If the array is empty: calling `reduceRight` without an initial
    * value on an empty container triggers a Trap.
    */
+  @Throws(callback)
+  @Inject(callback)
   reduceRight(callback: Array.Reducer<T, T, Array<T>>): T
 
   /**
@@ -388,6 +417,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @param initialValue The accumulator for the first call.
    * @returns The final accumulator, or `initialValue` on an empty array.
    */
+  @Throws(callback)
+  @Inject(callback)
   reduceRight<A>(callback: Array.Reducer<T, A, Array<T>>, initialValue: A): A
 
   /**
@@ -417,6 +448,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @param callback Receives the element, index, and this array.
    * @returns Whether any element passes. An empty array returns `false`.
    */
+  @Throws(callback)
+  @Inject(callback)
   some(callback: Array.Predicate<T, Array<T>>): Boolean
 
   /**
@@ -435,6 +468,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @returns This array, with equal elements in their original relative order.
    * @example `[10, 2, 1].sort((left, right) => left.compareTo(right))` becomes `[1, 2, 10]`.
    */
+  @Throws(comparator)
+  @Inject(comparator)
   sort(comparator: Array.Comparator<T>): this
 
   /**
@@ -477,6 +512,8 @@ export class Array<T> implements ReadonlyArray<T>, IndexReadable<Int, T>, IndexW
    * @returns A new shallow array, with equal elements in their original relative order.
    * @example `[10, 2, 1].toSorted((left, right) => left.compareTo(right))` produces `[1, 2, 10]`.
    */
+  @Throws(comparator)
+  @Inject(comparator)
   toSorted(comparator: Array.Comparator<T>): Array<T>
 
   /**
@@ -730,6 +767,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param callback Receives the element, index, and read-only source.
    * @returns `true` when all visited elements pass, including for an empty sequence.
    */
+  @Throws(callback)
+  @Inject(callback)
   every(callback: Array.Predicate<T, ReadonlyArray<T>>): Boolean
 
   /**
@@ -737,6 +776,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param callback Receives the element, index, and read-only source.
    * @returns A new array of selected elements.
    */
+  @Throws(callback)
+  @Inject(callback)
   filter(callback: Array.Predicate<T, ReadonlyArray<T>>): Array<T>
 
   /**
@@ -744,6 +785,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param predicate Receives the element, index, and read-only source.
    * @returns The first matching element or `undefined`.
    */
+  @Throws(predicate)
+  @Inject(predicate)
   findFirst(predicate: Array.Predicate<T, ReadonlyArray<T>>): Optional<T>
 
   /**
@@ -751,6 +794,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param predicate Receives the element, index, and read-only source.
    * @returns The first matching index or `-1`.
    */
+  @Throws(predicate)
+  @Inject(predicate)
   findFirstIndex(predicate: Array.Predicate<T, ReadonlyArray<T>>): Int
 
   /**
@@ -758,6 +803,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param predicate Receives the element, index, and read-only source.
    * @returns The last matching element or `undefined`.
    */
+  @Throws(predicate)
+  @Inject(predicate)
   findLast(predicate: Array.Predicate<T, ReadonlyArray<T>>): Optional<T>
 
   /**
@@ -765,6 +812,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param predicate Receives the element, index, and read-only source.
    * @returns The last matching index or `-1`.
    */
+  @Throws(predicate)
+  @Inject(predicate)
   findLastIndex(predicate: Array.Predicate<T, ReadonlyArray<T>>): Int
 
   /**
@@ -788,6 +837,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param mapper Receives the element, index, and read-only source.
    * @returns A new array. Empty mapper arrays contribute zero elements.
    */
+  @Throws(mapper)
+  @Inject(mapper)
   flatMap<U>(mapper: Array.Mapper<T, U, ReadonlyArray<T>>): Array<Array.FlattenElement<U>>
 
   /**
@@ -795,6 +846,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param callback Receives the element, index, and read-only source.
    * @returns No value.
    */
+  @Throws(callback)
+  @Inject(callback)
   forEach(callback: Array.ForEachCallback<T, ReadonlyArray<T>>): void
 
   /**
@@ -843,6 +896,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param mapper Receives the element, index, and read-only source.
    * @returns A new array holding the mapped values.
    */
+  @Throws(mapper)
+  @Inject(mapper)
   map<U>(mapper: Array.Mapper<T, U, ReadonlyArray<T>>): Array<U>
 
   /**
@@ -852,6 +907,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @trap If the sequence is empty: calling `reduce` without an initial value
    * on an empty container triggers a Trap.
    */
+  @Throws(callback)
+  @Inject(callback)
   reduce(callback: Array.Reducer<T, T, ReadonlyArray<T>>): T
 
   /**
@@ -861,6 +918,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param initialValue The initial accumulator.
    * @returns The final accumulator, or `initialValue` for an empty sequence.
    */
+  @Throws(callback)
+  @Inject(callback)
   reduce<A>(callback: Array.Reducer<T, A, ReadonlyArray<T>>, initialValue: A): A
 
   /**
@@ -870,6 +929,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @trap If the sequence is empty: calling `reduceRight` without an initial
    * value on an empty container triggers a Trap.
    */
+  @Throws(callback)
+  @Inject(callback)
   reduceRight(callback: Array.Reducer<T, T, ReadonlyArray<T>>): T
 
   /**
@@ -879,6 +940,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param initialValue The initial accumulator.
    * @returns The final accumulator, or `initialValue` for an empty sequence.
    */
+  @Throws(callback)
+  @Inject(callback)
   reduceRight<A>(callback: Array.Reducer<T, A, ReadonlyArray<T>>, initialValue: A): A
 
   /**
@@ -894,6 +957,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param callback Receives the element, index, and read-only source.
    * @returns Whether any visited element passes. An empty sequence returns `false`.
    */
+  @Throws(callback)
+  @Inject(callback)
   some(callback: Array.Predicate<T, ReadonlyArray<T>>): Boolean
 
   /**
@@ -915,6 +980,8 @@ export interface ReadonlyArray<T> extends Array.IndexedSource<T>, Iterable<T> {
    * @param comparator Receives two elements and returns their `Ordering`.
    * @returns A new shallow array in sorted order.
    */
+  @Throws(comparator)
+  @Inject(comparator)
   toSorted(comparator: Array.Comparator<T>): Array<T>
 
   /**
@@ -1005,6 +1072,8 @@ export class Map<K, V> implements ReadonlyMap<K, V>, ReadonlySetLike<K>, Iterabl
    * @returns A new map with a new array per group, empty when the input is empty.
    * @example `Map.groupBy([1, 2, 3], (value) => value % 2)` puts `[1, 3]` under key `1`.
    */
+  @Throws(callback)
+  @Inject(callback)
   static groupBy<T, Key, R = void>(
     items: Iterable<T, R>,
     callback: Array.IndexedCallback<T, Key>
@@ -1044,6 +1113,8 @@ export class Map<K, V> implements ReadonlyMap<K, V>, ReadonlySetLike<K>, Iterabl
    * @param callback Receives the current value, key, and this map.
    * @returns No value.
    */
+  @Throws(callback)
+  @Inject(callback)
   forEach(callback: Map.Callback<K, V, Map<K, V>>): void
 
   /**
@@ -1075,6 +1146,8 @@ export class Map<K, V> implements ReadonlyMap<K, V>, ReadonlySetLike<K>, Iterabl
    * @returns The existing value or the value produced by the callback.
    * @example `groups.getOrInsertComputed("even", (key) => Array.from([2])).push(4)` appends to the existing or new group.
    */
+  @Throws(callback)
+  @Inject(callback)
   getOrInsertComputed(key: K, callback: Map.Initializer<K, V>): V
 
   /**
@@ -1174,6 +1247,8 @@ export interface ReadonlyMap<K, V> extends ReadonlySetLike<K>, Iterable<[K, V]> 
    * @param callback Receives the value, key, and read-only map.
    * @returns No value.
    */
+  @Throws(callback)
+  @Inject(callback)
   forEach(callback: Map.Callback<K, V, ReadonlyMap<K, V>>): void
 
   /**
@@ -1305,6 +1380,8 @@ export class Set<T> implements ReadonlySet<T>, ReadonlySetLike<T>, Iterable<T>, 
    * @param callback Receives the value twice, followed by this set.
    * @returns No value.
    */
+  @Throws(callback)
+  @Inject(callback)
   forEach(callback: Set.Callback<T, Set<T>>): void
 
   /**
@@ -1443,6 +1520,8 @@ export interface ReadonlySet<T> extends ReadonlySetLike<T>, Iterable<T> {
    * @param callback Receives the member twice, followed by the read-only set.
    * @returns No value.
    */
+  @Throws(callback)
+  @Inject(callback)
   forEach(callback: Set.Callback<T, ReadonlySet<T>>): void
 
   /**
@@ -1694,6 +1773,8 @@ export namespace Iterator {
      * @param procedure Receives each value and its zero-based position in this traversal.
      * @returns No value.
      */
+  @Throws(procedure)
+  @Inject(procedure)
     default forEach(procedure: Procedure<T>): void
 
     /**
@@ -1705,6 +1786,8 @@ export namespace Iterator {
      * @trap If there are no remaining elements: calling `reduce` without an
      * initial value on an empty cursor triggers a Trap.
      */
+  @Throws(reducer)
+  @Inject(reducer)
     default reduce(reducer: Reducer<T, T>): T
 
     /**
@@ -1714,6 +1797,8 @@ export namespace Iterator {
      * @param initialValue The accumulator for the first call.
      * @returns The final accumulator, or `initialValue` when the cursor is exhausted.
      */
+  @Throws(reducer)
+  @Inject(reducer)
     default reduce<A>(reducer: Reducer<T, A>, initialValue: A): A
 
     /**
@@ -1728,6 +1813,8 @@ export namespace Iterator {
      * @returns `true` if all remaining elements pass, including when none remain.
      * @example `[1, 2].values().every((value) => value > 0)` is `true`.
      */
+  @Throws(predicate)
+  @Inject(predicate)
     default every(predicate: Predicate<T>): Boolean
 
     /**
@@ -1735,6 +1822,8 @@ export namespace Iterator {
      * @param predicate Receives a value and its zero-based position in this traversal.
      * @returns `true` on the first passing element, otherwise `false`.
      */
+  @Throws(predicate)
+  @Inject(predicate)
     default some(predicate: Predicate<T>): Boolean
 
     /**
@@ -1742,6 +1831,8 @@ export namespace Iterator {
      * @param predicate Receives a value and its zero-based position in this traversal.
      * @returns The first matching value or `undefined` on exhaustion.
      */
+  @Throws(predicate)
+  @Inject(predicate)
     default find(predicate: Predicate<T>): Optional<T>
   }
 

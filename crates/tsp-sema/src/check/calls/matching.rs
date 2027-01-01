@@ -50,37 +50,53 @@ impl<'a> TypeChecker<'a> {
         let positional = args.iter().all(|arg| !arg.is_spread);
         for (index, arg) in args.iter().enumerate() {
             let contextual = !arg.is_spread && super::context::needs_context(&arg.expr);
-            let expected = single
-                .filter(|candidate| positional && candidate.generics.is_empty())
-                .and_then(|candidate| {
-                    let (position, param) = candidate
-                        .params
-                        .get(index + param_offset)
-                        .map(|param| (index + param_offset, param))
-                        .or_else(|| {
-                            candidate
-                                .params
-                                .last()
-                                .filter(|param| param.is_rest)
-                                .map(|param| (candidate.params.len() - 1, param))
-                        })?;
-                    let reference = if param.is_rest {
-                        ParamRef::Rest(position)
-                    } else {
-                        ParamRef::Fixed(position)
-                    };
-                    self.argument_expected_type(
-                        candidate,
-                        Some(reference),
-                        self.raw_param_type(candidate, reference),
-                        &HashSet::new(),
-                        &HashMap::new(),
-                        &arg.expr,
-                    )
-                });
+            let contextual_candidate =
+                single.filter(|candidate| positional && candidate.generics.is_empty());
+            let placed = contextual_candidate.and_then(|candidate| {
+                let (position, param) = candidate
+                    .params
+                    .get(index + param_offset)
+                    .map(|param| (index + param_offset, param))
+                    .or_else(|| {
+                        candidate
+                            .params
+                            .last()
+                            .filter(|param| param.is_rest)
+                            .map(|param| (candidate.params.len() - 1, param))
+                    })?;
+                let reference = if param.is_rest {
+                    ParamRef::Rest(position)
+                } else {
+                    ParamRef::Fixed(position)
+                };
+                Some((candidate, position, reference))
+            });
+            let mut expected = placed.and_then(|(candidate, _, reference)| {
+                self.argument_expected_type(
+                    candidate,
+                    Some(reference),
+                    self.raw_param_type(candidate, reference),
+                    &HashSet::new(),
+                    &HashMap::new(),
+                    &arg.expr,
+                )
+            });
+            let throws_slot = placed.is_some_and(|(candidate, position, _)| {
+                candidate.throws_params.contains(&position)
+            });
+            if throws_slot {
+                // A parameter listed by `@Throws(fn)` accepts callbacks that
+                // throw; their errors are forwarded to this call's caller.
+                expected = expected.map(|ty| self.widen_callback_throws(ty));
+            }
+            let inject_slot = placed.is_some_and(|(candidate, position, _)| {
+                candidate.inject_params.contains(&position)
+            });
             let deferred = contextual && expected.is_none();
             let ty = if deferred {
                 self.preview_type(&arg.expr)
+            } else if inject_slot {
+                self.check_expr_allowing_capabilities(&arg.expr, expected)
             } else {
                 self.check_expr(&arg.expr, expected)
             };

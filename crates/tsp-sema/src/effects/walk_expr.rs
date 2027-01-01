@@ -5,7 +5,7 @@ use tsp_syntax::ast::{
 };
 
 use super::{callable_injects_in, AccessorKind, Analyzer, EffectNode, LexicalEnv};
-use crate::check::ResolvedCall;
+use crate::check::{CallArgument, ResolvedCall};
 use crate::ty::TypeId;
 
 impl Analyzer<'_> {
@@ -258,7 +258,7 @@ impl Analyzer<'_> {
         let resolved = self.checked.resolved_calls.get(&key).cloned();
         let mut overload = None;
         let mut target_symbol = None;
-        match resolved {
+        match resolved.clone() {
             Some(ResolvedCall::Function {
                 symbol,
                 overload_index,
@@ -336,54 +336,65 @@ impl Analyzer<'_> {
                     closure,
                 );
             }
-            for capability in callable_injects_in(self.arena(), callee_ty, overload) {
-                self.add_requirement(
-                    owner, capability, env, module, expr.id, expr.span, closure, true,
-                );
+            // Calling a forwarded `@Inject(fn)` parameter consumes a callback
+            // supplied by our caller. Its concrete capability requirements are
+            // checked at the instantiation site outside this body.
+            if !self.is_owner_inject_param(Some(owner), callee) {
+                for capability in callable_injects_in(self.arena(), callee_ty, overload) {
+                    self.add_requirement(
+                        owner, capability, env, module, expr.id, expr.span, closure, true,
+                    );
+                }
             }
         }
 
-        // Array higher-order methods do not have user bodies. Their callback
-        // capability slots are therefore forwarded directly to the current
-        // call site. The callback closure's own `needs` are joined through an
-        // edge so lexical captures computed while walking the closure remain
-        // respected by fixed-point propagation.
-        if let ExprKind::Member {
-            object, property, ..
-        } = &callee.kind
-        {
-            let receiver_ty = self
-                .checked
-                .expr_types
-                .get(&(module, object.id))
-                .copied()
-                .unwrap_or(TypeId::UNKNOWN);
-            if let Some(index) = self
-                .arena()
-                .array_hof_callback_index(receiver_ty, &property.name)
-            {
-                if let Some(argument) = args.get(index) {
-                    self.propagate_callback_requirement(
-                        &argument.expr,
-                        module,
-                        env,
-                        owner,
-                        closure,
-                        expr.id,
-                        expr.span,
-                    );
-                }
-                if let Some(body) = trailing_closure {
-                    if let Some(owner) = owner {
-                        self.add_edge(
-                            owner,
-                            EffectNode::Span(body.span),
-                            env,
-                            module,
-                            expr.id,
-                            expr.span,
-                            closure,
-                        );
+        // Instantiate parameter-level `@Inject(fn)` slots at this call site.
+        // A callback expression contributes both its concrete requirements and
+        // (for an inline closure) an edge to its effect node, so requirements
+        // inferred from the closure body follow the same forwarding path.
+        let inject_params = self.call_inject_params(callee_ty, resolved.as_ref(), overload);
+        if !inject_params.is_empty() {
+            if let Some(slots) = self.checked.call_argument_slots.get(&key) {
+                for slot in slots {
+                    if !inject_params.contains(&slot.param_index) {
+                        continue;
+                    }
+                    match slot.argument {
+                        CallArgument::Expr(node) => {
+                            if let Some(argument) = args.iter().find(|arg| arg.expr.id == node) {
+                                // Forwarding an `@Inject(fn)` parameter to another
+                                // `@Inject(g)` slot preserves the caller-supplied
+                                // capability rather than making it a requirement
+                                // of this body.
+                                if self.is_owner_inject_param(owner, &argument.expr) {
+                                    continue;
+                                }
+                                self.propagate_callback_requirement(
+                                    &argument.expr,
+                                    module,
+                                    env,
+                                    owner,
+                                    closure,
+                                    expr.id,
+                                    expr.span,
+                                );
+                            }
+                        }
+                        CallArgument::TrailingClosure(span) => {
+                            if let (Some(owner), Some(body)) = (owner, trailing_closure) {
+                                if body.span == span {
+                                    self.add_edge(
+                                        owner,
+                                        EffectNode::Span(body.span),
+                                        env,
+                                        module,
+                                        expr.id,
+                                        expr.span,
+                                        closure,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }

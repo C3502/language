@@ -3,15 +3,38 @@
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::Span;
-use tsp_syntax::ast::{Expr, ExprKind, LiteralKind, Parameter, TypeNode, TypeParameter};
+use tsp_syntax::ast::{
+    BindingPattern, Expr, ExprKind, LiteralKind, Parameter, TypeNode, TypeParameter,
+};
 
 use super::super::TypeChecker;
 use crate::symbol::SymbolId;
-use crate::ty::arena::TypeId;
+use crate::ty::arena::{CallableParam, TypeId};
 use crate::ty::lower::TypeEnv;
 
 use super::context::is_array_literal_expr;
 use super::{CallCompletion, Candidate, GenericSpec, ParamRef, ParamSpec};
+
+/// Rebuilds callable parameter metadata from checker parameter slots. The
+/// parameter names are needed while lowering `@Throws(fn)` / `@Inject(fn)`.
+pub(super) fn callable_params_from_specs(
+    params: &[Parameter],
+    specs: &[ParamSpec],
+) -> Vec<CallableParam> {
+    params
+        .iter()
+        .zip(specs)
+        .map(|(param, spec)| CallableParam {
+            name: match &param.pattern {
+                BindingPattern::Ident { name, .. } => name.name.clone(),
+                BindingPattern::Array { .. } => String::new(),
+            },
+            ty: spec.ty,
+            is_optional: spec.is_optional,
+            is_rest: spec.is_rest,
+        })
+        .collect()
+}
 
 impl<'a> TypeChecker<'a> {
     pub(super) fn parameter_specs(

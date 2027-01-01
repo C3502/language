@@ -91,6 +91,8 @@ fn equivalent(arena: &TypeArena, a: TypeId, b: TypeId, depth: u32) -> bool {
                 && equivalent(arena, l.return_type, r.return_type, next)
                 && equivalent(arena, l.throws, r.throws, next)
                 && capabilities_equivalent(arena, &l.injects, &r.injects, next)
+                && l.throws_params == r.throws_params
+                && l.inject_params == r.inject_params
         }
         (Type::Namespace(l), Type::Namespace(r))
         | (Type::ConstructorOf(l), Type::ConstructorOf(r)) => l == r,
@@ -162,6 +164,19 @@ pub fn is_assignable(world: &TypeWorld, source: TypeId, target: TypeId) -> bool 
     Checker::new(world).assignable(source, target)
 }
 
+/// Assignability used at an explicit parameter-polymorphic `@Inject(fn)` slot.
+///
+/// The callee forwards the actual callback's capabilities to its own caller,
+/// so the callback may require more capabilities than the parameter's declared
+/// callable type. Every other structural rule remains unchanged.
+pub fn is_assignable_allowing_capabilities(
+    world: &TypeWorld,
+    source: TypeId,
+    target: TypeId,
+) -> bool {
+    Checker::new_with_capabilities(world, true).assignable(source, target)
+}
+
 /// One flattened callable parameter slot (rest tuples are expanded).
 #[derive(Clone, Copy)]
 pub(crate) struct Slot {
@@ -209,16 +224,22 @@ struct Checker<'a> {
     this_frames: [Vec<TypeId>; 2],
     visiting: HashSet<(TypeId, TypeId, u8, u8)>,
     depth: u32,
+    allow_extra_capabilities: bool,
 }
 
 impl<'a> Checker<'a> {
     fn new(world: &'a TypeWorld) -> Self {
+        Self::new_with_capabilities(world, false)
+    }
+
+    fn new_with_capabilities(world: &'a TypeWorld, allow_extra_capabilities: bool) -> Self {
         Self {
             world,
             frames: [Vec::new(), Vec::new()],
             this_frames: [Vec::new(), Vec::new()],
             visiting: HashSet::new(),
             depth: 0,
+            allow_extra_capabilities,
         }
     }
 
@@ -564,7 +585,22 @@ impl<'a> Checker<'a> {
             this.with_frame(t_side, target_frame, |this| {
                 this.generic_requirements_hold(source, s_side, target, t_side)
                     && this.sided(source.throws, s_side, target.throws, t_side)
-                    && this.capabilities_satisfied(source, target)
+                    && (this.allow_extra_capabilities
+                        || this.capabilities_satisfied(source, target))
+                    // Parameter-level effect forwarding is part of the
+                    // callable's accepted parameter contract. A target that
+                    // forwards a callback slot must also be able to forward it
+                    // through the source, otherwise a call that is valid for
+                    // the target may reject or mishandle the callback when the
+                    // source replaces it.
+                    && target
+                        .throws_params
+                        .iter()
+                        .all(|index| source.throws_params.contains(index))
+                    && target
+                        .inject_params
+                        .iter()
+                        .all(|index| source.inject_params.contains(index))
                     && this.callable_body_assignable(source, s_side, target, t_side)
             })
         })

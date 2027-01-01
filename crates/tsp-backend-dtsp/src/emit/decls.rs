@@ -9,6 +9,7 @@ use tsp_syntax::ast::{
     NamespaceItem, Statement, StmtKind, VariableKind, VariableStmt,
 };
 
+use super::members::ClassMemberEmitContext;
 use super::names::{
     binding_names, declaration_is_exported, declaration_name, has_inject_annotation,
     is_inject_annotation, is_supporting_type_declaration,
@@ -43,7 +44,7 @@ impl Emitter<'_> {
                 if !exported && !locally_exported && !is_supporting_type_declaration(declaration) {
                     return Ok(());
                 }
-                self.emit_declaration(declaration, true, "", out)
+                self.emit_declaration(declaration, Some(statement.id), true, "", out)
             }
             StmtKind::Variable(variable) => {
                 if variable.kind == VariableKind::Using {
@@ -68,6 +69,7 @@ impl Emitter<'_> {
     pub(super) fn emit_declaration(
         &mut self,
         declaration: &Declaration,
+        node_id: Option<tsp_syntax::ast::NodeId>,
         top_level: bool,
         indent: &str,
         out: &mut String,
@@ -75,7 +77,7 @@ impl Emitter<'_> {
         match declaration {
             Declaration::Class(class) => self.emit_class(class, top_level, indent, out),
             Declaration::Function(function) => {
-                self.emit_function(function, top_level, indent, out);
+                self.emit_function(function, node_id, top_level, indent, out);
                 Ok(())
             }
             Declaration::Interface(interface) => {
@@ -179,6 +181,7 @@ impl Emitter<'_> {
     pub(super) fn emit_function(
         &mut self,
         function: &FunctionDeclaration,
+        node_id: Option<tsp_syntax::ast::NodeId>,
         top_level: bool,
         indent: &str,
         out: &mut String,
@@ -191,6 +194,22 @@ impl Emitter<'_> {
                 .as_ref()
                 .and_then(|name| self.model.analysis().span_refs.get(&name.span).copied())
             {
+                let overload = node_id.and_then(|node_id| {
+                    self.model
+                        .analysis()
+                        .symbols
+                        .symbol(symbol)
+                        .overloads
+                        .iter()
+                        .position(|candidate| *candidate == node_id)
+                });
+                let indices = self
+                    .model
+                    .type_of_symbol(symbol)
+                    .map(|ty| self.model.callable_inject_param_indices(ty, overload))
+                    .unwrap_or_default();
+                let names = tsp_sema::SemanticModel::inject_param_names(&function.params, &indices);
+                self.emit_synthesized_inject_params(&names, indent, out);
                 let keys = self.model.effects().requirements_of(symbol).to_vec();
                 self.emit_synthesized_injects(&keys, indent, out);
             }
@@ -286,18 +305,31 @@ impl Emitter<'_> {
         let member_indent = child_indent(indent);
         let constructor_injects = self.class_constructor_injects(class_symbol);
         let mut constructor_index = 0usize;
+        let mut method_overloads = std::collections::HashMap::<String, usize>::new();
         let mut has_explicit_constructor = false;
         for member in &class.members {
             if matches!(member, tsp_syntax::ast::ClassMember::Constructor { .. }) {
                 has_explicit_constructor = true;
             }
+            let method_overload = match member {
+                tsp_syntax::ast::ClassMember::Method { name, .. } => {
+                    let next = method_overloads.entry(name.name.clone()).or_default();
+                    let index = *next;
+                    *next += 1;
+                    Some(index)
+                }
+                _ => None,
+            };
             self.emit_class_member(
                 member,
-                class_symbol,
-                &constructor_injects,
-                &mut constructor_index,
-                &member_indent,
-                out,
+                ClassMemberEmitContext {
+                    owner: class_symbol,
+                    constructor_injects: &constructor_injects,
+                    method_overload,
+                    constructor_index: &mut constructor_index,
+                    indent: &member_indent,
+                    out,
+                },
             )?;
         }
         if !has_explicit_constructor && !constructor_injects.is_empty() {
@@ -377,8 +409,24 @@ impl Emitter<'_> {
         }
         out.push_str(" {\n");
         let member_indent = child_indent(indent);
+        let mut method_overloads = std::collections::HashMap::<String, usize>::new();
         for member in &interface.members {
-            self.emit_interface_member(member, interface_symbol, &member_indent, out);
+            let method_overload = match member {
+                tsp_syntax::ast::InterfaceMember::Method { name, .. } => {
+                    let next = method_overloads.entry(name.name.clone()).or_default();
+                    let index = *next;
+                    *next += 1;
+                    Some(index)
+                }
+                _ => None,
+            };
+            self.emit_interface_member(
+                member,
+                interface_symbol,
+                method_overload,
+                &member_indent,
+                out,
+            );
         }
         out.push_str(indent);
         out.push_str("}\n\n");
@@ -436,7 +484,7 @@ impl Emitter<'_> {
     ) -> Result<(), String> {
         match &statement.kind {
             StmtKind::Decl(declaration) if declaration_is_exported(declaration) => {
-                self.emit_declaration(declaration, false, indent, out)
+                self.emit_declaration(declaration, Some(statement.id), false, indent, out)
             }
             StmtKind::Variable(variable)
                 if variable.is_export && variable.kind != VariableKind::Using =>

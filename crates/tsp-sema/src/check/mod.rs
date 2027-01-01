@@ -27,6 +27,7 @@ mod stmt;
 mod decl_index;
 mod members;
 mod overloads;
+mod param_effects;
 mod setup;
 
 use std::collections::{HashMap, HashSet};
@@ -37,8 +38,8 @@ use tsp_syntax::ast::{Annotation, Expr, TypeNode, TypeParameter};
 use crate::model::MemberSummary;
 use crate::module_graph::ModuleId;
 use crate::symbol::{ScopeId, SymbolId};
-use crate::ty::arena::TypeArena;
-use crate::ty::lower::{substitute, TypeEnv};
+use crate::ty::arena::{CallableParam, TypeArena};
+use crate::ty::lower::{substitute, TypeEnv, TypeLowerer};
 use crate::ty::{
     is_assignable, is_equivalent, CallableType, MemberSig, Type, TypeId, TypeWorld, WellKnownTypes,
 };
@@ -116,6 +117,20 @@ pub struct MethodAlias {
     pub implementation: MethodKey,
 }
 
+/// One actual argument bound to a callable parameter slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallArgumentSlot {
+    pub(crate) param_index: usize,
+    pub(crate) argument: CallArgument,
+}
+
+/// Source identity of an argument selected for a callable parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallArgument {
+    Expr(tsp_syntax::ast::NodeId),
+    TrailingClosure(Span),
+}
+
 /// Output of the bidirectional type-checking pass.
 #[derive(Clone, Debug, Default)]
 pub struct TypeCheckResult {
@@ -130,6 +145,10 @@ pub struct TypeCheckResult {
     pub resolved_calls: HashMap<ModuleNodeId, ResolvedCall>,
     /// Synchronous error union produced by each call expression.
     pub call_throws: HashMap<ModuleNodeId, TypeId>,
+    /// Parameter-to-argument slots selected for each successful call. Effect
+    /// analysis uses these mappings to instantiate parameter-level `@Throws`
+    /// and `@Inject` polymorphism without re-running overload resolution.
+    pub(crate) call_argument_slots: HashMap<ModuleNodeId, Vec<CallArgumentSlot>>,
     /// Parsed `@Inject` / `@Provide` binding annotations keyed by annotation span.
     pub(crate) capability_annotations: HashMap<Span, CapabilityAnnotation>,
     pub(crate) method_values: HashMap<ModuleNodeId, Vec<MethodKey>>,
@@ -307,14 +326,36 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    pub(crate) fn annotation_throws(
+    /// Lowers `@Throws(...)` while also recognizing references to callable
+    /// parameters of the annotated declaration.
+    pub(crate) fn annotation_throws_and_params(
         &mut self,
         annotations: &[Annotation],
         env: &TypeEnv,
         is_async: bool,
-    ) -> TypeId {
-        self.world
-            .lower_throws(self.analysis, annotations, env, is_async)
+        params: &[CallableParam],
+    ) -> (TypeId, Vec<usize>) {
+        TypeLowerer::new(self.analysis, self.world).throws_and_params_from_annotations(
+            annotations,
+            env,
+            is_async,
+            params,
+        )
+    }
+
+    /// Lowers `@Inject(...)` while preserving references to callable
+    /// parameters for parameter-level capability polymorphism.
+    pub(crate) fn annotation_injects_and_params(
+        &mut self,
+        annotations: &[Annotation],
+        env: &TypeEnv,
+        params: &[CallableParam],
+    ) -> (Vec<crate::ty::CapabilityKey>, Vec<usize>) {
+        TypeLowerer::new(self.analysis, self.world).injects_and_params_from_annotations(
+            annotations,
+            env,
+            params,
+        )
     }
 
     pub(crate) fn lower_type_in(&mut self, ty: &TypeNode, env: &TypeEnv) -> TypeId {
@@ -524,6 +565,14 @@ impl<'a> TypeChecker<'a> {
 
     pub(crate) fn is_assignable(&self, source: TypeId, target: TypeId) -> bool {
         is_assignable(self.world, source, target)
+    }
+
+    pub(crate) fn is_assignable_allowing_capabilities(
+        &self,
+        source: TypeId,
+        target: TypeId,
+    ) -> bool {
+        crate::ty::subtype::is_assignable_allowing_capabilities(self.world, source, target)
     }
 
     pub(crate) fn is_equivalent(&self, left: TypeId, right: TypeId) -> bool {

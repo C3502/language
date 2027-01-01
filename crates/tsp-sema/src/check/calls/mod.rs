@@ -23,10 +23,11 @@ use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    Annotation, AnnotationArg, Argument, BlockStmt, Expr, Parameter, TypeNode, TypeParameter,
+    Annotation, AnnotationArg, Argument, BlockStmt, Expr, Parameter, TypeKind, TypeNode,
+    TypeParameter,
 };
 
-use super::{MethodKey, ResolvedCall, TypeChecker};
+use super::{CallArgument, CallArgumentSlot, MethodKey, ResolvedCall, TypeChecker};
 use crate::symbol::{SymbolId, SymbolKind};
 use crate::ty::arena::{Type, TypeId};
 use crate::ScopeId;
@@ -121,6 +122,8 @@ struct Candidate {
     params: Vec<ParamSpec>,
     return_type: TypeId,
     throws: TypeId,
+    throws_params: Vec<usize>,
+    inject_params: Vec<usize>,
     return_template: Option<ReturnTemplate>,
     is_constructor: bool,
     is_async: bool,
@@ -146,6 +149,12 @@ struct ArgInfo {
     is_trailing: bool,
     expr_index: Option<usize>,
     from_tuple_spread: bool,
+}
+
+fn param_ref_index(reference: ParamRef) -> usize {
+    match reference {
+        ParamRef::Fixed(index) | ParamRef::Rest(index) => index,
+    }
 }
 
 /// Result of matching one candidate against the prepared arguments.
@@ -293,6 +302,12 @@ impl<'a> TypeChecker<'a> {
                 // semantics are validated during lowering and flow checking.
                 for argument in annotation.arguments.iter().flatten() {
                     if let AnnotationArg::Type(ty) = argument {
+                        // A bare identifier may name a callable parameter of
+                        // the annotated declaration (`@Throws(fn)`), which is
+                        // resolved by signature lowering rather than as a type.
+                        if is_bare_type_identifier(ty) {
+                            continue;
+                        }
                         let _ = self.lower_type(ty);
                     }
                 }
@@ -572,7 +587,7 @@ impl<'a> TypeChecker<'a> {
     fn check_selected_call(
         &mut self,
         call: SelectedCall<'_>,
-        checks: &mut HashMap<(usize, Option<TypeId>), TypeId>,
+        checks: &mut HashMap<(usize, Option<TypeId>, bool), TypeId>,
     ) -> TypeId {
         let SelectedCall {
             expr,
@@ -593,20 +608,21 @@ impl<'a> TypeChecker<'a> {
             .filter_map(|generic| generic.symbol)
             .collect();
         let mut subst = outcome.subst.clone();
-        let array_hof = self.is_array_hof_candidate(&candidate);
-        let mut callback_throws = Vec::new();
+        let mut actual_callables: Vec<(usize, TypeId)> = Vec::new();
 
         let mut trailing_checked = false;
         if let (Some(block), Some(param_ref)) = (trailing_closure, outcome.trailing_param) {
+            let param_index = param_ref_index(param_ref);
             let raw = self.raw_param_type(&candidate, param_ref);
             let erased = self.erase_unbound_generics(raw, &generic_symbols, &subst);
             let expected_closure = self.usable_expected(erased);
-            let expected_closure = if array_hof {
+            let expected_closure = if candidate.throws_params.contains(&param_index) {
                 expected_closure.map(|ty| self.widen_callback_throws(ty))
             } else {
                 expected_closure
             };
             let closure_ty = self.check_closure_value(block, expected_closure);
+            actual_callables.push((param_index, closure_ty));
             let mut trial = subst.clone();
             if self.unify_inner(raw, closure_ty, &generic_symbols, &mut trial, 0) {
                 subst = trial;
@@ -631,16 +647,35 @@ impl<'a> TypeChecker<'a> {
             let Some(expr_index) = info.expr_index else {
                 continue;
             };
+            let arg = &args[expr_index];
+            let param_ref = outcome.arg_params.get(position).copied().flatten();
+            let param_index = param_ref.map(param_ref_index);
+            if info.is_spread || info.from_tuple_spread {
+                if !checked[expr_index] {
+                    checked[expr_index] = true;
+                    self.check_expr(&arg.expr, None);
+                }
+                continue;
+            }
             if checked[expr_index] {
+                // Arguments already checked while preparing the candidate keep
+                // their recorded callable type for parameter-level `@Throws` /
+                // `@Inject` instantiation.
+                if let Some(param_index) = param_index {
+                    if let Some(ty) = self
+                        .result
+                        .expr_types
+                        .get(&(self.module, arg.expr.id))
+                        .copied()
+                    {
+                        actual_callables.push((param_index, ty));
+                    }
+                }
                 continue;
             }
             checked[expr_index] = true;
-            let arg = &args[expr_index];
-            if info.is_spread || info.from_tuple_spread {
-                self.check_expr(&arg.expr, None);
-                continue;
-            }
-            let param_ref = outcome.arg_params.get(position).copied().flatten();
+            let inject_slot =
+                param_index.is_some_and(|index| candidate.inject_params.contains(&index));
             let raw = param_ref.map(|reference| self.raw_param_type(&candidate, reference));
             let expected_ty = raw.and_then(|raw| {
                 self.argument_expected_type(
@@ -652,16 +687,23 @@ impl<'a> TypeChecker<'a> {
                     &arg.expr,
                 )
             });
-            let expected_ty = if array_hof {
-                expected_ty.map(|ty| self.widen_callback_throws(ty))
-            } else {
-                expected_ty
-            };
+            let expected_ty =
+                if param_index.is_some_and(|index| candidate.throws_params.contains(&index)) {
+                    expected_ty.map(|ty| self.widen_callback_throws(ty))
+                } else {
+                    expected_ty
+                };
             let checked_ty = *checks
-                .entry((expr_index, expected_ty))
-                .or_insert_with(|| self.check_expr(&arg.expr, expected_ty));
-            if array_hof {
-                self.callable_throws_in(checked_ty, &mut callback_throws, 0);
+                .entry((expr_index, expected_ty, inject_slot))
+                .or_insert_with(|| {
+                    if inject_slot {
+                        self.check_expr_allowing_capabilities(&arg.expr, expected_ty)
+                    } else {
+                        self.check_expr(&arg.expr, expected_ty)
+                    }
+                });
+            if let Some(param_index) = param_index {
+                actual_callables.push((param_index, checked_ty));
             }
             if let Some(raw) = raw {
                 let mut trial = subst.clone();
@@ -686,27 +728,25 @@ impl<'a> TypeChecker<'a> {
         }
         if let Some(block) = trailing_closure {
             if !trailing_checked {
-                self.check_closure_value(block, None);
-            }
-        }
-        if array_hof {
-            for argument in args {
-                if let Some(ty) = self
-                    .result
-                    .expr_types
-                    .get(&(self.module, argument.expr.id))
-                    .copied()
-                {
-                    self.callable_throws_in(ty, &mut callback_throws, 0);
+                let closure_ty = self.check_closure_value(block, None);
+                if let Some(param_ref) = outcome.trailing_param {
+                    actual_callables.push((param_ref_index(param_ref), closure_ty));
                 }
             }
         }
 
+        let mut callback_throws = Vec::new();
+        for (param_index, ty) in &actual_callables {
+            if candidate.throws_params.contains(param_index) {
+                self.callable_throws_in(*ty, &mut callback_throws, 0);
+            }
+        }
         let extra_throws = if callback_throws.is_empty() {
             TypeId::NEVER
         } else {
             self.arena_mut().union(&callback_throws)
         };
+        self.record_call_argument_slots(expr, &outcome, infos, args, trailing_closure);
         self.complete_call(CallCompletion {
             expr,
             span,
@@ -719,48 +759,107 @@ impl<'a> TypeChecker<'a> {
         })
     }
 
-    fn is_array_hof_candidate(&self, candidate: &Candidate) -> bool {
-        let CallKind::Method(key) = &candidate.kind else {
-            return false;
+    fn record_call_argument_slots(
+        &mut self,
+        expr: Option<&Expr>,
+        outcome: &MatchOutcome,
+        infos: &[ArgInfo],
+        args: &[Argument],
+        trailing_closure: Option<&BlockStmt>,
+    ) {
+        let Some(expr) = expr else {
+            return;
         };
-        self.arena()
-            .array_hof_callback_index_for_owner(key.owner, &key.name)
-            .is_some()
+        let mut slots = Vec::new();
+        for (position, info) in infos.iter().enumerate() {
+            let Some(param_ref) = outcome.arg_params.get(position).copied().flatten() else {
+                continue;
+            };
+            if info.from_tuple_spread || info.is_spread {
+                continue;
+            }
+            let argument = if info.is_trailing {
+                let Some(block) = trailing_closure else {
+                    continue;
+                };
+                CallArgument::TrailingClosure(block.span)
+            } else {
+                let Some(expr_index) = info.expr_index else {
+                    continue;
+                };
+                let Some(argument) = args.get(expr_index) else {
+                    continue;
+                };
+                CallArgument::Expr(argument.expr.id)
+            };
+            slots.push(CallArgumentSlot {
+                param_index: param_ref_index(param_ref),
+                argument,
+            });
+        }
+        slots.sort_by_key(|slot| {
+            (
+                slot.param_index,
+                match slot.argument {
+                    CallArgument::Expr(node) => (0u8, node.0, 0, 0),
+                    CallArgument::TrailingClosure(span) => {
+                        (1u8, span.start, span.end, span.source.0)
+                    }
+                },
+            )
+        });
+        slots.dedup();
+        self.result
+            .call_argument_slots
+            .entry((self.module, expr.id))
+            .or_default()
+            .extend(slots);
     }
 
-    fn array_callback_error_type(&mut self) -> TypeId {
+    fn callback_error_type(&mut self) -> TypeId {
         match self.well_known().error {
             Some(symbol) => self.arena_mut().nominal(symbol, Vec::new()),
             None => TypeId::ERROR,
         }
     }
 
-    /// Synchronous Array higher-order methods accept callbacks that throw and
-    /// rethrow their error to the caller. Widen the callback's error slot only
-    /// for argument checking; the method's visible return type stays unchanged.
+    /// A parameter listed by `@Throws(fn)` accepts a callback with any thrown
+    /// error. Widen only the contextual callback error slot; the enclosing
+    /// callable's concrete return type stays unchanged.
     fn widen_callback_throws(&mut self, ty: TypeId) -> TypeId {
-        let error = self.array_callback_error_type();
+        let error = self.callback_error_type();
         match self.arena().get(ty).clone() {
             Type::Callable(mut callable) => {
                 callable.throws = error;
                 self.arena_mut().intern(Type::Callable(callable))
             }
             Type::Nominal { symbol, args } => {
-                let Some(signatures) = self
+                let Some(signature) = self
                     .world
                     .registry
                     .call_signatures(symbol)
-                    .map(|signatures| signatures.to_vec())
+                    .and_then(|signatures| signatures.first().cloned())
                 else {
                     return ty;
                 };
-                let Some(signature) = signatures.first() else {
-                    return ty;
-                };
                 let subst = self.nominal_subst(symbol, &args);
-                let mut callable = self.substitute_callable(signature.clone(), &subst);
+                let mut callable = self.substitute_callable(signature, &subst);
                 callable.throws = error;
                 self.arena_mut().intern(Type::Callable(callable))
+            }
+            Type::Union(members) => {
+                let widened: Vec<_> = members
+                    .into_iter()
+                    .map(|member| self.widen_callback_throws(member))
+                    .collect();
+                self.arena_mut().union(&widened)
+            }
+            Type::Intersection(members) => {
+                let widened: Vec<_> = members
+                    .into_iter()
+                    .map(|member| self.widen_callback_throws(member))
+                    .collect();
+                self.arena_mut().intersection(&widened)
             }
             _ => ty,
         }
@@ -786,10 +885,9 @@ impl<'a> TypeChecker<'a> {
                     self.callable_throws_in(member, out, depth + 1);
                 }
             }
-            Type::Nominal { symbol, args } => {
-                let _ = args;
+            Type::Nominal { symbol, .. } => {
                 if let Some(signatures) = self.world.registry.call_signatures(*symbol) {
-                    if let Some(signature) = signatures.first() {
+                    for signature in signatures {
                         if signature.throws != TypeId::NEVER {
                             out.push(signature.throws);
                         }
@@ -827,5 +925,15 @@ impl<'a> TypeChecker<'a> {
         for expression in expressions {
             self.check_expr(expression, None);
         }
+    }
+}
+
+fn is_bare_type_identifier(ty: &TypeNode) -> bool {
+    match &ty.kind {
+        TypeKind::Paren(inner) => is_bare_type_identifier(inner),
+        TypeKind::Reference(reference) => {
+            reference.type_args.is_empty() && reference.name.parts.len() == 1
+        }
+        _ => false,
     }
 }

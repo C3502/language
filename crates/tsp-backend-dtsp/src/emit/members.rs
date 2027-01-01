@@ -9,16 +9,29 @@ use super::names::has_inject_annotation;
 use super::Emitter;
 use crate::render::{access_prefix, emit_member_prefix};
 
+pub(super) struct ClassMemberEmitContext<'a, 'b> {
+    pub(super) owner: Option<SymbolId>,
+    pub(super) constructor_injects: &'a [CapabilityKey],
+    pub(super) method_overload: Option<usize>,
+    pub(super) constructor_index: &'a mut usize,
+    pub(super) indent: &'a str,
+    pub(super) out: &'b mut String,
+}
+
 impl Emitter<'_> {
     pub(super) fn emit_class_member(
         &mut self,
         member: &ClassMember,
-        owner: Option<SymbolId>,
-        constructor_injects: &[CapabilityKey],
-        constructor_index: &mut usize,
-        indent: &str,
-        out: &mut String,
+        context: ClassMemberEmitContext<'_, '_>,
     ) -> Result<(), String> {
+        let ClassMemberEmitContext {
+            owner,
+            constructor_injects,
+            method_overload,
+            constructor_index,
+            indent,
+            out,
+        } = context;
         match member {
             ClassMember::StaticBlock { .. } => {}
             ClassMember::Field {
@@ -63,6 +76,22 @@ impl Emitter<'_> {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
                 if !has_inject_annotation(annotations) {
+                    if let Some(owner) = owner {
+                        let indices = self
+                            .model
+                            .registry()
+                            .class(owner)
+                            .and_then(|info| info.members.get(&name.name))
+                            .and_then(|member| {
+                                method_overload.and_then(|index| member.overloads.get(index))
+                            })
+                            .map(|signature| {
+                                self.model.callable_inject_param_indices(signature.ty, None)
+                            })
+                            .unwrap_or_default();
+                        let names = tsp_sema::SemanticModel::inject_param_names(params, &indices);
+                        self.emit_synthesized_inject_params(&names, indent, out);
+                    }
                     if let Some(symbol) = self.model.analysis().span_refs.get(&name.span).copied() {
                         let keys = self.model.effects().requirements_of(symbol).to_vec();
                         self.emit_synthesized_injects(&keys, indent, out);
@@ -174,6 +203,20 @@ impl Emitter<'_> {
                     })
                     .map(|constructor| constructor.injects.clone())
                     .unwrap_or_default();
+                if !has_inject_annotation(annotations) && owner.is_some() {
+                    let params_indices = owner
+                        .and_then(|owner| {
+                            self.model
+                                .registry()
+                                .class(owner)
+                                .and_then(|info| info.constructors.get(*constructor_index))
+                        })
+                        .map(|constructor| constructor.inject_params.clone())
+                        .unwrap_or_default();
+                    let names =
+                        tsp_sema::SemanticModel::inject_param_names(params, &params_indices);
+                    self.emit_synthesized_inject_params(&names, indent, out);
+                }
                 let missing: Vec<CapabilityKey> = constructor_injects
                     .iter()
                     .filter(|key| !declared_by_constructor.contains(*key))
@@ -198,6 +241,7 @@ impl Emitter<'_> {
         &mut self,
         member: &InterfaceMember,
         owner: Option<SymbolId>,
+        method_overload: Option<usize>,
         indent: &str,
         out: &mut String,
     ) {
@@ -239,6 +283,28 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
+                if !has_inject_annotation(annotations) {
+                    if let Some(owner) = owner {
+                        let indices = self
+                            .model
+                            .registry()
+                            .interface(owner)
+                            .and_then(|info| info.members.get(&name.name))
+                            .and_then(|member| {
+                                method_overload.and_then(|index| member.overloads.get(index))
+                            })
+                            .map(|signature| {
+                                self.model.callable_inject_param_indices(signature.ty, None)
+                            })
+                            .unwrap_or_default();
+                        let names = tsp_sema::SemanticModel::inject_param_names(params, &indices);
+                        self.emit_synthesized_inject_params(&names, indent, out);
+                    }
+                    if let Some(symbol) = self.model.analysis().span_refs.get(&name.span).copied() {
+                        let keys = self.model.effects().requirements_of(symbol).to_vec();
+                        self.emit_synthesized_injects(&keys, indent, out);
+                    }
+                }
                 out.push_str(indent);
                 if *is_default || body.is_some() {
                     out.push_str("default ");

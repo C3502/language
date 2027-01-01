@@ -161,3 +161,55 @@ class AuditService {
     assert!(class.contains("class AuditService"), "hover: {class}");
     assert!(!class.contains("@Inject"), "hover: {class}");
 }
+
+#[test]
+fn hover_shows_callback_effect_parameter_contracts() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/callback-effect-hover.tsp";
+    let source = "\
+import { Throws, Inject, Error } from \"std\"
+class ParseError extends Error {}
+interface Clock { now(): Int }
+@Throws(fn)
+function inferred(fn: () => Int): Int { return fn() }
+@Throws(fn, ParseError)
+@Inject(fn, Clock)
+function explicit(fn: () => Int): Int { return fn() }
+class Runner {
+  @Throws(work)
+  run(work: () => Int): Int { return work() }
+  later(work: () => Int): Int { return work() }
+}
+";
+    let _ = open(&mut server, uri, source);
+
+    let inferred_hover = hover_text(&mut server, uri, source, "inferred(fn");
+    assert!(
+        inferred_hover
+            .contains("@Throws(fn)\n@Inject(fn)\nfunction inferred(fn: () => Int): Int"),
+        "hover must show the explicit throws and inferred inject parameter contracts: {inferred_hover}"
+    );
+
+    let explicit_hover = hover_text(&mut server, uri, source, "explicit(fn");
+    assert!(
+        explicit_hover.contains(
+            "@Throws(fn, ParseError)\n@Inject(fn)\n@Inject(Clock)\nfunction explicit(fn: () => Int): Int"
+        ),
+        "hover must show callback and concrete inject contracts cleanly: {explicit_hover}"
+    );
+
+    let method_hover = hover_text(&mut server, uri, source, "run(work");
+    assert!(
+        method_hover.contains("@Throws(work)")
+            && method_hover.contains("@Inject(work)")
+            && method_hover.contains("Runner.run"),
+        "method hover must show both callback parameter contracts: {method_hover}"
+    );
+
+    let inferred_method_hover = hover_text(&mut server, uri, source, "later(work");
+    assert!(
+        inferred_method_hover.contains("@Inject(work)")
+            && inferred_method_hover.contains("Runner.later"),
+        "method hover must synthesize the inferred callback inject contract: {inferred_method_hover}"
+    );
+}

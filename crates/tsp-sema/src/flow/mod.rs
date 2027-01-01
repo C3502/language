@@ -209,6 +209,11 @@ impl<'a> FlowContext<'a> {
             .unwrap_or(TypeId::NEVER)
     }
 
+    /// Whether a callable forwards a callback parameter's thrown errors.
+    pub(crate) fn callable_has_throws_params(&self, ty: TypeId) -> bool {
+        !crate::effects::callable_throws_params_in(&self.world.arena, ty, None).is_empty()
+    }
+
     /// Returns the value type recorded for a declaration symbol.
     pub(crate) fn symbol_value_type(&self, symbol: SymbolId) -> Option<TypeId> {
         self.world.value_types.get(&symbol).copied()

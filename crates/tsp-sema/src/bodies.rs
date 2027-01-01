@@ -132,7 +132,7 @@ impl Resolver<'_> {
     }
 
     pub(crate) fn resolve_function(&mut self, function: &FunctionDeclaration, scope: ScopeId) {
-        self.resolve_annotations(&function.annotations, scope);
+        self.resolve_callable_annotations(&function.annotations, scope, &function.params);
         self.resolve_callable(
             scope,
             &function.type_params,
@@ -254,7 +254,7 @@ impl Resolver<'_> {
         body: Option<&BlockStmt>,
         scope: ScopeId,
     ) {
-        self.resolve_annotations(annotations, scope);
+        self.resolve_callable_annotations(annotations, scope, params);
         self.resolve_callable(scope, type_params, params, return_type, body);
     }
 

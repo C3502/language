@@ -25,6 +25,22 @@ fn clean(source: &str) {
     );
 }
 
+fn entry_symbol(model: &SemanticModel, name: &str) -> tsp_sema::SymbolId {
+    model
+        .symbols()
+        .iter_symbols()
+        .find(|symbol| symbol.module == model.modules().entry && symbol.name == name)
+        .unwrap_or_else(|| panic!("missing entry-module symbol `{name}`"))
+        .id
+}
+
+fn throws_param_indices(model: &SemanticModel, name: &str) -> Vec<usize> {
+    let ty = model
+        .type_of_symbol(entry_symbol(model, name))
+        .expect("callable type");
+    model.callable_throws_param_indices(ty, None)
+}
+
 #[test]
 fn sync_throws_are_checked() {
     clean(
@@ -139,6 +155,7 @@ class Base { m(): Int { return 1; } }
 class Child extends Base {
   m(): Int { return 1; }
 }
+
 "#,
     );
     let bad = model_of(
@@ -221,5 +238,230 @@ function use() {
   try { using r = new R(); } catch (e) {}
 }
 "#,
+    );
+}
+
+#[test]
+fn callback_throws_are_parameter_polymorphic() {
+    let model = model_of(
+        r#"
+import { Throws, Error } from "std";
+class ParseError extends Error {}
+class TimeoutError extends Error {}
+@Throws(TimeoutError)
+function timeout(): Int { throw new TimeoutError(); }
+@Throws(fn)
+function call(fn: () => Int): Int { return fn(); }
+@Throws(fn, TimeoutError)
+function mixed(fn: () => Int): Int { return fn() + timeout(); }
+function pureCall(): Int { return call((): Int => 1); }
+function caughtCall(): Int {
+  try { return call(parse); } catch (e) { return 0; }
+}
+function caughtMixed(): Int {
+  try { return mixed(parse); } catch (e) { return 0; }
+}
+function pureMixed(): Int {
+  try { return mixed((): Int => 1); } catch (e) { return 0; }
+}
+@Throws(ParseError)
+function parse(): Int { throw new ParseError(); }
+"#,
+    );
+    assert!(
+        !model.has_errors(),
+        "pure and caught callbacks must be clean:\n{}",
+        render(&model)
+    );
+    assert_eq!(throws_param_indices(&model, "call"), vec![0]);
+    assert_eq!(throws_param_indices(&model, "mixed"), vec![0]);
+
+    let missing = model_of(
+        r#"
+import { Throws, Error } from "std";
+class ParseError extends Error {}
+@Throws(fn)
+function call(fn: () => Int): Int { return fn(); }
+@Throws(ParseError)
+function parse(): Int { throw new ParseError(); }
+function unsafe(): Int { return call(parse); }
+"#,
+    );
+    assert!(
+        missing
+            .diagnostics()
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E4031") && d.message.contains("ParseError")),
+        "forwarded callback error must reach the caller:\n{}",
+        render(&missing)
+    );
+
+    let mixed_missing = model_of(
+        r#"
+import { Throws, Error } from "std";
+class ParseError extends Error {}
+class TimeoutError extends Error {}
+@Throws(TimeoutError)
+function timeout(): Int { throw new TimeoutError(); }
+@Throws(fn, TimeoutError)
+function mixed(fn: () => Int): Int { return fn() + timeout(); }
+@Throws(ParseError)
+function parse(): Int { throw new ParseError(); }
+function unsafeBoth(): Int { return mixed(parse); }
+"#,
+    );
+    let diagnostics = mixed_missing.diagnostics();
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("E4031"))
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("TimeoutError")),
+        "concrete `@Throws` type must still be required:\n{}",
+        render(&mixed_missing)
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("ParseError")),
+        "`@Throws(fn)` must add the supplied callback error:\n{}",
+        render(&mixed_missing)
+    );
+}
+
+#[test]
+fn named_callable_interface_forwards_throws_parameter() {
+    let model = model_of(
+        r#"
+import { Throws, Error } from "std";
+class ParseError extends Error {}
+interface Mapper { (value: Int): Int }
+@Throws(mapper)
+function apply(mapper: Mapper): Int { return mapper(1); }
+@Throws(ParseError)
+function parse(value: Int): Int { throw new ParseError(); }
+function safe(): Int {
+  try { return apply(parse); } catch (e) { return 0; }
+}
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    assert_eq!(throws_param_indices(&model, "apply"), vec![0]);
+
+    let unsafe_model = model_of(
+        r#"
+import { Throws, Error } from "std";
+class ParseError extends Error {}
+interface Mapper { (value: Int): Int }
+@Throws(mapper)
+function apply(mapper: Mapper): Int { return mapper(1); }
+@Throws(ParseError)
+function parse(value: Int): Int { throw new ParseError(); }
+function unsafe(): Int { return apply(parse); }
+"#,
+    );
+    assert!(
+        unsafe_model
+            .diagnostics()
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E4031") && d.message.contains("ParseError")),
+        "named callable interface must forward callback throws:\n{}",
+        render(&unsafe_model)
+    );
+}
+
+#[test]
+fn throws_parameter_reference_must_be_callable() {
+    let model = model_of(
+        r#"
+import { Throws } from "std";
+@Throws(x)
+function bad(x: Int): Int { return x; }
+"#,
+    );
+    assert!(
+        model
+            .diagnostics()
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E4038")),
+        "non-callable `@Throws(x)` must report E4038:\n{}",
+        render(&model)
+    );
+    assert!(
+        !model.has_errors()
+            || !model
+                .diagnostics()
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E4031")),
+        "non-callable parameter must not become a forwarded-throw slot:\n{}",
+        render(&model)
+    );
+}
+
+#[test]
+fn lazy_iterator_does_not_forward_callback_throws() {
+    let model = model_of(
+        r#"
+import { Throws, Error } from "std";
+class ParseError extends Error {}
+@Throws(ParseError)
+function parse(value: Int): Int { throw new ParseError(); }
+function lazy(values: Int[]): Int {
+  const mapped = values.values().map(parse);
+  return 0;
+}
+"#,
+    );
+    assert!(
+        !model.has_errors(),
+        "lazy `Iterator.map` must not acquire the callback's throws:\n{}",
+        render(&model)
+    );
+}
+
+#[test]
+fn function_type_and_constructor_forward_callback_throws() {
+    let model = model_of(
+        r#"
+import { Throws, Error } from "std";
+class ParseError extends Error {}
+type Apply = @Throws(fn) (fn: () => Int) => Int;
+@Throws(fn)
+function apply(fn: () => Int): Int { return fn(); }
+class Runner {
+  value: Int;
+  @Throws(fn)
+  constructor(fn: () => Int) {
+    this.value = fn();
+  }
+}
+@Throws(ParseError)
+function parse(): Int { throw new ParseError(); }
+function unsafeType(): Int {
+  const typed: Apply = apply;
+  return typed(parse);
+}
+function unsafeConstructor(): Int {
+  const runner = new Runner(parse);
+  return runner.value;
+}
+"#,
+    );
+    let diagnostics = codes(&model, "E4031");
+    assert_eq!(
+        diagnostics.len(),
+        2,
+        "both an annotated function type and a constructor must forward callback throws:\n{}",
+        render(&model)
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|message| message.contains("ParseError")),
+        "forwarded error must be ParseError:\n{}",
+        render(&model)
     );
 }

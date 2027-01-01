@@ -250,6 +250,8 @@ impl<'a> TypeChecker<'a> {
                                 params,
                                 return_type,
                                 throws: TypeId::NEVER,
+                                throws_params: Vec::new(),
+                                inject_params: Vec::new(),
                                 return_template: None,
                                 is_constructor: false,
                                 is_async: false,

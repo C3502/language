@@ -13,6 +13,59 @@ use crate::symbol::SymbolId;
 use crate::ty::{CapabilityKey, TypeId};
 
 impl Analyzer<'_> {
+    /// Records which parameter bindings are forwarded through this callable's
+    /// `@Inject(fn)` contract.
+    pub(super) fn register_inject_param_symbols(
+        &mut self,
+        owner: &super::EffectNode,
+        params: &[tsp_syntax::ast::Parameter],
+        indices: &[usize],
+    ) {
+        let mut symbols = HashSet::new();
+        for index in indices {
+            let Some(param) = params.get(*index) else {
+                continue;
+            };
+            if let tsp_syntax::ast::BindingPattern::Ident { name, .. } = &param.pattern {
+                if let Some(symbol) = self.analysis.span_refs.get(&name.span).copied() {
+                    symbols.insert(symbol);
+                }
+            }
+        }
+        if !symbols.is_empty() {
+            self.inject_param_symbols.insert(owner.clone(), symbols);
+        }
+    }
+
+    /// True when `expr` directly names a non-escaping callback parameter
+    /// forwarded by `owner`'s `@Inject(fn)` contract.
+    pub(super) fn is_owner_inject_param(
+        &self,
+        owner: Option<&super::EffectNode>,
+        expr: &Expr,
+    ) -> bool {
+        let Some(owner) = owner else {
+            return false;
+        };
+        let Some(symbols) = self.inject_param_symbols.get(owner) else {
+            return false;
+        };
+        let mut expr = expr;
+        loop {
+            match &expr.kind {
+                ExprKind::Paren(inner) | ExprKind::As { expr: inner, .. } => expr = inner,
+                ExprKind::Ident(ident) => {
+                    return self
+                        .analysis
+                        .span_refs
+                        .get(&ident.span)
+                        .is_some_and(|symbol| symbols.contains(symbol));
+                }
+                _ => return false,
+            }
+        }
+    }
+
     pub(super) fn capability_macro_name(&self, annotation: &Annotation) -> Option<&'static str> {
         let symbol = self
             .analysis
@@ -191,6 +244,62 @@ impl Analyzer<'_> {
 
     pub(super) fn member_injects(&self, ty: TypeId) -> Vec<CapabilityKey> {
         callable_injects_in(self.arena(), ty, None)
+    }
+
+    /// Callback parameter slots whose capabilities this call forwards to the
+    /// caller. The selected overload comes from the semantic call resolution;
+    /// callable values use the function type already synthesized by checking.
+    pub(super) fn call_inject_params(
+        &self,
+        callee_ty: TypeId,
+        resolved: Option<&ResolvedCall>,
+        overload: Option<usize>,
+    ) -> Vec<usize> {
+        let mut params = match resolved {
+            Some(ResolvedCall::Function { symbol, .. }) => self
+                .binding_type(*symbol)
+                .map(|ty| crate::effects::callable_inject_params_in(self.arena(), ty, overload))
+                .unwrap_or_default(),
+            Some(ResolvedCall::Method { owner, name, .. }) => self
+                .world
+                .registry
+                .member(*owner, name)
+                .and_then(|member| overload.and_then(|index| member.overloads.get(index)))
+                .map(|signature| {
+                    crate::effects::callable_inject_params_in(self.arena(), signature.ty, None)
+                })
+                .unwrap_or_default(),
+            Some(ResolvedCall::Constructor {
+                class_symbol,
+                overload_index,
+            }) => self
+                .world
+                .registry
+                .class(*class_symbol)
+                .and_then(|class| class.constructors.get(*overload_index))
+                .map(|constructor| constructor.inject_params.clone())
+                .unwrap_or_default(),
+            Some(ResolvedCall::ConstructValue { targets }) => {
+                let mut params = Vec::new();
+                for (class, index) in targets {
+                    if let Some(constructor) = self
+                        .world
+                        .registry
+                        .class(*class)
+                        .and_then(|class| class.constructors.get(*index))
+                    {
+                        params.extend(constructor.inject_params.iter().copied());
+                    }
+                }
+                params.sort_unstable();
+                params.dedup();
+                params
+            }
+            _ => crate::effects::callable_inject_params_in(self.arena(), callee_ty, overload),
+        };
+        params.sort_unstable();
+        params.dedup();
+        params
     }
 
     pub(super) fn check_scoped_return(
