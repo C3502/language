@@ -227,6 +227,9 @@ impl CEmitter<'_> {
         capabilities: &[CoreCapabilityArgument],
         dest: usize,
     ) {
+        if self.try_emit_error_super_init(module, name, args, dest) {
+            return;
+        }
         let call_args = self.emit_call_args(args);
         let cap_args = self.emit_capability_args(capabilities);
         self.line(&format!(
@@ -382,10 +385,48 @@ impl CEmitter<'_> {
     }
 
     fn emit_builtin_call(&mut self, module: &str, name: &str, args: &[CoreExpr], dest: usize) {
+        if self.try_emit_error_super_init(module, name, args, dest) {
+            return;
+        }
         let call_args = self.emit_call_args(args);
         let call = builtins::call(module, name, &call_args.count, &call_args.pointer);
         self.line(&format!("slots[{dest}] = {call};"));
         self.emit_pending_jump();
+    }
+
+    /// Recognizes `super(...)` inside a constructor of a class extending the
+    /// built-in `Error`. The IR lowers it to the `Error` builtin call, which
+    /// must initialize `this` in place instead of allocating a new error.
+    fn try_emit_error_super_init(
+        &mut self,
+        module: &str,
+        name: &str,
+        args: &[CoreExpr],
+        dest: usize,
+    ) -> bool {
+        if module != "std" || name != "Error" {
+            return false;
+        }
+        let Some(class) = self.current_constructor else {
+            return false;
+        };
+        if self
+            .program
+            .class(class)
+            .and_then(|meta| meta.builtin_base.as_deref())
+            != Some("Error")
+        {
+            return false;
+        }
+        let call_args = self.emit_call_args(args);
+        let receiver = self.current_self_expr();
+        self.line(&format!(
+            "tsp_error_init({receiver}, {}, {});",
+            call_args.count, call_args.pointer
+        ));
+        self.emit_pending_jump();
+        self.line(&format!("slots[{dest}] = tsp_undefined();"));
+        true
     }
 
     pub(super) fn emit_call_method(
@@ -551,9 +592,16 @@ impl CEmitter<'_> {
     }
 
     pub(crate) fn emit_constructor_implicit_init(&mut self, class: ClassId) {
-        let base = self.program.class(class).and_then(|meta| meta.base);
+        let (base, builtin_base) = self
+            .program
+            .class(class)
+            .map(|meta| (meta.base, meta.builtin_base.clone()))
+            .unwrap_or((None, None));
         if let Some(base) = base {
             self.emit_construct_dynamic(base, "self", "argc", "args");
+        } else if builtin_base.as_deref() == Some("Error") {
+            self.line("tsp_error_init(self, argc, args);");
+            self.emit_pending_jump();
         }
         self.emit_field_initializers(class, "self");
     }
@@ -565,15 +613,25 @@ impl CEmitter<'_> {
         argc_expr: &str,
         args_expr: &str,
     ) {
-        let constructors = self
+        let (constructors, base, builtin_base) = self
             .program
             .class(class)
-            .map(|meta| meta.constructors.clone())
+            .map(|meta| {
+                (
+                    meta.constructors.clone(),
+                    meta.base,
+                    meta.builtin_base.clone(),
+                )
+            })
             .unwrap_or_default();
         if constructors.is_empty() {
-            let base = self.program.class(class).and_then(|meta| meta.base);
             if let Some(base) = base {
                 self.emit_construct_dynamic(base, receiver, argc_expr, args_expr);
+            } else if builtin_base.as_deref() == Some("Error") {
+                self.line(&format!(
+                    "tsp_error_init({receiver}, {argc_expr}, {args_expr});"
+                ));
+                self.emit_pending_jump();
             }
             self.emit_field_initializers(class, receiver);
             return;

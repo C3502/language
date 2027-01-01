@@ -6,8 +6,8 @@
 //! captures keep lexical JavaScript bindings (including mutation).
 
 use tsp_ir::ir::{
-    CoreBinaryOp, CoreCapabilityArgument, CoreExpr, CoreExprKind, CoreParam, CoreStmt, CoreUnaryOp,
-    FuncId, LocalId, RuntimeTypeDesc,
+    ClassId, CoreBinaryOp, CoreCapabilityArgument, CoreExpr, CoreExprKind, CoreParam, CoreStmt,
+    CoreUnaryOp, FuncId, LocalId, RuntimeTypeDesc,
 };
 
 use super::names::{const_to_js, js_string_literal, property_access};
@@ -312,7 +312,12 @@ impl JsEmitter<'_> {
                 let args_text = self.emit_args(args);
                 format!("{function_name}({args_text})")
             }
-            CoreExprKind::StdBuiltin { .. } => {
+            CoreExprKind::StdBuiltin { module, name } => {
+                if let Some(class) = self.error_super_base(module, name) {
+                    let derived = self.class_name(class);
+                    let args_text = self.emit_args(args);
+                    return format!("__tsp_super_construct(this, {derived}, [{args_text}])");
+                }
                 let callee_text = self.emit_expr(callee);
                 let args_text = self.emit_args(args);
                 format!("{callee_text}({args_text})")
@@ -323,6 +328,19 @@ impl JsEmitter<'_> {
                 format!("__tsp_call({callee_text}, [{args_text}])")
             }
         }
+    }
+
+    /// Recognizes `super(...)` inside a constructor of a class extending a
+    /// built-in base class. The IR lowers such a call to the base builtin
+    /// itself (for example `std.Error`), which must initialize `this` rather
+    /// than allocate a fresh error value.
+    fn error_super_base(&self, module: &str, name: &str) -> Option<ClassId> {
+        if module != "std" || name != "Error" {
+            return None;
+        }
+        let class = self.current_constructor?;
+        let builtin = self.program.class(class)?.builtin_base.as_deref()?;
+        (builtin == "Error").then_some(class)
     }
 
     fn emit_call_method(
@@ -396,7 +414,14 @@ impl JsEmitter<'_> {
                 let args_text = self.emit_args(args);
                 format!("__tsp_cap_invoke({bag}, {function_name}, undefined, [{args_text}])")
             }
-            CoreExprKind::StdBuiltin { .. } => {
+            CoreExprKind::StdBuiltin { module, name } => {
+                if let Some(class) = self.error_super_base(module, name) {
+                    let derived = self.class_name(class);
+                    let args_text = self.emit_args(args);
+                    return format!(
+                        "__tsp_cap_super_construct({bag}, this, {derived}, [{args_text}], null)"
+                    );
+                }
                 let callee_text = self.emit_expr(callee);
                 let args_text = self.emit_args(args);
                 format!("__tsp_cap_invoke({bag}, {callee_text}, undefined, [{args_text}])")

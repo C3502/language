@@ -7143,3 +7143,67 @@ main()
     let stdout = parity_stdout(source, "inject-array-map");
     assert_eq!(stdout, "L1,L2,L3\n");
 }
+
+#[test]
+fn error_subclass_super_and_instanceof_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Error } from "std"
+
+class ParseError extends Error {
+  constructor(message: String) {
+    super(message)
+  }
+}
+
+class CausedError extends Error {
+  constructor(message: String, cause: Error) {
+    super(message, cause)
+  }
+}
+
+class EmptyError extends Error {
+  constructor() {
+    super()
+  }
+}
+
+class DefaultError extends Error {}
+
+function main(): void {
+  const parse = new ParseError("bad")
+  Console.info(parse.message)
+  Console.info(parse.name)
+  Console.info((parse instanceof ParseError).toString())
+  Console.info((parse instanceof Error).toString())
+  Console.info(parse.toString())
+
+  const root = new Error("root")
+  const caused = new CausedError("outer", root)
+  Console.info(caused.message)
+  Console.info(caused.name)
+  Console.info((caused.cause == undefined).toString())
+  Console.info((caused instanceof CausedError).toString())
+  Console.info((caused instanceof Error).toString())
+
+  const empty = new EmptyError()
+  Console.info("[" + empty.message + "]")
+  Console.info(empty.name)
+  Console.info((empty instanceof EmptyError).toString())
+  Console.info((empty instanceof Error).toString())
+
+  const defaulted = new DefaultError()
+  Console.info("[" + defaulted.message + "]")
+  Console.info(defaulted.name)
+  Console.info((defaulted instanceof DefaultError).toString())
+  Console.info((defaulted instanceof Error).toString())
+}
+
+main()
+"#;
+    let stdout = parity_stdout(source, "error-subclass-super");
+    assert_eq!(
+        stdout,
+        "bad\nParseError\ntrue\ntrue\nParseError: bad\nouter\nCausedError\nfalse\ntrue\ntrue\n[]\nEmptyError\ntrue\ntrue\n[]\nDefaultError\ntrue\ntrue\n"
+    );
+}

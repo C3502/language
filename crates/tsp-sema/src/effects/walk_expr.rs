@@ -1,0 +1,369 @@
+//! Expression, call, closure, and generator traversal.
+
+use tsp_syntax::ast::{
+    Argument, ArrowBody, ArrowFnExpr, BlockStmt, Expr, ExprKind, GeneratorFnExpr,
+};
+
+use super::{callable_injects_in, Analyzer, EffectNode, LexicalEnv};
+use crate::check::ResolvedCall;
+use crate::ty::TypeId;
+
+impl Analyzer<'_> {
+    pub(super) fn walk_expr(
+        &mut self,
+        expr: &Expr,
+        module: crate::ModuleId,
+        env: &LexicalEnv,
+        owner: Option<&EffectNode>,
+        closure: bool,
+        depth: usize,
+    ) {
+        match &expr.kind {
+            ExprKind::ArrowFunction(arrow) => {
+                self.analyze_arrow(arrow, expr.id, module, env, depth);
+            }
+            ExprKind::GeneratorFunction(generator) => {
+                self.analyze_generator(generator, expr.id, module, env, depth);
+            }
+            ExprKind::Call {
+                callee,
+                args,
+                trailing_closure,
+                ..
+            } => {
+                self.analyze_call(
+                    expr,
+                    callee,
+                    args,
+                    trailing_closure.as_ref(),
+                    module,
+                    env,
+                    owner,
+                    closure,
+                    depth,
+                );
+                self.walk_expr(callee, module, env, owner, closure, depth);
+                for argument in args {
+                    self.walk_expr(&argument.expr, module, env, owner, closure, depth);
+                }
+                if let Some(body) = trailing_closure {
+                    let node = EffectNode::Span(body.span);
+                    self.register_callable(node.clone(), None, Vec::new(), false);
+                    self.walk_block(body, module, env, Some(&node), true, depth + 1);
+                }
+            }
+            ExprKind::Paren(inner)
+            | ExprKind::Await(inner)
+            | ExprKind::Unary { operand: inner, .. }
+            | ExprKind::Update { operand: inner, .. }
+            | ExprKind::As { expr: inner, .. }
+            | ExprKind::InstanceOf { expr: inner, .. } => {
+                self.walk_expr(inner, module, env, owner, closure, depth);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.walk_expr(left, module, env, owner, closure, depth);
+                self.walk_expr(right, module, env, owner, closure, depth);
+            }
+            ExprKind::Assign { left, right, .. } => {
+                self.check_scoped_assignment(left, right, env, module, depth);
+                self.walk_expr(left, module, env, owner, closure, depth);
+                self.walk_expr(right, module, env, owner, closure, depth);
+            }
+            ExprKind::Conditional {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.walk_expr(condition, module, env, owner, closure, depth);
+                self.walk_expr(then_branch, module, env, owner, closure, depth);
+                self.walk_expr(else_branch, module, env, owner, closure, depth);
+            }
+            ExprKind::Member { object, .. } => {
+                self.walk_expr(object, module, env, owner, closure, depth);
+            }
+            ExprKind::Index { object, index, .. } => {
+                self.walk_expr(object, module, env, owner, closure, depth);
+                self.walk_expr(index, module, env, owner, closure, depth);
+            }
+            ExprKind::Array(elements) => {
+                for element in elements.iter().flatten() {
+                    self.walk_expr(&element.expr, module, env, owner, closure, depth);
+                }
+            }
+            ExprKind::Match(matched) => {
+                self.walk_expr(&matched.scrutinee, module, env, owner, closure, depth);
+                for arm in &matched.arms {
+                    match &arm.body {
+                        tsp_syntax::ast::MatchArmBody::Expr(expr) => {
+                            self.walk_expr(expr, module, env, owner, closure, depth);
+                        }
+                        tsp_syntax::ast::MatchArmBody::Block(block) => {
+                            self.walk_block(block, module, env, owner, closure, depth + 1);
+                        }
+                    }
+                }
+            }
+            ExprKind::Yield { value, .. } => {
+                if let Some(tsp_syntax::ast::YieldValue::Expr(value)) = value {
+                    self.walk_expr(value, module, env, owner, closure, depth);
+                }
+            }
+            ExprKind::Template(template) => {
+                for part in &template.parts {
+                    if let tsp_syntax::ast::TemplatePart::Interpolation(part) = part {
+                        self.walk_expr(&part.expr, module, env, owner, closure, depth);
+                    }
+                }
+            }
+            ExprKind::Literal(_)
+            | ExprKind::Ident(_)
+            | ExprKind::This
+            | ExprKind::Super
+            | ExprKind::Import(_)
+            | ExprKind::Quote(_) => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn analyze_call(
+        &mut self,
+        expr: &Expr,
+        callee: &Expr,
+        args: &[Argument],
+        trailing_closure: Option<&BlockStmt>,
+        module: crate::ModuleId,
+        env: &LexicalEnv,
+        owner: Option<&EffectNode>,
+        closure: bool,
+        depth: usize,
+    ) {
+        let key = (module, expr.id);
+        let callee_ty = self
+            .checked
+            .expr_types
+            .get(&(module, callee.id))
+            .copied()
+            .unwrap_or(TypeId::UNKNOWN);
+        let resolved = self.checked.resolved_calls.get(&key).cloned();
+        let mut overload = None;
+        let mut target_symbol = None;
+        match resolved {
+            Some(ResolvedCall::Function {
+                symbol,
+                overload_index,
+            }) => {
+                overload = Some(overload_index);
+                target_symbol = Some(symbol);
+            }
+            Some(ResolvedCall::Method {
+                owner: class,
+                name,
+                overload_index,
+            }) => {
+                overload = Some(overload_index);
+                target_symbol = self
+                    .analysis
+                    .symbols
+                    .lookup_member_in_namespace(class, &name);
+            }
+            Some(ResolvedCall::Constructor {
+                class_symbol,
+                overload_index,
+            }) => {
+                overload = Some(overload_index);
+                target_symbol = Some(class_symbol);
+            }
+            Some(ResolvedCall::ConstructValue { targets }) => {
+                if let Some(owner) = owner {
+                    for (class, index) in targets {
+                        if let Some(ctor) = self
+                            .world
+                            .registry
+                            .class(class)
+                            .and_then(|info| info.constructors.get(index))
+                        {
+                            for capability in &ctor.injects {
+                                self.add_requirement(
+                                    owner,
+                                    capability.clone(),
+                                    env,
+                                    module,
+                                    expr.id,
+                                    expr.span,
+                                    closure,
+                                    true,
+                                );
+                            }
+                        }
+                        self.add_edge(
+                            owner,
+                            EffectNode::Symbol(class),
+                            env,
+                            module,
+                            expr.id,
+                            expr.span,
+                            closure,
+                        );
+                    }
+                }
+            }
+            Some(ResolvedCall::OverloadValue { index }) => overload = Some(index),
+            Some(ResolvedCall::OperatorProtocol { .. })
+            | Some(ResolvedCall::CallableValue)
+            | None => {}
+        }
+
+        if let Some(owner) = owner {
+            if let Some(symbol) = target_symbol {
+                self.add_edge(
+                    owner,
+                    EffectNode::Symbol(symbol),
+                    env,
+                    module,
+                    expr.id,
+                    expr.span,
+                    closure,
+                );
+            }
+            for capability in callable_injects_in(self.arena(), callee_ty, overload) {
+                self.add_requirement(
+                    owner, capability, env, module, expr.id, expr.span, closure, true,
+                );
+            }
+        }
+
+        // Array higher-order methods do not have user bodies. Their callback
+        // capability slots are therefore forwarded directly to the current
+        // call site. The callback closure's own `needs` are joined through an
+        // edge so lexical captures computed while walking the closure remain
+        // respected by fixed-point propagation.
+        if let ExprKind::Member { property, .. } = &callee.kind {
+            if matches!(
+                property.name.as_str(),
+                "map"
+                    | "filter"
+                    | "forEach"
+                    | "reduce"
+                    | "some"
+                    | "every"
+                    | "find"
+                    | "findIndex"
+                    | "flatMap"
+            ) {
+                for argument in args {
+                    self.propagate_callback_requirement(
+                        &argument.expr,
+                        module,
+                        env,
+                        owner,
+                        closure,
+                        expr.id,
+                        expr.span,
+                    );
+                }
+                if let Some(body) = trailing_closure {
+                    if let Some(owner) = owner {
+                        self.add_edge(
+                            owner,
+                            EffectNode::Span(body.span),
+                            env,
+                            module,
+                            expr.id,
+                            expr.span,
+                            closure,
+                        );
+                    }
+                }
+            }
+        }
+        let _ = depth;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn propagate_callback_requirement(
+        &mut self,
+        callback: &Expr,
+        module: crate::ModuleId,
+        env: &LexicalEnv,
+        owner: Option<&EffectNode>,
+        closure: bool,
+        call_node: tsp_syntax::ast::NodeId,
+        call_span: tsp_diagnostics::Span,
+    ) {
+        let Some(owner) = owner else {
+            return;
+        };
+        if matches!(
+            callback.kind,
+            ExprKind::ArrowFunction(_) | ExprKind::GeneratorFunction(_)
+        ) {
+            self.add_edge(
+                owner,
+                EffectNode::Span(callback.span),
+                env,
+                module,
+                call_node,
+                call_span,
+                closure,
+            );
+        }
+        let ty = self
+            .checked
+            .expr_types
+            .get(&(module, callback.id))
+            .copied()
+            .unwrap_or(TypeId::UNKNOWN);
+        for capability in callable_injects_in(self.arena(), ty, None) {
+            self.add_requirement(
+                owner, capability, env, module, call_node, call_span, closure, true,
+            );
+        }
+    }
+
+    pub(super) fn analyze_arrow(
+        &mut self,
+        arrow: &ArrowFnExpr,
+        node_id: tsp_syntax::ast::NodeId,
+        module: crate::ModuleId,
+        env: &LexicalEnv,
+        depth: usize,
+    ) {
+        let ty = self
+            .checked
+            .expr_types
+            .get(&(module, node_id))
+            .copied()
+            .unwrap_or(TypeId::UNKNOWN);
+        let explicit = callable_injects_in(self.arena(), ty, None);
+        let node = EffectNode::Span(arrow.span);
+        self.register_callable(node.clone(), None, explicit, false);
+        match &arrow.body {
+            ArrowBody::Block(block) => {
+                self.walk_block(block, module, env, Some(&node), true, depth + 1);
+            }
+            ArrowBody::Expr(expr) => {
+                self.walk_expr(expr, module, env, Some(&node), true, depth);
+            }
+        }
+    }
+
+    pub(super) fn analyze_generator(
+        &mut self,
+        generator: &GeneratorFnExpr,
+        node_id: tsp_syntax::ast::NodeId,
+        module: crate::ModuleId,
+        env: &LexicalEnv,
+        depth: usize,
+    ) {
+        let ty = self
+            .checked
+            .expr_types
+            .get(&(module, node_id))
+            .copied()
+            .unwrap_or(TypeId::UNKNOWN);
+        let explicit = callable_injects_in(self.arena(), ty, None);
+        let node = EffectNode::Span(generator.span);
+        self.register_callable(node.clone(), None, explicit, false);
+        self.walk_block(&generator.body, module, env, Some(&node), true, depth + 1);
+    }
+}

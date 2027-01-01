@@ -364,6 +364,9 @@ pub struct CoreClass {
     pub name: String,
     /// Immediate base class, if any.
     pub base: Option<ClassId>,
+    /// Name of a built-in runtime base class (for example `Error`) that is
+    /// not lowered to a `CoreClass` of its own.
+    pub builtin_base: Option<String>,
     /// Implemented interface symbols in declaration order.
     pub interfaces: Vec<SymbolId>,
     /// Instance and static fields.

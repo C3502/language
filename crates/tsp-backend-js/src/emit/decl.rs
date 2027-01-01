@@ -133,6 +133,8 @@ fn emit_free_function(
     let scope = LocalScope::top_level(&emitter.names, current_class);
     emitter.push_scope(scope);
     emitter.begin_function_body(function.id);
+    let previous_constructor = emitter.current_constructor;
+    emitter.current_constructor = current_class;
     let params = emitter.emit_params(&function.params);
     if function.is_generator {
         let bag_var = format!("$tsp_cap_bag_{}", function.id.0);
@@ -166,6 +168,7 @@ fn emit_free_function(
         emitter.dedent();
         emitter.line("}");
     }
+    emitter.current_constructor = previous_constructor;
     emitter.pop_scope();
 }
 
@@ -183,9 +186,10 @@ pub(crate) fn emit_classes(emitter: &mut JsEmitter<'_>) {
 
 fn emit_class(emitter: &mut JsEmitter<'_>, class: &CoreClass) {
     let class_name = emitter.class_name(class.id);
-    let header = match class.base {
-        Some(base) => format!("class {class_name} extends {} {{", emitter.class_name(base)),
-        None => format!("class {class_name} {{"),
+    let header = match (class.base, class.builtin_base.as_deref()) {
+        (Some(base), _) => format!("class {class_name} extends {} {{", emitter.class_name(base)),
+        (None, Some("Error")) => format!("class {class_name} extends __tsp_std.Error {{"),
+        (None, _) => format!("class {class_name} {{"),
     };
     emitter.line(&header);
     emitter.indent();

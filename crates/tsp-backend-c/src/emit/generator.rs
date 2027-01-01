@@ -14,7 +14,8 @@ use std::collections::HashSet;
 
 use tsp_ir::{CoreExpr, CoreFunction};
 
-use super::{CEmitter, ControlFrame};
+use super::state_machine::FrameKind;
+use super::CEmitter;
 
 pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunction) -> String {
     let role = emitter.role_of(func);
@@ -51,107 +52,22 @@ pub(crate) fn emit_generator_function(emitter: &mut CEmitter, func: &CoreFunctio
     let state_count = emitter.generator_states;
     let step_body = std::mem::take(&mut emitter.out);
 
-    let mut step_code = String::new();
-    step_code.push_str(&format!(
-        "static TspValue {step_name}(TspGenerator *generator, bool *done) {{\n"
-    ));
-    step_code.push_str("  TspValue *slots = generator->slots;\n");
-    step_code.push_str("  (void)slots;\n");
-    step_code.push_str("  TspResult tsp_try_res;\n");
-    step_code.push_str("  (void)tsp_try_res;\n");
-    step_code.push_str("  switch (generator->state) {\n");
-    for state in 0..state_count {
-        step_code.push_str(&format!("    case {state}: goto tsp_gen_state_{state};\n"));
-    }
-    step_code.push_str("    default:\n");
-    step_code.push_str("      *done = true;\n");
-    step_code.push_str("      return tsp_undefined();\n");
-    step_code.push_str("  }\n");
-    step_code.push_str("tsp_gen_state_0: ;\n");
-    step_code.push_str(&step_body);
-    step_code.push_str("  generator->state = -1;\n");
-    step_code.push_str("  *done = true;\n");
-    step_code.push_str("  return tsp_undefined();\n");
-    step_code.push_str("}\n\n");
+    let step_code =
+        CEmitter::build_step_function(FrameKind::Generator, &step_name, state_count, &step_body);
 
     // 2. Emit the lazy entry wrapper that allocates the generator object and
     //    transfers captures and evaluated arguments into `generator->slots`.
     emitter.begin_function(locals, boxed, capture_locals, role, None);
-    for (index, capture) in func.captures.iter().enumerate() {
-        emitter.line(&format!(
-            "if (closure.tag == TSP_VAL_OBJ) {{ slots[{}] = tsp_closure_capture(closure, {index}); }}",
-            capture.local.0
-        ));
-    }
-    for (index, param) in func.params.iter().enumerate() {
-        let local = param.local.0;
-        let index = index as u32;
-        if param.is_rest {
-            emitter.line(&format!("if (argc > {index}u) {{"));
-            emitter.indent += 1;
-            emitter.line(&format!(
-                "slots[{local}] = tsp_array_new(argc - {index}u, args + {index});"
-            ));
-            emitter.indent -= 1;
-            emitter.line("} else {");
-            emitter.indent += 1;
-            emitter.line(&format!("slots[{local}] = tsp_array_new(0, NULL);"));
-            emitter.indent -= 1;
-            emitter.line("}");
-        } else if let Some(default) = &param.default {
-            emitter.line(&format!("if (argc > {index}u) {{"));
-            emitter.indent += 1;
-            emitter.line(&format!("slots[{local}] = args[{index}];"));
-            emitter.indent -= 1;
-            emitter.line("} else {");
-            emitter.indent += 1;
-            let temp = emitter.alloc_temp();
-            emitter.emit_expr(default, temp);
-            emitter.line(&format!("slots[{local}] = slots[{temp}];"));
-            emitter.indent -= 1;
-            emitter.line("}");
-        } else {
-            emitter.line(&format!(
-                "slots[{local}] = argc > {index}u ? args[{index}] : tsp_undefined();"
-            ));
-        }
-        if emitter.boxed_locals.contains(&param.local) {
-            emitter.line(&format!("slots[{local}] = tsp_box_new(slots[{local}]);"));
-        }
-    }
-
-    let gen_slot = emitter.alloc_temp();
-    emitter.line(&format!(
-        "slots[{gen_slot}] = tsp_generator_new({step_name}, {step_total_slots}u, self);"
-    ));
-    emitter.line("{");
-    emitter.indent += 1;
-    for capture in &func.captures {
-        let slot = capture.local.0;
-        emitter.line(&format!(
-            "tsp_generator_set_slot(slots[{gen_slot}], {slot}u, slots[{slot}]);"
-        ));
-    }
-    for param in &func.params {
-        let slot = param.local.0;
-        emitter.line(&format!(
-            "tsp_generator_set_slot(slots[{gen_slot}], {slot}u, slots[{slot}]);"
-        ));
-    }
-    for (local, key) in &capability_bindings {
-        emitter.line(&format!(
-            "slots[{}] = tsp_cap_get({});",
-            local.0,
-            super::c_string_literal(&key.runtime_key())
-        ));
-        emitter.emit_pending_jump();
-        emitter.line(&format!(
-            "tsp_generator_set_slot(slots[{gen_slot}], {}u, slots[{}]);",
-            local.0, local.0
-        ));
-    }
-    emitter.indent -= 1;
-    emitter.line("}");
+    emitter.emit_capture_bindings(func);
+    emitter.emit_parameter_bindings(func);
+    let gen_slot = emitter.emit_frame_setup(
+        FrameKind::Generator,
+        func,
+        &step_name,
+        step_total_slots,
+        "self",
+        &capability_bindings,
+    );
     emitter.line(&format!("TspValue tsp_gen_ret = slots[{gen_slot}];"));
     emitter.line("tsp_gc_pop_roots(&root_frame);");
     emitter.line("return tsp_gen_ret;");
@@ -261,33 +177,6 @@ impl CEmitter<'_> {
     /// a suspended generator is disposed early, or completes immediately if
     /// there is no enclosing `try`.
     pub(crate) fn emit_generator_dispose_jump(&mut self) {
-        let try_index =
-            self.frames
-                .iter()
-                .enumerate()
-                .rev()
-                .find_map(|(index, frame)| match frame {
-                    ControlFrame::Try { .. } => Some(index),
-                    _ => None,
-                });
-        let finally_label = try_index.and_then(|try_index| match &mut self.frames[try_index] {
-            ControlFrame::Try {
-                finally_label,
-                ctrl_used,
-                ..
-            } => {
-                *ctrl_used = true;
-                Some(finally_label.clone())
-            }
-            _ => None,
-        });
-        if let Some(finally_label) = finally_label {
-            self.line("generator->ctrl = 4;");
-            self.line(&format!("goto {finally_label};"));
-        } else {
-            self.line("generator->state = -1;");
-            self.line("*done = true;");
-            self.line("return tsp_undefined();");
-        }
+        self.emit_dispose_jump(FrameKind::Generator);
     }
 }

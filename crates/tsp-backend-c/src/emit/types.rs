@@ -239,16 +239,14 @@ fn emit_class(emitter: &CEmitter, class: &CoreClass, out: &mut String) {
         out,
         &format!("  .type_id = {}u,", emitter.class_type_id(class.id)),
     );
-    push(
-        out,
-        &format!(
-            "  .parent_type_id = {}u,",
-            class
-                .base
-                .map(|base| emitter.class_type_id(base))
-                .unwrap_or(0)
-        ),
-    );
+    let parent_type_id = class
+        .base
+        .map(|base| emitter.class_type_id(base))
+        .or_else(|| {
+            (class.builtin_base.as_deref() == Some("Error")).then_some(super::rtti::ERROR_TYPE_ID)
+        })
+        .unwrap_or(0);
+    push(out, &format!("  .parent_type_id = {}u,", parent_type_id));
     if interface_ids.is_empty() {
         push(out, "  .interfaces = NULL,");
     } else {

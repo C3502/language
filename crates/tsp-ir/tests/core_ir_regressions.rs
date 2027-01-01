@@ -166,6 +166,7 @@ fn printer_includes_dispatch_alias_and_function_metadata() {
         symbol: tsp_sema::SymbolId(0),
         name: "Example".into(),
         base: None,
+        builtin_base: None,
         interfaces: Vec::new(),
         fields: Vec::new(),
         constructors: Vec::new(),

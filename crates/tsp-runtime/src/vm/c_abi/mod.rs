@@ -697,6 +697,16 @@ pub unsafe extern "C" fn tsp_std_error_new(name: *const c_char, message: *const 
     })
 }
 #[no_mangle]
+pub unsafe extern "C" fn tsp_error_init(
+    target: VmValue,
+    argc: u32,
+    args: *const VmValue,
+) -> VmValue {
+    c_abi_guard(VmValue::undefined(), || {
+        error::error_init(target, vals(args, argc))
+    })
+}
+#[no_mangle]
 pub extern "C" fn tsp_error_pending() -> bool {
     error::error_pending()
 }

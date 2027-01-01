@@ -136,3 +136,60 @@ pub fn std_error_create(args: &[VmValue]) -> VmValue {
     }
     error
 }
+
+/// Initializes an `Error` subclass instance in place for `super(...)`.
+///
+/// `name` defaults to the receiver's own class name, `message` is the first
+/// argument (or `""` when omitted/undefined), `cause` is the second argument
+/// when provided, and `stack` holds the same synthesized `name: message`
+/// summary as [`std_error_new`].
+pub fn error_init(target: VmValue, args: &[VmValue]) -> VmValue {
+    let Some(snapshot) = super::object::object_snapshot(target) else {
+        return target;
+    };
+    let name = match &snapshot {
+        HeapObject::Object(object) => super::object::class_meta(object.meta_id)
+            .map(|meta| meta.name)
+            .unwrap_or_else(|| "Error".to_owned()),
+        _ => "Error".to_owned(),
+    };
+    let mut roots = RootGuard::new_many(args);
+    let target_index = roots.push(target);
+    let name_value = super::primitive::str_from_bytes(name.as_bytes());
+    let name_index = roots.push(name_value);
+    let message_value = match args.first().copied() {
+        Some(value) if !value.is_undefined() => super::primitive::to_string(value),
+        _ => super::primitive::str_from_bytes(b""),
+    };
+    let message_index = roots.push(message_value);
+    let message_bytes = roots
+        .get(message_index)
+        .and_then(super::primitive::as_string_bytes)
+        .unwrap_or_default();
+    let mut stack_text = name.into_bytes();
+    if !message_bytes.is_empty() {
+        stack_text.extend_from_slice(b": ");
+        stack_text.extend_from_slice(&message_bytes);
+    }
+    let stack_value = super::primitive::str_from_bytes(&stack_text);
+    let stack_index = roots.push(stack_value);
+    let cause = args.get(1).copied().unwrap_or_else(VmValue::undefined);
+    let target = roots.get(target_index).unwrap_or(target);
+    super::object::member_set(
+        target,
+        "name",
+        roots.get(name_index).unwrap_or_else(VmValue::undefined),
+    );
+    super::object::member_set(
+        target,
+        "message",
+        roots.get(message_index).unwrap_or_else(VmValue::undefined),
+    );
+    super::object::member_set(target, "cause", cause);
+    super::object::member_set(
+        target,
+        "stack",
+        roots.get(stack_index).unwrap_or_else(VmValue::undefined),
+    );
+    target
+}

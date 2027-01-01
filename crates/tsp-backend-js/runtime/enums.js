@@ -8,6 +8,7 @@ function __tsp_register_enum(id, name, tagged, variants) {
 }
 
 function __tsp_register_class(id, constructor, name) {
+  constructor.__tsp_class_name = name;
   __tsp_class_registry.set(id, constructor);
 }
 
@@ -61,6 +62,7 @@ function __tsp_is(value, desc) {
     case "class": {
       const constructor = __tsp_class_registry.get(desc.id);
       if (constructor) return value instanceof constructor;
+      if (desc.name === "Error") return value instanceof Error;
       return value !== null && typeof value === "object" && value.constructor && value.constructor.name === desc.name;
     }
     case "enum": {

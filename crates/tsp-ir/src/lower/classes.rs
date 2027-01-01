@@ -21,7 +21,25 @@ impl Lowerer<'_> {
                         .copied(),
                     _ => None,
                 });
+            let builtin_base = match base {
+                Some(_) => None,
+                None => registry
+                    .class(symbol)
+                    .and_then(|info| info.base_class)
+                    .and_then(|ty| match self.model.types().get(ty) {
+                        Type::Nominal { symbol, .. } => {
+                            let symbol = self.implementation_symbol(*symbol);
+                            if self.class_ids.contains_key(&symbol) {
+                                return None;
+                            }
+                            let name = self.model.symbols().symbol(symbol).name.clone();
+                            (name == "Error").then_some(name)
+                        }
+                        _ => None,
+                    }),
+            };
             self.program.classes[class_index].base = base;
+            self.program.classes[class_index].builtin_base = builtin_base;
             let mut resolved_interfaces = Vec::new();
             let mut seen = HashSet::new();
             let mut queue = self.program.classes[class_index].interfaces.clone();
@@ -335,6 +353,7 @@ impl Lowerer<'_> {
             symbol,
             name: name.name.clone(),
             base: None,
+            builtin_base: None,
             interfaces,
             fields,
             constructors,

@@ -5,6 +5,10 @@ use tsp_sema::SymbolId;
 
 use super::{CEmitter, TypeDescEntry};
 
+/// Reserved runtime type id for the built-in `Error` class; mirrors
+/// `tsp_runtime::vm::stdlib::ERROR_TYPE_ID`.
+pub(crate) const ERROR_TYPE_ID: u32 = 0xFFFF_FF00;
+
 impl CEmitter<'_> {
     pub(super) fn assign_type_ids(&mut self) {
         for class in &self.program.classes {
@@ -127,12 +131,18 @@ impl CEmitter<'_> {
                 display: "undefined".to_string(),
                 members: Vec::new(),
             },
-            RuntimeTypeDesc::Class(class, name) => TypeDescEntry {
-                kind: "TSP_TYPE_CLASS",
-                type_id: self.class_type_id(*class),
-                display: name.clone(),
-                members: Vec::new(),
-            },
+            RuntimeTypeDesc::Class(class, name) => {
+                let mut type_id = self.class_type_id(*class);
+                if type_id == 0 && name == "Error" {
+                    type_id = ERROR_TYPE_ID;
+                }
+                TypeDescEntry {
+                    kind: "TSP_TYPE_CLASS",
+                    type_id,
+                    display: name.clone(),
+                    members: Vec::new(),
+                }
+            }
             RuntimeTypeDesc::Interface(symbol, name) => TypeDescEntry {
                 kind: "TSP_TYPE_INTERFACE",
                 type_id: self.interface_type_id(*symbol),

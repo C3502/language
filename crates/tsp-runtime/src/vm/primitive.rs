@@ -595,6 +595,17 @@ impl Drop for FormatActiveGuard {
     }
 }
 
+/// Reads an Error-subclass field, treating missing and nullish values as
+/// absent like the JavaScript runtime's `??` fallback in `__tsp_str`.
+fn format_error_field(object: &super::heap::VmObject, field: &str) -> Option<VmValue> {
+    object
+        .fields
+        .iter()
+        .find(|entry| entry.name == field)
+        .map(|entry| entry.value)
+        .filter(|value| !value.is_nullish())
+}
+
 fn format_object(value: VmValue, output: &mut Vec<u8>) {
     let Some(id) = value.as_obj() else {
         output.extend_from_slice(b"undefined");
@@ -660,16 +671,29 @@ fn format_object(value: VmValue, output: &mut Vec<u8>) {
         }
         HeapObject::Object(object) => {
             let active = FormatActiveGuard::new(id);
-            if super::object::has_instance_method(value, "toString") && active.entered {
+            if !active.entered {
+                output.extend_from_slice(b"[Circular]");
+                return;
+            }
+            if super::object::meta_is_error(object.meta_id) {
+                // Error subclasses format like built-in errors: `name: message`.
+                match format_error_field(&object, "name") {
+                    Some(name) => format_value_into(name, output),
+                    None => output.extend_from_slice(b"Error"),
+                }
+                output.extend_from_slice(b": ");
+                if let Some(message) = format_error_field(&object, "message") {
+                    format_value_into(message, output);
+                }
+                return;
+            }
+            if super::object::has_instance_method(value, "toString") {
                 let result = super::object::call_method(value, "toString", &[]);
                 let _root = RootGuard::new(result);
                 format_value_into(result, output);
-            } else if !active.entered {
-                output.extend_from_slice(b"[Circular]");
             } else {
                 output.extend_from_slice(b"[object Object]");
             }
-            let _ = object;
         }
         HeapObject::Error(error) => {
             format_value_into(error.name, output);

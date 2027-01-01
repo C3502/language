@@ -32,6 +32,10 @@ pub const BASE64_ALPHABET: u32 = 0xFFFF_FFA0;
 pub const TEXT_ENCODING: u32 = 0xFFFF_FF90;
 pub const PROMISE_SETTLED_RESULT: u32 = 0xFFFF_FF80;
 pub const SETTLE_MODE: u32 = 0xFFFF_FF70;
+/// Reserved type id for the built-in `Error` class. Subclasses lowered as
+/// ordinary heap objects point their `parent_type_id` here so `instanceof`
+/// and method lookup share one synthetic `Error` metadata entry.
+pub const ERROR_TYPE_ID: u32 = 0xFFFF_FF00;
 
 fn string_bytes(value: VmValue, label: &str) -> Vec<u8> {
     super::primitive::as_string_bytes(value).unwrap_or_else(|| trap(label))

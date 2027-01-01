@@ -25,6 +25,13 @@ impl RuntimeFeatures {
             features.require(Classes);
         }
         if program
+            .classes
+            .iter()
+            .any(|class| class.builtin_base.is_some())
+        {
+            features.require(Namespaces);
+        }
+        if program
             .functions
             .iter()
             .any(|f| f.is_generator && !f.is_macro)

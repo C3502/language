@@ -12,7 +12,7 @@ use crate::emit::Emitter;
 
 impl Emitter<'_> {
     pub(super) fn field_type(
-        &self,
+        &mut self,
         _name_span: Span,
         ty: Option<&TypeNode>,
         _span: Span,
@@ -24,6 +24,7 @@ impl Emitter<'_> {
         // `field_type` is called with that span by the field renderer.
         if let Some(symbol) = self.model.analysis().span_refs.get(&_name_span).copied() {
             if let Some(ty) = self.model.type_of_symbol(symbol) {
+                self.record_inferred_type(ty);
                 return self.model.display_type(ty);
             }
         }

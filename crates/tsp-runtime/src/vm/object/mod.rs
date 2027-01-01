@@ -540,9 +540,18 @@ pub fn call_method(receiver: VmValue, name: &str, args: &[VmValue]) -> VmValue {
                 let callee = object.fields[index].value;
                 return call_value(callee, args);
             }
-            let method = find_method(object.meta_id, name, args.len(), false)
-                .unwrap_or_else(|| trap(&format!("method not found: {name}")));
-            invoke_fn(method.fn_index, receiver, args)
+            if let Some(method) = find_method(object.meta_id, name, args.len(), false) {
+                return invoke_fn(method.fn_index, receiver, args);
+            }
+            if meta_is_error(object.meta_id) {
+                if name == "toString" {
+                    return super::primitive::to_string(receiver);
+                }
+                if name == "equals" && args.len() == 1 {
+                    return VmValue::bool(super::primitive::eq(receiver, args[0]));
+                }
+            }
+            trap(&format!("method not found: {name}"))
         }
         HeapObject::Class(class_value) => {
             if let Some(index) = find_class_field(&class_value, name) {

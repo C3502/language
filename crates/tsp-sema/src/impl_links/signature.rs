@@ -260,7 +260,7 @@ pub(super) fn callable_compatible(
 ) -> bool {
     if source.type_params.len() != target.type_params.len()
         || source.params.len() != target.params.len()
-        || source.is_async != target.is_async
+        || !crate::ty::subtype::async_callable_compatible(&world.arena, source, target)
         || source.is_constructor != target.is_constructor
     {
         return false;

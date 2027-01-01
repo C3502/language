@@ -1349,3 +1349,47 @@ main();
         );
     }
 }
+
+#[cfg(test)]
+mod inferred_type_imports {
+    use crate::emit_declaration_file;
+    use std::path::Path;
+    use tsp_sema::{MemoryFs, SemanticModel};
+
+    #[test]
+    fn synthesized_generator_return_imports_generator_and_iterator_result() {
+        let mut fs = MemoryFs::new();
+        fs.add(
+            "/app/src/index.tsp",
+            r#"
+export async function* streamSnapshots(count: Int) {
+  yield "snapshot"
+}
+"#,
+        );
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "source must be valid: {:#?}",
+            source_model.diagnostics()
+        );
+        let generated = emit_declaration_file(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        assert!(
+            generated
+                .contains("import type { Generator, IteratorResult } from \"std/collections\";"),
+            "{generated}"
+        );
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must check cleanly: {:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
+}

@@ -7,14 +7,15 @@ pub(crate) fn class_implements(meta_id: u32, interface_id: u32) -> bool {
 }
 
 pub(crate) fn desc_is_error_class(desc: &VmTypeDesc) -> bool {
-    let name = abi::boundary::c_str_to_string(desc.name);
-    if name == "Error" {
-        return true;
-    }
-    desc.type_id != 0
-        && meta_chain(desc.type_id)
-            .into_iter()
-            .any(|meta| meta.name == "Error")
+    desc.type_id == crate::vm::stdlib::ERROR_TYPE_ID
+        || abi::boundary::c_str_to_string(desc.name) == "Error"
+}
+
+/// Whether `meta_id` belongs to a class that extends the built-in `Error`.
+pub(crate) fn meta_is_error(meta_id: u32) -> bool {
+    meta_chain(meta_id)
+        .into_iter()
+        .any(|meta| meta.type_id == crate::vm::stdlib::ERROR_TYPE_ID)
 }
 
 pub(crate) fn instanceof_inner(value: VmValue, desc: &VmTypeDesc) -> bool {

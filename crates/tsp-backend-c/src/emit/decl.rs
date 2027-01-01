@@ -41,16 +41,7 @@ pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> Stri
     let facts = emitter.plan.function(func.id).cloned().unwrap_or_default();
     let capture_locals = func.captures.iter().map(|capture| capture.local).collect();
     emitter.begin_function(facts.locals, facts.boxed_locals, capture_locals, role, None);
-    if let Some(receiver) = func.lexical_receiver {
-        let slot = emitter.alloc_temp();
-        emitter.line(&format!(
-            "slots[{slot}] = tsp_closure_capture(closure, {});",
-            func.captures.len()
-        ));
-        emitter.self_override = Some(format!("slots[{slot}]"));
-        emitter.current_class = Some(receiver.class);
-        emitter.current_is_static = receiver.is_static;
-    }
+    emitter.emit_lexical_receiver(func);
     emitter.current_is_async = func.is_async;
     if let FuncRole::Constructor(class) = role {
         if !func.calls_super {
@@ -58,49 +49,9 @@ pub(crate) fn emit_function(emitter: &mut CEmitter, func: &CoreFunction) -> Stri
         }
     }
 
-    for (index, capture) in func.captures.iter().enumerate() {
-        emitter.line(&format!(
-            "if (closure.tag == TSP_VAL_OBJ) {{ slots[{}] = tsp_closure_capture(closure, {index}); }}",
-            capture.local.0
-        ));
-    }
+    emitter.emit_capture_bindings(func);
 
-    for (index, param) in func.params.iter().enumerate() {
-        let local = param.local.0;
-        let index = index as u32;
-        if param.is_rest {
-            emitter.line(&format!("if (argc > {index}u) {{"));
-            emitter.indent += 1;
-            emitter.line(&format!(
-                "slots[{local}] = tsp_array_new(argc - {index}u, args + {index});"
-            ));
-            emitter.indent -= 1;
-            emitter.line("} else {");
-            emitter.indent += 1;
-            emitter.line(&format!("slots[{local}] = tsp_array_new(0, NULL);"));
-            emitter.indent -= 1;
-            emitter.line("}");
-        } else if let Some(default) = &param.default {
-            emitter.line(&format!("if (argc > {index}u) {{"));
-            emitter.indent += 1;
-            emitter.line(&format!("slots[{local}] = args[{index}];"));
-            emitter.indent -= 1;
-            emitter.line("} else {");
-            emitter.indent += 1;
-            let temp = emitter.alloc_temp();
-            emitter.emit_expr(default, temp);
-            emitter.line(&format!("slots[{local}] = slots[{temp}];"));
-            emitter.indent -= 1;
-            emitter.line("}");
-        } else {
-            emitter.line(&format!(
-                "slots[{local}] = argc > {index}u ? args[{index}] : tsp_undefined();"
-            ));
-        }
-        if emitter.boxed_locals.contains(&param.local) {
-            emitter.line(&format!("slots[{local}] = tsp_box_new(slots[{local}]);"));
-        }
-    }
+    emitter.emit_parameter_bindings(func);
 
     for stmt in &func.body {
         emitter.emit_stmt(stmt);

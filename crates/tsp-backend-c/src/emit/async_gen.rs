@@ -10,7 +10,8 @@ use std::collections::HashSet;
 
 use tsp_ir::{CoreExpr, CoreFunction};
 
-use super::{CEmitter, ControlFrame, FuncRole};
+use super::state_machine::FrameKind;
+use super::{CEmitter, FuncRole};
 
 pub(crate) fn emit_async_generator_function(emitter: &mut CEmitter, func: &CoreFunction) -> String {
     let role = emitter.role_of(func);
@@ -52,66 +53,25 @@ pub(crate) fn emit_async_generator_function(emitter: &mut CEmitter, func: &CoreF
     let step_total_slots = emitter.temp_base + emitter.temp_count;
     let state_count = emitter.async_states;
     let step_body = std::mem::take(&mut emitter.out);
-    let step_code = emitter.build_async_gen_step_function(&step_name, state_count, &step_body);
+    let step_code =
+        CEmitter::build_step_function(FrameKind::AsyncGen, &step_name, state_count, &step_body);
 
     // Lazy entry wrapper. Parameter defaults run at call time, matching
     // JavaScript generator semantics, while the body itself only starts on
     // the first queued `next()`.
     emitter.begin_function(locals, boxed, capture_locals, role, None);
-    let self_expr = if let Some(receiver) = func.lexical_receiver {
-        let recv_slot = emitter.alloc_temp();
-        emitter.line(&format!(
-            "slots[{recv_slot}] = tsp_closure_capture(closure, {});",
-            func.captures.len()
-        ));
-        emitter.self_override = Some(format!("slots[{recv_slot}]"));
-        emitter.current_class = Some(receiver.class);
-        emitter.current_is_static = receiver.is_static;
-        format!("slots[{recv_slot}]")
-    } else {
-        "self".to_string()
-    };
-    for (index, capture) in func.captures.iter().enumerate() {
-        emitter.line(&format!(
-            "if (closure.tag == TSP_VAL_OBJ) {{ slots[{}] = tsp_closure_capture(closure, {index}); }}",
-            capture.local.0
-        ));
-    }
+    let self_expr = emitter.emit_lexical_receiver(func);
+    emitter.emit_capture_bindings(func);
     emitter.emit_parameter_bindings(func);
     emitter.emit_pending_jump();
-
-    let gen_slot = emitter.alloc_temp();
-    emitter.line(&format!(
-        "slots[{gen_slot}] = tsp_async_gen_new({step_name}, {step_total_slots}u, {self_expr});"
-    ));
-    emitter.line("{");
-    emitter.indent += 1;
-    for capture in &func.captures {
-        let slot = capture.local.0;
-        emitter.line(&format!(
-            "tsp_async_gen_set_slot(slots[{gen_slot}], {slot}u, slots[{slot}]);"
-        ));
-    }
-    for param in &func.params {
-        let slot = param.local.0;
-        emitter.line(&format!(
-            "tsp_async_gen_set_slot(slots[{gen_slot}], {slot}u, slots[{slot}]);"
-        ));
-    }
-    for (local, key) in &capability_bindings {
-        emitter.line(&format!(
-            "slots[{}] = tsp_cap_get({});",
-            local.0,
-            super::c_string_literal(&key.runtime_key())
-        ));
-        emitter.emit_pending_jump();
-        emitter.line(&format!(
-            "tsp_async_gen_set_slot(slots[{gen_slot}], {}u, slots[{}]);",
-            local.0, local.0
-        ));
-    }
-    emitter.indent -= 1;
-    emitter.line("}");
+    let gen_slot = emitter.emit_frame_setup(
+        FrameKind::AsyncGen,
+        func,
+        &step_name,
+        step_total_slots,
+        &self_expr,
+        &capability_bindings,
+    );
     emitter.line(&format!("TspValue tsp_async_gen_ret = slots[{gen_slot}];"));
     emitter.line("tsp_gc_pop_roots(&root_frame);");
     emitter.line("return tsp_async_gen_ret;");
@@ -247,67 +207,6 @@ impl CEmitter<'_> {
     }
 
     fn emit_async_gen_dispose_jump(&mut self) {
-        let try_index =
-            self.frames
-                .iter()
-                .enumerate()
-                .rev()
-                .find_map(|(index, frame)| match frame {
-                    ControlFrame::Try { .. } => Some(index),
-                    _ => None,
-                });
-        let finally_label = try_index.and_then(|try_index| match &mut self.frames[try_index] {
-            ControlFrame::Try {
-                finally_label,
-                ctrl_used,
-                ..
-            } => {
-                *ctrl_used = true;
-                Some(finally_label.clone())
-            }
-            _ => None,
-        });
-        if let Some(finally_label) = finally_label {
-            self.line("async_gen->ctrl = 4;");
-            self.line(&format!("goto {finally_label};"));
-        } else {
-            self.line("async_gen->state = -1;");
-            self.line("*status = TSP_ASYNC_GEN_DONE;");
-            self.line("return tsp_undefined();");
-        }
-    }
-
-    fn build_async_gen_step_function(
-        &self,
-        step_name: &str,
-        state_count: usize,
-        step_body: &str,
-    ) -> String {
-        let mut step_code = String::new();
-        step_code.push_str(&format!(
-            "static TspValue {step_name}(TspAsyncGenFrame *async_gen, uint8_t *status) {{\n"
-        ));
-        step_code.push_str("  TspValue *slots = async_gen->slots;\n");
-        step_code.push_str("  (void)slots;\n");
-        step_code.push_str("  (void)status;\n");
-        step_code.push_str("  TspResult tsp_try_res;\n");
-        step_code.push_str("  (void)tsp_try_res;\n");
-        step_code.push_str("  switch (async_gen->state) {\n");
-        for state in 0..state_count {
-            step_code.push_str(&format!(
-                "    case {state}: goto tsp_async_gen_state_{state};\n"
-            ));
-        }
-        step_code.push_str("    default:\n");
-        step_code.push_str("      *status = TSP_ASYNC_GEN_DONE;\n");
-        step_code.push_str("      return tsp_undefined();\n");
-        step_code.push_str("  }\n");
-        step_code.push_str("tsp_async_gen_state_0: ;\n");
-        step_code.push_str(step_body);
-        step_code.push_str("  async_gen->state = -1;\n");
-        step_code.push_str("  *status = TSP_ASYNC_GEN_DONE;\n");
-        step_code.push_str("  return tsp_undefined();\n");
-        step_code.push_str("}\n\n");
-        step_code
+        self.emit_dispose_jump(FrameKind::AsyncGen);
     }
 }

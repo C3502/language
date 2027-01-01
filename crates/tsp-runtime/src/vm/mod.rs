@@ -114,9 +114,24 @@ pub struct RuntimeState {
 
 impl RuntimeState {
     fn new() -> Self {
+        let mut classes = BTreeMap::new();
+        classes.insert(
+            stdlib::ERROR_TYPE_ID,
+            ClassMeta {
+                name: "Error".to_owned(),
+                type_id: stdlib::ERROR_TYPE_ID,
+                parent_type_id: 0,
+                interfaces: Vec::new(),
+                methods: Vec::new(),
+                static_methods: Vec::new(),
+                static_fields: Vec::new(),
+                static_values: Vec::new(),
+                fields: Vec::new(),
+            },
+        );
         Self {
             heap: Heap::new(),
-            classes: BTreeMap::new(),
+            classes,
             enums: BTreeMap::new(),
             functions: Vec::new(),
             builtins: Vec::new(),

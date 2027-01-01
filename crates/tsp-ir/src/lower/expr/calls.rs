@@ -284,17 +284,17 @@ impl Lowerer<'_> {
                 } => {
                     let (class_symbol, overload_index) =
                         self.implementation_constructor_target(class_symbol, overload_index);
+                    let mut target = callee;
+                    while let ExprKind::Paren(inner) = &target.kind {
+                        target = inner;
+                    }
+                    let is_super = matches!(target.kind, ExprKind::Super);
+                    ctx.calls_super |= is_super;
                     if let Some(class_id) = self.class_ids.get(&class_symbol).copied() {
                         let ctor = self
                             .ctor_funcs
                             .get(&(class_symbol, overload_index))
                             .copied();
-                        let mut target = callee;
-                        while let ExprKind::Paren(inner) = &target.kind {
-                            target = inner;
-                        }
-                        let is_super = matches!(target.kind, ExprKind::Super);
-                        ctx.calls_super |= is_super;
                         let value = CoreExpr {
                             kind: CoreExprKind::New {
                                 class: class_id,

@@ -5,6 +5,41 @@ use super::common::*;
 // ----------------------------------------------------------------------
 
 #[test]
+fn async_methods_implement_promise_interface_methods() {
+    check_clean(
+        r#"
+import type { Error } from "std";
+import type { Promise } from "std/async";
+class DbError extends Error {}
+interface Database {
+  query(sql: String): Promise<String, DbError>;
+  dispose(): Promise<void>;
+}
+class MockDatabase implements Database {
+  async query(sql: String): Promise<String, DbError> { return sql; }
+  async dispose(): Promise<void> {}
+}
+"#,
+    );
+
+    check_with_error(
+        r#"
+import type { Error } from "std";
+import type { Promise } from "std/async";
+class DbError extends Error {}
+class OtherError extends Error {}
+interface Database {
+  query(sql: String): Promise<String, DbError>;
+}
+class BadDatabase implements Database {
+  async query(sql: String): Promise<String, OtherError> { return sql; }
+}
+"#,
+        "E3014",
+    );
+}
+
+#[test]
 fn class_must_implement_abstract_members() {
     let output = check_with_error(
         r#"

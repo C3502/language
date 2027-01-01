@@ -15,7 +15,7 @@ use tsp_diagnostics::{Diagnostic, Severity, SourceId, Span};
 use tsp_macro::{map_expanded_offset, ExpandedModel, ExpansionSpanMapping};
 use tsp_sema::SemanticModel;
 
-use crate::position::{LineIndex, Position, Range};
+use crate::position::{path_to_uri, LineIndex, Position, Range};
 use crate::workspace::Workspace;
 
 /// Builds a `textDocument/publishDiagnostics` notification for `uri`.
@@ -196,7 +196,68 @@ impl Mapper<'_> {
         if let Some(code) = diagnostic.code.as_deref() {
             value["code"] = json!(code);
         }
+        let related = self.related_information(diagnostic, span, from_expanded);
+        if !related.is_empty() {
+            value["relatedInformation"] = Value::Array(related);
+        }
         Some(value)
+    }
+
+    fn related_information(
+        &self,
+        diagnostic: &Diagnostic,
+        primary_span: Span,
+        from_expanded: bool,
+    ) -> Vec<Value> {
+        let model = if from_expanded {
+            self.expanded
+                .as_ref()
+                .map_or(self.model, |mapping| &mapping.expanded.model)
+        } else {
+            self.model
+        };
+        let mut related = Vec::new();
+        for label in &diagnostic.labels {
+            if label.is_primary || label.span == primary_span {
+                continue;
+            }
+            let message = label
+                .message
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or(diagnostic.message.as_str());
+            let (uri, range) = if self.matches_file(label.span.source, from_expanded) {
+                let is_stdlib = model
+                    .modules()
+                    .iter()
+                    .any(|module| module.path == self.path && module.is_stdlib);
+                let range = if from_expanded {
+                    self.map_expanded_span(label.span)
+                } else {
+                    self.raw_line_index.span_range(self.raw_text, label.span)
+                };
+                (path_to_uri(self.path, is_stdlib), range)
+            } else {
+                let Some(source) = model.sources().try_get(label.span.source) else {
+                    continue;
+                };
+                let is_stdlib = model
+                    .modules()
+                    .iter()
+                    .any(|module| module.source_id == label.span.source && module.is_stdlib);
+                let index = LineIndex::new(source.text());
+                let range = index.span_range(source.text(), label.span);
+                (path_to_uri(source.path(), is_stdlib), range)
+            };
+            related.push(json!({
+                "location": {
+                    "uri": uri,
+                    "range": range.to_json(),
+                },
+                "message": message,
+            }));
+        }
+        related
     }
 
     fn diagnostic_span(&self, diagnostic: &Diagnostic, from_expanded: bool) -> Option<Span> {

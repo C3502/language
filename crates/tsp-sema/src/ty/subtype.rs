@@ -80,7 +80,7 @@ fn equivalent(arena: &TypeArena, a: TypeId, b: TypeId, depth: u32) -> bool {
         }
         (Type::Callable(l), Type::Callable(r)) => {
             l.is_constructor == r.is_constructor
-                && l.is_async == r.is_async
+                && callable_async_equivalent(arena, l, r)
                 && l.type_params == r.type_params
                 && l.params.len() == r.params.len()
                 && l.params.iter().zip(&r.params).all(|(l, r)| {
@@ -97,6 +97,42 @@ fn equivalent(arena: &TypeArena, a: TypeId, b: TypeId, depth: u32) -> bool {
         _ => false,
     }
 }
+
+/// Whether two callable signatures expose the same asynchronous contract.
+///
+/// `async` is an implementation modifier: an async function's externally
+/// visible contract is its `Promise<T, E>` return type. Structural equality
+/// therefore ignores the modifier only when both signatures already return a
+/// promise; an ordinary non-promise return type keeps the modifier relevant.
+fn callable_async_equivalent(arena: &TypeArena, left: &CallableType, right: &CallableType) -> bool {
+    left.is_async == right.is_async
+        || ((left.is_async || right.is_async)
+            && is_promise_type(arena, left.return_type)
+            && is_promise_type(arena, right.return_type))
+}
+
+fn is_promise_type(arena: &TypeArena, ty: TypeId) -> bool {
+    matches!(
+        arena.get(ty),
+        Type::Nominal { symbol, .. } if arena.well_known().is_promise(*symbol)
+    )
+}
+
+/// Whether `source` may satisfy `target`'s async modifier.
+///
+/// An async implementation has an external `Promise` contract, so it may
+/// implement a plain signature with a compatible promise return type. The
+/// reverse direction remains distinct, and an async declaration whose lowered
+/// return type is not a promise cannot satisfy a plain signature.
+pub(crate) fn async_callable_compatible(
+    arena: &TypeArena,
+    source: &CallableType,
+    target: &CallableType,
+) -> bool {
+    source.is_async == target.is_async
+        || (source.is_async && !target.is_async && is_promise_type(arena, source.return_type))
+}
+
 fn capabilities_equivalent(
     _arena: &TypeArena,
     a: &[crate::ty::arena::CapabilityKey],
@@ -517,7 +553,7 @@ impl<'a> Checker<'a> {
         if source.is_constructor != target.is_constructor {
             return false;
         }
-        if source.is_async != target.is_async {
+        if !async_callable_compatible(&self.world.arena, source, target) {
             return false;
         }
         let Some((source_frame, target_frame)) = self.generic_callable_frames(source, target)

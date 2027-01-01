@@ -17,6 +17,7 @@ mod rtti;
 mod runtime;
 mod scalar;
 mod standalone;
+mod state_machine;
 mod stmt;
 mod types;
 
@@ -31,7 +32,21 @@ use tsp_sema::SymbolId;
 pub(crate) use names::{c_float_literal, c_ident, c_int_literal, c_string_literal};
 use runtime::runtime_bundle;
 pub(crate) use runtime::runtime_header_bundle;
-pub(crate) use standalone::{try_emit_standalone, StandaloneUnit};
+pub(crate) use standalone::StandaloneUnit;
+
+/// Attempts the self-contained standalone translation unit, keeping classes
+/// that extend a built-in base (for example `Error`) on the runtime path so
+/// their base initialization stays in one place.
+pub(crate) fn try_emit_standalone(program: &CoreProgram) -> Option<StandaloneUnit> {
+    if program
+        .classes
+        .iter()
+        .any(|class| class.builtin_base.is_some())
+    {
+        return None;
+    }
+    standalone::try_emit_standalone(program)
+}
 
 /// Recognizes a capability-channel prologue binding: `let $capN = Capability { key }`.
 ///
@@ -107,6 +122,8 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) needs_ctrl: bool,
     pub(crate) needs_ctrl_loop: bool,
     pub(crate) current_class: Option<ClassId>,
+    /// Class whose constructor is currently being emitted, if any.
+    pub(crate) current_constructor: Option<ClassId>,
     pub(crate) current_is_static: bool,
     pub(crate) current_is_async: bool,
     pub(crate) current_is_async_sm: bool,
@@ -173,6 +190,7 @@ impl<'a> CEmitter<'a> {
             needs_ctrl: false,
             needs_ctrl_loop: false,
             current_class: None,
+            current_constructor: None,
             current_is_static: false,
             current_is_async: false,
             current_is_async_sm: false,
@@ -409,6 +427,10 @@ impl<'a> CEmitter<'a> {
             FuncRole::Method(class)
             | FuncRole::Constructor(class)
             | FuncRole::StaticMethod(class) => Some(class),
+            _ => None,
+        };
+        self.current_constructor = match role {
+            FuncRole::Constructor(class) => Some(class),
             _ => None,
         };
         self.current_is_static = matches!(role, FuncRole::StaticMethod(_));

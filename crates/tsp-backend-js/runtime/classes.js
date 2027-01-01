@@ -27,8 +27,24 @@ function __tsp_init_fields(Class, self) {
   }
 }
 
+// Initializes `self` for a class that extends the built-in `Error`. Mirrors the
+// native runtime's `tsp_error_init`: `name` defaults to the concrete subclass
+// name, `message` to the first argument, optional `cause` to the second.
+function __tsp_init_error(Class, self, args) {
+  const name = Class.__tsp_class_name ?? Class.name ?? "Error";
+  const message = args.length === 0 || args[0] === undefined ? "" : __tsp_str(args[0]);
+  self.name = name;
+  self.message = message;
+  if (args.length > 1) self.cause = args[1];
+  self.stack = message === "" ? name : `${name}: ${message}`;
+}
+
 function __tsp_construct_base(Class, self, args) {
   const Base = Object.getPrototypeOf(Class);
+  if (Base === __tsp_std.Error) {
+    __tsp_init_error(Class, self, args);
+    return;
+  }
   if (!Base || Base.__tsp_is_class !== true) return;
   const constructor = __tsp_select_constructor(Base, args);
   if (constructor) {
@@ -74,7 +90,9 @@ function __tsp_new_value(Class, args, targets) {
 
 function __tsp_super_construct(self, DerivedClass, args, selected = null) {
   const Base = Object.getPrototypeOf(DerivedClass);
-  if (Base && Base.__tsp_is_class === true) {
+  if (Base === __tsp_std.Error) {
+    __tsp_init_error(DerivedClass, self, args);
+  } else if (Base && Base.__tsp_is_class === true) {
     const constructor = selected ?? __tsp_select_constructor(Base, args);
     if (constructor) {
       __tsp_invoke_constructor(Base, self, constructor, args);

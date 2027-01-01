@@ -52,6 +52,10 @@ pub(crate) struct JsEmitter<'a> {
     /// When emitting a generator body, the local holding the bag that was
     /// captured synchronously when the generator object was created.
     pub(crate) cap_source: Option<String>,
+    /// Class whose constructor is currently being emitted, if any. Used to
+    /// recognize `super(...)` calls that target a built-in base class such as
+    /// `Error`.
+    pub(crate) current_constructor: Option<ClassId>,
 }
 
 impl<'a> JsEmitter<'a> {
@@ -105,6 +109,7 @@ impl<'a> JsEmitter<'a> {
             assigned_locals: HashSet::new(),
             current_async_generator: false,
             cap_source: None,
+            current_constructor: None,
         }
     }
 
