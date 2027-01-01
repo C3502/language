@@ -23,7 +23,9 @@ use tsp_syntax::ast::NodeId;
 use crate::module_graph::{DiskFs, LinkMode, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
 use crate::symbol::{SymbolId, SymbolKind, SymbolTable};
 use crate::target::CompilationTarget;
-use crate::ty::{CallableParam, NominalRegistry, Type, TypeArena, TypeId, TypeLowerer, TypeWorld};
+use crate::ty::{
+    CallableParam, CapabilityKey, NominalRegistry, Type, TypeArena, TypeId, TypeLowerer, TypeWorld,
+};
 use query::SourceQueryIndex;
 
 pub use crate::check::TypeCheckResult;
@@ -325,6 +327,36 @@ impl SemanticModel {
     /// diagnostics produced by the `@Inject` / `@Provide` post-pass.
     pub fn effects(&self) -> &crate::effects::EffectsResult {
         &self.effects
+    }
+
+    /// Canonical `@Inject(...)` annotation lines for a capability key set.
+    ///
+    /// Untagged capabilities are merged into one sorted, deduplicated line;
+    /// every tagged capability gets its own line. Shared by LSP hover and the
+    /// `.d.tsp` declaration generator so both surface the same derived
+    /// contract.
+    pub fn inject_annotation_lines(&self, keys: &[CapabilityKey]) -> Vec<String> {
+        let mut untagged: Vec<String> = Vec::new();
+        let mut tagged: Vec<(String, String)> = Vec::new();
+        for key in keys {
+            let display = self.display_type(key.ty);
+            match &key.tag {
+                Some(tag) => tagged.push((display, tag.clone())),
+                None => untagged.push(display),
+            }
+        }
+        untagged.sort();
+        untagged.dedup();
+        tagged.sort();
+        tagged.dedup();
+        let mut lines = Vec::new();
+        if !untagged.is_empty() {
+            lines.push(format!("@Inject({})", untagged.join(", ")));
+        }
+        for (display, tag) in tagged {
+            lines.push(format!("@Inject({display}, {tag:?})"));
+        }
+        lines
     }
 
     /// Name analysis output (references, scopes, module scopes).

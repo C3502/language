@@ -1202,7 +1202,7 @@ let ord = Ordering.Less;
         &mut server,
         uri,
         parse_position,
-        "@Throws(Error) (method) Int.parse(text: String, radix?: Int): Int",
+        "@Throws(Error)\n(method) Int.parse(text: String, radix?: Int): Int",
     );
 
     let length_position = find_after(source, "s.length", "length");
@@ -1599,7 +1599,7 @@ let combined = combine(1, 2);
         &mut server,
         uri,
         find_after(source, "Int.parse", "parse"),
-        "@Throws(Error) (method) Int.parse(text: String, radix?: Int): Int",
+        "@Throws(Error)\n(method) Int.parse(text: String, radix?: Int): Int",
     );
     assert!(
         parse_hover.contains("*@param* `text` — Integer text to parse."),

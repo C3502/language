@@ -34,6 +34,8 @@ impl Linker<'_> {
         let source_sig =
             lower_function_signature(self.analysis, self.world, function, source_scope, false);
         let candidates = target_functions(self.analysis, &target_ast, target_symbol);
+        let mut aliases = self.module_link_aliases(decl.module, target_module);
+        aliases.insert(decl.symbol, target_symbol);
         for candidate in candidates {
             let key = (decl.module, decl.symbol, target_module, candidate.span);
             if self.used_targets.contains(&key) {
@@ -49,7 +51,7 @@ impl Linker<'_> {
                 &source_sig,
                 &target_sig,
                 &HashMap::new(),
-                &HashMap::new(),
+                &aliases,
             ) {
                 continue;
             }

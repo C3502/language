@@ -10,8 +10,8 @@ use tsp_syntax::ast::{
 use crate::handlers::ast_index::EnumMemberRef;
 
 use super::{
-    inject_prefix, param_text, params_text, return_text, slice_span, type_params_text, type_text,
-    ReturnDisplay,
+    declaration_annotation_prefix, param_text, params_text, return_text, slice_span,
+    type_params_text, type_text, ReturnDisplay,
 };
 
 /// Formats a function declaration.
@@ -21,8 +21,9 @@ pub fn function_signature(
     owner_namespace: Option<&str>,
     source: &str,
     inferred_return: Option<&str>,
+    inject_lines: &[String],
 ) -> String {
-    let inject = inject_prefix(&decl.annotations, source);
+    let inject = declaration_annotation_prefix(&decl.annotations, source, inject_lines);
     let type_params = type_params_text(&decl.type_params, source);
     let params = params_text(&decl.params, source);
     let ret = return_text(
@@ -47,13 +48,13 @@ pub fn function_signature(
     format!("{inject}{prefix} {name}{type_params}{params}{ret}")
 }
 
-pub fn class_signature(decl: &ClassDeclaration, source: &str) -> String {
+pub fn class_signature(decl: &ClassDeclaration, source: &str, inject_lines: &[String]) -> String {
     let name = decl
         .name
         .as_ref()
         .map(|name| name.name.as_str())
         .unwrap_or("default");
-    let mut text = inject_prefix(&decl.annotations, source);
+    let mut text = declaration_annotation_prefix(&decl.annotations, source, inject_lines);
     if decl.is_abstract {
         text.push_str("abstract ");
     }

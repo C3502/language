@@ -30,6 +30,7 @@ pub(super) struct Emitter<'a> {
     pub(super) implementation_path: String,
     pub(super) local_exports: HashSet<String>,
     pub(super) used_implementation: bool,
+    pub(super) used_inject: bool,
     pub(super) docs: DocCommentIndex,
     pub(super) module_doc_start: Option<usize>,
 }
@@ -73,6 +74,7 @@ pub(super) fn emit_module_declaration(
         implementation_path,
         local_exports,
         used_implementation: false,
+        used_inject: false,
         docs,
         module_doc_start: None,
     };
@@ -108,6 +110,36 @@ fn module_item_start(item: &ModuleItem) -> Option<u32> {
     })
 }
 
+/// Whether the source module already imports the unaliased `Inject` macro from
+/// the standard library. A file that aliases it would need a second import to
+/// bind the synthesized annotation name.
+fn imports_inject(ast: &SourceFile) -> bool {
+    ast.items.iter().any(|item| match item {
+        ModuleItem::Import(import) => {
+            tsp_syntax::decode_string_literal(&import.source) == "std"
+                && import.clause.as_ref().is_some_and(|clause| {
+                    clause.named.as_ref().is_some_and(|named| {
+                        named.iter().any(|specifier| {
+                            specifier.alias.is_none() && specifier.name.name == "Inject"
+                        })
+                    })
+                })
+        }
+        _ => false,
+    })
+}
+
+/// Whether a declaration head spells out an explicit `@Inject(...)` contract.
+fn has_inject_annotation(annotations: &[Annotation]) -> bool {
+    annotations.iter().any(|annotation| {
+        annotation
+            .name
+            .parts
+            .last()
+            .is_some_and(|part| part.name == "Inject")
+    })
+}
+
 impl Emitter<'_> {
     pub(super) fn emit(mut self) -> Result<String, String> {
         let ast = self.model.modules().module(self.module_id).ast.clone();
@@ -127,11 +159,38 @@ impl Emitter<'_> {
                 output.push('\n');
             }
         }
+        if self.used_inject && !imports_inject(&ast) {
+            output.push_str("import { Inject } from \"std\";\n");
+        }
         if self.used_implementation {
-            output.push_str("import { Implementation } from \"std\";\n\n");
+            output.push_str("import { Implementation } from \"std\";\n");
+        }
+        if self.used_inject || self.used_implementation {
+            output.push('\n');
         }
         output.push_str(&body);
         Ok(output)
+    }
+
+    /// Emits synthesized `@Inject(...)` annotation lines for an exported
+    /// declaration whose source head omitted them. Only called with keys that
+    /// are not already declared in the emitted declaration body.
+    pub(super) fn emit_synthesized_injects(
+        &mut self,
+        keys: &[tsp_sema::ty::CapabilityKey],
+        indent: &str,
+        out: &mut String,
+    ) {
+        let lines = self.model.inject_annotation_lines(keys);
+        if lines.is_empty() {
+            return;
+        }
+        self.used_inject = true;
+        for line in lines {
+            out.push_str(indent);
+            out.push_str(&line);
+            out.push('\n');
+        }
     }
 
     pub(super) fn emit_module_item(
@@ -349,6 +408,16 @@ impl Emitter<'_> {
     ) {
         self.emit_doc_comment(function.span.start, indent, out);
         self.emit_annotations(&function.annotations, indent, out);
+        if !has_inject_annotation(&function.annotations) {
+            if let Some(symbol) = function
+                .name
+                .as_ref()
+                .and_then(|name| self.model.analysis().span_refs.get(&name.span).copied())
+            {
+                let keys = self.model.effects().requirements_of(symbol).to_vec();
+                self.emit_synthesized_injects(&keys, indent, out);
+            }
+        }
         if top_level {
             let symbol_override =
                 if function.export == ExportModifier::ExportDefault && function.name.is_none() {
@@ -394,6 +463,37 @@ impl Emitter<'_> {
     ) -> Result<(), String> {
         self.emit_doc_comment(class.span.start, indent, out);
         self.emit_annotations(&class.annotations, indent, out);
+        if !has_inject_annotation(&class.annotations) {
+            if let Some(symbol) = class
+                .name
+                .as_ref()
+                .and_then(|name| self.model.analysis().span_refs.get(&name.span).copied())
+            {
+                // `@Inject readonly` fields and constructor annotations are
+                // copied into the declaration body below, so only the extra
+                // aggregated capabilities belong on the class head.
+                let body_declared: Vec<tsp_sema::ty::CapabilityKey> = self
+                    .model
+                    .registry()
+                    .class(symbol)
+                    .map(|info| {
+                        info.constructors
+                            .iter()
+                            .flat_map(|ctor| ctor.injects.iter().cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let keys: Vec<tsp_sema::ty::CapabilityKey> = self
+                    .model
+                    .effects()
+                    .class_requirements_of(symbol)
+                    .iter()
+                    .filter(|key| !body_declared.contains(key))
+                    .cloned()
+                    .collect();
+                self.emit_synthesized_injects(&keys, indent, out);
+            }
+        }
         if top_level {
             let symbol_override =
                 if class.export == ExportModifier::ExportDefault && class.name.is_none() {
@@ -440,7 +540,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_class_member(
-        &self,
+        &mut self,
         member: &ClassMember,
         indent: &str,
         out: &mut String,
@@ -488,6 +588,12 @@ impl Emitter<'_> {
             } => {
                 self.emit_doc_comment(span.start, indent, out);
                 self.emit_annotations(annotations, indent, out);
+                if !has_inject_annotation(annotations) {
+                    if let Some(symbol) = self.model.analysis().span_refs.get(&name.span).copied() {
+                        let keys = self.model.effects().requirements_of(symbol).to_vec();
+                        self.emit_synthesized_injects(&keys, indent, out);
+                    }
+                }
                 out.push_str(indent);
                 emit_member_prefix(out, *access, *is_static, *is_abstract, false);
                 if *is_async {

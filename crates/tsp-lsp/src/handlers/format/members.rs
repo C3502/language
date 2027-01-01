@@ -2,7 +2,10 @@
 
 use tsp_syntax::ast::{Annotation, ClassMember, InterfaceMember, Parameter, TypeParameter};
 
-use super::{inject_prefix, params_text, return_text, type_params_text, type_text, ReturnDisplay};
+use super::{
+    declaration_annotation_prefix, params_text, return_text, type_params_text, type_text,
+    ReturnDisplay,
+};
 
 pub fn method_signature(
     owner: &str,
@@ -67,6 +70,7 @@ pub fn class_member_signature(
     is_readonly: bool,
     fallback_type: Option<&str>,
     inferred_return: Option<&str>,
+    inject_lines: &[String],
 ) -> Option<String> {
     let annotations: &[Annotation] = match member {
         ClassMember::Field { annotations, .. }
@@ -76,7 +80,7 @@ pub fn class_member_signature(
         | ClassMember::Constructor { annotations, .. } => annotations,
         ClassMember::StaticBlock { .. } => &[],
     };
-    let inject = inject_prefix(annotations, source);
+    let inject = declaration_annotation_prefix(annotations, source, inject_lines);
     let signature = match member {
         ClassMember::Field {
             name,
@@ -156,6 +160,7 @@ pub fn interface_member_signature(
     member: &InterfaceMember,
     source: &str,
     is_readonly: bool,
+    inject_lines: &[String],
 ) -> Option<String> {
     let annotations: &[Annotation] = match member {
         InterfaceMember::Field { annotations, .. }
@@ -165,7 +170,7 @@ pub fn interface_member_signature(
         | InterfaceMember::CallSignature { annotations, .. }
         | InterfaceMember::ConstructSignature { annotations, .. } => annotations,
     };
-    let inject = inject_prefix(annotations, source);
+    let inject = declaration_annotation_prefix(annotations, source, inject_lines);
     let signature = match member {
         InterfaceMember::Field {
             name,

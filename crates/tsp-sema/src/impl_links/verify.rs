@@ -8,6 +8,7 @@ use tsp_syntax::ast::{
     NamespaceDeclaration, TypeNode, VariableKind,
 };
 
+use crate::module_graph::ModuleId;
 use crate::symbol::{SymbolId, SymbolKind};
 use crate::ty::{MemberSig, TypeEnv, TypeId};
 
@@ -19,6 +20,49 @@ use super::signature::{
 use super::Linker;
 
 impl Linker<'_> {
+    /// Maps declaration-side type symbols to the same-named symbol in the
+    /// implementation module, so signatures that mention local classes,
+    /// interfaces, enums, or aliases compare equal across the layer boundary.
+    pub(super) fn module_link_aliases(
+        &self,
+        decl_module: ModuleId,
+        target_module: ModuleId,
+    ) -> HashMap<SymbolId, SymbolId> {
+        let mut aliases = HashMap::new();
+        let Some(target_scope) = self.analysis.module_scopes.get(&target_module).copied() else {
+            return aliases;
+        };
+        for symbol in self.analysis.symbols.iter_symbols() {
+            if symbol.module != decl_module {
+                continue;
+            }
+            if !matches!(
+                symbol.kind,
+                SymbolKind::Class
+                    | SymbolKind::Interface
+                    | SymbolKind::Enum
+                    | SymbolKind::TypeAlias
+                    | SymbolKind::TypeBlock
+                    | SymbolKind::Namespace
+            ) {
+                continue;
+            }
+            let target = self
+                .analysis
+                .symbols
+                .lookup_type_in_scope(target_scope, &symbol.name)
+                .or_else(|| {
+                    self.analysis
+                        .symbols
+                        .lookup_value_in_scope(target_scope, &symbol.name)
+                });
+            if let Some(target) = target {
+                aliases.insert(symbol.id, target);
+            }
+        }
+        aliases
+    }
+
     pub(super) fn kind_mismatch(
         &mut self,
         decl: &TopLevelDecl<'_>,
@@ -73,7 +117,8 @@ impl Linker<'_> {
                     &source_info.type_params,
                     &target_info.type_params,
                 );
-                let mut aliases = HashMap::new();
+                let target_module = self.analysis.symbols.symbol(target_symbol).module;
+                let mut aliases = self.module_link_aliases(decl.module, target_module);
                 aliases.insert(decl.symbol, target_symbol);
                 self.check_type_param_constraints(
                     &source_info.type_params,
@@ -145,7 +190,8 @@ impl Linker<'_> {
                     &source_info.type_params,
                     &target_info.type_params,
                 );
-                let mut aliases = HashMap::new();
+                let target_module = self.analysis.symbols.symbol(target_symbol).module;
+                let mut aliases = self.module_link_aliases(decl.module, target_module);
                 aliases.insert(decl.symbol, target_symbol);
                 self.check_type_param_constraints(
                     &source_info.type_params,

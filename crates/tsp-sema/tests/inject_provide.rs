@@ -45,19 +45,104 @@ const value: Int = run();
 }
 
 #[test]
-fn exported_function_requires_explicit_contract() {
+fn exported_function_without_inject_is_auto_aggregated() {
     let model = model_of(
         r#"
 import { Inject } from "std";
+import type { Promise } from "std/async";
 interface Logger { log(): Int; }
 class ConsoleLogger implements Logger { log(): Int { return 1; } }
-export function run(): Int {
+export async function run(): Promise<Int, never> {
   @Inject const logger: Logger;
   return logger.log();
 }
 "#,
     );
-    assert!(has_code(&model, "E4070"), "{}", render(&model));
+    assert!(!model.has_errors(), "{}", render(&model));
+    assert!(!has_code(&model, "E4070"), "{}", render(&model));
+    let run = model
+        .symbols()
+        .iter_symbols()
+        .find(|symbol| symbol.name == "run" && symbol.kind == tsp_sema::SymbolKind::Function)
+        .map(|symbol| symbol.id)
+        .expect("run symbol");
+    let names: Vec<String> = model
+        .effects()
+        .requirements_of(run)
+        .iter()
+        .map(|key| model.types().display(key.ty, model.symbols()))
+        .collect();
+    assert_eq!(names, vec!["Logger".to_string()], "{}", render(&model));
+}
+
+#[test]
+fn explicit_inject_contract_is_an_upper_bound() {
+    let source = r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+@Inject(Clock)
+export function run(): Int {
+  @Inject const logger: Logger;
+  return logger.log();
+}
+"#;
+    let model = model_of(source);
+    let errors: Vec<_> = model
+        .diagnostics()
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("E4070"))
+        .collect();
+    assert_eq!(errors.len(), 1, "{}", render(&model));
+    let diagnostic = &errors[0];
+    let primary = diagnostic
+        .labels
+        .iter()
+        .find(|label| label.is_primary)
+        .expect("primary label");
+    let primary_text = &source[primary.span.start as usize..primary.span.end as usize];
+    assert!(
+        primary_text.contains("@Inject const logger"),
+        "primary should point at the missing inject site: {primary_text}"
+    );
+    let secondary = diagnostic
+        .labels
+        .iter()
+        .find(|label| !label.is_primary)
+        .expect("secondary label at the declaration head");
+    let secondary_text = &source[secondary.span.start as usize..secondary.span.end as usize];
+    assert!(
+        secondary_text.contains("run"),
+        "secondary should point at the declaration: {secondary_text}"
+    );
+}
+
+#[test]
+fn top_level_call_without_provider_reports_missing_capability() {
+    let source = r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+class ConsoleLogger implements Logger { log(): Int { return 1; } }
+export function needsLogger(): Int {
+  @Inject const logger: Logger;
+  return logger.log();
+}
+const value: Int = needsLogger();
+"#;
+    let model = model_of(source);
+    let errors: Vec<_> = model
+        .diagnostics()
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("E4070"))
+        .collect();
+    assert_eq!(errors.len(), 1, "{}", render(&model));
+    let primary = errors[0]
+        .labels
+        .iter()
+        .find(|label| label.is_primary)
+        .expect("primary label");
+    let primary_text = &source[primary.span.start as usize..primary.span.end as usize];
+    assert_eq!(primary_text, "needsLogger()");
 }
 
 #[test]

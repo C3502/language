@@ -31,36 +31,75 @@ pub(super) fn slice_span(source: &str, start: u32, end: u32) -> String {
     collapse_whitespace(&source[start..end])
 }
 
-/// Renders the `@Inject(...)` and `@Throws(...)` annotations of a declaration
-/// head in canonical form so hover signatures surface capability and failure
-/// contracts.
-pub fn inject_prefix(annotations: &[Annotation], source: &str) -> String {
-    let mut text = String::new();
+/// Renders one annotation line such as `@Throws(Error)` or `@Inject(Clock)`.
+fn annotation_line(annotation: &Annotation, source: &str) -> Option<String> {
+    let name = annotation
+        .name
+        .parts
+        .last()
+        .map(|part| part.name.as_str())?;
+    let mut text = String::from("@");
+    text.push_str(name);
+    if let Some(arguments) = &annotation.arguments {
+        if !arguments.is_empty() {
+            let rendered: Vec<String> = arguments
+                .iter()
+                .map(|argument| {
+                    let span = argument.span();
+                    slice_span(source, span.start, span.end)
+                })
+                .collect();
+            text.push('(');
+            text.push_str(&rendered.join(", "));
+            text.push(')');
+        }
+    }
+    Some(text)
+}
+
+/// Renders the declaration-head `@Inject(...)` and `@Throws(...)` lines so
+/// hover signatures surface capability and failure contracts. Every
+/// annotation occupies its own line.
+///
+/// When `inject_lines` is non-empty it replaces the source `@Inject(...)`
+/// annotations with the canonical semantic lines; otherwise source `@Inject`
+/// annotations are rendered as written.
+pub fn declaration_annotation_prefix(
+    annotations: &[Annotation],
+    source: &str,
+    inject_lines: &[String],
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut inject_position: Option<usize> = None;
     for annotation in annotations {
         let name = annotation.name.parts.last().map(|part| part.name.as_str());
-        let is_capability = matches!(name, Some("Inject") | Some("Throws"));
-        if !is_capability {
+        if !matches!(name, Some("Inject") | Some("Throws")) {
             continue;
         }
-        text.push('@');
-        text.push_str(name.unwrap_or_default());
-        if let Some(arguments) = &annotation.arguments {
-            if !arguments.is_empty() {
-                let rendered: Vec<String> = arguments
-                    .iter()
-                    .map(|argument| {
-                        let span = argument.span();
-                        slice_span(source, span.start, span.end)
-                    })
-                    .collect();
-                text.push('(');
-                text.push_str(&rendered.join(", "));
-                text.push(')');
+        let is_inject = name == Some("Inject");
+        if is_inject {
+            if inject_position.is_none() {
+                inject_position = Some(lines.len());
+            }
+            if !inject_lines.is_empty() {
+                continue;
             }
         }
-        text.push(' ');
+        if let Some(line) = annotation_line(annotation, source) {
+            lines.push(line);
+        }
     }
-    text
+    if !inject_lines.is_empty() {
+        // Derived lines take the place of a source `@Inject(...)`, or sit
+        // immediately before the declaration head when the source omitted it.
+        let position = inject_position.unwrap_or(lines.len());
+        lines.splice(position..position, inject_lines.iter().cloned());
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lines.join("\n"))
+    }
 }
 
 /// Formats a generic parameter list such as `<T extends Node = never, U>`.

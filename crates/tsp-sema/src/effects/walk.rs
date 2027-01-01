@@ -13,7 +13,7 @@ use tsp_syntax::ast::{
 use super::{callable_injects_in, Analyzer, EffectNode, LexicalEnv, Offer};
 use crate::check::{CapabilityAnnotation, ResolvedCall};
 use crate::symbol::SymbolId;
-use crate::ty::{CapabilityKey, Type, TypeId};
+use crate::ty::{CapabilityKey, TypeId};
 
 pub(super) fn analyze(
     analysis: &crate::NameAnalysis,
@@ -27,7 +27,6 @@ pub(super) fn analyze(
         analyzer.walk_module_items(&module.ast.items, module.id, &env, &mut locals);
         let _ = module;
     }
-    analyzer.inherit_class_requirements();
     analyzer.finish()
 }
 
@@ -121,6 +120,7 @@ impl Analyzer<'_> {
                                 env,
                                 module,
                                 statement.id,
+                                statement.span,
                                 closure,
                                 true,
                             );
@@ -310,9 +310,9 @@ impl Analyzer<'_> {
             return;
         };
         let explicit = self.declared_injects(symbol);
-        let public = function.export != tsp_syntax::ast::ExportModifier::None;
+        let contract_only = self.is_declaration_file(module) || function.body.is_none();
         let node = EffectNode::Symbol(symbol);
-        self.register_callable(node.clone(), Some(symbol), explicit, public);
+        self.register_callable(node.clone(), Some(symbol), explicit, contract_only);
         if let Some(body) = &function.body {
             self.walk_block(body, module, env, Some(&node), false, depth + 1);
         }
@@ -331,13 +331,26 @@ impl Analyzer<'_> {
         let Some(symbol) = self.analysis.span_refs.get(&name.span).copied() else {
             return;
         };
-        let class_public = class.export != tsp_syntax::ast::ExportModifier::None;
-        let mut own_requirements = self
-            .world
-            .registry
-            .class(symbol)
-            .and_then(|info| info.constructors.last())
-            .map_or_else(Vec::new, |ctor| ctor.injects.clone());
+        let declaration_file = self.is_declaration_file(module);
+        // Whether the class or one of its constructors spells out an explicit
+        // `@Inject(...)` contract at the declaration head.
+        let explicit_head = class
+            .annotations
+            .iter()
+            .any(|annotation| self.capability_macro_name(annotation) == Some("Inject"))
+            || class.members.iter().any(|member| match member {
+                ClassMember::Constructor { annotations, .. } => annotations
+                    .iter()
+                    .any(|annotation| self.capability_macro_name(annotation) == Some("Inject")),
+                _ => false,
+            });
+        let mut declared = std::collections::BTreeSet::new();
+        if let Some(info) = self.world.registry.class(symbol) {
+            for constructor in &info.constructors {
+                declared.extend(constructor.injects.iter().cloned());
+            }
+        }
+        let mut constructor_index = 0usize;
         for member in &class.members {
             match member {
                 ClassMember::Field {
@@ -347,55 +360,65 @@ impl Analyzer<'_> {
                     else {
                         continue;
                     };
-                    let Some(key) = self.injected_field_key(annotations, field_symbol) else {
-                        continue;
-                    };
-                    own_requirements.push(key);
+                    if let Some(key) = self.injected_field_key(annotations, field_symbol) {
+                        declared.insert(key);
+                    }
                 }
                 ClassMember::Method { name, body, .. } => {
                     let Some(method_symbol) = self.analysis.span_refs.get(&name.span).copied()
                     else {
                         continue;
                     };
-                    let explicit = self.declared_injects(method_symbol);
+                    // Class member symbols do not carry recorded binding
+                    // types; their eagerly-lowered registry signature is the
+                    // authoritative source for declaration-head `@Inject`.
+                    let explicit = self
+                        .world
+                        .registry
+                        .class(symbol)
+                        .and_then(|info| info.members.get(&name.name))
+                        .map(|member| self.member_injects(member.ty))
+                        .unwrap_or_else(|| self.declared_injects(method_symbol));
+                    let contract_only = declaration_file || body.is_none();
                     let node = EffectNode::Symbol(method_symbol);
                     self.register_callable(
                         node.clone(),
                         Some(method_symbol),
                         explicit,
-                        class_public,
+                        contract_only,
                     );
                     if let Some(body) = body {
                         self.walk_block(body, module, env, Some(&node), false, depth + 1);
                     }
                 }
                 ClassMember::Constructor { span, body, .. } => {
-                    let explicit = self
-                        .world
-                        .registry
-                        .class(symbol)
-                        .and_then(|info| {
-                            info.constructors
-                                .iter()
-                                .find(|ctor| !ctor.injects.is_empty())
-                        })
-                        .map_or_else(Vec::new, |ctor| ctor.injects.clone());
+                    let contract_only = declaration_file || body.is_none();
+                    let explicit = if contract_only || explicit_head {
+                        self.world
+                            .registry
+                            .class(symbol)
+                            .and_then(|info| info.constructors.get(constructor_index))
+                            .map_or_else(Vec::new, |ctor| ctor.injects.clone())
+                    } else {
+                        // A `.tsp` class without a declaration-head contract
+                        // auto-aggregates its fields and constructor body.
+                        Vec::new()
+                    };
+                    constructor_index += 1;
                     let node = EffectNode::Span(*span);
-                    self.register_callable(node.clone(), None, explicit, class_public);
+                    self.register_callable(node.clone(), None, explicit, contract_only);
+                    self.class_constructors
+                        .entry(symbol)
+                        .or_default()
+                        .push(node.clone());
                     if let Some(body) = body {
                         self.walk_block(body, module, env, Some(&node), false, depth + 1);
                     }
                 }
                 ClassMember::Getter { span, body, .. } | ClassMember::Setter { span, body, .. } => {
                     let node = EffectNode::Span(*span);
-                    let explicit = self
-                        .checked
-                        .expr_types
-                        .iter()
-                        .find(|_| false)
-                        .map(|(_, ty)| *ty)
-                        .map_or_else(Vec::new, |ty| self.callable_injects(ty, None));
-                    self.register_callable(node.clone(), None, explicit, class_public);
+                    let contract_only = declaration_file || body.is_none();
+                    self.register_callable(node.clone(), None, Vec::new(), contract_only);
                     if let Some(body) = body {
                         self.walk_block(body, module, env, Some(&node), false, depth + 1);
                     }
@@ -412,19 +435,20 @@ impl Analyzer<'_> {
                 }
             }
         }
-        own_requirements.sort();
-        own_requirements.dedup();
+        self.class_declared
+            .entry(symbol)
+            .or_default()
+            .extend(declared.iter().cloned());
         self.class_requirements
             .entry(symbol)
             .or_default()
-            .extend(own_requirements);
+            .extend(declared);
     }
 
     fn analyze_interface(&mut self, interface: &InterfaceDeclaration, _module: crate::ModuleId) {
         let Some(symbol) = self.analysis.span_refs.get(&interface.name.span).copied() else {
             return;
         };
-        let public = interface.is_export;
         for member in &interface.members {
             let (name, span) = match member {
                 InterfaceMember::Method { name, span, .. }
@@ -434,13 +458,10 @@ impl Analyzer<'_> {
                 InterfaceMember::CallSignature { span, .. }
                 | InterfaceMember::ConstructSignature { span, .. } => (None, *span),
             };
-            let node = if let Some(name) = name {
-                self.analysis
-                    .span_refs
-                    .get(&name.span)
-                    .copied()
-                    .map(EffectNode::Symbol)
-                    .unwrap_or(EffectNode::Span(span))
+            let member_symbol =
+                name.and_then(|name| self.analysis.span_refs.get(&name.span).copied());
+            let node = if let Some(symbol) = member_symbol {
+                EffectNode::Symbol(symbol)
             } else {
                 EffectNode::Span(span)
             };
@@ -458,7 +479,7 @@ impl Analyzer<'_> {
                         })
                 })
                 .unwrap_or_default();
-            self.register_callable(node, None, explicit, public);
+            self.register_callable(node, member_symbol, explicit, true);
         }
     }
 
@@ -642,6 +663,7 @@ impl Analyzer<'_> {
                                     env,
                                     module,
                                     expr.id,
+                                    expr.span,
                                     closure,
                                     true,
                                 );
@@ -653,6 +675,7 @@ impl Analyzer<'_> {
                             env,
                             module,
                             expr.id,
+                            expr.span,
                             closure,
                         );
                     }
@@ -672,11 +695,14 @@ impl Analyzer<'_> {
                     env,
                     module,
                     expr.id,
+                    expr.span,
                     closure,
                 );
             }
             for capability in callable_injects_in(self.arena(), callee_ty, overload) {
-                self.add_requirement(owner, capability, env, module, expr.id, closure, true);
+                self.add_requirement(
+                    owner, capability, env, module, expr.id, expr.span, closure, true,
+                );
             }
         }
 
@@ -706,6 +732,7 @@ impl Analyzer<'_> {
                         owner,
                         closure,
                         expr.id,
+                        expr.span,
                     );
                 }
                 if let Some(body) = trailing_closure {
@@ -716,6 +743,7 @@ impl Analyzer<'_> {
                             env,
                             module,
                             expr.id,
+                            expr.span,
                             closure,
                         );
                     }
@@ -725,6 +753,7 @@ impl Analyzer<'_> {
         let _ = depth;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn propagate_callback_requirement(
         &mut self,
         callback: &Expr,
@@ -733,6 +762,7 @@ impl Analyzer<'_> {
         owner: Option<&EffectNode>,
         closure: bool,
         call_node: tsp_syntax::ast::NodeId,
+        call_span: tsp_diagnostics::Span,
     ) {
         let Some(owner) = owner else {
             return;
@@ -747,6 +777,7 @@ impl Analyzer<'_> {
                 env,
                 module,
                 call_node,
+                call_span,
                 closure,
             );
         }
@@ -757,7 +788,9 @@ impl Analyzer<'_> {
             .copied()
             .unwrap_or(TypeId::UNKNOWN);
         for capability in callable_injects_in(self.arena(), ty, None) {
-            self.add_requirement(owner, capability, env, module, call_node, closure, true);
+            self.add_requirement(
+                owner, capability, env, module, call_node, call_span, closure, true,
+            );
         }
     }
 
@@ -988,38 +1021,6 @@ impl Analyzer<'_> {
         callable_injects_in(self.arena(), ty, None)
     }
 
-    fn inherit_class_requirements(&mut self) {
-        let classes: Vec<_> = self.class_requirements.keys().copied().collect();
-        for class in classes {
-            let mut seen = HashSet::new();
-            let inherited = self.collect_class_requirements(class, &mut seen);
-            self.class_requirements.insert(class, inherited);
-        }
-    }
-
-    fn collect_class_requirements(
-        &self,
-        class: SymbolId,
-        seen: &mut HashSet<SymbolId>,
-    ) -> std::collections::BTreeSet<CapabilityKey> {
-        if !seen.insert(class) {
-            return std::collections::BTreeSet::new();
-        }
-        let mut keys = self
-            .class_requirements
-            .get(&class)
-            .cloned()
-            .unwrap_or_default();
-        if let Some(info) = self.world.registry.class(class) {
-            if let Some(base) = info.base_class {
-                if let Type::Nominal { symbol, .. } = self.arena().get(base) {
-                    keys.extend(self.collect_class_requirements(*symbol, seen));
-                }
-            }
-        }
-        keys
-    }
-
     fn check_scoped_return(
         &mut self,
         expr: &Expr,
@@ -1151,13 +1152,7 @@ impl Analyzer<'_> {
             for class in constructed {
                 let mut seen = HashSet::new();
                 let requirements = self.collect_class_requirements(class, &mut seen);
-                let mut keys: Vec<CapabilityKey> = requirements.into_iter().collect();
-                if let Some(info) = self.world.registry.class(class) {
-                    for constructor in &info.constructors {
-                        keys.extend(constructor.injects.iter().cloned());
-                    }
-                }
-                for key in keys {
+                for key in requirements {
                     if let Some(offer) = env.offers.get(&key) {
                         if self.scoped.get(offer.symbol).is_some() {
                             found.push((offer.symbol, Reason::Instance));

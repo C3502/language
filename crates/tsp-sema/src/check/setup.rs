@@ -3,7 +3,7 @@
 use super::decl_index::build_decl_index;
 use super::{TypeCheckOutput, TypeCheckResult, TypeChecker};
 use crate::module_graph::{DiskFs, LinkMode, MemoryFs, ModuleGraph, ModuleId, ModuleSource};
-use crate::symbol::SymbolId;
+use crate::symbol::{SymbolId, SymbolKind};
 use crate::target::CompilationTarget;
 use crate::ty::lower::TypeEnv;
 use crate::ty::{build_type_world, TypeId, TypeWorld};
@@ -189,7 +189,32 @@ impl<'a> TypeChecker<'a> {
         // Macro bodies may refer to inferred bindings declared later. Check them
         // after all ordinary bodies, in the same arena and diagnostic channel.
         self.check_macro_bodies();
+        self.lower_bodyless_function_bindings();
         self.result
+    }
+
+    /// Lowers and records value types for function declarations that have no
+    /// body (for example every function in a `.d.tsp` file). The regular
+    /// statement checker skips them, but the effects pass needs their declared
+    /// capability contract (`@Inject(...)`) even when no consumer reads them.
+    fn lower_bodyless_function_bindings(&mut self) {
+        let symbols: Vec<SymbolId> = self
+            .analysis
+            .symbols
+            .iter_symbols()
+            .filter(|symbol| {
+                symbol.kind == SymbolKind::Function
+                    && !self.result.binding_types.contains_key(&symbol.id)
+                    && !self.world.value_types.contains_key(&symbol.id)
+            })
+            .map(|symbol| symbol.id)
+            .collect();
+        for symbol in symbols {
+            let ty = self.function_value_type(symbol);
+            if ty != TypeId::UNKNOWN {
+                self.record_binding(Some(symbol), ty);
+            }
+        }
     }
 
     fn check_module(&mut self, module: ModuleId) {

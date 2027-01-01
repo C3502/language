@@ -1038,7 +1038,39 @@ export const callback: @Throws(ParseError) (value: Int) => Int = parse
 mod capability_contracts {
     use crate::emit_declaration_file;
     use std::path::Path;
+    use tsp_diagnostics::SourceId;
     use tsp_sema::{CompilationTarget, LinkMode, MemoryFs, SemanticModel};
+
+    fn emit_and_load(source: &str) -> (String, SemanticModel, MemoryFs) {
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/index.tsp", source);
+        let source_model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(
+            !source_model.has_errors(),
+            "source must be valid: {:#?}",
+            source_model.diagnostics()
+        );
+        let generated = emit_declaration_file(
+            &source_model,
+            source_model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        let parsed = tsp_syntax::parse_declaration(SourceId(0), &generated);
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "generated declaration must parse cleanly: {:#?}\n{generated}",
+            parsed.diagnostics
+        );
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must load cleanly: {:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+        (generated, declaration_model, fs)
+    }
 
     #[test]
     fn exports_inject_annotations_and_function_types() {
@@ -1117,6 +1149,127 @@ export type Handler = @Inject(Logger) (value: Int) => Int
     }
 
     #[test]
+    fn synthesizes_inject_annotations_for_omitted_function_contracts() {
+        let source = r#"
+import { Inject } from "std"
+export interface Logger { log(): Int }
+export interface Clock { now(): Int }
+export interface Database { query(): Int }
+class L implements Logger { log(): Int { return 1 } }
+class C implements Clock { now(): Int { return 2 } }
+class D implements Database { query(): Int { return 3 } }
+export function saveEndpoint(rawPort: String): Int {
+  @Inject const clock: Clock;
+  @Inject const logger: Logger;
+  @Inject("primary") const database: Database;
+  return logger.log();
+}
+"#;
+        let (generated, declaration_model, _fs) = emit_and_load(source);
+        assert!(
+            generated.contains(
+                "@Inject(Clock, Logger)\n@Inject(Database, \"primary\")\n@Implementation(\"../src/index.tsp\")\nexport function saveEndpoint(rawPort: String): Int;"
+            ),
+            "{generated}"
+        );
+        assert!(
+            !declaration_model.has_errors(),
+            "{:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn synthesizes_inject_import_for_cross_module_requirements() {
+        let log = r#"
+import { Inject } from "std"
+export interface Logger { log(): Int }
+export function needsLogger(): Int {
+  @Inject const logger: Logger;
+  return logger.log();
+}
+"#;
+        let index = r#"
+import { needsLogger, Logger } from "./log"
+export function run(): Int { return needsLogger() }
+"#;
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/log.tsp", log);
+        fs.add("/app/src/index.tsp", index);
+        let model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(!model.has_errors(), "{:#?}", model.diagnostics());
+        let generated = emit_declaration_file(
+            &model,
+            model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+        assert!(
+            generated.contains("import { Inject } from \"std\";"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "@Inject(Logger)\n@Implementation(\"../src/index.tsp\")\nexport function run(): Int;"
+            ),
+            "{generated}"
+        );
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "{:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn synthesizes_only_extra_class_requirements_beyond_injected_fields() {
+        let source = r#"
+import { Inject } from "std"
+export class Logger { log(): Int { return 1 } }
+export class Clock { now(): Int { return 2 } }
+export class Database { query(): Int { return 3 } }
+export class Service {
+  @Inject readonly logger: Logger
+  @Inject readonly clock: Clock
+  constructor() {
+    @Inject const database: Database;
+    const value: Int = database.query();
+  }
+}
+"#;
+        let (generated, declaration_model, _fs) = emit_and_load(source);
+        assert!(
+            generated.contains(
+                "@Inject(Database)\n@Implementation(\"../src/index.tsp\")\nexport class Service"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("@Inject\n  readonly logger: Logger;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("@Inject\n  readonly clock: Clock;"),
+            "{generated}"
+        );
+        assert!(
+            !generated.contains("@Inject(Clock, Logger, Database)"),
+            "{generated}"
+        );
+        assert!(
+            !generated.contains("@Inject(Database)\n@Inject"),
+            "field capabilities should not be repeated on the class head: {generated}"
+        );
+        assert!(
+            !declaration_model.has_errors(),
+            "{:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
     fn contract_only_consumers_check_capabilities_across_packages() {
         let library = r#"
 import { Inject } from "std"
@@ -1159,7 +1312,6 @@ function bare(): Int {
   return run();
 }
 main();
-bare();
 "#;
         fs.add("/app/src/index.tsp", consuming);
         let model = SemanticModel::analyze_project_with_options(

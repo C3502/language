@@ -88,15 +88,28 @@ pub(crate) fn entry_signature(
             } else {
                 None
             };
+            let inject_lines = symbol
+                .map(|symbol| {
+                    model.inject_annotation_lines(model.effects().requirements_of(symbol))
+                })
+                .unwrap_or_default();
             Some(format::function_signature(
                 decl,
                 &entry.name,
                 namespace,
                 source,
                 inferred_return_text(model, decl.span, decl.is_async).as_deref(),
+                &inject_lines,
             ))
         }
-        DeclKind::Class(decl) => Some(format::class_signature(decl, source)),
+        DeclKind::Class(decl) => {
+            let inject_lines = symbol
+                .map(|symbol| {
+                    model.inject_annotation_lines(model.effects().class_requirements_of(symbol))
+                })
+                .unwrap_or_default();
+            Some(format::class_signature(decl, source, &inject_lines))
+        }
         DeclKind::Interface(decl) => Some(format::interface_signature(decl, source)),
         DeclKind::Enum(decl) => Some(format::enum_signature(decl, source)),
         DeclKind::EnumMember { owner, member } => Some(format::enum_member_signature(
@@ -179,6 +192,14 @@ pub(crate) fn entry_signature(
                 _ => false,
             };
             let fallback = symbol_type_text(model, symbol);
+            let inject_lines = match member {
+                ClassMember::Method { .. } => symbol
+                    .map(|symbol| {
+                        model.inject_annotation_lines(model.effects().requirements_of(symbol))
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             format::class_member_signature(
                 owner_name,
                 member,
@@ -186,6 +207,7 @@ pub(crate) fn entry_signature(
                 is_readonly,
                 fallback.as_deref(),
                 inferred_return_text_for_member(model, member).as_deref(),
+                &inject_lines,
             )
         }
         DeclKind::InterfaceMember { owner, member } => {
@@ -198,7 +220,21 @@ pub(crate) fn entry_signature(
                 InterfaceMember::Getter { .. } => !has_setter,
                 _ => false,
             };
-            format::interface_member_signature(owner_name, member, source, is_readonly)
+            let inject_lines = match member {
+                InterfaceMember::Method { .. } => symbol
+                    .map(|symbol| {
+                        model.inject_annotation_lines(model.effects().requirements_of(symbol))
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            format::interface_member_signature(
+                owner_name,
+                member,
+                source,
+                is_readonly,
+                &inject_lines,
+            )
         }
     }
 }

@@ -63,12 +63,52 @@ const callback: @Inject(Logger, Clock) () => Int = run
     );
 
     let class = hover_text(&mut server, uri, source, "Worker {");
-    assert!(class.contains("@Inject(Clock)"), "hover: {class}");
-    assert!(class.contains("class Worker"), "hover: {class}");
+    assert!(
+        class.contains("@Inject(Clock, Logger)\nclass Worker"),
+        "hover: {class}"
+    );
 
     let callback = hover_text(&mut server, uri, source, "callback");
     assert!(
         callback.contains("@Inject(Logger, Clock) () => Int"),
+        "hover: {callback}"
+    );
+}
+
+#[test]
+fn hover_derives_multiline_inject_lines_for_omitted_contracts() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/inject-hover-omitted.tsp";
+    let source = "\
+import { Inject, Throws, Error } from \"std\"
+import type { Promise } from \"std/async\"
+interface Logger { log(): Int }
+interface Clock { now(): Int }
+interface Database { query(): Int }
+class ParseError extends Error {}
+class DbError extends Error {}
+@Throws(ParseError | DbError)
+export async function saveEndpoint(rawPort: String): Promise<Int, ParseError | DbError> {
+  @Inject const clock: Clock;
+  @Inject const logger: Logger;
+  @Inject(\"primary\") const database: Database;
+  return 1;
+}
+const callback: @Inject(Clock) () => Int = run
+";
+    let _ = open(&mut server, uri, source);
+
+    let hover = hover_text(&mut server, uri, source, "saveEndpoint(rawPort");
+    assert!(
+        hover.contains(
+            "@Inject(Clock, Logger)\n@Inject(Database, \"primary\")\nasync function saveEndpoint(rawPort: String): Promise<Int, ParseError | DbError>"
+        ),
+        "hover: {hover}"
+    );
+
+    let callback = hover_text(&mut server, uri, source, "callback");
+    assert!(
+        callback.contains("@Inject(Clock) () => Int"),
         "hover: {callback}"
     );
 }

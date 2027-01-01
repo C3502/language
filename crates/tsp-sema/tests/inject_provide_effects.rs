@@ -245,8 +245,11 @@ export function useLocal(): Int {
         .with(
             "/project/main.tsp",
             r#"
-import { needsLogger } from "./log";
+import { Inject, Provide } from "std";
+import { Logger, needsLogger } from "./log";
 import { useLocal } from "./provider";
+class MainLogger implements Logger { log(): Int { return 0; } }
+@Provide const mainLogger: Logger = new MainLogger();
 const before: Int = useLocal();
 const value: Int = needsLogger();
 "#,
@@ -569,4 +572,118 @@ ok();
 "#
     ));
     assert!(!model.has_errors(), "{}", render(&model));
+}
+
+#[test]
+fn declaration_contract_must_cover_implementation_requirements() {
+    let covered = MemoryFs::new()
+        .with(
+            "/project/index.d.tsp",
+            r#"
+import { Implementation, Inject } from "std";
+interface Logger { log(): Int; }
+@Inject(Logger)
+@Implementation("./impl.tsp")
+export function save(): Int;
+"#,
+        )
+        .with(
+            "/project/impl.tsp",
+            r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+export function save(): Int {
+  @Inject const logger: Logger;
+  return logger.log();
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/index.d.tsp", &covered);
+    assert!(!model.has_errors(), "{}", render(&model));
+
+    let omitted = MemoryFs::new()
+        .with(
+            "/project/index.d.tsp",
+            r#"
+import { Implementation } from "std";
+interface Logger { log(): Int; }
+@Implementation("./impl.tsp")
+export function save(): Int;
+"#,
+        )
+        .with(
+            "/project/impl.tsp",
+            r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+export function save(): Int {
+  @Inject const logger: Logger;
+  return logger.log();
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/index.d.tsp", &omitted);
+    assert!(has_code(&model, "E4070"), "{}", render(&model));
+}
+
+#[test]
+fn declaration_class_contract_must_cover_implementation_requirements() {
+    let covered = MemoryFs::new()
+        .with(
+            "/project/index.d.tsp",
+            r#"
+import { Implementation, Inject } from "std";
+interface Logger { log(): Int; }
+@Implementation("./impl.tsp")
+export class Service {
+  @Inject readonly logger: Logger;
+  run(): Int;
+}
+"#,
+        )
+        .with(
+            "/project/impl.tsp",
+            r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+export class Service {
+  @Inject readonly logger: Logger;
+  run(): Int { return this.logger.log(); }
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/index.d.tsp", &covered);
+    assert!(!model.has_errors(), "{}", render(&model));
+
+    let extra = MemoryFs::new()
+        .with(
+            "/project/index.d.tsp",
+            r#"
+import { Implementation, Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+@Implementation("./impl.tsp")
+export class Service {
+  @Inject readonly logger: Logger;
+  run(): Int;
+}
+"#,
+        )
+        .with(
+            "/project/impl.tsp",
+            r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+interface Clock { now(): Int; }
+export class Service {
+  @Inject readonly logger: Logger;
+  run(): Int {
+    @Inject const clock: Clock;
+    return this.logger.log() + clock.now();
+  }
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/index.d.tsp", &extra);
+    assert!(has_code(&model, "E4070"), "{}", render(&model));
 }
