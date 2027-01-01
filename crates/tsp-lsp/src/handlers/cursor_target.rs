@@ -120,6 +120,23 @@ pub(crate) fn resolve_cursor_target<'a>(
         // Never let an unresolved property bind to an unrelated bare name.
         return None;
     }
+    // `catch (Eff.op(...), resume)` names the operation without a call
+    // expression, so the syntax index has no member site for it. Type checking
+    // records the resolved operation symbol against the operation span.
+    if let Some(symbol) = model
+        .checked()
+        .effect_catch_operations
+        .get(&word_span())
+        .copied()
+    {
+        if let Some(target) = from_symbol(symbol) {
+            return Some(CursorTarget {
+                target,
+                kind: CursorTargetKind::Symbol { symbol },
+                span: word_span(),
+            });
+        }
+    }
     if let Some(entry) = index.decl_at(offset) {
         return Some(CursorTarget {
             target: ResolvedMemberTarget {

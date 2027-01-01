@@ -183,6 +183,15 @@ impl Resolver<'_> {
                 }
                 None
             }
+            ExprKind::Try(try_expr) => {
+                self.resolve_try_parts(
+                    &try_expr.body,
+                    &try_expr.catches,
+                    try_expr.finally.as_ref(),
+                    scope,
+                );
+                None
+            }
         }
     }
 

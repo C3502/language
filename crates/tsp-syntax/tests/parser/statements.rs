@@ -226,10 +226,10 @@ fn parses_try_catch_finally() {
             ..
         }) => {
             assert_eq!(catches.len(), 3);
-            assert!(catches[0].pattern.is_some());
+            assert!(catches[0].pattern().is_some());
             assert!(catches[0].guard.is_none());
-            assert!(catches[1].pattern.is_none());
-            assert!(catches[2].pattern.is_some());
+            assert!(catches[1].pattern().is_none());
+            assert!(catches[2].pattern().is_some());
             assert!(catches[2].guard.is_some());
             assert!(finally.is_some());
         }

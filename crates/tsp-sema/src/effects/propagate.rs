@@ -48,6 +48,11 @@ impl Analyzer<'_> {
         closure: bool,
         record: bool,
     ) {
+        // An enclosing `try ... catch (Eff.op(...), resume)` handles this
+        // operation; the requirement does not escape that `try`.
+        if self.is_effect_handled(&key) {
+            return;
+        }
         let resolution = env.offers.get(&key).map(|offer| {
             let source = if closure {
                 CapabilitySource::ClosureCapture {
@@ -130,9 +135,12 @@ impl Analyzer<'_> {
         span: Span,
         closure: bool,
     ) {
+        let suppressed: BTreeSet<CapabilityKey> =
+            self.handled_effects.iter().flatten().cloned().collect();
         self.edges.push(Edge {
             owner: owner.clone(),
             target,
+            suppressed,
             offers: env.offers.clone(),
             module,
             node,
@@ -150,6 +158,9 @@ impl Analyzer<'_> {
                     .into_iter()
                     .collect();
                 for key in targets {
+                    if edge.suppressed.contains(&key) {
+                        continue;
+                    }
                     if let Some(offer) = edge.offers.get(&key) {
                         let source = if edge.closure {
                             CapabilitySource::ClosureCapture {

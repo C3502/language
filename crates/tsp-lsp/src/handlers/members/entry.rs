@@ -108,6 +108,19 @@ pub(crate) fn entry_signature(
         }
         DeclKind::Class(decl) => Some(format::class_signature(decl, source)),
         DeclKind::Interface(decl) => Some(format::interface_signature(decl, source)),
+        DeclKind::Effect(decl) => Some(format::effect_signature(decl, source)),
+        DeclKind::EffectOperation { owner, operation } => Some(format::effect_operation_signature(
+            &owner.name.name,
+            operation,
+            source,
+        )),
+        DeclKind::ResumeBinding => {
+            let ty = symbol.and_then(|symbol| symbol_type_text(model, Some(symbol)));
+            Some(match ty {
+                Some(ty_text) => format!("(parameter) resume: {ty_text}"),
+                None => "(parameter) resume".to_string(),
+            })
+        }
         DeclKind::Enum(decl) => Some(format::enum_signature(decl, source)),
         DeclKind::EnumMember { owner, member } => Some(format::enum_member_signature(
             &owner.name.name,

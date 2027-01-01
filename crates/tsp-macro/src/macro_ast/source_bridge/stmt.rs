@@ -404,6 +404,7 @@ pub(super) fn loop_binding(
             | syntax::ExprKind::ArrowFunction(_)
             | syntax::ExprKind::GeneratorFunction(_)
             | syntax::ExprKind::Match(_)
+            | syntax::ExprKind::Try(_)
             | syntax::ExprKind::Import(_)
             | syntax::ExprKind::Quote(_) => LoopBinding::expression(expression_child(
                 expression_syntax_node(expression, source, module),
@@ -483,9 +484,15 @@ pub(super) fn catch_clause_node(
             AstNodeKind::CatchClause,
             NodeState::Statement(StatementData::Catch {
                 pattern: value
-                    .pattern
-                    .as_ref()
+                    .pattern()
                     .map(|pattern| pattern_child(pattern_syntax_node(pattern, source, module))),
+                effect: value.effect().map(|effect| {
+                    EffectCatchChild::parse(
+                        BRIDGE,
+                        &RuntimeValue::ast(effect_catch_pattern_node(effect, source, module)),
+                    )
+                    .expect("typed effect catch pattern")
+                }),
                 guard: value
                     .guard
                     .as_ref()
@@ -498,6 +505,31 @@ pub(super) fn catch_clause_node(
         )),
     )
     .expect("typed catch clause")
+}
+
+pub(super) fn effect_catch_pattern_node(
+    value: &syntax::EffectCatchPattern,
+    source: &SourceFile,
+    module: Option<ModuleId>,
+) -> AstNode {
+    node_with_state(
+        AstNodeKind::EffectCatchPattern,
+        NodeState::EffectCatchPattern(
+            super::super::nodes::effect_catch_pattern::EffectCatchPatternData::new(
+                type_reference(&value.effect_type, source, module),
+                identifier(&value.operation, source, module),
+                identifier(&value.resume, source, module),
+                value
+                    .args
+                    .iter()
+                    .map(|pattern| pattern_child(pattern_syntax_node(pattern, source, module)))
+                    .collect(),
+            ),
+        ),
+        value.span,
+        source,
+        module,
+    )
 }
 
 pub(super) fn import_syntax_node(

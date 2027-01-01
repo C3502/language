@@ -575,11 +575,21 @@ impl<'a> ConstructorFlow<'a, '_> {
     }
 
     fn try_stmt(&mut self, stmt: &'a TryStmt, fields: FieldState<'a>) -> Flow<'a> {
-        let mut out = self.block(&stmt.body, fields);
+        self.try_parts(&stmt.body, &stmt.catches, stmt.finally.as_ref(), fields)
+    }
+
+    fn try_parts(
+        &mut self,
+        body: &'a BlockStmt,
+        catches: &'a [CatchClause],
+        finally: Option<&'a BlockStmt>,
+        fields: FieldState<'a>,
+    ) -> Flow<'a> {
+        let mut out = self.block(body, fields);
         // TSP has no throw statement. Rejected awaits produce the catchable
         // Throw exit; runtime traps and returns still execute `finally`.
         let mut uncaught = out.0.remove(&Exit::Throw);
-        for catch in &stmt.catches {
+        for catch in catches {
             let Some(fields) = uncaught.take() else {
                 break;
             };
@@ -592,11 +602,7 @@ impl<'a> ConstructorFlow<'a, '_> {
                     uncaught = Some(passed);
                 }
             }
-            if catch
-                .pattern
-                .as_ref()
-                .is_some_and(|pattern| !irrefutable(pattern))
-            {
+            if catch.pattern().is_some_and(|pattern| !irrefutable(pattern)) {
                 let mut failures = Flow::next(fields);
                 if let Some(guard_failed) = uncaught.take() {
                     failures.add(Exit::Next, guard_failed);
@@ -608,7 +614,7 @@ impl<'a> ConstructorFlow<'a, '_> {
         if let Some(fields) = uncaught {
             out.add(Exit::Throw, fields);
         }
-        let Some(finally) = &stmt.finally else {
+        let Some(finally) = finally else {
             return out;
         };
         let mut result = Flow::default();
@@ -989,6 +995,12 @@ impl<'a> ConstructorFlow<'a, '_> {
             }
             // Ordinary functions and generator expressions have no lexical
             // class context. Their bodies are checked separately by sema.
+            ExprKind::Try(try_expr) => self.try_parts(
+                &try_expr.body,
+                &try_expr.catches,
+                try_expr.finally.as_ref(),
+                fields,
+            ),
             ExprKind::Literal(_)
             | ExprKind::Super
             | ExprKind::Import(_)

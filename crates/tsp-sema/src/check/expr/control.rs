@@ -249,6 +249,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(super) fn check_await(&mut self, expr: &Expr, inner: &Expr) -> TypeId {
+        self.try_await_stack.fill(true);
         if self.in_trailing_closure {
             self.error(
                 "E3042",

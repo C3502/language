@@ -1,6 +1,8 @@
 //! Formatting for methods, properties, and class/interface members.
 
-use tsp_syntax::ast::{Annotation, ClassMember, InterfaceMember, Parameter, TypeParameter};
+use tsp_syntax::ast::{
+    Annotation, ClassMember, EffectOperation, InterfaceMember, Parameter, TypeParameter,
+};
 
 use super::{
     declaration_annotation_prefix, params_text, return_text, type_params_text, type_text,
@@ -239,4 +241,26 @@ pub fn interface_member_signature(
         InterfaceMember::CallSignature { .. } | InterfaceMember::ConstructSignature { .. } => None,
     };
     signature.map(|signature| format!("{inject}{signature}"))
+}
+
+/// Formats an `effect` operation declaration.
+pub fn effect_operation_signature(
+    owner: &str,
+    operation: &EffectOperation,
+    source: &str,
+) -> String {
+    let inject = declaration_annotation_prefix(&operation.annotations, source, &[]);
+    let signature = method_signature(
+        owner,
+        &operation.name.name,
+        &operation.type_params,
+        &operation.params,
+        ReturnDisplay {
+            return_type: Some(&operation.return_type),
+            is_async: false,
+            inferred: None,
+        },
+        source,
+    );
+    format!("{inject}{signature}")
 }

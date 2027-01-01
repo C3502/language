@@ -161,6 +161,7 @@ impl<'a> tsp_syntax::visit::Visitor<'a> for FoldingVisitor<'a> {
         let span = match declaration {
             Declaration::Class(item) => item.span,
             Declaration::Interface(item) => item.span,
+            Declaration::Effect(item) => item.span,
             Declaration::Enum(item) => item.span,
             Declaration::TypeBlock(item) => item.span,
             Declaration::Function(item) => item.span,

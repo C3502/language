@@ -49,6 +49,19 @@ impl TypeChecker<'_> {
             && symbol.name == name
     }
 
+    /// Returns the `effect` declaration symbol when `ty` is an instantiated
+    /// control-flow effect type.
+    pub(crate) fn effect_symbol_of_type(&self, ty: TypeId) -> Option<crate::SymbolId> {
+        match self.arena().get(ty) {
+            crate::ty::arena::Type::Nominal { symbol, .. }
+                if self.world.registry.is_effect(*symbol) =>
+            {
+                Some(*symbol)
+            }
+            _ => None,
+        }
+    }
+
     /// Validates non-variable statement annotations. Variable declarations own
     /// their capability validation because `@Provide` depends on the binding
     /// type.
@@ -136,6 +149,15 @@ impl TypeChecker<'_> {
                         );
                     }
                     if let Some(tag) = self.capability_tag_argument(annotation, "Inject") {
+                        if tag.is_some()
+                            && declared.is_some_and(|ty| self.effect_symbol_of_type(ty).is_some())
+                        {
+                            self.error(
+                                "E4064",
+                                "string tags are not allowed for `effect` capabilities",
+                                annotation.span,
+                            );
+                        }
                         self.result
                             .capability_annotations
                             .insert(annotation.span, CapabilityAnnotation::InjectBinding { tag });
@@ -169,6 +191,13 @@ impl TypeChecker<'_> {
                         self.error(
                             "E4059",
                             "a `@Provide` declaration must have an initializer",
+                            annotation.span,
+                        );
+                    }
+                    if declared.is_some_and(|ty| self.effect_symbol_of_type(ty).is_some()) {
+                        self.error(
+                            "E4065",
+                            "`@Provide` cannot export an `effect` type; handle effects with `try ... catch (Eff.op(...), resume)`",
                             annotation.span,
                         );
                     }
@@ -227,6 +256,14 @@ impl TypeChecker<'_> {
                 continue;
             }
             seen = true;
+            if self.effect_symbol_of_type(binding).is_some() {
+                self.error(
+                    "E4065",
+                    "`@Provide` cannot export an `effect` type; handle effects with `try ... catch (Eff.op(...), resume)`",
+                    annotation.span,
+                );
+                continue;
+            }
             if let Some(keys) = self.capability_provide_keys(annotation, binding, "Provide") {
                 self.result
                     .capability_annotations
@@ -243,11 +280,21 @@ impl TypeChecker<'_> {
         ty: Option<&TypeNode>,
         default: Option<&Expr>,
     ) -> bool {
+        let field_is_effect = ty
+            .map(|node| self.lower_type(node))
+            .is_some_and(|lowered| self.effect_symbol_of_type(lowered).is_some());
         let mut injected = false;
         for annotation in annotations {
             match self.capability_macro(annotation) {
                 Some(CapabilityMacro::Inject) => {
                     injected = true;
+                    if field_is_effect {
+                        self.error(
+                            "E4066",
+                            "`@Inject` is not allowed on a class field of `effect` type; declare a local `@Inject const` handle instead",
+                            annotation.span,
+                        );
+                    }
                     if !is_readonly || has_static {
                         self.error(
                             "E4061",

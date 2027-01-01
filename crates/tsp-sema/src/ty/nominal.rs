@@ -7,8 +7,9 @@
 use std::collections::HashMap;
 
 use tsp_syntax::ast::{
-    AccessModifier, Annotation, BindingPattern, ClassDeclaration, ClassMember, EnumBody,
-    EnumDeclaration, InterfaceDeclaration, InterfaceMember, Parameter, TypeNode, TypeParameter,
+    AccessModifier, Annotation, BindingPattern, ClassDeclaration, ClassMember, EffectDeclaration,
+    EnumBody, EnumDeclaration, InterfaceDeclaration, InterfaceMember, Parameter, TypeNode,
+    TypeParameter,
 };
 
 use crate::ty::arena::{CallableParam, CallableType, CapabilityKey, Type, TypeArena, TypeId};
@@ -149,6 +150,15 @@ pub struct InterfaceInfo {
     pub construct_signatures: Vec<CallableType>,
 }
 
+/// Lowered declaration data for an `effect`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectInfo {
+    pub symbol: SymbolId,
+    pub type_params: Vec<TypeParamInfo>,
+    pub extends: Vec<TypeId>,
+    pub members: HashMap<String, MemberSig>,
+}
+
 /// One variant of a constant or tagged `enum`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnumVariantInfo {
@@ -176,6 +186,7 @@ pub struct EnumInfo {
 pub struct NominalRegistry {
     classes: HashMap<SymbolId, ClassInfo>,
     interfaces: HashMap<SymbolId, InterfaceInfo>,
+    effects: HashMap<SymbolId, EffectInfo>,
     enums: HashMap<SymbolId, EnumInfo>,
     order: Vec<SymbolId>,
 }
@@ -195,6 +206,16 @@ impl NominalRegistry {
         self.interfaces.get(&symbol)
     }
 
+    /// Lowered declaration data for an `effect`.
+    pub fn effect(&self, symbol: SymbolId) -> Option<&EffectInfo> {
+        self.effects.get(&symbol)
+    }
+
+    /// Whether `symbol` names an `effect` declaration.
+    pub fn is_effect(&self, symbol: SymbolId) -> bool {
+        self.effects.contains_key(&symbol)
+    }
+
     /// Lowered declaration data for an `enum`.
     pub fn enumeration(&self, symbol: SymbolId) -> Option<&EnumInfo> {
         self.enums.get(&symbol)
@@ -208,7 +229,8 @@ impl NominalRegistry {
             .get(&symbol)
             .map(|i| i.type_params.as_slice());
         let enumeration = self.enums.get(&symbol).map(|i| i.type_params.as_slice());
-        class.or(interface).or(enumeration)
+        let effect = self.effects.get(&symbol).map(|i| i.type_params.as_slice());
+        class.or(interface).or(effect).or(enumeration)
     }
 
     /// Looks up a member declared directly on `symbol`.
@@ -221,6 +243,7 @@ impl NominalRegistry {
                     .get(&symbol)
                     .and_then(|i| i.members.get(name))
             })
+            .or_else(|| self.effects.get(&symbol).and_then(|i| i.members.get(name)))
     }
 
     /// Call signatures of a function-signature interface.
@@ -247,6 +270,9 @@ impl NominalRegistry {
         if let Some(class) = self.classes.get(&symbol) {
             let base = class.base_class.into_iter();
             return base.chain(class.implements.iter().copied()).collect();
+        }
+        if let Some(effect) = self.effects.get(&symbol) {
+            return effect.extends.clone();
         }
         self.interfaces
             .get(&symbol)
@@ -327,6 +353,9 @@ impl NominalRegistry {
         if let Some(info) = self.interfaces.get_mut(&symbol) {
             return Some(&mut info.type_params);
         }
+        if let Some(info) = self.effects.get_mut(&symbol) {
+            return Some(&mut info.type_params);
+        }
         self.enums
             .get_mut(&symbol)
             .map(|info| &mut info.type_params)
@@ -404,6 +433,15 @@ impl<'a> TypeLowerer<'a> {
                     };
                     self.world.registry.interfaces.insert(id, info).is_none()
                 }
+                (SymbolKind::Effect, Some(DeclRef::Effect(e))) => {
+                    let info = EffectInfo {
+                        symbol: id,
+                        type_params: self.skeleton_params(&e.type_params),
+                        extends: Vec::new(),
+                        members: HashMap::new(),
+                    };
+                    self.world.registry.effects.insert(id, info).is_none()
+                }
                 (SymbolKind::Enum, Some(DeclRef::Enum(e))) => {
                     let info = EnumInfo {
                         symbol: id,
@@ -441,6 +479,7 @@ impl<'a> TypeLowerer<'a> {
         match self.decl_ref(symbol)? {
             DeclRef::Class(class) => Some(class.type_params.clone()),
             DeclRef::Interface(item) => Some(item.type_params.clone()),
+            DeclRef::Effect(item) => Some(item.type_params.clone()),
             DeclRef::Enum(item) => Some(item.type_params.clone()),
             _ => None,
         }
@@ -499,6 +538,17 @@ impl<'a> TypeLowerer<'a> {
                     info.extends = extends;
                 }
             }
+            Some(DeclRef::Effect(item)) => {
+                let env = self.decl_env(symbol, &item.type_params);
+                let extends = item
+                    .extends
+                    .iter()
+                    .map(|reference| self.lower_type_reference(reference, &env))
+                    .collect();
+                if let Some(info) = self.world.registry.effects.get_mut(&symbol) {
+                    info.extends = extends;
+                }
+            }
             _ => {}
         }
     }
@@ -508,8 +558,45 @@ impl<'a> TypeLowerer<'a> {
         match self.decl_ref(symbol) {
             Some(DeclRef::Class(class)) => self.fill_class(symbol, class),
             Some(DeclRef::Interface(item)) => self.fill_interface(symbol, item),
+            Some(DeclRef::Effect(item)) => self.fill_effect(symbol, item),
             Some(DeclRef::Enum(item)) => self.fill_enum(symbol, item),
             _ => {}
+        }
+    }
+
+    /// Lowers the pure abstract synchronous operations of one `effect`.
+    fn fill_effect(&mut self, symbol: SymbolId, effect: &EffectDeclaration) {
+        let env = self.decl_env(symbol, &effect.type_params);
+        let mut members = HashMap::new();
+        for operation in &effect.operations {
+            let sig = self.method_sig(
+                &operation.annotations,
+                &operation.type_params,
+                &operation.params,
+                Some(&operation.return_type),
+                false,
+                &env,
+            );
+            self.add_member(
+                &mut members,
+                &operation.name.name,
+                MemberSpec {
+                    ty: sig,
+                    kind: MemberKind::Method {
+                        is_generator: false,
+                    },
+                    optional: false,
+                    is_static: false,
+                    access: AccessModifier::Public,
+                    is_abstract: true,
+                    has_default: false,
+                    throws: TypeId::NEVER,
+                    injects: Vec::new(),
+                },
+            );
+        }
+        if let Some(info) = self.world.registry.effects.get_mut(&symbol) {
+            info.members = members;
         }
     }
     fn fill_class(&mut self, symbol: SymbolId, class: &ClassDeclaration) {

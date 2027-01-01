@@ -26,6 +26,7 @@ pub struct ScopeId(pub u32);
 pub enum SymbolKind {
     Class,
     Interface,
+    Effect,
     Enum,
     EnumMember,
     TypeAlias,

@@ -139,6 +139,7 @@ fn declaration_target(declaration: &Declaration) -> TargetNode<'_> {
         Declaration::Function(decl) => (&decl.annotations[..], decl.span, decl.name.as_ref()),
         Declaration::Class(decl) => (&decl.annotations[..], decl.span, None),
         Declaration::Interface(decl) => (&decl.annotations[..], decl.span, None),
+        Declaration::Effect(decl) => (&decl.annotations[..], decl.span, None),
         Declaration::Enum(decl) => (&decl.annotations[..], decl.span, None),
         Declaration::TypeBlock(decl) => (&decl.annotations[..], decl.span, None),
         Declaration::Namespace(decl) => (&decl.annotations[..], decl.span, None),

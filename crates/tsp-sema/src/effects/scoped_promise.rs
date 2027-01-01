@@ -1072,6 +1072,23 @@ impl<'a, 'b> ScopedPromisePass<'a, 'b> {
                 }
                 acc
             }
+            ExprKind::Try(try_expr) => {
+                let depth = self.current_depth() + 1;
+                let mut acc = self.walk_block(&try_expr.body, module, env, depth, false);
+                for catch in &try_expr.catches {
+                    if let Some(guard) = &catch.guard {
+                        let _ = self.walk_expr(guard, module, env);
+                    }
+                    let depth = self.current_depth() + 1;
+                    let taint = self.walk_block(&catch.body, module, env, depth, false);
+                    acc = Self::merge(acc, taint);
+                }
+                if let Some(finally) = &try_expr.finally {
+                    let depth = self.current_depth() + 1;
+                    let _ = self.walk_block(finally, module, env, depth, false);
+                }
+                acc
+            }
             ExprKind::Call {
                 callee,
                 args,

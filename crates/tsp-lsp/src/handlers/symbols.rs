@@ -167,6 +167,22 @@ impl Outline<'_> {
                     children,
                 );
             }
+            Declaration::Effect(effect) => {
+                let children = effect
+                    .operations
+                    .iter()
+                    .map(|operation| {
+                        self.symbol(&operation.name.name, 6, operation.span, operation.name.span)
+                    })
+                    .collect();
+                self.push_with_children(
+                    &effect.name.name,
+                    11,
+                    effect.span,
+                    effect.name.span,
+                    children,
+                );
+            }
             Declaration::Enum(enumeration) => {
                 let children = match &enumeration.body {
                     EnumBody::Constant(members) => members

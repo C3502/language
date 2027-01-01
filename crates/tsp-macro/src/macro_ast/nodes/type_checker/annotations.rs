@@ -129,6 +129,7 @@ fn declaration_annotations(declaration: &Declaration) -> Option<(Span, &[Annotat
     match declaration {
         Declaration::Class(item) => Some((item.span, &item.annotations)),
         Declaration::Interface(item) => Some((item.span, &item.annotations)),
+        Declaration::Effect(item) => Some((item.span, &item.annotations)),
         Declaration::Enum(item) => Some((item.span, &item.annotations)),
         Declaration::TypeBlock(item) => Some((item.span, &item.annotations)),
         Declaration::Function(item) => Some((item.span, &item.annotations)),

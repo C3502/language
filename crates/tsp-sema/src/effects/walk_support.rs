@@ -10,7 +10,7 @@ use super::walk_symbols::{collect_call_nodes, collect_closure_symbols};
 use super::{callable_injects_in, Analyzer, LexicalEnv, Offer};
 use crate::check::{CapabilityAnnotation, ResolvedCall};
 use crate::symbol::SymbolId;
-use crate::ty::{CapabilityKey, TypeId};
+use crate::ty::{CapabilityKey, Type, TypeId};
 
 impl Analyzer<'_> {
     /// Records which parameter bindings are forwarded through this callable's
@@ -161,18 +161,42 @@ impl Analyzer<'_> {
         }
     }
 
-    pub(super) fn injected_binding_key(
+    /// Capability keys requested by one local `@Inject` binding.
+    ///
+    /// An effect handle is expanded per operation, just like
+    /// `@Inject(Eff)` on a declaration. This is what lets a handler suppress
+    /// exactly the operation performed in its `try` body while all remaining
+    /// operations keep propagating outward.
+    pub(super) fn injected_binding_keys(
         &mut self,
         statement: &Statement,
         symbol: SymbolId,
-    ) -> Option<CapabilityKey> {
-        let annotation = statement
+    ) -> Vec<CapabilityKey> {
+        let Some(annotation) = statement
             .annotations
             .iter()
-            .find(|annotation| self.capability_macro_name(annotation) == Some("Inject"))?;
+            .find(|annotation| self.capability_macro_name(annotation) == Some("Inject"))
+        else {
+            return Vec::new();
+        };
         let tag = self.annotation_tag(annotation).flatten();
-        let ty = self.binding_type(symbol)?;
-        Some(CapabilityKey { ty, tag })
+        let Some(ty) = self.binding_type(symbol) else {
+            return Vec::new();
+        };
+        let effect = match self.arena().get(ty) {
+            Type::Nominal { symbol, .. } if self.world.registry.is_effect(*symbol) => Some(*symbol),
+            _ => None,
+        };
+        // An effect handle is a call-only, non-escaping local binding. Merely
+        // declaring it requests nothing: requirements come from the actual
+        // `handle.operation(...)` calls, which lets a handler eliminate one
+        // operation without suppressing unrelated operations of the same
+        // effect.
+        if effect.is_some() {
+            Vec::new()
+        } else {
+            vec![CapabilityKey::new(ty, tag)]
+        }
     }
 
     pub(super) fn injected_field_key(
@@ -185,7 +209,7 @@ impl Analyzer<'_> {
             .find(|annotation| self.capability_macro_name(annotation) == Some("Inject"))?;
         let tag = self.annotation_tag(annotation).flatten();
         let ty = self.binding_type(symbol)?;
-        Some(CapabilityKey { ty, tag })
+        Some(CapabilityKey::new(ty, tag))
     }
 
     pub(super) fn binding_type(&self, symbol: SymbolId) -> Option<TypeId> {

@@ -110,11 +110,32 @@ pub struct CapabilityKey {
     pub ty: TypeId,
     /// Optional compile-time string tag distinguishing instances.
     pub tag: Option<String>,
+    /// Operation name when the key describes one operation of a control-flow
+    /// `effect` requirement rather than a capability value.
+    pub operation: Option<String>,
 }
 
 impl CapabilityKey {
     pub fn new(ty: TypeId, tag: Option<String>) -> Self {
-        Self { ty, tag }
+        Self {
+            ty,
+            tag,
+            operation: None,
+        }
+    }
+
+    /// Requirement key for one operation of an `effect` type.
+    pub fn effect(ty: TypeId, operation: &str) -> Self {
+        Self {
+            ty,
+            tag: None,
+            operation: Some(operation.to_string()),
+        }
+    }
+
+    /// Whether this key names one operation of a control-flow effect.
+    pub fn is_effect(&self) -> bool {
+        self.operation.is_some()
     }
 }
 
@@ -867,7 +888,11 @@ fn substitute_lookup_inner(
             for key in &callable.injects {
                 let mapped = substitute_lookup_inner(arena, key.ty, subst, next)?;
                 changed |= mapped != key.ty;
-                injects.push(CapabilityKey::new(mapped, key.tag.clone()));
+                injects.push(CapabilityKey {
+                    ty: mapped,
+                    tag: key.tag.clone(),
+                    operation: key.operation.clone(),
+                });
             }
             normalize_capabilities(&mut injects);
             changed |= injects != callable.injects;

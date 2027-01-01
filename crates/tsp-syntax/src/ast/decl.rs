@@ -66,6 +66,7 @@ pub enum ExportModifier {
 pub enum Declaration {
     Class(ClassDeclaration),
     Interface(InterfaceDeclaration),
+    Effect(EffectDeclaration),
     Enum(EnumDeclaration),
     TypeBlock(TypeDeclaration),
     Function(FunctionDeclaration),
@@ -96,6 +97,32 @@ pub struct InterfaceDeclaration {
     pub members: Vec<InterfaceMember>,
     pub span: Span,
 }
+/// `effect` contextual declaration (grammar.ebnf `EffectDeclaration`).
+///
+/// An effect declares a set of abstract synchronous operations that can be
+/// handled by dual-parameter `catch (Eff.op(...), resume)` clauses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectDeclaration {
+    pub annotations: Vec<Annotation>,
+    pub is_export: bool,
+    pub name: Ident,
+    pub type_params: Vec<TypeParameter>,
+    pub extends: Vec<TypeReference>,
+    pub operations: Vec<EffectOperation>,
+    pub span: Span,
+}
+
+/// One abstract operation signature inside an `effect` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectOperation {
+    pub annotations: Vec<Annotation>,
+    pub name: Ident,
+    pub type_params: Vec<TypeParameter>,
+    pub params: Vec<Parameter>,
+    pub return_type: TypeNode,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDeclaration {
     pub annotations: Vec<Annotation>,

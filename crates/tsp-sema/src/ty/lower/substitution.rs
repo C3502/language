@@ -101,11 +101,10 @@ fn substitute_callable_inner(
     let mut injects: Vec<CapabilityKey> = callable
         .injects
         .iter()
-        .map(|key| {
-            CapabilityKey::new(
-                substitute_inner(arena, key.ty, subst, depth),
-                key.tag.clone(),
-            )
+        .map(|key| CapabilityKey {
+            ty: substitute_inner(arena, key.ty, subst, depth),
+            tag: key.tag.clone(),
+            operation: key.operation.clone(),
         })
         .collect();
     normalize_capabilities(&mut injects);

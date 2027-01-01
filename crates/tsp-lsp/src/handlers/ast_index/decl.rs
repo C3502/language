@@ -2,8 +2,8 @@
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    ClassDeclaration, ClassMember, Declaration, EnumBody, EnumDeclaration, Ident,
-    InterfaceDeclaration, InterfaceMember, NodeId,
+    ClassDeclaration, ClassMember, Declaration, EffectDeclaration, EffectOperation, EnumBody,
+    EnumDeclaration, Ident, InterfaceDeclaration, InterfaceMember, NodeId,
 };
 
 use super::walker::Walker;
@@ -19,6 +19,7 @@ impl<'a> Walker<'a> {
         match declaration {
             Declaration::Class(class) => self.class(class, node, owner),
             Declaration::Interface(interface) => self.interface(interface, node, owner),
+            Declaration::Effect(effect) => self.effect(effect, node, owner),
             Declaration::Enum(enumeration) => self.enumeration(enumeration, node, owner),
             Declaration::TypeBlock(type_decl) => self.type_block(type_decl, node, owner),
             Declaration::Function(function) => self.function(function, node, owner),
@@ -212,6 +213,60 @@ impl<'a> Walker<'a> {
         for member in &interface.members {
             self.interface_member(member, interface, &interface_owner);
         }
+    }
+
+    pub(super) fn effect(
+        &mut self,
+        effect: &'a EffectDeclaration,
+        node: Option<NodeId>,
+        owner: &OwnerInfo,
+    ) {
+        self.decls.push(DeclEntry {
+            name: effect.name.name.clone(),
+            name_span: effect.name.span,
+            full_span: effect.span,
+            node,
+            owner: owner.clone(),
+            kind: DeclKind::Effect(effect),
+        });
+        let display = type_parameter_display(&effect.name.name, &effect.type_params);
+        for param in &effect.type_params {
+            self.record_type_parameter(param, &display);
+        }
+        for extends in &effect.extends {
+            for arg in &extends.type_args {
+                self.ty(arg);
+            }
+        }
+        let effect_owner = OwnerInfo::interface(effect.name.name.clone());
+        for operation in &effect.operations {
+            self.effect_operation(operation, effect, &effect_owner);
+        }
+    }
+
+    pub(super) fn effect_operation(
+        &mut self,
+        operation: &'a EffectOperation,
+        effect: &'a EffectDeclaration,
+        owner: &OwnerInfo,
+    ) {
+        self.push_member(
+            &operation.name,
+            operation.span,
+            owner,
+            DeclKind::EffectOperation {
+                owner: effect,
+                operation,
+            },
+        );
+        let display = format!("{}.{}", owner.name, operation.name.name);
+        for param in &operation.type_params {
+            self.record_type_parameter(param, &display);
+        }
+        for param in &operation.params {
+            self.parameter(param);
+        }
+        self.ty(&operation.return_type);
     }
 
     pub(super) fn interface_member(

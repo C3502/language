@@ -1668,4 +1668,89 @@ export const value = makeFoo()
             declaration_model.diagnostics()
         );
     }
+
+    #[test]
+    fn emits_effect_declarations_and_synthesizes_effect_injects() {
+        let source = r#"
+import { Inject } from "std"
+
+/**
+ * Ask the user before continuing.
+ */
+export effect AskConfirm {
+  confirm(prompt: String): Boolean
+}
+
+effect Base<T> {
+  read(): T
+}
+
+export effect State<T> extends Base<T> {
+  get(): T
+  put(value: T): void
+}
+
+export function ask(): Boolean {
+  @Inject const ui: AskConfirm
+  return ui.confirm("ready")
+}
+
+export class Reader {
+  read(): Int {
+    @Inject const state: State<Int>
+    return state.get()
+  }
+}
+"#;
+        let mut fs = MemoryFs::new();
+        fs.add("/app/src/index.tsp", source);
+        let model = SemanticModel::analyze_project("/app/src/index.tsp", &fs);
+        assert!(!model.has_errors(), "{:#?}", model.diagnostics());
+        let generated = emit_declaration_file(
+            &model,
+            model.modules().entry,
+            Path::new("/app/dist/index.d.tsp"),
+        )
+        .expect("emit declaration file");
+
+        assert!(
+            generated.contains("export effect AskConfirm"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("confirm(prompt: String): Boolean;"),
+            "{generated}"
+        );
+        assert!(generated.contains("effect Base<T>"), "{generated}");
+        assert!(
+            generated.contains("export effect State<T> extends Base<T>"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("get(): T;") && generated.contains("put(value: T): void;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("Ask the user before continuing."),
+            "effect doc comments must survive emission: {generated}"
+        );
+        assert!(
+            generated.contains(
+                "@Inject(AskConfirm)\n@Implementation(\"../src/index.tsp\")\nexport function ask(): Boolean;"
+            ),
+            "synthesized effect inject on function: {generated}"
+        );
+        assert!(
+            generated.contains("@Inject(State<Int>)\n  read(): Int;"),
+            "synthesized effect inject on method: {generated}"
+        );
+
+        fs.add("/app/dist/index.d.tsp", &generated);
+        let declaration_model = SemanticModel::analyze_project("/app/dist/index.d.tsp", &fs);
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must check cleanly: {:#?}\n{generated}",
+            declaration_model.diagnostics()
+        );
+    }
 }

@@ -10,6 +10,7 @@ mod class;
 mod constructor_flow;
 mod decls;
 mod loops;
+mod try_check;
 mod vars;
 
 pub(crate) use vars::block_returns;
@@ -131,6 +132,7 @@ fn declaration_annotations(declaration: &Declaration) -> &[Annotation] {
     match declaration {
         Declaration::Class(declaration) => &declaration.annotations,
         Declaration::Interface(declaration) => &declaration.annotations,
+        Declaration::Effect(declaration) => &declaration.annotations,
         Declaration::Enum(declaration) => &declaration.annotations,
         Declaration::TypeBlock(declaration) => &declaration.annotations,
         Declaration::Function(declaration) => &declaration.annotations,
@@ -162,6 +164,7 @@ fn statement_macro_target(statement: &Statement) -> (&'static str, &[Annotation]
             let target = match declaration.as_ref() {
                 Declaration::Class(_) => "ClassDeclaration",
                 Declaration::Interface(_) => "InterfaceDeclaration",
+                Declaration::Effect(_) => "EffectDeclaration",
                 Declaration::Enum(_) => "EnumDeclaration",
                 Declaration::TypeBlock(_) => "TypeDeclaration",
                 Declaration::Function(_) => "FunctionDeclaration",

@@ -423,6 +423,7 @@ fn starts_expression(kind: TokenKind) -> bool {
                         | Keyword::Function
                         | Keyword::Class
                         | Keyword::Import
+                        | Keyword::Try
                         | Keyword::Typeof
                         | Keyword::Void
                 )

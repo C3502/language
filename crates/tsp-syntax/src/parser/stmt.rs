@@ -9,10 +9,10 @@ use tsp_diagnostics::Span;
 
 use super::Parser;
 use crate::ast::{
-    Annotation, BindingPattern, BlockStmt, BreakStmt, CatchClause, ContinueStmt, DoWhileStmt, Expr,
-    ForInStmt, ForOfStmt, ForStmt, ForTarget, Ident, IfStmt, ReturnStmt, ReturnValue, Statement,
-    StmtKind, ThrowStmt, TryStmt, TypeNode, VariableDeclaration, VariableKind, VariableStmt,
-    WhileStmt,
+    Annotation, BindingPattern, BlockStmt, BreakStmt, CatchBinding, CatchClause, ContinueStmt,
+    DoWhileStmt, EffectCatchPattern, Expr, ForInStmt, ForOfStmt, ForStmt, ForTarget, Ident, IfStmt,
+    QualifiedName, ReturnStmt, ReturnValue, Statement, StmtKind, ThrowStmt, TryStmt, TypeNode,
+    TypeReference, VariableDeclaration, VariableKind, VariableStmt, WhileStmt,
 };
 use crate::token::{Keyword, TokenKind};
 
@@ -832,47 +832,7 @@ impl Parser<'_> {
 
     fn parse_try_statement(&mut self, start: u32) -> Statement {
         let keyword = self.bump();
-        let body = self.parse_block_statement();
-        let mut catches = Vec::new();
-        while self.at_keyword(Keyword::Catch) {
-            let catch_keyword = self.bump();
-            let pattern = if self.eat(TokenKind::LeftParen) {
-                let pattern = self.parse_pattern();
-                self.expect(TokenKind::RightParen, "`)` after catch pattern");
-                Some(pattern)
-            } else {
-                None
-            };
-            let guard = if self.eat_keyword(Keyword::If) {
-                self.expect(TokenKind::LeftParen, "`(` after `if` in catch guard");
-                let guard = self.parse_expression();
-                self.expect(TokenKind::RightParen, "`)` after catch guard");
-                Some(guard)
-            } else {
-                None
-            };
-            let catch_body = self.parse_block_statement();
-            let end = catch_body.span.end;
-            catches.push(CatchClause {
-                pattern,
-                guard,
-                body: catch_body,
-                span: Span::new(self.source, catch_keyword.span.start, end),
-            });
-        }
-        let finally = if self.eat_keyword(Keyword::Finally) {
-            Some(self.parse_block_statement())
-        } else {
-            None
-        };
-        if catches.is_empty() && finally.is_none() {
-            self.error(
-                Span::new(self.source, keyword.span.start, self.prev_end()),
-                "`try` requires at least one `catch` or `finally` clause",
-            );
-        }
-        let end = self.prev_end();
-        let span = Span::new(self.source, start, end);
+        let (body, catches, finally, span) = self.parse_try_tail(keyword.span.start, start);
         let id = self.alloc_id();
         Statement {
             id,
@@ -885,6 +845,160 @@ impl Parser<'_> {
             }),
             span,
         }
+    }
+
+    /// Parses the shared `try BlockStmt (CatchClause+ Finally? | Finally)`
+    /// tail used by both `TryStatement` and `TryExpression`.
+    pub(super) fn parse_try_tail(
+        &mut self,
+        keyword_start: u32,
+        start: u32,
+    ) -> (BlockStmt, Vec<CatchClause>, Option<BlockStmt>, Span) {
+        let body = self.parse_block_statement();
+        let mut catches = Vec::new();
+        while self.at_keyword(Keyword::Catch) {
+            catches.push(self.parse_catch_clause());
+        }
+        let finally = if self.eat_keyword(Keyword::Finally) {
+            Some(self.parse_block_statement())
+        } else {
+            None
+        };
+        if catches.is_empty() && finally.is_none() {
+            self.error(
+                Span::new(self.source, keyword_start, self.prev_end()),
+                "`try` requires at least one `catch` or `finally` clause",
+            );
+        }
+        let end = self.prev_end();
+        let span = Span::new(self.source, start, end);
+        (body, catches, finally, span)
+    }
+
+    fn parse_catch_clause(&mut self) -> CatchClause {
+        let catch_keyword = self.bump();
+        let binding = if self.eat(TokenKind::LeftParen) {
+            let binding = self.parse_catch_binding();
+            self.expect(TokenKind::RightParen, "`)` after catch binding");
+            Some(binding)
+        } else {
+            None
+        };
+        let guard = if self.eat_keyword(Keyword::If) {
+            self.expect(TokenKind::LeftParen, "`(` after `if` in catch guard");
+            let guard = self.parse_expression();
+            self.expect(TokenKind::RightParen, "`)` after catch guard");
+            Some(guard)
+        } else {
+            None
+        };
+        let catch_body = self.parse_block_statement();
+        let end = catch_body.span.end;
+        CatchClause {
+            binding,
+            guard,
+            body: catch_body,
+            span: Span::new(self.source, catch_keyword.span.start, end),
+        }
+    }
+
+    /// Parses either the dual-parameter effect pattern
+    /// `TypeRef.op(args...), resume` or an ordinary catch pattern.
+    fn parse_catch_binding(&mut self) -> CatchBinding {
+        if self.at_effect_catch_start() {
+            if let Some(pattern) = self.parse_effect_catch_pattern() {
+                return CatchBinding::Effect(pattern);
+            }
+        }
+        CatchBinding::Pattern(self.parse_pattern())
+    }
+
+    /// Speculatively parses `TypeReference "." Identifier "(" patterns ")" "," Identifier`.
+    ///
+    /// Returns `None` (and reports no diagnostics) when the tokens do not form
+    /// a complete dual-parameter effect catch pattern. A qualified type name
+    /// without type arguments (`State.get(...)`) is consumed as one qualified
+    /// name by [`Self::parse_type_reference`]; the final segment is split off
+    /// as the operation name when it is directly followed by `(`.
+    fn parse_effect_catch_pattern(&mut self) -> Option<EffectCatchPattern> {
+        let baseline = self.diagnostics.len();
+        if !super::is_identifier_kind(self.current_kind()) {
+            return None;
+        }
+        let start = self.current().span.start;
+        let reference = self.parse_type_reference();
+        let (effect_type, operation) = if self.at(TokenKind::Dot) {
+            let _dot = self.bump();
+            let operation = self.expect_member_name("after `.` in effect catch pattern");
+            (reference, operation)
+        } else if reference.type_args.is_empty()
+            && reference.name.parts.len() >= 2
+            && self.at(TokenKind::LeftParen)
+        {
+            let mut parts = reference.name.parts;
+            let operation = parts.pop()?;
+            let name_start = parts.first()?.span.start;
+            let name_end = parts.last()?.span.end;
+            let name = QualifiedName {
+                parts,
+                span: Span::new(self.source, name_start, name_end),
+            };
+            (
+                TypeReference {
+                    name,
+                    type_args: Vec::new(),
+                    span: Span::new(self.source, name_start, name_end),
+                },
+                operation,
+            )
+        } else {
+            return None;
+        };
+        self.expect(TokenKind::LeftParen, "`(` after effect operation name");
+        let mut args = Vec::new();
+        if !self.at(TokenKind::RightParen) {
+            args.push(self.parse_pattern());
+            while self.eat(TokenKind::Comma) {
+                if self.at(TokenKind::RightParen) {
+                    self.error(
+                        self.current().span,
+                        "expected an effect operation argument pattern after `,`",
+                    );
+                    break;
+                }
+                args.push(self.parse_pattern());
+            }
+        }
+        self.expect(
+            TokenKind::RightParen,
+            "`)` after effect operation arguments",
+        );
+        self.expect(TokenKind::Comma, "`,` before the resume identifier");
+        let resume = self.expect_identifier("for the resume parameter");
+        if self.diagnostics.len() != baseline {
+            return None;
+        }
+        let end = resume.span.end;
+        Some(EffectCatchPattern {
+            span: Span::new(self.source, start, end),
+            effect_type,
+            operation,
+            args,
+            resume,
+        })
+    }
+
+    /// Whether the current position starts a complete dual-parameter effect
+    /// catch pattern. Speculative parsing keeps enum/qualified patterns such as
+    /// `catch (MyEnum.Variant(x))` on the ordinary pattern path.
+    fn at_effect_catch_start(&mut self) -> bool {
+        if !super::is_identifier_kind(self.current_kind()) {
+            return false;
+        }
+        let checkpoint = self.checkpoint();
+        let matched = self.parse_effect_catch_pattern().is_some();
+        self.restore(checkpoint);
+        matched
     }
 
     fn at_deleted_var_declaration(&self) -> bool {

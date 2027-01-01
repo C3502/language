@@ -340,9 +340,14 @@ impl SemanticModel {
         let mut tagged: Vec<(String, String)> = Vec::new();
         for key in keys {
             let display = self.display_type(key.ty);
-            match &key.tag {
-                Some(tag) => tagged.push((display, tag.clone())),
-                None => untagged.push(display),
+            match &key.operation {
+                // Effect requirements are contracted as `@Inject(Eff)`: one
+                // type entry covers every operation of the effect.
+                Some(_) => untagged.push(display),
+                None => match &key.tag {
+                    Some(tag) => tagged.push((display, tag.clone())),
+                    None => untagged.push(display),
+                },
             }
         }
         untagged.sort();

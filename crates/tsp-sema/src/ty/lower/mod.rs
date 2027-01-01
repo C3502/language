@@ -42,6 +42,7 @@ pub(crate) enum DeclRef<'a> {
     Function(&'a FunctionDeclaration),
     Variable(&'a VariableStmt),
     Interface(&'a InterfaceDeclaration),
+    Effect(&'a tsp_syntax::ast::EffectDeclaration),
     Enum(&'a EnumDeclaration),
     Alias(&'a TypeAliasStmt),
     Block(&'a TypeDeclaration),
@@ -359,6 +360,9 @@ fn index_declaration<'a>(
         }
         Declaration::Interface(i) => {
             out.insert((module, node), DeclRef::Interface(i));
+        }
+        Declaration::Effect(e) => {
+            out.insert((module, node), DeclRef::Effect(e));
         }
         Declaration::Enum(e) => {
             out.insert((module, node), DeclRef::Enum(e));

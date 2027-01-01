@@ -194,6 +194,7 @@ impl<'a> TypeChecker<'a> {
             ExprKind::ArrowFunction(arrow) => self.check_arrow_fn(arrow, expected),
             ExprKind::GeneratorFunction(generator) => self.check_generator_fn(generator),
             ExprKind::Match(match_expr) => self.check_match_expr(match_expr, expected),
+            ExprKind::Try(try_expr) => self.check_try_expression(try_expr, expected),
             ExprKind::Import(source) => self.check_import(expr, source),
             ExprKind::Quote(quote) => self.check_quote(quote),
         }

@@ -18,6 +18,9 @@ use super::nodes::array_literal::ArrayLiteralData;
 use super::nodes::arrow_function_expression::ArrowFunctionData;
 use super::nodes::await_expression::AwaitExpressionData;
 use super::nodes::class_member::{ClassMemberChild, ClassMemberData};
+use super::nodes::effect_catch_pattern::EffectCatchChild;
+use super::nodes::effect_declaration::EffectDeclarationData;
+use super::nodes::effect_operation::EffectOperationChild;
 use super::nodes::export_specifier::{ExportSpecifierChild, ExportSpecifierData};
 use super::nodes::expression::{
     AssignmentOperatorValue, BinaryOperatorValue, ExpressionData, SourceBinaryOperator,
@@ -44,6 +47,7 @@ use super::nodes::statement::{
     VariableKindValue,
 };
 use super::nodes::template_literal::TemplateLiteralData;
+use super::nodes::try_expression::TryExpressionData;
 use super::nodes::tuple_element::{TupleElementChild, TupleElementData};
 use super::nodes::type_match_arm::{TypeMatchArmChild, TypeMatchArmData};
 use super::nodes::type_node::{ExpressionChild, SpecialLiteralTypeValue, TypeChild, TypeNodeData};
@@ -78,6 +82,7 @@ pub(crate) fn declaration_kind(declaration: &syntax::Declaration) -> AstNodeKind
     match declaration {
         syntax::Declaration::Class(_) => AstNodeKind::ClassDeclaration,
         syntax::Declaration::Interface(_) => AstNodeKind::InterfaceDeclaration,
+        syntax::Declaration::Effect(_) => AstNodeKind::EffectDeclaration,
         syntax::Declaration::Enum(_) => AstNodeKind::EnumDeclaration,
         syntax::Declaration::TypeBlock(_) => AstNodeKind::TypeDeclaration,
         syntax::Declaration::Function(_) => AstNodeKind::FunctionDeclaration,
@@ -438,8 +443,8 @@ pub(crate) use decl::{
 pub(crate) use stmt::statement_target_node;
 
 pub(in crate::macro_ast) use decl::{
-    block, class_member_value, class_members, interface_member_value, interface_members,
-    namespace_items, statement_value, statements, type_block_node,
+    block, class_member_value, class_members, effect_operations, interface_member_value,
+    interface_members, namespace_items, statement_value, statements, type_block_node,
 };
 
 pub(in crate::macro_ast) fn expression(

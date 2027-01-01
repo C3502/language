@@ -84,6 +84,10 @@ impl Emitter<'_> {
                 self.emit_interface(interface, indent, out);
                 Ok(())
             }
+            Declaration::Effect(effect) => {
+                self.emit_effect(effect, indent, out);
+                Ok(())
+            }
             Declaration::Enum(enumeration) => {
                 self.emit_enum(enumeration, top_level, indent, out);
                 Ok(())
@@ -427,6 +431,50 @@ impl Emitter<'_> {
                 &member_indent,
                 out,
             );
+        }
+        out.push_str(indent);
+        out.push_str("}\n\n");
+    }
+
+    /// Emits an `effect` declaration: annotations, docs, export modifier,
+    /// generics, `extends`, and its abstract operation signatures.
+    pub(super) fn emit_effect(
+        &mut self,
+        effect: &tsp_syntax::ast::EffectDeclaration,
+        indent: &str,
+        out: &mut String,
+    ) {
+        self.emit_doc_comment(effect.span.start, indent, out);
+        self.emit_annotations(&effect.annotations, indent, out);
+        out.push_str(indent);
+        if effect.is_export {
+            out.push_str("export ");
+        }
+        out.push_str("effect ");
+        out.push_str(&effect.name.name);
+        out.push_str(&self.render_type_params(&effect.type_params));
+        if !effect.extends.is_empty() {
+            out.push_str(" extends ");
+            out.push_str(
+                &effect
+                    .extends
+                    .iter()
+                    .map(|ty| self.slice(ty.span))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        out.push_str(" {\n");
+        let member_indent = child_indent(indent);
+        for operation in &effect.operations {
+            self.emit_doc_comment(operation.span.start, &member_indent, out);
+            self.emit_annotations(&operation.annotations, &member_indent, out);
+            out.push_str(&member_indent);
+            out.push_str(&operation.name.name);
+            out.push_str(&self.render_type_params(&operation.type_params));
+            out.push_str(&self.render_params(&operation.params));
+            out.push_str(&self.render_return_type(Some(&operation.return_type), None, false));
+            out.push_str(";\n");
         }
         out.push_str(indent);
         out.push_str("}\n\n");

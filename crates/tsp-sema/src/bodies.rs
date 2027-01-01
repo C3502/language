@@ -5,8 +5,8 @@
 //! callable gets fresh loop context so jumps cannot cross function boundaries.
 
 use tsp_syntax::ast::{
-    Annotation, AnnotationDeclaration, BlockStmt, ClassDeclaration, ClassMember, EnumBody,
-    EnumDeclaration, FunctionDeclaration, Ident, InterfaceDeclaration, InterfaceMember,
+    Annotation, AnnotationDeclaration, BlockStmt, ClassDeclaration, ClassMember, EffectDeclaration,
+    EnumBody, EnumDeclaration, FunctionDeclaration, Ident, InterfaceDeclaration, InterfaceMember,
     MacroDeclaration, Parameter, TypeNode, TypeParameter,
 };
 
@@ -340,6 +340,25 @@ impl Resolver<'_> {
                 None,
                 scope,
             ),
+        }
+    }
+
+    pub(crate) fn resolve_effect(&mut self, effect: &EffectDeclaration, scope: ScopeId) {
+        self.resolve_annotations(&effect.annotations, scope);
+        let effect_scope = self.symbols.add_scope(Some(scope), ScopeKind::Interface);
+        let type_scope = self.resolve_type_params(&effect.type_params, effect_scope);
+        for extends in &effect.extends {
+            self.resolve_type_reference(extends, type_scope, None);
+        }
+        for operation in &effect.operations {
+            self.resolve_member_callable(
+                &operation.annotations,
+                &operation.type_params,
+                &operation.params,
+                Some(&operation.return_type),
+                None,
+                type_scope,
+            );
         }
     }
 

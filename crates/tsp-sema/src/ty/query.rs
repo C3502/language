@@ -169,6 +169,17 @@ impl Walker<'_> {
                     visit,
                 );
             }
+        } else if let Some(info) = self.registry.effect(symbol) {
+            // Effect capabilities are member sets: an `@Inject` handle exposes
+            // one operation per declared member, including inherited ones.
+            self.visit_declared(symbol, &info.members, &subst, false, visit);
+            for super_ty in &info.extends {
+                self.visit_type(
+                    self.arena.substitute_lookup(*super_ty, &subst),
+                    depth + 1,
+                    visit,
+                );
+            }
         }
     }
 

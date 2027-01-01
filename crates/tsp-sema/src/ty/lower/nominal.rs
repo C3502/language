@@ -67,7 +67,7 @@ impl<'a> TypeLowerer<'a> {
                 format!("type parameter `{display}` does not take type arguments"),
                 reference.span,
             ),
-            SymbolKind::Class | SymbolKind::Interface | SymbolKind::Enum => {
+            SymbolKind::Class | SymbolKind::Interface | SymbolKind::Effect | SymbolKind::Enum => {
                 self.nominal_with_args(symbol, &args, reference.span)
             }
             SymbolKind::EnumMember => match self.enum_of_member(symbol) {

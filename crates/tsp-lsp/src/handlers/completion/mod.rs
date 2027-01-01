@@ -459,6 +459,7 @@ fn completion_kind(kind: SymbolKind) -> u32 {
     match kind {
         SymbolKind::Class => 7,
         SymbolKind::Interface => 8,
+        SymbolKind::Effect => 8,
         SymbolKind::Enum => 13,
         SymbolKind::EnumMember => 20,
         SymbolKind::Function => 3,
@@ -489,6 +490,7 @@ fn member_completion_kind(
     match model.symbols().symbol(item.symbol).kind {
         SymbolKind::Class => 7,
         SymbolKind::Interface => 8,
+        SymbolKind::Effect => 8,
         SymbolKind::Namespace => 9,
         SymbolKind::Enum => 13,
         SymbolKind::EnumMember => 20,

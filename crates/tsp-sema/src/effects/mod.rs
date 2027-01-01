@@ -7,6 +7,7 @@
 
 mod contracts;
 mod escape;
+mod generator_scope;
 mod implementation;
 mod propagate;
 mod scoped_promise;
@@ -163,6 +164,9 @@ impl EffectsResult {
 pub(crate) struct Edge {
     pub(crate) owner: EffectNode,
     pub(crate) target: EffectNode,
+    /// Effect operation keys handled by an enclosing `try` whose body
+    /// contains this edge; they are not propagated to the owner.
+    pub(crate) suppressed: BTreeSet<CapabilityKey>,
     pub(crate) offers: HashMap<CapabilityKey, Offer>,
     pub(crate) module: ModuleId,
     pub(crate) node: NodeId,
@@ -214,6 +218,9 @@ pub(crate) struct Analyzer<'a> {
     /// The `Scoped Promise` pass uses these to skip subtrees that cannot
     /// introduce a scoped resource.
     pub(crate) using_spans: HashMap<ModuleId, Vec<Span>>,
+    /// Stack of operation keys handled by `try` blocks whose body is being
+    /// walked. Requirements for these keys are eliminated from the try body.
+    pub(crate) handled_effects: Vec<BTreeSet<CapabilityKey>>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -244,7 +251,17 @@ impl<'a> Analyzer<'a> {
             inject_param_symbols: HashMap::new(),
             using_modules: HashSet::new(),
             using_spans: HashMap::new(),
+            handled_effects: Vec::new(),
         }
+    }
+
+    /// Whether an enclosing `try` handles `key` (an effect operation key).
+    pub(crate) fn is_effect_handled(&self, key: &CapabilityKey) -> bool {
+        key.is_effect()
+            && self
+                .handled_effects
+                .iter()
+                .any(|handled| handled.contains(key))
     }
 
     pub(crate) fn arena(&self) -> &'a TypeArena {
@@ -426,6 +443,12 @@ impl<'a> Analyzer<'a> {
     }
 
     fn display_key(&self, key: CapabilityKey) -> String {
+        if let Some(operation) = &key.operation {
+            return format!(
+                "{}.{operation}",
+                self.arena().display(key.ty, &self.analysis.symbols)
+            );
+        }
         let tag = key
             .tag
             .as_ref()
@@ -592,7 +615,10 @@ pub(crate) fn check_effects_mut(
     world: &mut TypeWorld,
     checked: &mut TypeCheckResult,
 ) -> EffectsResult {
-    let result = walk::analyze(analysis, world, checked);
+    let mut result = walk::analyze(analysis, world, checked);
+    result
+        .diagnostics
+        .extend(generator_scope::check(analysis, checked, &result));
     apply_aggregated_types(&result, world, checked);
     result
 }
@@ -604,7 +630,11 @@ pub fn check_effects(
     world: &TypeWorld,
     checked: &TypeCheckResult,
 ) -> EffectsResult {
-    walk::analyze(analysis, world, checked)
+    let mut result = walk::analyze(analysis, world, checked);
+    result
+        .diagnostics
+        .extend(generator_scope::check(analysis, checked, &result));
+    result
 }
 
 fn apply_aggregated_types(

@@ -146,6 +146,23 @@ pub(super) fn visit_declaration(
                 }
             }
         }
+        Declaration::Effect(effect) => {
+            for param in &effect.type_params {
+                visit_type_param(context, param, diagnostics);
+            }
+            for extends in &effect.extends {
+                for arg in &extends.type_args {
+                    visit_type(context, arg, diagnostics);
+                }
+            }
+            for operation in &effect.operations {
+                for param in &operation.type_params {
+                    visit_type_param(context, param, diagnostics);
+                }
+                visit_params(context, &operation.params, diagnostics);
+                visit_type(context, &operation.return_type, diagnostics);
+            }
+        }
         Declaration::Enum(enumeration) => visit_enum(context, enumeration, diagnostics),
         Declaration::TypeBlock(block) => {
             for param in &block.type_params {

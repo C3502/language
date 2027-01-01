@@ -26,6 +26,7 @@ impl FilterContext {
                 members: self.filter_interface_members(&interface.members),
                 ..interface.clone()
             }),
+            Declaration::Effect(effect) => Declaration::Effect(effect.clone()),
             Declaration::Enum(enum_decl) => Declaration::Enum(EnumDeclaration {
                 ..enum_decl.clone()
             }),

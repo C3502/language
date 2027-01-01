@@ -201,13 +201,7 @@ pub fn walk_statement<'a, V: Visitor<'a>>(v: &mut V, node: &'a Statement) {
         StmtKind::Try(item) => {
             v.visit_block(&item.body);
             for catch in &item.catches {
-                if let Some(pattern) = &catch.pattern {
-                    v.visit_pattern(pattern);
-                }
-                if let Some(guard) = &catch.guard {
-                    v.visit_expr(guard);
-                }
-                v.visit_block(&catch.body);
+                walk_catch_clause(v, catch);
             }
             if let Some(finally) = &item.finally {
                 v.visit_block(finally);
@@ -216,6 +210,25 @@ pub fn walk_statement<'a, V: Visitor<'a>>(v: &mut V, node: &'a Statement) {
         StmtKind::Expr { expr, .. } => v.visit_expr(expr),
         StmtKind::Decl(declaration) => v.visit_declaration(declaration),
     }
+}
+
+fn walk_catch_clause<'a, V: Visitor<'a>>(v: &mut V, catch: &'a crate::ast::CatchClause) {
+    match &catch.binding {
+        Some(crate::ast::CatchBinding::Pattern(pattern)) => v.visit_pattern(pattern),
+        Some(crate::ast::CatchBinding::Effect(effect)) => {
+            walk_type_reference(v, &effect.effect_type);
+            v.visit_ident(&effect.operation);
+            for arg in &effect.args {
+                v.visit_pattern(arg);
+            }
+            v.visit_ident(&effect.resume);
+        }
+        None => {}
+    }
+    if let Some(guard) = &catch.guard {
+        v.visit_expr(guard);
+    }
+    v.visit_block(&catch.body);
 }
 
 pub fn walk_block<'a, V: Visitor<'a>>(v: &mut V, node: &'a BlockStmt) {
@@ -290,6 +303,31 @@ pub fn walk_declaration<'a, V: Visitor<'a>>(v: &mut V, node: &'a Declaration) {
             }
             for member in &item.members {
                 v.visit_interface_member(member);
+            }
+        }
+        Declaration::Effect(item) => {
+            for d in &item.annotations {
+                v.visit_decorator(d);
+            }
+            v.visit_ident(&item.name);
+            for p in &item.type_params {
+                walk_type_parameter(v, p);
+            }
+            for ty in &item.extends {
+                walk_type_reference(v, ty);
+            }
+            for operation in &item.operations {
+                for d in &operation.annotations {
+                    v.visit_decorator(d);
+                }
+                v.visit_ident(&operation.name);
+                for p in &operation.type_params {
+                    walk_type_parameter(v, p);
+                }
+                for param in &operation.params {
+                    v.visit_param(param);
+                }
+                v.visit_type_node(&operation.return_type);
             }
         }
         Declaration::Enum(item) => {
@@ -749,6 +787,15 @@ pub fn walk_expr<'a, V: Visitor<'a>>(v: &mut V, node: &'a Expr) {
                     MatchArmBody::Block(block) => v.visit_block(block),
                     MatchArmBody::Expr(expr) => v.visit_expr(expr),
                 }
+            }
+        }
+        ExprKind::Try(item) => {
+            v.visit_block(&item.body);
+            for catch in &item.catches {
+                walk_catch_clause(v, catch);
+            }
+            if let Some(finally) = &item.finally {
+                v.visit_block(finally);
             }
         }
         ExprKind::Quote(item) => v.visit_quote_expr(item),

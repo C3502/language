@@ -6,7 +6,8 @@
 //! `Promise<T, E>`; ordinary nested expressions just propagate the accumulator.
 
 use tsp_syntax::ast::{
-    AssignOp, Expr, ExprKind, MatchArmBody, Pattern, PatternKind, Statement, StmtKind, TryStmt,
+    AssignOp, BlockStmt, CatchClause, Expr, ExprKind, MatchArmBody, Pattern, PatternKind,
+    Statement, StmtKind, TryStmt,
 };
 
 use crate::ty::TypeId;
@@ -122,16 +123,38 @@ impl FunctionFlow<'_, '_> {
     }
 
     fn try_statement(&mut self, try_stmt: &TryStmt, rejects: &mut Vec<TypeId>) {
-        if !self.is_async && !try_stmt.catches.is_empty() {
+        if !self.is_async
+            && try_stmt.catches.iter().any(|catch| {
+                matches!(
+                    catch.binding,
+                    Some(tsp_syntax::ast::CatchBinding::Pattern(_))
+                )
+            })
+        {
             self.catch_spans.push(try_stmt.span);
         }
+        self.try_parts(
+            &try_stmt.body,
+            &try_stmt.catches,
+            try_stmt.finally.as_ref(),
+            rejects,
+        );
+    }
+
+    fn try_parts(
+        &mut self,
+        body: &BlockStmt,
+        catches: &[CatchClause],
+        finally: Option<&BlockStmt>,
+        rejects: &mut Vec<TypeId>,
+    ) {
         let mut remaining = Vec::new();
-        self.block_into(&try_stmt.body, &mut remaining);
+        self.block_into(body, &mut remaining);
         let mut catch_rejects = Vec::new();
-        for catch in &try_stmt.catches {
+        for catch in catches {
             if catch.guard.is_none() {
                 let context = self.context;
-                apply_catch_pattern(context, catch.pattern.as_ref(), &mut remaining);
+                apply_catch_pattern(context, catch.pattern(), &mut remaining);
             }
             let mut clause_rejects = Vec::new();
             if let Some(guard) = &catch.guard {
@@ -140,11 +163,30 @@ impl FunctionFlow<'_, '_> {
             self.block_into(&catch.body, &mut clause_rejects);
             catch_rejects.extend(clause_rejects);
         }
-        if let Some(finally) = &try_stmt.finally {
+        if let Some(finally) = finally {
             self.block_into(finally, rejects);
         }
         rejects.extend(remaining);
         rejects.extend(catch_rejects);
+    }
+
+    fn try_expression(&mut self, try_expr: &tsp_syntax::ast::TryExpr, rejects: &mut Vec<TypeId>) {
+        if !self.is_async
+            && try_expr.catches.iter().any(|catch| {
+                matches!(
+                    catch.binding,
+                    Some(tsp_syntax::ast::CatchBinding::Pattern(_))
+                )
+            })
+        {
+            self.catch_spans.push(try_expr.span);
+        }
+        self.try_parts(
+            &try_expr.body,
+            &try_expr.catches,
+            try_expr.finally.as_ref(),
+            rejects,
+        );
     }
 
     pub(super) fn expr(&mut self, expr: &Expr, rejects: &mut Vec<TypeId>) {
@@ -260,6 +302,7 @@ impl FunctionFlow<'_, '_> {
                     }
                 }
             }
+            ExprKind::Try(try_expr) => self.try_expression(try_expr, rejects),
         }
     }
 

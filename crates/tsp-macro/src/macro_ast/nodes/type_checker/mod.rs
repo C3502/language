@@ -282,6 +282,8 @@ fn is_annotation_target_kind(kind: AstNodeKind) -> bool {
         AstNodeKind::Declaration
             | AstNodeKind::ClassDeclaration
             | AstNodeKind::InterfaceDeclaration
+            | AstNodeKind::EffectDeclaration
+            | AstNodeKind::EffectOperation
             | AstNodeKind::EnumDeclaration
             | AstNodeKind::TypeDeclaration
             | AstNodeKind::FunctionDeclaration
@@ -314,6 +316,8 @@ fn state_annotations(node: &AstNode) -> Option<Vec<RuntimeValue>> {
     let values: &[AnnotationChild] = match &node.state {
         NodeState::ClassDeclaration(data) => data.annotations(),
         NodeState::InterfaceDeclaration(data) => data.annotations(),
+        NodeState::EffectDeclaration(data) => data.annotations(),
+        NodeState::EffectOperation(data) => data.annotations(),
         NodeState::EnumDeclaration(data) => data.annotations(),
         NodeState::FunctionDeclaration(data) => data.annotations(),
         NodeState::AnnotationDeclaration(data) => data.annotations(),
@@ -641,6 +645,7 @@ fn top_level_node_kind(kind: SymbolKind) -> Option<AstNodeKind> {
     match kind {
         SymbolKind::Class => Some(AstNodeKind::ClassDeclaration),
         SymbolKind::Interface => Some(AstNodeKind::InterfaceDeclaration),
+        SymbolKind::Effect => Some(AstNodeKind::EffectDeclaration),
         SymbolKind::Enum => Some(AstNodeKind::EnumDeclaration),
         SymbolKind::TypeAlias => Some(AstNodeKind::TypeStatement),
         SymbolKind::TypeBlock => Some(AstNodeKind::TypeDeclaration),
@@ -766,6 +771,8 @@ fn is_type_target_kind(kind: AstNodeKind) -> bool {
         AstNodeKind::Declaration
             | AstNodeKind::ClassDeclaration
             | AstNodeKind::InterfaceDeclaration
+            | AstNodeKind::EffectDeclaration
+            | AstNodeKind::EffectOperation
             | AstNodeKind::EnumDeclaration
             | AstNodeKind::TypeDeclaration
             | AstNodeKind::FunctionDeclaration

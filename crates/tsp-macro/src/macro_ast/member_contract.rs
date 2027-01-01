@@ -91,6 +91,20 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
             "isExported" | "isDefaultExport" => Some(Writable),
             _ => None,
         },
+        AstNodeKind::EffectDeclaration => match member {
+            "getIdentifier" | "setIdentifier" | "getSourcePosition" | "clone" | "toString" => {
+                Some(Method)
+            }
+            "typeParameters" | "extends" | "operations" | "annotations" => Some(Readonly),
+            "isExported" | "isDefaultExport" => Some(Writable),
+            _ => None,
+        },
+        AstNodeKind::EffectOperation => match member {
+            "getIdentifier" | "setIdentifier" | "getReturnType" | "setReturnType"
+            | "getSourcePosition" | "clone" | "toString" => Some(Method),
+            "typeParameters" | "parameters" | "annotations" => Some(Readonly),
+            _ => None,
+        },
         AstNodeKind::EnumDeclaration => match member {
             "getIdentifier" | "setIdentifier" | "getSourcePosition" | "clone" | "toString" => {
                 Some(Method)
@@ -359,8 +373,14 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
             _ => None,
         },
         AstNodeKind::CatchClause => match member {
-            "getPattern" | "setPattern" | "getGuard" | "setGuard" | "getBody" | "setBody"
-            | "getSourcePosition" | "clone" | "toString" => Some(Method),
+            "getPattern" | "setPattern" | "getEffect" | "setEffect" | "getGuard" | "setGuard"
+            | "getBody" | "setBody" | "getSourcePosition" | "clone" | "toString" => Some(Method),
+            _ => None,
+        },
+        AstNodeKind::EffectCatchPattern => match member {
+            "getEffect" | "setEffect" | "getOperation" | "setOperation" | "getResume"
+            | "setResume" | "getSourcePosition" | "clone" | "toString" => Some(Method),
+            "parameters" => Some(Readonly),
             _ => None,
         },
         AstNodeKind::ExpressionStatement => match member {
@@ -515,6 +535,12 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
         AstNodeKind::MatchArm => match member {
             "getPattern" | "setPattern" | "getGuard" | "setGuard" | "getBody" | "setBody"
             | "getSourcePosition" | "clone" | "toString" => Some(Method),
+            _ => None,
+        },
+        AstNodeKind::TryExpression => match member {
+            "getBody" | "setBody" | "getFinally" | "setFinally" | "getSourcePosition" | "clone"
+            | "toString" => Some(Method),
+            "catches" => Some(Readonly),
             _ => None,
         },
         AstNodeKind::AwaitExpression => match member {

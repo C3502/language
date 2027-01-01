@@ -47,6 +47,9 @@ pub(super) fn collect_shadowed_names(statement: &Statement, shadowed: &mut HashS
             Declaration::Enum(enum_decl) => {
                 shadowed.insert(enum_decl.name.name.clone());
             }
+            Declaration::Effect(effect_decl) => {
+                shadowed.insert(effect_decl.name.name.clone());
+            }
             Declaration::TypeBlock(type_decl) => {
                 shadowed.insert(type_decl.name.name.clone());
             }

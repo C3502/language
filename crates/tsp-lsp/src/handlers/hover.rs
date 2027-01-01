@@ -57,6 +57,47 @@ pub fn hover(workspace: &mut Workspace, params: &Value) -> Value {
     response
 }
 
+/// Hovering the `try` keyword of a `TryExpression` shows the inferred result
+/// type (the union of the `try` and `catch` block tails).
+fn try_expression_hover(
+    semantic: &SemanticPosition<'_>,
+    offset: u32,
+) -> Option<(String, Option<Range>)> {
+    let text = semantic.document.text.as_ref();
+    let bytes = word_bytes(text, offset);
+    if &text[bytes.start as usize..bytes.end as usize] != "try" {
+        return None;
+    }
+    let module = semantic.raw_module;
+    let mut scanner = TryExpressionAt {
+        start: bytes.start,
+        found: None,
+    };
+    tsp_syntax::visit::Visitor::visit_source_file(&mut scanner, &module.ast);
+    let id = scanner.found?;
+    let model = semantic.raw_model();
+    let ty = model.type_of_expr(module.id, id)?;
+    let display = model.display_type(ty);
+    Some((
+        format!("```tsp\ntry expression: {display}\n```"),
+        Some(semantic.document.range(bytes.start..bytes.end)),
+    ))
+}
+
+struct TryExpressionAt {
+    start: u32,
+    found: Option<tsp_syntax::ast::NodeId>,
+}
+
+impl<'a> tsp_syntax::visit::Visitor<'a> for TryExpressionAt {
+    fn visit_expr(&mut self, expr: &'a tsp_syntax::ast::Expr) {
+        if expr.span.start == self.start && matches!(expr.kind, ExprKind::Try(_)) {
+            self.found = Some(expr.id);
+        }
+        tsp_syntax::visit::walk_expr(self, expr);
+    }
+}
+
 fn hover_at(semantic: &SemanticPosition<'_>, offset: u32) -> Option<(String, Option<Range>)> {
     if let Some((markdown, word)) = constructor_hover(semantic, offset) {
         return Some((
@@ -70,6 +111,9 @@ fn hover_at(semantic: &SemanticPosition<'_>, offset: u32) -> Option<(String, Opt
             markdown,
             Some(semantic.document.range(span.start..span.end)),
         ));
+    }
+    if let Some(hover) = try_expression_hover(semantic, offset) {
+        return Some(hover);
     }
     if let Some(entity) = semantic.resolve(offset) {
         let model = entity.model;

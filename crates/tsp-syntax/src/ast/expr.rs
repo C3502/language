@@ -6,7 +6,7 @@
 //! fully comparable with `Eq`.
 
 use super::pattern::Pattern;
-use super::stmt::BlockStmt;
+use super::stmt::{BlockStmt, CatchClause};
 use super::ty::TypeNode;
 use super::{Ident, Interpolation, NodeId, Parameter, TypeParameter};
 use tsp_diagnostics::Span;
@@ -87,6 +87,7 @@ pub enum ExprKind {
     ArrowFunction(ArrowFnExpr),
     GeneratorFunction(GeneratorFnExpr),
     Match(MatchExpr),
+    Try(TryExpr),
     Import(String),
     Quote(QuoteExpr),
 }
@@ -281,6 +282,20 @@ pub enum MatchArmBody {
     Block(BlockStmt),
     Expr(Box<Expr>),
 }
+
+/// `try BlockStatement ( CatchClause+ ( finally BlockStatement )? | finally BlockStatement )`
+/// in expression position. The try block and every catch block yield their
+/// trailing expression; `finally` only contributes cleanup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TryExpr {
+    pub body: BlockStmt,
+    pub catches: Vec<CatchClause>,
+    pub finally: Option<BlockStmt>,
+    pub span: Span,
+}
+
+/// Alias matching the specification's `TryExpression` naming.
+pub type TryExpression = TryExpr;
 
 /// `quote { ... }` expression.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -212,6 +212,7 @@ fn semantic_kind(kind: SymbolKind) -> u32 {
     match kind {
         SymbolKind::Class => 5,
         SymbolKind::Interface => 11,
+        SymbolKind::Effect => 11,
         SymbolKind::Enum => 10,
         SymbolKind::EnumMember => 22,
         SymbolKind::TypeAlias | SymbolKind::TypeBlock | SymbolKind::TypeParameter => 26,

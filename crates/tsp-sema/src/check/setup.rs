@@ -151,6 +151,12 @@ impl<'a> TypeChecker<'a> {
                         }
                     }
                 }
+                super::DeclRef::Effect(effect) => {
+                    add(&effect.type_params);
+                    for operation in &effect.operations {
+                        add(&operation.type_params);
+                    }
+                }
             }
         }
         let mut span_symbols = HashMap::new();
@@ -182,6 +188,7 @@ impl<'a> TypeChecker<'a> {
             checked_bodies: HashSet::new(),
             narrowed_types: HashMap::new(),
             narrowing_mutations: HashSet::new(),
+            try_await_stack: Vec::new(),
         }
     }
 
@@ -194,6 +201,9 @@ impl<'a> TypeChecker<'a> {
         // after all ordinary bodies, in the same arena and diagnostic channel.
         self.check_macro_bodies();
         self.lower_bodyless_function_bindings();
+        let safety =
+            super::effect_safety::check_effect_safety(self.analysis, self.world, &self.result);
+        self.result.diagnostics.extend(safety);
         self.result
     }
 

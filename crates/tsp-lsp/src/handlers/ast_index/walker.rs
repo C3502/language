@@ -158,13 +158,7 @@ impl<'a> Walker<'a> {
             StmtKind::Try(try_stmt) => {
                 self.block(&try_stmt.body);
                 for catch in &try_stmt.catches {
-                    if let Some(pattern) = &catch.pattern {
-                        self.pattern(pattern);
-                    }
-                    if let Some(guard) = &catch.guard {
-                        self.expr(guard);
-                    }
-                    self.block(&catch.body);
+                    self.catch_clause(catch);
                 }
                 if let Some(finally) = &try_stmt.finally {
                     self.block(finally);
@@ -242,6 +236,33 @@ impl<'a> Walker<'a> {
             ExprKind::Member { property, .. } => self.write_spans.push(property.span),
             _ => {}
         }
+    }
+
+    pub(super) fn catch_clause(&mut self, catch: &'a tsp_syntax::ast::CatchClause) {
+        match &catch.binding {
+            Some(tsp_syntax::ast::CatchBinding::Pattern(pattern)) => self.pattern(pattern),
+            Some(tsp_syntax::ast::CatchBinding::Effect(effect)) => {
+                for arg in &effect.effect_type.type_args {
+                    self.ty(arg);
+                }
+                for arg in &effect.args {
+                    self.pattern(arg);
+                }
+                self.decls.push(DeclEntry {
+                    name: effect.resume.name.clone(),
+                    name_span: effect.resume.span,
+                    full_span: effect.resume.span,
+                    node: None,
+                    owner: OwnerInfo::none(),
+                    kind: DeclKind::ResumeBinding,
+                });
+            }
+            None => {}
+        }
+        if let Some(guard) = &catch.guard {
+            self.expr(guard);
+        }
+        self.block(&catch.body);
     }
 
     pub(super) fn pattern(&mut self, pattern: &'a Pattern) {
@@ -343,6 +364,21 @@ impl<'a> Visitor<'a> for Walker<'a> {
                 }
             }
             ExprKind::Quote(quote) => self.quotes.push(quote),
+            ExprKind::Try(try_expr) => {
+                // `TryExpression` shares the `try`/`catch` shape with the
+                // statement form; index it the same way (including the
+                // `resume` binding of an effect handler).
+                self.block(&try_expr.body);
+                for catch in &try_expr.catches {
+                    self.catch_clause(catch);
+                }
+                if let Some(finally) = &try_expr.finally {
+                    self.block(finally);
+                }
+                // The children were indexed above; walking them again through
+                // the generic visitor would duplicate declarations.
+                return;
+            }
             _ => {}
         }
         visit::walk_expr(self, expr);

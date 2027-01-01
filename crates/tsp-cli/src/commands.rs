@@ -604,6 +604,7 @@ fn statement_summary(kind: &tsp_syntax::ast::StmtKind) -> &'static str {
         StmtKind::Decl(declaration) => match declaration.as_ref() {
             Declaration::Class(_) => "class declaration",
             Declaration::Interface(_) => "interface declaration",
+            Declaration::Effect(_) => "effect declaration",
             Declaration::Enum(_) => "enum declaration",
             Declaration::TypeBlock(_) => "type declaration",
             Declaration::Function(_) => "function declaration",

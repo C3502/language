@@ -630,6 +630,26 @@
           ]
         },
         {
+          "name": "meta.effect.declaration.tsp",
+          "begin": "(?<![\\p{L}\\p{N}_$.])(effect)\\s+(?=(?!\\$\\{)[\\p{L}_$])",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.tsp"
+            }
+          },
+          "end": "(?=[^\\p{L}\\p{N}_$\\s.]|\\s+(?!\\.)|\\s*$)",
+          "patterns": [
+            {
+              "name": "punctuation.accessor.tsp",
+              "match": "\\."
+            },
+            {
+              "name": "entity.name.type.tsp",
+              "match": "[\\p{L}_$][\\p{L}\\p{N}_$]*"
+            }
+          ]
+        },
+        {
           "name": "meta.type.declaration.tsp",
           "begin": "\\b(class|interface|enum|annotation|namespace)\\s+(?=(?!\\$\\{)[\\p{L}_$])",
           "beginCaptures": {

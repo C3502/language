@@ -195,6 +195,9 @@ impl DeclareCtx<'_> {
                 );
                 self.interface_members(scope, symbol, &interface.members);
             }
+            Declaration::Effect(effect) => {
+                self.effect(scope, effect, decl_node, module_level);
+            }
             Declaration::Enum(enumeration) => {
                 self.enum_decl(scope, enumeration, decl_node, module_level);
             }

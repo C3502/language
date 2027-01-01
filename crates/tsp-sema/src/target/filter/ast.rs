@@ -300,11 +300,22 @@ impl FilterContext {
             catches: try_stmt
                 .catches
                 .iter()
-                .map(|catch| tsp_syntax::ast::CatchClause {
-                    pattern: catch.pattern.clone(),
-                    guard: catch.guard.as_ref().map(|guard| self.filter_expr(guard)),
-                    body: self.filter_block(&catch.body),
-                    span: catch.span,
+                .map(|catch| {
+                    let binding = match &catch.binding {
+                        Some(tsp_syntax::ast::CatchBinding::Effect(effect)) => {
+                            Some(tsp_syntax::ast::CatchBinding::Effect(effect.clone()))
+                        }
+                        Some(tsp_syntax::ast::CatchBinding::Pattern(pattern)) => {
+                            Some(tsp_syntax::ast::CatchBinding::Pattern(pattern.clone()))
+                        }
+                        None => None,
+                    };
+                    tsp_syntax::ast::CatchClause {
+                        binding,
+                        guard: catch.guard.as_ref().map(|guard| self.filter_expr(guard)),
+                        body: self.filter_block(&catch.body),
+                        span: catch.span,
+                    }
                 })
                 .collect(),
             finally: try_stmt
@@ -411,6 +422,18 @@ impl FilterContext {
                         MatchArmBody::Block(block) => *block = self.filter_block(block),
                         MatchArmBody::Expr(expr) => self.filter_expr_in_place(expr),
                     }
+                }
+            }
+            ExprKind::Try(try_expr) => {
+                try_expr.body = self.filter_block(&try_expr.body);
+                for catch in &mut try_expr.catches {
+                    if let Some(guard) = &mut catch.guard {
+                        self.filter_expr_in_place(guard);
+                    }
+                    catch.body = self.filter_block(&catch.body);
+                }
+                if let Some(finally) = &mut try_expr.finally {
+                    *finally = self.filter_block(finally);
                 }
             }
             ExprKind::Quote(quote) => {

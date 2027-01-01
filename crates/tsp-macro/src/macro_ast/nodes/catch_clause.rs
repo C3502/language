@@ -5,6 +5,7 @@ use super::super::{
     check_arity, AstError, AstFactoryContext, AstNode, AstNodeKind, NodeOperations, RuntimeValue,
     ValueResult,
 };
+use super::effect_catch_pattern::optional_effect_catch;
 use super::statement::{optional_expression, optional_pattern, BlockChild, StatementData};
 use super::type_node::ExpressionChild;
 
@@ -16,14 +17,16 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "CatchClause.create";
-    check_arity(OPERATION, args, 1, 3)?;
+    check_arity(OPERATION, args, 1, 4)?;
     let body = BlockChild::parse(OPERATION, &args[0])?;
     let pattern = optional_pattern(OPERATION, args.get(1))?;
     let guard = optional_expression(OPERATION, args.get(2))?;
+    let effect = optional_effect_catch(OPERATION, args.get(3))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::CatchClause,
         NodeState::Statement(StatementData::Catch {
             pattern,
+            effect,
             guard,
             body,
         }),
@@ -38,14 +41,15 @@ fn invoke(
 ) -> ValueResult {
     let operation = node.operation(member);
     let (min, max) = match member {
-        "getPattern" | "getGuard" | "getBody" => (0, 0),
-        "setPattern" | "setGuard" => (0, 1),
+        "getPattern" | "getGuard" | "getBody" | "getEffect" => (0, 0),
+        "setPattern" | "setGuard" | "setEffect" => (0, 1),
         "setBody" => (1, 1),
         _ => return Err(AstError::unsupported(operation)),
     };
     check_arity(&operation, args, min, max)?;
     let NodeState::Statement(StatementData::Catch {
         pattern,
+        effect,
         guard,
         body,
     }) = &mut node.state
@@ -58,6 +62,13 @@ fn invoke(
             .map_or(RuntimeValue::Undefined, |pattern| pattern.value())),
         "setPattern" => {
             *pattern = optional_pattern(&operation, args.first())?;
+            Ok(receiver.clone())
+        }
+        "getEffect" => Ok(effect
+            .as_ref()
+            .map_or(RuntimeValue::Undefined, |effect| effect.value())),
+        "setEffect" => {
+            *effect = optional_effect_catch(&operation, args.first())?;
             Ok(receiver.clone())
         }
         "getGuard" => Ok(guard

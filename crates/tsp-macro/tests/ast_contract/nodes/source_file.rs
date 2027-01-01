@@ -102,6 +102,7 @@ fn item_kind(item: &ModuleItem) -> &'static str {
             StmtKind::Decl(declaration) => match declaration.as_ref() {
                 Declaration::Class(_) => "ClassDeclaration",
                 Declaration::Interface(_) => "InterfaceDeclaration",
+                Declaration::Effect(_) => "EffectDeclaration",
                 Declaration::Enum(_) => "EnumDeclaration",
                 Declaration::TypeBlock(_) => "TypeDeclaration",
                 Declaration::Function(_) => "FunctionDeclaration",

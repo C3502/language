@@ -7,7 +7,7 @@
 use super::decl::Declaration;
 use super::expr::Expr;
 use super::pattern::{BindingPattern, Pattern};
-use super::ty::TypeNode;
+use super::ty::{TypeNode, TypeReference};
 use super::{Annotation, Ident, NodeId, TypeParameter};
 use tsp_diagnostics::Span;
 
@@ -208,11 +208,47 @@ pub struct TryStmt {
     pub span: Span,
 }
 
-/// `catch ( Pattern )? ( if ( Expression ) )? BlockStatement`.
+/// `catch ( CatchBinding )? ( if ( Expression ) )? BlockStatement`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatchClause {
-    pub pattern: Option<Pattern>,
+    pub binding: Option<CatchBinding>,
     pub guard: Option<Expr>,
     pub body: BlockStmt,
+    pub span: Span,
+}
+
+impl CatchClause {
+    /// The ordinary error pattern binding, when this clause is a value catch.
+    pub fn pattern(&self) -> Option<&Pattern> {
+        match &self.binding {
+            Some(CatchBinding::Pattern(pattern)) => Some(pattern),
+            _ => None,
+        }
+    }
+
+    /// The control-flow effect pattern, when this clause is an effect catch.
+    pub fn effect(&self) -> Option<&EffectCatchPattern> {
+        match &self.binding {
+            Some(CatchBinding::Effect(effect)) => Some(effect),
+            _ => None,
+        }
+    }
+}
+
+/// The binding of a catch clause: an ordinary error/exception pattern or a
+/// dual-parameter control-flow effect handler pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatchBinding {
+    Pattern(Pattern),
+    Effect(EffectCatchPattern),
+}
+
+/// `TypeReference "." Identifier "(" [ Pattern { "," Pattern } ] ")" "," Identifier`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectCatchPattern {
+    pub effect_type: TypeReference,
+    pub operation: Ident,
+    pub args: Vec<Pattern>,
+    pub resume: Ident,
     pub span: Span,
 }

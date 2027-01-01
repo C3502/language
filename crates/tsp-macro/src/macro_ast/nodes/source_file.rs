@@ -197,6 +197,7 @@ fn declaration_value(
                 }
             }
         }
+        Declaration::Effect(_) => {}
         Declaration::Interface(interface) => {
             for member in &interface.members {
                 if let Some(found) = interface_member_value(member, span, snapshot) {
@@ -303,6 +304,7 @@ fn declaration_span(declaration: &Declaration) -> Span {
     match declaration {
         Declaration::Class(declaration) => declaration.span,
         Declaration::Interface(declaration) => declaration.span,
+        Declaration::Effect(declaration) => declaration.span,
         Declaration::Enum(declaration) => declaration.span,
         Declaration::TypeBlock(declaration) => declaration.span,
         Declaration::Function(declaration) => declaration.span,

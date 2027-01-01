@@ -45,22 +45,14 @@ fn parses_array_binding_and_catch_patterns() {
         ModuleItem::Statement(Statement {
             kind: StmtKind::Try(try_stmt),
             ..
-        }) => {
-            match try_stmt.catches[0]
-                .pattern
-                .as_ref()
-                .expect("pattern")
-                .kind
-                .clone()
-            {
-                PatternKind::Array { elements, rest } => {
-                    assert_eq!(elements.len(), 2);
-                    assert!(elements[1].is_none());
-                    assert!(rest.is_some());
-                }
-                other => panic!("expected array pattern, got {other:?}"),
+        }) => match try_stmt.catches[0].pattern().expect("pattern").kind.clone() {
+            PatternKind::Array { elements, rest } => {
+                assert_eq!(elements.len(), 2);
+                assert!(elements[1].is_none());
+                assert!(rest.is_some());
             }
-        }
+            other => panic!("expected array pattern, got {other:?}"),
+        },
         other => panic!("expected try, got {other:?}"),
     }
     match &file.items[1] {
@@ -69,7 +61,7 @@ fn parses_array_binding_and_catch_patterns() {
             ..
         }) => {
             assert!(matches!(
-                try_stmt.catches[0].pattern.as_ref().expect("pattern").kind,
+                try_stmt.catches[0].pattern().expect("pattern").kind,
                 PatternKind::Type { .. }
             ));
         }

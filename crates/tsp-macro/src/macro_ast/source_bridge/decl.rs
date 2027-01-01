@@ -558,6 +558,9 @@ pub(crate) fn declaration(
                 visible_from,
             ),
         ),
+        syntax::Declaration::Effect(declaration) => NodeState::EffectDeclaration(
+            EffectDeclarationData::from_syntax(declaration, source, module, visible_from),
+        ),
         syntax::Declaration::Enum(declaration) => NodeState::EnumDeclaration(
             super::super::nodes::enum_declaration::EnumDeclarationData::from_syntax(
                 declaration,
@@ -627,6 +630,7 @@ pub(crate) fn declaration(
     let kind = match syntax {
         syntax::Declaration::Class(_) => AstNodeKind::ClassDeclaration,
         syntax::Declaration::Interface(_) => AstNodeKind::InterfaceDeclaration,
+        syntax::Declaration::Effect(_) => AstNodeKind::EffectDeclaration,
         syntax::Declaration::Enum(_) => AstNodeKind::EnumDeclaration,
         syntax::Declaration::TypeBlock(_) => AstNodeKind::TypeDeclaration,
         syntax::Declaration::Function(_) => unreachable!("function declarations return above"),
@@ -639,6 +643,7 @@ pub(crate) fn declaration(
     match syntax {
         syntax::Declaration::Class(_)
         | syntax::Declaration::Interface(_)
+        | syntax::Declaration::Effect(_)
         | syntax::Declaration::Enum(_)
         | syntax::Declaration::Function(_)
         | syntax::Declaration::Annotation(_)
@@ -746,4 +751,47 @@ pub(crate) fn export_default(
         module,
     ));
     node
+}
+
+pub(in crate::macro_ast) fn effect_operations(
+    values: &[syntax::EffectOperation],
+    source: &SourceFile,
+    module: Option<ModuleId>,
+) -> Vec<EffectOperationChild> {
+    values
+        .iter()
+        .map(|value| {
+            EffectOperationChild::parse(
+                BRIDGE,
+                &RuntimeValue::ast(effect_operation_node(value, source, module)),
+            )
+            .expect("typed effect operation")
+        })
+        .collect()
+}
+
+pub(super) fn effect_operation_node(
+    value: &syntax::EffectOperation,
+    source: &SourceFile,
+    module: Option<ModuleId>,
+) -> AstNode {
+    node_with_state(
+        AstNodeKind::EffectOperation,
+        NodeState::EffectOperation(
+            super::super::nodes::effect_operation::EffectOperationData::new(
+                identifier(&value.name, source, module),
+                type_parameters(&value.type_params, source, module),
+                parameters(&value.params, source, module),
+                Some(type_child(type_syntax_node(
+                    &value.return_type,
+                    source,
+                    module,
+                ))),
+                annotations(&value.annotations, 0, source, module),
+            ),
+        ),
+        value.span,
+        source,
+        module,
+    )
 }

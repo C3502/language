@@ -8,6 +8,7 @@
 
 mod class;
 mod declarations;
+mod effect;
 mod imports;
 mod interface;
 mod signatures;
@@ -112,6 +113,10 @@ impl Parser<'_> {
             let declaration = self.parse_interface_declaration(annotations, true, start);
             return self.wrap_declaration(Declaration::Interface(declaration), start);
         }
+        if self.at_effect_start() {
+            let declaration = self.parse_effect_declaration(annotations, true, start);
+            return self.wrap_declaration(Declaration::Effect(declaration), start);
+        }
         if self.at_keyword(Keyword::Enum) {
             let declaration = self.parse_enum_declaration(annotations, true, start);
             return self.wrap_declaration(Declaration::Enum(declaration), start);
@@ -186,6 +191,7 @@ impl Parser<'_> {
         self.at_class_start()
             || self.at_named_function_start()
             || self.at_keyword(Keyword::Interface)
+            || self.at_effect_start()
             || self.at_keyword(Keyword::Enum)
             || self.at_keyword(Keyword::Namespace)
             || self.at_keyword(Keyword::Annotation)
@@ -217,6 +223,9 @@ impl Parser<'_> {
                 false,
                 start,
             ));
+        }
+        if self.at_effect_start() {
+            return Declaration::Effect(self.parse_effect_declaration(annotations, false, start));
         }
         if self.at_keyword(Keyword::Enum) {
             return Declaration::Enum(self.parse_enum_declaration(annotations, false, start));

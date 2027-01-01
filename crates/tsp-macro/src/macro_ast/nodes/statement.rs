@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use super::super::core::AstHandle;
 use super::super::{AstError, AstNode, AstNodeKind, NodeOperations, RuntimeValue};
+use super::effect_catch_pattern::EffectCatchChild;
 use super::identifier::IdentifierChild;
 use super::pattern::PatternChild;
 use super::type_node::{is_type_node_kind, ExpressionChild, TypeChild};
@@ -572,6 +573,7 @@ pub(in crate::macro_ast) enum StatementData {
     },
     Catch {
         pattern: Option<PatternChild>,
+        effect: Option<EffectCatchChild>,
         guard: Option<ExpressionChild>,
         body: BlockChild,
     },
@@ -788,11 +790,16 @@ impl StatementData {
             }
             Self::Catch {
                 pattern,
+                effect,
                 guard,
                 body,
             } => {
                 let mut rendered = String::from("catch");
-                if let Some(pattern) = pattern {
+                if let Some(effect) = effect {
+                    rendered.push_str(" (");
+                    rendered.push_str(&effect.render());
+                    rendered.push(')');
+                } else if let Some(pattern) = pattern {
                     rendered.push_str(" (");
                     rendered.push_str(&pattern.render());
                     rendered.push(')');
@@ -949,11 +956,15 @@ impl StatementData {
             }
             Self::Catch {
                 pattern,
+                effect,
                 guard,
                 body,
             } => {
                 if let Some(pattern) = pattern {
                     pattern.detach();
+                }
+                if let Some(effect) = effect {
+                    effect.detach();
                 }
                 if let Some(guard) = guard {
                     guard.detach();
@@ -1178,6 +1189,7 @@ pub(in crate::macro_ast) fn is_statement_kind(kind: AstNodeKind) -> bool {
             | AstNodeKind::ContinueStatement
             | AstNodeKind::DeclareGlobalDeclaration
             | AstNodeKind::DoWhileStatement
+            | AstNodeKind::EffectDeclaration
             | AstNodeKind::EnumDeclaration
             | AstNodeKind::ExportDeclaration
             | AstNodeKind::ExportDefaultDeclaration

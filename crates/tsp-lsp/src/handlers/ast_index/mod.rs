@@ -27,10 +27,10 @@ pub(super) use spans::{binding_idents, type_parameter_display};
 
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    BindingPattern, ClassDeclaration, ClassMember, EnumDeclaration, Expr, FunctionDeclaration,
-    Ident, ImportSpecifier, InterfaceDeclaration, InterfaceMember, MacroDeclaration,
-    NamespaceDeclaration, NodeId, Parameter, QualifiedName, QuoteExpr, QuotePart, TypeDeclaration,
-    TypeNode, TypeParameter, VariableKind,
+    BindingPattern, ClassDeclaration, ClassMember, EffectDeclaration, EffectOperation,
+    EnumDeclaration, Expr, FunctionDeclaration, Ident, ImportSpecifier, InterfaceDeclaration,
+    InterfaceMember, MacroDeclaration, NamespaceDeclaration, NodeId, Parameter, QualifiedName,
+    QuoteExpr, QuotePart, TypeDeclaration, TypeNode, TypeParameter, VariableKind,
 };
 
 /// Which kind of declaration owns a syntax entry.
@@ -204,6 +204,13 @@ pub enum DeclKind<'a> {
         owner: &'a InterfaceDeclaration,
         member: &'a InterfaceMember,
     },
+    Effect(&'a EffectDeclaration),
+    EffectOperation {
+        owner: &'a EffectDeclaration,
+        operation: &'a EffectOperation,
+    },
+    /// The `resume` parameter bound by an effect `catch` handler.
+    ResumeBinding,
 }
 
 /// One named declaration site in a module.

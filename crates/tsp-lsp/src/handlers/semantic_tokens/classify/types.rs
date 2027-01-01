@@ -12,6 +12,7 @@ pub(super) fn kind_token_type(kind: SymbolKind, modifiers: &mut u32) -> u32 {
     match kind {
         SymbolKind::Class => CLASS,
         SymbolKind::Interface => INTERFACE,
+        SymbolKind::Effect => INTERFACE,
         SymbolKind::Enum => ENUM,
         SymbolKind::EnumMember => ENUM_MEMBER,
         SymbolKind::Function => FUNCTION,

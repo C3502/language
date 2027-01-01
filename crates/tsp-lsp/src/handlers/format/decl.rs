@@ -1,10 +1,10 @@
 //! Formatting for functions, nominal declarations, variables, and parameters.
 
 use tsp_syntax::ast::{
-    Annotation, AnnotationDeclaration, ClassDeclaration, ConstantEnumMember, EnumConstantValue,
-    EnumDeclaration, FunctionDeclaration, InterfaceDeclaration, MacroDeclaration,
-    NamespaceDeclaration, Parameter, TaggedEnumMember, TypeAliasStmt, TypeDeclaration,
-    TypeParameter, VariableKind,
+    Annotation, AnnotationDeclaration, ClassDeclaration, ConstantEnumMember, EffectDeclaration,
+    EnumConstantValue, EnumDeclaration, FunctionDeclaration, InterfaceDeclaration,
+    MacroDeclaration, NamespaceDeclaration, Parameter, TaggedEnumMember, TypeAliasStmt,
+    TypeDeclaration, TypeParameter, VariableKind,
 };
 
 use crate::handlers::ast_index::EnumMemberRef;
@@ -122,6 +122,25 @@ pub fn interface_signature(decl: &InterfaceDeclaration, source: &str) -> String 
             .extends
             .iter()
             .map(|ty| type_text(ty, source))
+            .collect();
+        text.push_str(" extends ");
+        text.push_str(&parts.join(", "));
+    }
+    text
+}
+
+/// Formats an `effect` declaration line.
+pub fn effect_signature(decl: &EffectDeclaration, source: &str) -> String {
+    let mut text = format!(
+        "effect {}{}",
+        decl.name.name,
+        type_params_text(&decl.type_params, source)
+    );
+    if !decl.extends.is_empty() {
+        let parts: Vec<String> = decl
+            .extends
+            .iter()
+            .map(|extends| slice_span(source, extends.span.start, extends.span.end))
             .collect();
         text.push_str(" extends ");
         text.push_str(&parts.join(", "));

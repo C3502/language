@@ -91,6 +91,7 @@ impl<'a> TypeChecker<'a> {
         match declaration {
             Declaration::Class(class) => self.check_class_contract(class),
             Declaration::Interface(interface) => self.check_interface_contract(interface),
+            Declaration::Effect(effect) => self.check_effect_contract(effect),
             Declaration::Namespace(namespace) => {
                 for item in &namespace.items {
                     if let NamespaceItem::Statement(statement) = item {
@@ -104,6 +105,48 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Validates an `effect` declaration: it may only extend other effects
+    /// and its operations may not be annotated with `@Throws`.
+    fn check_effect_contract(&mut self, effect: &'a tsp_syntax::ast::EffectDeclaration) {
+        let Some(symbol) = self.symbol_at(effect.name.span) else {
+            return;
+        };
+        let Some(info) = self.world.registry.effect(symbol).cloned() else {
+            return;
+        };
+        for (index, parent) in info.extends.iter().enumerate() {
+            let span = effect
+                .extends
+                .get(index)
+                .map_or(effect.span, |node| node.span);
+            let parent_symbol = self.nominal_parts(*parent).map(|(symbol, _)| symbol);
+            let is_effect = parent_symbol.is_some_and(|s| self.world.registry.is_effect(s));
+            if !is_effect {
+                let display = self.display(*parent);
+                let name = self.analysis.symbols.symbol(symbol).name.clone();
+                self.error(
+                    "E3009",
+                    format!(
+                        "effect `{name}` can only extend another `effect`, but `{display}` is not an effect"
+                    ),
+                    span,
+                );
+            }
+        }
+        // Reject `@Throws(...)` on operation signatures.
+        for operation in &effect.operations {
+            for annotation in &operation.annotations {
+                if self.is_capability_annotation(annotation, "Throws") {
+                    self.error(
+                        "E3010",
+                        "`@Throws` is not allowed on an `effect` operation",
+                        annotation.span,
+                    );
+                }
+            }
         }
     }
 

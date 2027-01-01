@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": "stdlib/std/ast.d.tsp",
-  "sourceSha256": "6fbc763679a30bea4014285307fd685d22be311fc6271f598583ab45095bc022",
+  "sourceSha256": "796563f87cbf3c9458dfb0b02587512660d9c23377a635a372af33a377f73923",
   "interfaces": [
     {
       "name": "ReadonlyNode",
@@ -2388,6 +2388,529 @@
       "factory": {
         "operation": "InterfaceDeclaration.create",
         "signature": "export function create(identifier: Identifier, members?: InterfaceMember[], typeParameters?: TypeParameter[], annotations?: Annotation[]): InterfaceDeclaration",
+        "status": "implemented"
+      }
+    },
+    {
+      "name": "ReadonlyEffectDeclaration",
+      "extends": [
+        "ReadonlyDeclaration"
+      ],
+      "members": [
+        {
+          "name": "getIdentifier",
+          "kind": "method",
+          "signature": "getIdentifier(): ReadonlyIdentifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "typeParameters",
+          "kind": "property",
+          "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "extends",
+          "kind": "property",
+          "signature": "readonly extends: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "operations",
+          "kind": "property",
+          "signature": "readonly operations: ReadonlyArray<ReadonlyEffectOperation>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "annotations",
+          "kind": "property",
+          "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "ReadonlyDeclaration",
+          "name": "isExported",
+          "kind": "property",
+          "signature": "readonly isExported: Boolean",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyDeclaration",
+          "name": "isDefaultExport",
+          "kind": "property",
+          "signature": "readonly isDefaultExport: Boolean",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": null
+    },
+    {
+      "name": "EffectDeclaration",
+      "extends": [
+        "Declaration",
+        "ReadonlyEffectDeclaration"
+      ],
+      "members": [
+        {
+          "name": "getIdentifier",
+          "kind": "method",
+          "signature": "getIdentifier(): Identifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setIdentifier",
+          "kind": "method",
+          "signature": "setIdentifier(identifier: Identifier): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "typeParameters",
+          "kind": "property",
+          "signature": "readonly typeParameters: TypeParameter[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "extends",
+          "kind": "property",
+          "signature": "readonly extends: TypeNode[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "operations",
+          "kind": "property",
+          "signature": "readonly operations: EffectOperation[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "annotations",
+          "kind": "property",
+          "signature": "readonly annotations: Annotation[]",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "Declaration",
+          "name": "isExported",
+          "kind": "property",
+          "signature": "isExported: Boolean",
+          "writable": true,
+          "status": "implemented"
+        },
+        {
+          "from": "Declaration",
+          "name": "isDefaultExport",
+          "kind": "property",
+          "signature": "isDefaultExport: Boolean",
+          "writable": true,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectDeclaration",
+          "name": "getIdentifier",
+          "kind": "method",
+          "signature": "getIdentifier(): ReadonlyIdentifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectDeclaration",
+          "name": "typeParameters",
+          "kind": "property",
+          "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectDeclaration",
+          "name": "extends",
+          "kind": "property",
+          "signature": "readonly extends: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectDeclaration",
+          "name": "operations",
+          "kind": "property",
+          "signature": "readonly operations: ReadonlyArray<ReadonlyEffectOperation>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectDeclaration",
+          "name": "annotations",
+          "kind": "property",
+          "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyDeclaration",
+          "name": "isExported",
+          "kind": "property",
+          "signature": "readonly isExported: Boolean",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyDeclaration",
+          "name": "isDefaultExport",
+          "kind": "property",
+          "signature": "readonly isDefaultExport: Boolean",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": {
+        "operation": "EffectDeclaration.create",
+        "signature": "export function create(identifier: Identifier, operations?: EffectOperation[], typeParameters?: TypeParameter[], extendedTypes?: TypeNode[], annotations?: Annotation[]): EffectDeclaration",
+        "status": "implemented"
+      }
+    },
+    {
+      "name": "ReadonlyEffectOperation",
+      "extends": [
+        "ReadonlyNode"
+      ],
+      "members": [
+        {
+          "name": "getIdentifier",
+          "kind": "method",
+          "signature": "getIdentifier(): ReadonlyIdentifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "typeParameters",
+          "kind": "property",
+          "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "parameters",
+          "kind": "property",
+          "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "getReturnType",
+          "kind": "method",
+          "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "annotations",
+          "kind": "property",
+          "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": null
+    },
+    {
+      "name": "EffectOperation",
+      "extends": [
+        "Node",
+        "ReadonlyEffectOperation"
+      ],
+      "members": [
+        {
+          "name": "getIdentifier",
+          "kind": "method",
+          "signature": "getIdentifier(): Identifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setIdentifier",
+          "kind": "method",
+          "signature": "setIdentifier(identifier: Identifier): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "typeParameters",
+          "kind": "property",
+          "signature": "readonly typeParameters: TypeParameter[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "parameters",
+          "kind": "property",
+          "signature": "readonly parameters: Parameter[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "getReturnType",
+          "kind": "method",
+          "signature": "getReturnType(): Optional<TypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setReturnType",
+          "kind": "method",
+          "signature": "setReturnType(returnType?: TypeNode): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "annotations",
+          "kind": "property",
+          "signature": "readonly annotations: Annotation[]",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "Node",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectOperation",
+          "name": "getIdentifier",
+          "kind": "method",
+          "signature": "getIdentifier(): ReadonlyIdentifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectOperation",
+          "name": "typeParameters",
+          "kind": "property",
+          "signature": "readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectOperation",
+          "name": "parameters",
+          "kind": "property",
+          "signature": "readonly parameters: ReadonlyArray<ReadonlyParameter>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectOperation",
+          "name": "getReturnType",
+          "kind": "method",
+          "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectOperation",
+          "name": "annotations",
+          "kind": "property",
+          "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": {
+        "operation": "EffectOperation.create",
+        "signature": "export function create(identifier: Identifier, parameters?: Parameter[], returnType?: TypeNode, typeParameters?: TypeParameter[], annotations?: Annotation[]): EffectOperation",
         "status": "implemented"
       }
     },
@@ -12117,6 +12640,13 @@
           "status": "implemented"
         },
         {
+          "name": "getEffect",
+          "kind": "method",
+          "signature": "getEffect(): Optional<ReadonlyEffectCatchPattern>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "getGuard",
           "kind": "method",
           "signature": "getGuard(): Optional<ReadonlyExpression>",
@@ -12190,6 +12720,20 @@
           "status": "implemented"
         },
         {
+          "name": "getEffect",
+          "kind": "method",
+          "signature": "getEffect(): Optional<EffectCatchPattern>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setEffect",
+          "kind": "method",
+          "signature": "setEffect(effect?: EffectCatchPattern): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "getGuard",
           "kind": "method",
           "signature": "getGuard(): Optional<Expression>",
@@ -12253,6 +12797,14 @@
         },
         {
           "from": "ReadonlyCatchClause",
+          "name": "getEffect",
+          "kind": "method",
+          "signature": "getEffect(): Optional<ReadonlyEffectCatchPattern>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyCatchClause",
           "name": "getGuard",
           "kind": "method",
           "signature": "getGuard(): Optional<ReadonlyExpression>",
@@ -12303,7 +12855,233 @@
       "inheritsNode": true,
       "factory": {
         "operation": "CatchClause.create",
-        "signature": "export function create(body: BlockStatement, pattern?: Pattern, guard?: Expression): CatchClause",
+        "signature": "export function create(body: BlockStatement, pattern?: Pattern, guard?: Expression, effect?: EffectCatchPattern): CatchClause",
+        "status": "implemented"
+      }
+    },
+    {
+      "name": "ReadonlyEffectCatchPattern",
+      "extends": [
+        "ReadonlyNode"
+      ],
+      "members": [
+        {
+          "name": "getEffect",
+          "kind": "method",
+          "signature": "getEffect(): ReadonlyTypeNode",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "getOperation",
+          "kind": "method",
+          "signature": "getOperation(): ReadonlyIdentifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "parameters",
+          "kind": "property",
+          "signature": "readonly parameters: ReadonlyArray<ReadonlyPattern>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "getResume",
+          "kind": "method",
+          "signature": "getResume(): ReadonlyIdentifier",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": null
+    },
+    {
+      "name": "EffectCatchPattern",
+      "extends": [
+        "Node",
+        "ReadonlyEffectCatchPattern"
+      ],
+      "members": [
+        {
+          "name": "getEffect",
+          "kind": "method",
+          "signature": "getEffect(): TypeNode",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setEffect",
+          "kind": "method",
+          "signature": "setEffect(effect: TypeNode): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "getOperation",
+          "kind": "method",
+          "signature": "getOperation(): Identifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setOperation",
+          "kind": "method",
+          "signature": "setOperation(operation: Identifier): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "parameters",
+          "kind": "property",
+          "signature": "readonly parameters: Pattern[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "getResume",
+          "kind": "method",
+          "signature": "getResume(): Identifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setResume",
+          "kind": "method",
+          "signature": "setResume(resume: Identifier): this",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "Node",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectCatchPattern",
+          "name": "getEffect",
+          "kind": "method",
+          "signature": "getEffect(): ReadonlyTypeNode",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectCatchPattern",
+          "name": "getOperation",
+          "kind": "method",
+          "signature": "getOperation(): ReadonlyIdentifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectCatchPattern",
+          "name": "parameters",
+          "kind": "property",
+          "signature": "readonly parameters: ReadonlyArray<ReadonlyPattern>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyEffectCatchPattern",
+          "name": "getResume",
+          "kind": "method",
+          "signature": "getResume(): ReadonlyIdentifier",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": {
+        "operation": "EffectCatchPattern.create",
+        "signature": "export function create(effect: TypeNode, operation: Identifier, resume: Identifier, parameters?: Pattern[]): EffectCatchPattern",
         "status": "implemented"
       }
     },
@@ -17372,6 +18150,203 @@
       "factory": {
         "operation": "MatchArm.create",
         "signature": "export function create(pattern: Pattern, body: Expression | BlockStatement, guard?: Expression): MatchArm",
+        "status": "implemented"
+      }
+    },
+    {
+      "name": "ReadonlyTryExpression",
+      "extends": [
+        "ReadonlyExpression"
+      ],
+      "members": [
+        {
+          "name": "getBody",
+          "kind": "method",
+          "signature": "getBody(): ReadonlyBlockStatement",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "catches",
+          "kind": "property",
+          "signature": "readonly catches: ReadonlyArray<ReadonlyCatchClause>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "getFinally",
+          "kind": "method",
+          "signature": "getFinally(): Optional<ReadonlyBlockStatement>",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": null
+    },
+    {
+      "name": "TryExpression",
+      "extends": [
+        "Expression",
+        "ReadonlyTryExpression"
+      ],
+      "members": [
+        {
+          "name": "getBody",
+          "kind": "method",
+          "signature": "getBody(): BlockStatement",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setBody",
+          "kind": "method",
+          "signature": "setBody(body: BlockStatement): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "catches",
+          "kind": "property",
+          "signature": "readonly catches: CatchClause[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "getFinally",
+          "kind": "method",
+          "signature": "getFinally(): Optional<BlockStatement>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "name": "setFinally",
+          "kind": "method",
+          "signature": "setFinally(finallyBlock?: BlockStatement): this",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inherited": [
+        {
+          "from": "ReadonlyTryExpression",
+          "name": "getBody",
+          "kind": "method",
+          "signature": "getBody(): ReadonlyBlockStatement",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyTryExpression",
+          "name": "catches",
+          "kind": "property",
+          "signature": "readonly catches: ReadonlyArray<ReadonlyCatchClause>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyTryExpression",
+          "name": "getFinally",
+          "kind": "method",
+          "signature": "getFinally(): Optional<ReadonlyBlockStatement>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Node",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "Cloneable",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): Output",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "getSourcePosition",
+          "kind": "method",
+          "signature": "getSourcePosition(): Optional<SourcePosition>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "clone",
+          "kind": "method",
+          "signature": "clone(): this",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyNode",
+          "name": "toString",
+          "kind": "method",
+          "signature": "toString(): String",
+          "writable": false,
+          "status": "implemented"
+        }
+      ],
+      "inheritsNode": true,
+      "factory": {
+        "operation": "TryExpression.create",
+        "signature": "export function create(body: BlockStatement, catches?: CatchClause[], finallyBlock?: BlockStatement): TryExpression",
         "status": "implemented"
       }
     },
@@ -23163,6 +24138,8 @@
     "TypeParameter",
     "ClassDeclaration",
     "InterfaceDeclaration",
+    "EffectDeclaration",
+    "EffectOperation",
     "EnumDeclaration",
     "EnumMember",
     "TypeDeclaration",
@@ -23203,6 +24180,7 @@
     "ThrowStatement",
     "TryStatement",
     "CatchClause",
+    "EffectCatchPattern",
     "ExpressionStatement",
     "IntLiteral",
     "StringLiteral",
@@ -23231,6 +24209,7 @@
     "GeneratorFunctionExpression",
     "MatchExpression",
     "MatchArm",
+    "TryExpression",
     "AwaitExpression",
     "YieldExpression",
     "ImportExpression",
@@ -23300,6 +24279,16 @@
     {
       "operation": "InterfaceDeclaration.create",
       "signature": "export function create(identifier: Identifier, members?: InterfaceMember[], typeParameters?: TypeParameter[], annotations?: Annotation[]): InterfaceDeclaration",
+      "status": "implemented"
+    },
+    {
+      "operation": "EffectDeclaration.create",
+      "signature": "export function create(identifier: Identifier, operations?: EffectOperation[], typeParameters?: TypeParameter[], extendedTypes?: TypeNode[], annotations?: Annotation[]): EffectDeclaration",
+      "status": "implemented"
+    },
+    {
+      "operation": "EffectOperation.create",
+      "signature": "export function create(identifier: Identifier, parameters?: Parameter[], returnType?: TypeNode, typeParameters?: TypeParameter[], annotations?: Annotation[]): EffectOperation",
       "status": "implemented"
     },
     {
@@ -23499,7 +24488,12 @@
     },
     {
       "operation": "CatchClause.create",
-      "signature": "export function create(body: BlockStatement, pattern?: Pattern, guard?: Expression): CatchClause",
+      "signature": "export function create(body: BlockStatement, pattern?: Pattern, guard?: Expression, effect?: EffectCatchPattern): CatchClause",
+      "status": "implemented"
+    },
+    {
+      "operation": "EffectCatchPattern.create",
+      "signature": "export function create(effect: TypeNode, operation: Identifier, resume: Identifier, parameters?: Pattern[]): EffectCatchPattern",
       "status": "implemented"
     },
     {
@@ -23640,6 +24634,11 @@
     {
       "operation": "MatchArm.create",
       "signature": "export function create(pattern: Pattern, body: Expression | BlockStatement, guard?: Expression): MatchArm",
+      "status": "implemented"
+    },
+    {
+      "operation": "TryExpression.create",
+      "signature": "export function create(body: BlockStatement, catches?: CatchClause[], finallyBlock?: BlockStatement): TryExpression",
       "status": "implemented"
     },
     {
@@ -23784,19 +24783,19 @@
     }
   ],
   "counts": {
-    "interfaces": 246,
-    "runtimeKinds": 131,
-    "readonlyInterfaces": 115,
-    "factories": 104,
-    "implementedFactories": 104,
+    "interfaces": 254,
+    "runtimeKinds": 135,
+    "readonlyInterfaces": 119,
+    "factories": 108,
+    "implementedFactories": 108,
     "unsupportedFactories": 0,
     "enums": 9,
     "implementedEnums": 9,
     "functions": 1,
     "implementedFunctions": 1,
-    "directMemberRows": 836,
-    "implementedDirectMemberRows": 836,
-    "inheritedMemberRows": 1704,
-    "implementedInheritedMemberRows": 1704
+    "directMemberRows": 881,
+    "implementedDirectMemberRows": 881,
+    "inheritedMemberRows": 1772,
+    "implementedInheritedMemberRows": 1772
   }
 }

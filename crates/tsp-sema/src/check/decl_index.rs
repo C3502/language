@@ -14,6 +14,7 @@ pub(crate) enum DeclRef<'a> {
     Macro(&'a MacroDeclaration),
     Class(&'a ClassDeclaration),
     Interface(&'a InterfaceDeclaration),
+    Effect(&'a tsp_syntax::ast::EffectDeclaration),
 }
 
 pub(super) fn build_decl_index(
@@ -90,6 +91,9 @@ fn index_declaration<'a>(
         }
         Declaration::Interface(interface) => {
             out.insert((module, node), DeclRef::Interface(interface));
+        }
+        Declaration::Effect(effect) => {
+            out.insert((module, node), DeclRef::Effect(effect));
         }
         Declaration::Macro(macro_declaration) => {
             out.insert((module, node), DeclRef::Macro(macro_declaration));

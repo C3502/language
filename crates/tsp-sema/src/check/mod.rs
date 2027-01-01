@@ -25,6 +25,7 @@ mod operators;
 mod stmt;
 
 mod decl_index;
+mod effect_safety;
 mod members;
 mod overloads;
 mod param_effects;
@@ -160,8 +161,31 @@ pub struct TypeCheckResult {
     /// Declaration ↔ implementation links built from `@Implementation` and
     /// same-directory same-stem `.d.tsp` / `.tsp` pairs.
     pub implementation_links: Vec<crate::impl_links::ImplementationLink>,
+    /// Type-checking facts recorded for each `catch (Eff.op(...), resume)`
+    /// handler, keyed by the span of the effect catch pattern.
+    pub effect_catches: HashMap<Span, EffectCatchInfo>,
+    /// Resolved effect operation symbols for `Eff.op` references in handlers.
+    pub effect_catch_operations: HashMap<Span, SymbolId>,
     /// Diagnostics produced during type checking.
     pub diagnostics: DiagnosticBag,
+}
+
+/// Facts recorded for one `catch (Eff.op(...), resume)` clause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectCatchInfo {
+    /// The `effect` declaration symbol named by the handler.
+    pub effect_symbol: SymbolId,
+    /// Instantiated effect type (`State<Int>`), including inferred type
+    /// arguments when the source omitted them.
+    pub effect_type: TypeId,
+    /// Operation name caught by the handler.
+    pub operation: String,
+    /// Whether the handler carried an `if (...)` guard.
+    pub guarded: bool,
+    /// Return type of the caught operation.
+    pub operation_return: TypeId,
+    /// Inferred type of the `resume` binding.
+    pub resume_type: TypeId,
 }
 
 /// Complete output of a type-checking run.
@@ -281,6 +305,10 @@ pub(crate) struct TypeChecker<'a> {
     /// whenever a mutable binding is assigned.
     pub(crate) narrowed_types: HashMap<SymbolId, TypeId>,
     pub(crate) narrowing_mutations: HashSet<SymbolId>,
+    /// Stack of flags, one per `try` group currently being checked. `await`
+    /// encountered while a flag is active marks the whole group asynchronous,
+    /// which decides the `resume` signature of its effect handlers.
+    pub(crate) try_await_stack: Vec<bool>,
 }
 
 impl<'a> TypeChecker<'a> {

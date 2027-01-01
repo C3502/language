@@ -66,9 +66,24 @@ impl Lowerer<'_> {
         }];
 
         for clause in catches {
+            if let Some(tsp_syntax::ast::CatchBinding::Effect(effect)) = &clause.binding {
+                // Control-flow effect handlers need the Phase 4 effect state
+                // machine; lowering them as ordinary catch clauses would be
+                // wrong, so report a clear unsupported diagnostic.
+                self.program.diagnostics.push(
+                    tsp_diagnostics::Diagnostic::error(
+                        "control-flow `effect` handlers are not supported by this backend yet (Phase 4)",
+                    )
+                    .with_code("E5005")
+                    .with_primary(effect.span, "unsupported effect handler"),
+                );
+                ctx.push_scope();
+                ctx.pop_scope();
+                continue;
+            }
             ctx.push_scope();
             let mut bindings = Vec::new();
-            let test = match &clause.pattern {
+            let test = match clause.pattern() {
                 Some(pattern) => {
                     self.lower_pattern_test(ctx, pattern, &error_value, &mut bindings, true)
                 }

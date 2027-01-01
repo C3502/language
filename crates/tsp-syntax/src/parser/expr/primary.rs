@@ -3,7 +3,9 @@
 
 use tsp_diagnostics::Span;
 
-use crate::ast::{ArrayElement, BlockStmt, Expr, ExprKind, GeneratorFnExpr, Literal, LiteralKind};
+use crate::ast::{
+    ArrayElement, BlockStmt, Expr, ExprKind, GeneratorFnExpr, Literal, LiteralKind, TryExpr,
+};
 use crate::parser::Parser;
 use crate::token::{Keyword, TokenKind};
 
@@ -43,6 +45,20 @@ impl Parser<'_> {
             }
             TokenKind::Keyword(Keyword::Class) => return self.reject_class_expression(),
             TokenKind::Keyword(Keyword::Import) => return self.parse_import_expression(),
+            TokenKind::Keyword(Keyword::Try) => {
+                let token = self.bump();
+                let (body, catches, finally, span) =
+                    self.parse_try_tail(token.span.start, token.span.start);
+                return self.expr(
+                    ExprKind::Try(TryExpr {
+                        body,
+                        catches,
+                        finally,
+                        span,
+                    }),
+                    span,
+                );
+            }
             TokenKind::Keyword(Keyword::Function) => return self.parse_function_expression(),
             TokenKind::Keyword(Keyword::Async)
                 if self.peek_kind(1) == TokenKind::Keyword(Keyword::Function) =>

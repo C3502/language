@@ -56,7 +56,10 @@ impl FunctionFlow<'_, '_> {
                     self.statement(statement, &mut rejects);
                 }
             }
-            Declaration::Enum(_) | Declaration::TypeBlock(_) | Declaration::Annotation(_) => {}
+            Declaration::Effect(_)
+            | Declaration::Enum(_)
+            | Declaration::TypeBlock(_)
+            | Declaration::Annotation(_) => {}
         }
     }
 

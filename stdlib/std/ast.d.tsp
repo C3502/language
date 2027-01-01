@@ -749,6 +749,171 @@ export namespace InterfaceDeclaration {
 }
 
 /**
+ * Read-only view of {@link EffectDeclaration}.
+ */
+export interface ReadonlyEffectDeclaration extends ReadonlyDeclaration {
+  /**
+   * Returns the declared effect identifier.
+   */
+  getIdentifier(): ReadonlyIdentifier
+  /**
+   * Generic type parameters in declaration order.
+   */
+  readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>
+  /**
+   * Parent effect types in source order.
+   */
+  readonly extends: ReadonlyArray<ReadonlyTypeNode>
+  /**
+   * Abstract operation signatures in source order.
+   */
+  readonly operations: ReadonlyArray<ReadonlyEffectOperation>
+  /**
+   * Annotations attached to the effect in source order.
+   */
+  readonly annotations: ReadonlyArray<ReadonlyAnnotation>
+}
+
+/**
+ * Declaration node for an algebraic `effect`.
+ */
+export interface EffectDeclaration extends Declaration, ReadonlyEffectDeclaration {
+  /**
+   * Returns the declared effect identifier.
+   */
+  getIdentifier(): Identifier
+
+  /**
+   * Replaces the declared effect identifier.
+   * @param identifier The new identifier.
+   * @returns This node for chaining.
+   */
+  setIdentifier(identifier: Identifier): this
+
+  /**
+   * Generic type parameters in declaration order.
+   */
+  readonly typeParameters: TypeParameter[]
+
+  /**
+   * Parent effect types in source order.
+   */
+  readonly extends: TypeNode[]
+
+  /**
+   * Abstract operation signatures in source order.
+   */
+  readonly operations: EffectOperation[]
+
+  /**
+   * Annotations attached to the effect in source order.
+   */
+  readonly annotations: Annotation[]
+}
+
+/**
+ * Factory for effect declaration nodes.
+ */
+export namespace EffectDeclaration {
+  /**
+   * Creates an effect declaration node.
+   * @param identifier The effect identifier.
+   * @param operations The abstract operation signatures.
+   * @param typeParameters The generic type parameters.
+   * @param extendedTypes The parent effect types.
+   * @param annotations The declaration annotations.
+   * @returns A new EffectDeclaration node.
+   */
+  export function create(identifier: Identifier, operations?: EffectOperation[], typeParameters?: TypeParameter[], extendedTypes?: TypeNode[], annotations?: Annotation[]): EffectDeclaration
+}
+
+/**
+ * Read-only view of {@link EffectOperation}.
+ */
+export interface ReadonlyEffectOperation extends ReadonlyNode {
+  /**
+   * Returns the operation identifier.
+   */
+  getIdentifier(): ReadonlyIdentifier
+  /**
+   * Generic type parameters in declaration order.
+   */
+  readonly typeParameters: ReadonlyArray<ReadonlyTypeParameter>
+  /**
+   * Operation parameters in declaration order.
+   */
+  readonly parameters: ReadonlyArray<ReadonlyParameter>
+  /**
+   * Returns the declared result type, or undefined when omitted.
+   */
+  getReturnType(): Optional<ReadonlyTypeNode>
+  /**
+   * Annotations attached to the operation in source order.
+   */
+  readonly annotations: ReadonlyArray<ReadonlyAnnotation>
+}
+
+/**
+ * Node representing one abstract operation signature of an `effect`.
+ */
+export interface EffectOperation extends Node, ReadonlyEffectOperation {
+  /**
+   * Returns the operation identifier.
+   */
+  getIdentifier(): Identifier
+
+  /**
+   * Replaces the operation identifier.
+   * @param identifier The new identifier.
+   * @returns This node for chaining.
+   */
+  setIdentifier(identifier: Identifier): this
+
+  /**
+   * Generic type parameters in declaration order.
+   */
+  readonly typeParameters: TypeParameter[]
+
+  /**
+   * Operation parameters in declaration order.
+   */
+  readonly parameters: Parameter[]
+
+  /**
+   * Returns the declared result type, or undefined when omitted.
+   */
+  getReturnType(): Optional<TypeNode>
+
+  /**
+   * Replaces the declared result type.
+   * @param returnType The new result type, or undefined to remove it.
+   * @returns This node for chaining.
+   */
+  setReturnType(returnType?: TypeNode): this
+
+  /**
+   * Annotations attached to the operation in source order.
+   */
+  readonly annotations: Annotation[]
+}
+
+/**
+ * Factory for effect operation signature nodes.
+ */
+export namespace EffectOperation {
+  /**
+   * Creates an effect operation signature node.
+   * @param identifier The operation identifier.
+   * @param parameters The operation parameters.
+   * @param returnType The declared result type.
+   * @param typeParameters The generic type parameters.
+   * @param annotations The operation annotations.
+   * @returns A new EffectOperation node.
+   */
+  export function create(identifier: Identifier, parameters?: Parameter[], returnType?: TypeNode, typeParameters?: TypeParameter[], annotations?: Annotation[]): EffectOperation
+}
+
+/**
  * Read-only view of {@link EnumDeclaration}.
  */
 export interface ReadonlyEnumDeclaration extends ReadonlyDeclaration {
@@ -3762,6 +3927,11 @@ export interface ReadonlyCatchClause extends ReadonlyNode {
    */
   getPattern(): Optional<ReadonlyPattern>
   /**
+   * Returns the dual-parameter effect handler pattern, or undefined when this
+   * clause is an ordinary value catch.
+   */
+  getEffect(): Optional<ReadonlyEffectCatchPattern>
+  /**
    * Returns the optional catch guard expression.
    */
   getGuard(): Optional<ReadonlyExpression>
@@ -3786,6 +3956,19 @@ export interface CatchClause extends Node, ReadonlyCatchClause {
    * @returns This node for chaining.
    */
   setPattern(pattern?: Pattern): this
+
+  /**
+   * Returns the dual-parameter effect handler pattern, or undefined when this
+   * clause is an ordinary value catch.
+   */
+  getEffect(): Optional<EffectCatchPattern>
+
+  /**
+   * Replaces the dual-parameter effect handler pattern.
+   * @param effect The new effect handler pattern, or undefined to remove it.
+   * @returns This node for chaining.
+   */
+  setEffect(effect?: EffectCatchPattern): this
 
   /**
    * Returns the optional catch guard expression.
@@ -3821,9 +4004,94 @@ export namespace CatchClause {
    * @param body The catch block body.
    * @param pattern The optional catch pattern.
    * @param guard The optional catch guard expression.
+   * @param effect The optional dual-parameter effect handler pattern.
    * @returns A new CatchClause node.
    */
-  export function create(body: BlockStatement, pattern?: Pattern, guard?: Expression): CatchClause
+  export function create(body: BlockStatement, pattern?: Pattern, guard?: Expression, effect?: EffectCatchPattern): CatchClause
+}
+
+/**
+ * Read-only view of {@link EffectCatchPattern}.
+ */
+export interface ReadonlyEffectCatchPattern extends ReadonlyNode {
+  /**
+   * Returns the handled effect type, including explicit type arguments.
+   */
+  getEffect(): ReadonlyTypeNode
+  /**
+   * Returns the handled operation identifier.
+   */
+  getOperation(): ReadonlyIdentifier
+  /**
+   * Parameter patterns bound from the operation arguments in source order.
+   */
+  readonly parameters: ReadonlyArray<ReadonlyPattern>
+  /**
+   * Returns the continuation identifier resumed with the operation result.
+   */
+  getResume(): ReadonlyIdentifier
+}
+
+/**
+ * Node representing the `Eff.op(patterns...), resume` binding of a control-flow
+ * `catch` clause.
+ */
+export interface EffectCatchPattern extends Node, ReadonlyEffectCatchPattern {
+  /**
+   * Returns the handled effect type, including explicit type arguments.
+   */
+  getEffect(): TypeNode
+
+  /**
+   * Replaces the handled effect type.
+   * @param effect The new effect type reference.
+   * @returns This node for chaining.
+   */
+  setEffect(effect: TypeNode): this
+
+  /**
+   * Returns the handled operation identifier.
+   */
+  getOperation(): Identifier
+
+  /**
+   * Replaces the handled operation identifier.
+   * @param operation The new operation identifier.
+   * @returns This node for chaining.
+   */
+  setOperation(operation: Identifier): this
+
+  /**
+   * Parameter patterns bound from the operation arguments in source order.
+   */
+  readonly parameters: Pattern[]
+
+  /**
+   * Returns the continuation identifier resumed with the operation result.
+   */
+  getResume(): Identifier
+
+  /**
+   * Replaces the continuation identifier.
+   * @param resume The new continuation identifier.
+   * @returns This node for chaining.
+   */
+  setResume(resume: Identifier): this
+}
+
+/**
+ * Factory for effect catch pattern nodes.
+ */
+export namespace EffectCatchPattern {
+  /**
+   * Creates an effect catch pattern node.
+   * @param effect The handled effect type reference.
+   * @param operation The handled operation identifier.
+   * @param resume The continuation identifier.
+   * @param parameters The operation argument patterns.
+   * @returns A new EffectCatchPattern node.
+   */
+  export function create(effect: TypeNode, operation: Identifier, resume: Identifier, parameters?: Pattern[]): EffectCatchPattern
 }
 
 /**
@@ -5441,6 +5709,73 @@ export namespace MatchArm {
    * @returns A new MatchArm node.
    */
   export function create(pattern: Pattern, body: Expression | BlockStatement, guard?: Expression): MatchArm
+}
+
+/**
+ * Read-only view of {@link TryExpression}.
+ */
+export interface ReadonlyTryExpression extends ReadonlyExpression {
+  /**
+   * Returns the guarded try block.
+   */
+  getBody(): ReadonlyBlockStatement
+  /**
+   * Catch clauses in source order.
+   */
+  readonly catches: ReadonlyArray<ReadonlyCatchClause>
+  /**
+   * Returns the finally block, or undefined when absent.
+   */
+  getFinally(): Optional<ReadonlyBlockStatement>
+}
+
+/**
+ * Expression node for a `try` expression whose blocks yield their tail
+ * expression.
+ */
+export interface TryExpression extends Expression, ReadonlyTryExpression {
+  /**
+   * Returns the guarded try block.
+   */
+  getBody(): BlockStatement
+
+  /**
+   * Replaces the guarded try block.
+   * @param body The new try block.
+   * @returns This node for chaining.
+   */
+  setBody(body: BlockStatement): this
+
+  /**
+   * Catch clauses in source order.
+   */
+  readonly catches: CatchClause[]
+
+  /**
+   * Returns the finally block, or undefined when absent.
+   */
+  getFinally(): Optional<BlockStatement>
+
+  /**
+   * Replaces the finally block.
+   * @param finallyBlock The new finally block, or undefined to remove it.
+   * @returns This node for chaining.
+   */
+  setFinally(finallyBlock?: BlockStatement): this
+}
+
+/**
+ * Factory for try expression nodes.
+ */
+export namespace TryExpression {
+  /**
+   * Creates a try expression node.
+   * @param body The try block.
+   * @param catches The catch clauses.
+   * @param finallyBlock The optional finally block.
+   * @returns A new TryExpression node.
+   */
+  export function create(body: BlockStatement, catches?: CatchClause[], finallyBlock?: BlockStatement): TryExpression
 }
 
 /**

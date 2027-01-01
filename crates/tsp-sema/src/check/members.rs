@@ -397,6 +397,8 @@ impl TypeChecker<'_> {
                     None
                 } else if self.world.registry.interface(symbol).is_some() {
                     self.lookup_interface_member(symbol, args, name, receiver_ty)
+                } else if self.world.registry.is_effect(symbol) {
+                    self.lookup_effect_member(symbol, args, name, receiver_ty)
                 } else {
                     None
                 }
@@ -631,6 +633,74 @@ impl TypeChecker<'_> {
             Type::Nominal { args, .. } => args.clone(),
             _ => Vec::new(),
         }
+    }
+
+    /// Resolves an operation on an instantiated `effect` type so that
+    /// `@Inject const h: Eff` handles can invoke `h.op(...)` directly.
+    fn lookup_effect_member(
+        &mut self,
+        symbol: SymbolId,
+        args: Vec<TypeId>,
+        name: &str,
+        receiver: TypeId,
+    ) -> Option<MemberLookup> {
+        let mut out = Vec::new();
+        let mut stack = vec![(symbol, args)];
+        let mut seen = HashSet::new();
+        while let Some((current_symbol, current_args)) = stack.pop() {
+            let key = self
+                .arena_mut()
+                .nominal(current_symbol, current_args.clone());
+            if !seen.insert(key) {
+                continue;
+            }
+            out.push((current_symbol, current_args.clone()));
+            let Some(info) = self.world.registry.effect(current_symbol).cloned() else {
+                continue;
+            };
+            let subst = self.nominal_subst(current_symbol, &current_args);
+            for extended in info.extends.iter().rev() {
+                let substituted = self.substitute_type(*extended, &subst);
+                let substituted = self.replace_this(substituted, receiver);
+                if let Some((next_symbol, next_args)) = self.nominal_parts(substituted) {
+                    if self.world.registry.is_effect(next_symbol) {
+                        stack.push((next_symbol, next_args));
+                    }
+                }
+            }
+        }
+        let (symbol, args) = out.into_iter().find(|(owner, _)| {
+            self.world
+                .registry
+                .effect(*owner)
+                .is_some_and(|info| info.members.contains_key(name))
+        })?;
+        let info = self.world.registry.effect(symbol)?.clone();
+        let mut sig = info.members.get(name).cloned()?;
+        sig.ty = self.specialize_member_type(sig.ty, symbol, &args, receiver);
+        // Effect operations are exposed as read-only callable members. Their
+        // body-less registry entry has no separately lowered accessor type, so
+        // the specialized operation signature must also become the read type;
+        // otherwise call resolution observes the unspecialized `() => T`.
+        sig.read_ty = Some(sig.ty);
+        sig.write_ty = None;
+        let summary = self.member_summary(
+            symbol,
+            name,
+            sig.ty,
+            false,
+            sig.is_readonly(),
+            None,
+            None,
+            !sig.overloads.is_empty(),
+        );
+        Some(MemberLookup {
+            owner: symbol,
+            read_owner: symbol,
+            write_owner: symbol,
+            summary,
+            sig,
+        })
     }
 
     fn lookup_interface_member(

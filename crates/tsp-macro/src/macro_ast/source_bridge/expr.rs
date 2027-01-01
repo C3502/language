@@ -513,6 +513,24 @@ pub(super) fn expression_syntax_node(
             source,
             module,
         ),
+        syntax::ExprKind::Try(try_expr) => node_with_state(
+            AstNodeKind::TryExpression,
+            NodeState::Expression(ExpressionData::TryExpression(TryExpressionData::new(
+                block_child(block_node(&try_expr.body, source, module)),
+                try_expr
+                    .catches
+                    .iter()
+                    .map(|catch| catch_clause_node(catch, source, module))
+                    .collect(),
+                try_expr
+                    .finally
+                    .as_ref()
+                    .map(|block| block_child(block_node(block, source, module))),
+            ))),
+            span,
+            source,
+            module,
+        ),
         syntax::ExprKind::Import(from) => node_with_state(
             AstNodeKind::ImportExpression,
             NodeState::Expression(ExpressionData::Import(ImportExpressionData {

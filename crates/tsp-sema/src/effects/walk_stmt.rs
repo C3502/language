@@ -64,7 +64,7 @@ impl Analyzer<'_> {
                 self.install_provides(statement, variable, symbol, env, locals, depth);
                 if let Some(owner) = owner {
                     if let Some(symbol) = symbol {
-                        if let Some(key) = self.injected_binding_key(statement, symbol) {
+                        for key in self.injected_binding_keys(statement, symbol) {
                             self.add_requirement(
                                 owner,
                                 key,
@@ -133,16 +133,16 @@ impl Analyzer<'_> {
                 self.walk_expr(&item.value, module, env, owner, closure, depth);
             }
             StmtKind::Try(item) => {
-                self.walk_block(&item.body, module, env, owner, closure, depth + 1);
-                for catch in &item.catches {
-                    if let Some(guard) = &catch.guard {
-                        self.walk_expr(guard, module, env, owner, closure, depth);
-                    }
-                    self.walk_block(&catch.body, module, env, owner, closure, depth + 1);
-                }
-                if let Some(finally) = &item.finally {
-                    self.walk_block(finally, module, env, owner, closure, depth + 1);
-                }
+                self.walk_try_parts(
+                    &item.body,
+                    &item.catches,
+                    item.finally.as_ref(),
+                    module,
+                    env,
+                    owner,
+                    closure,
+                    depth,
+                );
             }
             StmtKind::Expr { expr, .. } => {
                 self.walk_expr(expr, module, env, owner, closure, depth);

@@ -70,8 +70,16 @@ impl<'a> Visitor<'a> for SelectionVisitor<'a> {
                 self.visit_block(&item.body);
                 for catch in &item.catches {
                     self.out.push(catch.span);
-                    if let Some(pattern) = &catch.pattern {
+                    if let Some(pattern) = catch.pattern() {
                         self.out.push(pattern.span);
+                    }
+                    if let Some(effect) = catch.effect() {
+                        self.out.push(effect.effect_type.span);
+                        self.out.push(effect.operation.span);
+                        for arg in &effect.args {
+                            self.out.push(arg.span);
+                        }
+                        self.out.push(effect.resume.span);
                     }
                     if let Some(guard) = &catch.guard {
                         self.visit_expr(guard);
@@ -104,6 +112,14 @@ impl<'a> Visitor<'a> for SelectionVisitor<'a> {
             Declaration::Interface(item) => {
                 self.out.push(item.span);
                 self.out.push(item.name.span);
+            }
+            Declaration::Effect(item) => {
+                self.out.push(item.span);
+                self.out.push(item.name.span);
+                for operation in &item.operations {
+                    self.out.push(operation.span);
+                    self.out.push(operation.name.span);
+                }
             }
             Declaration::Enum(item) => {
                 self.out.push(item.span);

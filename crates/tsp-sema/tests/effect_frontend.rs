@@ -1,0 +1,780 @@
+//! Phase 3 frontend rules for `effect`, dual-parameter handlers, and
+//! `TryExpression`.
+
+use tsp_diagnostics::render_all;
+use tsp_sema::{SemanticModel, SymbolId};
+
+fn model(source: &str) -> SemanticModel {
+    SemanticModel::analyze_file("/entry.tsp", source)
+}
+fn render(model: &SemanticModel) -> String {
+    render_all(&model.diagnostics(), model.sources())
+}
+fn clean(source: &str) -> SemanticModel {
+    let model = model(source);
+    assert!(
+        !model.has_errors(),
+        "expected clean model:\n{}",
+        render(&model)
+    );
+    model
+}
+fn has_code(model: &SemanticModel, code: &str) -> bool {
+    model
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code.as_deref() == Some(code))
+}
+fn entry(model: &SemanticModel, name: &str) -> SymbolId {
+    model
+        .symbols()
+        .iter_symbols()
+        .find(|symbol| symbol.module == model.modules().entry && symbol.name == name)
+        .unwrap_or_else(|| panic!("missing symbol `{name}`"))
+        .id
+}
+fn requirement_names(model: &SemanticModel, name: &str) -> Vec<String> {
+    let symbol = entry(model, name);
+    let mut display: Vec<String> = model
+        .effects()
+        .requirements_of(symbol)
+        .iter()
+        .map(|key| {
+            let ty = model.types().display(key.ty, model.symbols());
+            key.operation
+                .as_ref()
+                .map_or(ty.clone(), |operation| format!("{ty}.{operation}"))
+        })
+        .collect();
+    display.sort();
+    display
+}
+
+const CONFIRM: &str = r#"
+import { Inject } from "std";
+effect AskConfirm { confirm(prompt: String): Boolean }
+"#;
+
+#[test]
+fn effect_declarations_register_generics_and_inheritance() {
+    let source = r#"
+effect Base<T> { read(): T }
+export effect State<T> extends Base<T> {
+  get(): T
+  put(value: T): void
+}
+const effect = 1;
+function f(effect: Int, box: Box): Int { return effect + box.effect }
+interface Box { readonly effect: Int }
+"#;
+    let model = clean(source);
+    let state = entry(&model, "State");
+    let effect = model.symbols().symbol(state);
+    assert_eq!(effect.name, "State");
+    assert!(model
+        .effects()
+        .requirements_of(entry(&model, "f"))
+        .is_empty());
+}
+
+#[test]
+fn effect_inheritance_and_implementation_are_strictly_separated() {
+    let model = model(
+        r#"
+interface Ordinary { value(): Int }
+effect E extends Ordinary { op(): void }
+interface I extends E {}
+class C implements E {}
+"#,
+    );
+    assert!(has_code(&model, "E3009"), "{}", render(&model));
+    assert!(has_code(&model, "E3004"), "{}", render(&model));
+    assert!(has_code(&model, "E3003"), "{}", render(&model));
+}
+
+#[test]
+fn effect_operations_reject_throws() {
+    let model = model(
+        r#"
+import { Throws } from "std";
+effect E { @Throws(Error) op(): void }
+"#,
+    );
+    assert!(has_code(&model, "E3010"), "{}", render(&model));
+}
+
+#[test]
+fn effect_capabilities_reject_provide_tags_and_class_fields() {
+    let model = model(
+        r#"
+import { Inject, Provide } from "std";
+effect E { op(): void }
+@Provide const badProvide: E = null as E;
+function f(): void {
+  @Inject(E, "tag") const a: E
+  @Inject("tag") const b: E
+}
+class C {
+  @Inject readonly field: E
+  constructor() {}
+}
+"#,
+    );
+    assert!(has_code(&model, "E4064"), "{}", render(&model));
+    assert!(has_code(&model, "E4065"), "{}", render(&model));
+    assert!(has_code(&model, "E4066"), "{}", render(&model));
+}
+
+#[test]
+fn effect_handles_are_call_only() {
+    let bad = model(&format!(
+        r#"{CONFIRM}
+function escaped(): AskConfirm {{
+  @Inject const ui: AskConfirm
+  return ui
+}}
+function stored(): void {{
+  @Inject const ui: AskConfirm
+  const copy = ui
+}}
+function passed(): void {{
+  @Inject const ui: AskConfirm
+  consume(ui)
+}}
+function consume(value: AskConfirm): void {{}}
+class Box {{ value: unknown = null }}
+function array(): void {{
+  @Inject const ui: AskConfirm
+  const values = [ui]
+}}
+function field(): void {{
+  @Inject const ui: AskConfirm
+  const box = Box()
+  box.value = ui
+}}
+function capture(): () => void {{
+  @Inject const ui: AskConfirm
+  return () => {{ ui.confirm("captured") }}
+}}
+"#
+    ));
+    assert!(has_code(&bad, "E3086"), "{}", render(&bad));
+
+    let good = clean(&format!(
+        r#"{CONFIRM}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("ok") }} catch (AskConfirm.confirm(prompt), resume) {{
+    resume(true)
+  }}
+}}
+"#
+    ));
+    assert!(requirement_names(&good, "run").is_empty());
+}
+
+#[test]
+fn effect_catch_checks_target_operation_and_argument_patterns() {
+    let bad = model(&format!(
+        r#"{CONFIRM}
+interface NotEffect {{ op(value: String): Boolean }}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (NotEffect.op(value), resume) {{ resume(true) }}
+}}
+function unknown(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (AskConfirm.missing(value), resume) {{ resume(true) }}
+}}
+"#
+    ));
+    assert!(has_code(&bad, "E3080"), "{}", render(&bad));
+    assert!(has_code(&bad, "E3081"), "{}", render(&bad));
+}
+
+#[test]
+fn explicit_and_inferred_generic_effect_handlers_type_resume_arguments() {
+    let explicit = clean(
+        r#"
+import { Inject } from "std";
+effect State<T> { get(): T; put(value: T): void }
+function run(): Int {
+  @Inject const state: State<Int>
+  return try { state.get() } catch (State<Int>.get(), resume) { resume(0) }
+}
+"#,
+    );
+    assert!(requirement_names(&explicit, "run").is_empty());
+
+    let inferred = clean(
+        r#"
+import { Inject } from "std";
+effect State<T> { get(): T; put(value: T): void }
+function run(): Int {
+  @Inject const state: State<Int>
+  return try { state.get() } catch (State.get(), resume) { resume(0) }
+}
+"#,
+    );
+    assert!(requirement_names(&inferred, "run").is_empty());
+
+    let bad = model(
+        r#"
+import { Inject } from "std";
+effect State<T> { get(): T; put(value: T): void }
+function run(): Int {
+  @Inject const state: State<Int>
+  return try { state.get() } catch (State<Int>.get(), resume) { resume("wrong") }
+}
+"#,
+    );
+    assert!(
+        bad.has_errors(),
+        "resume value must have the operation return type"
+    );
+
+    let ambiguous = model(
+        r#"
+import { Inject } from "std";
+effect State<T> { get(): T }
+function run(): Int {
+  @Inject const a: State<Int>
+  @Inject const b: State<String>
+  return try { unknownStateCall() } catch (State.get(), resume) { resume(0) }
+}
+function unknownStateCall(): Int { return 0 }
+"#,
+    );
+    assert!(has_code(&ambiguous, "E3082"), "{}", render(&ambiguous));
+}
+
+#[test]
+fn try_expression_has_the_union_of_tail_values_and_statement_is_void() {
+    let _clean = clean(
+        r#"
+function choose(flag: Boolean): Int | String {
+  return try {
+    if (flag) { "value" } else { 1 }
+  } catch {
+    "fallback"
+  }
+}
+"#,
+    );
+    let _finally_does_not_contribute = clean(
+        r#"
+function choose(flag: Boolean): Int {
+  return try {
+    if (flag) { 1 } else { 2 }
+  } catch {
+    3
+  } finally {
+    "ignored"
+  }
+}
+function exits_from_try(): Int {
+  return try { return 1 } catch { 2 }
+}
+"#,
+    );
+    let bad = model(
+        r#"
+function wrong(flag: Boolean): Int {
+  return try { "no" } catch { 2 }
+}
+"#,
+    );
+    assert!(
+        bad.has_errors(),
+        "TryExpression result widens and must be assignable"
+    );
+
+    let bad_return = model(
+        r#"
+function wrong(): Int {
+  try {
+    return "not an Int"
+  } catch {
+    return true
+  }
+  return 0
+}
+"#,
+    );
+    assert!(
+        has_code(&bad_return, "E3055"),
+        "returns inside both arms must check against the enclosing function:\n{}",
+        render(&bad_return)
+    );
+}
+
+#[test]
+fn resume_is_one_shot_along_each_execution_path() {
+    let sequential = model(&format!(
+        r#"{CONFIRM}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
+    resume(true);
+    resume(false)
+  }}
+}}
+"#
+    ));
+    assert!(has_code(&sequential, "E3084"), "{}", render(&sequential));
+
+    let looped = model(&format!(
+        r#"{CONFIRM}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
+    while (true) {{ resume(true) }}
+  }}
+}}
+"#
+    ));
+    assert!(has_code(&looped, "E3084"), "{}", render(&looped));
+
+    let conditional_then_second = model(&format!(
+        r#"{CONFIRM}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
+    if (prompt == "again") {{ resume(true) }}
+    resume(false)
+  }}
+}}
+"#
+    ));
+    assert!(
+        has_code(&conditional_then_second, "E3084"),
+        "{}",
+        render(&conditional_then_second)
+    );
+
+    for body in [
+        "if (prompt == \"ok\") { resume(true) } else { resume(false) }",
+        "match (prompt == \"ok\") { true => { resume(true) }, false => { resume(false) } }",
+    ] {
+        let source = format!(
+            r#"{CONFIRM}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
+    {body}
+  }}
+}}
+"#
+        );
+        clean(&source);
+    }
+}
+
+#[test]
+fn resume_cannot_escape_or_be_captured() {
+    for body in [
+        "return resume",
+        "const saved = resume",
+        "return () => resume(true)",
+        "consume(resume)",
+        "const values = [resume]",
+        "saved = resume",
+        "const box = Box(); box.value = resume",
+        "const values = [null]; values[0] = resume",
+    ] {
+        let source = format!(
+            r#"{CONFIRM}
+function consume(value: (Boolean) => Boolean): void {{}}
+class Box {{ value: unknown = null }}
+function run(): Boolean {{
+  let saved: unknown = null;
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
+    {body}
+  }}
+}}
+"#
+        );
+        let model = model(&source);
+        assert!(
+            has_code(&model, "E3085"),
+            "expected resume escape in `{body}`:\n{}",
+            render(&model)
+        );
+    }
+}
+
+#[test]
+fn effect_propagation_is_operation_granular_and_guards_do_not_eliminate() {
+    let guarded = model(&format!(
+        r#"{CONFIRM}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) if (prompt == "ok") {{
+    resume(true)
+  }}
+}}
+"#
+    ));
+    assert_eq!(
+        requirement_names(&guarded, "run"),
+        vec!["AskConfirm.confirm"]
+    );
+
+    let fallback = clean(&format!(
+        r#"{CONFIRM}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("x") }}
+    catch (AskConfirm.confirm(prompt), resume) if (prompt == "ok") {{ resume(true) }}
+    catch (AskConfirm.confirm(prompt), resume) {{ resume(false) }}
+}}
+"#
+    ));
+    assert!(requirement_names(&fallback, "run").is_empty());
+
+    let multi = clean(
+        r#"
+import { Inject } from "std";
+effect State<T> { get(): T; put(value: T): void }
+function run(): Int {
+  @Inject const state: State<Int>
+  state.put(1)
+  return try { state.get() } catch (State<Int>.get(), resume) { resume(0) }
+}
+"#,
+    );
+    assert_eq!(
+        requirement_names(&multi, "run"),
+        vec!["State<Int>.put"],
+        "catching one operation must leave another operation of the same effect required"
+    );
+}
+
+#[test]
+fn async_resume_requires_async_context_and_returns_a_promise() {
+    clean(
+        r#"
+import { Inject } from "std";
+import { Promise } from "std/async";
+effect AskConfirm { confirm(prompt: String): Boolean }
+async function wait(): Promise<void, never> { return; }
+async function run(): Promise<Boolean, never> {
+  @Inject const ui: AskConfirm
+  return try {
+    await wait();
+    ui.confirm("x")
+  } catch (AskConfirm.confirm(prompt), resume) {
+    return await resume(true)
+  }
+}
+"#,
+    );
+    let bad = model(
+        r#"
+import { Inject } from "std";
+import { Promise } from "std/async";
+effect AskConfirm { confirm(prompt: String): Boolean }
+async function wait(): Promise<void, never> { return; }
+function run(): Boolean {
+  @Inject const ui: AskConfirm
+  return try { await wait(); ui.confirm("x") } catch (AskConfirm.confirm(prompt), resume) {
+    resume(true)
+  }
+}
+"#,
+    );
+    assert!(has_code(&bad, "E3075"), "{}", render(&bad));
+
+    let missing_await = model(
+        r#"
+import { Inject } from "std";
+import { Promise } from "std/async";
+effect AskConfirm { confirm(prompt: String): Boolean }
+async function wait(): Promise<void, never> { return; }
+async function run(): Promise<Boolean, never> {
+  @Inject const ui: AskConfirm
+  return try {
+    await wait();
+    ui.confirm("x")
+  } catch (AskConfirm.confirm(prompt), resume) {
+    resume(true)
+  }
+}
+"#,
+    );
+    assert!(
+        missing_await.has_errors(),
+        "an async effect handler must explicitly await `resume(...)`:\n{}",
+        render(&missing_await)
+    );
+}
+
+#[test]
+fn declarations_expose_effect_capabilities_and_handlers_scope_correctly() {
+    let model = clean(&format!(
+        r#"{CONFIRM}
+function outer(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{
+    inner()
+  }} catch (AskConfirm.confirm(prompt), resume) {{
+    resume(true)
+  }}
+}}
+function inner(): Boolean {{
+  @Inject const ui: AskConfirm
+  return ui.confirm("nested")
+}}
+"#
+    ));
+    assert!(requirement_names(&model, "outer").is_empty());
+    assert_eq!(
+        requirement_names(&model, "inner"),
+        vec!["AskConfirm.confirm"]
+    );
+}
+
+#[test]
+fn handler_body_effects_propagate_to_the_enclosing_scope() {
+    let model = clean(&format!(
+        r#"{CONFIRM}
+effect Audit {{ write(value: String): void }}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  @Inject const audit: Audit
+  return try {{ ui.confirm("x") }} catch (AskConfirm.confirm(prompt), resume) {{
+    audit.write(prompt);
+    resume(true)
+  }}
+}}
+"#
+    ));
+    assert_eq!(requirement_names(&model, "run"), vec!["Audit.write"]);
+
+    let same_effect = clean(&format!(
+        r#"{CONFIRM}
+function run(): Boolean {{
+  @Inject const ui: AskConfirm
+  return try {{ ui.confirm("first") }} catch (AskConfirm.confirm(prompt), resume) {{
+    if (prompt == "again") {{
+      ui.confirm("from the handler")
+    }} else {{
+      resume(true)
+    }}
+  }}
+}}
+"#
+    ));
+    assert_eq!(
+        requirement_names(&same_effect, "run"),
+        vec!["AskConfirm.confirm"],
+        "an operation performed by the handler must propagate outward, not back into its own try"
+    );
+}
+
+#[test]
+fn inherited_effect_operations_substitute_generics_and_cover_declaration_contracts() {
+    let valid = clean(
+        r#"
+import { Inject } from "std";
+interface Boxed<T> { readonly value: T }
+effect Base<T> { read(): T }
+effect State<T> extends Base<Boxed<T>> { get(): T }
+
+function handled(fallback: Boxed<Int>): Boxed<Int> {
+  @Inject const state: State<Int>
+  return try { state.read() } catch (State<Int>.read(), resume) {
+    resume(fallback)
+  }
+}
+
+@Inject(State<Int>)
+function contracted(): Boxed<Int> {
+  @Inject const state: State<Int>
+  return state.read()
+}
+"#,
+    );
+    assert!(requirement_names(&valid, "handled").is_empty());
+    assert!(
+        requirement_names(&valid, "contracted").contains(&"State<Int>.read".to_string()),
+        "`@Inject(Eff)` must cover operations inherited from a parent effect"
+    );
+
+    let wrong = model(
+        r#"
+import { Inject } from "std";
+interface Boxed<T> { readonly value: T }
+effect Base<T> { read(): T }
+effect State<T> extends Base<Boxed<T>> { get(): T }
+function run(fallback: Boxed<Int>): Boxed<Int> {
+  @Inject const state: State<Int>
+  return try { state.read() } catch (State<Int>.read(), resume) {
+    resume(0)
+  }
+}
+"#,
+    );
+    assert!(
+        wrong.has_errors(),
+        "an inherited operation's return type must be substituted through the `extends` arguments:\n{}",
+        render(&wrong)
+    );
+}
+
+#[test]
+fn effectful_generators_are_scoped_to_the_handling_try() {
+    let allowed = clean(&format!(
+        r#"{CONFIRM}
+import {{ Generator }} from "std/collections";
+function* confirmations(): Generator<Boolean, void> {{
+  @Inject const ui: AskConfirm
+  yield ui.confirm("generator")
+}}
+function run(): void {{
+  try {{
+    const values = confirmations()
+    for (const value of values) {{ consume(value) }}
+  }} catch (AskConfirm.confirm(prompt), resume) {{
+    resume(true)
+  }}
+}}
+function consume(value: Boolean): void {{}}
+"#
+    ));
+    assert!(requirement_names(&allowed, "run").is_empty());
+    assert_eq!(
+        requirement_names(&allowed, "confirmations"),
+        vec!["AskConfirm.confirm"]
+    );
+
+    for body in [
+        "return confirmations()",
+        "const values = confirmations(); return values",
+        "consumeGenerator(confirmations())",
+    ] {
+        let bad = model(&format!(
+            r#"{CONFIRM}
+import {{ Generator }} from "std/collections";
+function* confirmations(): Generator<Boolean, void> {{
+  @Inject const ui: AskConfirm
+  yield ui.confirm("generator")
+}}
+function consumeGenerator(values: Generator<Boolean, void>): void {{}}
+function run(): Generator<Boolean, void> {{
+  return try {{
+    {body}
+  }} catch (AskConfirm.confirm(prompt), resume) {{
+    resume(true)
+  }}
+}}
+"#
+        ));
+        assert!(
+            has_code(&bad, "E3087"),
+            "expected scoped generator escape for `{body}`:\n{}",
+            render(&bad)
+        );
+    }
+}
+
+#[test]
+fn effects_cross_module_imports_and_exports() {
+    use tsp_sema::MemoryFs;
+
+    let fs = MemoryFs::new()
+        .with(
+            "/project/effects.tsp",
+            r#"
+export effect AskConfirm {
+  confirm(prompt: String): Boolean
+}
+effect Private {
+  ping(): void
+}
+"#,
+        )
+        .with(
+            "/project/main.tsp",
+            r#"
+import { Inject } from "std";
+import { AskConfirm } from "./effects";
+
+function run(): Boolean {
+  @Inject const ui: AskConfirm
+  return ui.confirm("cross-module")
+}
+
+function handled(): Boolean {
+  @Inject const ui: AskConfirm
+  return try {
+    ui.confirm("handled")
+  } catch (AskConfirm.confirm(prompt), resume) {
+    resume(true)
+  }
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert!(!model.has_errors(), "{}", render(&model));
+    assert_eq!(requirement_names(&model, "run"), vec!["AskConfirm.confirm"]);
+    assert!(requirement_names(&model, "handled").is_empty());
+
+    // A non-exported effect stays private to its declaring module.
+    let fs = MemoryFs::new()
+        .with("/project/effects.tsp", "effect Private { ping(): void }")
+        .with(
+            "/project/main.tsp",
+            r#"
+import { Private } from "./effects";
+function run(): void {
+  @Inject const p: Private
+  p.ping()
+}
+"#,
+        );
+    let model = SemanticModel::analyze_project("/project/main.tsp", &fs);
+    assert!(model.has_errors(), "expected a missing-export error");
+}
+
+#[test]
+fn async_effectful_generators_are_scoped_to_the_handling_try() {
+    let allowed = clean(&format!(
+        r#"{CONFIRM}
+import {{ Promise }} from "std/async";
+async function* confirmationsAsync() {{
+  @Inject const ui: AskConfirm
+  yield ui.confirm("generator")
+}}
+async function run(): Promise<void, never> {{
+  try {{
+    const values = confirmationsAsync()
+    for await (const value of values) {{ consume(value) }}
+  }} catch (AskConfirm.confirm(prompt), resume) {{
+    await resume(true)
+  }}
+}}
+function consume(value: Boolean): void {{}}
+"#
+    ));
+    assert!(requirement_names(&allowed, "run").is_empty());
+
+    let escaped = model(&format!(
+        r#"{CONFIRM}
+async function* confirmationsAsync() {{
+  @Inject const ui: AskConfirm
+  yield ui.confirm("generator")
+}}
+async function run(): Boolean {{
+  const values = try {{
+    confirmationsAsync()
+  }} catch (AskConfirm.confirm(prompt), resume) {{
+    await resume(true)
+  }};
+  return true
+}}
+"#
+    ));
+    assert!(has_code(&escaped, "E3087"), "{}", render(&escaped));
+}

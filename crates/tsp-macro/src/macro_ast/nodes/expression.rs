@@ -12,6 +12,7 @@ use super::import_expression::ImportExpressionData;
 use super::match_expression::MatchExpressionData;
 use super::statement::BlockChild;
 use super::template_literal::TemplateLiteralData;
+use super::try_expression::TryExpressionData;
 use super::type_node::{children_value, ExpressionChild, TypeChild};
 use super::yield_expression::YieldExpressionData;
 
@@ -361,6 +362,7 @@ pub(in crate::macro_ast) enum ExpressionData {
     ArrowFunction(ArrowFunctionData),
     GeneratorFunction(GeneratorFunctionData),
     MatchExpression(MatchExpressionData),
+    TryExpression(TryExpressionData),
     Await(AwaitExpressionData),
     Yield(YieldExpressionData),
     Import(ImportExpressionData),
@@ -387,6 +389,7 @@ impl ExpressionData {
             | Self::ArrayLiteral(_)
             | Self::GeneratorFunction(_)
             | Self::MatchExpression(_)
+            | Self::TryExpression(_)
             | Self::Import(_)
             | Self::This
             | Self::Super => PREC_PRIMARY,
@@ -557,6 +560,7 @@ impl ExpressionData {
             Self::ArrowFunction(data) => data.render(),
             Self::GeneratorFunction(data) => data.render(),
             Self::MatchExpression(data) => data.render(),
+            Self::TryExpression(data) => data.render(),
             Self::Await(data) => data.render(),
             Self::Yield(data) => data.render(),
             Self::Import(data) => data.render(),
@@ -633,6 +637,7 @@ impl ExpressionData {
             Self::ArrowFunction(data) => data.detach(),
             Self::GeneratorFunction(data) => data.detach(),
             Self::MatchExpression(data) => data.detach(),
+            Self::TryExpression(data) => data.detach(),
             Self::Await(data) => data.detach(),
             Self::Yield(data) => data.detach(),
             Self::Import(_) => {}
@@ -688,6 +693,7 @@ pub(in crate::macro_ast) fn is_expression_kind(kind: AstNodeKind) -> bool {
             | AstNodeKind::ArrowFunctionExpression
             | AstNodeKind::GeneratorFunctionExpression
             | AstNodeKind::MatchExpression
+            | AstNodeKind::TryExpression
             | AstNodeKind::AwaitExpression
             | AstNodeKind::YieldExpression
             | AstNodeKind::ImportExpression

@@ -298,6 +298,11 @@ fn collect_declaration_export(
             Some(value.name.name.clone()),
             (false, true),
         ),
+        Declaration::Effect(value) => (
+            value.is_export,
+            Some(value.name.name.clone()),
+            (false, true),
+        ),
         Declaration::Enum(value) => (value.is_export, Some(value.name.name.clone()), (true, true)),
         Declaration::TypeBlock(value) => (
             value.is_export,
@@ -338,9 +343,10 @@ fn declaration_flags(index: &ModuleIndex<'_>, name: &str) -> Option<(bool, bool)
         }
         Some(match entry.kind {
             DeclKind::Class(_) | DeclKind::Enum(_) | DeclKind::Namespace(_) => (true, true),
-            DeclKind::Interface(_) | DeclKind::TypeAlias(_) | DeclKind::TypeBlock(_) => {
-                (false, true)
-            }
+            DeclKind::Interface(_)
+            | DeclKind::Effect(_)
+            | DeclKind::TypeAlias(_)
+            | DeclKind::TypeBlock(_) => (false, true),
             DeclKind::Function(_)
             | DeclKind::Variable { .. }
             | DeclKind::Annotation(_)
@@ -400,7 +406,8 @@ fn symbol_summary(entry: &DeclEntry<'_>) -> Option<WorkspaceSymbolSummary> {
         } => 14,
         DeclKind::Variable { .. } => 13,
         DeclKind::Class(_) => 5,
-        DeclKind::Interface(_) => 11,
+        DeclKind::Interface(_) | DeclKind::Effect(_) => 11,
+        DeclKind::EffectOperation { .. } | DeclKind::ResumeBinding => 6,
         DeclKind::Enum(_) => 10,
         DeclKind::EnumMember { .. } => 22,
         DeclKind::TypeAlias(_) | DeclKind::TypeBlock(_) => 26,

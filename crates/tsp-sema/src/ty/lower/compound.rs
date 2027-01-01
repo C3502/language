@@ -401,10 +401,21 @@ impl<'a> TypeLowerer<'a> {
                     );
                     continue;
                 }
+                let tagged_effect = types.first().is_some_and(|ty| {
+                    matches!(
+                        self.world.arena.get(*ty),
+                        Type::Nominal { symbol, .. } if self.world.registry.is_effect(*symbol)
+                    )
+                });
                 match types.len() {
                     0 => self.error(
                         "E4040",
                         "`@Inject` requires at least one capability type argument",
+                        annotation.span,
+                    ),
+                    1 if tagged_effect => self.error(
+                        "E4064",
+                        "string tags are not allowed for `effect` capabilities",
                         annotation.span,
                     ),
                     1 => keys.push(CapabilityKey::new(types[0], Some(tag))),
@@ -421,7 +432,49 @@ impl<'a> TypeLowerer<'a> {
                     annotation.span,
                 );
             } else {
-                keys.extend(types.into_iter().map(|ty| CapabilityKey::new(ty, None)));
+                for ty in types {
+                    let effect = match self.world.arena.get(ty) {
+                        Type::Nominal { symbol, .. } if self.world.registry.is_effect(*symbol) => {
+                            Some(*symbol)
+                        }
+                        _ => None,
+                    };
+                    match effect {
+                        // `@Inject(Eff)` on a declaration covers every
+                        // operation of `Eff`.
+                        Some(effect_symbol) => {
+                            let Some(info) = self.world.registry.effect(effect_symbol).cloned()
+                            else {
+                                continue;
+                            };
+                            let mut pending = vec![effect_symbol];
+                            let mut visited = HashSet::new();
+                            let mut operations = info.members.keys().cloned().collect::<Vec<_>>();
+                            while let Some(current) = pending.pop() {
+                                if !visited.insert(current) {
+                                    continue;
+                                }
+                                let Some(current_info) = self.world.registry.effect(current) else {
+                                    continue;
+                                };
+                                operations.extend(current_info.members.keys().cloned());
+                                for parent in &current_info.extends {
+                                    if let Type::Nominal { symbol, .. } =
+                                        self.world.arena.get(*parent)
+                                    {
+                                        pending.push(*symbol);
+                                    }
+                                }
+                            }
+                            operations.sort_unstable();
+                            operations.dedup();
+                            for operation in operations {
+                                keys.push(CapabilityKey::effect(ty, &operation));
+                            }
+                        }
+                        None => keys.push(CapabilityKey::new(ty, None)),
+                    }
+                }
             }
         }
         normalize_capabilities(&mut keys);

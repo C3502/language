@@ -166,23 +166,67 @@ impl Resolver<'_> {
                 );
             }
             StmtKind::Try(try_stmt) => {
-                self.resolve_block(&try_stmt.body, scope);
-                for catch in &try_stmt.catches {
-                    let catch_scope = self.symbols.add_scope(Some(scope), ScopeKind::Catch);
-                    if let Some(pattern) = &catch.pattern {
-                        self.bind_pattern(pattern, catch_scope);
-                    }
-                    if let Some(guard) = &catch.guard {
-                        self.resolve_expr(guard, catch_scope);
-                    }
-                    self.resolve_block(&catch.body, catch_scope);
-                }
-                if let Some(finally) = &try_stmt.finally {
-                    self.resolve_block(finally, scope);
-                }
+                self.resolve_try_parts(
+                    &try_stmt.body,
+                    &try_stmt.catches,
+                    try_stmt.finally.as_ref(),
+                    scope,
+                );
             }
             StmtKind::Expr { expr, .. } => self.resolve_expr(expr, scope),
             StmtKind::Decl(declaration) => self.resolve_declaration(declaration, scope),
+        }
+    }
+
+    /// Resolves a `try`/`catch`/`finally` group. Shared by `TryStatement` and
+    /// the `TryExpression` form.
+    pub(crate) fn resolve_try_parts(
+        &mut self,
+        body: &BlockStmt,
+        catches: &[tsp_syntax::ast::CatchClause],
+        finally: Option<&BlockStmt>,
+        scope: ScopeId,
+    ) {
+        self.resolve_block(body, scope);
+        for catch in catches {
+            let catch_scope = self.symbols.add_scope(Some(scope), ScopeKind::Catch);
+            match &catch.binding {
+                Some(tsp_syntax::ast::CatchBinding::Pattern(pattern)) => {
+                    self.bind_pattern(pattern, catch_scope);
+                }
+                Some(tsp_syntax::ast::CatchBinding::Effect(effect)) => {
+                    self.resolve_type_reference(&effect.effect_type, catch_scope, None);
+                    for arg in &effect.args {
+                        self.bind_pattern(arg, catch_scope);
+                    }
+                    // The resume parameter is an ordinary identifier binding.
+                    declare_binding_pattern(
+                        self.symbols,
+                        self.diagnostics,
+                        &mut self.span_refs,
+                        catch_scope,
+                        &tsp_syntax::ast::BindingPattern::Ident {
+                            is_mutable: false,
+                            name: effect.resume.clone(),
+                            span: effect.resume.span,
+                        },
+                        BindingDecl {
+                            module: self.module,
+                            kind: SymbolKind::Variable(tsp_syntax::ast::VariableKind::Const),
+                            decl_node: None,
+                            is_exported: false,
+                        },
+                    );
+                }
+                None => {}
+            }
+            if let Some(guard) = &catch.guard {
+                self.resolve_expr(guard, catch_scope);
+            }
+            self.resolve_block(&catch.body, catch_scope);
+        }
+        if let Some(finally) = finally {
+            self.resolve_block(finally, scope);
         }
     }
 
@@ -382,6 +426,7 @@ impl Resolver<'_> {
         match declaration {
             Declaration::Class(class) => self.resolve_class(class, scope),
             Declaration::Interface(interface) => self.resolve_interface(interface, scope),
+            Declaration::Effect(effect) => self.resolve_effect(effect, scope),
             Declaration::Enum(enumeration) => self.resolve_enum(enumeration, scope),
             Declaration::TypeBlock(type_block) => self.resolve_type_declaration(type_block, scope),
             Declaration::Function(function) => self.resolve_function(function, scope),

@@ -5,8 +5,8 @@
 //! declaring type. Kept separate from `collect.rs` to keep each file small.
 
 use tsp_syntax::ast::{
-    ClassDeclaration, ClassMember, EnumBody, EnumDeclaration, Ident, InterfaceMember, NodeId,
-    VariableKind,
+    ClassDeclaration, ClassMember, EffectDeclaration, EnumBody, EnumDeclaration, Ident,
+    InterfaceMember, NodeId, VariableKind,
 };
 
 use crate::symbol::{
@@ -92,6 +92,32 @@ impl DeclareCtx<'_> {
         let symbol = self.new_symbol(&name.name, kind, name.span, None, false);
         self.symbols.bind_value(scope, name.name.clone(), symbol);
         self.span_refs.insert(name.span, symbol);
+    }
+
+    /// Declares an `effect` in the type namespace and its operations in the
+    /// effect's member scope so `Eff.op` references resolve to the signature.
+    pub(super) fn effect(
+        &mut self,
+        scope: ScopeId,
+        effect: &EffectDeclaration,
+        decl_node: Option<NodeId>,
+        module_level: bool,
+    ) {
+        let symbol = self.simple(
+            scope,
+            &effect.name,
+            SymbolKind::Effect,
+            Slots::Type,
+            (module_level && effect.is_export).then_some(crate::collect::ExportShape::Type),
+            decl_node,
+        );
+        let member_scope = ensure_namespace_scope(self.symbols, symbol, scope);
+        for operation in &effect.operations {
+            if operation.name.name.is_empty() {
+                continue;
+            }
+            self.member(member_scope, &operation.name, SymbolKind::Function);
+        }
     }
 
     pub(super) fn enum_decl(

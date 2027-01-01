@@ -18,6 +18,8 @@ pub enum AstNodeKind {
     Declaration,
     ClassDeclaration,
     InterfaceDeclaration,
+    EffectDeclaration,
+    EffectOperation,
     EnumDeclaration,
     EnumMember,
     TypeDeclaration,
@@ -61,6 +63,7 @@ pub enum AstNodeKind {
     ThrowStatement,
     TryStatement,
     CatchClause,
+    EffectCatchPattern,
     ExpressionStatement,
     Expression,
     Literal,
@@ -91,6 +94,7 @@ pub enum AstNodeKind {
     GeneratorFunctionExpression,
     MatchExpression,
     MatchArm,
+    TryExpression,
     AwaitExpression,
     YieldExpression,
     ImportExpression,
@@ -167,6 +171,10 @@ impl AstNodeKind {
             "ClassDeclaration" => Some(Self::ClassDeclaration),
             "ReadonlyInterfaceDeclaration" => Some(Self::InterfaceDeclaration),
             "InterfaceDeclaration" => Some(Self::InterfaceDeclaration),
+            "ReadonlyEffectDeclaration" => Some(Self::EffectDeclaration),
+            "EffectDeclaration" => Some(Self::EffectDeclaration),
+            "ReadonlyEffectOperation" => Some(Self::EffectOperation),
+            "EffectOperation" => Some(Self::EffectOperation),
             "ReadonlyEnumDeclaration" => Some(Self::EnumDeclaration),
             "EnumDeclaration" => Some(Self::EnumDeclaration),
             "ReadonlyEnumMember" => Some(Self::EnumMember),
@@ -253,6 +261,8 @@ impl AstNodeKind {
             "TryStatement" => Some(Self::TryStatement),
             "ReadonlyCatchClause" => Some(Self::CatchClause),
             "CatchClause" => Some(Self::CatchClause),
+            "ReadonlyEffectCatchPattern" => Some(Self::EffectCatchPattern),
+            "EffectCatchPattern" => Some(Self::EffectCatchPattern),
             "ReadonlyExpressionStatement" => Some(Self::ExpressionStatement),
             "ExpressionStatement" => Some(Self::ExpressionStatement),
             "ReadonlyExpression" => Some(Self::Expression),
@@ -313,6 +323,8 @@ impl AstNodeKind {
             "MatchExpression" => Some(Self::MatchExpression),
             "ReadonlyMatchArm" => Some(Self::MatchArm),
             "MatchArm" => Some(Self::MatchArm),
+            "ReadonlyTryExpression" => Some(Self::TryExpression),
+            "TryExpression" => Some(Self::TryExpression),
             "ReadonlyAwaitExpression" => Some(Self::AwaitExpression),
             "AwaitExpression" => Some(Self::AwaitExpression),
             "ReadonlyYieldExpression" => Some(Self::YieldExpression),
@@ -408,6 +420,8 @@ impl AstNodeKind {
             Self::Declaration => "Declaration",
             Self::ClassDeclaration => "ClassDeclaration",
             Self::InterfaceDeclaration => "InterfaceDeclaration",
+            Self::EffectDeclaration => "EffectDeclaration",
+            Self::EffectOperation => "EffectOperation",
             Self::EnumDeclaration => "EnumDeclaration",
             Self::EnumMember => "EnumMember",
             Self::TypeDeclaration => "TypeDeclaration",
@@ -451,6 +465,7 @@ impl AstNodeKind {
             Self::ThrowStatement => "ThrowStatement",
             Self::TryStatement => "TryStatement",
             Self::CatchClause => "CatchClause",
+            Self::EffectCatchPattern => "EffectCatchPattern",
             Self::ExpressionStatement => "ExpressionStatement",
             Self::Expression => "Expression",
             Self::Literal => "Literal",
@@ -481,6 +496,7 @@ impl AstNodeKind {
             Self::GeneratorFunctionExpression => "GeneratorFunctionExpression",
             Self::MatchExpression => "MatchExpression",
             Self::MatchArm => "MatchArm",
+            Self::TryExpression => "TryExpression",
             Self::AwaitExpression => "AwaitExpression",
             Self::YieldExpression => "YieldExpression",
             Self::ImportExpression => "ImportExpression",
@@ -578,6 +594,11 @@ impl AstNodeKind {
                 target,
                 Self::Declaration | Self::InterfaceDeclaration | Self::Node | Self::Statement
             ),
+            Self::EffectDeclaration => matches!(
+                target,
+                Self::Declaration | Self::EffectDeclaration | Self::Node | Self::Statement
+            ),
+            Self::EffectOperation => matches!(target, Self::EffectOperation | Self::Node),
             Self::EnumDeclaration => matches!(
                 target,
                 Self::Declaration | Self::EnumDeclaration | Self::Node | Self::Statement
@@ -723,6 +744,7 @@ impl AstNodeKind {
                 matches!(target, Self::Node | Self::Statement | Self::TryStatement)
             }
             Self::CatchClause => matches!(target, Self::CatchClause | Self::Node),
+            Self::EffectCatchPattern => matches!(target, Self::EffectCatchPattern | Self::Node),
             Self::ExpressionStatement => matches!(
                 target,
                 Self::ExpressionStatement | Self::Node | Self::Statement
@@ -830,6 +852,9 @@ impl AstNodeKind {
                 Self::Expression | Self::MatchExpression | Self::Node
             ),
             Self::MatchArm => matches!(target, Self::MatchArm | Self::Node),
+            Self::TryExpression => {
+                matches!(target, Self::Expression | Self::Node | Self::TryExpression)
+            }
             Self::AwaitExpression => matches!(
                 target,
                 Self::AwaitExpression | Self::Expression | Self::Node

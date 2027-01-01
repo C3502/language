@@ -225,7 +225,10 @@ impl<'a, 'c> DisposalChecker<'a, 'c> {
                     self.statement(statement);
                 }
             }
-            Declaration::Enum(_) | Declaration::TypeBlock(_) | Declaration::Annotation(_) => {}
+            Declaration::Effect(_)
+            | Declaration::Enum(_)
+            | Declaration::TypeBlock(_)
+            | Declaration::Annotation(_) => {}
         }
     }
 
@@ -370,6 +373,18 @@ impl<'a, 'c> DisposalChecker<'a, 'c> {
                     if let tsp_syntax::ast::QuotePart::Interpolation(interpolation) = part {
                         self.expr(&interpolation.expr);
                     }
+                }
+            }
+            ExprKind::Try(try_expr) => {
+                self.block(&try_expr.body);
+                for catch in &try_expr.catches {
+                    if let Some(guard) = &catch.guard {
+                        self.expr(guard);
+                    }
+                    self.block(&catch.body);
+                }
+                if let Some(finally) = &try_expr.finally {
+                    self.block(finally);
                 }
             }
         }

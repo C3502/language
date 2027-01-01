@@ -303,6 +303,18 @@ impl<'a> UsageScanner<'a> {
                     }
                 }
             }
+            ExprKind::Try(try_expr) => {
+                self.scan_block(&try_expr.body, nested);
+                for catch in &try_expr.catches {
+                    if let Some(guard) = &catch.guard {
+                        self.scan_expr(guard, nested);
+                    }
+                    self.scan_block(&catch.body, nested);
+                }
+                if let Some(finally) = &try_expr.finally {
+                    self.scan_block(finally, nested);
+                }
+            }
         }
     }
 
@@ -436,7 +448,10 @@ impl<'a> UsageScanner<'a> {
                     self.scan_statement(statement, true);
                 }
             }
-            Declaration::Enum(_) | Declaration::TypeBlock(_) | Declaration::Annotation(_) => {}
+            Declaration::Enum(_)
+            | Declaration::TypeBlock(_)
+            | Declaration::Annotation(_)
+            | Declaration::Effect(_) => {}
         }
     }
 
@@ -966,7 +981,8 @@ fn collect_declaration<'a>(
                 collect_statement(analysis, module, statement, out);
             }
         }
-        Declaration::Enum(_)
+        Declaration::Effect(_)
+        | Declaration::Enum(_)
         | Declaration::TypeBlock(_)
         | Declaration::Annotation(_)
         | Declaration::Macro(_) => {}

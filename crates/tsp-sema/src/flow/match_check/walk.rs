@@ -105,9 +105,7 @@ pub(super) fn visit_statement(
         StmtKind::Try(try_stmt) => {
             visit_block(context, &try_stmt.body, diagnostics);
             for catch in &try_stmt.catches {
-                if let Some(pattern) = &catch.pattern {
-                    visit_pattern(context, pattern, diagnostics);
-                }
+                visit_catch_binding(context, catch, diagnostics);
                 if let Some(guard) = &catch.guard {
                     visit_expr(context, guard, diagnostics);
                 }
@@ -237,6 +235,40 @@ pub(super) fn visit_expr(context: &FlowContext<'_>, expr: &Expr, diagnostics: &m
                 }
             }
         }
+        ExprKind::Try(try_expr) => {
+            visit_block(context, &try_expr.body, diagnostics);
+            for catch in &try_expr.catches {
+                visit_catch_binding(context, catch, diagnostics);
+                if let Some(guard) = &catch.guard {
+                    visit_expr(context, guard, diagnostics);
+                }
+                visit_block(context, &catch.body, diagnostics);
+            }
+            if let Some(finally) = &try_expr.finally {
+                visit_block(context, finally, diagnostics);
+            }
+        }
+    }
+}
+
+fn visit_catch_binding(
+    context: &FlowContext<'_>,
+    catch: &tsp_syntax::ast::CatchClause,
+    diagnostics: &mut DiagnosticBag,
+) {
+    match &catch.binding {
+        Some(tsp_syntax::ast::CatchBinding::Pattern(pattern)) => {
+            visit_pattern(context, pattern, diagnostics);
+        }
+        Some(tsp_syntax::ast::CatchBinding::Effect(effect)) => {
+            for arg in &effect.effect_type.type_args {
+                visit_type(context, arg, diagnostics);
+            }
+            for arg in &effect.args {
+                visit_pattern(context, arg, diagnostics);
+            }
+        }
+        None => {}
     }
 }
 

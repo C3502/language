@@ -25,6 +25,7 @@ pub(super) fn declaration_is_exported(declaration: &Declaration) -> bool {
         Declaration::Class(class) => class.export != ExportModifier::None,
         Declaration::Function(function) => function.export != ExportModifier::None,
         Declaration::Interface(interface) => interface.is_export,
+        Declaration::Effect(effect) => effect.is_export,
         Declaration::Enum(enumeration) => enumeration.is_export,
         Declaration::TypeBlock(type_block) => type_block.is_export,
         Declaration::Namespace(namespace) => namespace.is_export,
@@ -42,6 +43,7 @@ pub(super) fn is_supporting_type_declaration(declaration: &Declaration) -> bool 
         declaration,
         Declaration::Class(_)
             | Declaration::Interface(_)
+            | Declaration::Effect(_)
             | Declaration::Enum(_)
             | Declaration::TypeBlock(_)
             | Declaration::Annotation(_)
@@ -53,6 +55,7 @@ pub(super) fn declaration_name(declaration: &Declaration) -> Option<&str> {
         Declaration::Class(class) => class.name.as_ref().map(|name| name.name.as_str()),
         Declaration::Function(function) => function.name.as_ref().map(|name| name.name.as_str()),
         Declaration::Interface(interface) => Some(interface.name.name.as_str()),
+        Declaration::Effect(effect) => Some(effect.name.name.as_str()),
         Declaration::Enum(enumeration) => Some(enumeration.name.name.as_str()),
         Declaration::TypeBlock(type_block) => Some(type_block.name.name.as_str()),
         Declaration::Namespace(namespace) => {

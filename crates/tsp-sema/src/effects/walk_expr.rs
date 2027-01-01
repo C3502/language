@@ -143,12 +143,82 @@ impl Analyzer<'_> {
                     }
                 }
             }
+            ExprKind::Try(try_expr) => {
+                self.walk_try_parts(
+                    &try_expr.body,
+                    &try_expr.catches,
+                    try_expr.finally.as_ref(),
+                    module,
+                    env,
+                    owner,
+                    closure,
+                    depth,
+                );
+            }
             ExprKind::Literal(_)
             | ExprKind::Ident(_)
             | ExprKind::This
             | ExprKind::Super
             | ExprKind::Import(_)
             | ExprKind::Quote(_) => {}
+        }
+    }
+
+    /// Walks a `try`/`catch`/`finally` group for `TryStatement` and
+    /// `TryExpression`.
+    ///
+    /// The `try` body is analyzed in the current owner. Handler bodies run
+    /// outside their own `try`: an operation performed inside a handler
+    /// propagates to the enclosing scope rather than to the handler itself.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn walk_try_parts(
+        &mut self,
+        body: &BlockStmt,
+        catches: &[tsp_syntax::ast::CatchClause],
+        finally: Option<&BlockStmt>,
+        module: crate::ModuleId,
+        env: &LexicalEnv,
+        owner: Option<&EffectNode>,
+        closure: bool,
+        depth: usize,
+    ) {
+        // Operations caught by an unguarded handler in this `try` group are
+        // eliminated from the `try` body's requirements. A guarded handler
+        // alone does not eliminate anything unless an unguarded fallback for
+        // the same operation exists in the same group.
+        let mut handled: std::collections::BTreeSet<crate::ty::CapabilityKey> =
+            std::collections::BTreeSet::new();
+        for catch in catches {
+            if let Some(tsp_syntax::ast::CatchBinding::Effect(effect)) = &catch.binding {
+                if catch.guard.is_none() {
+                    if let Some(info) = self.checked.effect_catches.get(&effect.span) {
+                        handled.insert(crate::ty::CapabilityKey::effect(
+                            info.effect_type,
+                            &info.operation,
+                        ));
+                    }
+                }
+            }
+        }
+        let pushed = !handled.is_empty();
+        if pushed {
+            self.handled_effects.push(handled);
+        }
+        self.walk_block(body, module, env, owner, closure, depth + 1);
+        if pushed {
+            self.handled_effects.pop();
+        }
+        // Handler bodies run outside their own `try`: an operation performed
+        // inside a handler propagates outward rather than recursively back
+        // into this handler.
+        for catch in catches {
+            if let Some(guard) = &catch.guard {
+                self.walk_expr(guard, module, env, owner, closure, depth);
+            }
+            self.walk_block(&catch.body, module, env, owner, closure, depth + 1);
+        }
+        if let Some(finally) = finally {
+            self.walk_block(finally, module, env, owner, closure, depth + 1);
         }
     }
 
@@ -343,6 +413,36 @@ impl Analyzer<'_> {
                 for capability in callable_injects_in(self.arena(), callee_ty, overload) {
                     self.add_requirement(
                         owner, capability, env, module, expr.id, expr.span, closure, true,
+                    );
+                }
+            }
+        }
+
+        // Invoking an operation on an `effect` handle requires that
+        // operation; an enclosing unguarded handler for it eliminates the
+        // requirement inside the `try` body. Operation members are registry
+        // callables rather than AST methods, so their ordinary call resolution
+        // is `CallableValue`; identify the receiver's nominal effect directly.
+        if let Some(owner) = owner {
+            if let ExprKind::Member {
+                object, property, ..
+            } = &callee.kind
+            {
+                let receiver_ty = self
+                    .checked
+                    .expr_types
+                    .get(&(module, object.id))
+                    .copied()
+                    .unwrap_or(TypeId::UNKNOWN);
+                let is_effect = matches!(
+                    self.arena().get(receiver_ty),
+                    crate::ty::Type::Nominal { symbol, .. }
+                        if self.world.registry.is_effect(*symbol)
+                );
+                if is_effect {
+                    let key = crate::ty::CapabilityKey::effect(receiver_ty, &property.name);
+                    self.add_requirement(
+                        owner, key, env, module, expr.id, expr.span, closure, true,
                     );
                 }
             }

@@ -69,6 +69,7 @@ impl Analyzer<'_> {
                     symbol.kind,
                     crate::symbol::SymbolKind::Class
                         | crate::symbol::SymbolKind::Interface
+                        | crate::symbol::SymbolKind::Effect
                         | crate::symbol::SymbolKind::Enum
                         | crate::symbol::SymbolKind::TypeAlias
                         | crate::symbol::SymbolKind::TypeBlock
@@ -116,11 +117,26 @@ impl Analyzer<'_> {
             .filter(|key| {
                 !declared.iter().any(|contract| {
                     contract.tag == key.tag
+                        // `@Inject(Eff)` on a declaration covers every
+                        // operation of the effect, while the implementation
+                        // body's requirements name individual operations.
+                        && (contract.operation == key.operation
+                            || (contract.operation.is_none()
+                                && key.operation.is_some()
+                                && self.is_effect_type(contract.ty)))
                         && self.types_match_modulo_links(contract.ty, key.ty, aliases, 0)
                 })
             })
             .cloned()
             .collect()
+    }
+
+    /// Whether `ty` is a nominal `effect` declaration.
+    fn is_effect_type(&self, ty: TypeId) -> bool {
+        matches!(
+            self.arena().get(ty),
+            Type::Nominal { symbol, .. } if self.world.registry.is_effect(*symbol)
+        )
     }
 
     pub(super) fn types_match_modulo_links(

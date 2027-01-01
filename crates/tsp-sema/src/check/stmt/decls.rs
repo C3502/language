@@ -79,6 +79,7 @@ impl<'a> TypeChecker<'a> {
                     self.check_statement(statement);
                 }
             }
+            Declaration::Effect(_) => {}
             Declaration::Enum(_)
             | Declaration::TypeBlock(_)
             | Declaration::Annotation(_)

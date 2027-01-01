@@ -89,6 +89,24 @@ pub(super) fn collect_call_nodes(
                 }
             }
         }
+        ExprKind::Try(try_expr) => {
+            for statement in &try_expr.body.statements {
+                collect_statement_call_nodes(statement, out);
+            }
+            for catch in &try_expr.catches {
+                if let Some(guard) = &catch.guard {
+                    collect_call_nodes(guard, false, out);
+                }
+                for statement in &catch.body.statements {
+                    collect_statement_call_nodes(statement, out);
+                }
+            }
+            if let Some(finally) = &try_expr.finally {
+                for statement in &finally.statements {
+                    collect_statement_call_nodes(statement, out);
+                }
+            }
+        }
         ExprKind::Literal(_)
         | ExprKind::Ident(_)
         | ExprKind::This
@@ -299,6 +317,18 @@ pub(super) fn collect_expr_symbols(
                 if let tsp_syntax::ast::TemplatePart::Interpolation(part) = part {
                     collect_expr_symbols(analysis, module, &part.expr, out);
                 }
+            }
+        }
+        ExprKind::Try(try_expr) => {
+            collect_block_symbols(analysis, module, &try_expr.body, out);
+            for catch in &try_expr.catches {
+                if let Some(guard) = &catch.guard {
+                    collect_expr_symbols(analysis, module, guard, out);
+                }
+                collect_block_symbols(analysis, module, &catch.body, out);
+            }
+            if let Some(finally) = &try_expr.finally {
+                collect_block_symbols(analysis, module, finally, out);
             }
         }
         ExprKind::Literal(_)
