@@ -1,4 +1,4 @@
-//! Rewrites callable signatures with inferred `@Inject(fn)` parameter indices.
+//! Rewrites callable signatures with inferred `@Forward` parameter indices.
 
 use crate::check::TypeCheckResult;
 use crate::ty::{CallableType, Type, TypeArena, TypeId, TypeWorld};
@@ -103,5 +103,8 @@ fn add_indices_to_callable_type(
     callable.inject_params.extend(indices.iter().copied());
     callable.inject_params.sort_unstable();
     callable.inject_params.dedup();
+    callable.throws_params.extend(indices.iter().copied());
+    callable.throws_params.sort_unstable();
+    callable.throws_params.dedup();
     arena.intern(Type::Callable(callable))
 }

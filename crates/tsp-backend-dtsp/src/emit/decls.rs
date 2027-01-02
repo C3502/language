@@ -192,28 +192,28 @@ impl Emitter<'_> {
     ) {
         self.emit_doc_comment(function.span.start, indent, out);
         self.emit_annotations(&function.annotations, indent, out);
-        if !has_inject_annotation(self.model, &function.annotations) {
-            if let Some(symbol) = function
-                .name
-                .as_ref()
-                .and_then(|name| self.model.analysis().span_refs.get(&name.span).copied())
-            {
-                let overload = node_id.and_then(|node_id| {
-                    self.model
-                        .analysis()
-                        .symbols
-                        .symbol(symbol)
-                        .overloads
-                        .iter()
-                        .position(|candidate| *candidate == node_id)
-                });
-                let indices = self
-                    .model
-                    .type_of_symbol(symbol)
-                    .map(|ty| self.model.callable_inject_param_indices(ty, overload))
-                    .unwrap_or_default();
-                let names = tsp_sema::SemanticModel::inject_param_names(&function.params, &indices);
-                self.emit_synthesized_inject_params(&names, indent, out);
+        let mut forward = Vec::new();
+        if let Some(symbol) = function
+            .name
+            .as_ref()
+            .and_then(|name| self.model.analysis().span_refs.get(&name.span).copied())
+        {
+            let overload = node_id.and_then(|node_id| {
+                self.model
+                    .analysis()
+                    .symbols
+                    .symbol(symbol)
+                    .overloads
+                    .iter()
+                    .position(|candidate| *candidate == node_id)
+            });
+            let indices = self
+                .model
+                .type_of_symbol(symbol)
+                .map(|ty| self.model.callable_forward_param_indices(ty, overload))
+                .unwrap_or_default();
+            forward = self.needed_forward_indices(&function.params, &indices);
+            if !has_inject_annotation(self.model, &function.annotations) {
                 let keys = self.model.effects().requirements_of(symbol).to_vec();
                 self.emit_synthesized_injects(&keys, indent, out);
             }
@@ -244,7 +244,7 @@ impl Emitter<'_> {
             out.push_str(&name.name);
         }
         out.push_str(&self.render_type_params(&function.type_params));
-        out.push_str(&self.render_params(&function.params));
+        out.push_str(&self.render_params_with_forward(&function.params, &forward));
         let inferred = self.inferred_return_type(function.return_type.as_ref(), function.span);
         out.push_str(&self.render_return_type(
             function.return_type.as_ref(),

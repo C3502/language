@@ -14,7 +14,7 @@ use crate::ty::{CapabilityKey, Type, TypeId};
 
 impl Analyzer<'_> {
     /// Records which parameter bindings are forwarded through this callable's
-    /// `@Inject(fn)` contract.
+    /// `@Forward` contract.
     pub(super) fn register_inject_param_symbols(
         &mut self,
         owner: &super::EffectNode,
@@ -38,7 +38,7 @@ impl Analyzer<'_> {
     }
 
     /// True when `expr` directly names a non-escaping callback parameter
-    /// forwarded by `owner`'s `@Inject(fn)` contract.
+    /// forwarded by `owner`'s `@Forward` contract.
     pub(super) fn is_owner_inject_param(
         &self,
         module: crate::ModuleId,
@@ -241,7 +241,7 @@ impl Analyzer<'_> {
         let Some(ty) = self.binding_type(symbol) else {
             return Vec::new();
         };
-        callable_injects_in(self.arena(), ty, overload)
+        callable_injects_in(self.arena(), &self.world.registry, ty, overload)
     }
 
     pub(super) fn declared_injects(&self, symbol: SymbolId) -> Vec<CapabilityKey> {
@@ -254,11 +254,11 @@ impl Analyzer<'_> {
         }) else {
             return Vec::new();
         };
-        callable_injects_in(self.arena(), ty, None)
+        callable_injects_in(self.arena(), &self.world.registry, ty, None)
     }
 
     pub(super) fn member_injects(&self, ty: TypeId) -> Vec<CapabilityKey> {
-        callable_injects_in(self.arena(), ty, None)
+        callable_injects_in(self.arena(), &self.world.registry, ty, None)
     }
 
     /// Callback parameter slots whose capabilities this call forwards to the
@@ -273,7 +273,14 @@ impl Analyzer<'_> {
         let mut params = match resolved {
             Some(ResolvedCall::Function { symbol, .. }) => self
                 .binding_type(*symbol)
-                .map(|ty| crate::effects::callable_inject_params_in(self.arena(), ty, overload))
+                .map(|ty| {
+                    crate::effects::callable_inject_params_in(
+                        self.arena(),
+                        &self.world.registry,
+                        ty,
+                        overload,
+                    )
+                })
                 .unwrap_or_default(),
             Some(ResolvedCall::Method { owner, name, .. }) => self
                 .world
@@ -281,7 +288,12 @@ impl Analyzer<'_> {
                 .member(*owner, name)
                 .and_then(|member| overload.and_then(|index| member.overloads.get(index)))
                 .map(|signature| {
-                    crate::effects::callable_inject_params_in(self.arena(), signature.ty, None)
+                    crate::effects::callable_inject_params_in(
+                        self.arena(),
+                        &self.world.registry,
+                        signature.ty,
+                        None,
+                    )
                 })
                 .unwrap_or_default(),
             Some(ResolvedCall::Constructor {
@@ -310,7 +322,12 @@ impl Analyzer<'_> {
                 params.dedup();
                 params
             }
-            _ => crate::effects::callable_inject_params_in(self.arena(), callee_ty, overload),
+            _ => crate::effects::callable_inject_params_in(
+                self.arena(),
+                &self.world.registry,
+                callee_ty,
+                overload,
+            ),
         };
         params.sort_unstable();
         params.dedup();
@@ -331,7 +348,13 @@ impl Analyzer<'_> {
         let param_ty = match resolved {
             Some(ResolvedCall::Function { symbol, .. }) => {
                 self.binding_type(*symbol).and_then(|ty| {
-                    selected_callable_param_type(self.arena(), ty, overload, param_index)
+                    selected_callable_param_type(
+                        self.arena(),
+                        &self.world.registry,
+                        ty,
+                        overload,
+                        param_index,
+                    )
                 })
             }
             Some(ResolvedCall::Method { owner, name, .. }) => self
@@ -340,7 +363,13 @@ impl Analyzer<'_> {
                 .member(*owner, name)
                 .and_then(|member| overload.and_then(|index| member.overloads.get(index)))
                 .and_then(|signature| {
-                    selected_callable_param_type(self.arena(), signature.ty, None, param_index)
+                    selected_callable_param_type(
+                        self.arena(),
+                        &self.world.registry,
+                        signature.ty,
+                        None,
+                        param_index,
+                    )
                 }),
             Some(ResolvedCall::Constructor {
                 class_symbol,
@@ -362,10 +391,16 @@ impl Analyzer<'_> {
                         .map(|param| param.ty)
                 })
             }
-            _ => selected_callable_param_type(self.arena(), callee_ty, overload, param_index),
+            _ => selected_callable_param_type(
+                self.arena(),
+                &self.world.registry,
+                callee_ty,
+                overload,
+                param_index,
+            ),
         };
         param_ty
-            .map(|ty| callable_injects_in(self.arena(), ty, None))
+            .map(|ty| callable_injects_in(self.arena(), &self.world.registry, ty, None))
             .unwrap_or_default()
     }
 
@@ -665,6 +700,7 @@ impl Analyzer<'_> {
 /// or callable union/intersection.
 fn selected_callable_param_type(
     arena: &crate::ty::TypeArena,
+    registry: &crate::ty::NominalRegistry,
     ty: TypeId,
     overload: Option<usize>,
     param_index: usize,
@@ -676,11 +712,20 @@ fn selected_callable_param_type(
                 .and_then(|index| signatures.get(index))
                 .or_else(|| signatures.first())
                 .copied()?;
-            selected_callable_param_type(arena, signature, None, param_index)
+            selected_callable_param_type(arena, registry, signature, None, param_index)
         }
-        Type::Union(items) | Type::Intersection(items) => items
-            .iter()
-            .find_map(|item| selected_callable_param_type(arena, *item, overload, param_index)),
+        Type::Union(items) | Type::Intersection(items) => items.iter().find_map(|item| {
+            selected_callable_param_type(arena, registry, *item, overload, param_index)
+        }),
+        Type::Nominal { symbol, args } => {
+            let signatures = registry.call_signatures(*symbol)?;
+            let signature = overload
+                .and_then(|index| signatures.get(index))
+                .or_else(|| signatures.first())?;
+            let param_ty = signature.params.get(param_index)?.ty;
+            let subst = super::nominal_subst(registry, *symbol, args);
+            Some(arena.substitute_lookup(param_ty, &subst))
+        }
         _ => None,
     }
 }

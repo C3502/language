@@ -326,7 +326,8 @@ function field(): void {{
   const box = Box()
   box.value = ui
 }}
-function capture(): () => void {{
+interface VoidThunk {{ (): void }}
+function capture(): VoidThunk {{
   @Inject const ui: AskConfirm
   return () => {{ ui.confirm("captured") }}
 }}
@@ -563,7 +564,8 @@ fn resume_cannot_escape_or_be_captured() {
     ] {
         let source = format!(
             r#"{CONFIRM}
-function consume(value: (Boolean) => Boolean): void {{}}
+interface BoolTransform {{ (value: Boolean): Boolean }}
+function consume(value: BoolTransform): void {{}}
 class Box {{ value: unknown = null }}
 function run(): Boolean {{
   let saved: unknown = null;
@@ -965,7 +967,9 @@ fn handler_reuse_subtracts_declared_effect_from_callback_requirements() {
 import { Inject } from "std";
 effect AskConfirm { confirm(prompt: String): Boolean }
 effect State<T> { get(): T; put(value: T): void }
-function withAutoConfirm<T>(fn: @Inject(AskConfirm) () => T): T {
+@Inject(AskConfirm)
+interface ConfirmThunk<T> { (): T }
+function withAutoConfirm<T>(fn: ConfirmThunk<T>): T {
   return try {
     fn()
   } catch (AskConfirm.confirm(_), ctx) {
@@ -1016,7 +1020,9 @@ import { Inject, Provide } from "std";
 interface Clock { now(): Int; }
 interface Logger { log(): String; }
 class C implements Clock { now(): Int { return 2; } }
-function withClock<T>(fn: @Inject(Clock) () => T): T {
+@Inject(Clock)
+interface ClockThunk<T> { (): T }
+function withClock<T>(fn: ClockThunk<T>): T {
   @Provide const clock: Clock = new C();
   return fn();
 }
@@ -1045,7 +1051,9 @@ import { Inject, Provide } from "std";
 interface Clock { now(): Int; }
 interface Logger { log(): String; }
 class C implements Clock { now(): Int { return 2; } }
-function withClock<T>(fn: @Inject(Clock) () => T): T {
+@Inject(Clock)
+interface ClockThunk<T> { (): T }
+function withClock<T>(fn: ClockThunk<T>): T {
   @Provide const clock: Clock = new C();
   return fn();
 }
@@ -1079,10 +1087,14 @@ import { Inject } from "std";
 interface Boxed<T> { readonly value: T }
 effect Base<T> { read(): T }
 effect Sub extends Base<Int> { only(): Int }
-function withWrong(fn: @Inject(Base<String>) () => Int): Int {
+@Inject(Base<String>)
+interface WrongThunk { (): Int }
+@Inject(Base<Int>)
+interface RightThunk { (): Int }
+function withWrong(fn: WrongThunk): Int {
   return fn()
 }
-function withRight(fn: @Inject(Base<Int>) () => Int): Int {
+function withRight(fn: RightThunk): Int {
   return fn()
 }
 function work(): Int {
@@ -1116,7 +1128,10 @@ function needs(): Boolean {{
   @Inject const ui: AskConfirm
   return ui.confirm("x")
 }}
-function escaping(): () => Boolean {{
+interface BoolThunk {{ (): Boolean }}
+@Inject(AskConfirm)
+interface ConfirmThunk<T> {{ (): T }}
+function escaping(): BoolThunk {{
   const f = try {{
     () => needs()
   }} catch (AskConfirm.confirm(prompt), ctx) {{
@@ -1124,7 +1139,7 @@ function escaping(): () => Boolean {{
   }}
   return f
 }}
-function withAuto<T>(fn: @Inject(AskConfirm) () => T): T {{
+function withAuto<T>(fn: ConfirmThunk<T>): T {{
   return fn()
 }}
 function inlineHandled(): Boolean {{
@@ -1154,7 +1169,7 @@ function inlineHandled(): Boolean {{
         "{:?}",
         requirement_names(&model, "escaping")
     );
-    // A closure passed to an `@Inject(fn)` callback inside the `try` is
+    // A closure passed to an `@Forward` callback inside the `try` is
     // still handled at that dynamic call site.
     assert!(
         requirement_names(&model, "inlineHandled").is_empty(),

@@ -3,20 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
-    "./async-and-promises": "./async-and-promises.tsp",
-    "./generators": "./generators.tsp",
-    "./using-disposal": "./using-disposal.tsp"
+    "./async-and-promises": "./src/async-and-promises.tsp",
+    "./generators": "./src/generators.tsp",
+    "./using-disposal": "./src/using-disposal.tsp"
   },
   "bin": {
-    "async-and-promises": "./async-and-promises.tsp",
-    "generators": "./generators.tsp",
-    "using-disposal": "./using-disposal.tsp"
+    "async-and-promises": "./src/async-and-promises.tsp",
+    "generators": "./src/generators.tsp",
+    "using-disposal": "./src/using-disposal.tsp"
   },
   "build": {
     "entry": [
-      "./async-and-promises.tsp",
-      "./generators.tsp",
-      "./using-disposal.tsp"
+      "./src/async-and-promises.tsp",
+      "./src/generators.tsp",
+      "./src/using-disposal.tsp"
     ],
     "outDir": "dist",
     "target": "js",

@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, Span};
 use tsp_syntax::ast::{
-    Annotation, AnnotationArg, BindingPattern, ClassMember, ExprKind, FunctionType,
-    InterfaceMember, LiteralKind, TypeKind, TypeNode, TypeQuery,
+    Annotation, AnnotationArg, BindingPattern, ClassMember, ExprKind, InterfaceMember, LiteralKind,
+    Parameter, TypeKind, TypeNode, TypeQuery,
 };
 
 use super::{DeclRef, TypeEnv, TypeLowerer};
@@ -254,14 +254,15 @@ impl<'a> TypeLowerer<'a> {
         if function.is_async && !function.is_generator {
             return_type = self.async_query_return(return_type);
         }
-        let (throws, throws_params) = self.throws_and_params_from_annotations(
+        let (throws, _) = self.throws_and_params_from_annotations(
             &function.annotations,
             &env,
             function.is_async,
             &params,
         );
-        let (injects, inject_params) =
+        let (injects, _) =
             self.injects_and_params_from_annotations(&function.annotations, &env, &params);
+        let forward = self.forward_params_from_params(&function.params, &params);
         self.world.arena.intern(Type::Callable(CallableType {
             is_constructor: false,
             is_async: function.is_async,
@@ -270,35 +271,8 @@ impl<'a> TypeLowerer<'a> {
             return_type,
             throws,
             injects,
-            throws_params,
-            inject_params,
-        }))
-    }
-
-    /// Lowers `(params) => ReturnType` function types, including prefix
-    /// `@Throws(...)` annotations.
-    pub(crate) fn lower_function_type(&mut self, function: &FunctionType, env: &TypeEnv) -> TypeId {
-        let mut child = env.clone();
-        if !function.type_params.is_empty() {
-            child.scope = self.type_scope_for_params(&function.type_params, env.scope);
-        }
-        let type_params = self.record_type_params(&function.type_params, &child);
-        let params = self.lower_params(&function.params, &child);
-        let return_type = self.lower(&function.return_type, &child);
-        let (throws, throws_params) =
-            self.throws_and_params_from_annotations(&function.annotations, &child, false, &params);
-        let (injects, inject_params) =
-            self.injects_and_params_from_annotations(&function.annotations, &child, &params);
-        self.world.arena.intern(Type::Callable(CallableType {
-            is_constructor: false,
-            is_async: false,
-            type_params,
-            params,
-            return_type,
-            throws,
-            injects,
-            throws_params,
-            inject_params,
+            throws_params: forward.clone(),
+            inject_params: forward,
         }))
     }
 
@@ -315,8 +289,9 @@ impl<'a> TypeLowerer<'a> {
             .0
     }
 
-    /// Resolves `@Inject(...)` annotation arguments, distinguishing capability
-    /// types from references to callable parameters of the enclosing callable.
+    /// Resolves `@Inject(...)` annotation arguments as capability/effect types
+    /// and an optional compile-time string tag. Callback parameters are never
+    /// referenced by name here; non-callable forwarding uses `@Forward`.
     pub(crate) fn injects_and_params_from_annotations(
         &mut self,
         annotations: &[Annotation],
@@ -350,24 +325,22 @@ impl<'a> TypeLowerer<'a> {
             let mut types: Vec<TypeId> = Vec::new();
             let mut tag: Option<String> = None;
             let mut invalid = false;
-            let mut saw_parameter_reference = false;
             for argument in arguments {
                 if let Some((name, span)) = annotation_param_name(argument) {
-                    if let Some(index) = params
+                    if params
                         .iter()
-                        .position(|param| !param.name.is_empty() && param.name == name)
+                        .any(|param| !param.name.is_empty() && param.name == name)
                     {
-                        saw_parameter_reference = true;
-                        if !self.param_type_is_callable(params[index].ty) {
+                        if let Some(ty) = self.probe_annotation_type(argument, env) {
+                            types.push(ty);
+                        } else {
                             self.error(
                                 "E4046",
                                 format!(
-                                    "`@Inject` argument `{name}` refers to parameter `{name}`, which is not callable"
+                                    "`@Inject` argument `{name}` names a parameter, not a capability type; annotate parameter `{name}` with `@Forward` instead"
                                 ),
                                 span,
                             );
-                        } else {
-                            param_refs.push(index);
                         }
                         continue;
                     }
@@ -393,14 +366,6 @@ impl<'a> TypeLowerer<'a> {
                 continue;
             }
             if let Some(tag) = tag {
-                if !param_refs.is_empty() {
-                    self.error(
-                        "E4042",
-                        "`@Inject(...)` may not mix callback parameter references with a string tag",
-                        annotation.span,
-                    );
-                    continue;
-                }
                 let tagged_effect = types.first().is_some_and(|ty| {
                     matches!(
                         self.world.arena.get(*ty),
@@ -425,10 +390,10 @@ impl<'a> TypeLowerer<'a> {
                         annotation.span,
                     ),
                 }
-            } else if types.is_empty() && param_refs.is_empty() && !saw_parameter_reference {
+            } else if types.is_empty() {
                 self.error(
                     "E4040",
-                    "`@Inject` requires at least one capability type or callback parameter argument",
+                    "`@Inject` requires at least one capability type argument",
                     annotation.span,
                 );
             } else {
@@ -519,6 +484,74 @@ impl<'a> TypeLowerer<'a> {
         None
     }
 
+    /// Lowers an annotation argument as a type for diagnostics that distinguish
+    /// a real type from an unresolved identifier matching a parameter name.
+    /// Speculative resolution must not leave behind an unrelated
+    /// "cannot find type" diagnostic when the identifier is a parameter.
+    fn probe_annotation_type(&mut self, argument: &AnnotationArg, env: &TypeEnv) -> Option<TypeId> {
+        let node = match argument {
+            AnnotationArg::Type(ty) => ty.clone(),
+            AnnotationArg::Expr(expr) | AnnotationArg::Spread(expr) => {
+                let reference = crate::types::expr_as_type_reference(expr)?;
+                TypeNode {
+                    id: expr.id,
+                    span: expr.span,
+                    kind: TypeKind::Reference(reference),
+                }
+            }
+        };
+        let mark = self.world.diagnostics.len();
+        let ty = self.lower(&node, env);
+        if ty == TypeId::ERROR {
+            self.world.diagnostics.truncate(mark);
+            None
+        } else {
+            Some(ty)
+        }
+    }
+
+    /// Lowers parameter-level `@Forward` annotations to callable parameter
+    /// indices. Forwarding applies to both unhandled errors and capabilities,
+    /// so callers populate `throws_params` and `inject_params` with the same
+    /// indices.
+    pub(crate) fn forward_params_from_params(
+        &mut self,
+        ast_params: &[Parameter],
+        lowered_params: &[CallableParam],
+    ) -> Vec<usize> {
+        let mut indices = Vec::new();
+        for (index, (ast, lowered)) in ast_params.iter().zip(lowered_params).enumerate() {
+            for annotation in &ast.annotations {
+                if !crate::is_std_macro_annotation(self.analysis, annotation, "Forward") {
+                    continue;
+                }
+                if annotation
+                    .arguments
+                    .as_deref()
+                    .is_some_and(|arguments| !arguments.is_empty())
+                {
+                    self.error(
+                        "E4045",
+                        "`@Forward` does not accept arguments",
+                        annotation.span,
+                    );
+                }
+                if !self.param_type_is_callable(lowered.ty) {
+                    self.error(
+                        "E4042",
+                        "`@Forward` is only valid on a callable parameter",
+                        annotation.span,
+                    );
+                } else {
+                    indices.push(index);
+                }
+            }
+        }
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+    }
+
     /// Resolves built-in `@Throws(E1, E2, ...)` annotations into the merged
     /// error type of a callable. Returns [`TypeId::NEVER`] when no `@Throws`
     /// annotation is present.
@@ -532,8 +565,8 @@ impl<'a> TypeLowerer<'a> {
             .0
     }
 
-    /// Resolves `@Throws(...)`, accepting both error types and callable
-    /// parameter references of the enclosing callable.
+    /// Resolves `@Throws(...)` error types. Callback parameters are never
+    /// referenced by name here; non-escaping forwarding uses `@Forward`.
     pub(crate) fn throws_and_params_from_annotations(
         &mut self,
         annotations: &[Annotation],
@@ -581,21 +614,37 @@ impl<'a> TypeLowerer<'a> {
                 .map(|error| self.world.arena.nominal(error, Vec::new()));
             for argument in arguments {
                 if let Some((name, span)) = annotation_param_name(argument) {
-                    if let Some(index) = params
+                    if params
                         .iter()
-                        .position(|param| !param.name.is_empty() && param.name == name)
+                        .any(|param| !param.name.is_empty() && param.name == name)
                     {
-                        if !self.param_type_is_callable(params[index].ty) {
+                        let Some(ty) = self.probe_annotation_type(argument, env) else {
                             self.error(
                                 "E4038",
                                 format!(
-                                    "`@Throws` argument `{name}` refers to parameter `{name}`, which is not callable"
+                                    "`@Throws` argument `{name}` names a parameter, not an error type; annotate parameter `{name}` with `@Forward` instead"
                                 ),
                                 span,
                             );
-                        } else {
-                            param_refs.push(index);
+                            continue;
+                        };
+                        if ty == TypeId::ERROR {
+                            continue;
                         }
+                        if let Some(error_ty) = error_ty {
+                            if !crate::ty::subtype::is_assignable(self.world, ty, error_ty) {
+                                let display = self.world.arena.display(ty, &self.analysis.symbols);
+                                self.error(
+                                    "E4037",
+                                    format!(
+                                        "`@Throws` argument `{display}` is not a subtype of `Error`"
+                                    ),
+                                    argument.span(),
+                                );
+                                continue;
+                            }
+                        }
+                        members.push(ty);
                         continue;
                     }
                 }
@@ -1181,7 +1230,7 @@ enum CapabilityArgument {
 
 /// Returns the bare identifier named by an annotation argument, when the
 /// argument can denote a callable parameter of the enclosing declaration.
-pub(crate) fn annotation_param_name(argument: &AnnotationArg) -> Option<(String, Span)> {
+fn annotation_param_name(argument: &AnnotationArg) -> Option<(String, Span)> {
     match argument {
         AnnotationArg::Expr(expr) => {
             let mut expr = expr;

@@ -325,7 +325,7 @@ impl Analyzer<'_> {
                 return self.effective_requirements(&node);
             }
         }
-        all_injects(self.arena(), member.ty)
+        all_injects(self.arena(), &self.world.registry, member.ty)
     }
 
     pub(super) fn overload_explicit_sets(&self, symbol: SymbolId) -> Vec<BTreeSet<CapabilityKey>> {

@@ -187,6 +187,8 @@ pub enum DeclKind<'a> {
     /// A binding introduced by a match or catch pattern.
     PatternBinding {
         is_mutable: bool,
+        is_catch_param: bool,
+        is_match_param: bool,
         ty: Option<&'a TypeNode>,
     },
     TypeParameter {

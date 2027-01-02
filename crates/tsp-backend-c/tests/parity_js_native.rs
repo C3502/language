@@ -6992,7 +6992,12 @@ function onlyLogger(): String {
   return l.log()
 }
 
-function invoke(fn: @Inject(Clock, Logger) () => String): String {
+@Inject(Clock, Logger)
+interface StringThunk {
+  (): String
+}
+
+function invoke(fn: StringThunk): String {
   @Provide const c: Clock = currentClock()
   return fn()
 }
@@ -7004,7 +7009,7 @@ function currentClock(): Clock {
 }
 
 function call(): String {
-  const wide: @Inject(Logger, Clock) () => String = onlyLogger
+  const wide: StringThunk = onlyLogger
   return invoke(wide)
 }
 
@@ -7147,7 +7152,7 @@ main()
 #[test]
 fn inject_throws_higher_order_retry_parity() {
     let source = r#"
-import { Inject, Provide, Throws, Error } from "std"
+import { Inject, Provide, Throws, Error, Forward } from "std"
 import { Console } from "std/process"
 
 interface Clock { now(): Int }
@@ -7166,9 +7171,11 @@ class ParseError extends Error {
 
 @Provide const clock: Clock = new TickingClock()
 
-@Throws(fn)
-@Inject(fn)
-function retry<T>(times: Int, fn: () => T): T {
+interface RetryThunk<T> {
+  (): T
+}
+
+function retry<T>(times: Int, @Forward fn: RetryThunk<T>): T {
   if (times <= 0) {
     return fn()
   }
@@ -8185,7 +8192,7 @@ fn effect_higher_order_inject_and_array_map_parity() {
     let stdout = parity_stdout(
         r##"
 import { Console } from "std/process"
-import { Inject } from "std"
+import { Inject, Forward } from "std"
 
 effect Ask { ask(id: Int): Int }
 
@@ -8194,8 +8201,11 @@ function ask(id: Int): Int {
   return a.ask(id)
 }
 
-@Inject(fn)
-function retry<T>(times: Int, fn: () => T): T {
+interface RetryThunk<T> {
+  (): T
+}
+
+function retry<T>(times: Int, @Forward fn: RetryThunk<T>): T {
   return fn()
 }
 
@@ -8610,7 +8620,12 @@ effect State<T> {
   put(value: T): void
 }
 
-function withAutoConfirm<T>(fn: @Inject(AskConfirm) () => T): T {
+@Inject(AskConfirm)
+interface ConfirmAction<T> {
+  (): T
+}
+
+function withAutoConfirm<T>(fn: ConfirmAction<T>): T {
   return try {
     fn()
   } catch (AskConfirm.confirm(_), ctx) {
@@ -8667,7 +8682,12 @@ class ConsoleLogger implements Logger {
   log(message: String): void { Console.info(message) }
 }
 
-function withClock<T>(fn: @Inject(Clock) () => T): T {
+@Inject(Clock)
+interface ClockThunk<T> {
+  (): T
+}
+
+function withClock<T>(fn: ClockThunk<T>): T {
   @Provide const clock: Clock = new FixedClock()
   return fn()
 }

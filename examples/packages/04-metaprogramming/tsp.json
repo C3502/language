@@ -3,17 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
-    "./compile-time-macros": "./compile-time-macros.tsp",
-    "./platform-compilation": "./platform-compilation.tsp"
+    "./compile-time-macros": "./src/compile-time-macros.tsp",
+    "./platform-compilation": "./src/platform-compilation.tsp"
   },
   "bin": {
-    "compile-time-macros": "./compile-time-macros.tsp",
-    "platform-compilation": "./platform-compilation.tsp"
+    "compile-time-macros": "./src/compile-time-macros.tsp",
+    "platform-compilation": "./src/platform-compilation.tsp"
   },
   "build": {
     "entry": [
-      "./compile-time-macros.tsp",
-      "./platform-compilation.tsp"
+      "./src/compile-time-macros.tsp",
+      "./src/platform-compilation.tsp"
     ],
     "outDir": "dist",
     "target": "js",

@@ -25,7 +25,7 @@ impl<'a> TypeChecker<'a> {
             )
         });
         if let Some((_, _, _, expected_throws)) = &expected_signature {
-            // `error` is the wildcard produced for `@Throws(fn)` callback
+            // `error` is the wildcard produced for `@Forward` callback
             // parameters; it must not narrow the closure's inferred set.
             if *expected_throws != TypeId::ERROR {
                 self.result
@@ -276,6 +276,22 @@ impl<'a> TypeChecker<'a> {
         self.restore_initialized(&saved_initialized);
         self.match_yields = saved_yields;
 
+        // Parameter-level `@Forward` on an arrow parameter is recorded on the
+        // closure's callable type so callers of the closure forward the
+        // argument's unhandled errors and capabilities.
+        let mut forward_indices = Vec::new();
+        for (index, (param, lowered)) in params.iter().zip(&callable_params).enumerate() {
+            if let ArrowParam::Full(ast_param) = param {
+                let forward = self.annotation_forward_params(
+                    std::slice::from_ref(ast_param.as_ref()),
+                    std::slice::from_ref(lowered),
+                );
+                if forward.contains(&0) {
+                    forward_indices.push(index);
+                }
+            }
+        }
+
         let callable = CallableType {
             is_constructor: false,
             is_async: arrow.is_async,
@@ -284,8 +300,8 @@ impl<'a> TypeChecker<'a> {
             return_type: declared_return,
             throws: TypeId::NEVER,
             injects: Vec::new(),
-            throws_params: Vec::new(),
-            inject_params: Vec::new(),
+            throws_params: forward_indices.clone(),
+            inject_params: forward_indices,
         };
         let ty = self.arena_mut().intern(Type::Callable(callable));
         self.result.closure_types.insert(arrow.span, ty);

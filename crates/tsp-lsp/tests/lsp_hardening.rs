@@ -641,9 +641,13 @@ fn rename_rejects_same_scope_collision_and_cross_file_rebinding() {
     let uri = "tsp://workspace/rename-collision.tsp";
     let source = "function old(): Int { return 1 }\nfunction existing(): Int { return 2 }\n";
     let diagnostics = open(&mut server, uri, source);
+    let blocking: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["severity"] != 4)
+        .collect();
     assert!(
-        diagnostics.is_empty(),
-        "macro fixture should analyze cleanly: {diagnostics:?}"
+        blocking.is_empty(),
+        "rename fixture should have no blocking diagnostics: {blocking:?}"
     );
     let response = request(
         &mut server,

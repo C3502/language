@@ -53,8 +53,12 @@ fn hello_has_no_diagnostics_and_precise_semantic_tokens() {
 
     // Only the non-host `@Platform` blocks are inactive and each is marked
     // with a `Hint` + `Unnecessary` diagnostic so editors dim them.
+    let inactive: Vec<&Value> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["code"] == "inactive-code")
+        .collect();
     assert_eq!(
-        diagnostics.len(),
+        inactive.len(),
         2,
         "expected exactly two inactive-code hints, got {diagnostics:?}"
     );
@@ -64,7 +68,7 @@ fn hello_has_no_diagnostics_and_precise_semantic_tokens() {
     let linux_end = line_of(&text, "return \"Linux\"") + 1;
     let windows_end = line_of(&text, "return \"Windows\"") + 1;
     let mut ranges: Vec<(u64, u64)> = Vec::new();
-    for diagnostic in &diagnostics {
+    for diagnostic in &inactive {
         assert_eq!(diagnostic["severity"], 4, "{diagnostic:?}");
         assert_eq!(diagnostic["code"], "inactive-code", "{diagnostic:?}");
         assert_eq!(diagnostic["source"], "tsp", "{diagnostic:?}");
@@ -892,7 +896,7 @@ function useLinuxOnly(): String {
 }
 
 @Platform(PlatformTarget.MacOS)
-function platformName(): String {
+export function platformName(): String {
   return \"macOS\"
 }
 ";
@@ -1039,7 +1043,15 @@ function platformName(): String {
 fn switching_target_moves_inactive_platform_hints() {
     let (mut server, uri, text) = server_with_hello();
     let initial = open(&mut server, &uri, &text);
-    assert_eq!(initial.len(), 2, "expected two inactive hints: {initial:?}");
+    let initial_inactive: Vec<&Value> = initial
+        .iter()
+        .filter(|diagnostic| diagnostic["code"] == "inactive-code")
+        .collect();
+    assert_eq!(
+        initial_inactive.len(),
+        2,
+        "expected two inactive hints: {initial:?}"
+    );
 
     let notifications = common::notify(
         &mut server,
@@ -1051,17 +1063,21 @@ fn switching_target_moves_inactive_platform_hints() {
         .find(|message| message.get("method") == Some(&json!("textDocument/publishDiagnostics")))
         .and_then(|message| message["params"]["diagnostics"].as_array().cloned())
         .expect("publishDiagnostics after target change");
+    let inactive: Vec<&Value> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["code"] == "inactive-code")
+        .collect();
     assert_eq!(
-        diagnostics.len(),
+        inactive.len(),
         2,
         "expected two inactive hints: {diagnostics:?}"
     );
-    for diagnostic in &diagnostics {
+    for diagnostic in &inactive {
         assert_eq!(diagnostic["code"], "inactive-code", "{diagnostic:?}");
         assert_eq!(diagnostic["severity"], 4, "{diagnostic:?}");
         assert_eq!(diagnostic["tags"], json!([1]), "{diagnostic:?}");
     }
-    let mut starts: Vec<u64> = diagnostics
+    let mut starts: Vec<u64> = inactive
         .iter()
         .map(|diagnostic| {
             diagnostic["range"]["start"]["line"]
@@ -1607,7 +1623,7 @@ fn catch_binding_definition_hover_references_and_rename() {
         assert_definition_position(&mut server, &uri, position.clone(), &catch_decl, label);
         let markdown = hover_markdown(&mut server, &uri, position, label);
         assert!(
-            markdown.contains("const error: Error"),
+            markdown.contains("(parameter) error: Error"),
             "unexpected {label} hover: {markdown}"
         );
     }
@@ -1716,9 +1732,13 @@ function choose(flag: Boolean): Boolean {\n\
     let uri = "tsp://workspace/pattern_bindings.tsp";
     let mut server = common::server_with_stdlib();
     let diagnostics = open(&mut server, uri, source);
+    let blocking: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["severity"] != 4)
+        .collect();
     assert!(
-        diagnostics.is_empty(),
-        "pattern fixture must be clean, got {diagnostics:?}"
+        blocking.is_empty(),
+        "pattern fixture must have no blocking diagnostics, got {blocking:?}"
     );
 
     // Typed pattern binding `(n: Int)`.

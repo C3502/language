@@ -149,13 +149,17 @@ function onlyLogger(): String {
   @Inject const l: Logger;
   return l.log();
 }
-function invoke(fn: @Inject(Clock, Logger) () => String): String {
+@Inject(Clock, Logger)
+interface StringTask {
+  (): String;
+}
+function invoke(fn: StringTask): String {
   @Provide const c: Clock = assertClock();
   return fn();
 }
 function assertClock(): Clock { @Inject const c: Clock; return c; }
 function call(): String {
-  const wide: @Inject(Logger) () => String = onlyLogger;
+  const wide: StringTask = onlyLogger;
   return invoke(wide);
 }
 Console.info(call());

@@ -37,7 +37,9 @@ class Implicit {
 }
 @Inject(Logger)
 export function run(): Int { @Inject const logger: Logger; return logger.log() }
-const callback: @Inject(Logger, Clock) () => Int = run
+@Inject(Logger, Clock)
+interface IntCallback { (): Int }
+const callback: IntCallback = run
 function create(): Worker { return new Worker() }
 function buildTarget(): Implicit { return new Implicit() }
 ";
@@ -100,8 +102,15 @@ function buildTarget(): Implicit { return new Implicit() }
 
     let callback = hover_text(&mut server, uri, source, "callback");
     assert!(
-        callback.contains("@Inject(Logger, Clock) () => Int"),
+        callback.contains("const callback: IntCallback"),
         "hover: {callback}"
+    );
+
+    let callback_interface = hover_text(&mut server, uri, source, "IntCallback {");
+    assert!(
+        callback_interface.contains("@Inject(Logger, Clock)")
+            && callback_interface.contains("interface IntCallback"),
+        "interface hover must show interface-level @Inject: {callback_interface}"
     );
 }
 
@@ -124,7 +133,9 @@ export async function saveEndpoint(rawPort: String): Promise<Int, ParseError | D
   @Inject(\"primary\") const database: Database;
   return 1;
 }
-const callback: @Inject(Clock) () => Int = run
+@Inject(Clock)
+interface ClockCallback { (): Int }
+const callback: ClockCallback = run
 ";
     let _ = open(&mut server, uri, source);
 
@@ -138,8 +149,15 @@ const callback: @Inject(Clock) () => Int = run
 
     let callback = hover_text(&mut server, uri, source, "callback");
     assert!(
-        callback.contains("@Inject(Clock) () => Int"),
+        callback.contains("const callback: ClockCallback"),
         "hover: {callback}"
+    );
+
+    let callback_interface = hover_text(&mut server, uri, source, "ClockCallback {");
+    assert!(
+        callback_interface.contains("@Inject(Clock)")
+            && callback_interface.contains("interface ClockCallback"),
+        "interface hover must show interface-level @Inject: {callback_interface}"
     );
 }
 
@@ -167,50 +185,54 @@ fn hover_shows_callback_effect_parameter_contracts() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/callback-effect-hover.tsp";
     let source = "\
-import { Throws, Inject, Error } from \"std\"
+import { Throws, Inject, Error, Forward } from \"std\"
 class ParseError extends Error {}
 interface Clock { now(): Int }
-@Throws(fn)
-function inferred(fn: () => Int): Int { return fn() }
-@Throws(fn, ParseError)
-@Inject(fn, Clock)
-function explicit(fn: () => Int): Int { return fn() }
+interface IntThunk { (): Int }
+function inferred(@Forward fn: IntThunk): Int { return fn() }
+@Throws(ParseError)
+@Inject(Clock)
+function explicit(@Forward fn: IntThunk): Int { return fn() }
 class Runner {
-  @Throws(work)
-  run(work: () => Int): Int { return work() }
-  later(work: () => Int): Int { return work() }
+  run(@Forward work: IntThunk): Int { return work() }
+  later(work: IntThunk): Int { return work() }
+}
+interface Service {
+  handle(@Forward handler: IntThunk): Int
 }
 ";
     let _ = open(&mut server, uri, source);
 
-    let inferred_hover = hover_text(&mut server, uri, source, "inferred(fn");
+    let inferred_hover = hover_text(&mut server, uri, source, "inferred(@Forward fn");
     assert!(
-        inferred_hover
-            .contains("@Throws(fn)\n@Inject(fn)\nfunction inferred(fn: () => Int): Int"),
-        "hover must show the explicit throws and inferred inject parameter contracts: {inferred_hover}"
+        inferred_hover.contains("function inferred(@Forward fn: IntThunk): Int"),
+        "hover must show @Forward inline on the parameter: {inferred_hover}"
     );
 
-    let explicit_hover = hover_text(&mut server, uri, source, "explicit(fn");
+    let explicit_hover = hover_text(&mut server, uri, source, "explicit(@Forward fn");
     assert!(
         explicit_hover.contains(
-            "@Throws(fn, ParseError)\n@Inject(fn)\n@Inject(Clock)\nfunction explicit(fn: () => Int): Int"
+            "@Throws(ParseError)\n@Inject(Clock)\nfunction explicit(@Forward fn: IntThunk): Int"
         ),
-        "hover must show callback and concrete inject contracts cleanly: {explicit_hover}"
+        "hover must show concrete contracts and inline @Forward cleanly: {explicit_hover}"
     );
 
-    let method_hover = hover_text(&mut server, uri, source, "run(work");
+    let method_hover = hover_text(&mut server, uri, source, "run(@Forward work");
     assert!(
-        method_hover.contains("@Throws(work)")
-            && method_hover.contains("@Inject(work)")
-            && method_hover.contains("Runner.run"),
-        "method hover must show both callback parameter contracts: {method_hover}"
+        method_hover.contains("Runner.run(@Forward work: IntThunk): Int"),
+        "method hover must show @Forward inline: {method_hover}"
     );
 
     let inferred_method_hover = hover_text(&mut server, uri, source, "later(work");
     assert!(
-        inferred_method_hover.contains("@Inject(work)")
-            && inferred_method_hover.contains("Runner.later"),
-        "method hover must synthesize the inferred callback inject contract: {inferred_method_hover}"
+        inferred_method_hover.contains("Runner.later(@Forward work: IntThunk): Int"),
+        "method hover must synthesize @Forward inline for inferred callbacks: {inferred_method_hover}"
+    );
+
+    let interface_method_hover = hover_text(&mut server, uri, source, "handle(@Forward handler");
+    assert!(
+        interface_method_hover.contains("Service.handle(@Forward handler: IntThunk): Int"),
+        "interface method hover must show @Forward inline: {interface_method_hover}"
     );
 }
 
@@ -219,47 +241,45 @@ fn hover_reports_each_overloads_own_inject_parameters() {
     let mut server = server_with_stdlib();
     let uri = "tsp://workspace/overload-inject-hover.tsp";
     let source = "\
-import { Inject } from \"std\"
+import { Forward } from \"std\"
+interface IntThunk { (): Int }
 class Runner {
-  @Inject(cb)
-  run(cb: () => Int): Int { return cb() }
+  run(@Forward cb: IntThunk): Int { return cb() }
   run(value: Int): Int { return value }
 }
 class Built {
-  @Inject(make)
-  constructor(make: () => Int) {}
+  constructor(@Forward make: IntThunk) {}
   constructor(value: Int) {}
 }
 ";
     let _ = open(&mut server, uri, source);
 
-    let first_method = hover_text(&mut server, uri, source, "run(cb");
+    let first_method = hover_text(&mut server, uri, source, "run(@Forward cb");
     assert!(
-        first_method.contains("@Inject(cb)")
-            && first_method.contains("Runner.run(cb: () => Int): Int"),
+        first_method.contains("Runner.run(@Forward cb: IntThunk): Int"),
         "first overload hover: {first_method}"
     );
 
     let second_method = hover_text(&mut server, uri, source, "run(value");
     assert!(
-        !second_method.contains("@Inject"),
-        "second overload must not inherit another overload's inject parameters: {second_method}"
+        !second_method.contains("@Forward"),
+        "second overload must not inherit another overload's forward parameters: {second_method}"
     );
     assert!(
         second_method.contains("Runner.run(value: Int): Int"),
         "second overload hover: {second_method}"
     );
 
-    let first_constructor = hover_text(&mut server, uri, source, "constructor(make");
+    let first_constructor = hover_text(&mut server, uri, source, "constructor(@Forward make");
     assert!(
-        first_constructor.contains("@Inject(make)"),
+        first_constructor.contains("Built.constructor(@Forward make: IntThunk)"),
         "first constructor overload hover: {first_constructor}"
     );
 
     let second_constructor = hover_text(&mut server, uri, source, "constructor(value");
     assert!(
-        !second_constructor.contains("@Inject"),
-        "second constructor overload must not inherit another overload's inject parameters: {second_constructor}"
+        !second_constructor.contains("@Forward"),
+        "second constructor overload must not inherit another overload's forward parameters: {second_constructor}"
     );
     assert!(
         second_constructor.contains("Built.constructor(value: Int)"),

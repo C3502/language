@@ -4,7 +4,7 @@
 //! type queries, `infer`, type-level `match`, and type computation blocks.
 
 use super::stmt::{ReturnStmt, TypeAliasStmt};
-use super::{Annotation, Ident, NodeId, Parameter, QualifiedName, TypeParameter};
+use super::{Ident, NodeId, QualifiedName};
 use tsp_diagnostics::Span;
 
 /// A type node with a stable identity and source span.
@@ -41,21 +41,8 @@ pub enum TypeKind {
         name: Ident,
         constraint: Option<Box<TypeNode>>,
     },
-    /// `{ Annotation } ( TypeParameters? ParameterList ) => ReturnType`.
-    Function(Box<FunctionType>),
     Match(TypeMatch),
     Paren(Box<TypeNode>),
-}
-
-/// A function type `(param: Type, ...) => ReturnType` with optional prefix
-/// annotations such as `@Throws(E)` or `@Inject(...)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FunctionType {
-    pub annotations: Vec<Annotation>,
-    pub type_params: Vec<TypeParameter>,
-    pub params: Vec<Parameter>,
-    pub return_type: Box<TypeNode>,
-    pub span: Span,
 }
 
 /// A named type reference with optional type arguments.

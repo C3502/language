@@ -308,13 +308,6 @@ pub(super) fn visit_type(
             }
         }
         TypeKind::Match(type_match) => visit_type_match(context, type_match, diagnostics),
-        TypeKind::Function(function) => {
-            for param in &function.type_params {
-                visit_type_param(context, param, diagnostics);
-            }
-            visit_params(context, &function.params, diagnostics);
-            visit_type(context, &function.return_type, diagnostics);
-        }
     }
 }
 

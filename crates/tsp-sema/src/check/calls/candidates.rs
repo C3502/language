@@ -224,21 +224,32 @@ impl<'a> TypeChecker<'a> {
             };
             let generics = self.lower_generics(&function.type_params, &env);
             let callable_params = callable_params_from_specs(&function.params, &params);
-            let (throws, throws_params) = self.annotation_throws_and_params(
+            let (throws, _) = self.annotation_throws_and_params(
                 &function.annotations,
                 &env,
                 function.is_async,
                 &callable_params,
             );
-            let (_, mut inject_params) =
+            let (_, _) =
                 self.annotation_injects_and_params(&function.annotations, &env, &callable_params);
+            let forward = self.annotation_forward_params(&function.params, &callable_params);
+            let mut throws_params = forward.clone();
+            let mut inject_params = forward;
             if let Some(previous) = self.world.value_types.get(&symbol).copied() {
-                let inferred = crate::effects::callable_inject_params_in(
+                let inferred_inject = crate::effects::callable_inject_params_in(
                     &self.world.arena,
+                    &self.world.registry,
                     previous,
                     Some(overload_index),
                 );
-                crate::ty::arena::merge_param_indices(&mut inject_params, inferred);
+                let inferred_throws = crate::effects::callable_throws_params_in(
+                    &self.world.arena,
+                    &self.world.registry,
+                    previous,
+                    Some(overload_index),
+                );
+                crate::ty::arena::merge_param_indices(&mut inject_params, inferred_inject);
+                crate::ty::arena::merge_param_indices(&mut throws_params, inferred_throws);
             }
             candidates.push(Candidate {
                 kind: CallKind::Function {
@@ -384,17 +395,20 @@ impl<'a> TypeChecker<'a> {
             }
             let generics = self.lower_generics(&declaration.type_params, &env);
             let callable_params = callable_params_from_specs(&declaration.params, &params);
-            let (throws, throws_params) = self.annotation_throws_and_params(
+            let (throws, _) = self.annotation_throws_and_params(
                 &declaration.annotations,
                 &env,
                 declaration.is_async,
                 &callable_params,
             );
-            let (_, mut inject_params) = self.annotation_injects_and_params(
+            let (_, _) = self.annotation_injects_and_params(
                 &declaration.annotations,
                 &env,
                 &callable_params,
             );
+            let forward = self.annotation_forward_params(&declaration.params, &callable_params);
+            let mut throws_params = forward.clone();
+            let mut inject_params = forward;
             if let Some(previous) = self
                 .world
                 .registry
@@ -402,9 +416,20 @@ impl<'a> TypeChecker<'a> {
                 .and_then(|member| member.overloads.get(overload_index))
                 .map(|signature| signature.ty)
             {
-                let inferred =
-                    crate::effects::callable_inject_params_in(&self.world.arena, previous, None);
-                crate::ty::arena::merge_param_indices(&mut inject_params, inferred);
+                let inferred_inject = crate::effects::callable_inject_params_in(
+                    &self.world.arena,
+                    &self.world.registry,
+                    previous,
+                    None,
+                );
+                let inferred_throws = crate::effects::callable_throws_params_in(
+                    &self.world.arena,
+                    &self.world.registry,
+                    previous,
+                    None,
+                );
+                crate::ty::arena::merge_param_indices(&mut inject_params, inferred_inject);
+                crate::ty::arena::merge_param_indices(&mut throws_params, inferred_throws);
             }
             let return_template = if declaration.is_generator || declaration.return_type.is_none() {
                 None

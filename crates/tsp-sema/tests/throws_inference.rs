@@ -21,7 +21,7 @@ fn has_code(model: &SemanticModel, code: &str) -> bool {
 fn omitted_throws_are_aggregated_through_call_graph() {
     let clean = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
@@ -34,7 +34,7 @@ try { outer(); } catch (e) {}
 
     let top = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
@@ -47,7 +47,7 @@ outer();
 
     let locked = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
@@ -59,7 +59,7 @@ function outer(): Int { return parse(); }
 
     let bounded = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class A extends Error {}
 class B extends Error {}
 @Throws(B)
@@ -158,7 +158,7 @@ function pure(): Int { return 1; }
 fn constructor_and_field_initializer_throws_are_inferred() {
     let clean = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class E extends Error {}
 @Throws(E)
 function fail(): Int { throw new E(); }
@@ -178,7 +178,7 @@ function useAll(): Int {
 
     let rejects = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class E extends Error {}
 @Throws(E)
 function fail(): Int { throw new E(); }
@@ -209,7 +209,7 @@ function rejectBody(): Int { new BodyThrow(); return 1; }
 fn async_closures_do_not_contribute_synchronous_throws() {
     let model = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class E extends Error {}
 function makeAsync(): Int {
   const task = async () => {
@@ -228,11 +228,10 @@ function pureCaller(): Int { return makeAsync(); }
 fn inferred_throws_flow_through_named_callable_parameters() {
     let model = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class E extends Error {}
 interface Mapper { (value: Int): Int }
-@Throws(mapper)
-function apply(mapper: Mapper): Int { return mapper(1); }
+function apply(@Forward mapper: Mapper): Int { return mapper(1); }
 function parse(value: Int): Int { throw new E(); }
 @Throws(never)
 function unsafe(): Int { return apply(parse); }
@@ -249,7 +248,7 @@ function unsafe(): Int { return apply(parse); }
 fn inferred_throws_substitute_generic_errors_and_generic_calls() {
     let clean = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ErrorBox<T> extends Error {}
 function parse(): Int { throw new ErrorBox<Int>(); }
 @Throws(ErrorBox<Int>)
@@ -265,7 +264,7 @@ function safeGeneric(): Int { return forward(1); }
 
     let wrong_error = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ErrorBox<T> extends Error {}
 function parse(): Int { throw new ErrorBox<Int>(); }
 @Throws(ErrorBox<String>)
@@ -276,7 +275,7 @@ function bad(): Int { return parse(); }
 
     let locked = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 @Throws(Error)
 function failGeneric<T>(value: T): T { throw new Error(); }
 function forward<T>(value: T): T { return failGeneric(value); }
@@ -373,7 +372,7 @@ export function run(value: String): Int { throw new B(); }
 fn derived_setter_must_not_exceed_inferred_base_setter_throws() {
     let accepted = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class A extends Error {}
 class B extends A {}
 class Base {
@@ -392,7 +391,7 @@ class Child extends Base {
 
     let rejected = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class A extends Error {}
 class B extends Error {}
 class Base {

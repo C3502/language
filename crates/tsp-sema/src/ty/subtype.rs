@@ -164,7 +164,7 @@ pub fn is_assignable(world: &TypeWorld, source: TypeId, target: TypeId) -> bool 
     Checker::new(world).assignable(source, target)
 }
 
-/// Assignability used at an explicit parameter-polymorphic `@Inject(fn)` slot.
+/// Assignability used at an explicit parameter-polymorphic `@Forward` slot.
 ///
 /// The callee forwards the actual callback's capabilities to its own caller,
 /// so the callback may require more capabilities than the parameter's declared

@@ -243,12 +243,15 @@ impl<'a> TypeChecker<'a> {
         for item in &loaded.ast.items {
             match item {
                 ModuleItem::Import(import) => {
+                    self.check_forward_placement(&import.annotations);
                     self.check_macro_annotations("ImportDeclaration", &import.annotations);
                 }
                 ModuleItem::Export(export) => {
+                    self.check_forward_placement(&export.annotations);
                     self.check_macro_annotations("ExportDeclaration", &export.annotations);
                 }
                 ModuleItem::ExportDefault(default) => {
+                    self.check_forward_placement(&default.annotations);
                     self.check_macro_annotations("ExportDefaultDeclaration", &default.annotations);
                     let ty = self.synth_expr(&default.expr);
                     self.record_binding(self.symbol_at(default.span), ty);

@@ -119,7 +119,7 @@ impl<'a> TypeChecker<'a> {
         let mut candidates = Vec::with_capacity(accessible.len());
         for (overload_index, declaration) in accessible {
             let mut candidate_generics = generics.clone();
-            let (params, throws, throws_params, mut inject_params) = match &declaration.params {
+            let (params, throws, mut throws_params, mut inject_params) = match &declaration.params {
                 ConstructorParams::Ast {
                     type_params,
                     params,
@@ -132,18 +132,19 @@ impl<'a> TypeChecker<'a> {
                     }
                     let specs = self.parameter_specs(params, &ctor_env, Some(instance));
                     let callable_params = callable_params_from_specs(params, &specs);
-                    let (throws, throws_params) = self.annotation_throws_and_params(
+                    let (throws, _) = self.annotation_throws_and_params(
                         &declaration.annotations,
                         &ctor_env,
                         false,
                         &callable_params,
                     );
-                    let (_, inject_params) = self.annotation_injects_and_params(
+                    let (_, _) = self.annotation_injects_and_params(
                         &declaration.annotations,
                         &ctor_env,
                         &callable_params,
                     );
-                    (specs, throws, throws_params, inject_params)
+                    let forward = self.annotation_forward_params(params, &callable_params);
+                    (specs, throws, forward.clone(), forward)
                 }
                 ConstructorParams::Lowered {
                     type_params,
@@ -180,6 +181,10 @@ impl<'a> TypeChecker<'a> {
                 }
             };
             if let Some(constructor) = info.constructors.get(overload_index) {
+                crate::ty::arena::merge_param_indices(
+                    &mut throws_params,
+                    constructor.throws_params.iter().copied(),
+                );
                 crate::ty::arena::merge_param_indices(
                     &mut inject_params,
                     constructor.inject_params.iter().copied(),

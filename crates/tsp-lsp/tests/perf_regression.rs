@@ -132,12 +132,18 @@ fn hello_showcase_lsp_latency() {
             diagnostic["severity"]
                 .as_u64()
                 .is_some_and(|severity| severity == 4)
-                && diagnostic["code"] == "inactive-code"
+                && matches!(
+                    diagnostic["code"].as_str(),
+                    Some("inactive-code" | "unused-import")
+                )
         }),
-        "expected only inactive-code hints for showcase.tsp: {diagnostics:?}"
+        "expected only inactive-code and unused-import hints for showcase.tsp: {diagnostics:?}"
     );
     assert_eq!(
-        diagnostics.len(),
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["code"] == "inactive-code")
+            .count(),
         2,
         "expected two inactive-code hints for showcase.tsp: {diagnostics:?}"
     );
@@ -255,12 +261,18 @@ fn hello_showcase_lsp_latency() {
             diagnostic["severity"]
                 .as_u64()
                 .is_some_and(|severity| severity == 4)
-                && diagnostic["code"] == "inactive-code"
+                && matches!(
+                    diagnostic["code"].as_str(),
+                    Some("inactive-code" | "unused-import")
+                )
         }),
-        "expected only inactive-code hints after change: {changed_diagnostics:?}"
+        "expected only inactive-code and unused-import hints after change: {changed_diagnostics:?}"
     );
     assert_eq!(
-        changed_diagnostics.len(),
+        changed_diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["code"] == "inactive-code")
+            .count(),
         2,
         "expected two inactive-code hints after change: {changed_diagnostics:?}"
     );
@@ -364,8 +376,10 @@ fn large_file_lsp_scaling() {
 
     let (diagnostics, did_open_ms) = timed("[large] didOpen", || open(&mut server, uri, &text));
     assert!(
-        diagnostics.is_empty(),
-        "large fixture diagnostics: {diagnostics:?}"
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic["severity"] == 4),
+        "large fixture produced blocking diagnostics: {diagnostics:?}"
     );
     assert_budget("[large] didOpen", did_open_ms, 2_000.0);
 
@@ -407,8 +421,10 @@ fn large_file_lsp_scaling() {
         did_change(&mut server, uri, 2, &changed_text)
     });
     assert!(
-        changed_diagnostics.is_empty(),
-        "changed large-file diagnostics: {changed_diagnostics:?}"
+        changed_diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic["severity"] == 4),
+        "changed large-file diagnostics blocking: {changed_diagnostics:?}"
     );
     assert_budget("[large] didChange", did_change_ms, 2_000.0);
 
@@ -457,7 +473,7 @@ fn run_multi_module_edit_case(module_count: usize, iterations: usize) -> f64 {
         .collect::<Vec<_>>()
         .join(" + ");
     source.push_str(&format!(
-        "function main(): Int {{\n  return {sum}\n}}\n\nconst marker: Int = 1\n"
+        "export function main(): Int {{\n  return {sum}\n}}\n\nexport const marker: Int = 1\n"
     ));
     let main_uri = format!("tsp://workspace/{dir}/main.tsp");
     let diagnostics = open(&mut server, &main_uri, &source);
@@ -466,8 +482,8 @@ fn run_multi_module_edit_case(module_count: usize, iterations: usize) -> f64 {
         "multi-module fixture diagnostics (count={module_count}): {diagnostics:?}"
     );
 
-    let marker_offset =
-        source.find("const marker: Int = 1").expect("marker") + "const marker: Int = ".len();
+    let marker_offset = source.find("export const marker: Int = 1").expect("marker")
+        + "export const marker: Int = ".len();
     let start = position_at(&source, marker_offset);
     let end = position_at(&source, marker_offset + 1);
     let mut total_ms = 0.0;

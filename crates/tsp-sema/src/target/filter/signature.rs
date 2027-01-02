@@ -132,60 +132,6 @@ pub(super) fn type_signature(ty: &TypeNode) -> String {
         },
         TypeKind::Match(type_match) => type_match_signature(type_match),
         TypeKind::Paren(inner) => type_signature(inner),
-        TypeKind::Function(function) => {
-            let mut text = String::new();
-            for annotation in &function.annotations {
-                text.push_str(&annotation_signature(annotation));
-                text.push(' ');
-            }
-            text.push_str(&type_parameters_signature(&function.type_params));
-            text.push('(');
-            let params: Vec<String> = function
-                .params
-                .iter()
-                .map(|parameter| match &parameter.ty {
-                    Some(ty) => type_signature(ty),
-                    None => "<untyped>".to_string(),
-                })
-                .collect();
-            text.push_str(&params.join(", "));
-            text.push_str(") => ");
-            text.push_str(&type_signature(&function.return_type));
-            text
-        }
-    }
-}
-
-pub(super) fn annotation_signature(annotation: &tsp_syntax::ast::Annotation) -> String {
-    let mut text = String::from("@");
-    text.push_str(&qualified_name_signature(&annotation.name));
-    if let Some(arguments) = &annotation.arguments {
-        let parts: Vec<String> = arguments
-            .iter()
-            .map(|argument| match argument {
-                tsp_syntax::ast::AnnotationArg::Type(ty) => type_signature(ty),
-                tsp_syntax::ast::AnnotationArg::Expr(expr) => annotation_expr_signature(expr),
-                tsp_syntax::ast::AnnotationArg::Spread(expr) => {
-                    format!("...{}", annotation_expr_signature(expr))
-                }
-            })
-            .collect();
-        text.push('(');
-        text.push_str(&parts.join(", "));
-        text.push(')');
-    }
-    text
-}
-
-fn annotation_expr_signature(expr: &tsp_syntax::ast::Expr) -> String {
-    use tsp_syntax::ast::ExprKind;
-    match &expr.kind {
-        ExprKind::Ident(ident) => ident.name.clone(),
-        ExprKind::Member {
-            object, property, ..
-        } => format!("{}.{}", annotation_expr_signature(object), property.name),
-        ExprKind::Literal(literal) => format!("{literal:?}"),
-        _ => "<expr>".to_string(),
     }
 }
 

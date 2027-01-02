@@ -141,8 +141,25 @@ pub fn type_params_text(params: &[TypeParameter], source: &str) -> String {
     format!("<{}>", parts.join(", "))
 }
 
+/// Whether a parameter's source annotations spell out `@Forward`.
+fn has_forward_annotation(param: &Parameter) -> bool {
+    param.annotations.iter().any(|annotation| {
+        annotation
+            .name
+            .parts
+            .last()
+            .is_some_and(|part| part.name == "Forward")
+    })
+}
+
 /// Formats one parameter, including `...` and `?` markers.
 pub fn param_text(param: &Parameter, source: &str) -> String {
+    param_text_with_forward(param, source, false)
+}
+
+/// Formats one parameter, prefixing `@Forward` when the parameter forwards
+/// its callback's errors/capabilities or authors the annotation explicitly.
+pub fn param_text_with_forward(param: &Parameter, source: &str, forward: bool) -> String {
     let name = match &param.pattern {
         tsp_syntax::ast::BindingPattern::Ident { name, .. } => name.name.clone(),
         tsp_syntax::ast::BindingPattern::Array { span, .. } => {
@@ -150,6 +167,9 @@ pub fn param_text(param: &Parameter, source: &str) -> String {
         }
     };
     let mut text = String::new();
+    if forward || has_forward_annotation(param) {
+        text.push_str("@Forward ");
+    }
     if param.is_rest {
         text.push_str("...");
     }
@@ -166,9 +186,16 @@ pub fn param_text(param: &Parameter, source: &str) -> String {
 
 /// Formats a parenthesized parameter list.
 pub fn params_text(params: &[Parameter], source: &str) -> String {
+    params_text_with_forward(params, source, &[])
+}
+
+/// Formats a parameter list, rendering forwarded parameters inline as
+/// `@Forward name: Type`.
+pub fn params_text_with_forward(params: &[Parameter], source: &str, forward: &[usize]) -> String {
     let parts: Vec<String> = params
         .iter()
-        .map(|param| param_text(param, source))
+        .enumerate()
+        .map(|(index, param)| param_text_with_forward(param, source, forward.contains(&index)))
         .collect();
     format!("({})", parts.join(", "))
 }

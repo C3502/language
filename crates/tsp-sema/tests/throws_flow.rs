@@ -45,7 +45,7 @@ fn throws_param_indices(model: &SemanticModel, name: &str) -> Vec<usize> {
 fn sync_throws_are_checked() {
     clean(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
@@ -59,7 +59,7 @@ function opt(): Int {
     );
     let missing = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
@@ -70,7 +70,7 @@ function unsafe(): Int { return parse(); }
     assert!(!codes(&missing, "E4031").is_empty(), "{}", render(&missing));
     let unannotated = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class E1 extends Error {}
 @Throws(never)
 function bad() { throw new E1(); }
@@ -95,7 +95,7 @@ throw new E1();
 fn async_constructor_and_hof() {
     clean(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 import { Promise } from "std/async";
 class ParseError extends Error {}
 @Throws(ParseError)
@@ -107,7 +107,7 @@ async function load(): Promise<Int[], ParseError> {
     );
     let leak = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 import { Promise } from "std/async";
 class ParseError extends Error {}
 @Throws(ParseError)
@@ -120,7 +120,7 @@ async function load(): Promise<Int[], never> {
     assert!(!codes(&leak, "E4011").is_empty(), "{}", render(&leak));
     clean(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 @Throws(ParseError)
 function parsePort(): Int { throw new ParseError(); }
@@ -131,7 +131,7 @@ function safe(): Int {
     );
     let ctor = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 @Throws(ParseError)
 function parsePort(): Int { throw new ParseError(); }
@@ -150,7 +150,7 @@ class D { value = parsePort(); @Throws(never) constructor() {} }
 fn function_types_override_and_dispose() {
     clean(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 interface A { m(): Int; }
 class Base { m(): Int { return 1; } }
@@ -162,7 +162,7 @@ class Child extends Base {
     );
     let bad = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 interface A { m(): Int; }
 class C implements A {
@@ -173,7 +173,7 @@ class C implements A {
     assert!(!codes(&bad, "E3014").is_empty(), "{}", render(&bad));
     let override_bad = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 class Base { m(): Int { return 1; } }
 class Child extends Base {
@@ -188,23 +188,29 @@ class Child extends Base {
     );
     clean(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
+interface IntTransform { (x: Int): Int }
+@Throws(ParseError)
+interface ThrowingIntTransform { (x: Int): Int }
 @Throws(ParseError)
 function thrower(x: Int): Int { throw new ParseError(); }
 function pure(x: Int): Int { return x; }
-let f: @Throws(ParseError) (x: Int) => Int = thrower;
-let g: @Throws(ParseError) (x: Int) => Int = pure;
+let f: ThrowingIntTransform = thrower;
+let g: ThrowingIntTransform = pure;
 "#,
     );
     let covariant_bad = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
+interface IntTransform { (x: Int): Int }
+@Throws(ParseError)
+interface ThrowingIntTransform { (x: Int): Int }
 @Throws(ParseError)
 function thrower(x: Int): Int { throw new ParseError(); }
-let f: @Throws(ParseError) (x: Int) => Int = thrower;
-let g: (x: Int) => Int = f;
+let f: ThrowingIntTransform = thrower;
+let g: IntTransform = f;
 "#,
     );
     assert!(
@@ -214,7 +220,7 @@ let g: (x: Int) => Int = f;
     );
     let using_bad = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 class R {
   @Throws(ParseError) dispose(): void {}
@@ -232,7 +238,7 @@ function use() {
     );
     clean(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 class R {
   @Throws(ParseError) dispose(): void {}
@@ -248,15 +254,15 @@ function use() {
 fn callback_throws_are_parameter_polymorphic() {
     let model = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 class TimeoutError extends Error {}
 @Throws(TimeoutError)
 function timeout(): Int { throw new TimeoutError(); }
-@Throws(fn)
-function call(fn: () => Int): Int { return fn(); }
-@Throws(fn, TimeoutError)
-function mixed(fn: () => Int): Int { return fn() + timeout(); }
+interface Thunk { (): Int }
+function call(@Forward fn: Thunk): Int { return fn(); }
+@Throws(TimeoutError)
+function mixed(@Forward fn: Thunk): Int { return fn() + timeout(); }
 function pureCall(): Int { return call((): Int => 1); }
 function caughtCall(): Int {
   try { return call(parse); } catch (e) { return 0; }
@@ -281,10 +287,10 @@ function parse(): Int { throw new ParseError(); }
 
     let missing = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
-@Throws(fn)
-function call(fn: () => Int): Int { return fn(); }
+interface Thunk { (): Int }
+function call(@Forward fn: Thunk): Int { return fn(); }
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
 @Throws(never)
@@ -302,13 +308,14 @@ function unsafe(): Int { return call(parse); }
 
     let mixed_missing = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 class TimeoutError extends Error {}
 @Throws(TimeoutError)
 function timeout(): Int { throw new TimeoutError(); }
-@Throws(fn, TimeoutError)
-function mixed(fn: () => Int): Int { return fn() + timeout(); }
+interface Thunk { (): Int }
+@Throws(TimeoutError)
+function mixed(@Forward fn: Thunk): Int { return fn() + timeout(); }
 @Throws(ParseError)
 function parse(): Int { throw new ParseError(); }
 @Throws(never)
@@ -332,7 +339,7 @@ function unsafeBoth(): Int { return mixed(parse); }
         messages
             .iter()
             .any(|message| message.contains("ParseError")),
-        "`@Throws(fn)` must add the supplied callback error:\n{}",
+        "forwarded callback error must still be required:\n{}",
         render(&mixed_missing)
     );
 }
@@ -341,11 +348,10 @@ function unsafeBoth(): Int { return mixed(parse); }
 fn named_callable_interface_forwards_throws_parameter() {
     let model = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 interface Mapper { (value: Int): Int }
-@Throws(mapper)
-function apply(mapper: Mapper): Int { return mapper(1); }
+function apply(@Forward mapper: Mapper): Int { return mapper(1); }
 @Throws(ParseError)
 function parse(value: Int): Int { throw new ParseError(); }
 function safe(): Int {
@@ -358,11 +364,10 @@ function safe(): Int {
 
     let unsafe_model = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 interface Mapper { (value: Int): Int }
-@Throws(mapper)
-function apply(mapper: Mapper): Int { return mapper(1); }
+function apply(@Forward mapper: Mapper): Int { return mapper(1); }
 @Throws(ParseError)
 function parse(value: Int): Int { throw new ParseError(); }
 @Throws(never)
@@ -389,11 +394,12 @@ function bad(x: Int): Int { return x; }
 "#,
     );
     assert!(
-        model
-            .diagnostics()
-            .iter()
-            .any(|d| d.code.as_deref() == Some("E4038")),
-        "non-callable `@Throws(x)` must report E4038:\n{}",
+        model.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("E4038")
+                && diagnostic.message.contains("`@Forward`")
+                && diagnostic.message.contains("`x`")
+        }),
+        "`@Throws(x)` must reject a parameter name and point at `@Forward`:\n{}",
         render(&model)
     );
     assert!(
@@ -411,7 +417,7 @@ function bad(x: Int): Int { return x; }
 fn lazy_iterator_does_not_forward_callback_throws() {
     let model = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
 @Throws(ParseError)
 function parse(value: Int): Int { throw new ParseError(); }
@@ -432,15 +438,16 @@ function lazy(values: Int[]): Int {
 fn function_type_and_constructor_forward_callback_throws() {
     let model = model_of(
         r#"
-import { Throws, Error } from "std";
+import { Throws, Error, Forward } from "std";
 class ParseError extends Error {}
-type Apply = @Throws(fn) (fn: () => Int) => Int;
-@Throws(fn)
-function apply(fn: () => Int): Int { return fn(); }
+interface Thunk { (): Int }
+interface Apply {
+  (@Forward fn: Thunk): Int
+}
+function apply(@Forward fn: Thunk): Int { return fn(); }
 class Runner {
   value: Int;
-  @Throws(fn)
-  constructor(fn: () => Int) {
+  constructor(@Forward fn: Thunk) {
     this.value = fn();
   }
 }
@@ -471,5 +478,107 @@ function unsafeConstructor(): Int {
             .all(|message| message.contains("ParseError")),
         "forwarded error must be ParseError:\n{}",
         render(&model)
+    );
+}
+
+#[test]
+fn generic_function_signature_interface_head_throws() {
+    let model = model_of(
+        r#"
+import { Throws, Error, Forward } from "std";
+class ParseError extends Error {}
+@Throws(ParseError)
+interface Try<T> { (): T }
+@Throws(ParseError)
+function parse(): Int { throw new ParseError(); }
+function safe(callback: Try<Int>): Int {
+  try { return callback(); } catch (e) { return 0; }
+}
+@Throws(never)
+function unsafe(callback: Try<Int>): Int { return callback(); }
+let value: Try<Int> = parse;
+"#,
+    );
+    let diagnostics: Vec<_> = model
+        .diagnostics()
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("E4031"))
+        .collect();
+    assert_eq!(diagnostics.len(), 1, "{}", render(&model));
+    assert!(
+        diagnostics[0].message.contains("ParseError"),
+        "generic interface head `@Throws` must reach callers: {}",
+        diagnostics[0].message
+    );
+}
+
+#[test]
+fn interface_head_and_call_signature_throws_annotations_merge() {
+    let model = model_of(
+        r#"
+import { Throws, Error, Forward } from "std";
+class ParseError extends Error {}
+class FormatError extends Error {}
+@Throws(ParseError)
+interface Task {
+  @Throws(FormatError)
+  (): Int
+}
+@Throws(never)
+function unsafe(task: Task): Int { return task(); }
+@Throws(ParseError, FormatError)
+function covered(task: Task): Int { return task(); }
+"#,
+    );
+    let diagnostics: Vec<_> = model
+        .diagnostics()
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("E4031"))
+        .collect();
+    assert_eq!(diagnostics.len(), 1, "{}", render(&model));
+    let message = &diagnostics[0].message;
+    assert!(
+        message.contains("ParseError"),
+        "interface-head `@Throws` must apply to annotated call signatures: {message}"
+    );
+    assert!(
+        message.contains("FormatError"),
+        "call-signature `@Throws` must be preserved: {message}"
+    );
+}
+
+#[test]
+fn arrow_function_forwards_throws_parameter() {
+    let model = model_of(
+        r#"
+import { Throws, Error, Forward } from "std";
+class ParseError extends Error {}
+interface Thunk { (): Int }
+const run = (@Forward fn: Thunk): Int => fn();
+@Throws(ParseError)
+function parse(): Int { throw new ParseError(); }
+function safe(): Int {
+  try { return run(parse); } catch (e) { return 0; }
+}
+@Throws(never)
+function unsafe(): Int { return run(parse); }
+"#,
+    );
+    assert_eq!(
+        throws_param_indices(&model, "run"),
+        vec![0],
+        "`@Forward` on an arrow parameter must be recorded on the closure type:\n{}",
+        render(&model)
+    );
+    let diagnostics: Vec<_> = model
+        .diagnostics()
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("E4031"))
+        .collect();
+    assert_eq!(diagnostics.len(), 1, "{}", render(&model));
+    assert!(
+        diagnostics[0].message.contains("ParseError"),
+        "`unsafe` must inherit `ParseError` from the arrow's forwarded parameter: {}",
+        diagnostics[0].message
     );
 }

@@ -24,6 +24,12 @@ pub(super) fn imports_throws(ast: &SourceFile) -> bool {
     imports_unaliased_std_name(ast, "Throws")
 }
 
+/// Whether the source module already imports the unaliased `Forward` macro from
+/// the standard library.
+pub(super) fn imports_forward(ast: &SourceFile) -> bool {
+    imports_unaliased_std_name(ast, "Forward")
+}
+
 fn imports_unaliased_std_name(ast: &SourceFile, name: &str) -> bool {
     ast.items.iter().any(|item| match item {
         ModuleItem::Import(import) => {

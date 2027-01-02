@@ -68,10 +68,14 @@ impl<'a> TypeChecker<'a> {
 
     pub(super) fn check_declaration(&mut self, declaration: &Declaration) {
         match declaration {
-            Declaration::Function(function) => self.check_function_declaration(function),
+            Declaration::Function(function) => {
+                self.check_forward_placement(&function.annotations);
+                self.check_function_declaration(function);
+            }
             Declaration::Class(class) => self.check_class_declaration(class),
             Declaration::Interface(interface) => self.check_interface_declaration(interface),
             Declaration::Namespace(namespace) => {
+                self.check_forward_placement(&namespace.annotations);
                 self.check_namespace(namespace, Self::check_statement);
             }
             Declaration::DeclareGlobal(global) => {
@@ -79,11 +83,19 @@ impl<'a> TypeChecker<'a> {
                     self.check_statement(statement);
                 }
             }
-            Declaration::Effect(_) => {}
-            Declaration::Enum(_)
-            | Declaration::TypeBlock(_)
-            | Declaration::Annotation(_)
-            | Declaration::Macro(_) => {}
+            Declaration::Effect(effect) => self.check_forward_placement(&effect.annotations),
+            Declaration::Enum(declaration) => {
+                self.check_forward_placement(&declaration.annotations)
+            }
+            Declaration::TypeBlock(declaration) => {
+                self.check_forward_placement(&declaration.annotations);
+            }
+            Declaration::Annotation(declaration) => {
+                self.check_forward_placement(&declaration.annotations);
+            }
+            Declaration::Macro(declaration) => {
+                self.check_forward_placement(&declaration.annotations)
+            }
         }
     }
 
@@ -105,9 +117,11 @@ impl<'a> TypeChecker<'a> {
             match item {
                 NamespaceItem::Statement(statement) => check(self, statement),
                 NamespaceItem::Import(import) => {
+                    self.check_forward_placement(&import.annotations);
                     self.check_macro_annotations("ImportDeclaration", &import.annotations);
                 }
                 NamespaceItem::Export(export) => {
+                    self.check_forward_placement(&export.annotations);
                     self.check_macro_annotations("ExportDeclaration", &export.annotations);
                 }
             }

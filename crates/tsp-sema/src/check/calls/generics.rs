@@ -16,7 +16,7 @@ use super::context::is_array_literal_expr;
 use super::{CallCompletion, Candidate, GenericSpec, ParamRef, ParamSpec};
 
 /// Rebuilds callable parameter metadata from checker parameter slots. The
-/// parameter names are needed while lowering `@Throws(fn)` / `@Inject(fn)`.
+/// parameter names are needed while lowering `@Forward` annotations.
 pub(super) fn callable_params_from_specs(
     params: &[Parameter],
     specs: &[ParamSpec],

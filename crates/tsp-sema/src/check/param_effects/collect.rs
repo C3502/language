@@ -1,4 +1,4 @@
-//! Collects body-bearing declarations that may infer `@Inject(fn)` metadata.
+//! Collects body-bearing declarations that may infer `@Forward` metadata.
 
 use std::collections::HashMap;
 
@@ -64,7 +64,6 @@ fn collect_declaration<'a>(
                         .unwrap_or(0);
                     out.push(DeclarationInfo {
                         module,
-                        annotations: &function.annotations,
                         params: &function.params,
                         body,
                         target: Target::Function {
@@ -88,17 +87,12 @@ fn collect_declaration<'a>(
             for member in &class.members {
                 match member {
                     ClassMember::Method {
-                        name,
-                        params,
-                        body,
-                        annotations,
-                        ..
+                        name, params, body, ..
                     } => {
                         let index = methods.entry(name.name.clone()).or_default();
                         if let Some(body) = body {
                             out.push(DeclarationInfo {
                                 module,
-                                annotations,
                                 params,
                                 body,
                                 target: Target::Method {
@@ -110,16 +104,10 @@ fn collect_declaration<'a>(
                         }
                         *index += 1;
                     }
-                    ClassMember::Constructor {
-                        params,
-                        body,
-                        annotations,
-                        ..
-                    } => {
+                    ClassMember::Constructor { params, body, .. } => {
                         if let Some(body) = body {
                             out.push(DeclarationInfo {
                                 module,
-                                annotations,
                                 params,
                                 body,
                                 target: Target::Constructor {
@@ -142,18 +130,13 @@ fn collect_declaration<'a>(
             let mut methods = HashMap::<String, usize>::new();
             for member in &interface.members {
                 if let InterfaceMember::Method {
-                    name,
-                    params,
-                    body,
-                    annotations,
-                    ..
+                    name, params, body, ..
                 } = member
                 {
                     let index = methods.entry(name.name.clone()).or_default();
                     if let Some(body) = body {
                         out.push(DeclarationInfo {
                             module,
-                            annotations,
                             params,
                             body,
                             target: Target::Method {

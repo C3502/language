@@ -315,7 +315,7 @@ fn watched_file_changes_refresh_disk_backed_diagnostics() {
     let main_source = "\
 import { helper } from \"./dep.tsp\"
 
-function main(): Int {
+export function main(): Int {
   return helper()
 }
 
@@ -372,7 +372,7 @@ fn watched_dependency_delete_and_recreate_refreshes_diagnostics() {
     let main_path = dir.join("main.tsp");
     let dep_source = "export function helper(): Int { return 1 }\n";
     let main_source =
-        "import { helper } from \"./dep.tsp\"\nfunction main(): Int { return helper() }\n";
+        "import { helper } from \"./dep.tsp\"\nexport function main(): Int { return helper() }\n";
     std::fs::write(&dep_path, dep_source).expect("write dep");
     std::fs::write(&main_path, main_source).expect("write main");
     let main_uri = path_to_uri(&main_path.to_string_lossy(), false);

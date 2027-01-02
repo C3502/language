@@ -89,14 +89,14 @@ pub(crate) fn entry_signature(
             } else {
                 None
             };
-            let inject_lines = model.callable_inject_annotation_lines(
-                &decl.params,
-                symbol.and_then(|symbol| model.type_of_symbol(symbol)),
-                None,
-                symbol
-                    .map(|symbol| model.effects().requirements_of(symbol))
-                    .unwrap_or(&[]),
-            );
+            let keys = symbol
+                .map(|symbol| model.effects().requirements_of(symbol))
+                .unwrap_or(&[]);
+            let inject_lines = model.callable_inject_annotation_lines(keys);
+            let forward_params = symbol
+                .and_then(|symbol| model.type_of_symbol(symbol))
+                .map(|ty| model.callable_forward_param_indices(ty, None))
+                .unwrap_or_default();
             let throws_lines = model.inferred_throws_annotation_lines(decl.span);
             Some(format::function_signature(
                 decl,
@@ -106,6 +106,7 @@ pub(crate) fn entry_signature(
                 inferred_return_text(model, decl.span, decl.is_async).as_deref(),
                 &inject_lines,
                 &throws_lines,
+                &forward_params,
             ))
         }
         DeclKind::Class(decl) => Some(format::class_signature(decl, source)),
@@ -168,15 +169,27 @@ pub(crate) fn entry_signature(
                 source,
             ))
         }
-        DeclKind::PatternBinding { is_mutable, ty } => {
+        DeclKind::PatternBinding {
+            is_mutable,
+            is_catch_param,
+            is_match_param: _,
+            ty,
+        } => {
             let ty_text = ty
                 .map(|ty| format::type_text(ty, source))
                 .or_else(|| symbol_type_text(model, symbol));
-            Some(format::pattern_binding_signature(
-                *is_mutable,
-                &entry.name,
-                ty_text.as_deref(),
-            ))
+            if *is_catch_param {
+                Some(match ty_text {
+                    Some(ty_text) => format!("(parameter) {}: {ty_text}", entry.name),
+                    None => format!("(parameter) {}", entry.name),
+                })
+            } else {
+                Some(format::pattern_binding_signature(
+                    *is_mutable,
+                    &entry.name,
+                    ty_text.as_deref(),
+                ))
+            }
         }
         DeclKind::TypeParameter {
             param,
@@ -208,8 +221,8 @@ pub(crate) fn entry_signature(
                 .name
                 .as_ref()
                 .and_then(|name| model.analysis().span_refs.get(&name.span).copied());
-            let inject_lines = match member {
-                ClassMember::Method { name, params, .. } => {
+            let (inject_lines, forward_params) = match member {
+                ClassMember::Method { name, .. } => {
                     // Resolve the overload selected by this declaration rather
                     // than the merged member type, which unions the inject
                     // parameters of every overload.
@@ -221,57 +234,59 @@ pub(crate) fn entry_signature(
                             Some(index) => member.overloads.get(index).map(|sig| sig.ty),
                             None => Some(member.ty),
                         });
-                    model.callable_inject_annotation_lines(
-                        params,
-                        ty,
-                        None,
-                        symbol
-                            .map(|symbol| model.effects().requirements_of(symbol))
-                            .unwrap_or(&[]),
-                    )
+                    let keys = symbol
+                        .map(|symbol| model.effects().requirements_of(symbol))
+                        .unwrap_or(&[]);
+                    let inject_lines = model.callable_inject_annotation_lines(keys);
+                    let forward = ty
+                        .map(|ty| model.callable_forward_param_indices(ty, None))
+                        .unwrap_or_default();
+                    (inject_lines, forward)
                 }
-                ClassMember::Getter { name, .. } => owner_symbol
-                    .map(|symbol| {
-                        model.inject_annotation_lines(model.effects().accessor_requirements_of(
-                            symbol,
-                            &name.name,
-                            AccessorKind::Getter,
-                        ))
-                    })
-                    .unwrap_or_default(),
-                ClassMember::Setter { name, .. } => owner_symbol
-                    .map(|symbol| {
-                        model.inject_annotation_lines(model.effects().accessor_requirements_of(
-                            symbol,
-                            &name.name,
-                            AccessorKind::Setter,
-                        ))
-                    })
-                    .unwrap_or_default(),
+                ClassMember::Getter { name, .. } => (
+                    owner_symbol
+                        .map(|symbol| {
+                            model.inject_annotation_lines(model.effects().accessor_requirements_of(
+                                symbol,
+                                &name.name,
+                                AccessorKind::Getter,
+                            ))
+                        })
+                        .unwrap_or_default(),
+                    Vec::new(),
+                ),
+                ClassMember::Setter { name, .. } => (
+                    owner_symbol
+                        .map(|symbol| {
+                            model.inject_annotation_lines(model.effects().accessor_requirements_of(
+                                symbol,
+                                &name.name,
+                                AccessorKind::Setter,
+                            ))
+                        })
+                        .unwrap_or_default(),
+                    Vec::new(),
+                ),
                 ClassMember::Constructor { params, .. } => {
                     let keys = owner_symbol
                         .map(|symbol| model.effects().class_requirements_of(symbol))
                         .unwrap_or(&[]);
-                    // Each constructor overload has its own inject parameter
+                    // Each constructor overload has its own forward parameter
                     // set; never union them across the constructor list.
                     let overload = constructor_overload_index(owner, member);
-                    let indices: Vec<usize> = owner_symbol
+                    let forward = owner_symbol
                         .and_then(|symbol| model.registry().class(symbol))
-                        .and_then(|info| {
-                            info.constructors
-                                .get(overload.unwrap_or(0))
-                                .map(|constructor| constructor.inject_params.clone())
+                        .and_then(|info| info.constructors.get(overload.unwrap_or(0)))
+                        .map(|constructor| {
+                            let mut forward = constructor.inject_params.clone();
+                            forward.extend(constructor.throws_params.iter().copied());
+                            forward
                         })
                         .unwrap_or_default();
-                    let mut lines = Vec::new();
-                    let names = tsp_sema::SemanticModel::inject_param_names(params, &indices);
-                    if !names.is_empty() {
-                        lines.push(format!("@Inject({})", names.join(", ")));
-                    }
-                    lines.extend(model.inject_annotation_lines(keys));
-                    lines
+                    let _ = params;
+                    (model.inject_annotation_lines(keys), forward)
                 }
-                _ => Vec::new(),
+                _ => (Vec::new(), Vec::new()),
             };
             let throws_lines = match member {
                 ClassMember::Method { span, .. }
@@ -292,6 +307,7 @@ pub(crate) fn entry_signature(
                     inferred_return: inferred_return_text_for_member(model, member).as_deref(),
                     inject_lines: &inject_lines,
                     throws_lines: &throws_lines,
+                    forward_params: &forward_params,
                 },
             )
         }
@@ -306,8 +322,8 @@ pub(crate) fn entry_signature(
                 _ => false,
             };
             let owner_symbol = model.analysis().span_refs.get(&owner.name.span).copied();
-            let inject_lines = match member {
-                InterfaceMember::Method { name, params, .. } => {
+            let (inject_lines, forward_params) = match member {
+                InterfaceMember::Method { name, .. } => {
                     let overload = interface_method_overload_index(owner, member);
                     let ty = owner_symbol
                         .and_then(|owner| model.registry().interface(owner))
@@ -316,34 +332,40 @@ pub(crate) fn entry_signature(
                             Some(index) => member.overloads.get(index).map(|sig| sig.ty),
                             None => Some(member.ty),
                         });
-                    model.callable_inject_annotation_lines(
-                        params,
-                        ty,
-                        None,
-                        symbol
-                            .map(|symbol| model.effects().requirements_of(symbol))
-                            .unwrap_or(&[]),
-                    )
+                    let keys = symbol
+                        .map(|symbol| model.effects().requirements_of(symbol))
+                        .unwrap_or(&[]);
+                    let inject_lines = model.callable_inject_annotation_lines(keys);
+                    let forward = ty
+                        .map(|ty| model.callable_forward_param_indices(ty, None))
+                        .unwrap_or_default();
+                    (inject_lines, forward)
                 }
-                InterfaceMember::Getter { name, .. } => owner_symbol
-                    .map(|symbol| {
-                        model.inject_annotation_lines(model.effects().accessor_requirements_of(
-                            symbol,
-                            &name.name,
-                            AccessorKind::Getter,
-                        ))
-                    })
-                    .unwrap_or_default(),
-                InterfaceMember::Setter { name, .. } => owner_symbol
-                    .map(|symbol| {
-                        model.inject_annotation_lines(model.effects().accessor_requirements_of(
-                            symbol,
-                            &name.name,
-                            AccessorKind::Setter,
-                        ))
-                    })
-                    .unwrap_or_default(),
-                _ => Vec::new(),
+                InterfaceMember::Getter { name, .. } => (
+                    owner_symbol
+                        .map(|symbol| {
+                            model.inject_annotation_lines(model.effects().accessor_requirements_of(
+                                symbol,
+                                &name.name,
+                                AccessorKind::Getter,
+                            ))
+                        })
+                        .unwrap_or_default(),
+                    Vec::new(),
+                ),
+                InterfaceMember::Setter { name, .. } => (
+                    owner_symbol
+                        .map(|symbol| {
+                            model.inject_annotation_lines(model.effects().accessor_requirements_of(
+                                symbol,
+                                &name.name,
+                                AccessorKind::Setter,
+                            ))
+                        })
+                        .unwrap_or_default(),
+                    Vec::new(),
+                ),
+                _ => (Vec::new(), Vec::new()),
             };
             let throws_lines = match member {
                 InterfaceMember::Method { span, .. }
@@ -360,6 +382,7 @@ pub(crate) fn entry_signature(
                 is_readonly,
                 &inject_lines,
                 &throws_lines,
+                &forward_params,
             )
         }
     }
@@ -392,7 +415,7 @@ pub(crate) fn completion_method_signature(
             ..
         } => {
             let inferred = inferred_return_text_for_member(model, member);
-            let inject_lines = symbol
+            let (inject_lines, forward_params) = symbol
                 .map(|symbol| {
                     let owner_symbol = model
                         .analysis()
@@ -409,11 +432,12 @@ pub(crate) fn completion_method_signature(
                         .and_then(|owner| model.registry().class(owner))
                         .and_then(|info| info.members.get(&name.name))
                         .map(|member| member.ty);
-                    model.callable_inject_annotation_lines(
-                        params,
-                        ty,
-                        None,
-                        model.effects().requirements_of(symbol),
+                    (
+                        model.callable_inject_annotation_lines(
+                            model.effects().requirements_of(symbol),
+                        ),
+                        ty.map(|ty| model.callable_forward_param_indices(ty, None))
+                            .unwrap_or_default(),
                     )
                 })
                 .unwrap_or_default();
@@ -427,6 +451,7 @@ pub(crate) fn completion_method_signature(
                 &inject_lines,
                 &throws_lines,
             );
+            let _ = params;
             Some(format::completion_method_signature(
                 &name.name,
                 type_params,
@@ -439,6 +464,7 @@ pub(crate) fn completion_method_signature(
                 is_static,
                 source,
                 &prefix,
+                &forward_params,
             ))
         }
         DeclKind::InterfaceMember {
@@ -455,18 +481,19 @@ pub(crate) fn completion_method_signature(
                 },
             ..
         } => {
-            let inject_lines = symbol
+            let (inject_lines, forward_params) = symbol
                 .map(|symbol| {
                     let owner_symbol = model.analysis().span_refs.get(&owner.name.span).copied();
                     let ty = owner_symbol
                         .and_then(|owner| model.registry().interface(owner))
                         .and_then(|info| info.members.get(&name.name))
                         .map(|member| member.ty);
-                    model.callable_inject_annotation_lines(
-                        params,
-                        ty,
-                        None,
-                        model.effects().requirements_of(symbol),
+                    (
+                        model.callable_inject_annotation_lines(
+                            model.effects().requirements_of(symbol),
+                        ),
+                        ty.map(|ty| model.callable_forward_param_indices(ty, None))
+                            .unwrap_or_default(),
                     )
                 })
                 .unwrap_or_default();
@@ -477,6 +504,7 @@ pub(crate) fn completion_method_signature(
                 &inject_lines,
                 &throws_lines,
             );
+            let _ = params;
             Some(format::completion_method_signature(
                 &name.name,
                 type_params,
@@ -489,6 +517,7 @@ pub(crate) fn completion_method_signature(
                 is_static,
                 source,
                 &prefix,
+                &forward_params,
             ))
         }
         _ => None,

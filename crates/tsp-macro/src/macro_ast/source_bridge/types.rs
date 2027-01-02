@@ -153,7 +153,6 @@ pub(super) fn type_syntax_node(
             } => readonly_type_node(inner, value.span, source, module),
             syntax::TypeKind::Match(_) => readonly_type_node(inner, value.span, source, module),
             syntax::TypeKind::Paren(_) => readonly_type_node(inner, value.span, source, module),
-            syntax::TypeKind::Function(_) => readonly_type_node(inner, value.span, source, module),
         },
         syntax::TypeKind::Array(element) => node_with_state(
             AstNodeKind::ArrayType,
@@ -240,9 +239,6 @@ pub(super) fn type_syntax_node(
             module,
         ),
         syntax::TypeKind::Match(match_type) => type_match_node(match_type, source, module),
-        syntax::TypeKind::Function(function) => {
-            type_syntax_node(&function.return_type, source, module)
-        }
         syntax::TypeKind::Paren(inner) => node_with_state(
             AstNodeKind::ParenthesizedType,
             NodeState::TypeNode(TypeNodeData::Parenthesized {

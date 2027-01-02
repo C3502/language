@@ -408,9 +408,20 @@ fn normalize_link_type(
                 .collect();
             let return_type =
                 normalize_link_type(arena, callable.return_type, subst, aliases, next);
+            let throws = normalize_link_type(arena, callable.throws, subst, aliases, next);
+            let injects = callable
+                .injects
+                .into_iter()
+                .map(|mut key| {
+                    key.ty = normalize_link_type(arena, key.ty, subst, aliases, next);
+                    key
+                })
+                .collect();
             arena.intern(Type::Callable(CallableType {
                 params,
                 return_type,
+                throws,
+                injects,
                 ..callable
             }))
         }
@@ -438,13 +449,142 @@ fn types_compatible(world: &TypeWorld, left: TypeId, right: TypeId) -> bool {
         return true;
     }
     is_equivalent(&world.arena, left, right)
+        // Function-signature interfaces and structural callables are two
+        // spellings of the same contract. `is_equivalent` only compares the
+        // arena node tags, so also accept mutual assignability when a
+        // declared nominal interface matches an inferred callable (or the
+        // reverse) at a link boundary.
+        || (is_callable_contract(world, left)
+            && is_callable_contract(world, right)
+            && is_assignable(world, left, right)
+            && is_assignable(world, right, left))
 }
 
-pub(super) fn types_assignable(world: &TypeWorld, source: TypeId, target: TypeId) -> bool {
+fn is_callable_contract(world: &TypeWorld, ty: TypeId) -> bool {
+    match world.arena.get(ty) {
+        Type::Callable(_) => true,
+        Type::OverloadSet(signatures) => {
+            !signatures.is_empty()
+                && signatures
+                    .iter()
+                    .all(|signature| matches!(world.arena.get(*signature), Type::Callable(_)))
+        }
+        Type::Nominal { symbol, .. } => world
+            .registry
+            .call_signatures(*symbol)
+            .is_some_and(|signatures| !signatures.is_empty()),
+        _ => false,
+    }
+}
+
+/// Assignability across an implementation-link boundary: declaration-side
+/// nominal symbols are first rewritten through `aliases` to their
+/// implementation-side counterparts. When the contract is a function-signature
+/// interface and the implementation value has a structural callable type (or
+/// the reverse), both sides are expanded to call sheets and compared
+/// structurally with the same aliases.
+pub(super) fn types_assignable_with_aliases(
+    world: &mut TypeWorld,
+    source: TypeId,
+    target: TypeId,
+    aliases: &HashMap<SymbolId, SymbolId>,
+) -> bool {
     if is_wildcard(world, source) || is_wildcard(world, target) {
         return true;
     }
-    is_assignable(world, source, target)
+    let empty = HashMap::new();
+    let source = normalize_link_type(&mut world.arena, source, &empty, aliases, 0);
+    let target = normalize_link_type(&mut world.arena, target, &empty, aliases, 0);
+    if is_assignable(world, source, target) {
+        return true;
+    }
+    let Some(source_sigs) = link_callable_signatures(world, source, &empty, aliases) else {
+        return false;
+    };
+    let Some(target_sigs) = link_callable_signatures(world, target, &empty, aliases) else {
+        return false;
+    };
+    !target_sigs.is_empty()
+        && !source_sigs.is_empty()
+        && target_sigs.iter().all(|target_sig| {
+            source_sigs.iter().any(|source_sig| {
+                callable_compatible(world, source_sig, target_sig, &empty, aliases)
+            })
+        })
+}
+
+/// Expands a link-boundary type into structurally comparable callable
+/// signatures. Function-signature interfaces (and their generic arguments)
+/// are flattened into normalized call sheets.
+fn link_callable_signatures(
+    world: &mut TypeWorld,
+    ty: TypeId,
+    subst: &HashMap<SymbolId, TypeId>,
+    aliases: &HashMap<SymbolId, SymbolId>,
+) -> Option<Vec<CallableType>> {
+    match world.arena.get(ty).clone() {
+        Type::Callable(callable) => Some(vec![normalize_callable(world, callable, subst, aliases)]),
+        Type::OverloadSet(signatures) => {
+            let mut callables = Vec::with_capacity(signatures.len());
+            for signature in signatures {
+                let Type::Callable(callable) = world.arena.get(signature).clone() else {
+                    return None;
+                };
+                callables.push(normalize_callable(world, callable, subst, aliases));
+            }
+            Some(callables)
+        }
+        Type::Nominal { symbol, args } => {
+            let signatures = world.registry.call_signatures(symbol)?.to_vec();
+            let mut frame = subst.clone();
+            if let Some(params) = world.registry.type_params(symbol) {
+                for (param, arg) in params.iter().zip(args) {
+                    frame.insert(param.symbol, arg);
+                }
+            }
+            Some(
+                signatures
+                    .into_iter()
+                    .map(|callable| normalize_callable(world, callable, &frame, aliases))
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn normalize_callable(
+    world: &mut TypeWorld,
+    callable: CallableType,
+    subst: &HashMap<SymbolId, TypeId>,
+    aliases: &HashMap<SymbolId, SymbolId>,
+) -> CallableType {
+    let params = callable
+        .params
+        .into_iter()
+        .map(|param| crate::ty::CallableParam {
+            ty: normalize_link_type(&mut world.arena, param.ty, subst, aliases, 0),
+            ..param
+        })
+        .collect();
+    let return_type =
+        normalize_link_type(&mut world.arena, callable.return_type, subst, aliases, 0);
+    let throws = normalize_link_type(&mut world.arena, callable.throws, subst, aliases, 0);
+    let injects = callable
+        .injects
+        .into_iter()
+        .map(|mut key| {
+            key.ty = normalize_link_type(&mut world.arena, key.ty, subst, aliases, 0);
+            key
+        })
+        .collect();
+    CallableType {
+        params,
+        return_type,
+        throws,
+        injects,
+        ..callable
+    }
 }
 
 pub(super) fn is_wildcard(world: &TypeWorld, ty: TypeId) -> bool {

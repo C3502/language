@@ -894,18 +894,6 @@ pub fn walk_type_node<'a, V: Visitor<'a>>(v: &mut V, node: &'a TypeNode) {
                 v.visit_type_node(ty);
             }
         }
-        TypeKind::Function(item) => {
-            for annotation in &item.annotations {
-                v.visit_decorator(annotation);
-            }
-            for param in &item.type_params {
-                walk_type_parameter(v, param);
-            }
-            for param in &item.params {
-                v.visit_param(param);
-            }
-            v.visit_type_node(&item.return_type);
-        }
         TypeKind::Match(item) => walk_type_match(v, item),
     }
 }

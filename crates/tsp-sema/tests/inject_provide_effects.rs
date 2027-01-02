@@ -66,7 +66,7 @@ fn provider_symbol_named(model: &SemanticModel, name: &str) -> Option<SymbolId> 
 }
 
 const PRELUDE: &str = r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 class L implements Logger { log(): Int { return 1; } }
@@ -120,7 +120,7 @@ main();
 fn tagged_providers_resolve_exact_tag() {
     let model = model_of(
         r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
 @Provide("primary") const primary: Logger = new L();
@@ -146,7 +146,7 @@ pick();
 fn exported_function_with_explicit_contract_is_clean() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
 @Inject(Logger)
@@ -167,7 +167,7 @@ export function run(): Int {
 fn mixing_multiple_types_and_a_tag_is_rejected() {
     let inject = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 @Inject(Logger, Clock, "tag")
@@ -179,7 +179,7 @@ run();
 
     let provide = model_of(
         r#"
-import { Provide } from "std";
+import { Forward, Provide } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 class L implements Logger, Clock { log(): Int { return 1; } now(): Int { return 2; } }
@@ -193,7 +193,7 @@ class L implements Logger, Clock { log(): Int { return 1; } now(): Int { return 
 fn inner_block_provider_shadows_outer_block() {
     let model = model_of(
         r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
 @Provide const outer: Logger = new L();
@@ -220,7 +220,7 @@ fn module_top_level_provider_does_not_leak_across_modules() {
         .with(
             "/project/log.tsp",
             r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 export interface Logger { log(): Int; }
 @Inject(Logger)
 export function needsLogger(): Int {
@@ -232,7 +232,7 @@ export function needsLogger(): Int {
         .with(
             "/project/provider.tsp",
             r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 import { Logger } from "./log";
 class L implements Logger { log(): Int { return 1; } }
 @Provide const logger: Logger = new L();
@@ -245,7 +245,7 @@ export function useLocal(): Int {
         .with(
             "/project/main.tsp",
             r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 import { Logger, needsLogger } from "./log";
 import { useLocal } from "./provider";
 class MainLogger implements Logger { log(): Int { return 0; } }
@@ -297,12 +297,13 @@ const value: Int = needsLogger();
 fn closure_captures_provider_at_definition_or_keeps_it_on_its_type() {
     let captured = model_of(
         r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 interface Logger { log(): Int; }
+interface IntThunk { (): Int }
 class L implements Logger { log(): Int { return 1; } }
 function run(): Int {
   @Provide const logger: Logger = new L();
-  const f: () => Int = () => {
+  const f: IntThunk = () => {
     @Inject const inner: Logger;
     return inner.log();
   };
@@ -334,10 +335,11 @@ run();
 
     let retained = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
+interface IntThunk { (): Int }
 class L implements Logger { log(): Int { return 1; } }
-function run(): () => Int {
+function run(): IntThunk {
   return () => {
     @Inject const logger: Logger;
     return logger.log();
@@ -361,7 +363,7 @@ run();
 fn array_map_callback_injects_propagate_to_the_call_site() {
     let model = model_of(
         r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
 function mapWithLogger(values: Int[]): Int[] {
@@ -397,7 +399,7 @@ main();
 fn override_may_require_fewer_capabilities_but_not_more() {
     let fewer = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
 interface Worker { @Inject(Logger) work(): Int; }
@@ -410,7 +412,7 @@ class SimpleWorker implements Worker {
 
     let more = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
 interface Worker { work(): Int; }
@@ -429,7 +431,7 @@ class GreedyWorker implements Worker {
 fn class_field_injection_merges_with_inherited_requirements() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 class L implements Logger { log(): Int { return 1; } }
@@ -469,7 +471,7 @@ class Derived extends Base {
 fn class_fields_and_initializers_apply_to_every_constructor() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 @Inject(Clock)
@@ -499,10 +501,55 @@ function seeded(): Service { return new Service(1); }
 }
 
 #[test]
+fn arrow_function_forwards_inject_parameter() {
+    let model = model_of(
+        r#"
+import { Forward, Inject, Provide } from "std";
+interface Clock { now(): Int; }
+interface IntThunk { (): Int }
+class C implements Clock { now(): Int { return 2; } }
+const run = (@Forward thunk: IntThunk): Int => thunk();
+function viaArrow(): Int {
+  return run((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+}
+function main(): Int {
+  @Provide const clock: Clock = new C();
+  return viaArrow();
+}
+main();
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    let run_ty = model
+        .type_of_symbol(entry_symbol(&model, "run"))
+        .expect("callable type");
+    assert_eq!(
+        model.callable_inject_param_indices(run_ty, None),
+        vec![0],
+        "`@Forward` on an arrow parameter must be recorded on the closure type:\n{}",
+        render(&model)
+    );
+    assert_eq!(
+        requirement_names(&model, entry_symbol(&model, "viaArrow")),
+        vec!["Clock".to_string()],
+        "`viaArrow` must acquire the callback's `Clock` requirement: {}",
+        render(&model)
+    );
+    assert!(
+        requirement_names(&model, entry_symbol(&model, "main")).is_empty(),
+        "the provider satisfies the forwarded requirement: {}",
+        render(&model)
+    );
+}
+
+#[test]
 fn explicit_constructor_contract_must_cover_fields_initializers_and_body() {
     let good = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 @Inject(Clock)
@@ -525,7 +572,7 @@ class Service {
 
     let missing_initializer = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 @Inject(Clock)
@@ -548,7 +595,7 @@ class Service {
 
     let missing_body = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 class Service {
@@ -571,7 +618,7 @@ class Service {
 fn overload_implementation_must_fit_every_overload_signature() {
     let bad = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
 @Inject(Logger)
@@ -586,7 +633,7 @@ function fetch(x: String): Int { return 0; }
 
     let good = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
 @Inject(Logger)
@@ -604,7 +651,7 @@ function fetch(x: String): Int {
 }
 
 const SCOPED_PRELUDE: &str = r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 import type { Promise } from "std/async";
 interface Logger { log(): Int; dispose(): void; }
 class L implements Logger {
@@ -617,7 +664,8 @@ class L implements Logger {
 fn provide_using_block_escape_scenarios_are_rejected() {
     let closure = model_of(&format!(
         r#"{SCOPED_PRELUDE}
-function leak(): () => Int {{
+interface IntThunk {{ (): Int }}
+function leak(): IntThunk {{
   @Provide using res: Logger = new L();
   return () => res.log();
 }}
@@ -682,7 +730,7 @@ fn declaration_contract_must_cover_implementation_requirements() {
         .with(
             "/project/index.d.tsp",
             r#"
-import { Implementation, Inject } from "std";
+import { Forward, Implementation, Inject } from "std";
 interface Logger { log(): Int; }
 @Inject(Logger)
 @Implementation("./impl.tsp")
@@ -692,7 +740,7 @@ export function save(): Int;
         .with(
             "/project/impl.tsp",
             r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 export function save(): Int {
   @Inject const logger: Logger;
@@ -707,7 +755,7 @@ export function save(): Int {
         .with(
             "/project/index.d.tsp",
             r#"
-import { Implementation } from "std";
+import { Forward, Implementation } from "std";
 interface Logger { log(): Int; }
 @Implementation("./impl.tsp")
 export function save(): Int;
@@ -716,7 +764,7 @@ export function save(): Int;
         .with(
             "/project/impl.tsp",
             r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 export function save(): Int {
   @Inject const logger: Logger;
@@ -734,7 +782,7 @@ fn declaration_class_contract_must_cover_implementation_requirements() {
         .with(
             "/project/index.d.tsp",
             r#"
-import { Implementation, Inject } from "std";
+import { Forward, Implementation, Inject } from "std";
 interface Logger { log(): Int; }
 @Implementation("./impl.tsp")
 export class Service {
@@ -746,7 +794,7 @@ export class Service {
         .with(
             "/project/impl.tsp",
             r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 export class Service {
   @Inject readonly logger: Logger;
@@ -761,7 +809,7 @@ export class Service {
         .with(
             "/project/index.d.tsp",
             r#"
-import { Implementation, Inject } from "std";
+import { Forward, Implementation, Inject } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 @Implementation("./impl.tsp")
@@ -774,7 +822,7 @@ export class Service {
         .with(
             "/project/impl.tsp",
             r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 export class Service {
@@ -796,7 +844,7 @@ fn declaration_constructor_contract_must_cover_implementation_construction() {
         .with(
             "/project/index.d.tsp",
             r#"
-import { Implementation, Inject } from "std";
+import { Forward, Implementation, Inject } from "std";
 interface Clock { now(): Int; }
 @Implementation("./impl.tsp")
 export class Service {
@@ -808,7 +856,7 @@ export class Service {
         .with(
             "/project/impl.tsp",
             r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Clock { now(): Int; }
 @Inject(Clock)
 function readClock(): Int {
@@ -827,7 +875,7 @@ export class Service {
         .with(
             "/project/index.d.tsp",
             r#"
-import { Implementation } from "std";
+import { Forward, Implementation } from "std";
 interface Clock { now(): Int; }
 @Implementation("./impl.tsp")
 export class Service {
@@ -838,7 +886,7 @@ export class Service {
         .with(
             "/project/impl.tsp",
             r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Clock { now(): Int; }
 @Inject(Clock)
 function readClock(): Int {
@@ -858,7 +906,7 @@ export class Service {
 fn array_reduce_right_callback_injects_propagate_for_array_and_readonly_array() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 import type { ReadonlyArray } from "std/collections";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
@@ -891,12 +939,14 @@ function foldReadonly(values: ReadonlyArray<Int>): Int {
 fn bodyless_custom_hof_does_not_propagate_callback_injects() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
+interface IntCallback { (value: Int): Int }
+interface ReduceCallback { (acc: Int, value: Int): Int }
 interface Custom {
-  map(callback: (value: Int) => Int): Int;
-  reduce(callback: (acc: Int, value: Int) => Int): Int;
+  map(callback: IntCallback): Int;
+  reduce(callback: ReduceCallback): Int;
 }
 function drive(custom: Custom): Int {
   return custom.map((value: Int): Int => {
@@ -927,7 +977,7 @@ function fold(custom: Custom): Int {
 fn accessor_body_injects_propagate_to_reads_and_writes() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Logger { log(): Int; }
 interface Clock { now(): Int; }
 class L implements Logger { log(): Int { return 1; } }
@@ -972,7 +1022,7 @@ function bump(r: Reader): void { r.time += 1; }
 fn declared_accessor_contracts_propagate_from_interfaces_and_classes() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Clock { now(): Int; }
 interface TimeSource {
   @Inject(Clock) get time(): Int;
@@ -1002,7 +1052,7 @@ function writeClass(source: DeclarationOnly, value: Int): void { source.time = v
 fn instance_field_initializer_capabilities_aggregate_into_the_class() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Clock { now(): Int; }
 class C implements Clock { now(): Int { return 1; } }
 @Inject(Clock)
@@ -1041,7 +1091,7 @@ function build(): Reader {
 fn static_field_initializer_requirements_are_checked_at_module_scope() {
     let bad = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Clock { now(): Int; }
 class C implements Clock { now(): Int { return 1; } }
 @Inject(Clock)
@@ -1165,23 +1215,20 @@ ok(true);
 fn explicit_inject_param_forwards_direct_and_forwarded_requirements() {
     let model = model_of(
         r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 interface Clock { now(): Int; }
+interface IntThunk { (): Int }
 class C implements Clock { now(): Int { return 2; } }
-@Inject(fn)
-function call(fn: () => Int): Int {
+function call(@Forward fn: IntThunk): Int {
   return fn();
 }
-@Inject(g)
-function inner(g: () => Int): Int {
+function inner(@Forward g: IntThunk): Int {
   return g();
 }
-@Inject(fn)
-function forward(fn: () => Int): Int {
+function forward(@Forward fn: IntThunk): Int {
   return inner(fn);
 }
-@Inject(fn)
-function viaMatch(flag: Boolean, fn: () => Int): Int {
+function viaMatch(flag: Boolean, @Forward fn: IntThunk): Int {
   return match (flag) {
     true => fn(),
     false => 0
@@ -1241,11 +1288,12 @@ main();
 fn explicit_inject_param_mixes_with_concrete_capability() {
     let model = model_of(
         r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 interface Clock { now(): Int; }
+interface IntThunk { (): Int }
 class C implements Clock { now(): Int { return 2; } }
-@Inject(fn, Clock)
-function both(fn: () => Int): Int {
+@Inject(Clock)
+function both(@Forward fn: IntThunk): Int {
   @Inject const clock: Clock;
   return fn() + clock.now();
 }
@@ -1285,20 +1333,21 @@ main();
 fn tsp_bodies_infer_inject_params_for_non_escaping_callbacks() {
     let model = model_of(
         r#"
-import { Inject, Provide, Throws } from "std";
+import { Forward, Inject, Provide, Throws } from "std";
 interface Clock { now(): Int; }
+interface IntThunk { (): Int }
+interface RetryThunk<T> { (): T }
 class C implements Clock { now(): Int { return 2; } }
-function withClock(fn: () => Int): Int {
+function withClock(fn: IntThunk): Int {
   return fn();
 }
-function forward(fn: () => Int): Int {
+function forward(fn: IntThunk): Int {
   return withClock(fn);
 }
 class Runner {
-  run(fn: () => Int): Int { return fn(); }
+  run(fn: IntThunk): Int { return fn(); }
 }
-@Throws(fn)
-function retry<T>(times: Int, fn: () => T): T {
+function retry<T>(times: Int, @Forward fn: RetryThunk<T>): T {
   return fn();
 }
 function useAll(runner: Runner): Int {
@@ -1334,7 +1383,12 @@ main();
         assert_eq!(
             model.callable_inject_param_indices(ty, None),
             vec![0],
-            "`{name}` infers `@Inject(fn)` from its body"
+            "`{name}` infers forwarding for capabilities from its body"
+        );
+        assert_eq!(
+            model.callable_throws_param_indices(ty, None),
+            vec![0],
+            "`{name}` infers forwarding for errors from its body"
         );
         assert!(
             requirement_names(&model, symbol).is_empty(),
@@ -1351,13 +1405,19 @@ main();
         .map(|signature| signature.ty)
         .expect("Runner.run signature");
     assert_eq!(model.callable_inject_param_indices(run_ty, None), vec![0]);
+    assert_eq!(model.callable_throws_param_indices(run_ty, None), vec![0]);
     let retry_ty = model
         .type_of_symbol(entry_symbol(&model, "retry"))
         .expect("retry callable");
     assert_eq!(
         model.callable_inject_param_indices(retry_ty, None),
         vec![1],
-        "`retry` infers `@Inject(fn)` for its second parameter"
+        "`retry` infers `@Forward` for its second parameter"
+    );
+    assert_eq!(
+        model.callable_throws_param_indices(retry_ty, None),
+        vec![1],
+        "inferred forwarding records the same index for throws"
     );
     assert_eq!(
         requirement_names(&model, entry_symbol(&model, "useAll")),
@@ -1372,16 +1432,17 @@ main();
 fn function_type_and_constructor_forward_callback_injects() {
     let model = model_of(
         r#"
-import { Inject, Provide } from "std";
+import { Forward, Inject, Provide } from "std";
 interface Clock { now(): Int; }
+interface IntThunk { (): Int }
 class C implements Clock { now(): Int { return 2; } }
-type Apply = @Inject(fn) (fn: () => Int) => Int;
-@Inject(fn)
-function apply(fn: () => Int): Int { return fn(); }
+interface Apply {
+  (@Forward fn: IntThunk): Int
+}
+function apply(@Forward fn: IntThunk): Int { return fn(); }
 class Runner {
   value: Int;
-  @Inject(fn)
-  constructor(fn: () => Int) {
+  constructor(@Forward fn: IntThunk) {
     this.value = fn();
   }
 }
@@ -1426,15 +1487,16 @@ main();
 fn escaping_callback_is_never_inferred_and_explicit_escapes_are_rejected() {
     let inferred = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
+interface IntThunk { (): Int }
 class Box {
-  slot: (() => Int) = () => 1;
+  slot: IntThunk = () => 1;
 }
-function escapeReturn(fn: () => Int): () => Int { return fn; }
-function escapeClosure(fn: () => Int): () => Int { return () => fn(); }
-function escapeField(box: Box, fn: () => Int): void { box.slot = fn; }
-function escapeIndex(arr: (() => Int)[], fn: () => Int): void { arr[0] = fn; }
-function escapePush(arr: (() => Int)[], fn: () => Int): void { arr.push(fn); }
+function escapeReturn(fn: IntThunk): IntThunk { return fn; }
+function escapeClosure(fn: IntThunk): IntThunk { return () => fn(); }
+function escapeField(box: Box, fn: IntThunk): void { box.slot = fn; }
+function escapeIndex(arr: IntThunk[], fn: IntThunk): void { arr[0] = fn; }
+function escapePush(arr: IntThunk[], fn: IntThunk): void { arr.push(fn); }
 "#,
     );
     for name in [
@@ -1455,44 +1517,43 @@ function escapePush(arr: (() => Int)[], fn: () => Int): void { arr.push(fn); }
 
     let cases = [
         r#"
-import { Inject } from "std";
-@Inject(fn)
-function leak(fn: () => Int): () => Int { return fn; }
+import { Forward, Inject } from "std";
+interface IntThunk { (): Int }
+function leak(@Forward fn: IntThunk): IntThunk { return fn; }
 "#,
         r#"
-import { Inject } from "std";
-@Inject(fn)
-function leak(fn: () => Int): () => Int { return () => fn(); }
+import { Forward, Inject } from "std";
+interface IntThunk { (): Int }
+function leak(@Forward fn: IntThunk): IntThunk { return () => fn(); }
 "#,
         r#"
-import { Inject } from "std";
-class Box { slot: (() => Int) = () => 1; }
-@Inject(fn)
-function leak(box: Box, fn: () => Int): void { box.slot = fn; }
+import { Forward, Inject } from "std";
+interface IntThunk { (): Int }
+class Box { slot: IntThunk = () => 1; }
+function leak(box: Box, @Forward fn: IntThunk): void { box.slot = fn; }
 "#,
         r#"
-import { Inject } from "std";
-@Inject(fn)
-function leak(arr: (() => Int)[], fn: () => Int): void { arr.push(fn); }
+import { Forward, Inject } from "std";
+interface IntThunk { (): Int }
+function leak(arr: IntThunk[], @Forward fn: IntThunk): void { arr.push(fn); }
 "#,
     ];
     for source in cases {
         let model = model_of(source);
         assert!(
             has_code(&model, "E4075"),
-            "explicit `@Inject(fn)` escape must report E4075: {}",
+            "explicit `@Forward` escape must report E4075: {}",
             render(&model)
         );
     }
 
     let ok = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 interface Clock { now(): Int; }
-@Inject(g)
-function inner(g: () => Int): Int { return g(); }
-@Inject(fn)
-function ok(fn: () => Int): Int { return fn() + inner(fn); }
+interface IntThunk { (): Int }
+function inner(@Forward g: IntThunk): Int { return g(); }
+function ok(@Forward fn: IntThunk): Int { return fn() + inner(fn); }
 "#,
     );
     assert!(!ok.has_errors(), "{}", render(&ok));
@@ -1502,12 +1563,21 @@ function ok(fn: () => Int): Int { return fn() + inner(fn); }
 fn inject_parameter_reference_must_be_callable() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 @Inject(x)
 function bad(x: Int): Int { return x; }
 "#,
     );
-    assert!(has_code(&model, "E4046"), "{}", render(&model));
+    let diagnostics = model.diagnostics();
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("E4046")
+                && diagnostic.message.contains("`@Forward`")
+                && diagnostic.message.contains("`x`")
+        }),
+        "a parameter-name argument must point at `@Forward`: {}",
+        render(&model)
+    );
     assert!(
         !has_code(&model, "E4075"),
         "a non-callable argument is not a non-escaping callback: {}",
@@ -1519,7 +1589,7 @@ function bad(x: Int): Int { return x; }
 fn map_and_set_for_each_forward_callback_injects_while_lazy_iterator_does_not() {
     let model = model_of(
         r#"
-import { Inject } from "std";
+import { Forward, Inject } from "std";
 import type { Map, Set } from "std/collections";
 interface Logger { log(): Int; }
 class L implements Logger { log(): Int { return 1; } }
@@ -1563,6 +1633,175 @@ function lazyFilter(values: Int[]): Int {
         assert!(
             requirement_names(&model, entry_symbol(&model, name)).is_empty(),
             "lazy `{name}` must not propagate callback capabilities: {}",
+            render(&model)
+        );
+    }
+}
+
+#[test]
+fn interface_head_and_call_signature_inject_annotations_merge() {
+    let model = model_of(
+        r#"
+import { Forward, Inject, Provide } from "std";
+interface Clock { now(): Int; }
+interface Logger { log(): Int; }
+class C implements Clock { now(): Int { return 2; } }
+class L implements Logger { log(): Int { return 3; } }
+@Inject(Clock)
+interface Task {
+  @Inject(Logger)
+  (): Int
+}
+function drive(@Forward fn: Task): Int { return fn(); }
+function work(): Int {
+  @Inject const clock: Clock;
+  @Inject const logger: Logger;
+  return clock.now() + logger.log();
+}
+function main(): Int {
+  @Provide const clock: Clock = new C();
+  @Provide const logger: Logger = new L();
+  return drive(() => work());
+}
+main();
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    for name in ["drive", "main"] {
+        assert!(
+            requirement_names(&model, entry_symbol(&model, name)).is_empty(),
+            "`{name}` must see both the interface-head and call-signature capabilities as handled: {:?}",
+            requirement_names(&model, entry_symbol(&model, name))
+        );
+    }
+}
+
+#[test]
+fn forward_annotation_is_threaded_through_interface_methods_and_constructors() {
+    let model = model_of(
+        r#"
+import { Forward, Inject, Provide } from "std";
+interface Clock { now(): Int; }
+interface IntThunk { (): Int }
+class C implements Clock { now(): Int { return 7; } }
+class Runner {
+  value: Int = 0;
+  constructor(@Forward init: IntThunk) {
+    this.value = init();
+  }
+  run(@Forward fn: IntThunk): Int {
+    return fn() + this.value;
+  }
+}
+interface Service {
+  handle(@Forward fn: IntThunk): Int
+}
+function viaInterface(service: Service): Int {
+  return service.handle((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+}
+function viaConstructorAndMethod(): Int {
+  const runner = new Runner((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+  return runner.run((): Int => {
+    @Inject const clock: Clock;
+    return clock.now();
+  });
+}
+function main(): Int {
+  @Provide const clock: Clock = new C();
+  const service = new ServiceImpl();
+  return viaInterface(service) + viaConstructorAndMethod();
+}
+class ServiceImpl implements Service {
+  handle(@Forward fn: IntThunk): Int { return fn(); }
+}
+main();
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+    for name in ["viaInterface", "viaConstructorAndMethod"] {
+        assert_eq!(
+            requirement_names(&model, entry_symbol(&model, name)),
+            vec!["Clock".to_string()],
+            "`{name}` must acquire both callback requirements: {}",
+            render(&model)
+        );
+    }
+    assert!(
+        requirement_names(&model, entry_symbol(&model, "main")).is_empty(),
+        "the provider satisfies the forwarded requirements: {}",
+        render(&model)
+    );
+}
+
+#[test]
+fn forward_annotation_rejects_arguments_non_callable_and_non_parameter_placement() {
+    let cases = [
+        (
+            "E4045",
+            "`@Forward` does not accept arguments",
+            r#"
+import { Forward } from "std";
+interface IntThunk { (): Int }
+function bad(@Forward(IntThunk) fn: IntThunk): Int { return fn(); }
+"#,
+        ),
+        (
+            "E4042",
+            "`@Forward` is only valid on a callable parameter",
+            r#"
+import { Forward } from "std";
+function bad(@Forward value: Int): Int { return value; }
+"#,
+        ),
+        (
+            "E4051",
+            "`@Forward` is only valid on a callable parameter",
+            r#"
+import { Forward } from "std";
+@Forward
+function bad(): Int { return 0; }
+"#,
+        ),
+        (
+            "E4051",
+            "`@Forward` is only valid on a callable parameter",
+            r#"
+import { Forward } from "std";
+@Forward
+class Bad {}
+"#,
+        ),
+        (
+            "E4051",
+            "`@Forward` is only valid on a callable parameter",
+            r#"
+import { Forward } from "std";
+@Forward
+interface Bad { (): Int }
+"#,
+        ),
+        (
+            "E4051",
+            "`@Forward` is only valid on a callable parameter",
+            r#"
+import { Forward } from "std";
+@Forward const value: Int = 1;
+"#,
+        ),
+    ];
+    for (code, message, source) in cases {
+        let model = model_of(source);
+        assert!(
+            model.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code.as_deref() == Some(code) && diagnostic.message.contains(message)
+            }),
+            "expected {code} containing `{message}`:\n{}",
             render(&model)
         );
     }

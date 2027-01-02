@@ -10,11 +10,12 @@ use tsp_syntax::ast::{
 use crate::handlers::ast_index::EnumMemberRef;
 
 use super::{
-    declaration_annotation_prefix, param_text, params_text, return_text, slice_span,
-    type_params_text, type_text, ReturnDisplay,
+    declaration_annotation_prefix, param_text, params_text, params_text_with_forward, return_text,
+    slice_span, type_params_text, type_text, ReturnDisplay,
 };
 
 /// Formats a function declaration.
+#[allow(clippy::too_many_arguments)]
 pub fn function_signature(
     decl: &FunctionDeclaration,
     name: &str,
@@ -23,11 +24,12 @@ pub fn function_signature(
     inferred_return: Option<&str>,
     inject_lines: &[String],
     throws_lines: &[String],
+    forward_params: &[usize],
 ) -> String {
     let inject =
         declaration_annotation_prefix(&decl.annotations, source, inject_lines, throws_lines);
     let type_params = type_params_text(&decl.type_params, source);
-    let params = params_text(&decl.params, source);
+    let params = params_text_with_forward(&decl.params, source, forward_params);
     let ret = return_text(
         ReturnDisplay {
             return_type: decl.return_type.as_ref(),
@@ -96,6 +98,7 @@ pub fn class_signature(decl: &ClassDeclaration, source: &str) -> String {
 
 /// Formats a class constructor hover signature with its resolved capability
 /// contract.
+#[allow(clippy::too_many_arguments)]
 pub fn constructor_signature(
     owner: &str,
     annotations: &[Annotation],
@@ -104,22 +107,24 @@ pub fn constructor_signature(
     source: &str,
     inject_lines: &[String],
     throws_lines: &[String],
+    forward_params: &[usize],
 ) -> String {
     let inject = declaration_annotation_prefix(annotations, source, inject_lines, throws_lines);
     format!(
         "{inject}(constructor) {owner}.constructor{}{}",
         type_params_text(type_params, source),
-        params_text(params, source)
+        params_text_with_forward(params, source, forward_params)
     )
 }
 
 /// Formats an interface declaration line.
 pub fn interface_signature(decl: &InterfaceDeclaration, source: &str) -> String {
-    let mut text = format!(
+    let mut text = declaration_annotation_prefix(&decl.annotations, source, &[], &[]);
+    text.push_str(&format!(
         "interface {}{}",
         decl.name.name,
         type_params_text(&decl.type_params, source)
-    );
+    ));
     if !decl.extends.is_empty() {
         let parts: Vec<String> = decl
             .extends

@@ -5,8 +5,8 @@ use tsp_syntax::ast::{
 };
 
 use super::{
-    declaration_annotation_prefix, params_text, return_text, type_params_text, type_text,
-    ReturnDisplay,
+    declaration_annotation_prefix, params_text_with_forward, return_text, type_params_text,
+    type_text, ReturnDisplay,
 };
 
 pub fn method_signature(
@@ -16,9 +16,10 @@ pub fn method_signature(
     params: &[Parameter],
     return_display: ReturnDisplay<'_>,
     source: &str,
+    forward_params: &[usize],
 ) -> String {
     let type_params = type_params_text(type_params, source);
-    let params = params_text(params, source);
+    let params = params_text_with_forward(params, source, forward_params);
     let ret = return_text(return_display, source);
     format!("(method) {owner}.{name}{type_params}{params}{ret}")
 }
@@ -26,6 +27,7 @@ pub fn method_signature(
 /// Formats a class/interface method for completion details, without the
 /// hover-only `(method) Owner.` prefix and with an explicit `static` marker
 /// for static members.
+#[allow(clippy::too_many_arguments)]
 pub fn completion_method_signature(
     name: &str,
     type_params: &[TypeParameter],
@@ -34,9 +36,10 @@ pub fn completion_method_signature(
     is_static: bool,
     source: &str,
     annotation_prefix: &str,
+    forward_params: &[usize],
 ) -> String {
     let type_params = type_params_text(type_params, source);
-    let params = params_text(params, source);
+    let params = params_text_with_forward(params, source, forward_params);
     let ret = return_text(return_display, source);
     let static_prefix = if is_static { "static " } else { "" };
     format!("{annotation_prefix}{static_prefix}{name}{type_params}{params}{ret}")
@@ -72,6 +75,7 @@ pub struct ClassMemberDisplay<'a> {
     pub inferred_return: Option<&'a str>,
     pub inject_lines: &'a [String],
     pub throws_lines: &'a [String],
+    pub forward_params: &'a [usize],
 }
 
 /// Formats a class member declaration.
@@ -87,6 +91,7 @@ pub fn class_member_signature(
         inferred_return,
         inject_lines,
         throws_lines,
+        forward_params,
     } = *display;
     let annotations: &[Annotation] = match member {
         ClassMember::Field { annotations, .. }
@@ -136,6 +141,7 @@ pub fn class_member_signature(
                 inferred: inferred_return,
             },
             source,
+            forward_params,
         )),
         ClassMember::Getter {
             name, return_type, ..
@@ -172,7 +178,7 @@ pub fn class_member_signature(
         } => Some(format!(
             "(constructor) {owner}.constructor{}{}",
             type_params_text(type_params, source),
-            params_text(params, source)
+            params_text_with_forward(params, source, forward_params)
         )),
         ClassMember::StaticBlock { .. } => None,
     };
@@ -187,6 +193,7 @@ pub fn interface_member_signature(
     is_readonly: bool,
     inject_lines: &[String],
     throws_lines: &[String],
+    forward_params: &[usize],
 ) -> Option<String> {
     let annotations: &[Annotation] = match member {
         InterfaceMember::Field { annotations, .. }
@@ -228,6 +235,7 @@ pub fn interface_member_signature(
                 inferred: None,
             },
             source,
+            forward_params,
         )),
         InterfaceMember::Getter {
             name, return_type, ..
@@ -275,6 +283,7 @@ pub fn effect_operation_signature(
             inferred: None,
         },
         source,
+        &[],
     );
     format!("{inject}{signature}")
 }

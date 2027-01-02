@@ -289,6 +289,7 @@ impl<'a, 'b> ScopedPromisePass<'a, 'b> {
             Some(ResolvedCall::OverloadValue { index }) => {
                 keys.extend(super::super::callable_injects_in(
                     self.analyzer.arena(),
+                    &self.analyzer.world.registry,
                     callee_ty,
                     Some(*index),
                 ));
@@ -296,6 +297,7 @@ impl<'a, 'b> ScopedPromisePass<'a, 'b> {
             _ => {
                 keys.extend(super::super::callable_injects_in(
                     self.analyzer.arena(),
+                    &self.analyzer.world.registry,
                     callee_ty,
                     None,
                 ));

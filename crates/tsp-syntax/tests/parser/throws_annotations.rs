@@ -31,29 +31,56 @@ fn parses_throw_statement() {
 }
 
 #[test]
-fn function_type_supports_prefix_annotations() {
-    let ty = only_type("type F = @Throws(ParseError) (x: Int) => Int;");
-    let TypeKind::Function(function) = &ty.kind else {
-        panic!("expected function type, got {ty:?}");
-    };
-    assert_eq!(function.annotations.len(), 1);
-    assert_eq!(function.annotations[0].name.parts[0].name, "Throws");
+fn inline_function_types_are_rejected() {
+    let message = "inline arrow function types are not supported; declare a function-signature interface instead (e.g. `interface Fn { (...): R }`)";
+    for source in [
+        "type F = () => Int;",
+        "type F = (value: Int) => Int;",
+        "type F = <T>(value: T) => T;",
+        "type F = @Throws(ParseError) () => Int;",
+        "type F = @Inject(Capability) (value: Int) => Int;",
+    ] {
+        let result = parse_err(source, message);
+        assert_eq!(
+            result
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.message == message)
+                .count(),
+            1,
+            "expected one inline-arrow diagnostic for {source:?}"
+        );
+    }
+}
 
-    // Annotated function types must be parenthesized when combined with `[]`.
-    let ty = only_type("type F = (@Throws(ParseError) (x: Int) => Int)[];");
-    let TypeKind::Array(element) = &ty.kind else {
-        panic!("expected array type, got {ty:?}");
+#[test]
+fn function_contract_annotations_belong_on_interface_declarations() {
+    let file = parse_ok(
+        r#"
+        @Throws(ParseError)
+        @Inject(Capability)
+        interface Callback<T> {
+          (value: Int): T
+        }
+        type Parenthesized = (Int | String)[];
+        "#,
+    );
+    let ModuleItem::Statement(statement) = &file.items[0] else {
+        panic!("expected interface statement, got {:?}", file.items[0]);
     };
-    let TypeKind::Paren(inner) = &element.kind else {
-        panic!("expected paren type, got {element:?}");
+    let StmtKind::Decl(declaration) = &statement.kind else {
+        panic!("expected declaration, got {:?}", statement.kind);
     };
-    assert!(matches!(&inner.kind, TypeKind::Function(f) if f.annotations.len() == 1));
-
-    // Both `|` and `&` require parentheses around the annotated function type.
-    let ty = only_type("type F = (@Throws(A) () => Int) | Int;");
-    assert!(matches!(&ty.kind, TypeKind::Union(members) if members.len() == 2));
-    let ty = only_type("type F = (@Inject() () => Int) & Marker;");
-    assert!(matches!(&ty.kind, TypeKind::Intersection(members) if members.len() == 2));
+    let Declaration::Interface(interface) = &**declaration else {
+        panic!("expected interface, got {declaration:?}");
+    };
+    assert_eq!(interface.annotations.len(), 2);
+    assert!(matches!(
+        interface.members.as_slice(),
+        [InterfaceMember::CallSignature { .. }]
+    ));
+    let ty = only_type("type Parenthesized = (Int | String)[];");
+    assert!(matches!(ty.kind, TypeKind::Array(_)));
 }
 
 #[test]

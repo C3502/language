@@ -1,10 +1,11 @@
 //! Parameter-level effect inference and non-escaping validation.
 //!
-//! `@Inject(fn)` forwards a callback's capability requirement to callers of the
-//! enclosing callable. The callback itself is only borrowed for the duration of
-//! that call, so it may be invoked or forwarded to another `@Inject` slot but
-//! may not escape. Implementation bodies in `.tsp` files infer this contract
-//! when the declaration head does not spell out an `@Inject(...)` contract.
+//! `@Forward` forwards a callback's capability/error requirement to callers of
+//! the enclosing callable. The callback itself is only borrowed for the
+//! duration of that call, so it may be invoked or forwarded to another
+//! `@Forward` slot but may not escape. Implementation bodies in `.tsp` files
+//! infer this contract for callable parameters that do not spell out
+//! `@Forward`.
 //!
 //! The pass is split into focused modules:
 //!
@@ -18,10 +19,8 @@ mod collect;
 mod rewrite;
 mod scan;
 
-use std::collections::HashSet;
-
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
-use tsp_syntax::ast::{Annotation, BlockStmt, Parameter};
+use tsp_syntax::ast::{BlockStmt, Parameter};
 
 use super::{TypeCheckResult, TypeChecker};
 use crate::is_std_macro_annotation;
@@ -54,7 +53,6 @@ enum Target {
 
 struct DeclarationInfo<'a> {
     module: ModuleId,
-    annotations: &'a [Annotation],
     params: &'a [Parameter],
     body: &'a BlockStmt,
     target: Target,
@@ -75,15 +73,17 @@ struct Usage {
     escape: Option<Span>,
 }
 
-/// Infer `@Inject(fn)` metadata in `.tsp` implementation bodies. Calls are
+/// Infer `@Forward` metadata in `.tsp` implementation bodies. Calls are
 /// rechecked after each fixed-point round so forwarding through another
 /// inferred higher-order function becomes visible.
 pub(crate) fn infer(analysis: &NameAnalysis, world: &mut TypeWorld) -> Option<TypeCheckResult> {
     let declarations = collect_declarations(analysis);
-    if !declarations
-        .iter()
-        .any(|d| !d.params.is_empty() && !has_inject_annotation(analysis, d.annotations))
-    {
+    if !declarations.iter().any(|d| {
+        !d.params.is_empty()
+            && d.params
+                .iter()
+                .any(|param| !explicit_forward_parameter(analysis, param))
+    }) {
         return None;
     }
 
@@ -96,9 +96,6 @@ pub(crate) fn infer(analysis: &NameAnalysis, world: &mut TypeWorld) -> Option<Ty
             let Some(infos) = parameter_infos(analysis, world, &checked, declaration) else {
                 continue;
             };
-            if has_inject_annotation(analysis, declaration.annotations) {
-                continue;
-            }
             let mut scanner =
                 UsageScanner::new(analysis, world, &checked, declaration.module, &infos);
             scan_parameters(&mut scanner, declaration);
@@ -107,7 +104,7 @@ pub(crate) fn infer(analysis: &NameAnalysis, world: &mut TypeWorld) -> Option<Ty
                 .enumerate()
                 .filter_map(|(slot, param)| {
                     let usage = &scanner.usage[slot];
-                    (param.callable && usage.allowed && usage.escape.is_none())
+                    (param.callable && !param.explicit && usage.allowed && usage.escape.is_none())
                         .then_some(param.index)
                 })
                 .collect();
@@ -139,7 +136,7 @@ pub(crate) fn infer(analysis: &NameAnalysis, world: &mut TypeWorld) -> Option<Ty
     Some(checked)
 }
 
-/// Validate explicit `@Inject(fn)` parameters after the final type-check.
+/// Validate explicit `@Forward` parameters after the final type-check.
 pub(crate) fn check_non_escaping(
     analysis: &NameAnalysis,
     world: &TypeWorld,
@@ -164,14 +161,14 @@ pub(crate) fn check_non_escaping(
             };
             diagnostics.push(
                 Diagnostic::error(format!(
-                    "`@Inject({name})` parameter `{name}` escapes this call",
-                    name = param.name
+                    "`@Forward` parameter `{}` escapes this call",
+                    param.name
                 ))
                 .with_code("E4075")
                 .with_primary(span, "callback escapes here")
                 .with_secondary(
                     parameter_span(&declaration, param.index),
-                    "declared non-escaping by this `@Inject` annotation",
+                    "declared non-escaping by this `@Forward` annotation",
                 ),
             );
         }
@@ -201,7 +198,6 @@ fn parameter_infos(
     checked: &TypeCheckResult,
     declaration: &DeclarationInfo<'_>,
 ) -> Option<Vec<ParamInfo>> {
-    let explicit = explicit_inject_params(analysis, declaration.annotations, declaration.params);
     let mut infos = Vec::new();
     for (index, param) in declaration.params.iter().enumerate() {
         let tsp_syntax::ast::BindingPattern::Ident { name, .. } = &param.pattern else {
@@ -222,7 +218,7 @@ fn parameter_infos(
             symbol,
             name: name.name.clone(),
             callable,
-            explicit: callable && explicit.contains(&index),
+            explicit: callable && explicit_forward_parameter(analysis, param),
         });
     }
     (!infos.is_empty()).then_some(infos)
@@ -259,36 +255,9 @@ fn type_is_callable(
     }
 }
 
-fn explicit_inject_params(
-    analysis: &NameAnalysis,
-    annotations: &[Annotation],
-    params: &[Parameter],
-) -> HashSet<usize> {
-    let mut out = HashSet::new();
-    for annotation in annotations {
-        if !is_inject_annotation(analysis, annotation) {
-            continue;
-        }
-        for argument in annotation.arguments.iter().flatten() {
-            let Some((name, _)) = crate::ty::lower::annotation_param_name(argument) else {
-                continue;
-            };
-            if let Some(index) = params.iter().position(|param| {
-                matches!(&param.pattern, tsp_syntax::ast::BindingPattern::Ident { name: ident, .. } if ident.name == name)
-            }) {
-                out.insert(index);
-            }
-        }
-    }
-    out
-}
-
-fn has_inject_annotation(analysis: &NameAnalysis, annotations: &[Annotation]) -> bool {
-    annotations
+fn explicit_forward_parameter(analysis: &NameAnalysis, param: &Parameter) -> bool {
+    param
+        .annotations
         .iter()
-        .any(|annotation| is_inject_annotation(analysis, annotation))
-}
-
-fn is_inject_annotation(analysis: &NameAnalysis, annotation: &Annotation) -> bool {
-    is_std_macro_annotation(analysis, annotation, "Inject")
+        .any(|annotation| is_std_macro_annotation(analysis, annotation, "Forward"))
 }

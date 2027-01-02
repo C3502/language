@@ -165,6 +165,18 @@ impl Classifier<'_, '_> {
 
     fn classify_ident(&self, position: usize) -> Option<TokenClass> {
         let token = &self.tokens[position];
+        if self.token_text(token) == "effect" {
+            if let Some(next) = self.tokens.get(position + 1) {
+                if self.index.decl_at(next.span.start).is_some_and(|entry| {
+                    matches!(entry.kind, DeclKind::Effect(_)) && entry.name_span == next.span
+                }) {
+                    // `effect` is a contextual declaration keyword. Leaving it
+                    // unclassified lets the TextMate storage-type scope show
+                    // through instead of overlaying a variable token.
+                    return None;
+                }
+            }
+        }
         if position
             .checked_sub(1)
             .and_then(|previous| self.tokens.get(previous))
@@ -213,6 +225,7 @@ impl Classifier<'_, '_> {
                 DeclKind::ClassMember { .. }
                     | DeclKind::InterfaceMember { .. }
                     | DeclKind::EnumMember { .. }
+                    | DeclKind::EffectOperation { .. }
             )
         });
 

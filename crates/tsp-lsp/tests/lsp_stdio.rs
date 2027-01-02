@@ -394,11 +394,15 @@ fn diagnostics_publish_utf16_range_and_clear_after_fix() {
 
     let notification = open(&mut server, uri, broken);
     assert_eq!(notification["params"]["uri"], uri);
-    let diagnostics = notification["params"]["diagnostics"]
+    let all_diagnostics = notification["params"]["diagnostics"]
         .as_array()
         .expect("diagnostics array");
+    let diagnostics: Vec<_> = all_diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["severity"] != 4)
+        .collect();
     assert_eq!(diagnostics.len(), 1);
-    let diagnostic = &diagnostics[0];
+    let diagnostic = diagnostics[0];
     assert_eq!(diagnostic["severity"], 1);
     assert_eq!(diagnostic["code"], "E3055");
     assert!(diagnostic["message"]
@@ -415,7 +419,7 @@ fn diagnostics_publish_utf16_range_and_clear_after_fix() {
         json!({ "line": 0, "character": 31 })
     );
 
-    let fixed = "let s = \"中文\"; let x: Int = 42;\n";
+    let fixed = "let s = \"中文\"; let x: Int = 42; let _s = s; let _x = x;\n";
     let notification = change(&mut server, uri, fixed);
     assert_eq!(notification["params"]["uri"], uri);
     assert_eq!(notification["params"]["diagnostics"], json!([]));

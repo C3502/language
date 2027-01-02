@@ -199,7 +199,13 @@ pub(crate) fn is_builtin_compiler_macro(model: &SemanticModel, symbol: tsp_sema:
         && model.implementation_for_symbol(symbol).is_none()
         && matches!(
             info.name.as_str(),
-            "Evaluation" | "Platform" | "Architecture" | "Throws" | "Inject" | "Provide"
+            "Evaluation"
+                | "Platform"
+                | "Architecture"
+                | "Throws"
+                | "Inject"
+                | "Provide"
+                | "Forward"
         )
 }
 

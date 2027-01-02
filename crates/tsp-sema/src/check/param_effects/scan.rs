@@ -1,4 +1,4 @@
-//! Escape/usage scanning for `@Inject(fn)` callback parameters.
+//! Escape/usage scanning for `@Forward` callback parameters.
 
 use std::collections::HashMap;
 
@@ -358,7 +358,12 @@ pub(super) fn selected_inject_params(
             .copied()
             .or_else(|| world.value_types.get(symbol).copied())
             .map(|ty| {
-                crate::effects::callable_inject_params_in(&world.arena, ty, Some(*overload_index))
+                crate::effects::callable_forward_params_in(
+                    &world.arena,
+                    &world.registry,
+                    ty,
+                    Some(*overload_index),
+                )
             })
             .unwrap_or_default(),
         Some(ResolvedCall::Method {
@@ -370,7 +375,12 @@ pub(super) fn selected_inject_params(
             .member(*owner, name)
             .and_then(|member| member.overloads.get(*overload_index))
             .map(|signature| {
-                crate::effects::callable_inject_params_in(&world.arena, signature.ty, None)
+                crate::effects::callable_forward_params_in(
+                    &world.arena,
+                    &world.registry,
+                    signature.ty,
+                    None,
+                )
             })
             .unwrap_or_default(),
         Some(ResolvedCall::Constructor {
@@ -380,7 +390,11 @@ pub(super) fn selected_inject_params(
             .registry
             .class(*class_symbol)
             .and_then(|class| class.constructors.get(*overload_index))
-            .map(|constructor| constructor.inject_params.clone())
+            .map(|constructor| {
+                let mut params = constructor.inject_params.clone();
+                params.extend(constructor.throws_params.iter().copied());
+                params
+            })
             .unwrap_or_default(),
         Some(ResolvedCall::ConstructValue { targets }) => {
             let mut out = Vec::new();
@@ -391,14 +405,23 @@ pub(super) fn selected_inject_params(
                     .and_then(|class| class.constructors.get(*index))
                 {
                     out.extend(constructor.inject_params.iter().copied());
+                    out.extend(constructor.throws_params.iter().copied());
                 }
             }
             out
         }
-        Some(ResolvedCall::OverloadValue { index }) => {
-            crate::effects::callable_inject_params_in(&world.arena, callee_ty, Some(*index))
-        }
-        _ => crate::effects::callable_inject_params_in(&world.arena, callee_ty, None),
+        Some(ResolvedCall::OverloadValue { index }) => crate::effects::callable_forward_params_in(
+            &world.arena,
+            &world.registry,
+            callee_ty,
+            Some(*index),
+        ),
+        _ => crate::effects::callable_forward_params_in(
+            &world.arena,
+            &world.registry,
+            callee_ty,
+            None,
+        ),
     };
     params.sort_unstable();
     params.dedup();

@@ -16,7 +16,7 @@ mod members;
 mod names;
 mod types;
 
-use imports::{collect_bound_type_names, imports_inject, imports_throws};
+use imports::{collect_bound_type_names, imports_forward, imports_inject, imports_throws};
 use names::collect_local_export_names;
 
 pub(super) struct Emitter<'a> {
@@ -30,6 +30,7 @@ pub(super) struct Emitter<'a> {
     pub(super) used_implementation: bool,
     pub(super) used_inject: bool,
     pub(super) used_throws: bool,
+    pub(super) used_forward: bool,
     pub(super) docs: DocCommentIndex,
     pub(super) module_doc_start: Option<usize>,
     /// Names already bound at module scope (existing imports and local
@@ -37,6 +38,12 @@ pub(super) struct Emitter<'a> {
     pub(super) bound_type_names: HashSet<String>,
     /// Non-local symbols named by compiler-synthesized type text.
     pub(super) inferred_type_symbols: BTreeSet<SymbolId>,
+    /// Private function-signature interfaces synthesized for inferred callable
+    /// types, in discovery order.
+    pub(super) synthesized_callable_interfaces: Vec<String>,
+    /// Interface name already assigned to an inferred callable type.
+    pub(super) synthesized_callable_names: HashMap<tsp_sema::ty::TypeId, String>,
+    pub(super) next_synthesized_callable: usize,
 }
 
 /// Validates one implementation module and emits its declaration text.
@@ -81,10 +88,14 @@ pub(super) fn emit_module_declaration(
         used_implementation: false,
         used_inject: false,
         used_throws: false,
+        used_forward: false,
         docs,
         module_doc_start: None,
         bound_type_names,
         inferred_type_symbols: BTreeSet::new(),
+        synthesized_callable_interfaces: Vec::new(),
+        synthesized_callable_names: HashMap::new(),
+        next_synthesized_callable: 0,
     };
     emitter.emit()
 }
@@ -128,6 +139,11 @@ impl Emitter<'_> {
         for item in &ast.items {
             self.emit_module_item(item, &mut body)?;
         }
+        let synthesized = std::mem::take(&mut self.synthesized_callable_interfaces);
+        for interface in synthesized {
+            body.push_str(&interface);
+            body.push('\n');
+        }
 
         let mut imports = String::new();
         if self.used_inject && !imports_inject(&ast) {
@@ -135,6 +151,9 @@ impl Emitter<'_> {
         }
         if self.used_throws && !imports_throws(&ast) {
             imports.push_str("import { Throws } from \"std\";\n");
+        }
+        if self.used_forward && !imports_forward(&ast) {
+            imports.push_str("import { Forward } from \"std\";\n");
         }
         if self.used_implementation {
             imports.push_str("import { Implementation } from \"std\";\n");
@@ -201,23 +220,28 @@ impl Emitter<'_> {
         }
     }
 
-    /// Emits an inferred `@Inject(fn, ...)` contract for callback parameters
-    /// borrowed by this declaration. The names come from the authored AST so
-    /// the generated declaration round-trips to the same parameter indices.
-    pub(super) fn emit_synthesized_inject_params(
+    /// Filters forwarded parameter indices to those that still need a
+    /// synthesized `@Forward` marker: parameters already authored with
+    /// `@Forward` keep their annotation. Records the `Forward` import
+    /// requirement when at least one marker is synthesized.
+    pub(super) fn needed_forward_indices(
         &mut self,
-        names: &[String],
-        indent: &str,
-        out: &mut String,
-    ) {
-        if names.is_empty() {
-            return;
+        params: &[tsp_syntax::ast::Parameter],
+        indices: &[usize],
+    ) -> Vec<usize> {
+        let needed: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|index| {
+                params
+                    .get(*index)
+                    .is_some_and(|param| !self.param_has_forward(param))
+            })
+            .collect();
+        if !needed.is_empty() {
+            self.used_forward = true;
         }
-        self.used_inject = true;
-        out.push_str(indent);
-        out.push_str("@Inject(");
-        out.push_str(&names.join(", "));
-        out.push_str(")\n");
+        needed
     }
 
     pub(super) fn slice(&self, span: Span) -> String {

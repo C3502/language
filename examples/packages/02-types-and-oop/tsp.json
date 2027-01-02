@@ -3,20 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
-    "./classes-and-protocols": "./classes-and-protocols.tsp",
-    "./closures": "./closures.tsp",
-    "./generics-and-collections": "./generics-and-collections.tsp"
+    "./classes-and-protocols": "./src/classes-and-protocols.tsp",
+    "./closures": "./src/closures.tsp",
+    "./generics-and-collections": "./src/generics-and-collections.tsp"
   },
   "bin": {
-    "classes-and-protocols": "./classes-and-protocols.tsp",
-    "closures": "./closures.tsp",
-    "generics-and-collections": "./generics-and-collections.tsp"
+    "classes-and-protocols": "./src/classes-and-protocols.tsp",
+    "closures": "./src/closures.tsp",
+    "generics-and-collections": "./src/generics-and-collections.tsp"
   },
   "build": {
     "entry": [
-      "./classes-and-protocols.tsp",
-      "./closures.tsp",
-      "./generics-and-collections.tsp"
+      "./src/classes-and-protocols.tsp",
+      "./src/closures.tsp",
+      "./src/generics-and-collections.tsp"
     ],
     "outDir": "dist",
     "target": "js",

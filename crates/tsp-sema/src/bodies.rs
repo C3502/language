@@ -259,7 +259,25 @@ impl Resolver<'_> {
     }
 
     pub(crate) fn resolve_interface(&mut self, interface: &InterfaceDeclaration, scope: ScopeId) {
-        self.resolve_annotations(&interface.annotations, scope);
+        if interface
+            .members
+            .iter()
+            .any(|member| matches!(member, InterfaceMember::CallSignature { .. }))
+        {
+            let params: Vec<_> = interface
+                .members
+                .iter()
+                .filter_map(|member| match member {
+                    InterfaceMember::CallSignature { params, .. } => Some(params.as_slice()),
+                    _ => None,
+                })
+                .flatten()
+                .cloned()
+                .collect();
+            self.resolve_callable_annotations(&interface.annotations, scope, &params);
+        } else {
+            self.resolve_annotations(&interface.annotations, scope);
+        }
         let interface_scope = self.symbols.add_scope(Some(scope), ScopeKind::Interface);
         let type_scope = self.resolve_type_params(&interface.type_params, interface_scope);
         for extends in &interface.extends {

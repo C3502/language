@@ -83,7 +83,9 @@ impl Analyzer<'_> {
         self.register_callable(node.clone(), Some(symbol), explicit, contract_only);
         let inject_params = self
             .binding_type(symbol)
-            .map(|ty| super::callable_inject_params_in(self.arena(), ty, None))
+            .map(|ty| {
+                super::callable_inject_params_in(self.arena(), &self.world.registry, ty, None)
+            })
             .unwrap_or_default();
         self.register_inject_param_symbols(&node, &function.params, &inject_params);
         if let Some(body) = &function.body {
@@ -181,7 +183,14 @@ impl Analyzer<'_> {
                         contract_only,
                     );
                     let inject_params = selected_ty
-                        .map(|ty| super::callable_inject_params_in(self.arena(), ty, None))
+                        .map(|ty| {
+                            super::callable_inject_params_in(
+                                self.arena(),
+                                &self.world.registry,
+                                ty,
+                                None,
+                            )
+                        })
                         .unwrap_or_default();
                     // Recover the authored parameter list for this method from
                     // the AST to map indices to parameter symbols.
@@ -320,6 +329,7 @@ impl Analyzer<'_> {
         let Some(symbol) = self.analysis.span_refs.get(&interface.name.span).copied() else {
             return;
         };
+        let mut call_signature_index = 0;
         for member in &interface.members {
             let (name, span) = match member {
                 InterfaceMember::Method { name, span, .. }
@@ -363,15 +373,22 @@ impl Analyzer<'_> {
                 .registry
                 .interface(symbol)
                 .and_then(|info| {
-                    name.and_then(|name| info.members.get(&name.name))
-                        .map(|member| self.member_injects(member.ty))
-                        .or_else(|| {
-                            info.call_signatures
-                                .first()
-                                .map(|callable| callable.injects.clone())
-                        })
+                    if let Some(name) = name {
+                        info.members
+                            .get(&name.name)
+                            .map(|member| self.member_injects(member.ty))
+                    } else if matches!(member, InterfaceMember::CallSignature { .. }) {
+                        info.call_signatures
+                            .get(call_signature_index)
+                            .map(|callable| callable.injects.clone())
+                    } else {
+                        None
+                    }
                 })
                 .unwrap_or_default();
+            if matches!(member, InterfaceMember::CallSignature { .. }) {
+                call_signature_index += 1;
+            }
             self.register_callable(node, member_symbol, explicit, true);
         }
     }

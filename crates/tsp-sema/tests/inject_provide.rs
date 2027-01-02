@@ -183,3 +183,72 @@ class ConsoleLogger implements Logger { log(): Int { return 1; } }
     );
     assert!(has_code(&model, "E4074"), "{}", render(&model));
 }
+
+#[test]
+fn interface_declaration_capability_annotations_require_a_call_signature() {
+    let thrown = model_of(
+        r#"
+import { Throws, Error } from "std";
+class ParseError extends Error {}
+@Throws(ParseError)
+interface Plain { value: Int; }
+"#,
+    );
+    assert!(has_code(&thrown, "E4051"), "{}", render(&thrown));
+    assert!(
+        thrown
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E4051")
+                && diagnostic.message
+                    == "`@Throws` is not valid on an interface without a call signature"),
+        "{}",
+        render(&thrown)
+    );
+
+    let injected = model_of(
+        r#"
+import { Inject } from "std";
+interface Logger { log(): Int; }
+@Inject(Logger)
+interface Plain { value: Int; }
+"#,
+    );
+    assert!(has_code(&injected, "E4051"), "{}", render(&injected));
+    assert!(
+        injected
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E4051")
+                && diagnostic.message == "`@Inject` is not valid on this declaration"),
+        "{}",
+        render(&injected)
+    );
+
+    let provided = model_of(
+        r#"
+import { Provide } from "std";
+interface Logger { log(): Int; }
+@Provide(Logger)
+interface Plain { value: Int; }
+"#,
+    );
+    assert!(has_code(&provided, "E4050"), "{}", render(&provided));
+}
+
+#[test]
+fn function_signature_interface_accepts_declaration_head_capability_annotations() {
+    let model = model_of(
+        r#"
+import { Inject, Throws, Error } from "std";
+interface Logger { log(): Int; }
+class ParseError extends Error {}
+@Throws(ParseError)
+@Inject(Logger)
+interface Callback<T> {
+  (value: T): T;
+}
+"#,
+    );
+    assert!(!model.has_errors(), "{}", render(&model));
+}

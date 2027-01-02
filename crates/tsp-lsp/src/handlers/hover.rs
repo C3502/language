@@ -190,6 +190,28 @@ fn constructor_hover(
             .try_get(semantic.raw_module.source_id)?
             .text();
         let throws_lines = model.inferred_throws_annotation_lines(span);
+        let constructor_index = class
+            .members
+            .iter()
+            .filter(|member| matches!(member, ClassMember::Constructor { .. }))
+            .position(|member| {
+                matches!(
+                    member,
+                    ClassMember::Constructor { span: other, .. } if other.start == span.start
+                )
+            })
+            .unwrap_or(0);
+        let mut forward_params = symbol
+            .and_then(|symbol| model.registry().class(symbol))
+            .and_then(|info| info.constructors.get(constructor_index))
+            .map(|constructor| {
+                let mut forward = constructor.inject_params.clone();
+                forward.extend(constructor.throws_params.iter().copied());
+                forward
+            })
+            .unwrap_or_default();
+        forward_params.sort_unstable();
+        forward_params.dedup();
         let signature = format::constructor_signature(
             owner.name(),
             annotations,
@@ -198,6 +220,7 @@ fn constructor_hover(
             source,
             &inject_lines,
             &throws_lines,
+            &forward_params,
         );
         let doc = jsdoc::extract(source, span.start);
         return Some((jsdoc::render_hover(&signature, doc.as_ref()), word));
@@ -259,6 +282,18 @@ fn constructor_hover(
         model.inject_annotation_lines(model.effects().class_requirements_of(*class_symbol));
     let throws_lines =
         model.inferred_throws_annotation_lines(constructor_span.unwrap_or(class.span));
+    let mut forward_params = model
+        .registry()
+        .class(*class_symbol)
+        .and_then(|info| info.constructors.get(*overload_index))
+        .map(|constructor| {
+            let mut forward = constructor.inject_params.clone();
+            forward.extend(constructor.throws_params.iter().copied());
+            forward
+        })
+        .unwrap_or_default();
+    forward_params.sort_unstable();
+    forward_params.dedup();
     let signature = format::constructor_signature(
         owner_name,
         annotations,
@@ -267,6 +302,7 @@ fn constructor_hover(
         source,
         &inject_lines,
         &throws_lines,
+        &forward_params,
     );
     let doc = constructor_span.and_then(|span| jsdoc::extract(source, span.start));
     Some((jsdoc::render_hover(&signature, doc.as_ref()), word))

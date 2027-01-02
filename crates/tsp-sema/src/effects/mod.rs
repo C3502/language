@@ -212,7 +212,7 @@ pub(crate) struct Analyzer<'a> {
     /// decide whether an assignment writes to an outer variable.
     pub(crate) decl_depths: HashMap<SymbolId, usize>,
     /// Parameter symbols whose callback effects are forwarded to the caller
-    /// through the enclosing declaration's `@Inject(fn)` contract. Invoking or
+    /// through the enclosing declaration's `@Forward` contract. Invoking or
     /// forwarding one of these parameters must not add the callback's concrete
     /// capability requirements to the enclosing body.
     pub(crate) inject_param_symbols: HashMap<EffectNode, HashSet<SymbolId>>,
@@ -587,6 +587,7 @@ fn nominal_parts(arena: &TypeArena, ty: TypeId) -> Option<(SymbolId, &[TypeId])>
 
 pub(crate) fn callable_injects_in(
     arena: &TypeArena,
+    registry: &crate::ty::NominalRegistry,
     ty: TypeId,
     overload: Option<usize>,
 ) -> Vec<CapabilityKey> {
@@ -594,13 +595,13 @@ pub(crate) fn callable_injects_in(
         Type::Callable(callable) => callable.injects.clone(),
         Type::OverloadSet(signatures) => {
             if let Some(index) = overload {
-                signatures
-                    .get(index)
-                    .map_or_else(Vec::new, |ty| callable_injects_in(arena, *ty, None))
+                signatures.get(index).map_or_else(Vec::new, |ty| {
+                    callable_injects_in(arena, registry, *ty, None)
+                })
             } else {
                 let mut keys = Vec::new();
                 for signature in signatures {
-                    keys.extend(callable_injects_in(arena, *signature, None));
+                    keys.extend(callable_injects_in(arena, registry, *signature, None));
                 }
                 keys.sort();
                 keys.dedup();
@@ -610,28 +611,58 @@ pub(crate) fn callable_injects_in(
         Type::Union(items) | Type::Intersection(items) => {
             let mut keys = Vec::new();
             for item in items {
-                keys.extend(callable_injects_in(arena, *item, overload));
+                keys.extend(callable_injects_in(arena, registry, *item, overload));
             }
             keys.sort();
             keys.dedup();
             keys
         }
-        Type::ConstructorOf(symbol) => {
-            let keys = arena.get(ty).clone();
-            let _ = keys;
-            // Constructor signatures are carried by the nominal registry; the
-            // callers that need them use the constructor-specific path.
-            let _ = symbol;
-            Vec::new()
+        Type::Nominal { symbol, args } => {
+            let Some(signatures) = registry.call_signatures(*symbol) else {
+                return Vec::new();
+            };
+            let subst = nominal_subst(registry, *symbol, args);
+            let mut keys = Vec::new();
+            let selected: Vec<&crate::ty::arena::CallableType> = match overload {
+                Some(index) => signatures.get(index).into_iter().collect(),
+                None => signatures.iter().collect(),
+            };
+            for signature in selected {
+                for key in &signature.injects {
+                    keys.push(CapabilityKey {
+                        ty: arena.substitute_lookup(key.ty, &subst),
+                        tag: key.tag.clone(),
+                        operation: key.operation.clone(),
+                    });
+                }
+            }
+            crate::ty::arena::normalize_capabilities(&mut keys);
+            keys
         }
         _ => Vec::new(),
     }
+}
+
+pub(crate) fn nominal_subst(
+    registry: &crate::ty::NominalRegistry,
+    symbol: SymbolId,
+    args: &[TypeId],
+) -> HashMap<SymbolId, TypeId> {
+    let mut subst = HashMap::new();
+    let Some(params) = registry.type_params(symbol) else {
+        return subst;
+    };
+    for (param, arg) in params.iter().zip(args.iter()) {
+        subst.insert(param.symbol, *arg);
+    }
+    subst
 }
 
 /// Parameter indices whose callback capabilities are forwarded by a callable
 /// type. Overload sets are optionally projected to one selected overload.
 pub(crate) fn callable_inject_params_in(
     arena: &TypeArena,
+    registry: &crate::ty::NominalRegistry,
     ty: TypeId,
     overload: Option<usize>,
 ) -> Vec<usize> {
@@ -639,13 +670,13 @@ pub(crate) fn callable_inject_params_in(
         Type::Callable(callable) => callable.inject_params.clone(),
         Type::OverloadSet(signatures) => {
             if let Some(index) = overload {
-                signatures
-                    .get(index)
-                    .map_or_else(Vec::new, |ty| callable_inject_params_in(arena, *ty, None))
+                signatures.get(index).map_or_else(Vec::new, |ty| {
+                    callable_inject_params_in(arena, registry, *ty, None)
+                })
             } else {
                 let mut params = Vec::new();
                 for signature in signatures {
-                    params.extend(callable_inject_params_in(arena, *signature, None));
+                    params.extend(callable_inject_params_in(arena, registry, *signature, None));
                 }
                 params.sort_unstable();
                 params.dedup();
@@ -655,7 +686,23 @@ pub(crate) fn callable_inject_params_in(
         Type::Union(items) | Type::Intersection(items) => {
             let mut params = Vec::new();
             for item in items {
-                params.extend(callable_inject_params_in(arena, *item, overload));
+                params.extend(callable_inject_params_in(arena, registry, *item, overload));
+            }
+            params.sort_unstable();
+            params.dedup();
+            params
+        }
+        Type::Nominal { symbol, .. } => {
+            let Some(signatures) = registry.call_signatures(*symbol) else {
+                return Vec::new();
+            };
+            let selected: Vec<&crate::ty::arena::CallableType> = match overload {
+                Some(index) => signatures.get(index).into_iter().collect(),
+                None => signatures.iter().collect(),
+            };
+            let mut params = Vec::new();
+            for signature in selected {
+                params.extend(signature.inject_params.iter().copied());
             }
             params.sort_unstable();
             params.dedup();
@@ -669,6 +716,7 @@ pub(crate) fn callable_inject_params_in(
 /// Overload sets are optionally projected to one selected overload.
 pub(crate) fn callable_throws_params_in(
     arena: &TypeArena,
+    registry: &crate::ty::NominalRegistry,
     ty: TypeId,
     overload: Option<usize>,
 ) -> Vec<usize> {
@@ -676,13 +724,13 @@ pub(crate) fn callable_throws_params_in(
         Type::Callable(callable) => callable.throws_params.clone(),
         Type::OverloadSet(signatures) => {
             if let Some(index) = overload {
-                signatures
-                    .get(index)
-                    .map_or_else(Vec::new, |ty| callable_throws_params_in(arena, *ty, None))
+                signatures.get(index).map_or_else(Vec::new, |ty| {
+                    callable_throws_params_in(arena, registry, *ty, None)
+                })
             } else {
                 let mut params = Vec::new();
                 for signature in signatures {
-                    params.extend(callable_throws_params_in(arena, *signature, None));
+                    params.extend(callable_throws_params_in(arena, registry, *signature, None));
                 }
                 params.sort_unstable();
                 params.dedup();
@@ -692,7 +740,23 @@ pub(crate) fn callable_throws_params_in(
         Type::Union(items) | Type::Intersection(items) => {
             let mut params = Vec::new();
             for item in items {
-                params.extend(callable_throws_params_in(arena, *item, overload));
+                params.extend(callable_throws_params_in(arena, registry, *item, overload));
+            }
+            params.sort_unstable();
+            params.dedup();
+            params
+        }
+        Type::Nominal { symbol, .. } => {
+            let Some(signatures) = registry.call_signatures(*symbol) else {
+                return Vec::new();
+            };
+            let selected: Vec<&crate::ty::arena::CallableType> = match overload {
+                Some(index) => signatures.get(index).into_iter().collect(),
+                None => signatures.iter().collect(),
+            };
+            let mut params = Vec::new();
+            for signature in selected {
+                params.extend(signature.throws_params.iter().copied());
             }
             params.sort_unstable();
             params.dedup();
@@ -702,8 +766,30 @@ pub(crate) fn callable_throws_params_in(
     }
 }
 
-fn all_injects(arena: &TypeArena, ty: TypeId) -> BTreeSet<CapabilityKey> {
-    callable_injects_in(arena, ty, None).into_iter().collect()
+/// Parameter indices forwarded through a callable type's `@Forward` slot.
+/// `@Forward` covers both capability and error forwarding, so this is the
+/// union of the two metadata lists.
+pub(crate) fn callable_forward_params_in(
+    arena: &TypeArena,
+    registry: &crate::ty::NominalRegistry,
+    ty: TypeId,
+    overload: Option<usize>,
+) -> Vec<usize> {
+    let mut params = callable_inject_params_in(arena, registry, ty, overload);
+    params.extend(callable_throws_params_in(arena, registry, ty, overload));
+    params.sort_unstable();
+    params.dedup();
+    params
+}
+
+fn all_injects(
+    arena: &TypeArena,
+    registry: &crate::ty::NominalRegistry,
+    ty: TypeId,
+) -> BTreeSet<CapabilityKey> {
+    callable_injects_in(arena, registry, ty, None)
+        .into_iter()
+        .collect()
 }
 
 fn collect_non_nullish(arena: &TypeArena, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {

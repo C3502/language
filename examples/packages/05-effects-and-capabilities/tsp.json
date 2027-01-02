@@ -3,13 +3,24 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
-    ".": "./effects-and-capabilities.tsp"
+    "./throws-and-errors": "./src/throws-and-errors.tsp",
+    "./inject-and-provide": "./src/inject-and-provide.tsp",
+    "./algebraic-effects": "./src/algebraic-effects.tsp",
+    "./effect-handlers": "./src/effect-handlers.tsp"
   },
   "bin": {
-    "effects-and-capabilities": "./effects-and-capabilities.tsp"
+    "throws-and-errors": "./src/throws-and-errors.tsp",
+    "inject-and-provide": "./src/inject-and-provide.tsp",
+    "algebraic-effects": "./src/algebraic-effects.tsp",
+    "effect-handlers": "./src/effect-handlers.tsp"
   },
   "build": {
-    "entry": "./effects-and-capabilities.tsp",
+    "entry": [
+      "./src/throws-and-errors.tsp",
+      "./src/inject-and-provide.tsp",
+      "./src/algebraic-effects.tsp",
+      "./src/effect-handlers.tsp"
+    ],
     "outDir": "dist",
     "target": "js",
     "dtsp": true

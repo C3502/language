@@ -1010,7 +1010,11 @@ export class Box {
   @Throws(ParseError)
   set value(next: Int) { throw new ParseError() }
 }
-export const callback: @Throws(ParseError) (value: Int) => Int = parse
+@Throws(ParseError)
+export interface ParseCallback {
+  (value: Int): Int
+}
+export const callback: ParseCallback = parse
 "#;
         let mut fs = MemoryFs::new();
         fs.add("/app/src/index.tsp", source);
@@ -1028,7 +1032,13 @@ export const callback: @Throws(ParseError) (value: Int) => Int = parse
         .expect("emit declaration file");
         assert!(generated.contains("@Throws(ParseError)"), "{generated}");
         assert!(
-            generated.contains("@Throws(ParseError) (value: Int) => Int"),
+            generated.contains(
+                "@Throws(ParseError)\nexport interface ParseCallback {\n  (value: Int): Int;\n}"
+            ),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("export const callback: ParseCallback;"),
             "{generated}"
         );
     }
@@ -1094,8 +1104,15 @@ export interface Service {
 export function run(): Int { @Inject const logger: Logger; return logger.log() }
 @Inject(Logger, "primary")
 export function runTagged(): Int { @Inject("primary") const logger: Logger; return logger.log() }
-export const callback: @Inject(Logger, Clock) () => Int = run
-export type Handler = @Inject(Logger) (value: Int) => Int
+@Inject(Logger, Clock)
+export interface IntCallback {
+  (): Int
+}
+export const callback: IntCallback = run
+@Inject(Logger)
+export interface Handler {
+  (value: Int): Int
+}
 "#;
         let mut fs = MemoryFs::new();
         fs.add("/app/src/index.tsp", source);
@@ -1142,11 +1159,17 @@ export type Handler = @Inject(Logger) (value: Int) => Int
             "{generated}"
         );
         assert!(
-            generated.contains("export const callback: @Inject(Logger, Clock) () => Int;"),
+            generated
+                .contains("@Inject(Logger, Clock)\nexport interface IntCallback {\n  (): Int;\n}"),
             "{generated}"
         );
         assert!(
-            generated.contains("export type Handler = @Inject(Logger) (value: Int) => Int;"),
+            generated.contains("export const callback: IntCallback;"),
+            "{generated}"
+        );
+        assert!(
+            generated
+                .contains("@Inject(Logger)\nexport interface Handler {\n  (value: Int): Int;\n}"),
             "{generated}"
         );
     }
@@ -1517,59 +1540,204 @@ main();
         );
     }
     #[test]
-    fn preserves_callback_effect_parameters_and_synthesizes_inferred_injects() {
+    fn preserves_callback_effect_parameters_and_synthesizes_inferred_forward() {
         let source = r#"
-import { Throws, Inject, Error } from "std";
+import { Throws, Inject, Error, Forward } from "std";
 export class ParseError extends Error {}
 export interface Clock { now(): Int; }
-@Throws(fn, ParseError)
-@Inject(fn, Clock)
-export function retry<T>(times: Int, fn: () => T): T {
+export interface Thunk<T> { (): T }
+@Throws(ParseError)
+@Inject(Clock)
+export function retry<T>(times: Int, @Forward fn: Thunk<T>): T {
   @Inject const clock: Clock;
   if (times < 0) { throw new ParseError(); }
   clock.now();
   return fn();
 }
-export function withClock(fn: () => Int): Int { return fn(); }
+export function withClock(fn: Thunk<Int>): Int { return fn(); }
 export class Runner {
-  run(fn: () => Int): Int { return fn(); }
-  @Throws(fn)
-  @Inject(fn)
-  static twice(fn: () => Int): Int { return fn() + fn(); }
+  run(fn: Thunk<Int>): Int { return fn(); }
+  static twice(@Forward fn: Thunk<Int>): Int { return fn() + fn(); }
 }
 export interface Service {
-  @Throws(fn)
-  @Inject(fn)
-  handle(fn: () => Int): Int
+  handle(@Forward fn: Thunk<Int>): Int
 }
 "#;
         let (generated, declaration_model, _) = emit_and_load(source);
 
         assert!(
-            generated.contains("@Throws(fn, ParseError)"),
-            "explicit callback throws must be preserved:\n{generated}"
+            generated.contains("@Throws(ParseError)"),
+            "explicit concrete throws must be preserved:\n{generated}"
         );
         assert!(
-            generated.contains("@Inject(fn, Clock)"),
-            "explicit callback inject must be preserved:\n{generated}"
+            generated.contains("@Inject(Clock)"),
+            "explicit concrete inject must be preserved:\n{generated}"
         );
         assert!(
-            generated.contains("@Inject(fn)\n@Implementation"),
-            "inferred callback inject on an exported function must be synthesized:\n{generated}"
+            generated.contains("times: Int, @Forward fn: Thunk<T>"),
+            "explicit @Forward must be preserved inline:\n{generated}"
         );
         assert!(
-            generated.contains("@Inject(fn)\n  run("),
-            "inferred callback inject on an exported class method must be synthesized:\n{generated}"
+            generated.contains("run(@Forward fn: Thunk<Int>)"),
+            "inferred forwarding on an exported class method must be synthesized:\n{generated}"
         );
-        assert_eq!(
-            generated.matches("@Throws(fn)").count(),
-            2,
-            "explicit method and interface callback throws must be preserved:\n{generated}"
+        assert!(
+            generated.contains("withClock(@Forward fn: Thunk<Int>)"),
+            "inferred forwarding on an exported function must be synthesized:\n{generated}"
         );
-        assert_eq!(
-            generated.matches("@Inject(fn)").count(),
-            4,
-            "withClock and Runner.run plus the explicit method and interface parameter contracts:\n{generated}"
+        assert!(
+            generated.contains("handle(@Forward fn: Thunk<Int>)"),
+            "explicit interface forwarding must be preserved:\n{generated}"
+        );
+        assert!(
+            generated.contains("import { Throws, Inject, Error, Forward } from \"std\";"),
+            "existing std imports must be preserved:\n{generated}"
+        );
+        assert!(
+            !generated.contains("@Throws(fn)"),
+            "parameter names must not be emitted in @Throws:\n{generated}"
+        );
+        assert!(
+            !generated.contains("@Inject(fn)"),
+            "parameter names must not be emitted in @Inject:\n{generated}"
+        );
+        assert!(
+            !declaration_model.has_errors(),
+            "round-tripped declarations must check cleanly:\n{generated}\n{:#?}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn synthesizes_forward_annotations_and_std_import_for_inferred_callbacks() {
+        let source = r#"
+export interface Thunk { (): Int }
+export function call(fn: Thunk): Int { return fn(); }
+export class Runner {
+  constructor(fn: Thunk) { this.value = fn(); }
+  value: Int = 0;
+  run(fn: Thunk): Int { return fn(); }
+}
+"#;
+        let (generated, declaration_model, _) = emit_and_load(source);
+
+        assert!(
+            generated.contains("import { Forward } from \"std\";"),
+            "inferred forwarding must import Forward from std:\n{generated}"
+        );
+        assert!(
+            generated.contains("call(@Forward fn: Thunk): Int"),
+            "inferred forwarding on an exported function must be inline:\n{generated}"
+        );
+        assert!(
+            generated.contains("constructor(@Forward fn: Thunk);"),
+            "inferred forwarding on an exported constructor must be inline:\n{generated}"
+        );
+        assert!(
+            generated.contains("run(@Forward fn: Thunk): Int;"),
+            "inferred forwarding on an exported method must be inline:\n{generated}"
+        );
+        assert!(
+            !generated.contains("@Throws(fn)") && !generated.contains("@Inject(fn)"),
+            "declaration emission must not use parameter-name annotations:\n{generated}"
+        );
+        assert!(
+            !declaration_model.has_errors(),
+            "generated declaration must round-trip cleanly:\n{generated}\n{:#?}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn synthesizes_callable_interfaces_for_inferred_exported_closures() {
+        let source = r#"
+export const inc = (x: Int): Int => x + 1;
+export function makeAdder(step: Int) {
+  return (x: Int): Int => x + step;
+}
+"#;
+        let (generated, declaration_model, _) = emit_and_load(source);
+        assert!(
+            generated.contains("interface __TspCallable"),
+            "inferred callables must become function-signature interfaces:\n{generated}"
+        );
+        assert!(
+            !generated.contains("=>"),
+            "generated declaration must not contain inline arrow types:\n{generated}"
+        );
+        assert!(
+            generated.contains("export const inc: __TspCallable"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("interface __TspCallable0 {\n  ("),
+            "{generated}"
+        );
+        assert!(generated.contains("): Int;"), "{generated}");
+        assert!(
+            !declaration_model.has_errors(),
+            "round-tripped declarations must check cleanly:\n{generated}\n{:#?}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn synthesizes_annotation_and_overload_callable_interfaces() {
+        let source = r#"
+import { Throws, Inject, Error, Forward } from "std";
+export class ParseError extends Error {}
+export interface Logger { log(): Int }
+export interface Thunk { (): Int }
+@Throws(ParseError)
+export function parse(raw: String): Int { throw new ParseError(); }
+@Inject(Logger)
+export function needsLogger(): Int { return 1; }
+export function callThunk(@Forward fn: Thunk): Int { return fn(); }
+export const parseFn = parse;
+export const needsFn = needsLogger;
+export const callFn = callThunk;
+"#;
+        let (generated, declaration_model, _) = emit_and_load(source);
+        assert!(
+            generated.contains("@Throws(ParseError)\ninterface __TspCallable"),
+            "throws annotation must be emitted on synthesized interface head:\n{generated}"
+        );
+        assert!(
+            generated.contains("@Inject(Logger)\ninterface __TspCallable"),
+            "inject annotation must be emitted on synthesized interface head:\n{generated}"
+        );
+        assert!(
+            generated.contains("(@Forward fn: Thunk): Int;"),
+            "forwarded parameters must be rendered inline on the synthesized call signature:\n{generated}"
+        );
+        assert!(
+            !generated.contains("@Throws(fn)") && !generated.contains("@Inject(fn)"),
+            "synthesized interfaces must not use parameter-name annotations:\n{generated}"
+        );
+        assert!(
+            !declaration_model.has_errors(),
+            "round-tripped declarations must check cleanly:\n{generated}\n{:#?}",
+            declaration_model.diagnostics()
+        );
+    }
+
+    #[test]
+    fn synthesizes_generic_callable_interfaces_for_inferred_exports() {
+        let source = r#"
+export const id = <T>(value: T): T => value;
+export function identityFactory() {
+  return <T>(value: T): T => value;
+}
+"#;
+        let (generated, declaration_model, _) = emit_and_load(source);
+        assert!(generated.contains("interface __TspCallable"), "{generated}");
+        assert!(
+            generated.contains("interface __TspCallable0 {\n  <T>(value: T): T;"),
+            "generic callable must synthesize a generic function-signature interface:\n{generated}"
+        );
+        assert!(
+            !generated.contains("=>"),
+            "generated declaration must not contain inline arrow types:\n{generated}"
         );
         assert!(
             !declaration_model.has_errors(),

@@ -373,7 +373,7 @@ impl<'a, 'c> FunctionFlow<'a, 'c> {
     }
 
     /// Throws accepted in the body of a declaration. Parameter-polymorphic
-    /// errors (`@Throws(fn)`) are concrete here only for the declaration's
+    /// errors (`@Forward`) are concrete here only for the declaration's
     /// authored callback type; call sites instantiate the actual callback.
     pub(super) fn body_throws_from_type(&self, ty: TypeId) -> TypeId {
         let arena = self.context.arena();

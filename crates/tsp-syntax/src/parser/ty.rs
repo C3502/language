@@ -8,11 +8,13 @@ use tsp_diagnostics::Span;
 
 use super::Parser;
 use crate::ast::{
-    Annotation, FunctionType, KeywordType, LiteralType, TupleElement, TypeAliasStmt, TypeBlock,
-    TypeBlockItem, TypeKind, TypeMatch, TypeMatchArm, TypeMatchArmBody, TypeMatchBlock,
-    TypeMatchBlockItem, TypeMatchPattern, TypeNode, TypeQuery, TypeReference,
+    KeywordType, LiteralType, TupleElement, TypeAliasStmt, TypeBlock, TypeBlockItem, TypeKind,
+    TypeMatch, TypeMatchArm, TypeMatchArmBody, TypeMatchBlock, TypeMatchBlockItem,
+    TypeMatchPattern, TypeNode, TypeQuery, TypeReference,
 };
 use crate::token::{Keyword, TokenKind};
+
+const INLINE_ARROW_FUNCTION_ERROR: &str = "inline arrow function types are not supported; declare a function-signature interface instead (e.g. `interface Fn { (...): R }`)";
 
 impl Parser<'_> {
     pub(super) fn parse_type(&mut self) -> TypeNode {
@@ -143,12 +145,15 @@ impl Parser<'_> {
         match token.kind {
             TokenKind::LeftBracket => self.parse_tuple_type(),
             TokenKind::LeftParen => {
-                if let Some(function) = self.try_parse_function_type(Vec::new(), token.span.start) {
-                    return function;
+                if self.looks_like_inline_function_type() {
+                    return self.reject_inline_function_type(token.span.start);
                 }
                 self.parse_parenthesized_type()
             }
-            TokenKind::At => self.parse_annotated_function_type(),
+            TokenKind::Less if self.looks_like_inline_function_type() => {
+                self.reject_inline_function_type(token.span.start)
+            }
+            TokenKind::At => self.reject_annotated_type(),
             TokenKind::Minus => self.parse_negative_literal_type(),
             TokenKind::IntLiteral => {
                 self.bump();
@@ -300,57 +305,54 @@ impl Parser<'_> {
         self.type_node(TypeKind::Paren(Box::new(inner)), span)
     }
 
-    /// Parses `@Throws(...) (x: A) => B` / `@Inject(...) (x: A) => B`.
-    fn parse_annotated_function_type(&mut self) -> TypeNode {
+    /// Rejects annotations in type position. Function contracts belong on the
+    /// declaration head of a function-signature interface.
+    fn reject_annotated_type(&mut self) -> TypeNode {
         let start = self.current().span.start;
-        let annotations = self.parse_annotations();
-        if let Some(function) = self.try_parse_function_type(annotations, start) {
-            return function;
+        let _ = self.parse_annotations();
+        if self.looks_like_inline_function_type() {
+            return self.reject_inline_function_type(start);
         }
         let span = Span::new(self.source, start, self.prev_end().max(start));
         self.error(
             span,
-            "annotations in type position must prefix a function type",
+            "annotations are not supported in type position; declare a function-signature interface instead",
         );
         self.placeholder_type(span)
     }
 
-    /// Speculatively parses `TypeParameters? ParameterList => Type`.
-    fn try_parse_function_type(
-        &mut self,
-        annotations: Vec<Annotation>,
-        start: u32,
-    ) -> Option<TypeNode> {
+    /// Whether the cursor starts `TypeParameters? ParameterList => Type`.
+    fn looks_like_inline_function_type(&mut self) -> bool {
         let checkpoint = self.checkpoint();
-        let diagnostics_len = self.diagnostics.len();
-        let type_params = if self.at(TokenKind::Less) {
-            self.parse_type_parameters()
-        } else {
-            Vec::new()
-        };
+        if self.at(TokenKind::Less) {
+            self.parse_type_parameters();
+        }
         if !self.at(TokenKind::LeftParen) {
             self.restore(checkpoint);
-            return None;
+            return false;
         }
-        let params = self.parse_parameter_list();
-        if self.diagnostics.len() != diagnostics_len || !self.at(TokenKind::Arrow) {
-            self.restore(checkpoint);
-            return None;
+        self.parse_parameter_list();
+        let is_function_type = self.at(TokenKind::Arrow);
+        self.restore(checkpoint);
+        is_function_type
+    }
+
+    /// Reports the unsupported inline arrow type and consumes its complete
+    /// syntax so the surrounding declaration can continue parsing.
+    fn reject_inline_function_type(&mut self, start: u32) -> TypeNode {
+        if self.at(TokenKind::Less) {
+            self.parse_type_parameters();
         }
-        self.bump();
-        let return_type = self.parse_type();
-        let end = self.prev_end().max(return_type.span.end);
+        if self.at(TokenKind::LeftParen) {
+            self.parse_parameter_list();
+        }
+        if self.eat(TokenKind::Arrow) {
+            let _ = self.parse_type();
+        }
+        let end = self.prev_end().max(start);
         let span = Span::new(self.source, start, end);
-        Some(self.type_node(
-            TypeKind::Function(Box::new(FunctionType {
-                annotations,
-                type_params,
-                params,
-                return_type: Box::new(return_type),
-                span,
-            })),
-            span,
-        ))
+        self.error(span, INLINE_ARROW_FUNCTION_ERROR);
+        self.placeholder_type(span)
     }
 
     fn parse_tuple_type(&mut self) -> TypeNode {

@@ -5,7 +5,7 @@ mod common;
 
 use common::{
     assert_token, completion_labels, definition, hover, line_of, open, position_at, position_in,
-    semantic_tokens, server_with_stdlib,
+    semantic_tokens, server_with_stdlib, tokens_on_line,
 };
 use serde_json::Value;
 use tsp_lsp::LspServer;
@@ -118,6 +118,14 @@ fn hover_shows_catch_context_signatures() {
         "sync ctx hover: {sync_ctx}"
     );
 
+    let prompt_at =
+        SOURCE.find("AskConfirm.confirm(prompt)").unwrap() + "AskConfirm.confirm(".len();
+    let prompt_hover = hover_text_at(&mut server, uri, position_at(SOURCE, prompt_at));
+    assert!(
+        prompt_hover.contains("(parameter) prompt: String"),
+        "effect catch arg hover: {prompt_hover}"
+    );
+
     let async_at = SOURCE.find("await ctx.resume(true)").unwrap() + "await ".len();
     let async_ctx = hover_text_at(&mut server, uri, position_at(SOURCE, async_at));
     assert!(
@@ -216,4 +224,48 @@ fn resume_binding_is_classified_as_a_parameter_token() {
     let tokens = semantic_tokens(&mut server, uri, SOURCE);
     let catch_line = line_of(SOURCE, "AskConfirm.confirm(prompt), ctx)");
     assert_token(&tokens, catch_line, "ctx", "parameter", Some("declaration"));
+}
+
+#[test]
+fn effect_keyword_uses_textmate_and_operations_are_functions() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/effect-semantic-tokens.tsp";
+    let source = "\
+export effect AskConfirm {
+  confirm(): Boolean
+}
+export effect State<T> {
+  get(): T
+}
+const effect = 1
+";
+    let _ = open(&mut server, uri, source);
+
+    let tokens = semantic_tokens(&mut server, uri, source);
+    let ask_line = line_of(source, "export effect AskConfirm");
+    let state_line = line_of(source, "export effect State<T>");
+    assert!(
+        tokens_on_line(&tokens, ask_line, "effect").is_empty(),
+        "the contextual `effect` keyword must not receive a semantic token"
+    );
+    assert!(
+        tokens_on_line(&tokens, state_line, "effect").is_empty(),
+        "the contextual `effect` keyword must not receive a semantic token"
+    );
+    assert_token(&tokens, ask_line, "AskConfirm", "interface", None);
+    assert_token(&tokens, state_line, "State", "interface", None);
+    assert_token(
+        &tokens,
+        line_of(source, "get(): T"),
+        "get",
+        "function",
+        None,
+    );
+    assert_token(
+        &tokens,
+        line_of(source, "const effect = 1"),
+        "effect",
+        "variable",
+        None,
+    );
 }

@@ -23,6 +23,7 @@ pub mod semantic_tokens;
 pub mod signature_help;
 pub mod symbols;
 pub mod type_definition;
+pub mod unused;
 pub mod workspace_symbol;
 
 use serde_json::Value;

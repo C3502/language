@@ -408,12 +408,14 @@ impl Analyzer<'_> {
                     closure,
                 );
             }
-            // Calling a forwarded `@Inject(fn)` parameter consumes a callback
+            // Calling a forwarded `@Forward` parameter consumes a callback
             // supplied by our caller. Its concrete capability requirements are
             // checked at the instantiation site outside this body.
             let forwarded_inject_param = self.is_owner_inject_param(module, Some(owner), callee);
-            for capability in callable_injects_in(self.arena(), callee_ty, overload) {
-                // Invoking a forwarded `@Inject(fn)` callback consumes a
+            for capability in
+                callable_injects_in(self.arena(), &self.world.registry, callee_ty, overload)
+            {
+                // Invoking a forwarded `@Forward` callback consumes a
                 // callback supplied by our caller. It does not add the
                 // callback's contract to our own requirements, but a provider
                 // supplied by this lexical scope (for example the local
@@ -458,7 +460,7 @@ impl Analyzer<'_> {
             }
         }
 
-        // Instantiate parameter-level `@Inject(fn)` slots at this call site.
+        // Instantiate parameter-level `@Forward` slots at this call site.
         // A callback expression contributes both its concrete requirements and
         // (for an inline closure) an edge to its effect node, so requirements
         // inferred from the closure body follow the same forwarding path.
@@ -485,8 +487,8 @@ impl Analyzer<'_> {
                     match slot.argument {
                         CallArgument::Expr(node) => {
                             if let Some(argument) = args.iter().find(|arg| arg.expr.id == node) {
-                                // Forwarding an `@Inject(fn)` parameter to another
-                                // `@Inject(g)` slot preserves the caller-supplied
+                                // Forwarding an `@Forward` parameter to another
+                                // `@Forward` slot preserves the caller-supplied
                                 // capability rather than making it a requirement
                                 // of this body.
                                 if self.is_owner_inject_param(module, owner, &argument.expr) {
@@ -563,7 +565,7 @@ impl Analyzer<'_> {
             .get(&(module, callback.id))
             .copied()
             .unwrap_or(TypeId::UNKNOWN);
-        for capability in callable_injects_in(self.arena(), ty, None) {
+        for capability in callable_injects_in(self.arena(), &self.world.registry, ty, None) {
             if self.key_subtracted(&capability, handled) {
                 continue;
             }
@@ -587,7 +589,7 @@ impl Analyzer<'_> {
             .get(&(module, node_id))
             .copied()
             .unwrap_or(TypeId::UNKNOWN);
-        let explicit = callable_injects_in(self.arena(), ty, None);
+        let explicit = callable_injects_in(self.arena(), &self.world.registry, ty, None);
         let node = EffectNode::Span(arrow.span);
         self.register_callable(node.clone(), None, explicit, false);
         self.without_handled_effects(|analyzer| match &arrow.body {
@@ -614,7 +616,7 @@ impl Analyzer<'_> {
             .get(&(module, node_id))
             .copied()
             .unwrap_or(TypeId::UNKNOWN);
-        let explicit = callable_injects_in(self.arena(), ty, None);
+        let explicit = callable_injects_in(self.arena(), &self.world.registry, ty, None);
         let node = EffectNode::Span(generator.span);
         self.register_callable(node.clone(), None, explicit, false);
         self.without_handled_effects(|analyzer| {

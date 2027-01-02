@@ -337,12 +337,18 @@ impl NominalRegistry {
         if indices
             .iter()
             .all(|index| constructor.inject_params.contains(index))
+            && indices
+                .iter()
+                .all(|index| constructor.throws_params.contains(index))
         {
             return false;
         }
         constructor.inject_params.extend(indices.iter().copied());
         constructor.inject_params.sort_unstable();
         constructor.inject_params.dedup();
+        constructor.throws_params.extend(indices.iter().copied());
+        constructor.throws_params.sort_unstable();
+        constructor.throws_params.dedup();
         true
     }
 
@@ -988,8 +994,10 @@ impl<'a> TypeLowerer<'a> {
                     return_type,
                     ..
                 } => {
+                    let mut combined = interface.annotations.clone();
+                    combined.extend(annotations.iter().cloned());
                     let sig = self.lower_method(
-                        annotations,
+                        &combined,
                         type_params,
                         params,
                         return_type.as_ref(),
@@ -1148,11 +1156,13 @@ impl<'a> TypeLowerer<'a> {
         let type_scope = self.type_scope_for_params(type_params, env.scope);
         let callable_env = TypeEnv::new(type_scope);
         let type_params = self.record_type_params(type_params, &callable_env);
-        let params = self.lower_params(params, &callable_env);
-        let (throws, throws_params) =
+        let ast_params = params;
+        let params = self.lower_params(ast_params, &callable_env);
+        let (throws, _) =
             self.throws_and_params_from_annotations(annotations, &callable_env, false, &params);
-        let (injects, inject_params) =
+        let (injects, _) =
             self.injects_and_params_from_annotations(annotations, &callable_env, &params);
+        let forward = self.forward_params_from_params(ast_params, &params);
         CallableType {
             is_constructor: true,
             is_async: false,
@@ -1161,8 +1171,8 @@ impl<'a> TypeLowerer<'a> {
             return_type: instance,
             throws,
             injects,
-            throws_params,
-            inject_params,
+            throws_params: forward.clone(),
+            inject_params: forward,
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -1178,12 +1188,13 @@ impl<'a> TypeLowerer<'a> {
     ) -> CallableType {
         let env = TypeEnv::new(self.type_scope_for_params(type_params, parent_scope));
         let type_params = self.record_type_params(type_params, &env);
-        let params = self.lower_params(params, &env);
+        let ast_params = params;
+        let params = self.lower_params(ast_params, &env);
         let return_type = self.lower_or_unknown(return_type, &env);
-        let (throws, throws_params) =
+        let (throws, _) =
             self.throws_and_params_from_annotations(annotations, &env, is_async, &params);
-        let (injects, inject_params) =
-            self.injects_and_params_from_annotations(annotations, &env, &params);
+        let (injects, _) = self.injects_and_params_from_annotations(annotations, &env, &params);
+        let forward = self.forward_params_from_params(ast_params, &params);
         CallableType {
             is_constructor,
             is_async,
@@ -1192,8 +1203,8 @@ impl<'a> TypeLowerer<'a> {
             return_type,
             throws,
             injects,
-            throws_params,
-            inject_params,
+            throws_params: forward.clone(),
+            inject_params: forward,
         }
     }
 

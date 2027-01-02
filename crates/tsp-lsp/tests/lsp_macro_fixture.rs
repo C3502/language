@@ -43,9 +43,13 @@ enum Maybe<T> {
 const value: Maybe<Int> = Maybe.Some(1);
 ";
     let diagnostics = open(&mut server, uri, source);
+    let blocking: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["severity"] != 4)
+        .collect();
     assert!(
-        diagnostics.is_empty(),
-        "expected zero diagnostics for fixture, got {diagnostics:?}"
+        blocking.is_empty(),
+        "expected no blocking diagnostics for fixture, got {blocking:?}"
     );
 
     let tokens = semantic_tokens(&mut server, uri, source);

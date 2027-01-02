@@ -169,22 +169,6 @@ pub(super) fn collect_infer_nodes<'a>(ty: &'a TypeNode, out: &mut Vec<&'a TypeNo
                 }
             }
         }
-        TypeKind::Function(function) => {
-            for param in &function.type_params {
-                if let Some(constraint) = &param.constraint {
-                    collect_infer_nodes(constraint, out);
-                }
-                if let Some(default) = &param.default {
-                    collect_infer_nodes(default, out);
-                }
-            }
-            for param in &function.params {
-                if let Some(ty) = &param.ty {
-                    collect_infer_nodes(ty, out);
-                }
-            }
-            collect_infer_nodes(&function.return_type, out);
-        }
         TypeKind::Literal(_) | TypeKind::Keyword(_) | TypeKind::TypeQuery(_) => {}
     }
 }

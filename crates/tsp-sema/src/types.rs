@@ -151,7 +151,10 @@ impl Resolver<'_> {
         let symbol = self.symbols.symbol(symbol);
         symbol.kind == SymbolKind::Macro
             && (symbol.module == self.std_module || self.std_alias_modules.contains(&symbol.module))
-            && matches!(symbol.name.as_str(), "Throws" | "Inject" | "Provide")
+            && matches!(
+                symbol.name.as_str(),
+                "Throws" | "Inject" | "Provide" | "Forward"
+            )
     }
 
     /// Resolves every name occurring inside `ty`.
@@ -206,24 +209,6 @@ impl Resolver<'_> {
                 }
             }
             TypeKind::Match(type_match) => self.resolve_type_match(type_match, scope),
-            TypeKind::Function(function) => {
-                let param_scope = self.resolve_type_params(&function.type_params, scope);
-                self.resolve_callable_annotations(
-                    &function.annotations,
-                    param_scope,
-                    &function.params,
-                );
-                for parameter in &function.params {
-                    self.resolve_annotations(&parameter.annotations, param_scope);
-                    if let Some(ty) = &parameter.ty {
-                        self.resolve_type(ty, param_scope);
-                    }
-                    if let Some(default) = &parameter.default {
-                        self.resolve_expr(default, param_scope);
-                    }
-                }
-                self.resolve_type(&function.return_type, param_scope);
-            }
         }
     }
 
@@ -454,22 +439,6 @@ fn collect_infer_names<'a>(ty: &'a TypeNode, out: &mut Vec<&'a Ident>) {
             for item in items {
                 collect_infer_names(item, out);
             }
-        }
-        TypeKind::Function(function) => {
-            for param in &function.type_params {
-                if let Some(constraint) = &param.constraint {
-                    collect_infer_names(constraint, out);
-                }
-                if let Some(default) = &param.default {
-                    collect_infer_names(default, out);
-                }
-            }
-            for param in &function.params {
-                if let Some(ty) = &param.ty {
-                    collect_infer_names(ty, out);
-                }
-            }
-            collect_infer_names(&function.return_type, out);
         }
         TypeKind::Readonly(inner) | TypeKind::Array(inner) | TypeKind::Paren(inner) => {
             collect_infer_names(inner, out);

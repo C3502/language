@@ -560,7 +560,7 @@ fn type_position_matrix_covers_grammar() {
     assert_qualified_type_position("const z: Array<Int.‸>", &["Int8", "UInt8"]);
     assert_type_position("const t: [String, ‸] = [\"\", 1]");
     assert_qualified_type_position("const t: [String, Int.‸]", &["Int8"]);
-    assert_type_position("type F = (a: Int) => ‸");
+    assert_type_position("interface F { (a: Int): ‸ }");
     assert_type_position("const x: (‸)");
     assert_qualified_type_position("const x: (Int.‸)", &["Int8"]);
     assert_type_position("type X = Array<String | ‸>");
@@ -836,11 +836,12 @@ service.‸",
 #[test]
 fn method_completion_details_include_callback_effect_parameter_contracts() {
     let items = complete_at(
-        "import { Throws, Inject } from \"std\"\n\
+        "import { Forward } from \"std\"\n\
+interface IntThunk { (): Int }\n\
 class Service {\n\
-  @Throws(callback) runCallback(callback: () => Int): Int { return callback() }\n\
-  withCallback(callback: () => Int): Int { return callback() }\n\
-  @Throws(callback) @Inject(callback) both(callback: () => Int): Int { return callback() }\n\
+  runCallback(@Forward callback: IntThunk): Int { return callback() }\n\
+  withCallback(callback: IntThunk): Int { return callback() }\n\
+  both(@Forward callback: IntThunk): Int { return callback() }\n\
 }\n\
 const service = Service();\n\
 service.‸",
@@ -856,18 +857,18 @@ service.‸",
     };
     assert_eq!(
         detail("runCallback"),
-        "@Throws(callback)\n@Inject(callback)\nrunCallback(callback: () => Int): Int",
-        "completion must preserve @Throws(callback) and synthesize @Inject(callback)"
+        "runCallback(@Forward callback: IntThunk): Int",
+        "completion must preserve @Forward inline on the parameter"
     );
     assert_eq!(
         detail("withCallback"),
-        "@Inject(callback)\nwithCallback(callback: () => Int): Int",
-        "completion must synthesize the inferred callback inject contract"
+        "withCallback(@Forward callback: IntThunk): Int",
+        "completion must synthesize @Forward inline for an inferred callback parameter"
     );
     assert_eq!(
         detail("both"),
-        "@Throws(callback)\n@Inject(callback)\nboth(callback: () => Int): Int",
-        "completion must deduplicate an explicit callback inject contract"
+        "both(@Forward callback: IntThunk): Int",
+        "completion must not duplicate an explicit @Forward annotation"
     );
 }
 

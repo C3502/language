@@ -786,9 +786,9 @@ export class PublicClient {
     let implementation_text = "export class InternalClient { connect(): Int { return 1 } }\n";
     let consumer_text = r#"import { format, PublicClient } from "@acme/lib";
 
-const one = format(1);
-const text = format("value");
-const client = new PublicClient();
+export const one = format(1);
+export const text = format("value");
+export const client = new PublicClient();
 "#;
     let declaration = write(&root, "packages/lib/dist/index.d.tsp", declaration_text);
     let default_impl = write(&root, "packages/lib/src/default.tsp", default_text);
@@ -1004,7 +1004,7 @@ export macro constant(fn: FunctionDeclaration, value: Int): Node {
 @constant(42)
 function generated(): Int { return 0 }
 
-function main(): Int {
+export function main(): Int {
   return generated()
 }
 "#;

@@ -285,7 +285,26 @@ impl<'a> TypeChecker<'a> {
     }
 
     pub(super) fn check_interface_declaration(&mut self, interface: &InterfaceDeclaration) {
-        self.check_declaration_capability_annotations(&interface.annotations, false);
+        let is_function_interface = interface
+            .members
+            .iter()
+            .any(|member| matches!(member, InterfaceMember::CallSignature { .. }));
+        self.check_macro_annotations("InterfaceDeclaration", &interface.annotations);
+        self.check_declaration_capability_annotations(
+            &interface.annotations,
+            is_function_interface,
+        );
+        if !is_function_interface {
+            for annotation in &interface.annotations {
+                if self.is_capability_annotation(annotation, "Throws") {
+                    self.error(
+                        "E4051",
+                        "`@Throws` is not valid on an interface without a call signature",
+                        annotation.span,
+                    );
+                }
+            }
+        }
         let Some(symbol) = self.declaration_symbol(&interface.name) else {
             return;
         };

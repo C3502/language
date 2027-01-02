@@ -647,7 +647,7 @@ annotation Inject {}
 
 - `AnnotationRetention` 为 Source、Binary、Runtime；默认 Source（仅编译期），Binary 保留于编译产物但不开放运行时读取，Runtime 可由未来反射 API 读取。使用 @Retention 指定。
 - 默认禁止重复；@Repeatable 显式允许重复并保留源码顺序。默认不继承；@Inherited 仅沿类继承传播，不沿接口、方法重写或全局扩展传播。
-- 内建注解按声明身份识别，而非字符串名称；同名用户声明不能伪造编译器语义。@Target、@Retention、@Repeatable、@Inherited 为内建元注解；@Evaluation、@Platform、@Architecture 为编译器标准库内置宏，@Throws、@Inject、@Provide 为编译器内建效果与能力宏，按声明身份识别。内置宏可拥有普通宏不具备的语义权限。
+- 内建注解按声明身份识别，而非字符串名称；同名用户声明不能伪造编译器语义。@Target、@Retention、@Repeatable、@Inherited 为内建元注解；@Evaluation、@Platform、@Architecture 为编译器标准库内置宏，@Throws、@Inject、@Provide、@Forward 为编译器内建效果与能力宏，按声明身份识别。内置宏可拥有普通宏不具备的语义权限。
 
 ### 1.13.4 编译期宏与 AST
 
@@ -1040,18 +1040,19 @@ export interface TypeChecker {
 
 ### 1.13.10 内建效果与能力宏：`@Throws`、`@Inject`、`@Provide` 及 `effect` 控制流效应
 
-- **定位与语法**：`Throws`、`Inject`、`Provide` 均在 `"std"` 中声明为编译器内建 `export macro`，按声明身份识别并拥有普通宏不具备的语义权限，统一使用圆括号 `(...)`；控制流效应通过上下文关键字 **`effect`** 声明（仅在声明头生效，不影响 `effect` 作为普通标识符使用）。注解实参支持类型引用（含 `interface`、`effect`、泛型 `Repository<User>`、模块限定名）、编译期字符串字面量 Tag，以及（在 `@Throws` / `@Inject` 中）当前声明的回调参数名。
+- **定位与语法**：`Throws`、`Inject`、`Provide`、`Forward` 均在 `"std"` 中声明为编译器内建 `export macro`，按声明身份识别并拥有普通宏不具备的语义权限；控制流效应通过上下文关键字 **`effect`** 声明（仅在声明头生效，不影响 `effect` 作为普通标识符使用）。`@Throws`、`@Inject`、`@Provide` 使用圆括号 `(...)` 实参，实参支持类型引用（含 `interface`、`effect`、泛型 `Repository<User>`、模块限定名）；`@Inject` / `@Provide` 另支持编译期字符串字面量 Tag。`@Forward` 是**无实参**的参数级注解。`@Throws` 与 `@Inject` 只接受类型实参，**不接受回调参数名**。
 - **普通能力与控制流效应严格分界（不做混用语法糖）**：
   - **普通 `interface` → `@Inject` + `@Provide`**：纯值/服务依赖传递，静态直调零状态机开销；禁止用 `try ... catch (Eff.op(...), resume)` 拦截普通 `interface`。
   - **`effect Name<T> { ... }` → `@Inject` + `try ... catch (Eff.op(args...), ctx)`**：可挂起、可中止、可二次包装结果、可向调用点注回可恢复错误、可跨 `await` 恢复的控制流效应声明；支持泛型参数与 `extends`（仅允许继承其他 `effect`，禁止与普通 `interface` 互继承，禁止 `class implements`）；体内仅允许声明纯抽象同步操作签名 `op(args...): ReturnType`（无字段、无 getter/setter、无 `default` 方法体；操作方法允许声明 `@Throws(E)` 以开启处理器中的 `ctx.throw(E)`，未声明时 `ThrowError = never`）。业务函数侧通过局部 `@Inject const h: Eff` 声明并仅限直接调用 `h.op(...)`（禁止类字段 `@Inject`、禁止字符串 Tag、禁止作为一等值返回/存储/传参），处理侧必须通过 `try ... catch (Eff.op(args...), ctx)` 拦截，不支持 `@Provide`。
-- **`@Throws`**：同步函数、方法、构造器、getter、setter、同步生成器及 `effect` 操作方法均可声明 `@Throws(E1, E2, ...)`（类型引用参数须为 `Error` 子类型，多个参数取并集；`@Throws(never)` 显式锁死绝不抛出）。在 `.tsp` 实现文件中可省略 `@Throws(...)` 由编译器自动聚合、LSP Hover 展示并由 `.d.tsp` 自动合成；`.d.tsp` 与 `interface` 中省略仍表示 `@Throws(never)`。错误传播、捕获、顶层检查及 `async` 汇入规则见 1.7.6，构造器与字段初始化规则见 1.7.7。
+- **`@Throws`**：同步函数、方法、构造器、getter、setter、同步生成器及 `effect` 操作方法均可声明 `@Throws(E1, E2, ...)`，每个实参必须是 `Error` 子类型 `TypeNode`（多个参数取并集；`@Throws(never)` 显式锁死绝不抛出）；禁止以参数名代替类型。在 `.tsp` 实现文件中可省略 `@Throws(...)` 由编译器自动聚合、LSP Hover 展示并由 `.d.tsp` 自动合成；`.d.tsp` 与 `interface` 中省略仍表示 `@Throws(never)`。错误传播、捕获、顶层检查及 `async` 汇入规则见 1.7.6，构造器与字段初始化规则见 1.7.7。
 - **精确键匹配与 Tag 规则**：普通能力匹配键为精确 `(Type, Tag?)`，无隐式子类型自动匹配，以免多实现歧义；需要按接口匹配时须通过 `@Provide(T1, T2, ...)` 显式导出。Tag 为编译期字符串字面量（仅适用于普通能力，禁止用于 `effect`），未标注 Tag 时键为 `(Type)`，标注 Tag 时键为 `(Type, Tag)`。
 - **`@Provide`**：无参 `@Provide` 按绑定类型导出；`@Provide("tag")` 按绑定类型加 Tag 导出；`@Provide(T1, T2, ...)` 显式按指定接口导出同一实例，支持多接口无 Tag；`@Provide(T, "tag")` 显式按接口加 Tag 导出。仅适用于普通能力，不适用于 `effect`。
-- **`@Inject`**：函数体内无初始化器的 `const x: T` 或类字段 `readonly x: T` 上写 `@Inject`（按绑定类型）或 `@Inject("tag")`（绑定类型加 Tag，仅普通能力）；构造器、函数、方法、getter/setter 的声明头与函数类型上写 `@Inject(T1, T2, ...)` 或 `@Inject(T, "tag")`，可重复声明，禁止在同一条 `@Inject(...)` 中混写多个类型与字符串 Tag（一条 `@Inject(...)` 仅支持纯类型/回调参数名列表 `@Inject(T1, T2, ...)` 或单个普通能力类型加 Tag `@Inject(T, "tag")` 两种形式）。**`@Inject(...)` 不允许写在 `class` 声明头**；类的构造需求由 `@Inject` 实例字段、实例字段初始化表达式及 `constructor(...)` 共同表达。在 `.tsp` 实现文件中，`export` 构造器、函数与方法的声明头可以省略 `@Inject(...)`：编译器自动从构造器/函数体（含私有/公开下游调用链）、类字段与实例字段初始化表达式（含继承）聚合其完整能力与效应需求；声明头上显式写出的 `@Inject(...)` 视为显式契约上限，若函数体实际需要的能力超出显式声明，仍在具体缺失调用点报 `E4070`（声明头为次要位置）。`.d.tsp` 声明与 `interface` 方法没有函数体，其构造器/函数/方法声明头（以及 `.d.tsp` 中类的 `@Inject readonly` 字段及显式构造器契约）是能力契约来源，须显式注明；`.d.tsp` 通过 `@Implementation` 链接到 `.tsp` 实现时，实现体所需能力必须被 `.d.tsp` 契约覆盖，否则报 `E4070`。
-- **一等函数类型与高阶函数效应多态（`@Throws(fn)` + `@Inject(fn)`）**：
-  - `FunctionType` 可带前缀 `@Throws(...)` / `@Inject(...)`，按原子优先级处理；与 `[]` / `|` / `&` 组合时需括号包裹，如 `(@Throws(E) (x: A) => B)[]`。函数类型遵循协变子类型：更少错误、更少能力需求的函数可赋给更多错误、更多能力需求的位置。
-  - 通用高阶函数效应多态通过参数级效应引用表达，**彻底取代对 `Array.map` / `filter` / `forEach` / `reduce` / `reduceRight` 等内置高阶方法的编译器硬编码特判**：`@Throws(...)` 与 `@Inject(...)` 均允许直接引用当前声明（或函数类型）的回调参数名（兼容内联箭头类型与具名函数签名接口，如 `@Throws(fn)`、`@Inject(fn)`），并可与具体错误/能力类型混写（如 `@Throws(fn, TimeoutError)`、`@Inject(fn, Clock)`）。仅**即时**高阶方法（如 `Array`/`ReadonlyArray` 系列、`Map.forEach`、`Set.forEach`、`Iterator.forEach`/`reduce`）标注参数级透传；惰性方法（如 `Iterator.map`/`filter`）不标注。
-  - **非逃逸约束、效应差集与调用点实例化**：被 `@Inject(fn)` 引用的回调形参在函数体内默认为调用期非逃逸（non-escaping），仅允许直接调用或转发给另一个 `@Inject(g)` 参数，禁止返回、存入字段/外部容器或被逃逸闭包捕获。调用点按传入实参回调的实际 `throws` / `injects` 实例化（实参纯净时调用结果保持纯净，如 `Array<Int>`）；若形参类型本身已声明被该高阶函数内部提供或拦截的能力/效应（例如 `function withAutoConfirm<T>(fn: @Inject(AskConfirm) () => T): T`），则调用点按**效应差集 `injects(arg) \ injects(param_type)`** 仅向外层透传剩余需求（0 新语法，天然支持可复用 Handler 封装）。在 `.tsp` 实现文件中，直接调用且未逃逸的回调参数可自动推导并由 `.d.tsp` 合成 `@Inject(fn)`。
+- **`@Inject`**：函数体内无初始化器的 `const x: T` 或类字段 `readonly x: T` 上写 `@Inject`（按绑定类型）或 `@Inject("tag")`（绑定类型加 Tag，仅普通能力）；构造器、函数、方法、getter/setter 的声明头以及函数签名 `interface` 声明头（或其中的单个调用签名）上写 `@Inject(T1, T2, ...)` 或 `@Inject(T, "tag")`，可重复声明，禁止在同一条 `@Inject(...)` 中混写多个类型与字符串 Tag（一条 `@Inject(...)` 仅接受能力 / 效应类型引用，支持纯类型列表 `@Inject(T1, T2, ...)` 或单个普通能力类型加 Tag `@Inject(T, "tag")` 两种形式，不接受参数名）。**`@Inject(...)` 不允许写在 `class` 声明头**；类的构造需求由 `@Inject` 实例字段、实例字段初始化表达式及 `constructor(...)` 共同表达。在 `.tsp` 实现文件中，`export` 构造器、函数与方法的声明头可以省略 `@Inject(...)`：编译器自动从构造器/函数体（含私有/公开下游调用链）、类字段与实例字段初始化表达式（含继承）聚合其完整能力与效应需求；声明头上显式写出的 `@Inject(...)` 视为显式契约上限，若函数体实际需要的能力超出显式声明，仍在具体缺失调用点报 `E4070`（声明头为次要位置）。`.d.tsp` 声明与 `interface` 方法没有函数体，其构造器/函数/方法声明头（以及 `.d.tsp` 中类的 `@Inject readonly` 字段及显式构造器契约）是能力契约来源，须显式注明；`.d.tsp` 通过 `@Implementation` 链接到 `.tsp` 实现时，实现体所需能力必须被 `.d.tsp` 契约覆盖，否则报 `E4070`。
+- **一等函数类型与高阶函数效应多态（参数级 `@Forward`）**：
+  - TSP **禁止在类型位置书写内联箭头函数类型**（如 `(x: A) => B`、`<T>(x: T) => T`、`@Throws(E) () => void`、`@Inject(C) () => T`）：解析器报错并提示改用函数签名 `interface`。箭头函数 **表达式**（值位置的 `x => x + 1`、`(x: Int): Int => x + 1`）不受影响。所有一等函数类型都必须声明为具名函数签名 `interface`，例如 `interface Callback { (x: A): B }`。
+  - 函数签名 `interface` 的**具体、逃逸型固定契约**仍写在 **`interface` 声明头**（如 `@Throws(ParseError) @Inject(Logger) interface Callback<T> { (value: T): Int }`），并自动合并到该接口的每个调用签名；这类声明头契约不会随传入回调变化。需要随回调实参透传的非逃逸效应多态则写在调用签名的可调用参数上：`@Forward` 直接修饰参数，不接受实参，例如 `interface Invoker { invoke(@Forward task: Task): Int }`。接口级 `@Throws` / `@Inject` 仅允许出现在包含调用签名的函数接口上，非可调用接口写 `@Throws` / `@Inject` 或任何接口写 `@Provide` 均报编译错误；`@Forward` 只能放在可调用参数上，写在接口、函数等声明或其他位置报 `E4051`。函数接口遵循协变子类型：更少错误、更少能力需求的函数可赋给更多错误、更多能力需求的位置。
+  - 通用高阶函数效应多态通过**可调用参数上的 `@Forward`** 表达，**彻底取代对 `Array.map` / `filter` / `forEach` / `reduce` / `reduceRight` 等内置高阶方法的编译器硬编码特判**：`map<U>(@Forward mapper: Array.Mapper<T, U, ReadonlyArray<T>>): Array<U>`。`@Forward` 只修饰函数、方法、构造器、接口方法或接口调用签名中的可调用参数，无实参；带实参报 `E4045`，修饰非可调用类型报 `E4042`，写在非参数位置报 `E4051`。它把传入回调实参中**未处理**的 `@Throws(...)` 错误与 `@Inject(...)` 需求（普通静态能力与 `effect` 代数效应）一并转发到调用点：调用结果按实参的实际错误与能力实例化，实参纯净时结果保持纯净；`async` 函数中被转发的同步 `@Throws` 仍经 `promise_flow` 合并进 `Promise` 拒绝类型。仅**即时**高阶方法（如 `Array`/`ReadonlyArray` 系列、`Map.forEach`、`Set.forEach`、`Iterator.forEach`/`reduce`）使用 `@Forward`；惰性方法（如 `Iterator.map`/`filter`）不标注。
+  - **非逃逸约束、效应差集与调用点实例化**：`@Forward` 参数在实现体内强制非逃逸（non-escaping），仅允许直接调用或转发给另一个 `@Forward` 参数，禁止返回、存入字段 / 外部容器或被逃逸闭包捕获；违反时报 `E4075`（``"`@Forward` parameter `{name}` escapes this call"``）。若形参类型本身（函数签名 `interface`）已声明被该高阶函数内部提供或拦截的能力/效应（例如下面 `@Inject(AskConfirm) interface ConfirmAction<T> { (): T }` 与 `function withAutoConfirm<T>(fn: ConfirmAction<T>): T`），则调用点按**效应差集 `injects(arg) \ injects(param_type)`** 仅向外层透传剩余需求。`.tsp` 实现文件中，未逃逸且被直接调用 / 转发的可调用参数可省略 `@Forward`，编译器自动推断，并同时记入 `inject_params` 与 `throws_params`；`.d.tsp` 输出时为这些参数合成内联 `@Forward`，必要时自动添加 `import { Forward } from "std"`。
 - **控制流效应（`effect` + `try ... catch (Eff.op(args...), ctx)`）**：
   - **双参数 `catch` 与 `CatchContext`（0 新增控制流关键字）**：`catch (Eff.op(argPatterns...), ctx)` 支持泛型类型实参 `State<Int>.get()`（`try` 体内无歧义时可简写为 `State.get()` 自动推导），第二个参数 `ctx` 为普通标识符参数名（非关键字，可自由命名），其类型为 `std` 导出的内建接口 `CatchContext<ResumeValue, Result, ThrowError extends Error = never, ResumeError extends Error = never>`（禁止用户 `class implements CatchContext`）：
     - `ctx.resume(value)`：将 `value` 作为 `Eff.op(...)` 的返回值恢复挂起的 `try` 体继续执行；
@@ -1065,7 +1066,7 @@ export interface TypeChecker {
     2. **不可逃逸**：`ctx` 禁止逃逸出当前 `catch` 块（仅允许直接调用 `ctx.resume(...)` / `ctx.throw(...)`，不得赋值外层变量、存入容器、被逃逸闭包捕获或作为值返回）。
     3. **提前中止自动清理**：未调用 `ctx.resume` / `ctx.throw` 直接中止时，运行时按 LIFO 顺序自动执行被中止 `try` 块内所有尚未释放的 `using` / `await using` 与 `finally` 清理，再执行外层 `try` 自身的 `finally` 并产出 `catch` 结果。
   - **作用域效应生成器（Scoped Effectful Generator）**：`function*` / `async function*` 内部允许调用 `effect` 操作；此类生成器实例与 `Scoped Promise` 一样受限于当前能处理该效应的 `try ... catch` 作用域（禁止逃逸出块），步进时遇到 `yield` 产出元素、遇到效应操作上抛给 `try ... catch`、`resume` 后继续步进至下一 `yield`，提前中止自动按 LIFO 执行生成器内部清理。
-  - **按需状态机编译**：仅直接或间接依赖 `effect` 的调用链编译为可挂起状态机（对传入 `effect` 回调的用户 `@Inject(fn)` 多态函数按需生成 effectful 克隆，对即时 `Array` HOF 降级为可挂起内联循环）；不涉及 `effect` 的普通函数与普通 `@Provide`/`@Inject` 保持零额外状态机开销。
+  - **按需状态机编译**：仅直接或间接依赖 `effect` 的调用链编译为可挂起状态机（对传入 `effect` 回调的用户 `@Forward` 多态函数按需生成 effectful 克隆，对即时 `Array` HOF 降级为可挂起内联循环）；不涉及 `effect` 的普通函数与普通 `@Provide`/`@Inject` 保持零额外状态机开销。
 - **闭包词法捕获与作用域隔离**：定义闭包时，当前词法作用域已 `@Provide` 的能力当场词法捕获并从闭包类型中消除；未提供的能力保留在闭包函数类型上，由调用点提供。同块重复提供同一精确键报编译错误；内层块遮蔽外层块；模块顶层 `@Provide` 仅作用于当前模块，不跨模块隐式泄露。
 - **自动聚合与显式契约上限**：`.tsp` 中的函数（含 `export`）、方法、构造器与类实例均通过相应的函数/方法/构造器声明、`@Inject` 字段和实例字段初始化表达式表达能力需求；函数/方法/构造器声明头可以省略 `@Inject(...)`，编译器自动向上聚合函数体（含私有/公开下游调用链）、类字段与实例字段初始化表达式（含继承）所需的完整能力集合，调用方据此获得被调函数或构造器聚合出的全部能力需求；模块顶层语句（如 `await main()`）直接调用需要能力的函数或构造器而当前模块顶层作用域没有对应 `@Provide` 时，在顶层调用点报 `E4070`。在 `.tsp` 构造器/函数/方法声明头上显式写出的 `@Inject(...)` 是显式契约上限：函数体实际需要的能力超出声明时报 `E4070`。类声明头不能写 `@Inject(...)`。接口方法与 `.d.tsp` 声明（含 `.d.tsp` 中类的 `@Inject readonly` 字段和构造器 `@Inject(...)`）没有函数体，相应声明头仍是唯一能力契约来源，且 `.d.tsp` 链接到 `.tsp` 实现时实现体所需能力必须被 `.d.tsp` 契约覆盖；`.d.tsp` 生成器为省略了 `@Inject(...)` 的 `.tsp` 导出声明自动合成规范化后的 `@Inject(...)` 契约行（无 Tag 能力合并为一条 `@Inject(T1, T2, ...)`，带 Tag 能力每条单独一行 `@Inject(T, "tag")`），写在该声明的构造器/函数/方法上，并在需要时从 `"std"` 导入 `Inject`；若类没有显式构造器但构造需要额外能力，则合成 `constructor()` 并把能力写在该构造器上。
 - **OOP 覆写与函数重载**：子类/接口实现方法的 `throws` 与 `injects` 均须为父方法的子集（协变）。函数重载各签名独立携带 `throws` / `injects`，实现体所需的 `injects` 须为所有重载声明的子集。
@@ -1073,10 +1074,12 @@ export interface TypeChecker {
 - **IR 独立能力通道（非位置混参）**：能力通过独立于普通参数与 `...rest` 的通道传递；静态直调零开销，函数值赋值与 OOP 接口/虚方法覆写若能力列表不同，则由编译器生成轻量重排 adapter。
 
 ```ts
-// 1. 高阶函数效应多态（统一替代内置 Array 特判）
-@Throws(fn)
-@Inject(fn)
-export function retry<T>(times: Int, fn: () => T): T {
+// 1. 高阶函数效应多态（统一替代内置 Array 特判；函数类型必须写成函数签名 interface）
+interface RetryThunk<T> {
+  (): T
+}
+
+export function retry<T>(times: Int, @Forward fn: RetryThunk<T>): T {
   return fn()
 }
 
@@ -1099,7 +1102,13 @@ function deleteAccount(userId: String): String {
 }
 
 // 3. 可复用 Handler（效应差集：自动吃掉 AskConfirm，仅向外透传 fn 的剩余效应）
-function withAutoConfirm<T>(fn: @Inject(AskConfirm) () => T): T {
+//    函数类型上的 @Inject 注解写在函数签名 interface 的声明头。
+@Inject(AskConfirm)
+interface ConfirmAction<T> {
+  (): T
+}
+
+function withAutoConfirm<T>(fn: ConfirmAction<T>): T {
   return try {
     fn()
   } catch (AskConfirm.confirm(_), ctx) {
@@ -1123,6 +1132,39 @@ async function runDelete(userId: String): Promise<String> {
   return result
 }
 ```
+
+#### 未来演进路线（Future Roadmap）
+
+> 以下 `<T with E>` / `(): R with E` 逃逸效应行语法是 **post-v0.1 的未来增量扩展**，不是当前已实现语法；当前版本继续使用参数级 `@Forward` 与接口头 `@Throws` / `@Inject`。
+
+当前的 `@Forward` 只表达**非逃逸**参数转发，接口声明头 `@Throws` / `@Inject` 表达**逃逸的固定契约**。未来计划以单个上下文关键字 `with` 支持**逃逸效应行**：
+- 尖括号**内**的 `with ...`（如 `<T with E>`、`Box<Int with Policy, ParseError>`）表示类型**携带**的效应 / 错误行，用 `with` 与左侧数据泛型 `<T>` 清晰分隔；
+- 返回类型**外**的 `with ...`（如 `run(): T with E`）表示调用该函数或方法时**触发 / 释放**该效应行，彻底消除返回类型携带与函数自身触发的语法二义性。
+
+```tsp
+export interface Action<T with E> {
+  (): T with E
+}
+
+export interface Box<T with E> {
+  run(): T with E
+}
+
+export class TaskQueue<T with E> {
+  private tasks: Action<T with E>[] = []
+  push(task: Action<T with E>): void { ... }
+  runAll(): T[] with E { ... }
+}
+
+const q1 = new TaskQueue<Int>()
+const q2 = new TaskQueue<Int with Policy, ParseError>()
+```
+
+- 尖括号内 `with E`（或具体实参 `with Effect1, Effect2, Error1, Error2`）表示随值**逃逸**到接口值、类实例、容器元素中的效应 / 错误行（省略 `with` 时默认为空行，与普通泛型完全一致）；错误仍是 `Error` 子类型。
+- 返回类型后 `with E` 表示调用点真正触发该效应行（在 `.tsp` 实现体内可省略并由编译器自动推导，`.d.tsp` 自动合成）；不带 `with` 的高阶组合器（如 `mapAction<T, U with E>(...): Action<U with E>`）本身为纯函数，仅返回携带 `E` 的值，零语法歧义。
+- 它与 `@Forward` 正交：`@Forward` 要求回调参数在当前调用内非逃逸并即时转发；`<T with E>` 允许效应行随值存储、返回或进入容器后继续追踪。
+- 它与显式 `interface` 声明头 `@Throws` / `@Inject` 契约也正交：后者固定声明一个调用的具体契约，前者把整个效应行参数化并传播到类型参数与实例。
+- 该扩展须保持 v0.1 源码兼容：未写 `with` 时沿用当前语义，仅作为增量特性演进。
 
 ## 1.14 Trap、资源失败与对象内存模型
 
@@ -1185,7 +1227,7 @@ export interface Cloneable<Output = this> {
 
 | 模块 | 主要导出 |
 | --- | --- |
-| `std` | Int（含 namespace Int 定宽整数）、Float（含 namespace Float 定宽浮点）、String、Boolean、Object、Error、RegExp、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、AnnotationRetention、Repeatable、Inherited、Implementation、Throws、Inject、Provide |
+| `std` | Int（含 namespace Int 定宽整数）、Float（含 namespace Float 定宽浮点）、String、Boolean、Object、Error、RegExp、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、AnnotationRetention、Repeatable、Inherited、Implementation、Throws、Inject、Provide、Forward |
 | `std/operator` | 20 个运算符协议（Addition、Subtraction 等）及 Ordering |
 | `std/types` | 工具类型：Optional、Nullable、Nullish、NonNullable、Exclude、Extract、Callable、Parameters、ReturnType、Constructor、InstanceType、ConstructorParameters、Awaitable、Awaited、AwaitedError；核心协议：Disposable、Cloneable、Hashable |
 | `std/collections` | Array（含 `namespace Array` 辅助接口）、ReadonlyArray、Map（含 `namespace Map` 辅助接口）、ReadonlyMap、Set（含 `namespace Set` 辅助接口）、ReadonlySet、ReadonlySetLike、Iterator（含 `Iterator.Object` 与工厂）、Iterable、Generator、IteratorResult |
@@ -1193,7 +1235,8 @@ export interface Cloneable<Output = this> {
 | `std/math` | 顶层导出数学常量函数（`getPi` 等）与全拼小驼峰数学运算函数（`absolute`、`sine`、`random` 等） |
 | `std/time` | `Date`（不可变日期时间）、`Month`、`Weekday` |
 | `std/encoding` | `Json`（namespace）、`JsonValue`、`Base64`（含 `Base64.Alphabet`）、`TextEncoding`（枚举与同名 namespace 合并） |
-| `std/process` | `Console`（namespace：`info`、`warn`、`error`）、`Process`（类） |
+| `std/process` | `Console`（namespace：`info`、`warn`、`error`）、`EnvironmentManager`（接口）、`AbstractProcess`（接口）、`Process`（类）、`ChildProcess`（类） |
+| `std/io` | `ReadableStream`（含 `namespace ReadableStream`）、`WritableStream`（含 `namespace WritableStream`）、`TransformStream`（含 `namespace TransformStream`）、`QueuingStrategy` |
 | `std/ast` | AST 节点接口及同名工厂命名空间（`Xxx.create`）、SourcePosition、SourceFile、Type、TypeChecker、MacroContext、useMacroContext、Diagnostic、DiagnosticSeverity 及相关枚举 |
 
 `std` 是核心模块。各子模块的公开签名以仓库内的 [标准库声明](stdlib) 为准。
@@ -1225,7 +1268,7 @@ const values: Array<Int> = [1, 2, 3]
 
 ### 1.15.4 内置宏与元注解的归属
 
-- `Platform`、`Architecture`、`Evaluation` 内置宏及其相关枚举归入 `std`；`Target`、`Retention`、`Repeatable`、`Inherited` 元注解及相关枚举同样归入 `std`，其原有语义不变。`Implementation` 为 `.d.tsp` 专用的声明实现链接内建注解，`Throws`、`Inject`、`Provide` 为编译器内建效果与能力宏（契约见 1.13.10），同样归入 `std`。上述内置宏与元注解均需显式导入，不属于 Prelude。`@Transparent` 已移除。
+- `Platform`、`Architecture`、`Evaluation` 内置宏及其相关枚举归入 `std`；`Target`、`Retention`、`Repeatable`、`Inherited` 元注解及相关枚举同样归入 `std`，其原有语义不变。`Implementation` 为 `.d.tsp` 专用的声明实现链接内建注解，`Throws`、`Inject`、`Provide`、`Forward` 为编译器内建效果与能力宏（契约见 1.13.10），同样归入 `std`。上述内置宏与元注解均需显式导入，不属于 Prelude。`@Transparent` 已移除。
 - `std/ast` 专用于 AST、语义类型查询、宏上下文及编译诊断 API，不作为通用内置宏的集中入口。`macro` 与 `quote` 仍是语言关键字。
 
 ### 1.15.5 核心模块 `std` 基础类型契约
@@ -1336,7 +1379,35 @@ export enum JsonValue {
 ### 1.15.11 进程与控制台模块 `std/process` 契约
 
 - **`Console`**（`namespace Console`）：移除命名不准确的 `log`，提供 3 个分级输出函数：`info(message: String): void`、`warn(message: String): void`、`error(message: String): void`。
-- **`Process`**（`class Process`，`private constructor()`）：将进程建模为类而非命名空间，以自然支持未来子进程树（递归子进程）扩展。V1 提供 `static getCurrentProcess(): Process` 获取当前进程实例；实例方法包括 `getArguments(): ReadonlyArray<String>`、`getEnvironmentVariable(name: String): Optional<String>`、`getCurrentWorkingDirectory(): String` 与 `exit(code?: Int): never`。子进程派生（如 `Process.spawn`）与标准流管道留待后续系统模块规划。
+- **`EnvironmentManager`**（`interface EnvironmentManager extends Iterable<[String, String]>`）：在 `std/process` 顶层独立抽象宿主进程环境变量管理，提供 4 个方法（暂不提供 `hasEnvironmentVariable` 与 `clear`）：
+  - `getEnvironmentVariable(name: String): Optional<String>`：读取指定环境变量，未设置时返回 `undefined`；
+  - `@Throws(Error) setEnvironmentVariable(name: String, value: String): void`：实时设置宿主进程环境变量；名称为空、包含 `=` 或 `\0`，或值包含 `\0` 时抛出 `Error`；
+  - `@Throws(Error) deleteEnvironmentVariable(name: String): Boolean`：实时删除宿主进程环境变量；名称非法时抛出 `Error`，返回删除前该变量是否存在；
+  - `toMap(): Map<String, String>`：返回当前全部环境变量的独立快照，修改返回的 `Map` 不影响宿主进程。
+  - 环境变量键名的大小写敏感性遵循宿主平台语义（POSIX 大小写敏感，Windows 大小写不敏感）。
+- **`AbstractProcess`**（`interface AbstractProcess`）：所有进程实例共享的基础契约，包含 `getId(): Int`（进程 PID）、`getParentId(): Optional<Int>`（父进程 PPID，宿主环境不可用时返回 `undefined`）、`getArguments(): ReadonlyArray<String>` 与 `@Throws(Error) getExecutablePath(): String`（可执行文件绝对路径）。
+- **`Process`**（`class Process implements AbstractProcess`，`private constructor()`）：表示当前宿主进程，通过 `static getCurrentProcess(): Process` 获取当前进程实例。除实现 `AbstractProcess` 外，独有实例方法包括：
+  - 环境变量：`getEnvironmentManager(): EnvironmentManager`（取代原直接挂在 `Process` 上的 `getEnvironmentVariable`）；
+  - 工作目录：`@Throws(Error) getCurrentWorkingDirectory(): String`、`@Throws(Error) setCurrentWorkingDirectory(path: String): void`；
+  - 退出控制：`getExitCode(): Int`（进程正常结束时的默认退出码，初始为 `0`）、`setExitCode(code: Int): void`、`exit(code?: Int): never`（省略 `code` 时使用当前 `exitCode` 退出）。
+- **`ChildProcess`**（`class ChildProcess implements AbstractProcess`，`private constructor()`）：表示由当前进程派生的子进程；具体成员（含子进程派生入口 `Process.spawn`、进程信号监听与标准流管道）待进一步细化。
+
+### 1.15.12 流式 I/O 模块 `std/io` 契约
+
+- **统一流模型**：不分裂同步与异步两套流接口；以 Web Streams Standard 为兼容基准，并结合 TSP 规范去除了 BYOB 分裂、超长前缀与 `any` 拒绝理由。流元素统一为 `Int.UInt8` 字节块，默认泛型参数遵循“输出具体、输入放宽”：`ReadableStream<R = Array<Int.UInt8>>`、`WritableStream<W = ReadonlyArray<Int.UInt8>>` 与 `TransformStream<I = ReadonlyArray<Int.UInt8>, O = Array<Int.UInt8>>`。利用 TSP 自动泛型型变推导，`WritableStream<W>` 对 `W` 逆变，故 `ReadableStream<Array<Int.UInt8>>.pipeTo(...)` 可直接对接 `WritableStream<ReadonlyArray<Int.UInt8>>`；辅助接口统一收纳于同名 `namespace`。
+- **`ReadableStream<R = Array<Int.UInt8>>`**（实现异步 `Iterable<R, void, Promise<IteratorResult<R, void>, Error>>` 与 `Disposable<Promise<void, Error>>`）：
+  - 构造与工厂：`constructor(underlyingSource?: ReadableStream.UnderlyingSource<R>, strategy?: QueuingStrategy<R>)`，以及静态重载 `static from<R>(source: Iterable<R>): ReadableStream<R>` 与异步迭代器重载。
+  - 实例属性与方法：`readonly locked: Boolean`、`@Throws(Error) getReader(): ReadableStream.Reader<R>`（已锁定时抛出 `Error`）、`cancel(reason?: Error): Promise<void, Error>`、`@Throws(Error) pipeThrough<O>(transform: TransformStream<R, O>, options?: ReadableStream.PipeOptions): ReadableStream<O>`（不引入 `WritableReadablePair`）、`pipeTo(destination: WritableStream<R>, options?: ReadableStream.PipeOptions): Promise<void, Error>`、`@Throws(Error) tee(): [ReadableStream<R>, ReadableStream<R>]`、`values(options?: ReadableStream.IteratorOptions)`、`iterator()`、`dispose(): Promise<void, Error>`（遵循确定性资源回收原则：若流仍处于 `locked == true`，先强制使既有 `Reader` 失效并释放锁，随后执行 `cancel()`；幂等）。完整收集流元素可直接复用 `Array.from(stream)`。
+  - 同名 `namespace ReadableStream` 包含 `Reader<R>`（实现 `Disposable<void>`，`dispose()` 等价于 `releaseLock()`；`read(): Promise<IteratorResult<R, void>, Error>` 复用标签枚举，避免匿名对象）、`Controller<R>`、`UnderlyingSource<R>`、`PipeOptions`（支持 `AbortSignal`）与 `IteratorOptions`。
+- **`WritableStream<W = ReadonlyArray<Int.UInt8>>`**（实现 `Disposable<Promise<void, Error>>`）：
+  - 构造：`constructor(underlyingSink?: WritableStream.UnderlyingSink<W>, strategy?: QueuingStrategy<W>)`。
+  - 实例属性与方法：`readonly locked: Boolean`、`@Throws(Error) getWriter(): WritableStream.Writer<W>`（已锁定时抛出 `Error`）、`abort(reason?: Error): Promise<void, Error>`、`close(): Promise<void, Error>`、`dispose(): Promise<void, Error>`（遵循确定性资源回收原则：若流仍处于 `locked == true`，先强制使既有 `Writer` 失效并释放锁，随后执行 `close()`；幂等）。
+  - 同名 `namespace WritableStream` 包含 `Writer<W>`（实现 `Disposable<void>`，`dispose()` 等价于 `releaseLock()`；提供 `closed`、`desiredSize`、`ready`、`write`、`close`、`abort`、`releaseLock`）、`Controller`（含 `readonly signal: AbortSignal` 与 `error(reason?: Error)`）与 `UnderlyingSink<W>`。
+- **`TransformStream<I = ReadonlyArray<Int.UInt8>, O = Array<Int.UInt8>>`**：
+  - 构造：`constructor(transformer?: TransformStream.Transformer<I, O>, writableStrategy?: QueuingStrategy<I>, readableStrategy?: QueuingStrategy<O>)`；提供只读属性 `readonly readable: ReadableStream<O>` 与 `readonly writable: WritableStream<I>`。
+  - 同名 `namespace TransformStream` 包含 `Controller<O>` 与 `Transformer<I, O>`。
+- **`desiredSize` 取值边界**：`ReadableStream.Controller.desiredSize`、`WritableStream.Writer.desiredSize` 与 `TransformStream.Controller.desiredSize` 均为 `Optional<Int>`，可为正、零或负（负数表示超出 `highWaterMark` 的背压状态），仅在流已关闭或出错时返回 `undefined`。
+- **`QueuingStrategy<T = unknown>`**：顶层接口，包含 `readonly highWaterMark?: Int` 与可选 `size?(chunk: T): Int`；内置策略类（如 `CountQueuingStrategy`、`ByteLengthQueuingStrategy`）留待按需补充。
 
 ## 1.16 声明文件
 
@@ -1347,8 +1418,8 @@ export enum JsonValue {
 - 在 `.d.tsp` 的 `interface` 中，不带 `default` 的方法与访问器为抽象成员（实现类必须实现）；复用 `default` 关键字修饰的方法与访问器（如 `default map<U>(...): ...`）表示已有默认实现，实现类可省略或重写，调用方保证其非空存在，并参与默认方法冲突检查。普通 `.tsp` 源码仍凭是否带有 `{ ... }` 方法体区分抽象与默认成员，无需书写 `default`。
 - `type` 类型计算块的 return/match 等编译期类型计算、联合/交叉类型别名及注解定义属于契约的一部分，允许保留；宏仅声明签名，通过 `@Implementation` 或同目录同名默认关联绑定到实际实现。
 - 普通源码使用 `.tsp`。标准库可通过 `index.d.tsp` 组织内部文件及公开导出。
-- `.d.tsp` 导出规范化后的 `@Throws(...)` 与 `@Inject(...)` 契约；`ContractOnly` 模式下直接用于跨包静态校验，无需读取实现源码。`.d.tsp` 声明与 `interface` 方法没有函数体，须在构造器/函数/方法声明头显式注明 `@Inject(...)`（`.d.tsp` 中类的 `@Inject readonly` 字段同样计入类的能力契约；`class` 声明头不允许写 `@Inject`）；当 `.d.tsp` 通过 `@Implementation` 或同名默认关联链接到 `.tsp` 实现时，实现体聚合出的能力需求必须被 `.d.tsp` 契约覆盖，否则报 `E4070`。
-- `.tsp` 实现文件中的 `export` 构造器、函数与方法声明头可以省略 `@Inject(...)`，由编译器自动聚合函数/构造器体、类字段与实例字段初始化表达式（含继承）的能力需求；声明头显式写出的 `@Inject(...)` 仅作为契约上限校验。从 `.tsp` 生成 `.d.tsp` 时，生成器把能力写在各构造器/函数/方法的 `@Inject(...)` 上（无 Tag 的能力合并为一条 `@Inject(T1, T2, ...)`，带 Tag 的能力每条单独一行 `@Inject(T, "tag")`），不在 `class` 声明头写 `@Inject(...)`；若类没有显式构造器但仍有未被字段表达的构造能力需求，则生成带 `@Inject(...)` 的 `constructor();`。若生成了 `@Inject(...)` 且源文件未导入 `Inject`，自动从 `"std"` 导入。源码中已有的类 `@Inject readonly` 字段按其声明保留，不在构造器上重复计入这些字段已声明的能力。
+- `.d.tsp` 导出规范化后的 `@Throws(...)` 与 `@Inject(...)` 契约；`ContractOnly` 模式下直接用于跨包静态校验，无需读取实现源码。`.d.tsp` 声明与 `interface` 方法没有函数体，须在构造器/函数/方法声明头显式注明 `@Inject(...)`（`.d.tsp` 中类的 `@Inject readonly` 字段同样计入类的能力契约；`class` 声明头不允许写 `@Inject`）；需要透传回调实参效应 / 错误参数须显式在参数上写 `@Forward`；当 `.d.tsp` 通过 `@Implementation` 或同名默认关联链接到 `.tsp` 实现时，实现体聚合出的能力需求必须被 `.d.tsp` 契约覆盖，否则报 `E4070`。
+- `.tsp` 实现文件中的 `export` 构造器、函数与方法声明头可以省略 `@Inject(...)`，由编译器自动聚合函数/构造器体、类字段与实例字段初始化表达式（含继承）的能力需求；声明头显式写出的 `@Inject(...)` 仅作为契约上限校验。非逃逸可调用参数可省略 `@Forward`，从 `.tsp` 生成 `.d.tsp` 时为编译器推断出的转发参数内联合成 `@Forward`，若源文件未导入 `Forward` 则自动从 `"std"` 导入。从 `.tsp` 生成 `.d.tsp` 时，生成器把能力写在各构造器/函数/方法的 `@Inject(...)` 上（无 Tag 的能力合并为一条 `@Inject(T1, T2, ...)`，带 Tag 的能力每条单独一行 `@Inject(T, "tag")`），不在 `class` 声明头写 `@Inject(...)`；若类没有显式构造器但仍有未被字段表达的构造能力需求，则生成带 `@Inject(...)` 的 `constructor();`。若生成了 `@Inject(...)` 且源文件未导入 `Inject`，自动从 `"std"` 导入。源码中已有的类 `@Inject readonly` 字段按其声明保留，不在构造器上重复计入这些字段已声明的能力。
 - **两层声明与实现链接（`@Implementation`）**：
   - `std` 提供内建编译器注解 `@Implementation(path: String, symbol?: String)`，仅允许在 `.d.tsp` 中使用；在普通 `.tsp` 源码中使用报编译错误。
   - `path` 为编译期常量字符串，表示相对于当前 `.d.tsp` 的 `.tsp` 实现模块路径（仅作声明元数据，不作为编辑器跳转入口）；若目标 `.tsp` 文件不存在，发出编译警告而不阻断声明检查；可选 `symbol` 指定目标模块中的声明名称，省略时按同名匹配。
@@ -1619,7 +1690,7 @@ export function old<T>(expression: T): T
 
 ## 3.4 标准库与并发
 
-- 尚未确定的标准库签名，包括流式 I/O、子进程派生（`Process.spawn`）、文件系统与网络等系统模块规划，以及内置错误子类体系规划。
+- 尚未确定的标准库签名，包括子进程派生（`Process.spawn`）与标准流管道、文件系统与网络等系统模块规划，以及内置错误子类体系规划。
 - 多线程调度、跨运行时通信及共享内存一致性规则。
 
 # 4. 形式化语法（EBNF）
@@ -1636,7 +1707,7 @@ export function old<T>(expression: T): T
 - 新增 `EffectDeclaration`（上下文关键字 `effect`，支持泛型与 `extends`，体内仅允许纯抽象同步操作签名 `EffectOperation`）。
 - 扩展 `CatchClause` 支持双参数效应捕获 `EffectCatchPattern`（`TypeReference "." Identifier "(" [ Pattern { "," Pattern } ] ")" "," Identifier`，支持泛型效应如 `State<Int>.get()` 与自动推导 `State.get()`），与原有单参数异常/拒绝模式 `Pattern` 统一。
 - `PrimaryExpression` 新增 `TryExpression`，支持将 `try ... catch ... finally` 作为表达式以尾表达式取值（`return` 始终从当前外层函数返回）。
-- `@Throws(fn)` / `@Inject(fn)` 复用既有 `Annotation` 与 `FunctionType` 语法（支持类型引用、编译期字符串字面量 Tag 与回调参数名实参）。
+- 删除内联箭头函数类型（无 `FunctionType` 产生式）；一等函数类型统一写成 `InterfaceDeclaration` 的函数调用签名 `InterfaceCallSignature`。参数级 `@Forward` 复用既有 `Annotation` 语法并修饰可调用参数；`@Throws(...)` / `@Inject(...)` 只接受类型实参（`@Inject` 可附加编译期字符串字面量 Tag，不再接受回调参数名实参），具体契约可直接写在函数签名 `interface` 声明头上。`with Effect1, Effect2, Error1, Error2` 逃逸效应行槽位属于 v0.1 之后的增量演进方向；当前版本使用 `@Forward` 表达非逃逸参数转发、使用接口头 `@Throws` / `@Inject` 表达固定契约。
 
 分节导航：
 

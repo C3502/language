@@ -40,7 +40,7 @@ impl<'a> TypeChecker<'a> {
         ty
     }
 
-    /// Checks a call argument in a parameter-polymorphic `@Inject(fn)` slot.
+    /// Checks a call argument in a parameter-polymorphic `@Forward` slot.
     /// Capability requirements may exceed the parameter's declared callable
     /// type because the callee forwards them to its caller.
     pub(crate) fn check_expr_allowing_capabilities(

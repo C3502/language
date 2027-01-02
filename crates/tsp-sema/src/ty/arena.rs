@@ -174,10 +174,10 @@ pub struct CallableType {
     /// Kept in canonical (sorted, deduplicated) order.
     pub injects: Vec<CapabilityKey>,
     /// Parameter indices whose actual callback callable throws are forwarded to
-    /// callers of this callable (`@Throws(fn)`). Kept sorted and deduplicated.
+    /// callers of this callable (`@Forward`). Kept sorted and deduplicated.
     pub throws_params: Vec<usize>,
     /// Parameter indices whose actual callback capabilities are forwarded to
-    /// callers of this callable (`@Inject(fn)`). Kept sorted and deduplicated.
+    /// callers of this callable (`@Forward`). Kept sorted and deduplicated.
     pub inject_params: Vec<usize>,
 }
 
@@ -575,31 +575,9 @@ impl TypeArena {
                 out.push_str(" }");
             }
             Type::Callable(c) => {
-                if c.throws != TypeId::NEVER || !c.throws_params.is_empty() {
+                if c.throws != TypeId::NEVER {
                     out.push_str("@Throws(");
-                    let mut first = true;
-                    for &index in &c.throws_params {
-                        if !first {
-                            out.push_str(", ");
-                        }
-                        first = false;
-                        if let Some(name) = c
-                            .params
-                            .get(index)
-                            .map(|param| param.name.as_str())
-                            .filter(|name| !name.is_empty())
-                        {
-                            out.push_str(name);
-                        } else {
-                            let _ = write!(out, "parameter{}", index);
-                        }
-                    }
-                    if c.throws != TypeId::NEVER {
-                        if !first {
-                            out.push_str(", ");
-                        }
-                        self.write_type(c.throws, symbols, next, out);
-                    }
+                    self.write_type(c.throws, symbols, next, out);
                     out.push_str(") ");
                 }
                 write_injects(c, symbols, self, next, out);
@@ -608,6 +586,9 @@ impl TypeArena {
                 out.push('(');
                 for (i, p) in c.params.iter().enumerate() {
                     out.push_str(if i > 0 { ", " } else { "" });
+                    if c.throws_params.contains(&i) || c.inject_params.contains(&i) {
+                        out.push_str("@Forward ");
+                    }
                     out.push_str(if p.is_rest { "..." } else { "" });
                     if !p.name.is_empty() {
                         let _ = write!(out, "{}", p.name);
@@ -691,7 +672,7 @@ fn write_injects(
     depth: u32,
     out: &mut String,
 ) {
-    if callable.injects.is_empty() && callable.inject_params.is_empty() {
+    if callable.injects.is_empty() {
         return;
     }
     let untagged: Vec<&CapabilityKey> = callable
@@ -699,25 +680,9 @@ fn write_injects(
         .iter()
         .filter(|key| key.tag.is_none())
         .collect();
-    if !untagged.is_empty() || !callable.inject_params.is_empty() {
+    if !untagged.is_empty() {
         out.push_str("@Inject(");
         let mut first = true;
-        for &index in &callable.inject_params {
-            if !first {
-                out.push_str(", ");
-            }
-            first = false;
-            if let Some(name) = callable
-                .params
-                .get(index)
-                .map(|param| param.name.as_str())
-                .filter(|name| !name.is_empty())
-            {
-                out.push_str(name);
-            } else {
-                let _ = write!(out, "parameter{}", index);
-            }
-        }
         for key in &untagged {
             if !first {
                 out.push_str(", ");

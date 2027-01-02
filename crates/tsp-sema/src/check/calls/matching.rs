@@ -85,7 +85,7 @@ impl<'a> TypeChecker<'a> {
                 candidate.throws_params.contains(&position)
             });
             if throws_slot {
-                // A parameter listed by `@Throws(fn)` accepts callbacks that
+                // A parameter listed by `@Forward` accepts callbacks that
                 // throw; their errors are forwarded to this call's caller.
                 expected = expected.map(|ty| self.widen_callback_throws(ty));
             }

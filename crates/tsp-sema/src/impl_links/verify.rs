@@ -15,7 +15,7 @@ use crate::ty::{MemberSig, TypeEnv, TypeId};
 use super::collect::{target_macro, target_variable_type, DeclKind, TopLevelDecl};
 use super::signature::{
     access_covers, callable_compatible, is_wildcard, lower_macro_signature, type_param_subst,
-    types_assignable, types_compatible_subst,
+    types_assignable_with_aliases, types_compatible_subst,
 };
 use super::Linker;
 
@@ -342,13 +342,19 @@ impl Linker<'_> {
         });
         let target_ty = self.value_type_of(target_symbol);
         if let (Some(source_ty), Some(target_ty)) = (source_ty, target_ty) {
+            let target_module = self.analysis.symbols.symbol(target_symbol).module;
+            let aliases = self.module_link_aliases(decl.module, target_module);
             let compatible = match kind {
-                VariableKind::Const => types_assignable(self.world, target_ty, source_ty),
-                VariableKind::Let => {
-                    types_assignable(self.world, target_ty, source_ty)
-                        && types_assignable(self.world, source_ty, target_ty)
+                VariableKind::Const => {
+                    types_assignable_with_aliases(self.world, target_ty, source_ty, &aliases)
                 }
-                VariableKind::Using => types_assignable(self.world, target_ty, source_ty),
+                VariableKind::Let => {
+                    types_assignable_with_aliases(self.world, target_ty, source_ty, &aliases)
+                        && types_assignable_with_aliases(self.world, source_ty, target_ty, &aliases)
+                }
+                VariableKind::Using => {
+                    types_assignable_with_aliases(self.world, target_ty, source_ty, &aliases)
+                }
             };
             if !compatible {
                 let target_module = self.analysis.symbols.symbol(target_symbol).module;

@@ -37,6 +37,8 @@ pub(super) struct Walker<'a> {
     pub(super) macro_bodies: Vec<Span>,
     pub(super) quotes: Vec<&'a QuoteExpr>,
     pub(super) namespace_path: Vec<String>,
+    pub(super) in_catch_pattern: bool,
+    pub(super) in_match_pattern: bool,
 }
 
 impl<'a> Walker<'a> {
@@ -239,6 +241,8 @@ impl<'a> Walker<'a> {
     }
 
     pub(super) fn catch_clause(&mut self, catch: &'a tsp_syntax::ast::CatchClause) {
+        let saved_in_catch = self.in_catch_pattern;
+        self.in_catch_pattern = true;
         match &catch.binding {
             Some(tsp_syntax::ast::CatchBinding::Pattern(pattern)) => self.pattern(pattern),
             Some(tsp_syntax::ast::CatchBinding::Effect(effect)) => {
@@ -259,6 +263,7 @@ impl<'a> Walker<'a> {
             }
             None => {}
         }
+        self.in_catch_pattern = saved_in_catch;
         if let Some(guard) = &catch.guard {
             self.expr(guard);
         }
@@ -329,7 +334,12 @@ impl<'a> Walker<'a> {
             full_span: pattern.span,
             node: None,
             owner: OwnerInfo::none(),
-            kind: DeclKind::PatternBinding { is_mutable, ty },
+            kind: DeclKind::PatternBinding {
+                is_mutable,
+                is_catch_param: self.in_catch_pattern,
+                is_match_param: self.in_match_pattern && !self.in_catch_pattern,
+                ty,
+            },
         });
     }
 }
@@ -364,6 +374,23 @@ impl<'a> Visitor<'a> for Walker<'a> {
                 }
             }
             ExprKind::Quote(quote) => self.quotes.push(quote),
+            ExprKind::Match(match_expr) => {
+                self.expr(&match_expr.scrutinee);
+                for arm in &match_expr.arms {
+                    let saved = self.in_match_pattern;
+                    self.in_match_pattern = true;
+                    self.visit_pattern(&arm.pattern);
+                    self.in_match_pattern = saved;
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard);
+                    }
+                    match &arm.body {
+                        tsp_syntax::ast::MatchArmBody::Block(block) => self.block(block),
+                        tsp_syntax::ast::MatchArmBody::Expr(body) => self.expr(body),
+                    }
+                }
+                return;
+            }
             ExprKind::Try(try_expr) => {
                 // `TryExpression` shares the `try`/`catch` shape with the
                 // statement form; index it the same way (including the

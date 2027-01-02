@@ -308,7 +308,7 @@ impl<'a> TypeChecker<'a> {
                 for argument in annotation.arguments.iter().flatten() {
                     if let AnnotationArg::Type(ty) = argument {
                         // A bare identifier may name a callable parameter of
-                        // the annotated declaration (`@Throws(fn)`), which is
+                        // the annotated declaration (`@Forward`), which is
                         // resolved by signature lowering rather than as a type.
                         if is_bare_type_identifier(ty) {
                             continue;
@@ -336,7 +336,10 @@ impl<'a> TypeChecker<'a> {
         let symbol = self.analysis.symbols.symbol(symbol);
         symbol.kind == SymbolKind::Macro
             && symbol.module == self.analysis.modules.std
-            && matches!(symbol.name.as_str(), "Throws" | "Inject" | "Provide")
+            && matches!(
+                symbol.name.as_str(),
+                "Throws" | "Inject" | "Provide" | "Forward"
+            )
     }
 
     fn ast_contract_type(&mut self, name: &str) -> TypeId {
@@ -860,7 +863,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    /// A parameter listed by `@Throws(fn)` accepts a callback with any thrown
+    /// A parameter listed by `@Forward` accepts a callback with any thrown
     /// error. Widen only the contextual callback error slot; the enclosing
     /// callable's concrete return type stays unchanged.
     fn widen_callback_throws(&mut self, ty: TypeId) -> TypeId {

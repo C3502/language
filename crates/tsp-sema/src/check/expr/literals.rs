@@ -233,16 +233,31 @@ impl<'a> TypeChecker<'a> {
         // passes when the checker re-materializes the function value type.
         if let Some(previous) = previous {
             for (index, signature) in signatures.iter_mut().enumerate() {
-                let extra = crate::effects::callable_inject_params_in(
+                let extra_inject = crate::effects::callable_inject_params_in(
                     &self.world.arena,
+                    &self.world.registry,
                     previous,
                     Some(index),
                 );
-                if extra.is_empty() {
+                let extra_throws = crate::effects::callable_throws_params_in(
+                    &self.world.arena,
+                    &self.world.registry,
+                    previous,
+                    Some(index),
+                );
+                if extra_inject.is_empty() && extra_throws.is_empty() {
                     continue;
                 }
                 if let Type::Callable(mut callable) = self.world.arena.get(*signature).clone() {
-                    if crate::ty::arena::merge_param_indices(&mut callable.inject_params, extra) {
+                    let changed_inject = crate::ty::arena::merge_param_indices(
+                        &mut callable.inject_params,
+                        extra_inject,
+                    );
+                    let changed_throws = crate::ty::arena::merge_param_indices(
+                        &mut callable.throws_params,
+                        extra_throws,
+                    );
+                    if changed_inject || changed_throws {
                         *signature = self.world.arena.intern(Type::Callable(callable));
                     }
                 }

@@ -257,7 +257,13 @@ impl<'a> FlowContext<'a> {
 
     /// Whether a callable forwards a callback parameter's thrown errors.
     pub(crate) fn callable_has_throws_params(&self, ty: TypeId) -> bool {
-        !crate::effects::callable_throws_params_in(&self.world.arena, ty, None).is_empty()
+        !crate::effects::callable_throws_params_in(
+            &self.world.arena,
+            &self.world.registry,
+            ty,
+            None,
+        )
+        .is_empty()
     }
 
     /// Returns the value type recorded for a declaration symbol.

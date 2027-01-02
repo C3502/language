@@ -122,11 +122,19 @@ pub(super) fn declaration_class(
                 Some(PARAMETER)
             }
         }
-        DeclKind::PatternBinding { is_mutable, .. } => {
-            if !is_mutable {
-                modifiers |= READONLY;
+        DeclKind::PatternBinding {
+            is_mutable,
+            is_catch_param,
+            ..
+        } => {
+            if *is_catch_param {
+                Some(PARAMETER)
+            } else {
+                if !is_mutable {
+                    modifiers |= READONLY;
+                }
+                Some(VARIABLE)
             }
-            Some(VARIABLE)
         }
         DeclKind::TypeParameter { .. } => {
             modifiers &= !DECLARATION;

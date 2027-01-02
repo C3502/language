@@ -7,10 +7,10 @@ TSP 是一门静态类型编程语言，提供纯 Rust 安全句柄 GC 运行时
 
 ```bash
 pnpm install
-cargo run -p tsp-cli -- check examples/packages/01-basics/numbers-and-strings.tsp
-cargo run -p tsp-cli -- run examples/packages/01-basics/numbers-and-strings.tsp --target js
-cargo run -p tsp-cli -- build examples/packages/01-basics/numbers-and-strings.tsp --target js -o /tmp/numbers-and-strings.mjs
-cargo run -p tsp-cli -- build examples/packages/01-basics/numbers-and-strings.tsp --target native -o /tmp/numbers-and-strings
+cargo run -p tsp-cli -- check examples/packages/01-basics/src/numbers-and-strings.tsp
+cargo run -p tsp-cli -- run examples/packages/01-basics/src/numbers-and-strings.tsp --target js
+cargo run -p tsp-cli -- build examples/packages/01-basics/src/numbers-and-strings.tsp --target js -o /tmp/numbers-and-strings.mjs
+cargo run -p tsp-cli -- build examples/packages/01-basics/src/numbers-and-strings.tsp --target native -o /tmp/numbers-and-strings
 ```
 
 示例按主题组织为一个 TSP workspace（[examples/tsp.json](examples/tsp.json)），成员包位于 `examples/packages/`，每个示例文件都可独立运行且 JS 与 native 输出一致：
@@ -19,7 +19,7 @@ cargo run -p tsp-cli -- build examples/packages/01-basics/numbers-and-strings.ts
 - `examples/packages/02-types-and-oop/`（`@examples/types-and-oop`）：类与协议、泛型与集合、闭包与高阶函数。
 - `examples/packages/03-runtime-and-async/`（`@examples/runtime-and-async`）：确定性资源释放、生成器、异步与 Promise。
 - `examples/packages/04-metaprogramming/`（`@examples/metaprogramming`）：平台条件编译与编译期宏。
-- `examples/packages/05-effects-and-capabilities/`（`@examples/effects-and-capabilities`）：`@Throws`、`@Inject`、`@Provide` 与并发能力传递。
+- `examples/packages/05-effects-and-capabilities/`（`@examples/effects-and-capabilities`）：`@Throws`、`@Inject`、`@Provide`、代数效应（`effect` / `try ... catch`）与可复用 Handler。
 
 在 `examples/` 目录下可直接执行 `tsp check` / `tsp build` 一次性检查或构建全部 workspace 成员包。
 

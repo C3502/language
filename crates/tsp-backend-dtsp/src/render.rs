@@ -24,8 +24,7 @@ impl Emitter<'_> {
         // `field_type` is called with that span by the field renderer.
         if let Some(symbol) = self.model.analysis().span_refs.get(&_name_span).copied() {
             if let Some(ty) = self.model.type_of_symbol(symbol) {
-                self.record_inferred_type(ty);
-                return self.model.display_type(ty);
+                return self.render_inferred_type(ty);
             }
         }
         "unknown".to_owned()
@@ -54,18 +53,39 @@ impl Emitter<'_> {
     }
 
     pub(super) fn render_params(&self, params: &[Parameter]) -> String {
+        self.render_params_with_forward(params, &[])
+    }
+
+    /// Renders a parameter list, synthesizing `@Forward` before each parameter
+    /// index whose callback effects are forwarded. Parameters that already
+    /// spell out `@Forward` keep their authored annotation.
+    pub(super) fn render_params_with_forward(
+        &self,
+        params: &[Parameter],
+        forward: &[usize],
+    ) -> String {
         format!(
             "({})",
             params
                 .iter()
-                .map(|param| self.render_parameter(param))
+                .enumerate()
+                .map(|(index, param)| {
+                    self.render_parameter_with_forward(param, forward.contains(&index))
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         )
     }
 
     pub(super) fn render_parameter(&self, param: &Parameter) -> String {
+        self.render_parameter_with_forward(param, false)
+    }
+
+    fn render_parameter_with_forward(&self, param: &Parameter, forward: bool) -> String {
         let mut text = String::new();
+        if forward && !self.param_has_forward(param) {
+            text.push_str("@Forward ");
+        }
         for annotation in &param.annotations {
             text.push_str(&self.render_annotation(annotation));
             text.push(' ');
@@ -88,6 +108,13 @@ impl Emitter<'_> {
             text.push_str(&self.slice(ty.span));
         }
         text
+    }
+
+    pub(super) fn param_has_forward(&self, param: &Parameter) -> bool {
+        param
+            .annotations
+            .iter()
+            .any(|annotation| self.model.is_std_macro_annotation(annotation, "Forward"))
     }
 
     pub(super) fn render_binding_pattern(&self, pattern: &BindingPattern) -> String {

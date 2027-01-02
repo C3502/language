@@ -14,15 +14,27 @@ import { Throws, Error } from \"std\"
 class ParseError extends Error {}
 @Throws(ParseError)
 function parse(value: Int): Int { throw new ParseError() }
-let cb: @Throws(ParseError) (value: Int) => Int = parse
-cb(1)
+@Throws(ParseError)
+interface Parser {
+  (value: Int): Int
+}
+let cb: Parser = parse
+try { cb(1) } catch (error) { }
 ";
     let _ = open(&mut server, uri, source);
-    let callback = hover(&mut server, uri, json!({ "line": 4, "character": 5 }));
+    let callback = hover(&mut server, uri, json!({ "line": 8, "character": 5 }));
     let text = callback["contents"]["value"].as_str().unwrap_or_default();
-    assert!(text.contains("@Throws(ParseError)"), "hover: {callback}");
-    assert!(text.contains("(value: Int) => Int"), "hover: {callback}");
+    assert!(text.contains("let cb: Parser"), "hover: {callback}");
 
+    let callback_type = hover_at(&mut server, uri, source, "Parser {");
+    assert!(
+        callback_type.contains("@Throws(ParseError)"),
+        "hover: {callback_type}"
+    );
+    assert!(
+        callback_type.contains("interface Parser"),
+        "hover: {callback_type}"
+    );
     let declaration = hover(&mut server, uri, json!({ "line": 3, "character": 10 }));
     let text = declaration["contents"]["value"]
         .as_str()

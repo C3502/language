@@ -60,6 +60,7 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Option<Vec<Value>> {
     };
     let cached_line_index = workspace.line_index_arc(uri);
     let cancellation = workspace.cancellation_flag();
+    let unused_cache = workspace.index_cache(uri);
     let Some((model, expanded)) = workspace.analysis_with_expanded(uri) else {
         return Some(Vec::new());
     };
@@ -159,6 +160,11 @@ fn collect(workspace: &mut Workspace, uri: &str) -> Option<Vec<Value>> {
             "message": "code is inactive due to conditional compilation for the active target",
             "tags": [1],
         }));
+    }
+    for hint in
+        crate::handlers::unused::collect_unused_hints(model, expanded, &unused_cache, module, &path)
+    {
+        output.push(hint.to_lsp(&mapper.raw_line_index, raw_text));
     }
     Some(output)
 }

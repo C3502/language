@@ -20,9 +20,17 @@ const MEMBERS: &[&str] = &[
 ];
 const CONTEXT_HOVER: &str = "```tsp\n(method) MacroContext.getPlatformTarget(): PlatformTarget\n```\n\n---\n\nReturns the active compilation platform target.";
 
+fn blocking_diagnostics(diagnostics: &[Value]) -> Vec<&Value> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["severity"] != 4)
+        .collect()
+}
+
 fn clean_open(server: &mut LspServer, uri: &str, text: &str) {
     let diagnostics = open(server, uri, text);
-    assert!(diagnostics.is_empty(), "{uri}: {diagnostics:#?}");
+    let blocking = blocking_diagnostics(&diagnostics);
+    assert!(blocking.is_empty(), "{uri}: {blocking:#?}");
 }
 
 fn range(text: &str, offset: usize, length: usize) -> Value {
@@ -94,7 +102,8 @@ function target(): void {}
 "#;
     let offset = text.find("fn.name").unwrap() + "fn.".len();
     let diagnostics = open(&mut server, uri, text);
-    let [diagnostic] = diagnostics.as_slice() else {
+    let blocking = blocking_diagnostics(&diagnostics);
+    let [diagnostic] = blocking.as_slice() else {
         panic!("{diagnostics:#?}")
     };
     assert_eq!(diagnostic["code"], "E3043");
@@ -116,7 +125,8 @@ export function outside(): void {
 }
 "#;
     let diagnostics = open(&mut server, uri, text);
-    let [diagnostic] = diagnostics.as_slice() else {
+    let blocking = blocking_diagnostics(&diagnostics);
+    let [diagnostic] = blocking.as_slice() else {
         panic!("{diagnostics:#?}")
     };
     assert_eq!(diagnostic["code"], "E3072");
@@ -1185,7 +1195,8 @@ macro emit(fn: Node): Node {
     clean_open(&mut server, "tsp://workspace/unused-quote.tsp", raw);
     let invoked = format!("{raw}@emit\nfunction target(): void {{}}\n");
     let diagnostics = open(&mut server, "tsp://workspace/invoked-quote.tsp", &invoked);
-    let [diagnostic] = diagnostics.as_slice() else {
+    let blocking = blocking_diagnostics(&diagnostics);
+    let [diagnostic] = blocking.as_slice() else {
         panic!("{diagnostics:#?}")
     };
     assert_eq!(diagnostic["code"], "E3043");
@@ -1623,9 +1634,10 @@ macro uninvoked(node: Node): Node {
         .modules()
         .module(expanded.model.modules().entry);
     let expanded_text = expanded.model.sources().get(main.source_id).text();
+    let blocking = blocking_diagnostics(&diagnostics);
     assert!(
-        diagnostics.is_empty(),
-        "{diagnostics:#?}; expanded source:\n{expanded_text}"
+        blocking.is_empty(),
+        "{blocking:#?}; expanded source:\n{expanded_text}"
     );
     assert!(
         expanded_text.contains("class __tsp_hyg_"),

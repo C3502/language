@@ -34,7 +34,7 @@ mod setup;
 use std::collections::{HashMap, HashSet};
 
 use tsp_diagnostics::{Diagnostic, DiagnosticBag, Span};
-use tsp_syntax::ast::{Annotation, Expr, TypeNode, TypeParameter};
+use tsp_syntax::ast::{Annotation, Expr, Parameter, TypeNode, TypeParameter};
 
 use crate::model::MemberSummary;
 use crate::module_graph::ModuleId;
@@ -408,6 +408,16 @@ impl<'a> TypeChecker<'a> {
             env,
             params,
         )
+    }
+
+    /// Lowers parameter-level `@Forward` annotations on an authored parameter
+    /// list against the corresponding lowered callable parameters.
+    pub(crate) fn annotation_forward_params(
+        &mut self,
+        ast_params: &[Parameter],
+        params: &[CallableParam],
+    ) -> Vec<usize> {
+        TypeLowerer::new(self.analysis, self.world).forward_params_from_params(ast_params, params)
     }
 
     pub(crate) fn lower_type_in(&mut self, ty: &TypeNode, env: &TypeEnv) -> TypeId {

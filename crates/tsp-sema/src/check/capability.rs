@@ -52,10 +52,25 @@ impl TypeChecker<'_> {
     /// Validates non-variable statement annotations. Variable declarations own
     /// their capability validation because `@Provide` depends on the binding
     /// type.
+    /// `@Forward` is a parameter annotation; reject it anywhere a declaration
+    /// or statement carries annotations.
+    pub(crate) fn check_forward_placement(&mut self, annotations: &[Annotation]) {
+        for annotation in annotations {
+            if crate::is_std_macro_annotation(self.analysis, annotation, "Forward") {
+                self.error(
+                    "E4051",
+                    "`@Forward` is only valid on a callable parameter",
+                    annotation.span,
+                );
+            }
+        }
+    }
+
     pub(crate) fn check_capability_statement_annotations(&mut self, statement: &Statement) {
         if matches!(statement.kind, StmtKind::Variable(_)) {
             return;
         }
+        self.check_forward_placement(&statement.annotations);
         for annotation in &statement.annotations {
             match self.capability_macro(annotation) {
                 Some(CapabilityMacro::Provide) => {
@@ -90,6 +105,7 @@ impl TypeChecker<'_> {
         declared: Option<TypeId>,
         annotations: &[Annotation],
     ) -> bool {
+        self.check_forward_placement(annotations);
         let mut injected = false;
         let mut provided = false;
         for annotation in annotations {
@@ -267,6 +283,7 @@ impl TypeChecker<'_> {
         ty: Option<&TypeNode>,
         default: Option<&Expr>,
     ) -> bool {
+        self.check_forward_placement(annotations);
         let field_is_effect = ty
             .map(|node| self.lower_type(node))
             .is_some_and(|lowered| self.effect_symbol_of_type(lowered).is_some());
@@ -331,6 +348,7 @@ impl TypeChecker<'_> {
         annotations: &[Annotation],
         allow_inject: bool,
     ) {
+        self.check_forward_placement(annotations);
         for annotation in annotations {
             match self.capability_macro(annotation) {
                 Some(CapabilityMacro::Provide) => {

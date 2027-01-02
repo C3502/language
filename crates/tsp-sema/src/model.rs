@@ -364,19 +364,45 @@ impl SemanticModel {
         lines
     }
 
-    /// Parameter indices forwarded through a callable type's `@Inject(fn)`
+    /// Parameter indices forwarded through a callable type's `@Forward`
+    /// contract (the union of capability and error forwarding). `overload`
+    /// selects one overload of an overload set.
+    pub fn callable_forward_param_indices(
+        &self,
+        ty: TypeId,
+        overload: Option<usize>,
+    ) -> Vec<usize> {
+        crate::effects::callable_forward_params_in(
+            &self.world.arena,
+            &self.world.registry,
+            ty,
+            overload,
+        )
+    }
+
+    /// Parameter indices forwarded through a callable type's `@Forward`
     /// contract. `overload` selects one overload of an overload set.
     pub fn callable_inject_param_indices(&self, ty: TypeId, overload: Option<usize>) -> Vec<usize> {
-        crate::effects::callable_inject_params_in(&self.world.arena, ty, overload)
+        crate::effects::callable_inject_params_in(
+            &self.world.arena,
+            &self.world.registry,
+            ty,
+            overload,
+        )
     }
 
-    /// Parameter indices forwarded through a callable type's `@Throws(fn)`
+    /// Parameter indices forwarded through a callable type's `@Forward`
     /// contract. `overload` selects one overload of an overload set.
     pub fn callable_throws_param_indices(&self, ty: TypeId, overload: Option<usize>) -> Vec<usize> {
-        crate::effects::callable_throws_params_in(&self.world.arena, ty, overload)
+        crate::effects::callable_throws_params_in(
+            &self.world.arena,
+            &self.world.registry,
+            ty,
+            overload,
+        )
     }
 
-    /// Authored parameter names for the supplied `@Inject(fn)` indices.
+    /// Authored parameter names for the supplied `@Forward` indices.
     /// Callable type metadata stores indices so downstream surfaces use the
     /// declaration's spelling rather than a canonicalized type parameter name.
     pub fn inject_param_names(
@@ -393,25 +419,11 @@ impl SemanticModel {
             .collect()
     }
 
-    /// Canonical display lines for a callable's `@Inject(...)` surface,
-    /// including authored callback parameter names and concrete requirements.
-    pub fn callable_inject_annotation_lines(
-        &self,
-        params: &[tsp_syntax::ast::Parameter],
-        ty: Option<TypeId>,
-        overload: Option<usize>,
-        keys: &[CapabilityKey],
-    ) -> Vec<String> {
-        let mut lines = Vec::new();
-        let indices = ty
-            .map(|ty| self.callable_inject_param_indices(ty, overload))
-            .unwrap_or_default();
-        let names = Self::inject_param_names(params, &indices);
-        if !names.is_empty() {
-            lines.push(format!("@Inject({})", names.join(", ")));
-        }
-        lines.extend(self.inject_annotation_lines(keys));
-        lines
+    /// Canonical display lines for a callable's concrete `@Inject(...)`
+    /// requirements. Forwarded callback parameters are rendered inline as
+    /// `@Forward` in the parameter list instead.
+    pub fn callable_inject_annotation_lines(&self, keys: &[CapabilityKey]) -> Vec<String> {
+        self.inject_annotation_lines(keys)
     }
 
     /// Inferred `@Throws(...)` type for a body-bearing declaration that

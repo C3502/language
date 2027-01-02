@@ -14,7 +14,6 @@ mod literals;
 mod nominal;
 mod substitution;
 
-pub(crate) use compound::annotation_param_name;
 pub(crate) use literals::{parse_float, parse_int};
 pub use substitution::substitute;
 pub(crate) use substitution::substitute_callable;
@@ -220,7 +219,6 @@ impl<'a> TypeLowerer<'a> {
             TypeKind::TypeQuery(q) => self.lower_type_query(q, ty, env),
             TypeKind::Infer { name, .. } => self.lower_infer(name, ty, env),
             TypeKind::Match(m) => self.compute_type_match(m, env),
-            TypeKind::Function(function) => self.lower_function_type(function, env),
         }
     }
     pub(super) fn lower_readonly(&mut self, inner: &TypeNode, env: &TypeEnv) -> TypeId {

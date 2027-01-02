@@ -3321,7 +3321,8 @@ export macro Architecture<T extends Node>(declaration: T, ...architectures: Arch
 
 /**
  * Declares the recoverable errors a synchronous declaration may throw.
- * The compiler checks every `throw` statement and every call to an annotated
+ * On a function-signature `interface` declaration head the annotation applies
+ * to every call signature of that interface. The compiler checks every `throw` statement and every call to an annotated
  * declaration: callers must catch the error with `try`/`catch`, propagate it
  * through a covering `@Throws` declaration, or let an `async` function or
  * async generator merge it into the `Promise` rejection type. A synchronous
@@ -3329,8 +3330,11 @@ export macro Architecture<T extends Node>(declaration: T, ...architectures: Arch
  *
  * @typeParam T Syntax category of the annotated declaration.
  * @param declaration Syntax node supplied by the compiler.
- * @param errorType First recoverable error type the annotated declaration may throw.
- * @param moreErrorTypes Additional recoverable error types; all types combine into a union.
+ * @param errorType First recoverable `Error` subtype the annotated declaration
+ * may throw. Arguments are type references only; callback parameters are
+ * annotated with `@Forward` at the parameter instead of named here.
+ * @param moreErrorTypes Additional recoverable `Error` subtypes; all types
+ * combine into a union. Arguments are type references only.
  * @returns The annotated node.
  * @example Mark a synchronous parser with `@Throws(ParseError)` so callers must
  * catch `ParseError` or declare a covering `@Throws(ParseError)`.
@@ -3338,17 +3342,20 @@ export macro Architecture<T extends Node>(declaration: T, ...architectures: Arch
 export macro Throws<T extends Node>(declaration: T, errorType: TypeNode, ...moreErrorTypes: TypeNode[]): T
 
 /**
- * Declares capability requirements for a constructor, function, method, or
- * accessor declaration (and function types), or injects a capability into an
- * uninitialized local `const` binding or a readonly class field. It is not
- * valid on a `class` declaration itself. Capabilities are matched by the exact
+ * Declares capability requirements for a constructor, function, method,
+ * accessor, or function-signature `interface` declaration (the annotation may
+ * also be placed on individual call signatures), or injects a capability into
+ * an uninitialized local `const` binding or a readonly class field. It is not
+ * valid on a `class` declaration or a non-callable `interface` itself. Capabilities are matched by the exact
  * `(Type, Tag?)`
  * key: type arguments select the capability type, and an optional compile-time
  * string tag distinguishes implementations of the same type. `@Inject` on a
  * binding requests the binding type, and `@Inject("tag")` requests the binding
  * type with that tag. On declarations each `@Inject(...)` lists either one or
- * more capability types or a single type paired with a tag, and annotations
- * may repeat.
+ * more capability or `effect` type references or a single non-effect
+ * capability type paired with a tag, and annotations may repeat. Arguments are
+ * type references only; callback parameters are annotated with `@Forward` at
+ * the parameter instead of named here.
  *
  * @typeParam T Syntax category of the annotated declaration or binding.
  * @param declaration Syntax node supplied by the compiler.
@@ -3358,6 +3365,35 @@ export macro Throws<T extends Node>(declaration: T, errorType: TypeNode, ...more
  * `@Inject readonly db: Database` injects the field from the exact capability key.
  */
 export macro Inject<T extends Node>(declaration: T, ...spec: (TypeNode | String)[]): T
+
+/**
+ * Marks a callable parameter as non-escaping and forwards the callback
+ * argument's unhandled `@Throws(...)` errors and unhandled `@Inject(...)`
+ * capabilities (including algebraic `effect` requirements) to the call site.
+ *
+ * `@Forward` takes no arguments and is written directly before a callable
+ * parameter of a function, method, constructor, interface method, or interface
+ * call signature. The annotated parameter may only be called or forwarded to
+ * another `@Forward` parameter; returning it, storing it, or capturing it in an
+ * escaping closure reports `E4075`. In an `async` declaration, forwarded
+ * synchronous errors merge into the returned `Promise` rejection type.
+ *
+ * In `.tsp` implementation files the annotation may be omitted: the compiler
+ * infers non-escaping forwarding from the body and `.d.tsp` emission
+ * synthesizes `@Forward` on the inferred parameters. Declaration files and
+ * interfaces without bodies must spell out the annotation.
+ *
+ * This is orthogonal to declaration-head `@Throws(...)` / `@Inject(...)`
+ * contracts, which describe escaping, fixed contracts rather than forwarding
+ * a callback argument's effects.
+ *
+ * @typeParam T Syntax category of the annotated parameter.
+ * @param parameter Parameter node supplied by the compiler.
+ * @returns The annotated parameter.
+ * @example `map<U>(@Forward mapper: Array.Mapper<T, U, ReadonlyArray<T>>): Array<U>`
+ * forwards `mapper`'s unhandled errors and capabilities to `map` callers.
+ */
+export macro Forward<T extends Node>(parameter: T): T
 
 /**
  * Provides a capability instance to the current lexical scope. Without
