@@ -174,6 +174,8 @@ pub struct FunctionDeclaration {
     pub type_params: Vec<TypeParameter>,
     pub params: Vec<Parameter>,
     pub return_type: Option<TypeNode>,
+    /// Escaping effect row declared after the return type (`(): R with E`).
+    pub with_effects: Vec<TypeNode>,
     pub body: Option<BlockStmt>,
     pub span: Span,
 }
@@ -242,6 +244,7 @@ pub enum ClassMember {
         type_params: Vec<TypeParameter>,
         params: Vec<Parameter>,
         return_type: Option<TypeNode>,
+        with_effects: Vec<TypeNode>,
         body: Option<BlockStmt>,
         span: Span,
     },
@@ -296,6 +299,7 @@ pub enum InterfaceMember {
         type_params: Vec<TypeParameter>,
         params: Vec<Parameter>,
         return_type: Option<TypeNode>,
+        with_effects: Vec<TypeNode>,
         body: Option<BlockStmt>,
         span: Span,
     },
@@ -320,6 +324,7 @@ pub enum InterfaceMember {
         type_params: Vec<TypeParameter>,
         params: Vec<Parameter>,
         return_type: Option<TypeNode>,
+        with_effects: Vec<TypeNode>,
         span: Span,
     },
     ConstructSignature {

@@ -39,6 +39,9 @@ impl<'a> Walker<'a> {
                 for arg in &reference.type_args {
                     self.ty(arg);
                 }
+                for arg in &reference.effect_args {
+                    self.ty(arg);
+                }
             }
             TypeKind::Tuple(elements) => {
                 for element in elements {

@@ -15,6 +15,8 @@ mod nominal;
 mod substitution;
 
 pub(crate) use literals::{parse_float, parse_int};
+pub(crate) use substitution::fold_row_throws_into_promise;
+pub(crate) use substitution::realize_row_throws;
 pub use substitution::substitute;
 pub(crate) use substitution::substitute_callable;
 pub(crate) use tsp_syntax::decode_string_literal as unescape_string;
@@ -83,6 +85,9 @@ pub struct TypeLowerer<'a> {
     pub(crate) pending_return: Option<TypeId>,
     /// Whether lowering writes `(span, type)` provenance into `world.type_nodes`.
     record_type_nodes: bool,
+    /// Allows a reference to an effect-row parameter to lower to its symbol
+    /// placeholder while classifying an item inside a `with` effect row.
+    pub(crate) allow_effect_row_param: bool,
 }
 impl<'a> TypeLowerer<'a> {
     pub fn new(analysis: &'a NameAnalysis, world: &'a mut TypeWorld) -> Self {
@@ -94,6 +99,7 @@ impl<'a> TypeLowerer<'a> {
             depth: 0,
             pending_return: None,
             record_type_nodes: true,
+            allow_effect_row_param: false,
         }
     }
     /// Keeps speculative lowering from adding type-node provenance to the

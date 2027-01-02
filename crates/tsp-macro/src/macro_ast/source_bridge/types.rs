@@ -18,6 +18,7 @@ pub(in crate::macro_ast) fn type_reference(
     let state = NodeState::TypeNode(TypeNodeData::Reference {
         target: qualified_name(&value.name, source, module),
         type_arguments: type_nodes(&value.type_args, source, module),
+        effect_arguments: type_nodes(&value.effect_args, source, module),
     });
     let node = data_node(
         AstNodeKind::TypeReference,
@@ -41,6 +42,11 @@ pub(super) fn type_reference_node(
             target: qualified_name(&value.name, source, module),
             type_arguments: value
                 .type_args
+                .iter()
+                .map(|ty| type_child(type_syntax_node(ty, source, module)))
+                .collect(),
+            effect_arguments: value
+                .effect_args
                 .iter()
                 .map(|ty| type_child(type_syntax_node(ty, source, module)))
                 .collect(),

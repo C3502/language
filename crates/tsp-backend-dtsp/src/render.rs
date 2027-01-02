@@ -34,22 +34,37 @@ impl Emitter<'_> {
         if params.is_empty() {
             return String::new();
         }
-        let parts = params
-            .iter()
-            .map(|param| {
-                let mut text = param.name.name.clone();
-                if let Some(constraint) = &param.constraint {
-                    text.push_str(" extends ");
-                    text.push_str(&self.slice(constraint.span));
-                }
-                if let Some(default) = &param.default {
-                    text.push_str(" = ");
-                    text.push_str(&self.slice(default.span));
-                }
-                text
-            })
-            .collect::<Vec<_>>();
-        format!("<{}>", parts.join(", "))
+        let mut data = Vec::new();
+        let mut effects = Vec::new();
+        for param in params {
+            if param.is_effect_row {
+                effects.push(param.name.name.clone());
+                continue;
+            }
+            let mut text = param.name.name.clone();
+            if let Some(constraint) = &param.constraint {
+                text.push_str(" extends ");
+                text.push_str(&self.slice(constraint.span));
+            }
+            if let Some(default) = &param.default {
+                text.push_str(" = ");
+                text.push_str(&self.slice(default.span));
+            }
+            data.push(text);
+        }
+        let mut out = String::from("<");
+        if !data.is_empty() {
+            out.push_str(&data.join(", "));
+            if !effects.is_empty() {
+                out.push(' ');
+            }
+        }
+        if !effects.is_empty() {
+            out.push_str("with ");
+            out.push_str(&effects.join(", "));
+        }
+        out.push('>');
+        out
     }
 
     pub(super) fn render_params(&self, params: &[Parameter]) -> String {

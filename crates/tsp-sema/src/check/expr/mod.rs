@@ -179,6 +179,7 @@ impl<'a> TypeChecker<'a> {
                 is_new,
                 is_optional,
                 type_args,
+                effect_args,
                 args,
                 trailing_closure,
             } => self.check_call(super::calls::CallSite {
@@ -187,6 +188,7 @@ impl<'a> TypeChecker<'a> {
                 is_new: *is_new,
                 is_optional: *is_optional,
                 type_args: type_args.as_slice(),
+                effect_args: effect_args.as_slice(),
                 args: args.as_slice(),
                 trailing_closure: trailing_closure.as_ref(),
                 expected,

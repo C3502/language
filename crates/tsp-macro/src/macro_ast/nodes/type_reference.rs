@@ -25,16 +25,28 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
         NodeState::TypeNode(TypeNodeData::Reference {
             target,
             type_arguments,
+            effect_arguments: Vec::new(),
         }),
     )))
 }
 
 fn read(node: &AstNode, member: &str) -> ValueResult {
-    let NodeState::TypeNode(TypeNodeData::Reference { type_arguments, .. }) = &node.state else {
+    let NodeState::TypeNode(TypeNodeData::Reference {
+        type_arguments,
+        effect_arguments,
+        ..
+    }) = &node.state
+    else {
         return Err(node.invalid(member, "not a type reference"));
     };
     match member {
         "typeArguments" => Ok(children_value(type_arguments.iter().map(|argument| {
+            argument
+                .value()
+                .ast_handle()
+                .expect("a TypeChild always contains an AST handle")
+        }))),
+        "effectArguments" => Ok(children_value(effect_arguments.iter().map(|argument| {
             argument
                 .value()
                 .ast_handle()

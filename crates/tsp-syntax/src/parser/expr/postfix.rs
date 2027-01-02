@@ -72,7 +72,7 @@ impl Parser<'_> {
                         && matches!(self.peek_kind(1), TokenKind::LeftParen | TokenKind::Less)
                     {
                         self.bump();
-                        let type_args = self.parse_call_type_arguments();
+                        let (type_args, effect_args) = self.parse_call_type_arguments();
                         let args = self.parse_arguments();
                         let trailing_closure = self.parse_optional_trailing_closure();
                         let span = Span::new(self.source, expr.span.start, self.prev_end());
@@ -82,6 +82,7 @@ impl Parser<'_> {
                                 is_new: false,
                                 is_optional: true,
                                 type_args,
+                                effect_args,
                                 args,
                                 trailing_closure,
                             },
@@ -141,6 +142,7 @@ impl Parser<'_> {
                             is_new: false,
                             is_optional: false,
                             type_args: Vec::new(),
+                            effect_args: Vec::new(),
                             args,
                             trailing_closure,
                         },
@@ -153,7 +155,7 @@ impl Parser<'_> {
                 TokenKind::Less if allow_calls => {
                     let checkpoint = self.checkpoint();
                     let diagnostics_len = self.diagnostics.len();
-                    let type_args = self.parse_type_arguments();
+                    let (type_args, effect_args) = self.parse_type_arguments_with_effects();
                     if self.diagnostics.len() != diagnostics_len {
                         self.restore(checkpoint);
                         break;
@@ -168,6 +170,7 @@ impl Parser<'_> {
                                 is_new: false,
                                 is_optional: false,
                                 type_args,
+                                effect_args,
                                 args,
                                 trailing_closure,
                             },
@@ -188,6 +191,7 @@ impl Parser<'_> {
                                 is_new: false,
                                 is_optional: false,
                                 type_args,
+                                effect_args,
                                 args: Vec::new(),
                                 trailing_closure: Some(block),
                             },
@@ -207,6 +211,7 @@ impl Parser<'_> {
                             is_new: false,
                             is_optional: false,
                             type_args: Vec::new(),
+                            effect_args: Vec::new(),
                             args: Vec::new(),
                             trailing_closure: Some(block),
                         },
@@ -260,12 +265,14 @@ impl Parser<'_> {
             self.parse_member_expression()
         };
         let mut type_args = Vec::new();
+        let mut effect_args = Vec::new();
         if self.at(TokenKind::Less) {
             let checkpoint = self.checkpoint();
             let diagnostics_len = self.diagnostics.len();
-            let args = self.parse_type_arguments();
+            let (args, effects) = self.parse_type_arguments_with_effects();
             if self.diagnostics.len() == diagnostics_len {
                 type_args = args;
+                effect_args = effects;
             } else {
                 self.restore(checkpoint);
             }
@@ -288,6 +295,7 @@ impl Parser<'_> {
                 is_new: true,
                 is_optional: false,
                 type_args,
+                effect_args,
                 args,
                 trailing_closure,
             },
@@ -296,18 +304,18 @@ impl Parser<'_> {
     }
 
     /// Optional `TypeArguments` before an argument list following `?.`.
-    fn parse_call_type_arguments(&mut self) -> Vec<TypeNode> {
+    fn parse_call_type_arguments(&mut self) -> (Vec<TypeNode>, Vec<TypeNode>) {
         if !self.at(TokenKind::Less) {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let checkpoint = self.checkpoint();
         let diagnostics_len = self.diagnostics.len();
-        let args = self.parse_type_arguments();
+        let args = self.parse_type_arguments_with_effects();
         if self.diagnostics.len() == diagnostics_len && self.at(TokenKind::LeftParen) {
             args
         } else {
             self.restore(checkpoint);
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     }
 

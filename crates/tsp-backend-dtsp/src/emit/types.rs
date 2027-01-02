@@ -85,18 +85,35 @@ impl Emitter<'_> {
             }
             Type::Nominal { symbol, args } => {
                 let mut text = self.model.symbols().symbol(symbol).name.clone();
-                if !args.is_empty() {
-                    text.push('<');
-                    for (index, arg) in args.into_iter().enumerate() {
-                        if index > 0 {
-                            text.push_str(", ");
+                let mut data = Vec::new();
+                let mut effects = Vec::new();
+                for arg in args {
+                    match self.model.types().get(arg).clone() {
+                        Type::EffectRow(row) => {
+                            if !row.is_empty() {
+                                effects.push(self.render_effect_row_items(&row));
+                            }
                         }
-                        text.push_str(&self.render_dtsp_type(arg));
+                        _ => data.push(self.render_dtsp_type(arg)),
+                    }
+                }
+                if !data.is_empty() || !effects.is_empty() {
+                    text.push('<');
+                    if !data.is_empty() {
+                        text.push_str(&data.join(", "));
+                    }
+                    if !effects.is_empty() {
+                        if !data.is_empty() {
+                            text.push(' ');
+                        }
+                        text.push_str("with ");
+                        text.push_str(&effects.join(", "));
                     }
                     text.push('>');
                 }
                 text
             }
+            Type::EffectRow(row) => self.render_effect_row_items(&row),
             Type::Tuple {
                 is_readonly,
                 elements,
@@ -144,6 +161,128 @@ impl Emitter<'_> {
             }
             _ => self.model.display_type(ty),
         }
+    }
+
+    /// Renders the comma-separated items of an effect row (`E, Policy,
+    /// ParseError`).
+    fn render_effect_row_items(&mut self, row: &tsp_sema::ty::arena::EffectRow) -> String {
+        let mut parts = Vec::new();
+        for symbol in &row.row_vars {
+            parts.push(self.model.symbols().symbol(*symbol).name.clone());
+        }
+        for key in &row.injects {
+            parts.push(self.render_dtsp_type(key.ty));
+        }
+        let mut throws = Vec::new();
+        self.collect_effect_row_throws(row.throws, &mut throws);
+        for ty in throws {
+            parts.push(self.render_dtsp_type(ty));
+        }
+        parts.join(", ")
+    }
+
+    fn collect_effect_row_throws(&self, ty: TypeId, out: &mut Vec<TypeId>) {
+        if matches!(ty, TypeId::NEVER | TypeId::ERROR | TypeId::UNKNOWN) {
+            return;
+        }
+        match self.model.types().get(ty) {
+            Type::Union(members) => {
+                for member in members.clone() {
+                    self.collect_effect_row_throws(member, out);
+                }
+            }
+            _ => out.push(ty),
+        }
+    }
+
+    /// Renders a trailing ` with E, ...` clause from a callable's unresolved
+    /// effect-row variables.
+    pub(super) fn row_var_suffix(&self, vars: &[SymbolId]) -> String {
+        if vars.is_empty() {
+            return String::new();
+        }
+        let names = vars
+            .iter()
+            .map(|symbol| self.model.symbols().symbol(*symbol).name.clone())
+            .collect::<Vec<_>>();
+        format!(" with {}", names.join(", "))
+    }
+
+    /// Renders the ` with E, ...` suffix of the selected overload of a named
+    /// callable declaration.
+    pub(super) fn row_var_suffix_for_symbol(
+        &self,
+        symbol: SymbolId,
+        overload: Option<usize>,
+    ) -> String {
+        let Some(ty) = self.model.type_of_symbol(symbol) else {
+            return String::new();
+        };
+        let signature = match self.model.types().get(ty) {
+            Type::Callable(_) => Some(ty),
+            Type::OverloadSet(signatures) => {
+                overload.and_then(|index| signatures.get(index).copied())
+            }
+            _ => None,
+        };
+        signature.map_or_else(String::new, |signature| {
+            self.row_var_suffix_for_type(signature)
+        })
+    }
+
+    /// Renders the ` with E, ...` suffix of one lowered callable type.
+    fn row_var_suffix_for_type(&self, ty: TypeId) -> String {
+        match self.model.types().get(ty) {
+            Type::Callable(callable) => self.row_var_suffix(&callable.with_row_vars),
+            _ => String::new(),
+        }
+    }
+
+    /// Renders the ` with E, ...` suffix of a class or interface method
+    /// overload. `interface` distinguishes interfaces from classes when both
+    /// have the same symbol space lookup shape.
+    pub(super) fn row_var_suffix_for_member(
+        &self,
+        owner: SymbolId,
+        is_interface: bool,
+        name: &str,
+        overload: Option<usize>,
+    ) -> String {
+        let member = if is_interface {
+            self.model
+                .registry()
+                .interface(owner)
+                .and_then(|info| info.members.get(name))
+        } else {
+            self.model
+                .registry()
+                .class(owner)
+                .and_then(|info| info.members.get(name))
+        };
+        let Some(signature) = member
+            .zip(overload)
+            .and_then(|(member, index)| member.overloads.get(index))
+        else {
+            return String::new();
+        };
+        self.row_var_suffix_for_type(signature.ty)
+    }
+
+    /// Renders the ` with E, ...` suffix of an interface call signature.
+    pub(super) fn row_var_suffix_for_call_signature(
+        &self,
+        owner: SymbolId,
+        index: usize,
+    ) -> String {
+        let Some(signature) = self
+            .model
+            .registry()
+            .call_signatures(owner)
+            .and_then(|signatures| signatures.get(index))
+        else {
+            return String::new();
+        };
+        self.row_var_suffix(&signature.with_row_vars)
     }
 
     fn synthesize_callable_interface(&mut self, ty: TypeId) -> String {
@@ -238,6 +377,7 @@ impl Emitter<'_> {
             text.push_str(&params);
             text.push_str(": ");
             text.push_str(&self.render_dtsp_type(signature.return_type));
+            text.push_str(&self.row_var_suffix(&signature.with_row_vars));
             text.push_str(";\n");
         }
         text.push_str("}\n");
@@ -252,16 +392,21 @@ impl Emitter<'_> {
         if type_params.is_empty() {
             return String::new();
         }
-        let mut parts = Vec::with_capacity(type_params.len());
+        let mut data = Vec::new();
+        let mut effects = Vec::new();
         for symbol in type_params {
             let name = self.model.symbols().symbol(*symbol).name.clone();
-            let mut text = name.clone();
             let info = self
                 .model
                 .registry()
                 .type_params(*symbol)
                 .and_then(|infos| infos.iter().find(|info| info.symbol == *symbol))
                 .cloned();
+            if info.as_ref().is_some_and(|info| info.is_effect_row) {
+                effects.push(name);
+                continue;
+            }
+            let mut text = name.clone();
             if let Some(info) = info {
                 if let Some(constraint) = info.constraint {
                     text.push_str(" extends ");
@@ -272,9 +417,21 @@ impl Emitter<'_> {
                     text.push_str(&self.render_dtsp_type(default));
                 }
             }
-            parts.push(text);
+            data.push(text);
         }
-        format!("<{}>", parts.join(", "))
+        let mut out = String::from("<");
+        if !data.is_empty() {
+            out.push_str(&data.join(", "));
+            if !effects.is_empty() {
+                out.push(' ');
+            }
+        }
+        if !effects.is_empty() {
+            out.push_str("with ");
+            out.push_str(&effects.join(", "));
+        }
+        out.push('>');
+        out
     }
 
     fn callable_param_name(signature: &tsp_sema::ty::arena::CallableType, index: usize) -> String {
@@ -508,6 +665,12 @@ fn collect_type_symbols(
             collect_type_symbols(arena, callable.return_type, out, seen);
             collect_type_symbols(arena, callable.throws, out, seen);
             for key in &callable.injects {
+                collect_type_symbols(arena, key.ty, out, seen);
+            }
+        }
+        Type::EffectRow(row) => {
+            collect_type_symbols(arena, row.throws, out, seen);
+            for key in &row.injects {
                 collect_type_symbols(arena, key.ty, out, seen);
             }
         }

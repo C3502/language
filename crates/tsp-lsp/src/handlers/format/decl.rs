@@ -35,6 +35,7 @@ pub fn function_signature(
             return_type: decl.return_type.as_ref(),
             is_async: decl.is_async,
             inferred: inferred_return,
+            with_effects: &decl.with_effects,
         },
         source,
     );
@@ -271,6 +272,7 @@ pub fn macro_signature(
             return_type: decl.return_type.as_ref(),
             is_async: decl.is_async,
             inferred: inferred_return,
+            with_effects: &[],
         },
         source,
     ));

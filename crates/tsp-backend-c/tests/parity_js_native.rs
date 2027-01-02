@@ -8710,3 +8710,220 @@ Console.info(main())
     );
     assert_eq!(stdout, "work\n5\n");
 }
+
+#[test]
+fn escaping_effect_rows_lazy_box_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject, Provide, Error } from "std"
+
+effect Policy { allow(action: String): Boolean }
+class ParseError extends Error { constructor(message: String) { super(message) } }
+class Logger { log(msg: String): Int { Console.info(msg); return 0 } }
+
+interface Action<T with E> { (): T with E }
+interface Box<T with E> { run(): T with E }
+class LazyBox<T with E> implements Box<T with E> {
+  private fn: Action<T with E>
+  constructor(fn: Action<T with E>) { this.fn = fn }
+  run(): T with E { return this.fn() }
+}
+
+const pureBox: Box<Int> = new LazyBox(() => 42)
+Console.info(`pure:${pureBox.run()}`)
+
+function runThrows(): String {
+  const box: Box<Int with ParseError> = new LazyBox(() => {
+    const flag = true
+    if (flag) { throw new ParseError("boom") }
+    return 1
+  })
+  return try {
+    `${box.run()}`
+  } catch ((e: ParseError)) {
+    `caught:${e.message}`
+  }
+}
+Console.info(runThrows())
+
+function runPolicy(): String {
+  const box: Box<Int with Policy> = new LazyBox(() => {
+    @Inject const policy: Policy
+    return policy.allow("save") ? 1 : 0
+  })
+  return try {
+    `${box.run()}`
+  } catch (Policy.allow(action), ctx) {
+    ctx.resume(action == "save")
+  }
+}
+Console.info("policy:" + runPolicy())
+
+function runLogger(): Int {
+  @Provide const logger: Logger = new Logger()
+  const box: Box<Int with Logger> = new LazyBox(() => {
+    @Inject const l: Logger
+    l.log("logged")
+    return 7
+  })
+  return box.run()
+}
+Console.info("logger:" + `${runLogger()}`)
+
+function runMulti(): String {
+  @Provide const logger: Logger = new Logger()
+  const box: Box<Int with Policy, ParseError, Logger> = new LazyBox(() => {
+    @Inject const policy: Policy
+    @Inject const l: Logger
+    l.log("multi")
+    if (!policy.allow("x")) {
+      throw new ParseError("denied")
+    }
+    return 1
+  })
+  return try {
+    `value:${box.run()}`
+  } catch ((e: ParseError)) {
+    `err:${e.message}`
+  } catch (Policy.allow(action), ctx) {
+    Console.info("policy " + action)
+    ctx.resume(true)
+  }
+}
+Console.info(runMulti())
+
+function runInferred(): String {
+  const inferred = new LazyBox(() => {
+    @Inject const policy: Policy
+    return policy.allow("infer") ? 9 : 0
+  })
+  return try {
+    `${inferred.run()}`
+  } catch (Policy.allow(_), ctx) {
+    ctx.resume(true)
+  }
+}
+Console.info("inferred:" + runInferred())
+"##,
+        "escaping-effect-rows-lazy-box",
+    );
+    assert_eq!(
+        stdout,
+        "pure:42\ncaught:boom\npolicy:1\nlogged\nlogger:7\nmulti\npolicy x\nvalue:1\ninferred:9\n"
+    );
+}
+
+#[test]
+fn escaping_effect_rows_task_queue_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject, Provide, Error } from "std"
+
+effect Policy { allow(action: String): Boolean }
+class ParseError extends Error { constructor(message: String) { super(message) } }
+class Logger { log(msg: String): Int { Console.info(msg); return 0 } }
+
+interface Action<T with E> { (): T with E }
+class TaskQueue<T with E> {
+  private tasks: Action<T with E>[]
+  constructor() { this.tasks = [] }
+  push(task: Action<T with E>): void { this.tasks.push(task) }
+  runAll(): T[] with E {
+    const results: T[] = []
+    for (let i = 0; i < this.tasks.length; i = i + 1) {
+      results.push(this.tasks[i]())
+    }
+    return results
+  }
+}
+
+function pureTasks(): String {
+  const queue: TaskQueue<Int> = new TaskQueue()
+  queue.push(() => 1)
+  queue.push(() => 2)
+  queue.push(() => 3)
+  return queue.runAll().join(",")
+}
+Console.info("pure:" + pureTasks())
+
+function throwingTasks(): String {
+  const queue: TaskQueue<Int with ParseError> = new TaskQueue()
+  queue.push(() => 1)
+  queue.push(() => {
+    const stop = true
+    if (stop) { throw new ParseError("task-2") }
+    return 2
+  })
+  queue.push(() => 3)
+  return try {
+    queue.runAll().join(",")
+  } catch ((e: ParseError)) {
+    "caught:" + e.message
+  }
+}
+Console.info(throwingTasks())
+
+function policyTasks(): String {
+  const queue: TaskQueue<String with Policy> = new TaskQueue()
+  queue.push(() => {
+    @Inject const policy: Policy
+    return policy.allow("first") ? "first-ok" : "first-no"
+  })
+  queue.push(() => {
+    @Inject const policy: Policy
+    return policy.allow("second") ? "second-ok" : "second-no"
+  })
+  return try {
+    queue.runAll().join(",")
+  } catch (Policy.allow(action), ctx) {
+    ctx.resume(action == "second")
+  }
+}
+Console.info(policyTasks())
+
+function loggerTasks(): String {
+  @Provide const logger: Logger = new Logger()
+  const queue: TaskQueue<String with Logger> = new TaskQueue()
+  queue.push(() => {
+    @Inject const l: Logger
+    l.log("first task")
+    return "a"
+  })
+  queue.push(() => {
+    @Inject const l: Logger
+    l.log("second task")
+    return "b"
+  })
+  return queue.runAll().join(",")
+}
+Console.info(loggerTasks())
+
+function multiTasks(): String {
+  @Provide const logger: Logger = new Logger()
+  const queue: TaskQueue<String with Policy, ParseError, Logger> = new TaskQueue()
+  queue.push(() => {
+    @Inject const policy: Policy
+    @Inject const l: Logger
+    l.log("multi task")
+    if (!policy.allow("multi")) { throw new ParseError("multi-denied") }
+    return "ok"
+  })
+  return try {
+    queue.runAll().join(",")
+  } catch ((e: ParseError)) {
+    "caught:" + e.message
+  } catch (Policy.allow(action), ctx) {
+    ctx.resume(action == "multi")
+  }
+}
+Console.info(multiTasks())
+"##,
+        "escaping-effect-rows-task-queue",
+    );
+    assert_eq!(
+        stdout,
+        "pure:1,2,3\ncaught:task-2\nfirst-no,second-ok\nfirst task\nsecond task\na,b\nmulti task\nok\n"
+    );
+}

@@ -145,6 +145,50 @@ pub fn normalize_capabilities(keys: &mut Vec<CapabilityKey>) {
     keys.dedup();
 }
 
+/// A normalized effect row: the union of error types a callable may throw,
+/// the capabilities and algebraic effects it may require, and the unresolved
+/// effect-row variables that still range over concrete rows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EffectRow {
+    /// Union of `Error` subtypes that can flow out of the callable.
+    pub throws: TypeId,
+    /// Concrete capability and algebraic-effect keys, sorted and deduplicated.
+    pub injects: Vec<CapabilityKey>,
+    /// Uninstantiated effect-row parameter symbols, sorted and deduplicated.
+    pub row_vars: Vec<SymbolId>,
+}
+
+impl EffectRow {
+    pub const EMPTY: Self = Self {
+        throws: TypeId::NEVER,
+        injects: Vec::new(),
+        row_vars: Vec::new(),
+    };
+
+    pub fn is_empty(&self) -> bool {
+        self.throws == TypeId::NEVER && self.injects.is_empty() && self.row_vars.is_empty()
+    }
+
+    /// Sorts and deduplicates every list component into canonical order.
+    ///
+    /// Effect-row requirements name whole effects: an operation-qualified key
+    /// contributed by a call (`Policy.allow`) is widened to its effect type
+    /// (`Policy`), matching the spelling of `with Policy` row items. Handlers
+    /// and `@Inject` contracts keep their per-operation precision and subtract
+    /// the whole-effect requirement.
+    pub fn normalize(&mut self) {
+        if matches!(self.throws, TypeId::ERROR | TypeId::NEVER) {
+            self.throws = TypeId::NEVER;
+        }
+        for key in &mut self.injects {
+            key.operation = None;
+        }
+        normalize_capabilities(&mut self.injects);
+        self.row_vars.sort_unstable();
+        self.row_vars.dedup();
+    }
+}
+
 /// Adds parameter indices to a sorted, deduplicated effect-parameter list.
 /// Returns whether the list gained a new index.
 pub(crate) fn merge_param_indices(
@@ -179,6 +223,10 @@ pub struct CallableType {
     /// Parameter indices whose actual callback capabilities are forwarded to
     /// callers of this callable (`@Forward`). Kept sorted and deduplicated.
     pub inject_params: Vec<usize>,
+    /// Uninstantiated effect-row variables declared by a trailing `with E`
+    /// clause or inherited from an uninstantiated effect-row parameter. Kept
+    /// sorted and deduplicated.
+    pub with_row_vars: Vec<SymbolId>,
 }
 
 /// Every type form interned by the arena.
@@ -207,6 +255,8 @@ pub enum Type {
     Union(Vec<TypeId>),
     Intersection(Vec<TypeId>),
     Callable(CallableType),
+    /// A closed or partially-open effect row.
+    EffectRow(EffectRow),
     /// Ordered signatures of a first-class overload set. Order specifies the
     /// runtime projection ABI, not the priority of any signature.
     OverloadSet(Vec<TypeId>),
@@ -423,6 +473,26 @@ impl TypeArena {
         self.intern_raw(Type::Nominal { symbol, args })
     }
 
+    /// Interns a normalized effect row.
+    pub fn effect_row(&mut self, row: EffectRow) -> TypeId {
+        let mut row = row;
+        row.normalize();
+        self.intern_raw(Type::EffectRow(row))
+    }
+
+    /// Interns an empty effect row (`never`, no capabilities, no variables).
+    pub fn empty_effect_row(&mut self) -> TypeId {
+        self.effect_row(EffectRow::EMPTY)
+    }
+
+    /// Merges `other` into `row`, unioning throws through the arena.
+    pub fn merge_effect_row(&mut self, row: &mut EffectRow, other: &EffectRow) {
+        row.throws = self.union(&[row.throws, other.throws]);
+        row.injects.extend(other.injects.iter().cloned());
+        row.row_vars.extend(other.row_vars.iter().copied());
+        row.normalize();
+    }
+
     /// Looks up an already-interned type without allocating a new entry.
     pub fn find(&self, ty: &Type) -> Option<TypeId> {
         self.interner.get(&canonical_key(ty)).copied()
@@ -602,6 +672,18 @@ impl TypeArena {
                 }
                 out.push_str(") => ");
                 self.write_type(c.return_type, symbols, next, out);
+                if !c.with_row_vars.is_empty() {
+                    out.push_str(" with ");
+                    for (i, symbol) in c.with_row_vars.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        out.push_str(&symbols.symbol(*symbol).name);
+                    }
+                }
+            }
+            Type::EffectRow(row) => {
+                self.write_effect_row_items(row, symbols, next, out);
             }
             Type::Namespace(symbol) => {
                 let _ = write!(out, "typeof {}", symbols.symbol(*symbol).name);
@@ -640,12 +722,84 @@ impl TypeArena {
         if args.is_empty() {
             return;
         }
+        let has_visible = args.iter().any(|arg| match self.get(*arg) {
+            Type::EffectRow(row) => !row.is_empty(),
+            _ => true,
+        });
+        if !has_visible {
+            return;
+        }
         out.push('<');
-        for (i, arg) in args.iter().enumerate() {
-            out.push_str(if i > 0 { ", " } else { "" });
-            self.write_type(*arg, symbols, depth, out);
+        let mut first = true;
+        for arg in args {
+            if let Type::EffectRow(row) = self.get(*arg) {
+                if row.is_empty() {
+                    continue;
+                }
+                out.push_str(if first { "with " } else { " with " });
+                self.write_effect_row_items(row, symbols, depth, out);
+                first = false;
+            } else {
+                if !first {
+                    out.push_str(", ");
+                }
+                self.write_type(*arg, symbols, depth, out);
+                first = false;
+            }
         }
         out.push('>');
+    }
+
+    /// Writes the comma-separated contents of an effect row.
+    fn write_effect_row_items(
+        &self,
+        row: &EffectRow,
+        symbols: &SymbolTable,
+        depth: u32,
+        out: &mut String,
+    ) {
+        let mut first = true;
+        for symbol in &row.row_vars {
+            if !first {
+                out.push_str(", ");
+            }
+            first = false;
+            out.push_str(&symbols.symbol(*symbol).name);
+        }
+        for key in &row.injects {
+            if !first {
+                out.push_str(", ");
+            }
+            first = false;
+            self.write_type(key.ty, symbols, depth, out);
+            if let Some(operation) = &key.operation {
+                out.push('.');
+                out.push_str(operation);
+            }
+        }
+        let mut throws = Vec::new();
+        self.collect_row_throws(row.throws, &mut throws, 0);
+        for ty in throws {
+            if !first {
+                out.push_str(", ");
+            }
+            first = false;
+            self.write_type(ty, symbols, depth, out);
+        }
+    }
+
+    fn collect_row_throws(&self, ty: TypeId, out: &mut Vec<TypeId>, depth: u32) {
+        if depth > 32 || ty == TypeId::NEVER || ty == TypeId::ERROR {
+            return;
+        }
+        match self.get(ty) {
+            Type::Union(members) => {
+                for member in members {
+                    self.collect_row_throws(*member, out, depth + 1);
+                }
+            }
+            _ => out.push(ty),
+        }
     }
     fn write_members(
         &self,
@@ -753,6 +907,9 @@ fn canonical_key(ty: &Type) -> Type {
         Type::Callable(c) => {
             let mut injects = c.injects.clone();
             normalize_capabilities(&mut injects);
+            let mut with_row_vars = c.with_row_vars.clone();
+            with_row_vars.sort_unstable();
+            with_row_vars.dedup();
             Type::Callable(CallableType {
                 params: c
                     .params
@@ -763,8 +920,14 @@ fn canonical_key(ty: &Type) -> Type {
                     })
                     .collect(),
                 injects,
+                with_row_vars,
                 ..c.clone()
             })
+        }
+        Type::EffectRow(row) => {
+            let mut row = row.clone();
+            row.normalize();
+            Type::EffectRow(row)
         }
         Type::TypeParam { symbol, .. } => Type::TypeParam {
             symbol: *symbol,
@@ -838,6 +1001,50 @@ fn substitute_lookup_inner(
                 elements: mapped,
             })
         }
+        Type::EffectRow(row) => {
+            let mut changed = false;
+            let mut throws = substitute_lookup_inner(arena, row.throws, subst, next)?;
+            changed |= throws != row.throws;
+            let mut injects = Vec::with_capacity(row.injects.len());
+            for key in &row.injects {
+                let mapped = substitute_lookup_inner(arena, key.ty, subst, next)?;
+                changed |= mapped != key.ty;
+                injects.push(CapabilityKey {
+                    ty: mapped,
+                    tag: key.tag.clone(),
+                    operation: key.operation.clone(),
+                });
+            }
+            let mut row_vars = Vec::with_capacity(row.row_vars.len());
+            for var in &row.row_vars {
+                match subst.get(var).copied() {
+                    Some(mapped) => match arena.get(mapped) {
+                        Type::EffectRow(concrete) => {
+                            changed = true;
+                            throws = arena.lookup_union(&[throws, concrete.throws])?;
+                            injects.extend(concrete.injects.iter().cloned());
+                            row_vars.extend(concrete.row_vars.iter().copied());
+                        }
+                        Type::TypeParam { symbol, .. } => {
+                            row_vars.push(*symbol);
+                        }
+                        _ => {}
+                    },
+                    None => row_vars.push(*var),
+                }
+            }
+            normalize_capabilities(&mut injects);
+            row_vars.sort_unstable();
+            row_vars.dedup();
+            if !changed {
+                return Some(ty);
+            }
+            arena.find(&Type::EffectRow(EffectRow {
+                throws,
+                injects,
+                row_vars,
+            }))
+        }
         Type::Callable(callable) => {
             let mut changed = false;
             let mut params = Vec::with_capacity(callable.params.len());
@@ -851,7 +1058,7 @@ fn substitute_lookup_inner(
             }
             let return_type = substitute_lookup_inner(arena, callable.return_type, subst, next)?;
             changed |= return_type != callable.return_type;
-            let throws = substitute_lookup_inner(arena, callable.throws, subst, next)?;
+            let mut throws = substitute_lookup_inner(arena, callable.throws, subst, next)?;
             changed |= throws != callable.throws;
             let mut injects = Vec::with_capacity(callable.injects.len());
             for key in &callable.injects {
@@ -863,8 +1070,27 @@ fn substitute_lookup_inner(
                     operation: key.operation.clone(),
                 });
             }
+            let mut with_row_vars = Vec::with_capacity(callable.with_row_vars.len());
+            for var in &callable.with_row_vars {
+                match subst.get(var).copied() {
+                    Some(mapped) => match arena.get(mapped) {
+                        Type::EffectRow(concrete) => {
+                            changed = true;
+                            throws = arena.lookup_union(&[throws, concrete.throws])?;
+                            injects.extend(concrete.injects.iter().cloned());
+                            with_row_vars.extend(concrete.row_vars.iter().copied());
+                        }
+                        Type::TypeParam { symbol, .. } => with_row_vars.push(*symbol),
+                        _ => {}
+                    },
+                    None => with_row_vars.push(*var),
+                }
+            }
             normalize_capabilities(&mut injects);
+            with_row_vars.sort_unstable();
+            with_row_vars.dedup();
             changed |= injects != callable.injects;
+            changed |= with_row_vars != callable.with_row_vars;
             if !changed {
                 return Some(ty);
             }
@@ -873,6 +1099,7 @@ fn substitute_lookup_inner(
                 return_type,
                 throws,
                 injects,
+                with_row_vars,
                 ..callable.clone()
             }))
         }

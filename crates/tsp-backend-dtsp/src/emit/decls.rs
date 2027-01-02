@@ -193,6 +193,7 @@ impl Emitter<'_> {
         self.emit_doc_comment(function.span.start, indent, out);
         self.emit_annotations(&function.annotations, indent, out);
         let mut forward = Vec::new();
+        let mut row_suffix = String::new();
         if let Some(symbol) = function
             .name
             .as_ref()
@@ -213,6 +214,7 @@ impl Emitter<'_> {
                 .map(|ty| self.model.callable_forward_param_indices(ty, overload))
                 .unwrap_or_default();
             forward = self.needed_forward_indices(&function.params, &indices);
+            row_suffix = self.row_var_suffix_for_symbol(symbol, overload);
             if !has_inject_annotation(self.model, &function.annotations) {
                 let keys = self.model.effects().requirements_of(symbol).to_vec();
                 self.emit_synthesized_injects(&keys, indent, out);
@@ -251,6 +253,7 @@ impl Emitter<'_> {
             inferred.as_deref(),
             true,
         ));
+        out.push_str(&row_suffix);
         out.push_str(";\n");
     }
 
@@ -421,6 +424,7 @@ impl Emitter<'_> {
         out.push_str(" {\n");
         let member_indent = child_indent(indent);
         let mut method_overloads = std::collections::HashMap::<String, usize>::new();
+        let mut call_signature_index = 0usize;
         for member in &interface.members {
             let method_overload = match member {
                 tsp_syntax::ast::InterfaceMember::Method { name, .. } => {
@@ -431,10 +435,19 @@ impl Emitter<'_> {
                 }
                 _ => None,
             };
+            let call_signature = match member {
+                tsp_syntax::ast::InterfaceMember::CallSignature { .. } => {
+                    let index = call_signature_index;
+                    call_signature_index += 1;
+                    Some(index)
+                }
+                _ => None,
+            };
             self.emit_interface_member(
                 member,
                 interface_symbol,
                 method_overload,
+                call_signature,
                 &member_indent,
                 out,
             );

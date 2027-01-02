@@ -75,11 +75,14 @@ fn assert_context_member(server: &mut LspServer, uri: &str, text: &str, context:
             "range": range(text, offset, MEMBER.len()),
         })
     );
+    let ast_contract =
+        std::fs::read_to_string(repo_stdlib().join("std/ast.d.tsp")).expect("stdlib ast contract");
+    let member_line = line_of(&ast_contract, "getPlatformTarget(): PlatformTarget");
     assert_eq!(
         definition(server, uri, at),
         json!({
             "uri": path_to_uri(repo_stdlib().join("std/ast.d.tsp").to_str().unwrap(), false),
-            "range": { "start": { "line": 7146, "character": 2 }, "end": { "line": 7146, "character": 19 } },
+            "range": { "start": { "line": member_line, "character": 2 }, "end": { "line": member_line, "character": 19 } },
         })
     );
     let tokens = semantic_tokens(server, uri, text);

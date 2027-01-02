@@ -59,6 +59,9 @@ impl<'a> Walker<'a> {
             for arg in &extends.type_args {
                 self.ty(arg);
             }
+            for arg in &extends.effect_args {
+                self.ty(arg);
+            }
         }
         for implements in &class.implements {
             self.ty(implements);
@@ -105,6 +108,7 @@ impl<'a> Walker<'a> {
                 type_params,
                 params,
                 return_type,
+                with_effects,
                 body,
                 span,
                 ..
@@ -127,6 +131,9 @@ impl<'a> Walker<'a> {
                 }
                 if let Some(return_type) = return_type {
                     self.ty(return_type);
+                }
+                for ty in with_effects {
+                    self.ty(ty);
                 }
                 if let Some(body) = body {
                     self.block(body);
@@ -237,6 +244,9 @@ impl<'a> Walker<'a> {
             for arg in &extends.type_args {
                 self.ty(arg);
             }
+            for arg in &extends.effect_args {
+                self.ty(arg);
+            }
         }
         let effect_owner = OwnerInfo::interface(effect.name.name.clone());
         for operation in &effect.operations {
@@ -293,6 +303,7 @@ impl<'a> Walker<'a> {
                 type_params,
                 params,
                 return_type,
+                with_effects,
                 body,
                 span,
                 ..
@@ -315,6 +326,9 @@ impl<'a> Walker<'a> {
                 }
                 if let Some(return_type) = return_type {
                     self.ty(return_type);
+                }
+                for ty in with_effects {
+                    self.ty(ty);
                 }
                 if let Some(body) = body {
                     self.block(body);
@@ -368,6 +382,7 @@ impl<'a> Walker<'a> {
                 type_params,
                 params,
                 return_type,
+                with_effects,
                 ..
             } => {
                 for param in type_params {
@@ -378,6 +393,9 @@ impl<'a> Walker<'a> {
                 }
                 if let Some(return_type) = return_type {
                     self.ty(return_type);
+                }
+                for ty in with_effects {
+                    self.ty(ty);
                 }
             }
             InterfaceMember::ConstructSignature {

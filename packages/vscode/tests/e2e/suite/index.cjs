@@ -228,7 +228,12 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
   try {
     assert.ok(await vscode.workspace.applyEdit(quickFix.edit), 'Applying the import quick fix failed.')
     await waitForResult(
-      () => vscode.languages.getDiagnostics(quickFixUri).filter(candidate => candidate.source === 'tsp'),
+      () => vscode.languages
+        .getDiagnostics(quickFixUri)
+        .filter(candidate =>
+          candidate.source === 'tsp'
+          && candidate.severity !== vscode.DiagnosticSeverity.Hint,
+        ),
       diagnostics => diagnostics.length === 0,
       'unresolved type diagnostic to clear after applying the import quick fix',
     )

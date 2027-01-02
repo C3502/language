@@ -123,22 +123,37 @@ pub fn type_params_text(params: &[TypeParameter], source: &str) -> String {
     if params.is_empty() {
         return String::new();
     }
-    let parts: Vec<String> = params
-        .iter()
-        .map(|param| {
-            let mut text = param.name.name.clone();
-            if let Some(constraint) = &param.constraint {
-                text.push_str(" extends ");
-                text.push_str(&type_text(constraint, source));
-            }
-            if let Some(default) = &param.default {
-                text.push_str(" = ");
-                text.push_str(&type_text(default, source));
-            }
-            text
-        })
-        .collect();
-    format!("<{}>", parts.join(", "))
+    let mut data = Vec::new();
+    let mut effects = Vec::new();
+    for param in params {
+        if param.is_effect_row {
+            effects.push(param.name.name.clone());
+            continue;
+        }
+        let mut text = param.name.name.clone();
+        if let Some(constraint) = &param.constraint {
+            text.push_str(" extends ");
+            text.push_str(&type_text(constraint, source));
+        }
+        if let Some(default) = &param.default {
+            text.push_str(" = ");
+            text.push_str(&type_text(default, source));
+        }
+        data.push(text);
+    }
+    let mut out = String::from("<");
+    if !data.is_empty() {
+        out.push_str(&data.join(", "));
+        if !effects.is_empty() {
+            out.push(' ');
+        }
+    }
+    if !effects.is_empty() {
+        out.push_str("with ");
+        out.push_str(&effects.join(", "));
+    }
+    out.push('>');
+    out
 }
 
 /// Whether a parameter's source annotations spell out `@Forward`.
@@ -218,15 +233,26 @@ pub struct ReturnDisplay<'a> {
     pub return_type: Option<&'a TypeNode>,
     pub is_async: bool,
     pub inferred: Option<&'a str>,
+    pub with_effects: &'a [TypeNode],
 }
 
 pub(super) fn return_text(display: ReturnDisplay<'_>, source: &str) -> String {
-    match display.return_type {
+    let mut text = match display.return_type {
         Some(ty) => format!(": {}", type_text(ty, source)),
         None if display.inferred.is_some() => {
             format!(": {}", display.inferred.unwrap_or("void"))
         }
         None if display.is_async => ": Promise<void>".to_string(),
         None => ": void".to_string(),
+    };
+    if !display.with_effects.is_empty() {
+        let effects: Vec<String> = display
+            .with_effects
+            .iter()
+            .map(|ty| type_text(ty, source))
+            .collect();
+        text.push_str(" with ");
+        text.push_str(&effects.join(", "));
     }
+    text
 }

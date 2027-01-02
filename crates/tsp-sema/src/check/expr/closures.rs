@@ -1,13 +1,22 @@
 //! Arrow functions, generators, and callable-type helpers.
 
+use std::collections::HashSet;
+
 use tsp_diagnostics::Span;
 use tsp_syntax::ast::{
-    ArrowBody, ArrowFnExpr, ArrowFnParams, BindingPattern, ExprKind, Ident, StmtKind,
+    ArrowBody, ArrowFnExpr, ArrowFnParams, BindingPattern, CatchBinding, Expr, ExprKind, Ident,
+    Statement, StmtKind, ThrowStmt,
 };
+use tsp_syntax::visit::{walk_expr, walk_statement, Visitor};
 
-use super::super::{GeneratorContext, LocalBinding, ReturnContext, TypeChecker};
+use super::super::{
+    CapabilityAnnotation, GeneratorContext, LocalBinding, ReturnContext, TypeChecker,
+};
+use crate::module_graph::ModuleId;
 use crate::symbol::SymbolId;
-use crate::ty::arena::{CallableParam, CallableType, TupleElementType, Type, TypeId};
+use crate::ty::arena::{
+    CallableParam, CallableType, CapabilityKey, TupleElementType, Type, TypeId,
+};
 
 impl<'a> TypeChecker<'a> {
     pub(super) fn check_arrow_fn(
@@ -68,6 +77,28 @@ impl<'a> TypeChecker<'a> {
             .collect();
         self.push_env(env.clone());
         self.push_locals();
+
+        // The arrow's own trailing `with` clause decides which effect-row
+        // variables its body may mention.
+        let mut arrow_throws = TypeId::NEVER;
+        let mut arrow_injects = Vec::new();
+        let mut arrow_row_vars = Vec::new();
+        if !arrow.with_effects.is_empty() {
+            crate::ty::lower::TypeLowerer::new(self.analysis, self.world).merge_with_effects(
+                &arrow.with_effects,
+                &env,
+                &mut arrow_throws,
+                &mut arrow_injects,
+                &mut arrow_row_vars,
+            );
+        }
+        // A closure body can also mention effect-row variables declared by the
+        // enclosing callable; its own `with` clause extends that set.
+        let mut scope_row_vars = self.current_row_vars.clone();
+        scope_row_vars.extend(arrow_row_vars.iter().copied());
+        scope_row_vars.sort_unstable();
+        scope_row_vars.dedup();
+        let saved_row_vars = std::mem::replace(&mut self.current_row_vars, scope_row_vars);
 
         let bases: Vec<_> = params
             .iter()
@@ -292,20 +323,105 @@ impl<'a> TypeChecker<'a> {
             }
         }
 
+        // An inline closure has no declaration head of its own, so its
+        // effect row is captured eagerly from the body for generic inference
+        // (`Action<T with E>`). It is stored beside the closure type rather
+        // than folded into the callable's public contract: an annotated
+        // closure (`const f: Thunk = ...`) is still assignable to a callable
+        // with a smaller declared contract because its requirements may be
+        // satisfied lexically by an enclosing `@Provide`. The post-check
+        // effects pass remains authoritative for diagnostics.
+        let (scanned_throws, scanned_injects) = self.scan_closure_effects(match &arrow.body {
+            ArrowBody::Block(block) => ClosureBody::Block(block),
+            ArrowBody::Expr(expr) => ClosureBody::Expr(expr),
+        });
+        if !scanned_throws.is_empty() || !scanned_injects.is_empty() {
+            let throws = if scanned_throws.is_empty() {
+                TypeId::NEVER
+            } else {
+                self.arena_mut().union(&scanned_throws)
+            };
+            let row_ty = self.arena_mut().effect_row(crate::ty::arena::EffectRow {
+                throws,
+                injects: scanned_injects,
+                row_vars: Vec::new(),
+            });
+            self.result.closure_rows.insert(arrow.span, row_ty);
+        }
+        if !arrow.with_effects.is_empty() {
+            self.result
+                .closure_declared_injects
+                .insert(arrow.span, arrow_injects.clone());
+        }
+        let throws = arrow_throws;
+        let injects = arrow_injects;
+        let with_row_vars = arrow_row_vars;
         let callable = CallableType {
             is_constructor: false,
             is_async: arrow.is_async,
             type_params: type_param_symbols,
             params: callable_params,
             return_type: declared_return,
-            throws: TypeId::NEVER,
-            injects: Vec::new(),
+            throws,
+            injects,
             throws_params: forward_indices.clone(),
             inject_params: forward_indices,
+            with_row_vars,
         };
         let ty = self.arena_mut().intern(Type::Callable(callable));
         self.result.closure_types.insert(arrow.span, ty);
+        self.current_row_vars = saved_row_vars;
         ty
+    }
+
+    /// Returns `ty` with an inline closure's eagerly scanned effect row
+    /// merged into it, for generic argument inference only.
+    pub(crate) fn attach_closure_row(&mut self, ty: TypeId, span: Span) -> TypeId {
+        let Some(row_ty) = self.result.closure_rows.get(&span).copied() else {
+            return ty;
+        };
+        let Some(callable) = self.callable_of_type(ty) else {
+            return ty;
+        };
+        if callable.throws != TypeId::NEVER
+            || !callable.injects.is_empty()
+            || !callable.with_row_vars.is_empty()
+        {
+            return ty;
+        }
+        let Type::EffectRow(row) = self.arena().get(row_ty).clone() else {
+            return ty;
+        };
+        let mut merged = callable;
+        merged.throws = self.world.arena.union(&[merged.throws, row.throws]);
+        merged.injects.extend(row.injects);
+        crate::ty::arena::normalize_capabilities(&mut merged.injects);
+        merged.with_row_vars.extend(row.row_vars);
+        merged.with_row_vars.sort_unstable();
+        merged.with_row_vars.dedup();
+        self.arena_mut().intern(Type::Callable(merged))
+    }
+
+    /// Scans an already type-checked closure body for concrete effects it
+    /// requests. Used only to infer effect-row generic arguments at call
+    /// sites; the effects pass remains authoritative for diagnostics.
+    pub(super) fn scan_closure_effects(
+        &self,
+        body: ClosureBody<'_>,
+    ) -> (Vec<TypeId>, Vec<CapabilityKey>) {
+        let mut scanner = ClosureEffectScanner {
+            checker: self,
+            module: self.module,
+            handled: Vec::new(),
+            offered: HashSet::new(),
+            throws: Vec::new(),
+            injects: Vec::new(),
+        };
+        match body {
+            ClosureBody::Block(block) => scanner.visit_block(block),
+            ClosureBody::Expr(expr) => scanner.visit_expr(expr),
+        }
+        (scanner.throws, scanner.injects)
     }
 
     pub(crate) fn accepts_no_return(&self, ty: TypeId) -> bool {
@@ -402,6 +518,21 @@ impl<'a> TypeChecker<'a> {
             .iter()
             .filter_map(|param| self.world.span_symbols.get(&param.name.span).copied())
             .collect();
+        let (scanned_throws, scanned_injects) =
+            self.scan_closure_effects(ClosureBody::Block(&generator.body));
+        if !scanned_throws.is_empty() || !scanned_injects.is_empty() {
+            let throws = if scanned_throws.is_empty() {
+                TypeId::NEVER
+            } else {
+                self.arena_mut().union(&scanned_throws)
+            };
+            let row_ty = self.arena_mut().effect_row(crate::ty::arena::EffectRow {
+                throws,
+                injects: scanned_injects,
+                row_vars: Vec::new(),
+            });
+            self.result.closure_rows.insert(generator.span, row_ty);
+        }
         let ty = self.arena_mut().intern(Type::Callable(CallableType {
             is_constructor: false,
             is_async: generator.is_async,
@@ -412,6 +543,7 @@ impl<'a> TypeChecker<'a> {
             injects: Vec::new(),
             throws_params: Vec::new(),
             inject_params: Vec::new(),
+            with_row_vars: Vec::new(),
         }));
         self.result.closure_types.insert(generator.span, ty);
         ty
@@ -479,20 +611,7 @@ impl<'a> TypeChecker<'a> {
         callable: CallableType,
         subst: &std::collections::HashMap<SymbolId, TypeId>,
     ) -> CallableType {
-        let params = callable
-            .params
-            .into_iter()
-            .map(|mut param| {
-                param.ty = self.substitute_type(param.ty, subst);
-                param
-            })
-            .collect();
-        let return_type = self.substitute_type(callable.return_type, subst);
-        CallableType {
-            params,
-            return_type,
-            ..callable
-        }
+        crate::ty::lower::substitute_callable(&mut self.world.arena, &callable, subst)
     }
 }
 
@@ -560,4 +679,225 @@ fn statement_definitely_yields(statement: &tsp_syntax::ast::Statement) -> bool {
 
 fn return_types_satisfy(types: &[TypeId], expected: TypeId) -> bool {
     !types.is_empty() && types.contains(&expected)
+}
+
+/// Either form of closure body accepted by the effect-row scanner.
+pub(super) enum ClosureBody<'a> {
+    Block(&'a tsp_syntax::ast::BlockStmt),
+    Expr(&'a Expr),
+}
+
+struct ClosureEffectScanner<'c, 'a> {
+    checker: &'c TypeChecker<'a>,
+    module: ModuleId,
+    handled: Vec<Vec<CapabilityKey>>,
+    offered: HashSet<CapabilityKey>,
+    throws: Vec<TypeId>,
+    injects: Vec<CapabilityKey>,
+}
+
+impl ClosureEffectScanner<'_, '_> {
+    fn suppressed(&self, key: &CapabilityKey) -> bool {
+        if self.offered.contains(key) {
+            return true;
+        }
+        self.handled.iter().any(|handled| {
+            handled.iter().any(|candidate| {
+                candidate == key
+                    || (candidate.tag.is_none()
+                        && key.tag.is_none()
+                        && candidate.ty == key.ty
+                        && (candidate.operation.is_none()
+                            || key.operation.is_none()
+                            || candidate.operation == key.operation))
+            })
+        })
+    }
+
+    fn add_effect(&mut self, key: CapabilityKey) {
+        if !self.suppressed(&key) {
+            self.injects.push(key);
+        }
+    }
+
+    fn add_throws(&mut self, ty: TypeId) {
+        if !matches!(ty, TypeId::NEVER | TypeId::ERROR | TypeId::UNKNOWN) {
+            self.throws.push(ty);
+        }
+    }
+
+    fn injected_binding(&mut self, statement: &Statement) {
+        let Some(annotation) = statement.annotations.iter().find(|annotation| {
+            matches!(
+                self.checker
+                    .result
+                    .capability_annotations
+                    .get(&annotation.span),
+                Some(CapabilityAnnotation::InjectBinding { .. })
+            )
+        }) else {
+            return;
+        };
+        let Some(CapabilityAnnotation::InjectBinding { tag }) = self
+            .checker
+            .result
+            .capability_annotations
+            .get(&annotation.span)
+        else {
+            return;
+        };
+        let tag = tag.clone();
+        let StmtKind::Variable(variable) = &statement.kind else {
+            return;
+        };
+        let BindingPattern::Ident { name, .. } = &variable.pattern else {
+            return;
+        };
+        let Some(symbol) = self.checker.analysis.span_refs.get(&name.span).copied() else {
+            return;
+        };
+        let ty = self
+            .checker
+            .result
+            .binding_types
+            .get(&symbol)
+            .or_else(|| self.checker.world.value_types.get(&symbol))
+            .copied();
+        let Some(ty) = ty else {
+            return;
+        };
+        let is_effect = matches!(
+            self.checker.world.arena.get(ty),
+            Type::Nominal { symbol, .. } if self.checker.world.registry.is_effect(*symbol)
+        );
+        if is_effect {
+            // Operation calls on an effect handle are recorded at the call.
+            return;
+        }
+        self.add_effect(CapabilityKey {
+            ty,
+            tag,
+            operation: None,
+        });
+    }
+}
+
+impl<'a> Visitor<'a> for ClosureEffectScanner<'_, '_> {
+    fn visit_statement(&mut self, node: &'a Statement) {
+        match &node.kind {
+            StmtKind::Try(try_stmt) => {
+                // Walk the `try` body with the caught operations suppressed.
+                let mut handlers = Vec::new();
+                for catch in &try_stmt.catches {
+                    if let Some(CatchBinding::Effect(effect)) = &catch.binding {
+                        if let Some(info) = self.checker.result.effect_catches.get(&effect.span) {
+                            handlers.push(CapabilityKey::effect(info.effect_type, &info.operation));
+                        }
+                    }
+                }
+                self.handled.push(handlers);
+                self.visit_block(&try_stmt.body);
+                self.handled.pop();
+                for catch in &try_stmt.catches {
+                    if let Some(guard) = &catch.guard {
+                        self.visit_expr(guard);
+                    }
+                    self.visit_block(&catch.body);
+                }
+                if let Some(finally) = &try_stmt.finally {
+                    self.visit_block(finally);
+                }
+                return;
+            }
+            StmtKind::Variable(_) => {
+                for annotation in &node.annotations {
+                    if let Some(CapabilityAnnotation::Provide { keys }) = self
+                        .checker
+                        .result
+                        .capability_annotations
+                        .get(&annotation.span)
+                    {
+                        self.offered.extend(keys.iter().cloned());
+                    }
+                }
+                self.injected_binding(node);
+            }
+            StmtKind::Throw(ThrowStmt { value: expr, .. }) => {
+                if let Some(ty) = self
+                    .checker
+                    .result
+                    .expr_types
+                    .get(&(self.module, expr.id))
+                    .copied()
+                {
+                    self.add_throws(ty);
+                }
+            }
+            _ => {}
+        }
+        walk_statement(self, node);
+    }
+
+    fn visit_expr(&mut self, node: &'a Expr) {
+        if let ExprKind::Call {
+            callee,
+            args,
+            trailing_closure,
+            ..
+        } = &node.kind
+        {
+            if let Some(ty) = self
+                .checker
+                .result
+                .call_throws
+                .get(&(self.module, node.id))
+                .copied()
+            {
+                self.add_throws(ty);
+            }
+            if let ExprKind::Member {
+                object, property, ..
+            } = &callee.kind
+            {
+                if let Some(receiver) = self
+                    .checker
+                    .result
+                    .expr_types
+                    .get(&(self.module, object.id))
+                    .copied()
+                {
+                    if matches!(
+                        self.checker.world.arena.get(receiver),
+                        Type::Nominal { symbol, .. } if self.checker.world.registry.is_effect(*symbol)
+                    ) {
+                        self.add_effect(CapabilityKey::effect(receiver, &property.name));
+                    }
+                }
+            }
+            if let Some(callee_ty) = self
+                .checker
+                .result
+                .call_callee_types
+                .get(&(self.module, node.id))
+                .copied()
+            {
+                for key in crate::effects::callable_injects_in(
+                    &self.checker.world.arena,
+                    &self.checker.world.registry,
+                    callee_ty,
+                    None,
+                ) {
+                    self.add_effect(key);
+                }
+            }
+            for argument in args {
+                self.visit_expr(&argument.expr);
+            }
+            if let Some(block) = trailing_closure {
+                self.visit_block(block);
+            }
+            return;
+        }
+        walk_expr(self, node);
+    }
 }

@@ -436,15 +436,16 @@ impl Parser<'_> {
     pub(super) fn parse_type_reference(&mut self) -> TypeReference {
         let start = self.current().span.start;
         let name = self.parse_qualified_name();
-        let type_args = if self.at(TokenKind::Less) {
-            self.parse_type_arguments()
+        let (type_args, effect_args) = if self.at(TokenKind::Less) {
+            self.parse_type_arguments_with_effects()
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let end = self.prev_end().max(start);
         TypeReference {
             name,
             type_args,
+            effect_args,
             span: Span::new(self.source, start, end),
         }
     }
@@ -455,30 +456,67 @@ impl Parser<'_> {
         self.type_node(TypeKind::Reference(reference), span)
     }
 
-    pub(super) fn parse_type_arguments(&mut self) -> Vec<TypeNode> {
+    /// Parses `<...>` type arguments, splitting data arguments from the
+    /// escaping effect row introduced by a contextual `with`.
+    pub(super) fn parse_type_arguments_with_effects(&mut self) -> (Vec<TypeNode>, Vec<TypeNode>) {
+        let mut args = Vec::new();
+        let mut effect_args = Vec::new();
         if !self.eat(TokenKind::Less) {
-            return Vec::new();
+            return (args, effect_args);
         }
         if self.at_gt() {
             let span = self.current().span;
             self.error(span, "type argument list cannot be empty");
             self.consume_gt();
-            return Vec::new();
+            return (args, effect_args);
         }
-        let mut args = Vec::new();
+        let mut in_effects = false;
+        if self.at_contextual_with() {
+            self.bump();
+            in_effects = true;
+            if self.at_gt() {
+                self.error(self.current().span, "expected a type after `with`");
+                self.consume_gt();
+                return (args, effect_args);
+            }
+        }
         loop {
             if self.at_eof() {
                 self.error(self.current().span, "expected `>` to close type arguments");
                 break;
             }
-            let before = (self.pos, self.pending_gt);
-            args.push(self.parse_type());
+            if in_effects {
+                effect_args.push(self.parse_type());
+            } else {
+                let before = (self.pos, self.pending_gt);
+                args.push(self.parse_type());
+                if self.at_contextual_with() {
+                    self.bump();
+                    in_effects = true;
+                    if self.at_gt() {
+                        self.error(self.current().span, "expected a type after `with`");
+                        self.consume_gt();
+                        break;
+                    }
+                    continue;
+                }
+                let _ = before;
+            }
             if self.at(TokenKind::Comma) {
                 let comma = self.bump();
                 if self.at_gt() {
                     self.report_trailing_comma(comma.span);
                     self.consume_gt();
                     break;
+                }
+                if !in_effects && self.at_contextual_with() {
+                    self.bump();
+                    in_effects = true;
+                    if self.at_gt() {
+                        self.error(self.current().span, "expected a type after `with`");
+                        self.consume_gt();
+                        break;
+                    }
                 }
                 continue;
             }
@@ -487,6 +525,7 @@ impl Parser<'_> {
                 break;
             }
             self.error(self.current().span, "expected `,` or `>` in type arguments");
+            let before = (self.pos, self.pending_gt);
             while !self.at_gt()
                 && !self.at(TokenKind::Comma)
                 && !self.at_eof()
@@ -513,7 +552,7 @@ impl Parser<'_> {
             }
             break;
         }
-        args
+        (args, effect_args)
     }
 
     // ------------------------------------------------------------------
@@ -820,7 +859,7 @@ impl Parser<'_> {
 }
 
 /// Whether `kind` can begin a `TypeNode` (including leading `|` / `&`).
-fn starts_type(kind: TokenKind) -> bool {
+pub(super) fn starts_type(kind: TokenKind) -> bool {
     match kind {
         TokenKind::Ident
         | TokenKind::At

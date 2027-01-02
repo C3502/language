@@ -139,9 +139,11 @@ impl SemanticModel {
                 parameters: callable.params.iter().map(|param| param.ty).collect(),
                 return_type: callable.return_type,
             },
-            Type::Error | Type::OverloadSet(_) | Type::Namespace(_) | Type::ConstructorOf(_) => {
-                return None
-            }
+            Type::Error
+            | Type::OverloadSet(_)
+            | Type::Namespace(_)
+            | Type::ConstructorOf(_)
+            | Type::EffectRow(_) => return None,
         };
         Some(shape)
     }

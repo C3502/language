@@ -22,6 +22,7 @@
     { "include": "#enum-members" },
     { "include": "#function-calls" },
     { "include": "#member-access" },
+    { "include": "#effect-row-with" },
     { "include": "#types" },
     { "include": "#operators" },
     { "include": "#punctuation" },
@@ -344,6 +345,7 @@
         }
       },
       "patterns": [
+        { "include": "#effect-row-with" },
         { "include": "#type-expression" }
       ]
     },
@@ -405,6 +407,7 @@
             { "include": "#types" },
             { "include": "#qualified-type" },
             { "include": "#member-access" },
+            { "include": "#effect-row-with" },
             { "include": "#operators" },
             { "include": "#punctuation" },
             { "include": "#variables" }
@@ -777,6 +780,10 @@
           "match": "\\b(?:this|super)\\b"
         }
       ]
+    },
+    "effect-row-with": {
+      "name": "keyword.other.tsp",
+      "match": "\\bwith\\b(?=\\s+[\\p{L}_$][\\p{L}\\p{N}_$]*|\\s+>|\\s*,)"
     },
     "constants": {
       "patterns": [

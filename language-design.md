@@ -1133,13 +1133,12 @@ async function runDelete(userId: String): Promise<String> {
 }
 ```
 
-#### 未来演进路线（Future Roadmap）
+#### 逃逸效应行（Escaping Effect Rows：`<T with E>` 与 `(): R with E`）
 
-> 以下 `<T with E>` / `(): R with E` 逃逸效应行语法是 **post-v0.1 的未来增量扩展**，不是当前已实现语法；当前版本继续使用参数级 `@Forward` 与接口头 `@Throws` / `@Inject`。
-
-当前的 `@Forward` 只表达**非逃逸**参数转发，接口声明头 `@Throws` / `@Inject` 表达**逃逸的固定契约**。未来计划以单个上下文关键字 `with` 支持**逃逸效应行**：
+参数级 `@Forward` 表达**非逃逸**回调转发，接口声明头 `@Throws` / `@Inject` 表达**逃逸的固定契约**；逃逸效应行则用单个上下文关键字 `with` 把效应 / 错误行提升为类型的一部分，使其随值逃逸、参数化并在实例化时传播：
 - 尖括号**内**的 `with ...`（如 `<T with E>`、`Box<Int with Policy, ParseError>`）表示类型**携带**的效应 / 错误行，用 `with` 与左侧数据泛型 `<T>` 清晰分隔；
-- 返回类型**外**的 `with ...`（如 `run(): T with E`）表示调用该函数或方法时**触发 / 释放**该效应行，彻底消除返回类型携带与函数自身触发的语法二义性。
+- 返回类型**外**的 `with ...`（如 `run(): T with E`、`runAll(): T[] with E`）表示调用该函数或方法时**触发 / 释放**该效应行，彻底消除返回类型携带与函数自身触发的语法二义性；
+- `with` 是**上下文关键字**（词法上仍是普通标识符）：仅在类型参数 / 类型实参的 `<...>` 内与返回类型之后开启效果行子句，`obj.with` 等普通成员访问不受影响。
 
 ```tsp
 export interface Action<T with E> {
@@ -1150,21 +1149,37 @@ export interface Box<T with E> {
   run(): T with E
 }
 
+export class LazyBox<T with E> implements Box<T with E> {
+  private fn: Action<T with E>
+  constructor(fn: Action<T with E>) { this.fn = fn }
+  run(): T with E { return this.fn() }
+}
+
+const pureBox: Box<Int> = new LazyBox(() => 42)          // 纯：E 为空行
+const policyBox: Box<Int with Policy> = new LazyBox(() => {
+  @Inject const policy: Policy
+  return policy.allow("save") ? 1 : 0
+})                                                        // E = Policy，调用 run() 需要处理器
+
 export class TaskQueue<T with E> {
-  private tasks: Action<T with E>[] = []
+  private tasks: Action<T with E>[]
   push(task: Action<T with E>): void { ... }
   runAll(): T[] with E { ... }
 }
 
-const q1 = new TaskQueue<Int>()
-const q2 = new TaskQueue<Int with Policy, ParseError>()
+const q1 = new TaskQueue<Int>()                            // 纯队列
+const q2 = new TaskQueue<Int with Policy, ParseError>()    // 携带 Policy 与 ParseError
 ```
 
-- 尖括号内 `with E`（或具体实参 `with Effect1, Effect2, Error1, Error2`）表示随值**逃逸**到接口值、类实例、容器元素中的效应 / 错误行（省略 `with` 时默认为空行，与普通泛型完全一致）；错误仍是 `Error` 子类型。
-- 返回类型后 `with E` 表示调用点真正触发该效应行（在 `.tsp` 实现体内可省略并由编译器自动推导，`.d.tsp` 自动合成）；不带 `with` 的高阶组合器（如 `mapAction<T, U with E>(...): Action<U with E>`）本身为纯函数，仅返回携带 `E` 的值，零语法歧义。
-- 它与 `@Forward` 正交：`@Forward` 要求回调参数在当前调用内非逃逸并即时转发；`<T with E>` 允许效应行随值存储、返回或进入容器后继续追踪。
-- 它与显式 `interface` 声明头 `@Throws` / `@Inject` 契约也正交：后者固定声明一个调用的具体契约，前者把整个效应行参数化并传播到类型参数与实例。
-- 该扩展须保持 v0.1 源码兼容：未写 `with` 时沿用当前语义，仅作为增量特性演进。
+- **类型参数与类型实参**：`<T with E>`、`<T, U with E>` 在数据类型参数之后引入一个或多个以逗号分隔的效果行参数（`<T with E1, E2>` 声明多个效果行参数）；`<with E>` 表示没有数据类型参数、仅有效果行参数的类型；`with` 之后不得再出现数据类型参数。类型实参侧 `<Int with Policy, ParseError>` 在数据类型实参之后给出具体效果行实参，`<with Policy>` 给出无数据实参的纯效果行实参。只有一个效果行参数时，`with` 之后的全部实参合并为**同一条**效应行（如 `Box<Int with Policy, ParseError>` 的 `E = { Policy, ParseError }`）；声明多个效果行参数时按位置一一对应，省略的尾部槽位取空行。省略 `with` 时（如 `Box<Int>`）效果行槽位默认为空行，与普通泛型完全一致。
+- **效应行的组成**：一条效应行包含三类成员——`throws`（`Error` 子类型的并集，空时为 `never`）、`injects`（排序去重的具体能力 / 代数效应键 `(Type, Tag?)`，普通能力与 `effect` 均可）与 `row_vars`（排序去重的未实例化效果行参数符号 `E`）。效应行内每个 `TypeNode` 按以下规则归类：解析为效果行参数的写入 `row_vars`；是 `Error` 子类型的并入 `throws`；是普通能力（`interface` / `class`）或 `effect` 类型的并入 `injects`；其余（内建值类型、数组、非法项等）报 `E4042`。效果行参数本身只能出现在 `with` 子句与 `<... with E>` 中，作为普通值 / 数据类型使用报错。
+- **返回类型后的 `with` 子句**：函数声明、类方法与接口方法、接口调用签名与箭头函数可在返回类型后跟同行的 `with TypeNode (, TypeNode)*`（`run(): T with E`、`runAll(): T[] with E, Logger`、`(): Int with Policy, ParseError`）。这些项按上述规则合并进可调用类型的 `throws` / `injects` / `with_row_vars`；调用一个要求效果行 `E` 的可调用值会让调用点同样需要 `E`（在 `with E` 的声明体内由外层效果行满足；否则报 `E4076` 未声明效果行）。`async` 函数 / 方法允许 `with` 子句中的 `injects` 与 `row_vars`，由已实例化的 `E` 带入的 `throws` 合并进 `Promise` 的拒绝类型。
+- **实例化与代换**：用具体效果行替换 `E` 时，`Type::EffectRow` 与可调用类型中的 `row_vars` 被移除，并把具体行的 `throws`、`injects` 与剩余 `row_vars` 合并进来（保持排序去重）；因此实例化 `Box<Int with Policy, ParseError>` 会自动让 `box.run()` 抛出 `ParseError` 并要求 `Policy`，而 `Box<Int>` 的 `run()` 保持纯净、无需 `try/catch`。
+- **推断与子类型**：把回调实参（其可调用类型带有 `throws` / `injects` / `with_row_vars`）与形参类型 `Action<T with E>` 统一时，推断 `E = { throws: 实参 throws, injects: 实参 injects, row_vars: 实参剩余行变量 }`；传入 `Action<T with E>` 的箭头函数体可使用 `@Inject` 能力并抛出错误，其需求被捕获进 `E`。`EffectRow` 的可赋值性要求 `source.throws <= target.throws`、`source.injects` 被 `target.injects` 满足且 `source.row_vars ⊆ target.row_vars`；`CallableType` 还要求 `source.with_row_vars ⊆ target.with_row_vars`（与既有 `throws` / `injects` 检查一致），因此纯实例可赋给携带更多效果 / 错误的实例，反之不可。
+- **IR 与双后端**：任何带有非空 `with_row_vars` 的可调用体（以及调用它们且不纯的调用方）在 IR 中标记为 effectful-capable，JS 与 Native C11 后端为其生成代数效应挂起 / 恢复状态机；纯实例化、抛出实例化、单效果与 `Policy, ParseError, Logger` 等多效果实例化在两后端行为一致。非 stepper 上下文中的方法调用与间接调用经 `__tsp_effect_run` 驱动返回的 stepper。
+- **契约输出与工具链**：`.d.tsp` 在类型参数表输出 `<T with E>`、类型引用输出 `Box<Int with Policy>`、可调用签名输出 `run(): T with E`（`.tsp` 实现体省略 `with E` 时自动合成）；LSP 索引 `effect_args` / `with_effects`（跳转定义、引用、悬停与补全签名、未使用效果行参数提示），语义高亮不把上下文 `with` 归类为普通标识符；VS Code TextMate 语法在 `<... with ...>` 与 `: Type with ...` 中把 `with` 高亮为关键字。
+- **与既有机制正交**：`@Forward` 要求回调参数在当前调用内非逃逸并即时转发；`<T with E>` 允许效应行随值存储、返回或进入容器后继续追踪。显式 `interface` 声明头 `@Throws` / `@Inject` 固定声明一个调用的具体契约，逃逸效应行则把整个效应行参数化并传播到类型参数与实例。未写 `with` 时沿用既有语义，保持 v0.1 源码兼容。
+
 
 ## 1.14 Trap、资源失败与对象内存模型
 
@@ -1707,7 +1722,7 @@ export function old<T>(expression: T): T
 - 新增 `EffectDeclaration`（上下文关键字 `effect`，支持泛型与 `extends`，体内仅允许纯抽象同步操作签名 `EffectOperation`）。
 - 扩展 `CatchClause` 支持双参数效应捕获 `EffectCatchPattern`（`TypeReference "." Identifier "(" [ Pattern { "," Pattern } ] ")" "," Identifier`，支持泛型效应如 `State<Int>.get()` 与自动推导 `State.get()`），与原有单参数异常/拒绝模式 `Pattern` 统一。
 - `PrimaryExpression` 新增 `TryExpression`，支持将 `try ... catch ... finally` 作为表达式以尾表达式取值（`return` 始终从当前外层函数返回）。
-- 删除内联箭头函数类型（无 `FunctionType` 产生式）；一等函数类型统一写成 `InterfaceDeclaration` 的函数调用签名 `InterfaceCallSignature`。参数级 `@Forward` 复用既有 `Annotation` 语法并修饰可调用参数；`@Throws(...)` / `@Inject(...)` 只接受类型实参（`@Inject` 可附加编译期字符串字面量 Tag，不再接受回调参数名实参），具体契约可直接写在函数签名 `interface` 声明头上。`with Effect1, Effect2, Error1, Error2` 逃逸效应行槽位属于 v0.1 之后的增量演进方向；当前版本使用 `@Forward` 表达非逃逸参数转发、使用接口头 `@Throws` / `@Inject` 表达固定契约。
+- 删除内联箭头函数类型（无 `FunctionType` 产生式）；一等函数类型统一写成 `InterfaceDeclaration` 的函数调用签名 `InterfaceCallSignature`。参数级 `@Forward` 复用既有 `Annotation` 语法并修饰可调用参数；`@Throws(...)` / `@Inject(...)` 只接受类型实参（`@Inject` 可附加编译期字符串字面量 Tag，不再接受回调参数名实参），具体契约可直接写在函数签名 `interface` 声明头上。新增逃逸效应行产生式：`TypeParameterList` / `TypeArgumentList` 支持上下文关键字 `with`（`<T with E>`、`<with E>`、`<Int with Policy, ParseError>`），可调用返回类型支持同行的 `with TypeNode (, TypeNode)*` 子句（`run(): T with E`）；普通成员访问 `obj.with` 不受影响。`@Forward` 继续表达非逃逸参数转发，接口头 `@Throws` / `@Inject` 表达固定契约，三者正交。
 
 分节导航：
 

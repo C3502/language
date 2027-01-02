@@ -120,6 +120,7 @@ impl<'a> TypeChecker<'a> {
                         };
                         infos.push(ArgInfo {
                             ty: element_ty,
+                            closure_span: None,
                             is_spread: false,
                             spread_arity: None,
                             is_trailing: false,
@@ -140,6 +141,7 @@ impl<'a> TypeChecker<'a> {
                     }
                     infos.push(ArgInfo {
                         ty: TypeId::ERROR,
+                        closure_span: None,
                         is_spread: true,
                         spread_arity: array_literal_length(&arg.expr),
                         is_trailing: false,
@@ -149,6 +151,7 @@ impl<'a> TypeChecker<'a> {
                 } else {
                     infos.push(ArgInfo {
                         ty,
+                        closure_span: None,
                         is_spread: true,
                         spread_arity: array_literal_length(&arg.expr),
                         is_trailing: false,
@@ -159,6 +162,7 @@ impl<'a> TypeChecker<'a> {
             } else {
                 infos.push(ArgInfo {
                     ty,
+                    closure_span: Some(arg.span),
                     is_spread: false,
                     spread_arity: None,
                     is_trailing: false,
@@ -170,6 +174,7 @@ impl<'a> TypeChecker<'a> {
         if trailing_closure.is_some() {
             infos.push(ArgInfo {
                 ty: TypeId::UNKNOWN,
+                closure_span: None,
                 is_spread: false,
                 spread_arity: None,
                 is_trailing: true,
@@ -187,6 +192,17 @@ impl<'a> TypeChecker<'a> {
         self.array_element_of(ty).is_some()
             || self.is_string_like(ty)
             || matches!(self.arena().get(ty), Type::Tuple { .. })
+    }
+
+    pub(super) fn arg_unify_type(
+        &mut self,
+        ty: TypeId,
+        span: Option<tsp_diagnostics::Span>,
+    ) -> TypeId {
+        match span {
+            Some(span) => self.attach_closure_row(ty, span),
+            None => ty,
+        }
     }
 
     pub(super) fn match_candidate(
@@ -299,8 +315,9 @@ impl<'a> TypeChecker<'a> {
             };
             if param.is_rest {
                 let raw = self.rest_element(param.ty);
+                let arg_ty = self.arg_unify_type(info.ty, info.closure_span);
                 let mut trial = outcome.subst.clone();
-                if !self.unify_inner(raw, info.ty, generic_symbols, &mut trial, 0) {
+                if !self.unify_inner(raw, arg_ty, generic_symbols, &mut trial, 0) {
                     return Err(RejectReason::NoMatch);
                 }
                 outcome.subst = trial;
@@ -308,12 +325,13 @@ impl<'a> TypeChecker<'a> {
                 outcome.arg_params.push(Some(ParamRef::Rest(param_index)));
                 continue;
             }
+            let arg_ty = self.arg_unify_type(info.ty, info.closure_span);
             let expected_ty = self.substitute_type(param.ty, &outcome.subst);
-            if self.literal_adapts_to(info.ty, expected_ty) {
+            if self.literal_adapts_to(arg_ty, expected_ty) {
                 outcome.adaptations += 1;
             }
             let mut trial = outcome.subst.clone();
-            if !self.unify_inner(param.ty, info.ty, generic_symbols, &mut trial, 0) {
+            if !self.unify_inner(param.ty, arg_ty, generic_symbols, &mut trial, 0) {
                 return Err(RejectReason::NoMatch);
             }
             outcome.subst = trial;

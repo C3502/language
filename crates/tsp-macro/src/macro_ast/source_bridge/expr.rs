@@ -451,6 +451,7 @@ pub(super) fn expression_syntax_node(
             is_new,
             is_optional,
             type_args,
+            effect_args,
             args,
             trailing_closure,
         } => data_node(
@@ -462,6 +463,10 @@ pub(super) fn expression_syntax_node(
                     .map(|argument| argument_expression(argument, source, module))
                     .collect(),
                 type_arguments: type_args
+                    .iter()
+                    .map(|ty| type_child(type_syntax_node(ty, source, module)))
+                    .collect(),
+                effect_arguments: effect_args
                     .iter()
                     .map(|ty| type_child(type_syntax_node(ty, source, module)))
                     .collect(),
@@ -707,6 +712,7 @@ pub(super) fn arrow_function_node(
                 .return_type
                 .as_ref()
                 .map(|ty| type_child(type_syntax_node(ty, source, module))),
+            with_effects: type_nodes(&value.with_effects, source, module),
             is_async: value.is_async,
             is_single_identifier,
         })),

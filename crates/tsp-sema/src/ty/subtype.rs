@@ -9,7 +9,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ty::arena::{
-    CallableParam, CallableType, LiteralTypeValue, TupleElementType, Type, TypeArena, TypeId,
+    CallableParam, CallableType, CapabilityKey, LiteralTypeValue, TupleElementType, Type,
+    TypeArena, TypeId,
 };
 use crate::ty::TypeWorld;
 use crate::SymbolId;
@@ -91,8 +92,15 @@ fn equivalent(arena: &TypeArena, a: TypeId, b: TypeId, depth: u32) -> bool {
                 && equivalent(arena, l.return_type, r.return_type, next)
                 && equivalent(arena, l.throws, r.throws, next)
                 && capabilities_equivalent(arena, &l.injects, &r.injects, next)
+                && l.with_row_vars == r.with_row_vars
                 && l.throws_params == r.throws_params
                 && l.inject_params == r.inject_params
+        }
+        (Type::EffectRow(l), Type::EffectRow(r)) => {
+            equivalent(arena, l.throws, r.throws, next)
+                && l.injects.len() == r.injects.len()
+                && l.injects.iter().all(|key| r.injects.contains(key))
+                && l.row_vars == r.row_vars
         }
         (Type::Namespace(l), Type::Namespace(r))
         | (Type::ConstructorOf(l), Type::ConstructorOf(r)) => l == r,
@@ -370,6 +378,18 @@ impl<'a> Checker<'a> {
             (Type::Callable(l), Type::Callable(r)) => {
                 self.callable_assignable(l, s_side, r, t_side)
             }
+            (Type::EffectRow(l), Type::EffectRow(r)) => {
+                let (l_throws, l_injects, l_vars) = self.resolve_row_side(s_side, l);
+                let (r_throws, r_injects, r_vars) = self.resolve_row_side(t_side, r);
+                let throws_ok = l_throws.iter().all(|source| {
+                    r_throws
+                        .iter()
+                        .any(|target| self.sided(*source, s_side, *target, t_side))
+                });
+                throws_ok
+                    && self.capabilities_cover(&l_injects, s_side, &r_injects, t_side)
+                    && l_vars.iter().all(|var| r_vars.contains(var))
+            }
             (Type::Callable(c), Type::Nominal { symbol, args }) => {
                 self.callable_to_nominal(c, s_side, *symbol, args, t_side)
             }
@@ -583,10 +603,19 @@ impl<'a> Checker<'a> {
         };
         self.with_frame(s_side, source_frame, |this| {
             this.with_frame(t_side, target_frame, |this| {
+                let (s_throws, s_injects, s_vars) = this.resolve_callable_row_side(s_side, source);
+                let (t_throws, t_injects, t_vars) = this.resolve_callable_row_side(t_side, target);
+                let throws_ok = s_throws.iter().all(|source_throw| {
+                    t_throws.iter().any(|target_throw| {
+                        this.sided(*source_throw, s_side, *target_throw, t_side)
+                    })
+                });
+                let row_vars_ok = s_vars.iter().all(|var| t_vars.contains(var));
                 this.generic_requirements_hold(source, s_side, target, t_side)
-                    && this.sided(source.throws, s_side, target.throws, t_side)
+                    && throws_ok
+                    && row_vars_ok
                     && (this.allow_extra_capabilities
-                        || this.capabilities_satisfied(source, target))
+                        || this.capabilities_cover(&s_injects, s_side, &t_injects, t_side))
                     // Parameter-level effect forwarding is part of the
                     // callable's accepted parameter contract. A target that
                     // forwards a callback slot must also be able to forward it
@@ -606,14 +635,138 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// Capability keys are matched exactly. A callable that requires fewer
-    /// capabilities is assignable to one that requires more (`sub.injects ⊆
-    /// super.injects`).
-    fn capabilities_satisfied(&self, source: &CallableType, target: &CallableType) -> bool {
-        source
-            .injects
-            .iter()
-            .all(|key| target.injects.contains(key))
+    /// Resolves one effect row on `side` through the active nominal
+    /// substitution frames. Row variables bound to concrete rows contribute
+    /// those rows' error types, capability keys, and remaining open variables.
+    fn resolve_row_side(
+        &self,
+        side: u8,
+        row: &crate::ty::arena::EffectRow,
+    ) -> (Vec<TypeId>, Vec<CapabilityKey>, HashSet<SymbolId>) {
+        let mut throws = vec![row.throws];
+        let mut injects = row.injects.clone();
+        let mut vars = HashSet::new();
+        for var in &row.row_vars {
+            let mapped = self.frames[side as usize]
+                .iter()
+                .rev()
+                .find_map(|frame| frame.get(var).copied());
+            match mapped {
+                None => {
+                    vars.insert(*var);
+                }
+                Some(ty) => match self.world.arena.get(self.resolve(side, ty)) {
+                    Type::EffectRow(concrete) => {
+                        throws.push(concrete.throws);
+                        injects.extend(concrete.injects.iter().cloned());
+                        vars.extend(concrete.row_vars.iter().copied());
+                    }
+                    Type::TypeParam { symbol, .. } => {
+                        vars.insert(*symbol);
+                    }
+                    _ => {}
+                },
+            }
+        }
+        (throws, injects, vars)
+    }
+
+    /// Resolves effect-row variables on one side through the active nominal
+    /// substitution frames. A row variable bound to a concrete row contributes
+    /// that row's remaining open variables.
+    fn resolved_row_vars(&self, side: u8, vars: &[SymbolId]) -> HashSet<SymbolId> {
+        let mut resolved = HashSet::new();
+        for var in vars {
+            let mapped = self.frames[side as usize]
+                .iter()
+                .rev()
+                .find_map(|frame| frame.get(var).copied());
+            match mapped {
+                None => {
+                    resolved.insert(*var);
+                }
+                Some(ty) => match self.world.arena.get(self.resolve(side, ty)) {
+                    Type::EffectRow(row) => resolved.extend(row.row_vars.iter().copied()),
+                    Type::TypeParam { symbol, .. } => {
+                        resolved.insert(*symbol);
+                    }
+                    _ => {}
+                },
+            }
+        }
+        resolved
+    }
+
+    /// Whether every open row variable required by `source` is provided by
+    /// `target` after resolving nominal substitution frames on both sides.
+    /// Expands one callable's row variables through the active nominal frames
+    /// into concrete error types, capability keys, and remaining open vars.
+    fn resolve_callable_row_side(
+        &self,
+        side: u8,
+        callable: &CallableType,
+    ) -> (Vec<TypeId>, Vec<CapabilityKey>, HashSet<SymbolId>) {
+        let mut throws = vec![callable.throws];
+        let mut injects = callable.injects.clone();
+        let mut vars = HashSet::new();
+        for var in &callable.with_row_vars {
+            let mapped = self.frames[side as usize]
+                .iter()
+                .rev()
+                .find_map(|frame| frame.get(var).copied());
+            match mapped {
+                None => {
+                    vars.insert(*var);
+                }
+                Some(ty) => match self.world.arena.get(self.resolve(side, ty)) {
+                    Type::EffectRow(concrete) => {
+                        throws.push(concrete.throws);
+                        injects.extend(concrete.injects.iter().cloned());
+                        vars.extend(concrete.row_vars.iter().copied());
+                    }
+                    Type::TypeParam { symbol, .. } => {
+                        vars.insert(*symbol);
+                    }
+                    _ => {}
+                },
+            }
+        }
+        (throws, injects, vars)
+    }
+
+    #[allow(dead_code)]
+    fn row_vars_satisfied(
+        &self,
+        source: &CallableType,
+        s_side: u8,
+        target: &CallableType,
+        t_side: u8,
+    ) -> bool {
+        let source_vars = self.resolved_row_vars(s_side, &source.with_row_vars);
+        let target_vars = self.resolved_row_vars(t_side, &target.with_row_vars);
+        source_vars.iter().all(|var| target_vars.contains(var))
+    }
+
+    /// Whether every capability/effect key required by `source` is covered by
+    /// some key in `target`. A whole-effect key (`operation: None`) covers all
+    /// operations of that effect; an operation key only covers itself. Key
+    /// types are compared with side-aware assignability so generic arguments
+    /// and effect inheritance are respected.
+    fn capabilities_cover(
+        &mut self,
+        source: &[CapabilityKey],
+        s_side: u8,
+        target: &[CapabilityKey],
+        t_side: u8,
+    ) -> bool {
+        source.iter().all(|source_key| {
+            target.iter().any(|target_key| {
+                target_key.tag == source_key.tag
+                    && (target_key.operation.is_none()
+                        || target_key.operation == source_key.operation)
+                    && self.sided(source_key.ty, s_side, target_key.ty, t_side)
+            })
+        })
     }
 
     fn callable_body_assignable(
@@ -1142,13 +1295,14 @@ impl<'a> Checker<'a> {
             return false;
         }
         let frame = nominal_frame(world, source_symbol, source_args);
-        self.with_frame(s_side, frame, |c| {
+        let result = self.with_frame(s_side, frame, |c| {
             c.with_this_frame(s_side, source, |c| {
                 supertypes
                     .iter()
                     .any(|s| c.sided(*s, s_side, target, t_side))
             })
-        })
+        });
+        result
     }
     fn variance_assignable(
         &mut self,

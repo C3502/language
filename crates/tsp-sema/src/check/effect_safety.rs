@@ -10,7 +10,7 @@ use tsp_syntax::ast::{
     ArrowBody, BindingPattern, BlockStmt, CatchBinding, Expr, ExprKind, ForTarget, MatchArmBody,
     Statement, StmtKind, TryExpr, TryStmt, YieldValue,
 };
-use tsp_syntax::visit::{walk_expr, Visitor};
+use tsp_syntax::visit::{walk_expr, walk_statement, Visitor};
 
 use super::TypeCheckResult;
 use crate::module_graph::ModuleId;
@@ -111,6 +111,7 @@ impl<'a> SafetyPass<'a> {
             target: symbol,
             kind: TargetKind::Handle,
             closure_depth: 0,
+            declared_closure_depth: 0,
             violations: Vec::new(),
         };
         visitor.visit_source_file(ast);
@@ -144,6 +145,7 @@ impl<'a> SafetyPass<'a> {
             target: symbol,
             kind: TargetKind::Resume,
             closure_depth: 0,
+            declared_closure_depth: 0,
             violations: Vec::new(),
         };
         visitor.visit_block(body);
@@ -196,10 +198,27 @@ struct EscapeVisitor<'a> {
     target: SymbolId,
     kind: TargetKind,
     closure_depth: usize,
+    /// Closure nesting depth at which the tracked handle was declared. A
+    /// handle declared inside a closure may be used directly inside that same
+    /// closure; only escaping into a deeper closure is illegal.
+    declared_closure_depth: usize,
     violations: Vec<(Span, &'static str)>,
 }
 
 impl<'a> Visitor<'a> for EscapeVisitor<'a> {
+    fn visit_statement(&mut self, node: &'a Statement) {
+        if matches!(self.kind, TargetKind::Handle) {
+            if let StmtKind::Variable(variable) = &node.kind {
+                if let BindingPattern::Ident { name, .. } = &variable.pattern {
+                    if self.analysis.span_refs.get(&name.span).copied() == Some(self.target) {
+                        self.declared_closure_depth = self.closure_depth;
+                    }
+                }
+            }
+        }
+        walk_statement(self, node);
+    }
+
     fn visit_expr(&mut self, node: &'a Expr) {
         match &node.kind {
             ExprKind::Call {
@@ -211,7 +230,7 @@ impl<'a> Visitor<'a> for EscapeVisitor<'a> {
                 let direct =
                     callee_symbol(self.analysis, self.module, callee, self.kind, self.target);
                 if direct {
-                    if self.closure_depth > 0 {
+                    if self.closure_depth > self.declared_closure_depth {
                         self.violations
                             .push((node.span, "capturing it in a closure"));
                     }

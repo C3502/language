@@ -408,6 +408,9 @@ async function* __tsp_effect_delegate_value_async(value) {
 
 function __tsp_effect_run(stepper, isAsync) {
   if (!__tsp_effect_is_stepper(stepper)) return stepper;
+  if (isAsync === undefined) {
+    isAsync = typeof stepper[Symbol.asyncIterator] === "function";
+  }
   if (isAsync) {
     return (async () => {
       try {

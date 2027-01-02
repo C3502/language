@@ -178,6 +178,8 @@ impl<'a> TypeChecker<'a> {
             owner_subst: HashMap::new(),
             throws_params: callable.throws_params,
             inject_params: callable.inject_params,
+            defer_row_errors: callable.is_async || !callable.with_row_vars.is_empty(),
+            with_row_vars: callable.with_row_vars,
             return_template: None,
             is_constructor: callable.is_constructor,
             is_async: callable.is_async,
@@ -224,7 +226,7 @@ impl<'a> TypeChecker<'a> {
             };
             let generics = self.lower_generics(&function.type_params, &env);
             let callable_params = callable_params_from_specs(&function.params, &params);
-            let (throws, _) = self.annotation_throws_and_params(
+            let (mut throws, _) = self.annotation_throws_and_params(
                 &function.annotations,
                 &env,
                 function.is_async,
@@ -232,6 +234,17 @@ impl<'a> TypeChecker<'a> {
             );
             let (_, _) =
                 self.annotation_injects_and_params(&function.annotations, &env, &callable_params);
+            let mut with_row_vars = Vec::new();
+            {
+                let mut injects = Vec::new();
+                crate::ty::lower::TypeLowerer::new(self.analysis, self.world).merge_with_effects(
+                    &function.with_effects,
+                    &env,
+                    &mut throws,
+                    &mut injects,
+                    &mut with_row_vars,
+                );
+            }
             let forward = self.annotation_forward_params(&function.params, &callable_params);
             let mut throws_params = forward.clone();
             let mut inject_params = forward;
@@ -262,6 +275,8 @@ impl<'a> TypeChecker<'a> {
                 owner_subst: HashMap::new(),
                 throws_params,
                 inject_params,
+                with_row_vars,
+                defer_row_errors: function.is_async || !function.with_effects.is_empty(),
                 return_template: None,
                 is_constructor: false,
                 is_async: function.is_async,
@@ -310,6 +325,8 @@ impl<'a> TypeChecker<'a> {
             owner_subst: HashMap::new(),
             throws_params: Vec::new(),
             inject_params: Vec::new(),
+            with_row_vars: Vec::new(),
+            defer_row_errors: declaration.is_async,
             return_template: None,
             is_constructor: false,
             is_async: declaration.is_async,
@@ -395,7 +412,7 @@ impl<'a> TypeChecker<'a> {
             }
             let generics = self.lower_generics(&declaration.type_params, &env);
             let callable_params = callable_params_from_specs(&declaration.params, &params);
-            let (throws, _) = self.annotation_throws_and_params(
+            let (mut throws, _) = self.annotation_throws_and_params(
                 &declaration.annotations,
                 &env,
                 declaration.is_async,
@@ -406,6 +423,17 @@ impl<'a> TypeChecker<'a> {
                 &env,
                 &callable_params,
             );
+            let mut with_row_vars = Vec::new();
+            {
+                let mut injects = Vec::new();
+                crate::ty::lower::TypeLowerer::new(self.analysis, self.world).merge_with_effects(
+                    &declaration.with_effects,
+                    &env,
+                    &mut throws,
+                    &mut injects,
+                    &mut with_row_vars,
+                );
+            }
             let forward = self.annotation_forward_params(&declaration.params, &callable_params);
             let mut throws_params = forward.clone();
             let mut inject_params = forward;
@@ -450,6 +478,8 @@ impl<'a> TypeChecker<'a> {
                 owner_subst: owner_subst_nominal,
                 throws_params,
                 inject_params,
+                with_row_vars,
+                defer_row_errors: declaration.is_async || !declaration.with_effects.is_empty(),
                 return_template,
                 is_constructor: false,
                 is_async: declaration.is_async,
@@ -483,6 +513,7 @@ impl<'a> TypeChecker<'a> {
                         params,
                         return_type,
                         annotations,
+                        with_effects,
                         span,
                         ..
                     } = member
@@ -496,6 +527,7 @@ impl<'a> TypeChecker<'a> {
                                 type_params: type_params.clone(),
                                 params: params.clone(),
                                 return_type: return_type.clone(),
+                                with_effects: with_effects.clone(),
                             });
                         }
                     }
@@ -514,6 +546,7 @@ impl<'a> TypeChecker<'a> {
                         params,
                         return_type,
                         annotations,
+                        with_effects,
                         ..
                     } = member
                     {
@@ -526,6 +559,7 @@ impl<'a> TypeChecker<'a> {
                                 type_params: type_params.clone(),
                                 params: params.clone(),
                                 return_type: return_type.clone(),
+                                with_effects: with_effects.clone(),
                             });
                         }
                     }

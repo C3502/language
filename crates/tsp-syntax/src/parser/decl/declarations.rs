@@ -238,7 +238,7 @@ impl Parser<'_> {
         }
         let type_params = self.parse_type_parameters();
         let params = self.parse_parameter_list();
-        let return_type = self.parse_optional_return_type();
+        let (return_type, with_effects) = self.parse_optional_return_type_and_effects();
         let body = self.parse_optional_block_or_eos();
         let end = self.prev_end();
         FunctionDeclaration {
@@ -250,6 +250,7 @@ impl Parser<'_> {
             type_params,
             params,
             return_type,
+            with_effects,
             body,
             span: Span::new(self.source, start, end),
         }

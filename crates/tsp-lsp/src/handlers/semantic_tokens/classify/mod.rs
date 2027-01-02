@@ -177,6 +177,16 @@ impl Classifier<'_, '_> {
                 }
             }
         }
+        if self.token_text(token) == "with"
+            && !self.is_member(position)
+            && self.semantic.resolve(token.span.start).is_none()
+        {
+            // `with` in `<T with E>` / `: R with E` is a contextual keyword
+            // with no authored entity. Leaving it unclassified lets TextMate
+            // highlight it as a keyword, while `obj.with` still reaches the
+            // member path below.
+            return None;
+        }
         if position
             .checked_sub(1)
             .and_then(|previous| self.tokens.get(previous))

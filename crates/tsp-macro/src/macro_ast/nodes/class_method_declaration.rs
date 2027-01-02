@@ -7,13 +7,16 @@ use super::super::{
 };
 use super::annotation::{annotation_list_value, annotation_prefix, AnnotationChild};
 use super::class_member::{push_access_modifier, push_modifier, ClassMemberData};
+use super::declaration::render_type_parameters;
 use super::identifier::IdentifierChild;
 use super::parameter::{
     optional_access_modifier, parameter_list, parameter_list_value, AccessModifierValue,
     ParameterChild,
 };
 use super::statement::{optional_block, type_parameter_list_value, BlockChild, TypeParameterChild};
-use super::type_node::{optional_type, required_bool, TypeChild};
+use super::type_node::{
+    children_value, optional_type, render_with_effects, required_bool, TypeChild,
+};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ClassMethodData {
@@ -22,6 +25,7 @@ pub(in crate::macro_ast) struct ClassMethodData {
     pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
     pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
     pub(in crate::macro_ast) return_type: Option<TypeChild>,
+    pub(in crate::macro_ast) with_effects: Vec<TypeChild>,
     pub(in crate::macro_ast) body: Option<BlockChild>,
     pub(in crate::macro_ast) access_modifier: Option<AccessModifierValue>,
     pub(in crate::macro_ast) is_static: bool,
@@ -51,18 +55,7 @@ impl ClassMethodData {
         if self.is_optional {
             rendered.push('?');
         }
-        if !self.type_parameters.is_empty() {
-            rendered.push('<');
-            rendered.push_str(
-                &self
-                    .type_parameters
-                    .iter()
-                    .map(TypeParameterChild::render)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-            rendered.push('>');
-        }
+        rendered.push_str(&render_type_parameters(&self.type_parameters));
         rendered.push('(');
         rendered.push_str(
             &self
@@ -77,6 +70,7 @@ impl ClassMethodData {
             rendered.push_str(": ");
             rendered.push_str(&return_type.render());
         }
+        rendered.push_str(&render_with_effects(&self.with_effects));
         if let Some(body) = &self.body {
             rendered.push(' ');
             rendered.push_str(&body.render());
@@ -96,6 +90,9 @@ impl ClassMethodData {
         }
         if let Some(return_type) = &mut self.return_type {
             return_type.detach();
+        }
+        for effect in &mut self.with_effects {
+            effect.detach();
         }
         if let Some(body) = &mut self.body {
             body.detach();
@@ -128,6 +125,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             type_parameters: Vec::new(),
             parameters,
             return_type,
+            with_effects: Vec::new(),
             body,
             access_modifier: None,
             is_static: false,
@@ -147,6 +145,9 @@ fn read(node: &AstNode, member: &str) -> ValueResult {
     match member {
         "typeParameters" => Ok(type_parameter_list_value(&data.type_parameters)),
         "parameters" => Ok(parameter_list_value(&data.parameters)),
+        "withEffects" => Ok(children_value(
+            data.with_effects.iter().map(TypeChild::handle),
+        )),
         "isStatic" => Ok(RuntimeValue::Bool(data.is_static)),
         "isAbstract" => Ok(RuntimeValue::Bool(data.is_abstract)),
         "isOverride" => Ok(RuntimeValue::Bool(data.is_override)),

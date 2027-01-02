@@ -409,6 +409,7 @@ pub(crate) fn completion_method_signature(
                     type_params,
                     params,
                     return_type,
+                    with_effects,
                     is_async,
                     ..
                 },
@@ -460,6 +461,7 @@ pub(crate) fn completion_method_signature(
                     return_type: return_type.as_ref(),
                     is_async: *is_async,
                     inferred: inferred.as_deref(),
+                    with_effects,
                 },
                 is_static,
                 source,
@@ -476,6 +478,7 @@ pub(crate) fn completion_method_signature(
                     type_params,
                     params,
                     return_type,
+                    with_effects,
                     span,
                     ..
                 },
@@ -513,6 +516,7 @@ pub(crate) fn completion_method_signature(
                     return_type: return_type.as_ref(),
                     is_async: false,
                     inferred: None,
+                    with_effects,
                 },
                 is_static,
                 source,

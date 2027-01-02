@@ -80,6 +80,34 @@ impl Lowerer<'_> {
             .filter(|symbol| self.model.symbols().symbol(*symbol).module == module)
     }
 
+    /// Whether a semantic callable type still carries unresolved effect-row
+    /// variables contributed by a `with E` clause. Such a callable may
+    /// dynamically raise an algebraic effect once `E` is instantiated with an
+    /// effect type, so both backends must build its effect stepper.
+    pub(crate) fn type_carries_effect_row(&self, ty: TypeId) -> bool {
+        match self.model.types().get(ty) {
+            Type::Callable(callable) => !callable.with_row_vars.is_empty(),
+            Type::OverloadSet(items) | Type::Union(items) => {
+                items.iter().any(|item| self.type_carries_effect_row(*item))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the named member of `owner` has any overload whose signature
+    /// still carries effect-row variables.
+    pub(crate) fn member_carries_effect_row(&self, owner: SymbolId, name: &str) -> bool {
+        self.model
+            .registry()
+            .member(owner, name)
+            .is_some_and(|member| {
+                member
+                    .overloads
+                    .iter()
+                    .any(|overload| self.type_carries_effect_row(overload.ty))
+            })
+    }
+
     pub(crate) fn alloc_function(&mut self, name: String, mangled: String, span: Span) -> FuncId {
         let id = FuncId(self.next_func);
         self.next_func += 1;

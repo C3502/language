@@ -350,9 +350,35 @@ Declaration = ClassDeclaration
 
 Annotation = "@" , Identifier , { "." , Identifier } , [ "(" , [ Argument , { "," , Argument } ] , ")" ] ;
 
-TypeParameters = "<" , TypeParameter , { "," , TypeParameter } , ">" ;
+TypeParameters = "<" , TypeParameterList , ">" ;
+
+TypeParameterList = TypeParameter , { "," , TypeParameter } , [ "with" , EffectRowParameter , { "," , EffectRowParameter } ]
+                  | "with" , EffectRowParameter , { "," , EffectRowParameter } ;
 
 TypeParameter = Identifier , [ "extends" , TypeNode ] , [ "=" , TypeNode ] ;
+
+EffectRowParameter = Identifier ;
+
+(* "with" 为上下文关键字：仅在 "<...>" 末尾的转义效果行段生效，标识符 `with`
+   仍可作为普通成员名（`obj.with`）。`<T with E>`、`<T, U with E>` 在数据类
+   型参数之后引入一个或多个以逗号分隔的效果行参数（`<T with E1, E2>`）；
+   `<with E>` 表示没有数据类型参数、仅有效果行参数。`with` 之后不得再出现
+   数据类型参数。AST 中效果行参数表示为 is_effect_row = true 的
+   TypeParameter，其 constraint 与 default 恒为空。 *)
+
+ReturnType = ":" , TypeNode , [ "with" , TypeNode , { "," , TypeNode } ] ;
+
+(* 可调用类型（函数声明、类/接口方法、接口调用签名、箭头函数）的返回类型后
+   可跟同行的转义效果行子句 `with TypeNode (, TypeNode)*`，写入
+   with_effects；换行后的 `with` 不开启该子句。 *)
+
+TypeArguments = "<" , TypeArgumentList , ">" ;
+
+TypeArgumentList = TypeNode , { "," , TypeNode } , [ "with" , TypeNode , { "," , TypeNode } ]
+                 | "with" , TypeNode , { "," , TypeNode } ;
+
+(* `with` 之后以逗号分隔的类型实参写入 effect_args：`Box<Int with Policy, ParseError>`、
+   `<with Policy>`；`with` 之前的数据类型实参写入 type_args。 *)
 
 ParameterList = "(" , [ Parameter , { "," , Parameter } ] , ")" ;
 
@@ -392,7 +418,7 @@ TypeDeclaration = { Annotation } , [ "export" ] , "type" , Identifier , [ TypePa
 
 (* 类型计算块；纯类型别名见 4.5 的 TypeStatement。 *)
 
-FunctionDeclaration = { Annotation } , [ ExportModifier ] , [ "async" ] , "function" , [ "*" ] , [ Identifier ] , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
+FunctionDeclaration = { Annotation } , [ ExportModifier ] , [ "async" ] , "function" , [ "*" ] , [ Identifier ] , [ TypeParameters ] , ParameterList , [ ReturnType ] , ( BlockStatement | EOS ) ;
 
 (* Identifier 仅可因 export default function 省略；.d.tsp 中可省略函数体。 *)
 
@@ -428,7 +454,7 @@ ClassMember = ClassFieldDeclaration
 
 ClassFieldDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ "abstract" ] , [ "readonly" ] , MemberName , [ "?" ] , [ ":" , TypeNode ] , [ "=" , Expression ] , EOS ;
 
-ClassMethodDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ "abstract" ] , [ "async" ] , [ "*" ] , MemberName , [ "?" ] , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
+ClassMethodDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ "abstract" ] , [ "async" ] , [ "*" ] , MemberName , [ "?" ] , [ TypeParameters ] , ParameterList , [ ReturnType ] , ( BlockStatement | EOS ) ;
 
 ClassGetterDeclaration = { Annotation } , [ AccessModifier ] , [ "static" ] , [ "abstract" ] , "get" , MemberName , "(" , ")" , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
 
@@ -447,13 +473,13 @@ InterfaceMember = InterfaceFieldDeclaration
 
 InterfaceFieldDeclaration = { Annotation } , [ "readonly" ] , MemberName , [ "?" ] , ":" , TypeNode , EOS ;
 
-InterfaceMethodDeclaration = { Annotation } , [ "default" ] , MemberName , [ "?" ] , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
+InterfaceMethodDeclaration = { Annotation } , [ "default" ] , MemberName , [ "?" ] , [ TypeParameters ] , ParameterList , [ ReturnType ] , ( BlockStatement | EOS ) ;
 
 InterfaceGetterDeclaration = { Annotation } , [ "default" ] , "get" , MemberName , "(" , ")" , [ ":" , TypeNode ] , ( BlockStatement | EOS ) ;
 
 InterfaceSetterDeclaration = { Annotation } , [ "default" ] , "set" , MemberName , "(" , Parameter , ")" , ( BlockStatement | EOS ) ;
 
-InterfaceCallSignature = { Annotation } , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , EOS ;
+InterfaceCallSignature = { Annotation } , [ TypeParameters ] , ParameterList , [ ReturnType ] , EOS ;
 
 InterfaceConstructSignature = { Annotation } , "new" , [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] , EOS ;
 
@@ -702,7 +728,7 @@ QuoteBody = { QuoteSyntax | Interpolation } ;
 
 QuoteSyntax = ? complete TSP syntax fragment parsed in the current category not crossing unmatched "{" or "}" ? ;
 
-ArrowFunctionExpression = [ "async" ] , ( Identifier | [ TypeParameters ] , ParameterList , [ ":" , TypeNode ] ) , ? no LineTerminator here ? , "=>" , ArrowBody ;
+ArrowFunctionExpression = [ "async" ] , ( Identifier | [ TypeParameters ] , ParameterList , [ ReturnType ] ) , ? no LineTerminator here ? , "=>" , ArrowBody ;
 
 ArrowBody = BlockStatement
           | AssignmentExpression ;

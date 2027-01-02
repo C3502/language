@@ -114,12 +114,10 @@ impl<'a> TypeChecker<'a> {
         remaining_errors.sort_unstable();
         remaining_errors.dedup();
 
-        // Uncaught synchronous errors carried by the `try` body.
-        let uncaught = if remaining_errors.is_empty() {
-            TypeId::NEVER
-        } else {
-            self.arena_mut().union(&remaining_errors)
-        };
+        // Uncaught synchronous errors carried by the `try` body. Catch
+        // clauses run in source order, so each one sees the errors that the
+        // preceding unguarded clauses have not already covered.
+        let mut uncaught_errors = remaining_errors.clone();
 
         // Provisional `TryResultType` observed by `resume` inside handlers.
         // Handlers checked later may widen the final union further.
@@ -143,14 +141,22 @@ impl<'a> TypeChecker<'a> {
                 .retain(|symbol, _| !self.narrowing_mutations.contains(symbol));
             self.push_locals();
             self.try_await_stack.push(false);
+            let uncaught_here = if uncaught_errors.is_empty() {
+                TypeId::NEVER
+            } else {
+                self.arena_mut().union(&uncaught_errors)
+            };
             match &catch.binding {
                 Some(CatchBinding::Pattern(pattern)) => {
-                    let error_ty = if remaining_errors.is_empty() {
+                    let error_ty = if uncaught_errors.is_empty() {
                         self.catch_error_type()
                     } else {
-                        self.arena_mut().union(&remaining_errors)
+                        uncaught_here
                     };
                     self.bind_pattern(pattern, error_ty);
+                    if catch.guard.is_none() {
+                        self.clear_errors_covered_by_pattern(pattern, &mut uncaught_errors);
+                    }
                 }
                 Some(CatchBinding::Effect(effect)) => {
                     let guarded = catch.guard.is_some();
@@ -158,12 +164,19 @@ impl<'a> TypeChecker<'a> {
                         effect,
                         body,
                         provisional,
-                        uncaught,
+                        uncaught_here,
                         try_async,
                         guarded,
                     );
+                    if !guarded {
+                        uncaught_errors.clear();
+                    }
                 }
-                None => {}
+                None => {
+                    if catch.guard.is_none() {
+                        uncaught_errors.clear();
+                    }
+                }
             }
             if let Some(guard) = &catch.guard {
                 let (yes, _) = self.check_condition(guard);
@@ -341,6 +354,7 @@ impl<'a> TypeChecker<'a> {
                 injects: Vec::new(),
                 throws_params: Vec::new(),
                 inject_params: Vec::new(),
+                with_row_vars: Vec::new(),
             },
         };
         let op_return = callable.return_type;
@@ -406,6 +420,7 @@ impl<'a> TypeChecker<'a> {
                 injects: Vec::new(),
                 throws_params: Vec::new(),
                 inject_params: Vec::new(),
+                with_row_vars: Vec::new(),
             })),
         };
         let resume_symbol = self.analysis.span_refs.get(&effect.resume.span).copied();

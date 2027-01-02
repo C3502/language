@@ -339,18 +339,27 @@ impl Lowerer<'_> {
                 &try_expr.span,
                 Some(result),
             );
-            let mut out = vec![CoreStmt::Try {
-                body,
-                catch_local: if try_expr.catches.is_empty() {
-                    None
-                } else {
-                    Some((catch_local, "$error".to_string()))
+            let mut out = vec![
+                CoreStmt::Let {
+                    local: result,
+                    name: "$try_result".to_string(),
+                    mutable: true,
+                    ty,
+                    init: None,
                 },
-                catch_body,
-                finally_body: Vec::new(),
-                disposal: false,
-                effect: None,
-            }];
+                CoreStmt::Try {
+                    body,
+                    catch_local: if try_expr.catches.is_empty() {
+                        None
+                    } else {
+                        Some((catch_local, "$error".to_string()))
+                    },
+                    catch_body,
+                    finally_body: Vec::new(),
+                    disposal: false,
+                    effect: None,
+                },
+            ];
             if let Some(block) = &try_expr.finally {
                 ctx.push_scope();
                 let finally_body = self.lower_block(ctx, block, TailMode::Discard);

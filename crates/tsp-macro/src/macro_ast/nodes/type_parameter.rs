@@ -6,13 +6,15 @@ use super::super::{
     ValueResult,
 };
 use super::identifier::IdentifierChild;
-use super::type_node::{optional_type, TypeChild};
+use super::type_node::{optional_type, required_bool, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct TypeParameterData {
     pub(in crate::macro_ast) identifier: IdentifierChild,
     pub(in crate::macro_ast) constraint: Option<TypeChild>,
     pub(in crate::macro_ast) default_type: Option<TypeChild>,
+    /// Whether this parameter introduces an escaping effect row (`<T with E>`).
+    pub(in crate::macro_ast) is_effect_row: bool,
 }
 
 impl TypeParameterData {
@@ -41,9 +43,10 @@ impl TypeParameterData {
 }
 
 pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
+    read: Some(read),
+    write: Some(write),
     invoke: Some(invoke),
     factory: Some(factory),
-    ..NodeOperations::UNSUPPORTED
 };
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
@@ -58,8 +61,33 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             identifier,
             constraint,
             default_type,
+            is_effect_row: false,
         }),
     )))
+}
+
+fn read(node: &AstNode, member: &str) -> ValueResult {
+    let NodeState::TypeParameter(data) = &node.state else {
+        return Err(node.invalid(member, "not a type parameter"));
+    };
+    match member {
+        "isEffectRow" => Ok(RuntimeValue::Bool(data.is_effect_row)),
+        _ => Err(node.unsupported(member)),
+    }
+}
+
+fn write(node: &mut AstNode, member: &str, value: RuntimeValue) -> Result<(), AstError> {
+    let operation = node.operation(member);
+    let NodeState::TypeParameter(data) = &mut node.state else {
+        return Err(AstError::invalid(operation, "not a type parameter"));
+    };
+    match member {
+        "isEffectRow" => {
+            data.is_effect_row = required_bool(&operation, "isEffectRow", &value)?;
+            Ok(())
+        }
+        _ => Err(AstError::unsupported(operation)),
+    }
 }
 
 fn invoke(

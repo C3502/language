@@ -254,14 +254,22 @@ impl<'a> TypeLowerer<'a> {
         if function.is_async && !function.is_generator {
             return_type = self.async_query_return(return_type);
         }
-        let (throws, _) = self.throws_and_params_from_annotations(
+        let (mut throws, _) = self.throws_and_params_from_annotations(
             &function.annotations,
             &env,
             function.is_async,
             &params,
         );
-        let (injects, _) =
+        let (mut injects, _) =
             self.injects_and_params_from_annotations(&function.annotations, &env, &params);
+        let mut with_row_vars = Vec::new();
+        self.merge_with_effects(
+            &function.with_effects,
+            &env,
+            &mut throws,
+            &mut injects,
+            &mut with_row_vars,
+        );
         let forward = self.forward_params_from_params(&function.params, &params);
         self.world.arena.intern(Type::Callable(CallableType {
             is_constructor: false,
@@ -273,6 +281,7 @@ impl<'a> TypeLowerer<'a> {
             injects,
             throws_params: forward.clone(),
             inject_params: forward,
+            with_row_vars,
         }))
     }
 

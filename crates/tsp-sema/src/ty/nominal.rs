@@ -25,6 +25,9 @@ pub struct TypeParamInfo {
     pub constraint: Option<TypeId>,
     pub default: Option<TypeId>,
     pub has_default: bool,
+    /// Whether this parameter is an effect-row parameter introduced after
+    /// `with` rather than an ordinary data type parameter.
+    pub is_effect_row: bool,
 }
 
 impl TypeParamInfo {
@@ -41,6 +44,18 @@ impl TypeParamInfo {
             constraint,
             default,
             has_default,
+            is_effect_row: false,
+        }
+    }
+
+    pub(crate) fn effect_row(symbol: SymbolId, name: &str) -> Self {
+        Self {
+            symbol,
+            name: name.to_string(),
+            constraint: None,
+            default: None,
+            has_default: false,
+            is_effect_row: true,
         }
     }
 }
@@ -524,13 +539,11 @@ impl<'a> TypeLowerer<'a> {
             .filter(|p| !p.name.name.is_empty())
             .filter_map(|p| {
                 let symbol = *self.world.span_symbols.get(&p.name.span)?;
-                Some(TypeParamInfo::new(
-                    symbol,
-                    &p.name.name,
-                    None,
-                    None,
-                    p.default.is_some(),
-                ))
+                Some(if p.is_effect_row {
+                    TypeParamInfo::effect_row(symbol, &p.name.name)
+                } else {
+                    TypeParamInfo::new(symbol, &p.name.name, None, None, p.default.is_some())
+                })
             })
             .collect()
     }
@@ -561,8 +574,11 @@ impl<'a> TypeLowerer<'a> {
             };
             let constraint = param.constraint.as_ref().map(|ty| self.lower(ty, &env));
             let default = param.default.as_ref().map(|ty| self.lower(ty, &env));
-            let info =
-                TypeParamInfo::new(id, &param.name.name, constraint, default, default.is_some());
+            let info = if param.is_effect_row {
+                TypeParamInfo::effect_row(id, &param.name.name)
+            } else {
+                TypeParamInfo::new(id, &param.name.name, constraint, default, default.is_some())
+            };
             self.world.type_param_infos.insert(id, info.clone());
             lowered.push(info);
         }
@@ -635,6 +651,7 @@ impl<'a> TypeLowerer<'a> {
                 &operation.params,
                 Some(&operation.return_type),
                 false,
+                &[],
                 &env,
             );
             self.add_member(
@@ -722,6 +739,7 @@ impl<'a> TypeLowerer<'a> {
                     type_params,
                     params,
                     return_type,
+                    with_effects,
                     ..
                 } => {
                     let sig = self.method_sig(
@@ -730,6 +748,7 @@ impl<'a> TypeLowerer<'a> {
                         params,
                         return_type.as_ref(),
                         *is_async,
+                        with_effects,
                         &env,
                     );
                     self.add_member(
@@ -907,6 +926,7 @@ impl<'a> TypeLowerer<'a> {
                     type_params,
                     params,
                     return_type,
+                    with_effects,
                     ..
                 } => {
                     let sig = self.method_sig(
@@ -915,6 +935,7 @@ impl<'a> TypeLowerer<'a> {
                         params,
                         return_type.as_ref(),
                         false,
+                        with_effects,
                         &env,
                     );
                     self.add_member(
@@ -992,6 +1013,7 @@ impl<'a> TypeLowerer<'a> {
                     type_params,
                     params,
                     return_type,
+                    with_effects,
                     ..
                 } => {
                     let mut combined = interface.annotations.clone();
@@ -1003,6 +1025,7 @@ impl<'a> TypeLowerer<'a> {
                         return_type.as_ref(),
                         false,
                         false,
+                        with_effects,
                         env.scope,
                     );
                     call_signatures.push(sig);
@@ -1021,6 +1044,7 @@ impl<'a> TypeLowerer<'a> {
                         return_type.as_ref(),
                         false,
                         true,
+                        &[],
                         env.scope,
                     );
                     construct_signatures.push(sig);
@@ -1096,10 +1120,18 @@ impl<'a> TypeLowerer<'a> {
         let args = params
             .into_iter()
             .map(|p| {
-                self.world.arena.intern(Type::TypeParam {
-                    symbol: p.symbol,
-                    name: p.name,
-                })
+                if p.is_effect_row {
+                    self.world.arena.effect_row(crate::ty::arena::EffectRow {
+                        throws: TypeId::NEVER,
+                        injects: Vec::new(),
+                        row_vars: vec![p.symbol],
+                    })
+                } else {
+                    self.world.arena.intern(Type::TypeParam {
+                        symbol: p.symbol,
+                        name: p.name,
+                    })
+                }
             })
             .collect();
         self.world.arena.nominal(symbol, args)
@@ -1121,6 +1153,7 @@ impl<'a> TypeLowerer<'a> {
         let ty = self.lower_or_unknown(ty, env);
         self.optional(ty, optional)
     }
+    #[allow(clippy::too_many_arguments)]
     fn method_sig(
         &mut self,
         annotations: &[Annotation],
@@ -1128,6 +1161,7 @@ impl<'a> TypeLowerer<'a> {
         params: &[Parameter],
         return_type: Option<&TypeNode>,
         is_async: bool,
+        with_effects: &[TypeNode],
         env: &TypeEnv,
     ) -> TypeId {
         let callable = self.lower_method(
@@ -1137,6 +1171,7 @@ impl<'a> TypeLowerer<'a> {
             return_type,
             is_async,
             false,
+            with_effects,
             env.scope,
         );
         self.world.arena.intern(Type::Callable(callable))
@@ -1173,6 +1208,7 @@ impl<'a> TypeLowerer<'a> {
             injects,
             throws_params: forward.clone(),
             inject_params: forward,
+            with_row_vars: Vec::new(),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -1184,6 +1220,7 @@ impl<'a> TypeLowerer<'a> {
         return_type: Option<&TypeNode>,
         is_async: bool,
         is_constructor: bool,
+        with_effects: &[TypeNode],
         parent_scope: ScopeId,
     ) -> CallableType {
         let env = TypeEnv::new(self.type_scope_for_params(type_params, parent_scope));
@@ -1191,9 +1228,17 @@ impl<'a> TypeLowerer<'a> {
         let ast_params = params;
         let params = self.lower_params(ast_params, &env);
         let return_type = self.lower_or_unknown(return_type, &env);
-        let (throws, _) =
+        let (mut throws, _) =
             self.throws_and_params_from_annotations(annotations, &env, is_async, &params);
-        let (injects, _) = self.injects_and_params_from_annotations(annotations, &env, &params);
+        let (mut injects, _) = self.injects_and_params_from_annotations(annotations, &env, &params);
+        let mut with_row_vars = Vec::new();
+        self.merge_with_effects(
+            with_effects,
+            &env,
+            &mut throws,
+            &mut injects,
+            &mut with_row_vars,
+        );
         let forward = self.forward_params_from_params(ast_params, &params);
         CallableType {
             is_constructor,
@@ -1205,7 +1250,30 @@ impl<'a> TypeLowerer<'a> {
             injects,
             throws_params: forward.clone(),
             inject_params: forward,
+            with_row_vars,
         }
+    }
+
+    /// Merges the items of a trailing `with ...` clause into a callable's
+    /// error union, capability keys, and unresolved effect-row variables.
+    pub(crate) fn merge_with_effects(
+        &mut self,
+        with_effects: &[TypeNode],
+        env: &TypeEnv,
+        throws: &mut TypeId,
+        injects: &mut Vec<CapabilityKey>,
+        with_row_vars: &mut Vec<SymbolId>,
+    ) {
+        if with_effects.is_empty() {
+            return;
+        }
+        let row = self.lower_effect_row_items(with_effects, env);
+        *throws = self.world.arena.union(&[*throws, row.throws]);
+        injects.extend(row.injects);
+        crate::ty::arena::normalize_capabilities(injects);
+        with_row_vars.extend(row.row_vars);
+        with_row_vars.sort_unstable();
+        with_row_vars.dedup();
     }
 
     pub(crate) fn record_type_params(
@@ -1218,18 +1286,20 @@ impl<'a> TypeLowerer<'a> {
             let Some(symbol) = self.world.span_symbols.get(&param.name.span).copied() else {
                 continue;
             };
-            let constraint = param.constraint.as_ref().map(|ty| self.lower(ty, env));
-            let default = param.default.as_ref().map(|ty| self.lower(ty, env));
-            self.world.type_param_infos.insert(
-                symbol,
+            let info = if param.is_effect_row {
+                TypeParamInfo::effect_row(symbol, &param.name.name)
+            } else {
+                let constraint = param.constraint.as_ref().map(|ty| self.lower(ty, env));
+                let default = param.default.as_ref().map(|ty| self.lower(ty, env));
                 TypeParamInfo::new(
                     symbol,
                     &param.name.name,
                     constraint,
                     default,
                     default.is_some(),
-                ),
-            );
+                )
+            };
+            self.world.type_param_infos.insert(symbol, info);
             symbols.push(symbol);
         }
         symbols

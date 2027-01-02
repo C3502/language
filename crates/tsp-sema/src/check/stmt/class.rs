@@ -127,6 +127,7 @@ impl<'a> TypeChecker<'a> {
                     type_params,
                     params,
                     return_type,
+                    with_effects,
                     body,
                     span,
                     ..
@@ -160,6 +161,7 @@ impl<'a> TypeChecker<'a> {
                         class_context: Some(context),
                         is_generator: *is_generator,
                         declared_span: Some(*span),
+                        with_effects,
                     });
                 }
                 ClassMember::Getter {
@@ -198,6 +200,7 @@ impl<'a> TypeChecker<'a> {
                         class_context: Some(context),
                         is_generator: false,
                         declared_span: Some(*span),
+                        with_effects: &[],
                     });
                 }
                 ClassMember::Setter {
@@ -235,6 +238,7 @@ impl<'a> TypeChecker<'a> {
                         class_context: Some(context),
                         is_generator: false,
                         declared_span: None,
+                        with_effects: &[],
                     });
                 }
                 ClassMember::Constructor {
@@ -263,6 +267,7 @@ impl<'a> TypeChecker<'a> {
                         class_context: Some(context),
                         is_generator: false,
                         declared_span: None,
+                        with_effects: &[],
                     });
                 }
                 ClassMember::StaticBlock { body, .. } => {
@@ -326,6 +331,7 @@ impl<'a> TypeChecker<'a> {
                     type_params,
                     params,
                     return_type,
+                    with_effects,
                     body: Some(body),
                     ..
                 } => {
@@ -341,6 +347,7 @@ impl<'a> TypeChecker<'a> {
                         class_context: Some(context.clone()),
                         is_generator: false,
                         declared_span: None,
+                        with_effects,
                     });
                 }
                 InterfaceMember::Getter {
@@ -360,6 +367,7 @@ impl<'a> TypeChecker<'a> {
                         class_context: Some(context.clone()),
                         is_generator: false,
                         declared_span: None,
+                        with_effects: &[],
                     });
                 }
                 InterfaceMember::Setter {
@@ -379,6 +387,7 @@ impl<'a> TypeChecker<'a> {
                         class_context: Some(context.clone()),
                         is_generator: false,
                         declared_span: None,
+                        with_effects: &[],
                     });
                 }
                 _ => {}

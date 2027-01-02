@@ -62,6 +62,11 @@ pub(crate) struct JsEmitter<'a> {
     pub(crate) effect_stepper: bool,
     /// Whether the active effect stepper is an async generator.
     pub(crate) effect_stepper_async: bool,
+    /// Whether any lowered callable returns an effect stepper. When true,
+    /// calls outside a stepper body (including dynamically dispatched method
+    /// and indirect calls) are wrapped in `__tsp_effect_run` so a returned
+    /// stepper is driven to its final value instead of leaking.
+    pub(crate) has_effect_capable_calls: bool,
     /// Deep-handler drivers currently in emission scope.
     pub(crate) effect_drivers: Vec<EffectDriverCtx>,
     /// Deterministic per-emitter serial used to name generated effect helpers.
@@ -130,6 +135,10 @@ impl<'a> JsEmitter<'a> {
             current_constructor: None,
             effect_stepper: false,
             effect_stepper_async: false,
+            has_effect_capable_calls: program
+                .functions
+                .iter()
+                .any(|function| function.effectful && !function.is_generator),
             effect_drivers: Vec::new(),
             emit_serial: 0,
         }

@@ -100,6 +100,9 @@ impl<'a> Walker<'a> {
         if let Some(return_type) = &function.return_type {
             self.ty(return_type);
         }
+        for ty in &function.with_effects {
+            self.ty(ty);
+        }
         if let Some(body) = &function.body {
             self.block(body);
         }

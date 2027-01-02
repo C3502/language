@@ -11,7 +11,9 @@ use super::statement::{
     type_parameter_list, type_parameter_list_value, BlockChild, ExpressionOrBlockChild,
     TypeParameterChild,
 };
-use super::type_node::{optional_bool, optional_type, required_bool, TypeChild};
+use super::type_node::{
+    children_value, optional_bool, optional_type, render_with_effects, required_bool, TypeChild,
+};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct ArrowFunctionData {
@@ -19,6 +21,7 @@ pub(in crate::macro_ast) struct ArrowFunctionData {
     pub(in crate::macro_ast) body: ExpressionOrBlockChild,
     pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
     pub(in crate::macro_ast) return_type: Option<TypeChild>,
+    pub(in crate::macro_ast) with_effects: Vec<TypeChild>,
     pub(in crate::macro_ast) is_async: bool,
     /// Parser-only spelling for the `x => x` form. The public AST exposes a
     /// parameter list, so factories and edits use the canonical `(x) => x`
@@ -63,6 +66,7 @@ impl ArrowFunctionData {
             rendered.push_str(": ");
             rendered.push_str(&return_type.render());
         }
+        rendered.push_str(&render_with_effects(&self.with_effects));
         rendered.push_str(" => ");
         rendered.push_str(&self.body.render());
         rendered
@@ -78,6 +82,9 @@ impl ArrowFunctionData {
         }
         if let Some(return_type) = &mut self.return_type {
             return_type.detach();
+        }
+        for effect in &mut self.with_effects {
+            effect.detach();
         }
     }
 }
@@ -106,6 +113,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             body,
             type_parameters,
             return_type: None,
+            with_effects: Vec::new(),
             is_async,
             is_single_identifier: false,
         })),
@@ -120,6 +128,9 @@ fn read(node: &AstNode, member: &str) -> ValueResult {
         "isAsync" => Ok(RuntimeValue::Bool(data.is_async)),
         "typeParameters" => Ok(type_parameter_list_value(&data.type_parameters)),
         "parameters" => Ok(parameter_list_value(&data.parameters)),
+        "withEffects" => Ok(children_value(
+            data.with_effects.iter().map(TypeChild::handle),
+        )),
         _ => Err(node.unsupported(member)),
     }
 }

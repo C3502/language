@@ -139,6 +139,12 @@ fn callable_throws_in(world: &mut TypeWorld, ty: TypeId, out: &mut Vec<TypeId>, 
             let signatures = signatures.to_vec();
             for signature in signatures {
                 let throws = crate::ty::substitute(&mut world.arena, signature.throws, &subst);
+                let throws = crate::ty::lower::realize_row_throws(
+                    &mut world.arena,
+                    throws,
+                    &signature.with_row_vars,
+                    &subst,
+                );
                 if !matches!(throws, TypeId::NEVER | TypeId::ERROR | TypeId::UNKNOWN) {
                     out.push(throws);
                 }
@@ -165,7 +171,9 @@ pub(crate) fn refresh_call_throws(
         let Some(signature_ty) = selected_signature(world, checked, key.0, key.1, &resolved) else {
             continue;
         };
-        let Some((throws, throws_params)) = signature_throws_and_params(world, signature_ty) else {
+        let Some((throws, throws_params, with_row_vars, deferred_rows)) =
+            signature_throws_and_params(world, signature_ty)
+        else {
             continue;
         };
         let subst = checked
@@ -174,6 +182,14 @@ pub(crate) fn refresh_call_throws(
             .cloned()
             .unwrap_or_default();
         let base = crate::ty::substitute(&mut world.arena, throws, &subst);
+        // Row errors on a `Promise`-returning callable (or any `async`
+        // callable) become promise rejections when the row is instantiated;
+        // they are not synchronous throws at the call site.
+        let base = if deferred_rows {
+            base
+        } else {
+            crate::ty::lower::realize_row_throws(&mut world.arena, base, &with_row_vars, &subst)
+        };
         let mut errors = Vec::new();
         if !matches!(base, TypeId::NEVER | TypeId::ERROR | TypeId::UNKNOWN) {
             errors.push(base);
@@ -234,26 +250,45 @@ fn argument_callable_type(
     }
 }
 
-fn signature_throws_and_params(world: &mut TypeWorld, ty: TypeId) -> Option<(TypeId, Vec<usize>)> {
+fn signature_throws_and_params(
+    world: &mut TypeWorld,
+    ty: TypeId,
+) -> Option<(TypeId, Vec<usize>, Vec<SymbolId>, bool)> {
     match world.arena.get(ty).clone() {
-        Type::Callable(callable) => Some((callable.throws, callable.throws_params)),
+        Type::Callable(callable) => {
+            let deferred = callable.is_async
+                || (!callable.with_row_vars.is_empty()
+                    && returns_promise(&world.arena, callable.return_type));
+            Some((
+                callable.throws,
+                callable.throws_params,
+                callable.with_row_vars,
+                deferred,
+            ))
+        }
         Type::OverloadSet(signatures)
         | Type::Union(signatures)
         | Type::Intersection(signatures) => {
             let mut throws = Vec::new();
             let mut params = Vec::new();
+            let mut row_vars = Vec::new();
+            let mut deferred = false;
             for signature in signatures {
-                if let Some((member_throws, member_params)) =
+                if let Some((member_throws, member_params, member_vars, member_deferred)) =
                     signature_throws_and_params(world, signature)
                 {
                     throws.push(member_throws);
                     params.extend(member_params);
+                    row_vars.extend(member_vars);
+                    deferred |= member_deferred;
                 }
             }
             let throws = union_errors(&mut world.arena, &throws);
             params.sort_unstable();
             params.dedup();
-            Some((throws, params))
+            row_vars.sort_unstable();
+            row_vars.dedup();
+            Some((throws, params, row_vars, deferred))
         }
         Type::Nominal { symbol, args } => {
             let signatures = world.registry.call_signatures(symbol)?.to_vec();
@@ -268,19 +303,55 @@ fn signature_throws_and_params(world: &mut TypeWorld, ty: TypeId) -> Option<(Typ
             }
             let mut throws = Vec::new();
             let mut params = Vec::new();
+            let mut row_vars = Vec::new();
+            let mut deferred = false;
             for signature in signatures {
                 let member_throws =
                     crate::ty::substitute(&mut world.arena, signature.throws, &subst);
+                let member_deferred = signature.is_async
+                    || (!signature.with_row_vars.is_empty()
+                        && returns_promise(&world.arena, signature.return_type));
+                let member_throws = if member_deferred {
+                    member_throws
+                } else {
+                    crate::ty::lower::realize_row_throws(
+                        &mut world.arena,
+                        member_throws,
+                        &signature.with_row_vars,
+                        &subst,
+                    )
+                };
                 throws.push(member_throws);
                 params.extend(signature.throws_params.iter().copied());
+                for var in &signature.with_row_vars {
+                    match subst.get(var).copied() {
+                        Some(mapped) => match world.arena.get(mapped).clone() {
+                            Type::EffectRow(row) => row_vars.extend(row.row_vars),
+                            Type::TypeParam { symbol, .. } => row_vars.push(symbol),
+                            _ => {}
+                        },
+                        None => row_vars.push(*var),
+                    }
+                }
+                deferred |= member_deferred;
             }
             let throws = union_errors(&mut world.arena, &throws);
             params.sort_unstable();
             params.dedup();
-            Some((throws, params))
+            row_vars.sort_unstable();
+            row_vars.dedup();
+            Some((throws, params, row_vars, deferred))
         }
         _ => None,
     }
+}
+
+/// Whether `ty` is a `Promise<...>` nominal.
+fn returns_promise(arena: &TypeArena, ty: TypeId) -> bool {
+    matches!(
+        arena.get(ty),
+        Type::Nominal { symbol, .. } if arena.well_known().is_promise(*symbol)
+    )
 }
 
 pub(super) fn arena_callable(arena: &TypeArena, ty: TypeId) -> Option<CallableType> {

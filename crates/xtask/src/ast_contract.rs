@@ -146,6 +146,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "setIdentifier",
             "setReturnType",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (
@@ -161,6 +162,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "isGenerator",
             "parameters",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (
@@ -479,9 +481,12 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
     ("ReadonlyQualifiedName", &["getLeft", "getRight"]),
     (
         "TypeReference",
-        &["getTarget", "setTarget", "typeArguments"],
+        &["effectArguments", "getTarget", "setTarget", "typeArguments"],
     ),
-    ("ReadonlyTypeReference", &["getTarget", "typeArguments"]),
+    (
+        "ReadonlyTypeReference",
+        &["effectArguments", "getTarget", "typeArguments"],
+    ),
     ("UnionType", &["types"]),
     ("ReadonlyUnionType", &["types"]),
     ("IntersectionType", &["types"]),
@@ -742,6 +747,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
         "CallExpression",
         &[
             "arguments",
+            "effectArguments",
             "getCallee",
             "isNew",
             "isOptional",
@@ -754,6 +760,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
         "ReadonlyCallExpression",
         &[
             "arguments",
+            "effectArguments",
             "getCallee",
             "isNew",
             "isOptional",
@@ -809,6 +816,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "getConstraint",
             "getDefault",
             "getIdentifier",
+            "isEffectRow",
             "setConstraint",
             "setDefault",
             "setIdentifier",
@@ -816,7 +824,12 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
     ),
     (
         "ReadonlyTypeParameter",
-        &["getConstraint", "getDefault", "getIdentifier"],
+        &[
+            "getConstraint",
+            "getDefault",
+            "getIdentifier",
+            "isEffectRow",
+        ],
     ),
     ("ArrayLiteral", &["elements"]),
     ("ReadonlyArrayLiteral", &["elements"]),
@@ -838,6 +851,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "setBody",
             "setReturnType",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (
@@ -848,6 +862,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "isAsync",
             "parameters",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (
@@ -1155,6 +1170,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "setIdentifier",
             "setReturnType",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (
@@ -1172,6 +1188,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "isStatic",
             "parameters",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (
@@ -1298,6 +1315,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "setIdentifier",
             "setReturnType",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (
@@ -1312,6 +1330,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "isOptional",
             "parameters",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (
@@ -1353,6 +1372,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "parameters",
             "setReturnType",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (
@@ -1362,6 +1382,7 @@ const IMPLEMENTED_MEMBERS: &[(&str, &[&str])] = &[
             "getReturnType",
             "parameters",
             "typeParameters",
+            "withEffects",
         ],
     ),
     (

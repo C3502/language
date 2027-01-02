@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use super::super::core::AstHandle;
 use super::super::{AstError, AstNodeKind, NodeOperations, RuntimeValue};
+use super::declaration::render_type_parameters;
 use super::interface_call_signature::InterfaceCallSignatureData;
 use super::interface_construct_signature::InterfaceConstructSignatureData;
 use super::interface_field_declaration::InterfaceFieldData;
@@ -139,19 +140,10 @@ pub(in crate::macro_ast) fn render_signature_tail(
     type_parameters: &[TypeParameterChild],
     parameters: &[ParameterChild],
     return_type: &Option<TypeChild>,
+    with_effects: &[TypeChild],
 ) -> String {
     let mut rendered = String::new();
-    if !type_parameters.is_empty() {
-        rendered.push('<');
-        rendered.push_str(
-            &type_parameters
-                .iter()
-                .map(TypeParameterChild::render)
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
-        rendered.push('>');
-    }
+    rendered.push_str(&render_type_parameters(type_parameters));
     rendered.push('(');
     rendered.push_str(
         &parameters
@@ -165,6 +157,7 @@ pub(in crate::macro_ast) fn render_signature_tail(
         rendered.push_str(": ");
         rendered.push_str(&return_type.render());
     }
+    rendered.push_str(&super::type_node::render_with_effects(with_effects));
     rendered.push(';');
     rendered
 }

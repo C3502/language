@@ -42,6 +42,13 @@ impl<'a> TypeChecker<'a> {
         let (saved_narrowed, saved_mutations) = self.begin_nested_narrowing();
         let saved_yields = std::mem::take(&mut self.match_yields);
         let saved_initialized = self.initialized_snapshot();
+        let mut scope_row_vars = self.current_row_vars.clone();
+        if let Some(callable) = &expected_callable {
+            scope_row_vars.extend(callable.with_row_vars.iter().copied());
+            scope_row_vars.sort_unstable();
+            scope_row_vars.dedup();
+        }
+        let saved_row_vars = std::mem::replace(&mut self.current_row_vars, scope_row_vars);
         self.push_locals();
         for param in &expected_params {
             if param.name.is_empty() {
@@ -73,6 +80,7 @@ impl<'a> TypeChecker<'a> {
             generator: None,
         });
         self.pop_locals();
+        self.current_row_vars = saved_row_vars;
         self.in_trailing_closure = saved_trailing;
         self.finish_nested_narrowing(saved_narrowed, saved_mutations);
         self.restore_initialized(&saved_initialized);
@@ -115,6 +123,7 @@ impl<'a> TypeChecker<'a> {
             injects: Vec::new(),
             throws_params: Vec::new(),
             inject_params: Vec::new(),
+            with_row_vars: Vec::new(),
         };
         let ty = self.arena_mut().intern(Type::Callable(callable));
         self.result.closure_types.insert(block.span, ty);
@@ -334,10 +343,95 @@ impl<'a> TypeChecker<'a> {
                         ) {
                             return false;
                         }
+                        // Unify the callable's effect row. A generic row
+                        // variable binds to the actual callback's whole row
+                        // (`throws`, capability/effect keys, and open row
+                        // variables). Concrete capability contracts are
+                        // enforced by callable assignability and the effects
+                        // pass, not by unification, because `@Forward` and
+                        // `@Inject` parameter contracts may legitimately widen
+                        // or forward callback requirements.
+                        let actual_row = crate::ty::arena::EffectRow {
+                            throws: actual_callable.throws,
+                            injects: actual_callable.injects.clone(),
+                            row_vars: actual_callable.with_row_vars.clone(),
+                        };
+                        for var in &pattern_callable.with_row_vars {
+                            if generics.contains(var) {
+                                let bound = self.arena_mut().effect_row(actual_row.clone());
+                                match subst.get(var).copied() {
+                                    Some(existing) => {
+                                        let merged = match self.arena().get(existing).clone() {
+                                            Type::EffectRow(mut existing_row) => {
+                                                self.arena_mut().merge_effect_row(
+                                                    &mut existing_row,
+                                                    &actual_row,
+                                                );
+                                                self.arena_mut().effect_row(existing_row)
+                                            }
+                                            _ => bound,
+                                        };
+                                        subst.insert(*var, merged);
+                                    }
+                                    None => {
+                                        subst.insert(*var, bound);
+                                    }
+                                }
+                            } else if !actual_callable.with_row_vars.contains(var) {
+                                return false;
+                            }
+                        }
                         return true;
                     }
                 }
                 self.is_assignable(actual, pattern)
+            }
+            Type::EffectRow(pattern_row) => {
+                let Type::EffectRow(actual_row) = self.arena().get(actual).clone() else {
+                    return self.is_assignable(actual, pattern);
+                };
+                // Concrete requirements spelled in the pattern must already be
+                // covered by the actual row; the actual row's error types must
+                // be assignable to the pattern's error requirement.
+                if !self.is_assignable(actual_row.throws, pattern_row.throws) {
+                    return false;
+                }
+                if !pattern_row.injects.iter().all(|key| {
+                    actual_row
+                        .injects
+                        .iter()
+                        .any(|actual_key| actual_key == key)
+                }) {
+                    return false;
+                }
+                for var in &pattern_row.row_vars {
+                    if generics.contains(var) {
+                        let bound = match pattern_row.row_vars.len() {
+                            0 | 1 => actual_row.clone(),
+                            _ => actual_row.clone(),
+                        };
+                        let bound_ty = self.arena_mut().effect_row(bound);
+                        match subst.get(var).copied() {
+                            Some(existing) => {
+                                let merged = match self.arena().get(existing).clone() {
+                                    Type::EffectRow(mut existing_row) => {
+                                        self.arena_mut()
+                                            .merge_effect_row(&mut existing_row, &actual_row);
+                                        self.arena_mut().effect_row(existing_row)
+                                    }
+                                    _ => bound_ty,
+                                };
+                                subst.insert(*var, merged);
+                            }
+                            None => {
+                                subst.insert(*var, bound_ty);
+                            }
+                        }
+                    } else if !actual_row.row_vars.contains(var) {
+                        return false;
+                    }
+                }
+                true
             }
             Type::Union(members) => {
                 for member in members {
@@ -415,12 +509,29 @@ impl<'a> TypeChecker<'a> {
             Type::Tuple { elements, .. } => elements
                 .iter()
                 .any(|element| self.contains_generic_inner(element.ty, generics, depth + 1)),
+            Type::EffectRow(row) => {
+                self.contains_generic_inner(row.throws, generics, depth + 1)
+                    || row.row_vars.iter().any(|var| generics.contains(var))
+                    || row
+                        .injects
+                        .iter()
+                        .any(|key| self.contains_generic_inner(key.ty, generics, depth + 1))
+            }
             Type::Callable(callable) => {
                 callable
                     .params
                     .iter()
                     .any(|param| self.contains_generic_inner(param.ty, generics, depth + 1))
                     || self.contains_generic_inner(callable.return_type, generics, depth + 1)
+                    || self.contains_generic_inner(callable.throws, generics, depth + 1)
+                    || callable
+                        .with_row_vars
+                        .iter()
+                        .any(|var| generics.contains(var))
+                    || callable
+                        .injects
+                        .iter()
+                        .any(|key| self.contains_generic_inner(key.ty, generics, depth + 1))
             }
             _ => false,
         }
@@ -482,6 +593,21 @@ impl<'a> TypeChecker<'a> {
                 self.arena_mut().intern(Type::Tuple {
                     is_readonly,
                     elements,
+                })
+            }
+            Type::EffectRow(row) => {
+                let throws = self.erase_type_params(row.throws, generics, depth + 1);
+                let mut row_vars: Vec<SymbolId> = row
+                    .row_vars
+                    .into_iter()
+                    .filter(|var| !generics.contains(var))
+                    .collect();
+                row_vars.sort_unstable();
+                row_vars.dedup();
+                self.arena_mut().effect_row(crate::ty::arena::EffectRow {
+                    throws,
+                    injects: row.injects,
+                    row_vars,
                 })
             }
             Type::Callable(callable) => {

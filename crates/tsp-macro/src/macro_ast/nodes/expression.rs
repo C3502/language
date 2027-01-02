@@ -350,6 +350,7 @@ pub(in crate::macro_ast) enum ExpressionData {
         callee: ExpressionChild,
         arguments: Vec<ExpressionChild>,
         type_arguments: Vec<TypeChild>,
+        effect_arguments: Vec<TypeChild>,
         is_optional: bool,
         is_new: bool,
         trailing_closure: Option<BlockChild>,
@@ -516,6 +517,7 @@ impl ExpressionData {
                 callee,
                 arguments,
                 type_arguments,
+                effect_arguments,
                 is_optional,
                 is_new,
                 trailing_closure,
@@ -528,17 +530,10 @@ impl ExpressionData {
                 if *is_optional {
                     rendered.push_str("?.");
                 }
-                if !type_arguments.is_empty() {
-                    rendered.push('<');
-                    rendered.push_str(
-                        &type_arguments
-                            .iter()
-                            .map(TypeChild::render)
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    );
-                    rendered.push('>');
-                }
+                rendered.push_str(&super::type_node::render_type_argument_list(
+                    type_arguments,
+                    effect_arguments,
+                ));
                 rendered.push('(');
                 rendered.push_str(
                     &arguments
@@ -618,6 +613,7 @@ impl ExpressionData {
                 callee,
                 arguments,
                 type_arguments,
+                effect_arguments,
                 trailing_closure,
                 ..
             } => {
@@ -626,6 +622,9 @@ impl ExpressionData {
                     argument.detach();
                 }
                 for argument in type_arguments {
+                    argument.detach();
+                }
+                for argument in effect_arguments {
                     argument.detach();
                 }
                 if let Some(trailing_closure) = trailing_closure {

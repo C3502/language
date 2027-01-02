@@ -2115,4 +2115,66 @@ export function boom(): Int { throw new ImportedError() }
             declaration_model.diagnostics()
         );
     }
+
+    #[test]
+    fn emits_escaping_effect_rows_and_round_trips() {
+        let source = r#"
+import { Error, Inject, Provide } from "std"
+export effect Policy {
+  allow(action: String): Boolean
+}
+export class ParseError extends Error {
+  constructor(message: String) { super(message) }
+}
+export interface Action<T with E> {
+  (): T with E
+}
+export interface Box<T with E> {
+  run(): T with E
+}
+export class LazyBox<T with E> implements Box<T with E> {
+  private fn: Action<T with E>
+  constructor(fn: Action<T with E>) { this.fn = fn }
+  run(): T with E { return this.fn() }
+}
+export function runBox<T with E>(box: Box<T with E>): T with E {
+  return box.run()
+}
+export function accept(box: Box<Int with Policy, ParseError>): Int {
+  return 0
+}
+export const pureBox: Box<Int> = new LazyBox(() => 42)
+export function makePolicyBox(): Box<Int with Policy> {
+  return new LazyBox(() => {
+    @Inject const policy: Policy
+    return policy.allow("save") ? 1 : 0
+  })
+}
+export const policyBox: Box<Int with Policy> = makePolicyBox()
+"#;
+        let (generated, _model, _fs) = emit_and_load(source);
+        assert!(
+            generated.contains("interface Action<T with E>"),
+            "{generated}"
+        );
+        assert!(generated.contains("interface Box<T with E>"), "{generated}");
+        assert!(
+            generated.contains("class LazyBox<T with E> implements Box<T with E>"),
+            "{generated}"
+        );
+        assert!(generated.contains("run(): T with E;"), "{generated}");
+        assert!(
+            generated.contains("runBox<T with E>(box: Box<T with E>): T with E;"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("accept(box: Box<Int with Policy, ParseError>): Int;"),
+            "{generated}"
+        );
+        assert!(generated.contains("pureBox: Box<Int>;"), "{generated}");
+        assert!(
+            generated.contains("policyBox: Box<Int with Policy>;"),
+            "{generated}"
+        );
+    }
 }

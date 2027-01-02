@@ -84,35 +84,86 @@ impl Parser<'_> {
             return Vec::new();
         }
         let mut params = Vec::new();
+        let mut in_effect_rows = false;
         loop {
             if self.at_eof() {
                 self.error(self.current().span, "expected `>` to close type parameters");
                 break;
             }
-            let name = self.expect_identifier("in type parameter list");
-            let constraint = if self.eat_keyword(Keyword::Extends) {
-                Some(self.parse_type())
+            if !in_effect_rows && self.at_contextual_with() {
+                self.bump();
+                in_effect_rows = true;
+                if self.at_gt() {
+                    self.error(
+                        self.current().span,
+                        "expected an effect-row identifier after `with`",
+                    );
+                    self.consume_gt();
+                    break;
+                }
+            }
+            if in_effect_rows {
+                // After `with`, only effect-row identifiers are allowed.
+                if self.at_gt() {
+                    break;
+                }
+                let name = self.expect_identifier("in effect row parameter list");
+                let end = self.prev_end();
+                params.push(TypeParameter {
+                    name: name.clone(),
+                    is_effect_row: true,
+                    constraint: None,
+                    default: None,
+                    span: Span::new(self.source, name.span.start, end),
+                });
             } else {
-                None
-            };
-            let default = if self.eat(TokenKind::Assign) {
-                Some(self.parse_type())
-            } else {
-                None
-            };
-            let end = self.prev_end();
-            params.push(TypeParameter {
-                name: name.clone(),
-                constraint,
-                default,
-                span: Span::new(self.source, name.span.start, end),
-            });
+                let name = self.expect_identifier("in type parameter list");
+                let constraint = if self.eat_keyword(Keyword::Extends) {
+                    Some(self.parse_type())
+                } else {
+                    None
+                };
+                let default = if self.eat(TokenKind::Assign) {
+                    Some(self.parse_type())
+                } else {
+                    None
+                };
+                let end = self.prev_end();
+                params.push(TypeParameter {
+                    name: name.clone(),
+                    is_effect_row: false,
+                    constraint,
+                    default,
+                    span: Span::new(self.source, name.span.start, end),
+                });
+                // `<T with E>` introduces effect rows without a separating comma.
+                if self.at_contextual_with() {
+                    self.bump();
+                    in_effect_rows = true;
+                    if self.at_gt() {
+                        self.error(
+                            self.current().span,
+                            "expected an effect-row identifier after `with`",
+                        );
+                        self.consume_gt();
+                        break;
+                    }
+                    continue;
+                }
+            }
             if self.at(TokenKind::Comma) {
                 let comma = self.bump();
                 if self.at_gt() {
                     self.report_trailing_comma(comma.span);
                     self.consume_gt();
                     break;
+                }
+                if in_effect_rows && self.at_contextual_with() {
+                    self.error(
+                        self.current().span,
+                        "`with` may only appear once in a type parameter list",
+                    );
+                    self.bump();
                 }
                 continue;
             }

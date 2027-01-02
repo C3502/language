@@ -32,6 +32,7 @@ impl InterfaceConstructSignatureData {
             &self.type_parameters,
             &self.parameters,
             &self.return_type,
+            &[],
         ));
         rendered
     }

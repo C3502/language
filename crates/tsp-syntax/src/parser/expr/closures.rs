@@ -42,6 +42,7 @@ impl Parser<'_> {
                     is_async,
                     params: ArrowFnParams::Ident(ident),
                     return_type: None,
+                    with_effects: Vec::new(),
                     body,
                     span,
                 };
@@ -91,11 +92,26 @@ impl Parser<'_> {
                 self.restore(checkpoint);
                 return None;
             }
-            let return_type = if self.at(TokenKind::Colon) {
+            let (return_type, with_effects) = if self.at(TokenKind::Colon) {
                 self.bump();
-                Some(Box::new(self.parse_type()))
+                let ty = self.parse_type();
+                let mut with_effects = Vec::new();
+                if self.at_contextual_with() && self.has_no_line_terminator() {
+                    self.bump();
+                    with_effects.push(self.parse_type());
+                    while self.at(TokenKind::Comma) {
+                        if self.peek_token(1).preceded_by_newline
+                            || !crate::parser::ty::starts_type(self.peek_kind(1))
+                        {
+                            break;
+                        }
+                        self.bump();
+                        with_effects.push(self.parse_type());
+                    }
+                }
+                (Some(Box::new(ty)), with_effects)
             } else {
-                None
+                (None, Vec::new())
             };
             if !(self.at(TokenKind::Arrow) && self.has_no_line_terminator()) {
                 self.restore(checkpoint);
@@ -112,6 +128,7 @@ impl Parser<'_> {
                     params,
                 },
                 return_type,
+                with_effects,
                 body,
                 span,
             };

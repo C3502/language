@@ -374,6 +374,12 @@ impl JsEmitter<'_> {
                 "__tsp_effect_delegate_value_sync"
             };
             format!("(yield* {helper}({call}))")
+        } else if self.has_effect_capable_calls {
+            // Any call (direct, method, or indirect) may target an effectful
+            // callable and evaluate to a stepper. `__tsp_effect_run` returns
+            // ordinary values untouched, drives sync steppers, and drives
+            // async steppers to a Promise.
+            format!("__tsp_effect_run({call})")
         } else {
             call
         }
@@ -394,20 +400,7 @@ impl JsEmitter<'_> {
             CoreExprKind::FuncRef(function) if self.names.functions.contains_key(function) => {
                 let function_name = self.function_reference(*function);
                 let args_text = self.emit_args(args);
-                let call = format!("{function_name}({args_text})");
-                if !self.effect_stepper
-                    && self
-                        .program
-                        .function(*function)
-                        .is_some_and(|f| f.effectful && !f.is_generator)
-                {
-                    format!(
-                        "__tsp_effect_run({call}, {})",
-                        self.program.function(*function).is_some_and(|f| f.is_async)
-                    )
-                } else {
-                    call
-                }
+                format!("{function_name}({args_text})")
             }
             CoreExprKind::StdBuiltin { module, name } => {
                 if let Some(class) = self.error_super_base(module, name) {
@@ -536,21 +529,7 @@ impl JsEmitter<'_> {
             CoreExprKind::FuncRef(function) if self.names.functions.contains_key(function) => {
                 let function_name = self.function_reference(*function);
                 let args_text = self.emit_args(args);
-                let call =
-                    format!("__tsp_cap_invoke({bag}, {function_name}, undefined, [{args_text}])");
-                if !self.effect_stepper
-                    && self
-                        .program
-                        .function(*function)
-                        .is_some_and(|f| f.effectful && !f.is_generator)
-                {
-                    format!(
-                        "__tsp_effect_run({call}, {})",
-                        self.program.function(*function).is_some_and(|f| f.is_async)
-                    )
-                } else {
-                    call
-                }
+                format!("__tsp_cap_invoke({bag}, {function_name}, undefined, [{args_text}])")
             }
             CoreExprKind::StdBuiltin { module, name } => {
                 if let Some(class) = self.error_super_base(module, name) {

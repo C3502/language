@@ -39,17 +39,29 @@ impl DeclarationFlags {
     }
 }
 
-pub(in crate::macro_ast) fn render_type_parameters<T>(
-    parameters: &[T],
-    render: impl Fn(&T) -> String,
+pub(in crate::macro_ast) fn render_type_parameters(
+    parameters: &[super::statement::TypeParameterChild],
 ) -> String {
     if parameters.is_empty() {
         return String::new();
     }
-    format!(
-        "<{}>",
-        parameters.iter().map(render).collect::<Vec<_>>().join(", ")
-    )
+    let mut rendered = String::new();
+    let mut in_effect_row = false;
+    for (index, parameter) in parameters.iter().enumerate() {
+        let is_effect_row = parameter.is_effect_row();
+        if index == 0 {
+            if is_effect_row {
+                rendered.push_str("with ");
+            }
+        } else if is_effect_row && !in_effect_row {
+            rendered.push_str(" with ");
+        } else {
+            rendered.push_str(", ");
+        }
+        rendered.push_str(&parameter.render());
+        in_effect_row = is_effect_row;
+    }
+    format!("<{rendered}>")
 }
 
 pub(in crate::macro_ast) fn render_braced<T>(

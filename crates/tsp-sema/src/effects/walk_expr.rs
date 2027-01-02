@@ -578,18 +578,19 @@ impl Analyzer<'_> {
     pub(super) fn analyze_arrow(
         &mut self,
         arrow: &ArrowFnExpr,
-        node_id: tsp_syntax::ast::NodeId,
+        _node_id: tsp_syntax::ast::NodeId,
         module: crate::ModuleId,
         env: &LexicalEnv,
         depth: usize,
     ) {
-        let ty = self
+        // Closure types carry eager inference-only keys captured while
+        // checking bodies; the effects pass recomputes the authoritative set.
+        let explicit = self
             .checked
-            .expr_types
-            .get(&(module, node_id))
-            .copied()
-            .unwrap_or(TypeId::UNKNOWN);
-        let explicit = callable_injects_in(self.arena(), &self.world.registry, ty, None);
+            .closure_declared_injects
+            .get(&arrow.span)
+            .cloned()
+            .unwrap_or_default();
         let node = EffectNode::Span(arrow.span);
         self.register_callable(node.clone(), None, explicit, false);
         self.without_handled_effects(|analyzer| match &arrow.body {
@@ -605,18 +606,17 @@ impl Analyzer<'_> {
     pub(super) fn analyze_generator(
         &mut self,
         generator: &GeneratorFnExpr,
-        node_id: tsp_syntax::ast::NodeId,
+        _node_id: tsp_syntax::ast::NodeId,
         module: crate::ModuleId,
         env: &LexicalEnv,
         depth: usize,
     ) {
-        let ty = self
+        let explicit = self
             .checked
-            .expr_types
-            .get(&(module, node_id))
-            .copied()
-            .unwrap_or(TypeId::UNKNOWN);
-        let explicit = callable_injects_in(self.arena(), &self.world.registry, ty, None);
+            .closure_declared_injects
+            .get(&generator.span)
+            .cloned()
+            .unwrap_or_default();
         let node = EffectNode::Span(generator.span);
         self.register_callable(node.clone(), None, explicit, false);
         self.without_handled_effects(|analyzer| {

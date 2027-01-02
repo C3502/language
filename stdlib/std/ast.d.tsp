@@ -471,6 +471,10 @@ export interface ReadonlyTypeParameter extends ReadonlyNode {
    * Returns the default type, or undefined when omitted.
    */
   getDefault(): Optional<ReadonlyTypeNode>
+  /**
+   * Whether this parameter introduces an escaping effect row (`<T with E>`).
+   */
+  readonly isEffectRow: Boolean
 }
 
 /**
@@ -512,6 +516,10 @@ export interface TypeParameter extends Node, ReadonlyTypeParameter {
    * @returns This node for chaining.
    */
   setDefault(defaultType?: TypeNode): this
+  /**
+   * Whether this parameter introduces an escaping effect row (`<T with E>`).
+   */
+  isEffectRow: Boolean
 }
 
 /**
@@ -1168,6 +1176,10 @@ export interface ReadonlyFunctionDeclaration extends ReadonlyDeclaration {
    */
   getReturnType(): Optional<ReadonlyTypeNode>
   /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: ReadonlyArray<ReadonlyTypeNode>
+  /**
    * Returns the function body, or undefined for a signature declaration.
    */
   getBody(): Optional<ReadonlyBlockStatement>
@@ -1217,6 +1229,10 @@ export interface FunctionDeclaration extends Declaration, ReadonlyFunctionDeclar
    * Returns the explicit return type, or undefined when omitted.
    */
   getReturnType(): Optional<TypeNode>
+  /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: TypeNode[]
 
   /**
    * Replaces the explicit return type.
@@ -2049,6 +2065,10 @@ export interface ReadonlyClassMethodDeclaration extends ReadonlyClassMember {
    */
   getReturnType(): Optional<ReadonlyTypeNode>
   /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: ReadonlyArray<ReadonlyTypeNode>
+  /**
    * Returns the method body, or undefined for a signature.
    */
   getBody(): Optional<ReadonlyBlockStatement>
@@ -2112,6 +2132,10 @@ export interface ClassMethodDeclaration extends ClassMember, ReadonlyClassMethod
    * Returns the explicit return type, or undefined when omitted.
    */
   getReturnType(): Optional<TypeNode>
+  /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: TypeNode[]
 
   /**
    * Replaces the explicit return type.
@@ -2670,6 +2694,10 @@ export interface ReadonlyInterfaceMethodDeclaration extends ReadonlyInterfaceMem
    */
   getReturnType(): Optional<ReadonlyTypeNode>
   /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: ReadonlyArray<ReadonlyTypeNode>
+  /**
    * Returns the default implementation body, or undefined when absent.
    */
   getBody(): Optional<ReadonlyBlockStatement>
@@ -2721,6 +2749,10 @@ export interface InterfaceMethodDeclaration extends InterfaceMember, ReadonlyInt
    * Returns the explicit return type, or undefined when omitted.
    */
   getReturnType(): Optional<TypeNode>
+  /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: TypeNode[]
 
   /**
    * Replaces the explicit return type.
@@ -2951,6 +2983,10 @@ export interface ReadonlyInterfaceCallSignature extends ReadonlyInterfaceMember 
    */
   getReturnType(): ReadonlyTypeNode
   /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: ReadonlyArray<ReadonlyTypeNode>
+  /**
    * Annotations attached to the signature in source order.
    */
   readonly annotations: ReadonlyArray<ReadonlyAnnotation>
@@ -2974,6 +3010,10 @@ export interface InterfaceCallSignature extends InterfaceMember, ReadonlyInterfa
    * Returns the call signature return type.
    */
   getReturnType(): TypeNode
+  /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: TypeNode[]
 
   /**
    * Replaces the call signature return type.
@@ -5358,6 +5398,10 @@ export interface ReadonlyCallExpression extends ReadonlyExpression {
    */
   readonly typeArguments: ReadonlyArray<ReadonlyTypeNode>
   /**
+   * Type arguments forming the escaping effect row after `with`.
+   */
+  readonly effectArguments: ReadonlyArray<ReadonlyTypeNode>
+  /**
    * Argument expressions in source order.
    */
   readonly arguments: ReadonlyArray<ReadonlyExpression>
@@ -5398,6 +5442,10 @@ export interface CallExpression extends Expression, ReadonlyCallExpression {
    * Explicit type arguments in source order.
    */
   readonly typeArguments: TypeNode[]
+  /**
+   * Type arguments forming the escaping effect row after `with`.
+   */
+  readonly effectArguments: TypeNode[]
 
   /**
    * Argument expressions in source order.
@@ -5440,6 +5488,10 @@ export interface ReadonlyArrowFunctionExpression extends ReadonlyExpression {
    */
   getReturnType(): Optional<ReadonlyTypeNode>
   /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: ReadonlyArray<ReadonlyTypeNode>
+  /**
    * Returns the expression or block body.
    */
   getBody(): ReadonlyExpression | ReadonlyBlockStatement
@@ -5468,6 +5520,10 @@ export interface ArrowFunctionExpression extends Expression, ReadonlyArrowFuncti
    * Returns the explicit return type, or undefined when omitted.
    */
   getReturnType(): Optional<TypeNode>
+  /**
+   * Escaping effect row items declared after the return type.
+   */
+  readonly withEffects: TypeNode[]
 
   /**
    * Replaces the explicit return type.
@@ -5966,6 +6022,10 @@ export interface ReadonlyTypeReference extends ReadonlyTypeNode {
    * Type arguments in source order.
    */
   readonly typeArguments: ReadonlyArray<ReadonlyTypeNode>
+  /**
+   * Type arguments forming the escaping effect row after `with`.
+   */
+  readonly effectArguments: ReadonlyArray<ReadonlyTypeNode>
 }
 
 /**
@@ -5988,6 +6048,10 @@ export interface TypeReference extends TypeNode, ReadonlyTypeReference {
    * Type arguments in source order.
    */
   readonly typeArguments: TypeNode[]
+  /**
+   * Type arguments forming the escaping effect row after `with`.
+   */
+  readonly effectArguments: TypeNode[]
 }
 
 /**

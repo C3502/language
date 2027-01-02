@@ -62,10 +62,7 @@ impl MacroDeclarationData {
         }
         rendered.push_str("macro ");
         rendered.push_str(&self.identifier.render());
-        rendered.push_str(&render_type_parameters(
-            &self.type_parameters,
-            TypeParameterChild::render,
-        ));
+        rendered.push_str(&render_type_parameters(&self.type_parameters));
         rendered.push('(');
         rendered.push_str(
             &self

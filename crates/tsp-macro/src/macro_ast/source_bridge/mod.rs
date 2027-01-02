@@ -411,6 +411,7 @@ fn type_parameter_node(
                 .default
                 .as_ref()
                 .map(|ty| type_child(type_syntax_node(ty, source, module))),
+            is_effect_row: value.is_effect_row,
         }),
         value.span,
         source,

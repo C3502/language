@@ -105,6 +105,8 @@ impl AnnotationArg {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeParameter {
     pub name: Ident,
+    /// Whether this parameter introduces an escaping effect row (`<T with E>`).
+    pub is_effect_row: bool,
     pub constraint: Option<TypeNode>,
     pub default: Option<TypeNode>,
     pub span: Span,

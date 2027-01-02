@@ -947,6 +947,7 @@ impl Parser<'_> {
                 TypeReference {
                     name,
                     type_args: Vec::new(),
+                    effect_args: Vec::new(),
                     span: Span::new(self.source, name_start, name_end),
                 },
                 operation,

@@ -128,6 +128,7 @@ pub fn class_member_signature(
             type_params,
             params,
             return_type,
+            with_effects,
             is_async,
             ..
         } => Some(method_signature(
@@ -139,6 +140,7 @@ pub fn class_member_signature(
                 return_type: return_type.as_ref(),
                 is_async: *is_async,
                 inferred: inferred_return,
+                with_effects,
             },
             source,
             forward_params,
@@ -223,6 +225,7 @@ pub fn interface_member_signature(
             type_params,
             params,
             return_type,
+            with_effects,
             ..
         } => Some(method_signature(
             owner,
@@ -233,6 +236,7 @@ pub fn interface_member_signature(
                 return_type: return_type.as_ref(),
                 is_async: false,
                 inferred: None,
+                with_effects,
             },
             source,
             forward_params,
@@ -281,6 +285,7 @@ pub fn effect_operation_signature(
             return_type: Some(&operation.return_type),
             is_async: false,
             inferred: None,
+            with_effects: &[],
         },
         source,
         &[],

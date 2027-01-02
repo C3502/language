@@ -9,7 +9,7 @@ use tsp_syntax::ast::{
 
 use super::super::TypeChecker;
 use crate::symbol::SymbolId;
-use crate::ty::arena::{CallableParam, TypeId};
+use crate::ty::arena::{CallableParam, Type, TypeId};
 use crate::ty::lower::TypeEnv;
 
 use super::context::is_array_literal_expr;
@@ -110,6 +110,7 @@ impl<'a> TypeChecker<'a> {
                 symbol,
                 constraint,
                 default,
+                is_effect_row: param.is_effect_row,
             });
         }
         self.record_generic_infos(&specs);
@@ -133,8 +134,10 @@ impl<'a> TypeChecker<'a> {
                 symbol: Some(*symbol),
                 constraint: None,
                 default: None,
+                is_effect_row: false,
             };
             if let Some(param) = self.find_type_param_decl(*symbol) {
+                spec.is_effect_row = param.is_effect_row;
                 let scope = self
                     .world
                     .type_param_scopes
@@ -165,13 +168,16 @@ impl<'a> TypeChecker<'a> {
             let name = self.analysis.symbols.symbol(symbol).name.clone();
             self.world.type_param_infos.insert(
                 symbol,
-                crate::ty::TypeParamInfo::new(
-                    symbol,
-                    &name,
-                    spec.constraint,
-                    spec.default,
-                    spec.default.is_some(),
-                ),
+                crate::ty::TypeParamInfo {
+                    is_effect_row: spec.is_effect_row,
+                    ..crate::ty::TypeParamInfo::new(
+                        symbol,
+                        &name,
+                        spec.constraint,
+                        spec.default,
+                        spec.default.is_some(),
+                    )
+                },
             );
         }
     }
@@ -186,6 +192,65 @@ impl<'a> TypeChecker<'a> {
             lowered.push(self.lower_type(ty));
         }
         lowered
+    }
+
+    /// Lowers explicit data type arguments followed by explicit `with`
+    /// effect-row arguments, matching the declaration's generic parameter
+    /// order (data parameters first, then effect-row parameters).
+    pub(super) fn lower_call_type_arguments(
+        &mut self,
+        type_args: &[TypeNode],
+        effect_args: &[TypeNode],
+        candidates: &[Vec<Candidate>],
+        span: tsp_diagnostics::Span,
+    ) -> Vec<TypeId> {
+        let mut lowered = self.lower_type_arguments(type_args);
+        let effect_count = candidates
+            .iter()
+            .flat_map(|group| group.iter())
+            .map(|candidate| {
+                candidate
+                    .generics
+                    .iter()
+                    .filter(|generic| generic.is_effect_row)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        if effect_count == 0 {
+            if !effect_args.is_empty() {
+                self.error(
+                    "E2102",
+                    "this callable does not accept `with` effect-row arguments",
+                    span,
+                );
+            }
+            return lowered;
+        }
+        // With no explicit `with` clause, leave effect-row parameters open so
+        // generic inference can bind them from callbacks/arguments. Unbound
+        // rows are defaulted to the empty row in `finalize_generics`.
+        if effect_args.is_empty() {
+            return lowered;
+        }
+        if effect_count == 1 {
+            let env = self.current_env_cloned();
+            let row = self.lower_effect_row_nodes(effect_args, &env);
+            lowered.push(row);
+        } else {
+            for node in effect_args.iter().take(effect_count) {
+                let env = self.current_env_cloned();
+                let row = self.lower_effect_row_nodes(std::slice::from_ref(node), &env);
+                lowered.push(row);
+            }
+        }
+        lowered
+    }
+
+    pub(super) fn lower_effect_row_nodes(&mut self, nodes: &[TypeNode], env: &TypeEnv) -> TypeId {
+        let mut lowerer = crate::ty::lower::TypeLowerer::new(self.analysis, self.world);
+        let row = lowerer.lower_effect_row_items(nodes, env);
+        self.world.arena.effect_row(row)
     }
 
     /// Resolves a candidate's declared return type once generic arguments are
@@ -226,6 +291,44 @@ impl<'a> TypeChecker<'a> {
             extra_throws,
         } = completion;
         self.finalize_generics(candidate, &mut subst, span);
+        // A call whose effect row still mentions row variables (for example
+        // `this.fn()` inside a generic class method) is only legal when the
+        // enclosing callable declares those rows with `with E`.
+        let mut required_rows = Vec::new();
+        for var in &candidate.with_row_vars {
+            match subst.get(var).copied() {
+                Some(ty) => match self.world.arena.get(ty) {
+                    Type::EffectRow(row) => {
+                        required_rows.extend(row.row_vars.iter().copied());
+                    }
+                    Type::TypeParam { symbol, .. }
+                        if self
+                            .world
+                            .type_param_info(*symbol)
+                            .is_some_and(|info| info.is_effect_row) =>
+                    {
+                        required_rows.push(*symbol);
+                    }
+                    _ => {}
+                },
+                None => required_rows.push(*var),
+            }
+        }
+        required_rows.sort_unstable();
+        required_rows.dedup();
+        for var in required_rows {
+            if self.current_row_vars.contains(&var) {
+                continue;
+            }
+            let name = self.analysis.symbols.symbol(var).name.clone();
+            self.error(
+                "E4076",
+                format!(
+                    "call requires effect-row variable `{name}`, but the enclosing callable does not declare `with {name}`"
+                ),
+                span,
+            );
+        }
         let mut return_type = self.refine_return_type(candidate, &subst);
         if is_super_constructor {
             return_type = TypeId::VOID;
@@ -235,8 +338,28 @@ impl<'a> TypeChecker<'a> {
         }
         if let Some(expr) = expr {
             let declared = self.substitute_type(candidate.throws, &subst);
+            let declared = crate::ty::lower::realize_row_throws(
+                self.arena_mut(),
+                declared,
+                &candidate.with_row_vars,
+                &subst,
+            );
             let throws = self.arena_mut().union(&[declared, extra_throws]);
-            if throws != TypeId::NEVER {
+            // An `async` callable or one declaring an effect row over a
+            // `Promise` return folds the row's errors into the rejection type
+            // instead of the synchronous throws channel.
+            let folded = if candidate.defer_row_errors {
+                crate::ty::lower::fold_row_throws_into_promise(
+                    self.arena_mut(),
+                    return_type,
+                    throws,
+                )
+            } else {
+                None
+            };
+            if let Some(folded) = folded {
+                return_type = folded;
+            } else if throws != TypeId::NEVER {
                 self.result
                     .call_throws
                     .insert((self.module, expr.id), throws);
@@ -274,6 +397,9 @@ impl<'a> TypeChecker<'a> {
             }
             let value = match generic.default {
                 Some(default) => self.substitute_type(default, subst),
+                None if generic.is_effect_row => self
+                    .arena_mut()
+                    .effect_row(crate::ty::arena::EffectRow::EMPTY),
                 None => TypeId::UNKNOWN,
             };
             subst.insert(symbol, value);

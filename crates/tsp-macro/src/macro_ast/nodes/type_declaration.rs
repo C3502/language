@@ -49,10 +49,7 @@ impl TypeDeclarationData {
         let mut rendered = self.flags.render_prefix();
         rendered.push_str("type ");
         rendered.push_str(&self.identifier.render());
-        rendered.push_str(&render_type_parameters(
-            &self.type_parameters,
-            TypeParameterChild::render,
-        ));
+        rendered.push_str(&render_type_parameters(&self.type_parameters));
         if let Some(bound) = &self.bound {
             rendered.push_str(": ");
             rendered.push_str(&bound.render());

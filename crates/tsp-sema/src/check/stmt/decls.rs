@@ -39,6 +39,7 @@ impl<'a> TypeChecker<'a> {
                         class_context: None,
                         is_generator: false,
                         declared_span: Some(mac.span),
+                        with_effects: &[],
                     });
                     self.macro_body_depth -= 1;
                     if let Some(symbol) = symbol {
@@ -154,6 +155,7 @@ impl<'a> TypeChecker<'a> {
             class_context: None,
             is_generator: function.is_generator,
             declared_span: Some(function.span),
+            with_effects: &function.with_effects,
         });
         if let Some(symbol) = symbol {
             let callable = self.function_value_type(symbol);
@@ -189,6 +191,7 @@ impl<'a> TypeChecker<'a> {
             class_context: None,
             is_generator: function.is_generator,
             declared_span: Some(function.span),
+            with_effects: &function.with_effects,
         });
     }
 
@@ -236,6 +239,21 @@ impl<'a> TypeChecker<'a> {
         // and returns inside the body can compare against the declared upper
         // bounds.
         self.record_generic_bounds(spec.type_params, &env);
+        // Row variables declared by this callable's trailing `with` clause
+        // satisfy calls whose effect row still mentions them.
+        let mut row_vars = Vec::new();
+        if !spec.with_effects.is_empty() {
+            let mut throws = TypeId::NEVER;
+            let mut injects = Vec::new();
+            crate::ty::lower::TypeLowerer::new(self.analysis, self.world).merge_with_effects(
+                spec.with_effects,
+                &env,
+                &mut throws,
+                &mut injects,
+                &mut row_vars,
+            );
+        }
+        let saved_row_vars = std::mem::replace(&mut self.current_row_vars, row_vars);
 
         let this_type = spec.class_context.as_ref().map(|context| context.this_type);
         let bases: Vec<_> = spec
@@ -373,6 +391,7 @@ impl<'a> TypeChecker<'a> {
         self.finish_nested_narrowing(saved_narrowed, saved_mutations);
         self.restore_initialized(&saved_initialized);
         self.match_yields = saved_yields;
+        self.current_row_vars = saved_row_vars;
         if let Some(span) = spec.declared_span {
             self.world.body_returns.insert(span, final_return);
             self.in_progress_bodies.remove(&span);

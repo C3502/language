@@ -99,6 +99,7 @@ impl Resolver<'_> {
         type_params: &[TypeParameter],
         params: &[Parameter],
         return_type: Option<&TypeNode>,
+        with_effects: &[TypeNode],
         body: Option<&BlockStmt>,
     ) {
         let saved_loops = std::mem::take(&mut self.loop_stack);
@@ -112,6 +113,9 @@ impl Resolver<'_> {
         self.resolve_parameters(params, function_scope, type_scope);
         if let Some(return_type) = return_type {
             self.resolve_type(return_type, type_scope);
+        }
+        for effect in with_effects {
+            self.resolve_type(effect, type_scope);
         }
         if let Some(body) = body {
             self.resolve_block(body, function_scope);
@@ -138,6 +142,7 @@ impl Resolver<'_> {
             &function.type_params,
             &function.params,
             function.return_type.as_ref(),
+            &function.with_effects,
             function.body.as_ref(),
         );
     }
@@ -149,6 +154,7 @@ impl Resolver<'_> {
             &macro_declaration.type_params,
             &macro_declaration.params,
             macro_declaration.return_type.as_ref(),
+            &[],
             macro_declaration.body.as_ref(),
         );
     }
@@ -189,6 +195,7 @@ impl Resolver<'_> {
                 type_params,
                 params,
                 return_type,
+                with_effects,
                 body,
                 ..
             } => self.resolve_member_callable(
@@ -196,6 +203,7 @@ impl Resolver<'_> {
                 type_params,
                 params,
                 return_type.as_ref(),
+                with_effects,
                 body.as_ref(),
                 scope,
             ),
@@ -209,6 +217,7 @@ impl Resolver<'_> {
                 &[],
                 &[],
                 return_type.as_ref(),
+                &[],
                 body.as_ref(),
                 scope,
             ),
@@ -222,6 +231,7 @@ impl Resolver<'_> {
                 &[],
                 std::slice::from_ref(param),
                 None,
+                &[],
                 body.as_ref(),
                 scope,
             ),
@@ -236,6 +246,7 @@ impl Resolver<'_> {
                 type_params,
                 params,
                 None,
+                &[],
                 body.as_ref(),
                 scope,
             ),
@@ -245,17 +256,19 @@ impl Resolver<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_member_callable(
         &mut self,
         annotations: &[Annotation],
         type_params: &[TypeParameter],
         params: &[Parameter],
         return_type: Option<&TypeNode>,
+        with_effects: &[TypeNode],
         body: Option<&BlockStmt>,
         scope: ScopeId,
     ) {
         self.resolve_callable_annotations(annotations, scope, params);
-        self.resolve_callable(scope, type_params, params, return_type, body);
+        self.resolve_callable(scope, type_params, params, return_type, with_effects, body);
     }
 
     pub(crate) fn resolve_interface(&mut self, interface: &InterfaceDeclaration, scope: ScopeId) {
@@ -301,6 +314,7 @@ impl Resolver<'_> {
                 type_params,
                 params,
                 return_type,
+                with_effects,
                 body,
                 ..
             } => self.resolve_member_callable(
@@ -308,6 +322,7 @@ impl Resolver<'_> {
                 type_params,
                 params,
                 return_type.as_ref(),
+                with_effects,
                 body.as_ref(),
                 scope,
             ),
@@ -321,6 +336,7 @@ impl Resolver<'_> {
                 &[],
                 &[],
                 return_type.as_ref(),
+                &[],
                 body.as_ref(),
                 scope,
             ),
@@ -334,6 +350,7 @@ impl Resolver<'_> {
                 &[],
                 std::slice::from_ref(param),
                 None,
+                &[],
                 body.as_ref(),
                 scope,
             ),
@@ -342,9 +359,18 @@ impl Resolver<'_> {
                 type_params,
                 params,
                 return_type,
+                with_effects,
                 ..
-            }
-            | InterfaceMember::ConstructSignature {
+            } => self.resolve_member_callable(
+                annotations,
+                type_params,
+                params,
+                return_type.as_ref(),
+                with_effects,
+                None,
+                scope,
+            ),
+            InterfaceMember::ConstructSignature {
                 annotations,
                 type_params,
                 params,
@@ -355,6 +381,7 @@ impl Resolver<'_> {
                 type_params,
                 params,
                 return_type.as_ref(),
+                &[],
                 None,
                 scope,
             ),
@@ -374,6 +401,7 @@ impl Resolver<'_> {
                 &operation.type_params,
                 &operation.params,
                 Some(&operation.return_type),
+                &[],
                 None,
                 type_scope,
             );
@@ -385,7 +413,7 @@ impl Resolver<'_> {
         let type_scope = self.resolve_type_params(&enumeration.type_params, scope);
         if let EnumBody::Tagged(members) = &enumeration.body {
             for member in members {
-                self.resolve_callable(type_scope, &[], &member.params, None, None);
+                self.resolve_callable(type_scope, &[], &member.params, None, &[], None);
             }
         }
     }

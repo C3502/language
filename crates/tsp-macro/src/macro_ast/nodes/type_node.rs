@@ -116,6 +116,7 @@ pub(in crate::macro_ast) enum TypeNodeData {
     Reference {
         target: NameChild,
         type_arguments: Vec<TypeChild>,
+        effect_arguments: Vec<TypeChild>,
     },
     Union {
         types: Vec<TypeChild>,
@@ -177,9 +178,13 @@ impl TypeNodeData {
             Self::Reference {
                 target,
                 type_arguments,
+                effect_arguments,
             } => {
                 target.detach();
                 for argument in type_arguments {
+                    argument.detach();
+                }
+                for argument in effect_arguments {
                     argument.detach();
                 }
             }
@@ -238,19 +243,10 @@ impl TypeNodeData {
             Self::Reference {
                 target,
                 type_arguments,
+                effect_arguments,
             } => {
                 let mut rendered = target.render();
-                if !type_arguments.is_empty() {
-                    rendered.push('<');
-                    rendered.push_str(
-                        &type_arguments
-                            .iter()
-                            .map(TypeChild::render)
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    );
-                    rendered.push('>');
-                }
+                rendered.push_str(&render_type_argument_list(type_arguments, effect_arguments));
                 rendered
             }
             Self::Union { types } => render_joined(types, " | ", PREC_INTERSECTION),
@@ -501,6 +497,55 @@ pub(in crate::macro_ast) fn type_match_arm_list(
             "expected TypeMatchArm[] or undefined",
         )),
     }
+}
+
+/// Renders a `<...>` type-argument list with an optional trailing `with`
+/// effect row. Data type arguments precede `with`; effect-row items follow.
+pub(in crate::macro_ast) fn render_type_argument_list(
+    type_arguments: &[TypeChild],
+    effect_arguments: &[TypeChild],
+) -> String {
+    if type_arguments.is_empty() && effect_arguments.is_empty() {
+        return String::new();
+    }
+    let mut rendered = String::from("<");
+    rendered.push_str(
+        &type_arguments
+            .iter()
+            .map(TypeChild::render)
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    if !effect_arguments.is_empty() {
+        if !type_arguments.is_empty() {
+            rendered.push(' ');
+        }
+        rendered.push_str("with ");
+        rendered.push_str(
+            &effect_arguments
+                .iter()
+                .map(TypeChild::render)
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    rendered.push('>');
+    rendered
+}
+
+/// Renders a trailing `with E1, E2` escaping-effect clause.
+pub(in crate::macro_ast) fn render_with_effects(effects: &[TypeChild]) -> String {
+    if effects.is_empty() {
+        return String::new();
+    }
+    format!(
+        " with {}",
+        effects
+            .iter()
+            .map(TypeChild::render)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 pub(in crate::macro_ast) fn children_value(

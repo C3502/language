@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::super::core::AstHandle;
+use super::super::core::{AstHandle, NodeState};
 use super::super::{AstError, AstNode, AstNodeKind, NodeOperations, RuntimeValue};
 use super::effect_catch_pattern::EffectCatchChild;
 use super::identifier::IdentifierChild;
@@ -323,6 +323,14 @@ impl TypeParameterChild {
 
     pub(in crate::macro_ast) fn render(&self) -> String {
         self.0.borrow().render()
+    }
+
+    /// Whether this parameter introduces an escaping effect row (`<T with E>`).
+    pub(in crate::macro_ast) fn is_effect_row(&self) -> bool {
+        match &self.0.borrow().state {
+            NodeState::TypeParameter(data) => data.is_effect_row,
+            _ => false,
+        }
     }
 
     pub(in crate::macro_ast) fn detach(&mut self) {

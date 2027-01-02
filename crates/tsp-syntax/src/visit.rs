@@ -382,6 +382,9 @@ pub fn walk_declaration<'a, V: Visitor<'a>>(v: &mut V, node: &'a Declaration) {
             if let Some(ty) = &item.return_type {
                 v.visit_type_node(ty);
             }
+            for ty in &item.with_effects {
+                v.visit_type_node(ty);
+            }
             if let Some(body) = &item.body {
                 v.visit_block(body);
             }
@@ -458,6 +461,7 @@ pub fn walk_class_member<'a, V: Visitor<'a>>(v: &mut V, node: &'a ClassMember) {
             type_params,
             params,
             return_type,
+            with_effects,
             body,
             ..
         } => {
@@ -472,6 +476,9 @@ pub fn walk_class_member<'a, V: Visitor<'a>>(v: &mut V, node: &'a ClassMember) {
                 v.visit_param(param);
             }
             if let Some(ty) = return_type {
+                v.visit_type_node(ty);
+            }
+            for ty in with_effects {
                 v.visit_type_node(ty);
             }
             if let Some(body) = body {
@@ -556,6 +563,7 @@ pub fn walk_interface_member<'a, V: Visitor<'a>>(v: &mut V, node: &'a InterfaceM
             type_params,
             params,
             return_type,
+            with_effects,
             body,
             ..
         } => {
@@ -570,6 +578,9 @@ pub fn walk_interface_member<'a, V: Visitor<'a>>(v: &mut V, node: &'a InterfaceM
                 v.visit_param(param);
             }
             if let Some(ty) = return_type {
+                v.visit_type_node(ty);
+            }
+            for ty in with_effects {
                 v.visit_type_node(ty);
             }
             if let Some(body) = body {
@@ -615,9 +626,26 @@ pub fn walk_interface_member<'a, V: Visitor<'a>>(v: &mut V, node: &'a InterfaceM
             type_params,
             params,
             return_type,
+            with_effects,
             ..
+        } => {
+            for d in annotations {
+                v.visit_decorator(d);
+            }
+            for p in type_params {
+                walk_type_parameter(v, p);
+            }
+            for param in params {
+                v.visit_param(param);
+            }
+            if let Some(ty) = return_type {
+                v.visit_type_node(ty);
+            }
+            for ty in with_effects {
+                v.visit_type_node(ty);
+            }
         }
-        | InterfaceMember::ConstructSignature {
+        InterfaceMember::ConstructSignature {
             annotations,
             type_params,
             params,
@@ -726,12 +754,16 @@ pub fn walk_expr<'a, V: Visitor<'a>>(v: &mut V, node: &'a Expr) {
         ExprKind::Call {
             callee,
             type_args,
+            effect_args,
             args,
             trailing_closure,
             ..
         } => {
             v.visit_expr(callee);
             for ty in type_args {
+                v.visit_type_node(ty);
+            }
+            for ty in effect_args {
                 v.visit_type_node(ty);
             }
             for arg in args {
@@ -757,6 +789,9 @@ pub fn walk_expr<'a, V: Visitor<'a>>(v: &mut V, node: &'a Expr) {
                 }
             }
             if let Some(ty) = &item.return_type {
+                v.visit_type_node(ty);
+            }
+            for ty in &item.with_effects {
                 v.visit_type_node(ty);
             }
             match &item.body {
@@ -901,6 +936,9 @@ pub fn walk_type_node<'a, V: Visitor<'a>>(v: &mut V, node: &'a TypeNode) {
 fn walk_type_reference<'a, V: Visitor<'a>>(v: &mut V, node: &'a TypeReference) {
     walk_qualified_name(v, &node.name);
     for ty in &node.type_args {
+        v.visit_type_node(ty);
+    }
+    for ty in &node.effect_args {
         v.visit_type_node(ty);
     }
 }

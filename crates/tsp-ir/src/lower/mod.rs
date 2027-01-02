@@ -418,7 +418,8 @@ impl<'a> Lowerer<'a> {
                         calls_effectful = true;
                         break;
                     }
-                    crate::ir::CoreExprKind::CallMethod { method, args, .. } => {
+                    crate::ir::CoreExprKind::CallMethod { method, args, .. }
+                    | crate::ir::CoreExprKind::CallMethodCap { method, args, .. } => {
                         if crate::lower::hof::is_eager_hof(method)
                             && args.first().is_some_and(|arg| {
                                 self.effectful_callback_arg(arg, &effectful_locals)

@@ -97,7 +97,7 @@ impl Parser<'_> {
             }
             let type_params = self.parse_type_parameters();
             let params = self.parse_parameter_list();
-            let return_type = self.parse_optional_return_type();
+            let (return_type, with_effects) = self.parse_optional_return_type_and_effects();
             let end = self.prev_end();
             self.expect_eos();
             return InterfaceMember::CallSignature {
@@ -105,6 +105,7 @@ impl Parser<'_> {
                 type_params,
                 params,
                 return_type,
+                with_effects,
                 span: Span::new(self.source, start, end),
             };
         }
@@ -209,7 +210,7 @@ impl Parser<'_> {
             }
             let type_params = self.parse_type_parameters();
             let params = self.parse_parameter_list();
-            let return_type = self.parse_optional_return_type();
+            let (return_type, with_effects) = self.parse_optional_return_type_and_effects();
             let body = self.parse_optional_block_or_eos();
             let is_default = if self.in_declaration_file {
                 is_default
@@ -225,6 +226,7 @@ impl Parser<'_> {
                 type_params,
                 params,
                 return_type,
+                with_effects,
                 body,
                 span: Span::new(self.source, start, end),
             };

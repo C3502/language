@@ -65,6 +65,7 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
             | "getDefault" | "setDefault" | "getSourcePosition" | "clone" | "toString" => {
                 Some(Method)
             }
+            "isEffectRow" => Some(Writable),
             _ => None,
         },
         AstNodeKind::Statement => match member {
@@ -130,7 +131,7 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
             "getIdentifier" | "setIdentifier" | "getReturnType" | "setReturnType" | "getBody"
             | "setBody" | "getSourcePosition" | "clone" | "toString" => Some(Method),
             "isAsync" | "isGenerator" | "isExported" | "isDefaultExport" => Some(Writable),
-            "typeParameters" | "parameters" | "annotations" => Some(Readonly),
+            "typeParameters" | "parameters" | "withEffects" | "annotations" => Some(Readonly),
             _ => None,
         },
         AstNodeKind::NamespaceDeclaration => match member {
@@ -214,7 +215,7 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
             "getIdentifier" | "setIdentifier" | "getReturnType" | "setReturnType" | "getBody"
             | "setBody" | "getAccessModifier" | "setAccessModifier" | "getSourcePosition"
             | "clone" | "toString" => Some(Method),
-            "typeParameters" | "parameters" | "annotations" => Some(Readonly),
+            "typeParameters" | "parameters" | "withEffects" | "annotations" => Some(Readonly),
             "isStatic" | "isAbstract" | "isOverride" | "isAsync" | "isGenerator" => Some(Writable),
             _ => None,
         },
@@ -258,7 +259,7 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
         AstNodeKind::InterfaceMethodDeclaration => match member {
             "getIdentifier" | "setIdentifier" | "getReturnType" | "setReturnType" | "getBody"
             | "setBody" | "getSourcePosition" | "clone" | "toString" => Some(Method),
-            "typeParameters" | "parameters" | "annotations" => Some(Readonly),
+            "typeParameters" | "parameters" | "withEffects" | "annotations" => Some(Readonly),
             "isOptional" | "isAsync" | "isGenerator" => Some(Writable),
             _ => None,
         },
@@ -275,7 +276,7 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
             _ => None,
         },
         AstNodeKind::InterfaceCallSignature => match member {
-            "typeParameters" | "parameters" | "annotations" => Some(Readonly),
+            "typeParameters" | "parameters" | "withEffects" | "annotations" => Some(Readonly),
             "getReturnType" | "setReturnType" | "getSourcePosition" | "clone" | "toString" => {
                 Some(Method)
             }
@@ -508,12 +509,12 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
         AstNodeKind::CallExpression => match member {
             "isOptional" | "isNew" | "isTrailingClosure" => Some(Writable),
             "getCallee" | "setCallee" | "getSourcePosition" | "clone" | "toString" => Some(Method),
-            "typeArguments" | "arguments" => Some(Readonly),
+            "typeArguments" | "effectArguments" | "arguments" => Some(Readonly),
             _ => None,
         },
         AstNodeKind::ArrowFunctionExpression => match member {
             "isAsync" => Some(Writable),
-            "typeParameters" | "parameters" => Some(Readonly),
+            "typeParameters" | "parameters" | "withEffects" => Some(Readonly),
             "getReturnType" | "setReturnType" | "getBody" | "setBody" | "getSourcePosition"
             | "clone" | "toString" => Some(Method),
             _ => None,
@@ -568,7 +569,7 @@ pub(super) fn member_kind(kind: AstNodeKind, member: &str) -> Option<Member> {
         },
         AstNodeKind::TypeReference => match member {
             "getTarget" | "setTarget" | "getSourcePosition" | "clone" | "toString" => Some(Method),
-            "typeArguments" => Some(Readonly),
+            "typeArguments" | "effectArguments" => Some(Readonly),
             _ => None,
         },
         AstNodeKind::UnionType => match member {

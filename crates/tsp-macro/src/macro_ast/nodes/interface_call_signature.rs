@@ -10,13 +10,14 @@ use super::interface_member::{render_signature_tail, InterfaceMemberData};
 use super::keyword_type::KeywordTypeValue;
 use super::parameter::{parameter_list, parameter_list_value, ParameterChild};
 use super::statement::{type_parameter_list, type_parameter_list_value, TypeParameterChild};
-use super::type_node::{optional_type, TypeChild, TypeNodeData};
+use super::type_node::{children_value, optional_type, TypeChild, TypeNodeData};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct InterfaceCallSignatureData {
     pub(in crate::macro_ast) type_parameters: Vec<TypeParameterChild>,
     pub(in crate::macro_ast) parameters: Vec<ParameterChild>,
     pub(in crate::macro_ast) return_type: Option<TypeChild>,
+    pub(in crate::macro_ast) with_effects: Vec<TypeChild>,
     pub(in crate::macro_ast) annotations: Vec<AnnotationChild>,
 }
 
@@ -31,6 +32,7 @@ impl InterfaceCallSignatureData {
             &self.type_parameters,
             &self.parameters,
             &self.return_type,
+            &self.with_effects,
         ));
         rendered
     }
@@ -44,6 +46,9 @@ impl InterfaceCallSignatureData {
         }
         if let Some(return_type) = &mut self.return_type {
             return_type.detach();
+        }
+        for effect in &mut self.with_effects {
+            effect.detach();
         }
         for annotation in &mut self.annotations {
             annotation.detach();
@@ -71,6 +76,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
                 type_parameters,
                 parameters,
                 return_type,
+                with_effects: Vec::new(),
                 annotations: Vec::new(),
             },
         )),
@@ -84,6 +90,9 @@ fn read(node: &AstNode, member: &str) -> ValueResult {
     match member {
         "typeParameters" => Ok(type_parameter_list_value(&data.type_parameters)),
         "parameters" => Ok(parameter_list_value(&data.parameters)),
+        "withEffects" => Ok(children_value(
+            data.with_effects.iter().map(TypeChild::handle),
+        )),
         "annotations" => Ok(annotation_list_value(&data.annotations)),
         _ => Err(node.unsupported(member)),
     }

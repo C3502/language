@@ -14,7 +14,9 @@ use super::statement::{
     optional_block, optional_identifier, type_parameter_list, type_parameter_list_value,
     BlockChild, TypeParameterChild,
 };
-use super::type_node::{optional_type, required_bool, TypeChild};
+use super::type_node::{
+    children_value, optional_type, render_with_effects, required_bool, TypeChild,
+};
 use tsp_diagnostics::SourceFile;
 use tsp_sema::ModuleId;
 use tsp_syntax::ast as syntax;
@@ -25,6 +27,7 @@ pub(in crate::macro_ast) struct FunctionDeclarationData {
     type_parameters: Vec<TypeParameterChild>,
     parameters: Vec<ParameterChild>,
     return_type: Option<TypeChild>,
+    with_effects: Vec<TypeChild>,
     body: Option<BlockChild>,
     annotations: Vec<AnnotationChild>,
     is_async: bool,
@@ -56,6 +59,7 @@ impl FunctionDeclarationData {
                 .return_type
                 .as_ref()
                 .map(|ty| source_bridge::type_node(ty, source, module)),
+            with_effects: source_bridge::type_nodes(&syntax.with_effects, source, module),
             body: syntax
                 .body
                 .as_ref()
@@ -84,6 +88,7 @@ impl FunctionDeclarationData {
             type_parameters: Vec::new(),
             parameters: Vec::new(),
             return_type: None,
+            with_effects: Vec::new(),
             body: None,
             annotations: Vec::new(),
             is_async: false,
@@ -138,10 +143,7 @@ impl FunctionDeclarationData {
             rendered.push(' ');
             rendered.push_str(&identifier.render());
         }
-        rendered.push_str(&render_type_parameters(
-            &self.type_parameters,
-            TypeParameterChild::render,
-        ));
+        rendered.push_str(&render_type_parameters(&self.type_parameters));
         rendered.push('(');
         rendered.push_str(
             &self
@@ -156,6 +158,7 @@ impl FunctionDeclarationData {
             rendered.push_str(": ");
             rendered.push_str(&return_type.render());
         }
+        rendered.push_str(&render_with_effects(&self.with_effects));
         if let Some(body) = &self.body {
             rendered.push(' ');
             rendered.push_str(&body.render());
@@ -175,10 +178,7 @@ impl FunctionDeclarationData {
         if self.is_generator {
             rendered.push('*');
         }
-        rendered.push_str(&render_type_parameters(
-            &self.type_parameters,
-            TypeParameterChild::render,
-        ));
+        rendered.push_str(&render_type_parameters(&self.type_parameters));
         rendered.push('(');
         rendered.push_str(
             &self
@@ -193,6 +193,7 @@ impl FunctionDeclarationData {
             rendered.push_str(": ");
             rendered.push_str(&return_type.render());
         }
+        rendered.push_str(&render_with_effects(&self.with_effects));
         if let Some(body) = &self.body {
             rendered.push(' ');
             rendered.push_str(&body.render());
@@ -223,6 +224,9 @@ impl FunctionDeclarationData {
         }
         if let Some(return_type) = &mut self.return_type {
             return_type.detach();
+        }
+        for effect in &mut self.with_effects {
+            effect.detach();
         }
         if let Some(body) = &mut self.body {
             body.detach();
@@ -259,6 +263,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             type_parameters,
             parameters,
             return_type: None,
+            with_effects: Vec::new(),
             body,
             annotations: Vec::new(),
             is_async: false,
@@ -282,6 +287,9 @@ fn read(node: &AstNode, member: &str) -> ValueResult {
         "isGenerator" => Ok(RuntimeValue::Bool(data.is_generator)),
         "typeParameters" => Ok(type_parameter_list_value(&data.type_parameters)),
         "parameters" => Ok(parameter_list_value(&data.parameters)),
+        "withEffects" => Ok(children_value(
+            data.with_effects.iter().map(TypeChild::handle),
+        )),
         "annotations" => Ok(annotation_list_value(&data.annotations)),
         _ => Err(node.unsupported(member)),
     }

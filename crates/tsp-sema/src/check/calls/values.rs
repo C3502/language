@@ -65,6 +65,7 @@ impl TypeChecker<'_> {
                     injects: Vec::new(),
                     throws_params: Vec::new(),
                     inject_params: Vec::new(),
+                    with_row_vars: Vec::new(),
                 })),
             );
         }

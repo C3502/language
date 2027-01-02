@@ -68,10 +68,7 @@ impl EffectDeclarationData {
         rendered.push_str(&self.flags.render_prefix());
         rendered.push_str("effect ");
         rendered.push_str(&self.identifier.render());
-        rendered.push_str(&render_type_parameters(
-            &self.type_parameters,
-            TypeParameterChild::render,
-        ));
+        rendered.push_str(&render_type_parameters(&self.type_parameters));
         if !self.extends.is_empty() {
             rendered.push_str(" extends ");
             rendered.push_str(

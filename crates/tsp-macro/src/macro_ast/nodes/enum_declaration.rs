@@ -98,10 +98,7 @@ impl EnumDeclarationData {
         rendered.push_str(&self.flags.render_prefix());
         rendered.push_str("enum ");
         rendered.push_str(&self.identifier.render());
-        rendered.push_str(&render_type_parameters(
-            &self.type_parameters,
-            TypeParameterChild::render,
-        ));
+        rendered.push_str(&render_type_parameters(&self.type_parameters));
         rendered.push(' ');
         rendered.push_str(&render_braced(&self.members, EnumMemberChild::render, ", "));
         rendered

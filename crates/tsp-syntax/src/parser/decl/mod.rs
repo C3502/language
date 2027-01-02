@@ -275,6 +275,31 @@ impl Parser<'_> {
         }
     }
 
+    /// Parses `: ReturnType` followed by an optional same-line escaping effect
+    /// row (`with TypeNode (, TypeNode)*`).
+    pub(super) fn parse_optional_return_type_and_effects(
+        &mut self,
+    ) -> (Option<crate::ast::TypeNode>, Vec<crate::ast::TypeNode>) {
+        let Some(return_type) = self.parse_optional_return_type() else {
+            return (None, Vec::new());
+        };
+        let mut with_effects = Vec::new();
+        if self.at_contextual_with() && self.has_no_line_terminator() {
+            self.bump();
+            with_effects.push(self.parse_type());
+            while self.at(TokenKind::Comma) {
+                if self.peek_token(1).preceded_by_newline
+                    || !crate::parser::ty::starts_type(self.peek_kind(1))
+                {
+                    break;
+                }
+                self.bump();
+                with_effects.push(self.parse_type());
+            }
+        }
+        (Some(return_type), with_effects)
+    }
+
     pub(super) fn parse_optional_block_or_eos(&mut self) -> Option<crate::ast::BlockStmt> {
         if self.at(TokenKind::LeftBrace) {
             Some(self.parse_block_statement())

@@ -16,11 +16,23 @@ pub fn type_parameter_display(name: &str, params: &[TypeParameter]) -> String {
     if params.is_empty() {
         return name.to_string();
     }
-    let names: Vec<&str> = params
+    let data: Vec<&str> = params
         .iter()
+        .filter(|param| !param.is_effect_row)
         .map(|param| param.name.name.as_str())
         .collect();
-    format!("{name}<{}>", names.join(", "))
+    let rows: Vec<&str> = params
+        .iter()
+        .filter(|param| param.is_effect_row)
+        .map(|param| param.name.name.as_str())
+        .collect();
+    if rows.is_empty() {
+        return format!("{name}<{}>", data.join(", "));
+    }
+    if data.is_empty() {
+        return format!("{name}<with {}>", rows.join(", "));
+    }
+    format!("{name}<{} with {}>", data.join(", "), rows.join(", "))
 }
 
 /// Collects every identifier bound by a binding pattern in source order.

@@ -124,6 +124,7 @@ fn nominal_symbol(model: &SemanticModel, ty: TypeId, depth: u32) -> Option<Symbo
         | Type::This
         | Type::Literal(_)
         | Type::Tuple { .. }
-        | Type::OverloadSet(_) => None,
+        | Type::OverloadSet(_)
+        | Type::EffectRow(_) => None,
     }
 }

@@ -207,6 +207,7 @@ pub(super) fn class_member_node(
             type_params,
             params,
             return_type,
+            with_effects,
             body,
             span,
         } => node_with_state(
@@ -220,6 +221,7 @@ pub(super) fn class_member_node(
                     return_type: return_type
                         .as_ref()
                         .map(|ty| type_child(type_syntax_node(ty, source, module))),
+                    with_effects: type_nodes(with_effects, source, module),
                     body: body
                         .as_ref()
                         .map(|body| block_child(block_node(body, source, module))),
@@ -406,6 +408,7 @@ pub(super) fn interface_member_node(
             type_params,
             params,
             return_type,
+            with_effects,
             body,
             span,
         } => node_with_state(
@@ -418,6 +421,7 @@ pub(super) fn interface_member_node(
                     return_type: return_type
                         .as_ref()
                         .map(|ty| type_child(type_syntax_node(ty, source, module))),
+                    with_effects: type_nodes(with_effects, source, module),
                     body: body
                         .as_ref()
                         .map(|body| block_child(block_node(body, source, module))),
@@ -487,6 +491,7 @@ pub(super) fn interface_member_node(
             type_params,
             params,
             return_type,
+            with_effects,
             span,
         } => node_with_state(
             AstNodeKind::InterfaceCallSignature,
@@ -497,6 +502,7 @@ pub(super) fn interface_member_node(
                     return_type: return_type
                         .as_ref()
                         .map(|ty| type_child(type_syntax_node(ty, source, module))),
+                    with_effects: type_nodes(with_effects, source, module),
                     annotations: self::annotations(annotations, visible_from, source, module),
                 },
             )),

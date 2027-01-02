@@ -40,6 +40,8 @@ struct BodySpec<'a> {
     class_context: Option<ClassContext>,
     is_generator: bool,
     declared_span: Option<Span>,
+    /// Trailing `with E` clause of the declaration whose body is checked.
+    with_effects: &'a [TypeNode],
 }
 
 impl<'a> TypeChecker<'a> {

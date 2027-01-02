@@ -99,6 +99,7 @@ struct GenericSpec {
     symbol: Option<SymbolId>,
     constraint: Option<TypeId>,
     default: Option<TypeId>,
+    is_effect_row: bool,
 }
 
 /// Declaration context used to re-lower a method return type once the method
@@ -129,6 +130,14 @@ struct Candidate {
     owner_subst: HashMap<SymbolId, TypeId>,
     throws_params: Vec<usize>,
     inject_params: Vec<usize>,
+    /// Unresolved effect-row variables of the declared callable. They are
+    /// realized into `throws` after the call's generic substitution so a row
+    /// like `<T with E>` contributes the errors bound to `E`.
+    with_row_vars: Vec<SymbolId>,
+    /// Whether errors realized from the callable's effect-row clause (or its
+    /// `async` modifier) become rejections of a returned `Promise` rather
+    /// than synchronous throws at the call site.
+    defer_row_errors: bool,
     return_template: Option<ReturnTemplate>,
     is_constructor: bool,
     is_async: bool,
@@ -147,6 +156,9 @@ enum ParamRef {
 #[derive(Clone, Debug)]
 struct ArgInfo {
     ty: TypeId,
+    /// Source expression span, used to attach an inline closure's eagerly
+    /// scanned effect row during generic argument inference.
+    closure_span: Option<tsp_diagnostics::Span>,
     is_spread: bool,
     /// Exact element count when a spread comes from an array literal whose
     /// length is statically knowable. Variable-length spreads remain `None`.
@@ -218,6 +230,7 @@ struct MethodDecl {
     type_params: Vec<TypeParameter>,
     params: Vec<Parameter>,
     return_type: Option<TypeNode>,
+    with_effects: Vec<TypeNode>,
 }
 
 /// One call expression as seen by call resolution.
@@ -227,6 +240,7 @@ pub(crate) struct CallSite<'a> {
     pub(crate) is_new: bool,
     pub(crate) is_optional: bool,
     pub(crate) type_args: &'a [TypeNode],
+    pub(crate) effect_args: &'a [TypeNode],
     pub(crate) args: &'a [Argument],
     pub(crate) trailing_closure: Option<&'a BlockStmt>,
     pub(crate) expected: Option<TypeId>,
@@ -390,6 +404,7 @@ impl<'a> TypeChecker<'a> {
             0,
             ArgInfo {
                 ty: target_type,
+                closure_span: None,
                 is_spread: false,
                 spread_arity: None,
                 is_trailing: false,
@@ -437,6 +452,7 @@ impl<'a> TypeChecker<'a> {
             is_new,
             is_optional,
             type_args,
+            effect_args,
             args,
             trailing_closure,
             expected,
@@ -484,7 +500,9 @@ impl<'a> TypeChecker<'a> {
             return TypeId::ERROR;
         }
 
-        let explicit = self.lower_type_arguments(type_args);
+        let full_explicit =
+            self.lower_call_type_arguments(type_args, effect_args, &candidates, expr.span);
+        let explicit = full_explicit;
         let single = (candidates.len() == 1 && candidates[0].len() == 1).then(|| &candidates[0][0]);
         let (infos, prepared) = self.prepare_arguments(args, trailing_closure, single, 0);
         let mut selected = Vec::new();
@@ -658,8 +676,9 @@ impl<'a> TypeChecker<'a> {
             };
             let closure_ty = self.check_closure_value(block, expected_closure);
             actual_callables.push((param_index, closure_ty));
+            let closure_for_unify = self.attach_closure_row(closure_ty, block.span);
             let mut trial = subst.clone();
-            if self.unify_inner(raw, closure_ty, &generic_symbols, &mut trial, 0) {
+            if self.unify_inner(raw, closure_for_unify, &generic_symbols, &mut trial, 0) {
                 subst = trial;
             } else if self.contains_generic(raw, &generic_symbols) {
                 let expected_ty = self.substitute_type(raw, &subst);
@@ -744,8 +763,9 @@ impl<'a> TypeChecker<'a> {
                 actual_callables.push((param_index, checked_ty));
             }
             if let Some(raw) = raw {
+                let unified_ty = self.attach_closure_row(checked_ty, arg.expr.span);
                 let mut trial = subst.clone();
-                if self.unify_inner(raw, checked_ty, &generic_symbols, &mut trial, 0) {
+                if self.unify_inner(raw, unified_ty, &generic_symbols, &mut trial, 0) {
                     subst = trial;
                 } else if self.contains_generic(raw, &generic_symbols) {
                     let expected_ty = self.substitute_type(raw, &subst);

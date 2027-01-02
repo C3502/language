@@ -248,11 +248,14 @@ impl Lowerer<'_> {
                     };
                     let func = self.alloc_function(member_name.name.clone(), mangled, *span);
                     let method_symbol = self.symbol_at_span(module, member_name.span);
+                    let carries_effect_row =
+                        self.member_carries_effect_row(symbol, &member_name.name);
                     {
                         let core = &mut self.program.functions[func.0 as usize];
                         core.symbol = method_symbol;
                         core.is_async = *is_async;
                         core.is_generator = *is_generator;
+                        core.effectful = carries_effect_row;
                     }
                     if let Some(method_symbol) = method_symbol {
                         self.set_symbol_capabilities(func, method_symbol, None);
@@ -444,6 +447,8 @@ impl Lowerer<'_> {
                     let func = self.alloc_function(name.name.clone(), mangled, *span);
                     self.program.functions[func.0 as usize].symbol =
                         self.symbol_at_span(module, name.span);
+                    self.program.functions[func.0 as usize].effectful =
+                        self.member_carries_effect_row(symbol, &name.name);
                     self.default_methods
                         .insert((symbol, name.name.clone(), ordinal), func);
                     self.method_funcs.insert(

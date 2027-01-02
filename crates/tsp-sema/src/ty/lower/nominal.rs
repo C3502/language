@@ -6,7 +6,7 @@ use tsp_diagnostics::Span;
 use tsp_syntax::ast::{TypeKind, TypeNode, TypeParameter, TypeReference};
 
 use super::{DeclRef, InferInfo, TypeEnv, TypeLowerer};
-use crate::ty::arena::{Type, TypeId};
+use crate::ty::arena::{CapabilityKey, EffectRow, Type, TypeId};
 use crate::ty::PendingBound;
 use crate::{ScopeId, SymbolId, SymbolKind};
 
@@ -60,6 +60,20 @@ impl<'a> TypeLowerer<'a> {
         match self.analysis.symbols.symbol(symbol).kind {
             SymbolKind::TypeParameter if args.is_empty() => {
                 let name = self.analysis.symbols.symbol(symbol).name.clone();
+                if !self.allow_effect_row_param
+                    && self
+                        .world
+                        .type_param_info(symbol)
+                        .is_some_and(|info| info.is_effect_row)
+                {
+                    return self.fail(
+                        "E4042",
+                        format!(
+                            "effect-row parameter `{display}` cannot be used as an ordinary data type"
+                        ),
+                        reference.span,
+                    );
+                }
                 self.world.arena.intern(Type::TypeParam { symbol, name })
             }
             SymbolKind::TypeParameter => self.fail(
@@ -68,10 +82,12 @@ impl<'a> TypeLowerer<'a> {
                 reference.span,
             ),
             SymbolKind::Class | SymbolKind::Interface | SymbolKind::Effect | SymbolKind::Enum => {
-                self.nominal_with_args(symbol, &args, reference.span)
+                self.nominal_with_args(symbol, &args, &reference.effect_args, env, reference.span)
             }
             SymbolKind::EnumMember => match self.enum_of_member(symbol) {
-                Some(s) => self.nominal_with_args(s, &args, reference.span),
+                Some(s) => {
+                    self.nominal_with_args(s, &args, &reference.effect_args, env, reference.span)
+                }
                 None => self.fail(
                     "E2103",
                     format!("cannot resolve enum member `{display}`"),
@@ -120,7 +136,14 @@ impl<'a> TypeLowerer<'a> {
         }
         Some(symbol)
     }
-    fn nominal_with_args(&mut self, symbol: SymbolId, args: &[TypeId], span: Span) -> TypeId {
+    fn nominal_with_args(
+        &mut self,
+        symbol: SymbolId,
+        args: &[TypeId],
+        effect_nodes: &[TypeNode],
+        env: &TypeEnv,
+        span: Span,
+    ) -> TypeId {
         let needs_fill = self
             .world
             .registry
@@ -137,25 +160,45 @@ impl<'a> TypeLowerer<'a> {
             .map(<[_]>::to_vec)
             .unwrap_or_default();
         let name = self.analysis.symbols.symbol(symbol).name.clone();
-        if args.len() > params.len() {
+        let data_params: Vec<_> = params
+            .iter()
+            .filter(|param| !param.is_effect_row)
+            .cloned()
+            .collect();
+        let effect_params: Vec<_> = params
+            .iter()
+            .filter(|param| param.is_effect_row)
+            .cloned()
+            .collect();
+        if args.len() > data_params.len() {
             return self.fail(
                 "E2102",
                 format!(
                     "type `{name}` expects at most {} type argument(s), found {}",
-                    params.len(),
+                    data_params.len(),
                     args.len()
                 ),
                 span,
             );
         }
-        let mut resolved = args.to_vec();
-        while resolved.len() < params.len() {
-            let param = &params[resolved.len()];
+        if effect_nodes.is_empty() && effect_params.is_empty() {
+            // Ordinary nominal type.
+        }
+        if effect_params.is_empty() && !effect_nodes.is_empty() {
+            return self.fail(
+                "E2102",
+                format!("type `{name}` does not accept `with` effect-row arguments"),
+                span,
+            );
+        }
+        let mut data_resolved = args.to_vec();
+        while data_resolved.len() < data_params.len() {
+            let param = &data_params[data_resolved.len()];
             if let Some(default) = param.default {
-                let subst = self.nominal_subst(symbol, &resolved);
-                resolved.push(substitute(&mut self.world.arena, default, &subst));
+                let subst = self.nominal_subst(symbol, &data_resolved);
+                data_resolved.push(substitute(&mut self.world.arena, default, &subst));
             } else if param.has_default {
-                resolved.push(TypeId::UNKNOWN);
+                data_resolved.push(TypeId::UNKNOWN);
             } else {
                 return self.fail(
                     "E2102",
@@ -164,7 +207,150 @@ impl<'a> TypeLowerer<'a> {
                 );
             }
         }
+        let mut effect_resolved = Vec::with_capacity(effect_params.len());
+        if effect_params.len() == 1 {
+            let row = if effect_nodes.is_empty() {
+                EffectRow::EMPTY
+            } else {
+                self.lower_effect_row_items(effect_nodes, env)
+            };
+            effect_resolved.push(self.world.arena.effect_row(row));
+        } else if effect_params.len() > 1 {
+            if effect_nodes.len() > effect_params.len() {
+                return self.fail(
+                    "E2102",
+                    format!(
+                        "type `{name}` expects at most {} effect-row argument(s), found {}",
+                        effect_params.len(),
+                        effect_nodes.len()
+                    ),
+                    span,
+                );
+            }
+            for index in 0..effect_params.len() {
+                let row = match effect_nodes.get(index) {
+                    Some(node) => self.lower_effect_row_items(std::slice::from_ref(node), env),
+                    None => EffectRow::EMPTY,
+                };
+                effect_resolved.push(self.world.arena.effect_row(row));
+            }
+        }
+        let mut resolved = data_resolved;
+        resolved.extend(effect_resolved);
         self.world.arena.nominal(symbol, resolved)
+    }
+
+    /// Classifies every item of one `with` effect row and merges them.
+    pub(crate) fn lower_effect_row_items(
+        &mut self,
+        items: &[TypeNode],
+        env: &TypeEnv,
+    ) -> EffectRow {
+        let mut row = EffectRow::EMPTY;
+        for item in items {
+            let part = self.classify_effect_item(item, env);
+            self.world.arena.merge_effect_row(&mut row, &part);
+        }
+        row
+    }
+
+    /// Classifies one item in a `with` effect row into a row variable, a
+    /// thrown error type, or a capability/effect key.
+    fn classify_effect_item(&mut self, item: &TypeNode, env: &TypeEnv) -> EffectRow {
+        let saved = self.allow_effect_row_param;
+        self.allow_effect_row_param = true;
+        let ty = self.lower(item, env);
+        self.allow_effect_row_param = saved;
+        if ty == TypeId::ERROR || ty == TypeId::UNKNOWN {
+            return EffectRow::EMPTY;
+        }
+        if let Type::EffectRow(row) = self.world.arena.get(ty).clone() {
+            return row;
+        }
+        if let Type::TypeParam { symbol, .. } = self.world.arena.get(ty).clone() {
+            if self
+                .world
+                .type_param_info(symbol)
+                .is_some_and(|info| info.is_effect_row)
+            {
+                return EffectRow {
+                    throws: TypeId::NEVER,
+                    injects: Vec::new(),
+                    row_vars: vec![symbol],
+                };
+            }
+        }
+        if let Some(error_symbol) = self.world.well_known().error {
+            let error_ty = self.world.arena.nominal(error_symbol, Vec::new());
+            if crate::ty::is_assignable(self.world, ty, error_ty) {
+                return EffectRow {
+                    throws: ty,
+                    injects: Vec::new(),
+                    row_vars: Vec::new(),
+                };
+            }
+        }
+        if let Type::Nominal { symbol, .. } = self.world.arena.get(ty) {
+            let symbol = *symbol;
+            if self.is_builtin_value_type(symbol) {
+                self.error(
+                    "E4042",
+                    "`with` effect row items must be effect-row parameters, effect or capability types, or error types",
+                    item.span,
+                );
+                return EffectRow::EMPTY;
+            }
+            if self.world.registry.is_effect(symbol)
+                || self.world.registry.interface(symbol).is_some()
+                || self.world.registry.class(symbol).is_some()
+            {
+                return EffectRow {
+                    throws: TypeId::NEVER,
+                    injects: vec![CapabilityKey::new(ty, None)],
+                    row_vars: Vec::new(),
+                };
+            }
+        }
+        self.error(
+            "E4042",
+            "`with` effect row items must be effect-row parameters, effect or capability types, or error types",
+            item.span,
+        );
+        EffectRow::EMPTY
+    }
+
+    /// Whether `symbol` names a compiler-managed built-in value type (numbers,
+    /// `String`, arrays, maps, `Promise`, ...) that can never act as a
+    /// capability or algebraic effect in a `with` row.
+    fn is_builtin_value_type(&self, symbol: SymbolId) -> bool {
+        let well_known = self.world.well_known();
+        let builtin = [
+            well_known.int,
+            well_known.int8,
+            well_known.int16,
+            well_known.int32,
+            well_known.uint8,
+            well_known.uint16,
+            well_known.uint32,
+            well_known.uint64,
+            well_known.float,
+            well_known.float32,
+            well_known.string,
+            well_known.boolean,
+            well_known.object,
+            well_known.regexp,
+            well_known.array,
+            well_known.readonly_array,
+            well_known.map,
+            well_known.readonly_map,
+            well_known.set,
+            well_known.readonly_set,
+            well_known.promise,
+            well_known.catch_context,
+            well_known.instance_type,
+            well_known.constructor_parameters,
+        ];
+        builtin.contains(&Some(symbol))
     }
     fn bind_type_params(
         &mut self,

@@ -81,6 +81,8 @@ pub enum ExprKind {
         is_new: bool,
         is_optional: bool,
         type_args: Vec<TypeNode>,
+        /// Escaping effect-row arguments introduced after `with` inside `<...>`.
+        effect_args: Vec<TypeNode>,
         args: Vec<Argument>,
         trailing_closure: Option<BlockStmt>,
     },
@@ -227,6 +229,8 @@ pub struct ArrowFnExpr {
     pub is_async: bool,
     pub params: ArrowFnParams,
     pub return_type: Option<Box<TypeNode>>,
+    /// Escaping effect row declared after the return type (`(): R with E`).
+    pub with_effects: Vec<TypeNode>,
     pub body: ArrowBody,
     pub span: Span,
 }

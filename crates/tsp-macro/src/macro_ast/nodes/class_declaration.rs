@@ -86,10 +86,7 @@ impl ClassDeclarationData {
         }
         rendered.push_str("class ");
         rendered.push_str(&self.identifier.render());
-        rendered.push_str(&render_type_parameters(
-            &self.type_parameters,
-            TypeParameterChild::render,
-        ));
+        rendered.push_str(&render_type_parameters(&self.type_parameters));
         if let Some(extends) = &self.extends {
             rendered.push_str(" extends ");
             rendered.push_str(&extends.render());

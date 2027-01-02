@@ -189,6 +189,7 @@ impl<'a> TypeChecker<'a> {
             narrowed_types: HashMap::new(),
             narrowing_mutations: HashSet::new(),
             try_await_stack: Vec::new(),
+            current_row_vars: Vec::new(),
         }
     }
 

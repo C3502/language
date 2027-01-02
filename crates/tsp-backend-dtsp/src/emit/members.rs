@@ -121,6 +121,14 @@ impl Emitter<'_> {
                     inferred.as_deref(),
                     true,
                 ));
+                if let Some(owner) = owner {
+                    out.push_str(&self.row_var_suffix_for_member(
+                        owner,
+                        false,
+                        &name.name,
+                        method_overload,
+                    ));
+                }
                 out.push_str(";\n");
             }
             ClassMember::Getter {
@@ -261,6 +269,7 @@ impl Emitter<'_> {
         member: &InterfaceMember,
         owner: Option<SymbolId>,
         method_overload: Option<usize>,
+        call_signature: Option<usize>,
         indent: &str,
         out: &mut String,
     ) {
@@ -339,6 +348,14 @@ impl Emitter<'_> {
                 out.push_str(&self.render_type_params(type_params));
                 out.push_str(&self.render_params_with_forward(params, &forward));
                 out.push_str(&self.render_return_type(return_type.as_ref(), None, false));
+                if let Some(owner) = owner {
+                    out.push_str(&self.row_var_suffix_for_member(
+                        owner,
+                        true,
+                        &name.name,
+                        method_overload,
+                    ));
+                }
                 out.push_str(";\n");
             }
             InterfaceMember::Getter {
@@ -423,6 +440,9 @@ impl Emitter<'_> {
                 out.push_str(&self.render_type_params(type_params));
                 out.push_str(&self.render_params(params));
                 out.push_str(&self.render_return_type(return_type.as_ref(), None, false));
+                if let (Some(owner), Some(index)) = (owner, call_signature) {
+                    out.push_str(&self.row_var_suffix_for_call_signature(owner, index));
+                }
                 out.push_str(";\n");
             }
             InterfaceMember::ConstructSignature {

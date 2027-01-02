@@ -50,6 +50,8 @@ pub enum TypeKind {
 pub struct TypeReference {
     pub name: QualifiedName,
     pub type_args: Vec<TypeNode>,
+    /// Escaping effect-row arguments introduced after `with` inside `<...>`.
+    pub effect_args: Vec<TypeNode>,
     pub span: Span,
 }
 

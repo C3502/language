@@ -10,6 +10,8 @@ mod common;
 mod declaration_forms;
 #[path = "parser/declarations.rs"]
 mod declarations;
+#[path = "parser/effect_rows.rs"]
+mod effect_rows;
 #[path = "parser/effects.rs"]
 mod effects;
 #[path = "parser/errors.rs"]

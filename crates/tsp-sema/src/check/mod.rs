@@ -159,9 +159,17 @@ pub struct TypeCheckResult {
     /// keyed by their source span. A missing entry means the body contract is
     /// inferred rather than constrained by an expected callable type.
     pub(crate) closure_context_throws: HashMap<Span, TypeId>,
+    /// Capability keys explicitly declared by an arrow's trailing `with`
+    /// clause. Closure types also carry eager inference-only keys, so the
+    /// effects pass reads the authored contract from here.
+    pub(crate) closure_declared_injects: HashMap<Span, Vec<crate::ty::CapabilityKey>>,
     /// Callable type produced for each trailing closure, keyed by block span.
     /// Throws inference updates this entry together with expression types.
     pub(crate) closure_types: HashMap<Span, TypeId>,
+    /// Eagerly scanned effect row of an inline closure body, keyed by the
+    /// arrow/block span. Used only as an inference aid for generic callbacks
+    /// (`Action<T with E>`); the post-check effects pass remains authoritative.
+    pub(crate) closure_rows: HashMap<Span, TypeId>,
     /// Parameter-to-argument slots selected for each successful call. Effect
     /// analysis uses these mappings to instantiate parameter-level `@Throws`
     /// and `@Inject` polymorphism without re-running overload resolution.
@@ -333,6 +341,10 @@ pub(crate) struct TypeChecker<'a> {
     /// encountered while a flag is active marks the whole group asynchronous,
     /// which decides the `resume` signature of its effect handlers.
     pub(crate) try_await_stack: Vec<bool>,
+    /// Effect-row variables declared by the callable whose body is currently
+    /// being checked. A call that still requires an uninstantiated row
+    /// variable is only legal when that variable is declared here.
+    pub(crate) current_row_vars: Vec<SymbolId>,
 }
 
 impl<'a> TypeChecker<'a> {

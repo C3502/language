@@ -214,16 +214,27 @@ fn lower_function_signature(
             .as_ref()
             .map_or(TypeId::UNKNOWN, |ty| lowerer.lower(ty, &env))
     });
+    let mut throws = TypeId::NEVER;
+    let mut injects = Vec::new();
+    let mut with_row_vars = Vec::new();
+    lowerer.merge_with_effects(
+        &function.with_effects,
+        &env,
+        &mut throws,
+        &mut injects,
+        &mut with_row_vars,
+    );
     CallableType {
         is_constructor: false,
         is_async: function.is_async,
         type_params,
         params,
         return_type,
-        throws: TypeId::NEVER,
-        injects: Vec::new(),
+        throws,
+        injects,
         throws_params: Vec::new(),
         inject_params: Vec::new(),
+        with_row_vars,
     }
 }
 
@@ -252,6 +263,7 @@ pub(super) fn lower_macro_signature(
         injects: Vec::new(),
         throws_params: Vec::new(),
         inject_params: Vec::new(),
+        with_row_vars: Vec::new(),
     }
 }
 
@@ -422,6 +434,12 @@ fn normalize_link_type(
                 return_type,
                 throws,
                 injects,
+                with_row_vars: normalize_link_row_vars(
+                    arena,
+                    callable.with_row_vars,
+                    subst,
+                    aliases,
+                ),
                 ..callable
             }))
         }
@@ -431,6 +449,24 @@ fn normalize_link_type(
                 .map(|signature| normalize_link_type(arena, signature, subst, aliases, next))
                 .collect();
             arena.intern(Type::OverloadSet(signatures))
+        }
+        Type::EffectRow(row) => {
+            let throws = normalize_link_type(arena, row.throws, subst, aliases, next);
+            let injects = row
+                .injects
+                .into_iter()
+                .map(|mut key| {
+                    key.ty = normalize_link_type(arena, key.ty, subst, aliases, next);
+                    key
+                })
+                .collect::<Vec<_>>();
+            let mut row = crate::ty::arena::EffectRow {
+                throws,
+                injects,
+                row_vars: normalize_link_row_vars(arena, row.row_vars, subst, aliases),
+            };
+            row.normalize();
+            arena.intern(Type::EffectRow(row))
         }
         Type::ConstructorOf(symbol) => {
             let symbol = aliases.get(&symbol).copied().unwrap_or(symbol);
@@ -442,6 +478,28 @@ fn normalize_link_type(
         }
         _ => ty,
     }
+}
+
+/// Rewrites effect-row parameter symbols across an implementation-link
+/// boundary: substituted type parameters map to the target parameter symbol,
+/// and declaration-side nominal symbols map through the module aliases.
+fn normalize_link_row_vars(
+    arena: &crate::ty::TypeArena,
+    vars: Vec<SymbolId>,
+    subst: &HashMap<SymbolId, TypeId>,
+    aliases: &HashMap<SymbolId, SymbolId>,
+) -> Vec<SymbolId> {
+    let mut out = Vec::with_capacity(vars.len());
+    for var in vars {
+        let mapped = match subst.get(&var).map(|ty| arena.get(*ty)) {
+            Some(Type::TypeParam { symbol, .. }) => *symbol,
+            _ => aliases.get(&var).copied().unwrap_or(var),
+        };
+        out.push(mapped);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 fn types_compatible(world: &TypeWorld, left: TypeId, right: TypeId) -> bool {

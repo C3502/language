@@ -30,6 +30,7 @@ impl<'a> TypeChecker<'a> {
         let mut interpolations: Vec<&Expr> = Vec::new();
         let mut infos = vec![ArgInfo {
             ty: TypeId::UNKNOWN,
+            closure_span: None,
             is_spread: false,
             spread_arity: None,
             is_trailing: false,
@@ -45,6 +46,7 @@ impl<'a> TypeChecker<'a> {
             let ty = self.preview_type(&interpolation.expr);
             infos.push(ArgInfo {
                 ty,
+                closure_span: Some(interpolation.expr.span),
                 is_spread: interpolation.is_spread,
                 spread_arity: interpolation
                     .is_spread

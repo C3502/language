@@ -260,13 +260,13 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    /// Whether an enclosing `try` handles `key` (an effect operation key).
+    /// Whether an enclosing `try` handles `key` (an effect operation key, or
+    /// a whole-effect requirement from a `with` effect row that the handler
+    /// intercepts).
     pub(crate) fn is_effect_handled(&self, key: &CapabilityKey) -> bool {
-        key.is_effect()
-            && self
-                .handled_effects
-                .iter()
-                .any(|handled| handled.contains(key))
+        self.handled_effects
+            .iter()
+            .any(|handled| self.key_subtracted(key, handled))
     }
 
     /// Whether `key` is covered by a capability/effect contract in `handled`.

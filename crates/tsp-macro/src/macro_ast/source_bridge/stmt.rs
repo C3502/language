@@ -398,6 +398,7 @@ pub(super) fn loop_binding(
                 is_new: _,
                 is_optional: _,
                 type_args: _,
+                effect_args: _,
                 args: _,
                 trailing_closure: _,
             }

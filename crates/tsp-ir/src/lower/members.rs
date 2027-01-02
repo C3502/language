@@ -88,11 +88,16 @@ impl Lowerer<'_> {
             name.to_string()
         };
         let func = self.alloc_function(name.to_string(), mangled, function.span);
+        let carries_effect_row = self
+            .model
+            .type_of_symbol(overload_symbol)
+            .is_some_and(|ty| self.type_carries_effect_row(ty));
         {
             let core = &mut self.program.functions[func.0 as usize];
             core.symbol = Some(overload_symbol);
             core.is_async = function.is_async;
             core.is_generator = function.is_generator;
+            core.effectful = carries_effect_row;
         }
         self.set_symbol_capabilities(func, overload_symbol, (total > 1).then_some(overload_index));
         self.node_funcs.insert((module, node), func);

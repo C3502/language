@@ -28,6 +28,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             callee,
             arguments,
             type_arguments,
+            effect_arguments: Vec::new(),
             is_optional: false,
             is_new: false,
             trailing_closure: None,
@@ -39,6 +40,7 @@ fn read(node: &AstNode, member: &str) -> ValueResult {
     let NodeState::Expression(ExpressionData::Call {
         arguments,
         type_arguments,
+        effect_arguments,
         is_optional,
         is_new,
         trailing_closure,
@@ -53,6 +55,9 @@ fn read(node: &AstNode, member: &str) -> ValueResult {
         "isTrailingClosure" => Ok(RuntimeValue::Bool(trailing_closure.is_some())),
         "arguments" => Ok(expression_children_value(arguments)),
         "typeArguments" => Ok(children_value(type_arguments.iter().map(TypeChild::handle))),
+        "effectArguments" => Ok(children_value(
+            effect_arguments.iter().map(TypeChild::handle),
+        )),
         _ => Err(node.unsupported(member)),
     }
 }

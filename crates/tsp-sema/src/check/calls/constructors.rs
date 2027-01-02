@@ -109,6 +109,7 @@ impl<'a> TypeChecker<'a> {
                         symbol: Some(param.symbol),
                         constraint: param.constraint,
                         default: param.default,
+                        is_effect_row: param.is_effect_row,
                     });
                 }
                 declared_generics = info.type_params.len();
@@ -201,6 +202,8 @@ impl<'a> TypeChecker<'a> {
                 owner_subst: HashMap::new(),
                 throws_params,
                 inject_params,
+                with_row_vars: Vec::new(),
+                defer_row_errors: false,
                 return_template: None,
                 is_constructor: true,
                 is_async: false,

@@ -40,6 +40,7 @@ impl Linker<'_> {
                 symbol.kind,
                 SymbolKind::Class
                     | SymbolKind::Interface
+                    | SymbolKind::Effect
                     | SymbolKind::Enum
                     | SymbolKind::TypeAlias
                     | SymbolKind::TypeBlock

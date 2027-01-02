@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": "stdlib/std/ast.d.tsp",
-  "sourceSha256": "796563f87cbf3c9458dfb0b02587512660d9c23377a635a372af33a377f73923",
+  "sourceSha256": "0c8757675b4e1df81ef06674bffcf05973228f04f0cb71fa7f1ef4f9b6d6b90e",
   "interfaces": [
     {
       "name": "ReadonlyNode",
@@ -1330,6 +1330,13 @@
           "signature": "getDefault(): Optional<ReadonlyTypeNode>",
           "writable": false,
           "status": "implemented"
+        },
+        {
+          "name": "isEffectRow",
+          "kind": "property",
+          "signature": "readonly isEffectRow: Boolean",
+          "writable": false,
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -1417,6 +1424,13 @@
           "signature": "setDefault(defaultType?: TypeNode): this",
           "writable": false,
           "status": "implemented"
+        },
+        {
+          "name": "isEffectRow",
+          "kind": "property",
+          "signature": "isEffectRow: Boolean",
+          "writable": true,
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -1465,6 +1479,14 @@
           "name": "getDefault",
           "kind": "method",
           "signature": "getDefault(): Optional<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyTypeParameter",
+          "name": "isEffectRow",
+          "kind": "property",
+          "signature": "readonly isEffectRow: Boolean",
           "writable": false,
           "status": "implemented"
         },
@@ -3716,6 +3738,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): Optional<ReadonlyBlockStatement>",
@@ -3840,6 +3869,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: TypeNode[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "setReturnType",
           "kind": "method",
           "signature": "setReturnType(returnType?: TypeNode): this",
@@ -3930,6 +3966,14 @@
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyFunctionDeclaration",
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
           "status": "implemented"
         },
@@ -6694,6 +6738,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): Optional<ReadonlyBlockStatement>",
@@ -6830,6 +6881,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: TypeNode[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "setReturnType",
           "kind": "method",
           "signature": "setReturnType(returnType?: TypeNode): this",
@@ -6937,6 +6995,14 @@
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyClassMethodDeclaration",
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
           "status": "implemented"
         },
@@ -8477,6 +8543,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): Optional<ReadonlyBlockStatement>",
@@ -8592,6 +8665,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: TypeNode[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "setReturnType",
           "kind": "method",
           "signature": "setReturnType(returnType?: TypeNode): this",
@@ -8671,6 +8751,14 @@
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyInterfaceMethodDeclaration",
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
           "status": "implemented"
         },
@@ -9251,6 +9339,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "annotations",
           "kind": "property",
           "signature": "readonly annotations: ReadonlyArray<ReadonlyAnnotation>",
@@ -9324,6 +9419,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: TypeNode[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "setReturnType",
           "kind": "method",
           "signature": "setReturnType(returnType: TypeNode): this",
@@ -9360,6 +9462,14 @@
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): ReadonlyTypeNode",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyInterfaceCallSignature",
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
           "status": "implemented"
         },
@@ -17085,6 +17195,13 @@
           "status": "implemented"
         },
         {
+          "name": "effectArguments",
+          "kind": "property",
+          "signature": "readonly effectArguments: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "arguments",
           "kind": "property",
           "signature": "readonly arguments: ReadonlyArray<ReadonlyExpression>",
@@ -17179,6 +17296,13 @@
           "status": "implemented"
         },
         {
+          "name": "effectArguments",
+          "kind": "property",
+          "signature": "readonly effectArguments: TypeNode[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "arguments",
           "kind": "property",
           "signature": "readonly arguments: Expression[]",
@@ -17224,6 +17348,14 @@
           "name": "typeArguments",
           "kind": "property",
           "signature": "readonly typeArguments: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyCallExpression",
+          "name": "effectArguments",
+          "kind": "property",
+          "signature": "readonly effectArguments: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
           "status": "implemented"
         },
@@ -17334,6 +17466,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "getBody",
           "kind": "method",
           "signature": "getBody(): ReadonlyExpression | ReadonlyBlockStatement",
@@ -17414,6 +17553,13 @@
           "status": "implemented"
         },
         {
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: TypeNode[]",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
           "name": "setReturnType",
           "kind": "method",
           "signature": "setReturnType(returnType?: TypeNode): this",
@@ -17465,6 +17611,14 @@
           "name": "getReturnType",
           "kind": "method",
           "signature": "getReturnType(): Optional<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyArrowFunctionExpression",
+          "name": "withEffects",
+          "kind": "property",
+          "signature": "readonly withEffects: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
           "status": "implemented"
         },
@@ -19086,6 +19240,13 @@
           "signature": "readonly typeArguments: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
           "status": "implemented"
+        },
+        {
+          "name": "effectArguments",
+          "kind": "property",
+          "signature": "readonly effectArguments: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19152,6 +19313,13 @@
           "signature": "readonly typeArguments: TypeNode[]",
           "writable": false,
           "status": "implemented"
+        },
+        {
+          "name": "effectArguments",
+          "kind": "property",
+          "signature": "readonly effectArguments: TypeNode[]",
+          "writable": false,
+          "status": "implemented"
         }
       ],
       "inherited": [
@@ -19168,6 +19336,14 @@
           "name": "typeArguments",
           "kind": "property",
           "signature": "readonly typeArguments: ReadonlyArray<ReadonlyTypeNode>",
+          "writable": false,
+          "status": "implemented"
+        },
+        {
+          "from": "ReadonlyTypeReference",
+          "name": "effectArguments",
+          "kind": "property",
+          "signature": "readonly effectArguments: ReadonlyArray<ReadonlyTypeNode>",
           "writable": false,
           "status": "implemented"
         },
@@ -24793,9 +24969,9 @@
     "implementedEnums": 9,
     "functions": 1,
     "implementedFunctions": 1,
-    "directMemberRows": 881,
-    "implementedDirectMemberRows": 881,
-    "inheritedMemberRows": 1772,
-    "implementedInheritedMemberRows": 1772
+    "directMemberRows": 897,
+    "implementedDirectMemberRows": 897,
+    "inheritedMemberRows": 1780,
+    "implementedInheritedMemberRows": 1780
   }
 }

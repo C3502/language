@@ -240,6 +240,9 @@ impl Resolver<'_> {
         for argument in &reference.type_args {
             self.resolve_type(argument, scope);
         }
+        for argument in &reference.effect_args {
+            self.resolve_type(argument, scope);
+        }
     }
 
     /// Resolves a type-level `match` expression, binding `infer` names per arm.
@@ -451,6 +454,9 @@ fn collect_infer_names<'a>(ty: &'a TypeNode, out: &mut Vec<&'a Ident>) {
             for argument in &reference.type_args {
                 collect_infer_names(argument, out);
             }
+            for argument in &reference.effect_args {
+                collect_infer_names(argument, out);
+            }
         }
         TypeKind::Tuple(elements) => {
             for element in elements {
@@ -501,6 +507,7 @@ pub(crate) fn expr_as_type_reference(expr: &Expr) -> Option<TypeReference> {
     Some(TypeReference {
         name: QualifiedName { parts, span },
         type_args: Vec::new(),
+        effect_args: Vec::new(),
         span,
     })
 }

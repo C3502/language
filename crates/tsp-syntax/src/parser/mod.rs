@@ -415,6 +415,7 @@ impl<'a> Parser<'a> {
                     span,
                 },
                 type_args: Vec::new(),
+                effect_args: Vec::new(),
                 span,
             }),
             span,
@@ -662,6 +663,12 @@ impl<'a> Parser<'a> {
     // ------------------------------------------------------------------
     // Identifiers and literals
     // ------------------------------------------------------------------
+
+    /// `with` is a contextual keyword: it is only special in type-parameter,
+    /// type-argument, and return-type effect-row positions.
+    pub(crate) fn at_contextual_with(&self) -> bool {
+        self.at_identifier() && self.current_ident_text() == Some("with")
+    }
 
     fn at_identifier(&self) -> bool {
         match self.current_kind() {

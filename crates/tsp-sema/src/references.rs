@@ -138,12 +138,16 @@ impl Resolver<'_> {
             ExprKind::Call {
                 callee,
                 type_args,
+                effect_args,
                 args,
                 trailing_closure,
                 ..
             } => {
                 self.resolve_expr(callee, scope);
                 for argument in type_args {
+                    self.resolve_type(argument, scope);
+                }
+                for argument in effect_args {
                     self.resolve_type(argument, scope);
                 }
                 for argument in args {
@@ -164,6 +168,7 @@ impl Resolver<'_> {
                     &generator.type_params,
                     &generator.params,
                     generator.return_type.as_deref(),
+                    &[],
                     Some(&generator.body),
                 );
                 None
@@ -225,6 +230,9 @@ impl Resolver<'_> {
         };
         if let Some(return_type) = &arrow.return_type {
             self.resolve_type(return_type, type_scope);
+        }
+        for effect in &arrow.with_effects {
+            self.resolve_type(effect, type_scope);
         }
         match &arrow.body {
             ArrowBody::Block(block) => self.resolve_block(block, function_scope),

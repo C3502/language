@@ -225,6 +225,7 @@ impl<'a> TypeChecker<'a> {
                                     symbol: Some(tp.symbol),
                                     constraint: tp.constraint,
                                     default: tp.default,
+                                    is_effect_row: tp.is_effect_row,
                                 })
                                 .collect();
                             let type_param_types: Vec<TypeId> = enum_info
@@ -255,6 +256,8 @@ impl<'a> TypeChecker<'a> {
                                 owner_subst: HashMap::new(),
                                 throws_params: Vec::new(),
                                 inject_params: Vec::new(),
+                                with_row_vars: Vec::new(),
+                                defer_row_errors: false,
                                 return_template: None,
                                 is_constructor: false,
                                 is_async: false,
