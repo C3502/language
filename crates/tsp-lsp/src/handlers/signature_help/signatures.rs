@@ -59,6 +59,28 @@ pub(super) fn signatures_for_symbol(
     cache: &ModuleIndexCache,
     symbol: SymbolId,
 ) -> Vec<SignatureInfo> {
+    signatures_for_symbol_inner(model, cache, symbol, false)
+}
+
+/// Renders every overload of an annotation/macro invocation symbol.
+///
+/// Macro declarations carry a compiler-supplied first `declaration`
+/// parameter. Annotation invocations (`@Macro(...)`) do not supply that
+/// argument, so their signature and active parameter index omit it.
+pub(super) fn signatures_for_annotation_symbol(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    symbol: SymbolId,
+) -> Vec<SignatureInfo> {
+    signatures_for_symbol_inner(model, cache, symbol, true)
+}
+
+fn signatures_for_symbol_inner(
+    model: &SemanticModel,
+    cache: &ModuleIndexCache,
+    symbol: SymbolId,
+    annotation_invocation: bool,
+) -> Vec<SignatureInfo> {
     let info = model.symbols().symbol(symbol);
     let module = model.modules().module(info.module);
     let Some(source) = model.sources().try_get(module.source_id).map(|s| s.text()) else {
@@ -71,7 +93,14 @@ pub(super) fn signatures_for_symbol(
     else {
         return Vec::new();
     };
-    signatures_for_base(model, &index, base, source, Some(symbol))
+    signatures_for_base(
+        model,
+        &index,
+        base,
+        source,
+        Some(symbol),
+        annotation_invocation,
+    )
 }
 
 /// Finds method overloads on `owner`, walking supertypes as a fallback.
@@ -121,7 +150,7 @@ pub(super) fn signatures_for_method(
                     }
                 )
         })
-        .filter_map(|entry| signature_from_entry(model, entry, source, None))
+        .filter_map(|entry| signature_from_entry(model, entry, source, None, false))
         .collect();
     if !signatures.is_empty() {
         return signatures;
@@ -218,7 +247,7 @@ pub(super) fn signatures_for_resolved(
     else {
         return Vec::new();
     };
-    signatures_for_base(model, &index, base, source, None)
+    signatures_for_base(model, &index, base, source, None, false)
 }
 
 fn signatures_for_base(
@@ -227,6 +256,7 @@ fn signatures_for_base(
     base: &DeclEntry<'_>,
     source: &str,
     symbol: Option<SymbolId>,
+    annotation_invocation: bool,
 ) -> Vec<SignatureInfo> {
     let entries: Vec<&DeclEntry<'_>> = match &base.kind {
         DeclKind::Function(_) => {
@@ -299,7 +329,7 @@ fn signatures_for_base(
             let entry_symbol = (entry.name_span == base.name_span)
                 .then_some(symbol)
                 .flatten();
-            signature_from_entry(model, entry, source, entry_symbol)
+            signature_from_entry(model, entry, source, entry_symbol, annotation_invocation)
         })
         .collect()
 }
@@ -309,11 +339,22 @@ fn signature_from_entry(
     entry: &DeclEntry<'_>,
     source: &str,
     symbol: Option<SymbolId>,
+    annotation_invocation: bool,
 ) -> Option<SignatureInfo> {
-    let label = members::entry_signature(model, entry, symbol, source)?;
+    let label = if annotation_invocation {
+        members::entry_annotation_signature(model, entry, symbol, source)?
+    } else {
+        members::entry_signature(model, entry, symbol, source)?
+    };
     let params: &[Parameter] = match &entry.kind {
         DeclKind::Function(function) => &function.params,
-        DeclKind::Macro(declaration) => &declaration.params,
+        DeclKind::Macro(declaration) => {
+            if annotation_invocation {
+                declaration.params.get(1..).unwrap_or(&[])
+            } else {
+                &declaration.params
+            }
+        }
         DeclKind::Annotation(declaration) => {
             declaration.constructor_params.as_deref().unwrap_or(&[])
         }

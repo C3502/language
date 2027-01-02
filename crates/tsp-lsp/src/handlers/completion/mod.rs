@@ -14,7 +14,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tsp_sema::{MemberKind, ModuleId, SemanticModel, SymbolKind};
 
-use crate::handlers::ast_index::ModuleIndexCache;
+use crate::handlers::ast_index::{span_contains, ModuleIndexCache};
 use crate::handlers::members;
 use crate::handlers::semantic_position::{
     is_synthetic_hygiene_name, QueryDocument, SemanticPosition,
@@ -27,7 +27,7 @@ mod path;
 use crate::handlers::{macro_symbols, position_param, uri_param};
 use crate::position::Range;
 use crate::workspace::Workspace;
-use auto_import::{auto_import_completions, AutoImportRequest};
+use auto_import::{auto_import_completions, AutoImportMode, AutoImportRequest};
 use context::CompletionContext;
 use path::{module_specifier_completions, word_prefix};
 
@@ -131,6 +131,13 @@ const EXPRESSION_KEYWORDS: &[&str] = &[
     "yield",
 ];
 
+const SORT_TYPE_PARAMETER: u8 = 0;
+const SORT_MODULE_LOCAL: u8 = 1;
+const SORT_MODULE_STDLIB: u8 = 2;
+const SORT_KEYWORD: u8 = 3;
+const SORT_AUTO_IMPORT_WORKSPACE: u8 = 4;
+const SORT_AUTO_IMPORT_STDLIB: u8 = 5;
+
 /// Handles `textDocument/completion`.
 pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
     if workspace.is_cancelled() {
@@ -228,7 +235,7 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
         return completion_list(items);
     }
     if completion_context == CompletionContext::BareTypePosition {
-        let (mut items, mut visible) = type_completions(&semantic, &prefix_lower, range);
+        let (mut items, mut visible) = type_completions(&semantic, offset, &prefix_lower, range);
         if !prefix.is_empty() {
             let ast = Arc::clone(&semantic.raw_module.ast);
             if workspace.is_cancelled() {
@@ -243,7 +250,45 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
                 ast: &ast,
                 prefix_lower: &prefix_lower,
                 range,
-                type_only: true,
+                mode: AutoImportMode::Types,
+                visible: &mut visible,
+                items: &mut items,
+            });
+        }
+        return completion_list(items);
+    }
+    if completion_context == CompletionContext::AnnotationArgument {
+        let (mut items, mut visible) = lexical_completions(
+            &semantic,
+            &prefix_lower,
+            range,
+            completion_context,
+            cancellation.as_ref(),
+        );
+        let (type_items, _) = type_completions(&semantic, offset, &prefix_lower, range);
+        for item in type_items {
+            let Some(label) = item["label"].as_str() else {
+                continue;
+            };
+            if visible.insert(label.to_string()) {
+                items.push(item);
+            }
+        }
+        if !prefix.is_empty() {
+            let ast = Arc::clone(&semantic.raw_module.ast);
+            if workspace.is_cancelled() {
+                return completion_list(Vec::new());
+            }
+            auto_import_completions(AutoImportRequest {
+                workspace,
+                uri,
+                path,
+                text,
+                line_index: lines,
+                ast: &ast,
+                prefix_lower: &prefix_lower,
+                range,
+                mode: AutoImportMode::Both,
                 visible: &mut visible,
                 items: &mut items,
             });
@@ -279,7 +324,7 @@ pub fn completion(workspace: &mut Workspace, params: &Value) -> Value {
             ast: &ast,
             prefix_lower: &prefix_lower,
             range,
-            type_only: false,
+            mode: AutoImportMode::Values,
             visible: &mut visible,
             items: &mut items,
         });
@@ -352,6 +397,7 @@ fn lexical_completions(
         CompletionContext::Expression
             | CompletionContext::TopLevelStatement
             | CompletionContext::BlockStatement
+            | CompletionContext::AnnotationArgument
     );
     if include_values {
         let (active_model, active_module) = semantic.active_model_and_module();
@@ -389,9 +435,9 @@ fn lexical_completions(
                 item["detail"] = json!(model.display_type(ty));
             }
             let tier = if model.modules().module(symbol.module).is_stdlib {
-                1
+                SORT_MODULE_STDLIB
             } else {
-                0
+                SORT_MODULE_LOCAL
             };
             items.push(with_sort_text(
                 with_text_edit(item, &symbol.name, range),
@@ -410,7 +456,7 @@ fn lexical_completions(
             if matches_prefix(name, prefix_lower) {
                 items.push(with_sort_text(
                     with_text_edit(json!({ "label": name, "kind": 7 }), name, range),
-                    1,
+                    SORT_MODULE_STDLIB,
                     name,
                 ));
             }
@@ -439,7 +485,7 @@ fn lexical_completions(
                     keyword,
                     range,
                 ),
-                2,
+                SORT_KEYWORD,
                 keyword,
             ));
         }
@@ -677,6 +723,7 @@ fn push_symbol_completion(
         symbol.kind,
         SymbolKind::Class
             | SymbolKind::Interface
+            | SymbolKind::Effect
             | SymbolKind::Enum
             | SymbolKind::TypeAlias
             | SymbolKind::TypeBlock
@@ -697,9 +744,9 @@ fn push_symbol_completion(
         item["detail"] = json!(model.display_type(ty));
     }
     let tier = if model.modules().module(symbol.module).is_stdlib {
-        1
+        SORT_MODULE_STDLIB
     } else {
-        0
+        SORT_MODULE_LOCAL
     };
     items.push(with_sort_text(
         with_text_edit(item, &symbol.name, range),
@@ -710,12 +757,43 @@ fn push_symbol_completion(
 
 fn type_completions(
     semantic: &SemanticPosition<'_>,
+    offset: u32,
     prefix_lower: &str,
     range: Range,
 ) -> (Vec<Value>, HashSet<String>) {
     let (model, module_id) = semantic.active_model_and_module();
     let mut items = Vec::new();
     let mut seen = HashSet::new();
+    let document_end = semantic.document.text.len() as u32;
+    for scope in &semantic.raw_index.type_parameter_scopes {
+        let at_document_end = offset == scope.span.end && offset == document_end;
+        if scope.span.source != semantic.raw_module.source_id
+            || !(span_contains(scope.span, offset) || at_document_end)
+        {
+            continue;
+        }
+        for param in scope.params {
+            if param.name.span.start > offset {
+                continue;
+            }
+            let name = &param.name.name;
+            if seen.insert(name.clone()) && matches_prefix(name, prefix_lower) {
+                items.push(with_sort_text(
+                    with_text_edit(
+                        json!({
+                            "label": name,
+                            "kind": 25,
+                            "detail": "type parameter",
+                        }),
+                        name,
+                        range,
+                    ),
+                    SORT_TYPE_PARAMETER,
+                    name,
+                ));
+            }
+        }
+    }
     for id in model.visible_symbols_in_module(module_id) {
         if semantic.is_synthetic_generated(model, id) {
             continue;
@@ -736,7 +814,7 @@ fn type_completions(
         if seen.insert(name.to_string()) && matches_prefix(name, prefix_lower) {
             items.push(with_sort_text(
                 with_text_edit(json!({ "label": name, "kind": 14 }), name, range),
-                2,
+                SORT_KEYWORD,
                 name,
             ));
         }

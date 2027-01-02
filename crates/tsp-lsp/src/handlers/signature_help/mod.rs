@@ -22,8 +22,9 @@ use crate::workspace::Workspace;
 
 use scan::locate_call;
 use signatures::{
-    signatures_for_constructor, signatures_for_member_summary, signatures_for_method,
-    signatures_for_resolved, signatures_for_symbol, ParamInfo, SignatureInfo,
+    signatures_for_annotation_symbol, signatures_for_constructor, signatures_for_member_summary,
+    signatures_for_method, signatures_for_resolved, signatures_for_symbol, ParamInfo,
+    SignatureInfo,
 };
 
 /// Handles `textDocument/signatureHelp`.
@@ -86,6 +87,9 @@ fn build_response<'a>(
 ) -> Option<Value> {
     let mut signatures = Vec::new();
     let mut preferred = None;
+    let annotation_invocation =
+        macro_symbols::annotation_at(lookup.text, lookup.source_id, context.callee_offset)
+            .is_some();
     if let Some(call) = lookup.index.call_at(context.callee_offset) {
         if let Some(resolved) = model.resolved_call(lookup.module_id, call.call.id) {
             match resolved {
@@ -148,7 +152,11 @@ fn build_response<'a>(
     // closing block brace.
     if signatures.is_empty() {
         if let Some(symbol) = model.symbol_at(lookup.source_id, context.callee_offset) {
-            signatures = signatures_for_symbol(model, lookup.cache, symbol);
+            signatures = if annotation_invocation {
+                signatures_for_annotation_symbol(model, lookup.cache, symbol)
+            } else {
+                signatures_for_symbol(model, lookup.cache, symbol)
+            };
         }
     }
     if signatures.is_empty() {
@@ -169,7 +177,7 @@ fn build_response<'a>(
             if let Some(symbol) =
                 macro_symbols::annotation_symbol(model, lookup.module_id, annotation.name)
             {
-                signatures = signatures_for_symbol(model, lookup.cache, symbol);
+                signatures = signatures_for_annotation_symbol(model, lookup.cache, symbol);
             }
         }
     }
@@ -356,7 +364,7 @@ pub(crate) fn call_parameter_names(
             if let Some(symbol) =
                 macro_symbols::annotation_symbol(model, module_id, annotation.name)
             {
-                signatures = signatures_for_symbol(model, cache, symbol);
+                signatures = signatures_for_annotation_symbol(model, cache, symbol);
             }
         }
     }

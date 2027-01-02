@@ -48,6 +48,28 @@ fn completion(server: &mut LspServer, uri: &str, text: &str, offset: usize) -> V
     )
 }
 
+fn signature_help(server: &mut LspServer, uri: &str, text: &str, offset: usize) -> Value {
+    let _ = open(server, uri, text);
+    request(
+        server,
+        8,
+        "textDocument/signatureHelp",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": position_at(text, offset),
+        }),
+    )
+}
+
+fn completion_at_cursor(server: &mut LspServer, uri: &str, source_with_cursor: &str) -> Value {
+    let offset = source_with_cursor
+        .find('‸')
+        .expect("completion cursor marker");
+    let text = source_with_cursor.replace('‸', "");
+    let _ = open(server, uri, &text);
+    completion(server, uri, &text, offset)
+}
+
 fn assert_context_member(server: &mut LspServer, uri: &str, text: &str, context: &str) {
     let offset = text.find(context).expect("use site") + context.find(MEMBER).expect("member");
     assert_eq!(
@@ -1921,6 +1943,7 @@ macro inspect(
   parameterType.getConstraint()
   return fn
 }
+
 "#;
     clean_open(&mut server, uri, text);
 
@@ -1960,4 +1983,207 @@ macro inspect(
             "{context}: {tooltip}"
         );
     }
+}
+
+#[test]
+fn annotation_arguments_complete_effect_interface_and_class_types() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/annotation-argument-types.tsp";
+    let declarations = r#"import { Inject, Provide, Throws } from "std"
+effect Policy { check(): void }
+interface Clock { now(): Int }
+interface Logger { info(message: String): void }
+class ParseError extends Error {}
+"#;
+    open(&mut server, uri, declarations);
+
+    for (case, expected, kind) in [
+        ("@Inject(Pol‸)\nfunction usePolicy(): void {}", "Policy", 8),
+        ("@Inject(Clo‸)\nfunction useClock(): void {}", "Clock", 8),
+        ("@Throws(Pa‸)\nfunction parse(): void {}", "ParseError", 7),
+        (
+            "@Provide(Lo‸)\nfunction provideLogger(): void {}",
+            "Logger",
+            8,
+        ),
+    ] {
+        let source = format!("{declarations}\n{case}");
+        let response = completion_at_cursor(&mut server, uri, &source);
+        let item = response["items"]
+            .as_array()
+            .expect("completion items")
+            .iter()
+            .find(|item| item["label"] == expected)
+            .unwrap_or_else(|| panic!("missing {expected} for `{case}`: {response}"));
+        assert_eq!(item["kind"], kind, "{case}: {item}");
+    }
+}
+
+#[test]
+fn annotation_arguments_auto_import_unimported_interface_and_effect() {
+    let mut server = server_with_stdlib();
+    let library_uri = "tsp://workspace/annotation-argument-library.tsp";
+    open(
+        &mut server,
+        library_uri,
+        r#"export interface HiddenClock { now(): Int }
+export effect Guarded { check(): void }
+"#,
+    );
+    let uri = "tsp://workspace/annotation-argument-auto-import.tsp";
+    let source = r#"import { Inject, Provide } from "std"
+"#;
+    open(&mut server, uri, source);
+
+    for (case, expected) in [
+        (
+            "@Inject(HiddenCl‸)\nfunction useClock(): void {}",
+            "HiddenClock",
+        ),
+        (
+            "@Provide(Guar‸)\nfunction provideGuard(): void {}",
+            "Guarded",
+        ),
+    ] {
+        let response = completion_at_cursor(&mut server, uri, case);
+        let item = response["items"]
+            .as_array()
+            .expect("completion items")
+            .iter()
+            .find(|item| item["label"] == expected)
+            .unwrap_or_else(|| panic!("missing auto-import {expected}: {response}"));
+        assert!(
+            item["additionalTextEdits"]
+                .as_array()
+                .is_some_and(|edits| !edits.is_empty()),
+            "{case}: {item}"
+        );
+    }
+}
+
+#[test]
+fn generic_type_parameters_complete_in_their_lexical_scope_only() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/generic-completion.tsp";
+    let declarations = "class Sibling {}\n";
+    open(&mut server, uri, declarations);
+
+    for (case, expected) in [
+        (
+            "macro myMacro<T extends Node>(target: ‸): T { return target }",
+            vec!["T"],
+        ),
+        ("function id<T>(x: ‸): T { return x }", vec!["T"]),
+        ("class Box<T with E> { run(): ‸ with E {} }", vec!["T", "E"]),
+    ] {
+        let source = format!("{declarations}{case}");
+        let response = completion_at_cursor(&mut server, uri, &source);
+        let items = response["items"].as_array().expect("completion items");
+        for name in expected {
+            let item = items
+                .iter()
+                .find(|item| item["label"] == name)
+                .unwrap_or_else(|| {
+                    panic!("missing type parameter {name} for `{case}`: {response}")
+                });
+            assert_eq!(item["kind"], 25, "{case}: {item}");
+            let sort_text = item["sortText"].as_str().expect("sortText");
+            for module_item in items.iter().filter(|other| {
+                other["kind"] != 25
+                    && other["label"]
+                        .as_str()
+                        .is_some_and(|label| label.starts_with('S'))
+            }) {
+                let module_sort = module_item["sortText"].as_str().expect("sortText");
+                assert!(
+                    sort_text < module_sort,
+                    "type parameter must sort before module symbols: {item} vs {module_item}"
+                );
+            }
+        }
+    }
+
+    let outside = completion_at_cursor(
+        &mut server,
+        uri,
+        "class Sibling {}\nfunction first<T>(x: T): T { return x }\nfunction second(x: ‸): void {}",
+    );
+    assert!(
+        !outside["items"]
+            .as_array()
+            .expect("completion items")
+            .iter()
+            .any(|item| item["label"] == "T" && item["kind"] == 25),
+        "sibling type parameter leaked: {outside}"
+    );
+}
+
+#[test]
+fn parameter_annotation_preserves_parameter_type_completion() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/forward-param-completion.tsp";
+    let declarations = r#"class CallbackResult {}
+let value = 1
+"#;
+    open(&mut server, uri, declarations);
+
+    let source = format!("{declarations}function f(@Forward cb: ‸) {{}}");
+    let response = completion_at_cursor(&mut server, uri, &source);
+    let items = response["items"].as_array().expect("completion items");
+    assert!(
+        items.iter().any(|item| item["label"] == "CallbackResult"),
+        "@Forward parameter did not complete types: {response}"
+    );
+    assert!(
+        !items.iter().any(|item| item["label"] == "value"),
+        "@Forward parameter leaked value completions: {response}"
+    );
+}
+
+#[test]
+fn signature_help_for_macro_invocations_skips_implicit_declaration_parameter() {
+    let mut server = server_with_stdlib();
+    let uri = "tsp://workspace/macro-signature-help.tsp";
+    let declarations = r#"import { Node } from "std/ast"
+import { Throws } from "std"
+class ParseError extends Error {}
+macro myMacro(declaration: Node, tag: String): Node { return declaration }
+"#;
+    open(&mut server, uri, declarations);
+
+    let first_source = format!("{declarations}@Throws()\nfunction parse(): void {{}}\n");
+    let first_offset = first_source.rfind("@Throws(").unwrap() + "@Throws(".len();
+    let first = signature_help(&mut server, uri, &first_source, first_offset);
+    let signature = &first["signatures"][first["activeSignature"].as_u64().unwrap() as usize];
+    assert_eq!(first["activeParameter"], 0, "{first}");
+    assert_eq!(
+        signature["parameters"][0]["label"], "errorType: TypeNode",
+        "{first}"
+    );
+    assert!(
+        !signature["label"].as_str().unwrap().contains("declaration"),
+        "signature leaked implicit declaration parameter: {first}"
+    );
+
+    let second_source =
+        format!("{declarations}@Throws(ParseError, )\nfunction parse(): void {{}}\n");
+    let second_offset = second_source.rfind("ParseError, ").unwrap() + "ParseError, ".len();
+    let second = signature_help(&mut server, uri, &second_source, second_offset);
+    let signature = &second["signatures"][second["activeSignature"].as_u64().unwrap() as usize];
+    assert_eq!(second["activeParameter"], 1, "{second}");
+    assert_eq!(
+        signature["parameters"][1]["label"], "...moreErrorTypes: TypeNode[]",
+        "{second}"
+    );
+
+    let user_source = format!("{declarations}@myMacro()\nfunction target(): void {{}}\n");
+    let user_offset = user_source.rfind("@myMacro(").unwrap() + "@myMacro(".len();
+    let user = signature_help(&mut server, uri, &user_source, user_offset);
+    let signature = &user["signatures"][user["activeSignature"].as_u64().unwrap() as usize];
+    assert_eq!(user["activeParameter"], 0, "{user}");
+    assert_eq!(signature["parameters"][0]["label"], "tag: String", "{user}");
+    assert!(
+        !signature["label"].as_str().unwrap().contains("declaration"),
+        "user macro signature leaked implicit declaration parameter: {user}"
+    );
 }

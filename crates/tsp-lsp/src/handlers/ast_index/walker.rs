@@ -9,7 +9,7 @@ use tsp_syntax::visit::{self, Visitor};
 
 use super::{
     binding_idents, CallSite, DeclEntry, DeclKind, ImportSite, MemberSite, ModuleIndex, OwnerInfo,
-    PatternMemberSite, RefSite,
+    PatternMemberSite, RefSite, TypeParameterScope,
 };
 
 /// One variable binding site, grouped to keep the walker signature compact.
@@ -25,6 +25,7 @@ struct VariableSite<'a> {
 #[derive(Default)]
 pub(super) struct Walker<'a> {
     pub(super) decls: Vec<DeclEntry<'a>>,
+    pub(super) type_parameter_scopes: Vec<TypeParameterScope<'a>>,
     pub(super) members: Vec<MemberSite<'a>>,
     pub(super) pattern_members: Vec<PatternMemberSite<'a>>,
     pub(super) calls: Vec<CallSite<'a>>,
@@ -42,6 +43,17 @@ pub(super) struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
+    pub(super) fn record_type_parameter_scope(
+        &mut self,
+        span: Span,
+        params: &'a [tsp_syntax::ast::TypeParameter],
+    ) {
+        if !params.is_empty() {
+            self.type_parameter_scopes
+                .push(TypeParameterScope { span, params });
+        }
+    }
+
     pub(super) fn module_item(&mut self, item: &'a ModuleItem, owner: &OwnerInfo, top_level: bool) {
         match item {
             ModuleItem::Import(declaration) => self.import_declaration(declaration),
@@ -363,12 +375,14 @@ impl<'a> Visitor<'a> for Walker<'a> {
             ExprKind::Call { callee, .. } => self.calls.push(CallSite { call: expr, callee }),
             ExprKind::ArrowFunction(arrow) => {
                 if let tsp_syntax::ast::ArrowFnParams::List { type_params, .. } = &arrow.params {
+                    self.record_type_parameter_scope(arrow.span, type_params);
                     for param in type_params {
                         self.record_type_parameter(param, "<arrow>");
                     }
                 }
             }
             ExprKind::GeneratorFunction(generator) => {
+                self.record_type_parameter_scope(generator.span, &generator.type_params);
                 for param in &generator.type_params {
                     self.record_type_parameter(param, "<generator>");
                 }
@@ -507,6 +521,7 @@ pub(super) fn walk_module<'a>(ast: &'a SourceFile) -> ModuleIndex<'a> {
     }
     ModuleIndex {
         decls: walker.decls,
+        type_parameter_scopes: walker.type_parameter_scopes,
         members: walker.members,
         pattern_members: walker.pattern_members,
         calls: walker.calls,

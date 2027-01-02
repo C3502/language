@@ -22,7 +22,7 @@ use crate::handlers::format;
 use crate::handlers::jsdoc;
 use entry::{overload_total, select_overload_entry};
 
-pub(crate) use entry::entry_signature;
+pub(crate) use entry::{entry_annotation_signature, entry_signature};
 pub(crate) use target::resolve_symbol_target;
 pub use target::{resolve_member_target, ResolvedMemberTarget};
 

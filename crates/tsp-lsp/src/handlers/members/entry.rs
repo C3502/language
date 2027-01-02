@@ -388,6 +388,31 @@ pub(crate) fn entry_signature(
     }
 }
 
+/// Renders a declaration for use as an annotation invocation signature.
+///
+/// Macros receive an implicit first `declaration` parameter from the
+/// compiler. Source callers of `@Macro(...)` only write the remaining
+/// parameters, so both the displayed label and parameter metadata omit it.
+pub(crate) fn entry_annotation_signature(
+    model: &SemanticModel,
+    entry: &DeclEntry<'_>,
+    symbol: Option<SymbolId>,
+    source: &str,
+) -> Option<String> {
+    match &entry.kind {
+        DeclKind::Macro(decl) => {
+            let params = decl.params.get(1..).unwrap_or(&[]);
+            Some(format::macro_signature_with_params(
+                decl,
+                params,
+                source,
+                inferred_return_text(model, decl.span, decl.is_async).as_deref(),
+            ))
+        }
+        _ => entry_signature(model, entry, symbol, source),
+    }
+}
+
 /// Formats a declared class/interface method for a completion item detail.
 ///
 /// Unlike [`entry_signature`], completion details omit the hover-only

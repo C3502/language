@@ -11,6 +11,31 @@ use crate::handlers::import_candidates::semantic_workspace_candidates;
 use crate::position::{LineIndex, Range};
 use crate::workspace::Workspace;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AutoImportMode {
+    Values,
+    Types,
+    Both,
+}
+
+impl AutoImportMode {
+    fn accepts(self, has_value: bool, has_type: bool) -> bool {
+        match self {
+            Self::Values => has_value,
+            Self::Types => has_type,
+            Self::Both => has_value || has_type,
+        }
+    }
+
+    fn slot(self, has_value: bool, has_type: bool) -> Slot {
+        if self == Self::Types || (!has_value && has_type) {
+            Slot::Type
+        } else {
+            Slot::Value
+        }
+    }
+}
+
 /// Inputs for appending auto-import completion items.
 pub(super) struct AutoImportRequest<'a> {
     pub(super) workspace: &'a mut Workspace,
@@ -21,7 +46,7 @@ pub(super) struct AutoImportRequest<'a> {
     pub(super) ast: &'a SourceFile,
     pub(super) prefix_lower: &'a str,
     pub(super) range: Range,
-    pub(super) type_only: bool,
+    pub(super) mode: AutoImportMode,
     pub(super) visible: &'a mut HashSet<String>,
     pub(super) items: &'a mut Vec<Value>,
 }
@@ -36,7 +61,7 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
         ast,
         prefix_lower,
         range,
-        type_only,
+        mode,
         visible,
         items,
     } = request;
@@ -51,14 +76,10 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
             if workspace.is_cancelled() {
                 return;
             }
-            if (type_only && !candidate.ty) || (!type_only && !candidate.value) {
+            if !mode.accepts(candidate.value, candidate.ty) {
                 continue;
             }
-            let slot = if type_only || !candidate.value {
-                Slot::Type
-            } else {
-                Slot::Value
-            };
+            let slot = mode.slot(candidate.value, candidate.ty);
             let Some((edit_range, new_text)) = code_action::build_import_edit(
                 &ast.items,
                 text,
@@ -97,14 +118,10 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
             if workspace.is_cancelled() {
                 return;
             }
-            if visible.contains(&name) || (type_only && !has_type) || (!type_only && !has_value) {
+            if visible.contains(&name) || !mode.accepts(has_value, has_type) {
                 continue;
             }
-            let slot = if type_only || !has_value {
-                Slot::Type
-            } else {
-                Slot::Value
-            };
+            let slot = mode.slot(has_value, has_type);
             let Some((edit_range, new_text)) = code_action::build_import_edit(
                 &ast.items, text, line_index, &name, &specifier, slot,
             ) else {
@@ -134,16 +151,11 @@ pub(super) fn auto_import_completions(request: AutoImportRequest<'_>) {
             let name = &export.name;
             if visible.contains(name)
                 || !matches_prefix(name, prefix_lower)
-                || (type_only && !export.has_type)
-                || (!type_only && !export.has_value)
+                || !mode.accepts(export.has_value, export.has_type)
             {
                 continue;
             }
-            let slot = if type_only || !export.has_value {
-                Slot::Type
-            } else {
-                Slot::Value
-            };
+            let slot = mode.slot(export.has_value, export.has_type);
             let Some((edit_range, new_text)) = code_action::build_import_edit(
                 &ast.items, text, line_index, name, &specifier, slot,
             ) else {
@@ -180,9 +192,9 @@ fn auto_import_item(
         6
     };
     let tier = if specifier == "std" || specifier.starts_with("std/") {
-        4
+        super::SORT_AUTO_IMPORT_STDLIB
     } else {
-        3
+        super::SORT_AUTO_IMPORT_WORKSPACE
     };
     with_sort_text(
         with_text_edit(

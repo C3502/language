@@ -225,6 +225,14 @@ pub struct DeclEntry<'a> {
     pub kind: DeclKind<'a>,
 }
 
+/// The lexical extent in which one generic declaration's type parameters are
+/// visible. `span` covers the owning declaration and `params` are the names
+/// introduced by its type-parameter list.
+pub struct TypeParameterScope<'a> {
+    pub span: Span,
+    pub params: &'a [TypeParameter],
+}
+
 /// A member access expression such as `receiver.property`.
 pub struct MemberSite<'a> {
     pub object: &'a Expr,
@@ -267,6 +275,7 @@ pub struct RefSite {
 /// Indexed syntax facts for one module.
 pub struct ModuleIndex<'a> {
     pub decls: Vec<DeclEntry<'a>>,
+    pub type_parameter_scopes: Vec<TypeParameterScope<'a>>,
     pub members: Vec<MemberSite<'a>>,
     pub pattern_members: Vec<PatternMemberSite<'a>>,
     pub calls: Vec<CallSite<'a>>,

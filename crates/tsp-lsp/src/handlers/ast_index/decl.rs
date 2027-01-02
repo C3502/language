@@ -40,6 +40,7 @@ impl<'a> Walker<'a> {
         node: Option<NodeId>,
         owner: &OwnerInfo,
     ) {
+        self.record_type_parameter_scope(class.span, &class.type_params);
         let Some(name) = &class.name else {
             return;
         };
@@ -113,6 +114,7 @@ impl<'a> Walker<'a> {
                 span,
                 ..
             } => {
+                self.record_type_parameter_scope(*span, type_params);
                 self.push_member(
                     name,
                     *span,
@@ -183,7 +185,14 @@ impl<'a> Walker<'a> {
                     self.block(body);
                 }
             }
-            ClassMember::Constructor { params, body, .. } => {
+            ClassMember::Constructor {
+                type_params,
+                params,
+                body,
+                span,
+                ..
+            } => {
+                self.record_type_parameter_scope(*span, type_params);
                 for param in params {
                     self.parameter(param);
                 }
@@ -201,6 +210,7 @@ impl<'a> Walker<'a> {
         node: Option<NodeId>,
         owner: &OwnerInfo,
     ) {
+        self.record_type_parameter_scope(interface.span, &interface.type_params);
         self.decls.push(DeclEntry {
             name: interface.name.name.clone(),
             name_span: interface.name.span,
@@ -228,6 +238,7 @@ impl<'a> Walker<'a> {
         node: Option<NodeId>,
         owner: &OwnerInfo,
     ) {
+        self.record_type_parameter_scope(effect.span, &effect.type_params);
         self.decls.push(DeclEntry {
             name: effect.name.name.clone(),
             name_span: effect.name.span,
@@ -260,6 +271,7 @@ impl<'a> Walker<'a> {
         effect: &'a EffectDeclaration,
         owner: &OwnerInfo,
     ) {
+        self.record_type_parameter_scope(operation.span, &operation.type_params);
         self.push_member(
             &operation.name,
             operation.span,
@@ -308,6 +320,7 @@ impl<'a> Walker<'a> {
                 span,
                 ..
             } => {
+                self.record_type_parameter_scope(*span, type_params);
                 self.push_member(
                     name,
                     *span,
@@ -383,8 +396,10 @@ impl<'a> Walker<'a> {
                 params,
                 return_type,
                 with_effects,
+                span,
                 ..
             } => {
+                self.record_type_parameter_scope(*span, type_params);
                 for param in type_params {
                     self.record_type_parameter(param, &owner.name);
                 }
@@ -402,8 +417,10 @@ impl<'a> Walker<'a> {
                 type_params,
                 params,
                 return_type,
+                span,
                 ..
             } => {
+                self.record_type_parameter_scope(*span, type_params);
                 for param in type_params {
                     self.record_type_parameter(param, &owner.name);
                 }
@@ -440,6 +457,7 @@ impl<'a> Walker<'a> {
         node: Option<NodeId>,
         owner: &OwnerInfo,
     ) {
+        self.record_type_parameter_scope(enumeration.span, &enumeration.type_params);
         self.decls.push(DeclEntry {
             name: enumeration.name.name.clone(),
             name_span: enumeration.name.span,

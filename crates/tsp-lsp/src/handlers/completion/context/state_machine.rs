@@ -13,6 +13,7 @@ pub(super) fn scan_frames(before: &str, tokens: &[Token]) -> Vec<Frame> {
             Prev {
                 kind: previous_token.kind,
                 text: &before[previous_token.span.start as usize..previous_token.span.end as usize],
+                ends_annotation_name: annotation_name_ends_at(&tokens, index),
             }
         });
 
@@ -66,6 +67,7 @@ pub(super) enum ValueParenRole {
     Call,
     Control,
     MatchSubject,
+    AnnotationArgs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +112,7 @@ pub(super) enum State {
     MemberType,
     MemberValue,
     ParamStart,
+    ParamAnnotation,
     ParamBinding,
     ParamType,
     ParamDefault,
@@ -185,6 +188,7 @@ enum FrameExit {
 struct Prev<'a> {
     kind: TokenKind,
     text: &'a str,
+    ends_annotation_name: bool,
 }
 
 impl Prev<'_> {
@@ -246,6 +250,10 @@ fn apply_exit(parent: &mut Frame, exit: FrameExit) {
                 ValueParenRole::MatchSubject => {
                     parent.state = State::MatchSubjectClosed;
                 }
+                // Annotation arguments are transparent to the context that
+                // owns the annotation: a declaration, member, or parameter
+                // resumes exactly where it left off.
+                ValueParenRole::AnnotationArgs => {}
             }
         }
         // These delimiters restore the enclosing frame's pre-existing context.
@@ -340,6 +348,7 @@ fn expression_done_state(frame: &Frame) -> State {
 
 fn value_paren_role(prev: Option<Prev<'_>>) -> ValueParenRole {
     match prev {
+        Some(previous) if previous.ends_annotation_name => ValueParenRole::AnnotationArgs,
         Some(previous)
             if matches!(
                 previous.kind,
@@ -1270,7 +1279,27 @@ fn step_params(
         step_type_token(kind, child);
         return;
     }
+    if frame.state == State::ParamAnnotation
+        && !(kind == TokenKind::Dot
+            || (is_word(kind)
+                && prev.is_some_and(|previous| {
+                    matches!(previous.kind, TokenKind::At | TokenKind::Dot)
+                })))
+    {
+        frame.state = State::ParamStart;
+    }
     match kind {
+        TokenKind::At if frame.state == State::ParamStart => {
+            frame.state = State::ParamAnnotation;
+            frame.ternary = 0;
+        }
+        TokenKind::Dot if frame.state == State::ParamAnnotation => {}
+        TokenKind::LeftParen if frame.state == State::ParamAnnotation => {
+            frame.state = State::ParamStart;
+            *child = Some(Frame::new(FrameKind::ValueParen {
+                role: ValueParenRole::AnnotationArgs,
+            }));
+        }
         TokenKind::Colon => {
             if frame.ternary > 0 {
                 let optional = prev_is_question(prev);
@@ -1305,12 +1334,40 @@ fn step_params(
             *child = Some(Frame::new(FrameKind::BindingBracket));
         }
         _ if is_word(kind) => {
+            if frame.state == State::ParamAnnotation {
+                return;
+            }
             if frame.state == State::ParamStart && !is_param_modifier(kind, text) {
                 frame.state = State::ParamBinding;
             }
         }
         _ => {
             let _ = handle_value_token(frame, kind, text, prev, child);
+        }
+    }
+}
+
+/// Whether `tokens[..end]` ends with an annotation/qualified annotation name,
+/// such as `@Throws` or `@Ns.Macro`.
+fn annotation_name_ends_at(tokens: &[&Token], mut end: usize) -> bool {
+    if end == 0 || !is_word(tokens[end - 1].kind) {
+        return false;
+    }
+    end -= 1;
+    loop {
+        if end == 0 {
+            return false;
+        }
+        end -= 1;
+        match tokens[end].kind {
+            TokenKind::At => return true,
+            TokenKind::Dot => {
+                if end == 0 || !is_word(tokens[end - 1].kind) {
+                    return false;
+                }
+                end -= 1;
+            }
+            _ => return false,
         }
     }
 }

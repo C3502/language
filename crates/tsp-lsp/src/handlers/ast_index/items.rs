@@ -14,6 +14,7 @@ impl<'a> Walker<'a> {
         alias: &'a tsp_syntax::ast::TypeAliasStmt,
         owner: &OwnerInfo,
     ) {
+        self.record_type_parameter_scope(alias.span, &alias.type_params);
         self.decls.push(DeclEntry {
             name: alias.name.name.clone(),
             name_span: alias.name.span,
@@ -35,6 +36,7 @@ impl<'a> Walker<'a> {
         node: Option<NodeId>,
         owner: &OwnerInfo,
     ) {
+        self.record_type_parameter_scope(declaration.span, &declaration.type_params);
         self.decls.push(DeclEntry {
             name: declaration.name.name.clone(),
             name_span: declaration.name.span,
@@ -72,6 +74,7 @@ impl<'a> Walker<'a> {
         node: Option<NodeId>,
         owner: &OwnerInfo,
     ) {
+        self.record_type_parameter_scope(function.span, &function.type_params);
         let name = function
             .name
             .as_ref()
@@ -193,6 +196,7 @@ impl<'a> Walker<'a> {
         node: Option<NodeId>,
         owner: &OwnerInfo,
     ) {
+        self.record_type_parameter_scope(macro_decl.span, &macro_decl.type_params);
         self.decls.push(DeclEntry {
             name: macro_decl.name.name.clone(),
             name_span: macro_decl.name.span,

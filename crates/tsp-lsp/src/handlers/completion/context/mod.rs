@@ -25,6 +25,7 @@ pub(super) enum CompletionContext {
     ModuleSpecifier,
     ImportExportSpecifiers,
     Annotation,
+    AnnotationArgument,
     QualifiedTypeName,
     BareTypePosition,
     MemberAccess,
@@ -80,6 +81,14 @@ pub(super) fn classify(text: &str, offset: u32) -> CompletionContext {
     }
     let frames = scan_frames(before, &tokens);
     if let Some(frame) = frames.last() {
+        if matches!(
+            frame.kind,
+            FrameKind::ValueParen {
+                role: state_machine::ValueParenRole::AnnotationArgs
+            }
+        ) {
+            return CompletionContext::AnnotationArgument;
+        }
         match frame.kind {
             FrameKind::Root | FrameKind::Block | FrameKind::NamespaceBody
                 if frame.mode == Mode::Value

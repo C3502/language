@@ -259,6 +259,19 @@ pub fn macro_signature(
     source: &str,
     inferred_return: Option<&str>,
 ) -> String {
+    macro_signature_with_params(decl, &decl.params, source, inferred_return)
+}
+
+/// Formats a macro invocation signature with an explicit parameter slice.
+///
+/// Annotation invocation uses this to omit the compiler-supplied declaration
+/// target parameter that callers of `@Macro(...)` never write.
+pub fn macro_signature_with_params(
+    decl: &MacroDeclaration,
+    params: &[Parameter],
+    source: &str,
+    inferred_return: Option<&str>,
+) -> String {
     let mut text = String::new();
     if decl.is_async {
         text.push_str("async ");
@@ -266,7 +279,7 @@ pub fn macro_signature(
     text.push_str("macro ");
     text.push_str(&decl.name.name);
     text.push_str(&type_params_text(&decl.type_params, source));
-    text.push_str(&params_text(&decl.params, source));
+    text.push_str(&params_text(params, source));
     text.push_str(&return_text(
         ReturnDisplay {
             return_type: decl.return_type.as_ref(),
