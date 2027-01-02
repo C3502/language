@@ -9,7 +9,7 @@ fn raise_error(message: &str) -> VmValue {
 fn parse_int_builtin(name: &str, args: &[VmValue]) -> VmValue {
     let radix = args.get(1).and_then(|v| v.as_int()).unwrap_or(10);
     if !(2..=36).contains(&radix) {
-        trap(&format!("{name} radix out of range"));
+        trap(&format!("radix {radix} is out of range 2..36"));
     }
     let Some(value) = args
         .first()
@@ -30,15 +30,15 @@ fn parse_int_builtin(name: &str, args: &[VmValue]) -> VmValue {
         "Int.UInt64.parse" => Some((0, i64::MAX)),
         _ => None,
     };
-    let type_name = name
-        .strip_prefix("Int.")
-        .and_then(|rest| rest.strip_suffix(".parse"))
-        .unwrap_or("Int");
     match parse::int(&text, radix) {
-        Ok(value) if range.is_none_or(|(min, max)| (min..=max).contains(&value)) => {
-            VmValue::int(value)
+        Ok(value) => {
+            if range.is_some_and(|(min, max)| !(min..=max).contains(&value)) {
+                raise_error(&format!("{name}: value out of range"))
+            } else {
+                VmValue::int(value)
+            }
         }
-        _ => raise_error(&format!("invalid {type_name} text")),
+        Err(error) => raise_error(&error.message(name)),
     }
 }
 
@@ -50,14 +50,14 @@ fn parse_float_builtin(name: &str, args: &[VmValue]) -> VmValue {
     else {
         return raise_error(&format!("{name} expects a String"));
     };
-    let type_name = if name == "Float.Float32.parse" {
-        "Float32"
-    } else {
-        "Float"
-    };
-    match parse::float(&string_bytes(value, "String")) {
+    let text = string_bytes(value, "String");
+    match parse::float(&text) {
         Ok(value) => VmValue::float(value),
-        Err(_) => raise_error(&format!("invalid {type_name} text")),
+        Err(crate::core::parse::ParseError::Empty) => raise_error(&format!("{name}: empty string")),
+        Err(_) => raise_error(&format!(
+            "{name}: invalid float \"{}\"",
+            String::from_utf8_lossy(&text)
+        )),
     }
 }
 

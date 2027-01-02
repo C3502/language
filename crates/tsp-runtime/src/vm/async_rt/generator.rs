@@ -1,4 +1,6 @@
 use super::*;
+use crate::vm::abi::VmRootFrame;
+use crate::vm::{pop_roots, push_roots};
 
 pub fn async_return(value: VmValue) -> VmValue {
     if error_pending() {
@@ -162,15 +164,18 @@ fn generator_resume_with(value: VmValue, input: VmValue, input_throw: bool) -> V
         return collections::iterator_result(false, VmValue::undefined());
     };
     let mut slots = snapshot.slots;
-    let mut roots = RootGuard::new_many(&[
+    let _roots = RootGuard::new_many(&[
         value,
         snapshot.self_val,
         snapshot.sub_iter,
         snapshot.return_value,
     ]);
-    for slot in slots.iter().copied() {
-        roots.push(slot);
-    }
+    // The generated step writes freshly allocated values straight into the
+    // live `slots` buffer.  Link that buffer into the shadow stack rather than
+    // rooting a copy taken at entry, otherwise a GC triggered mid-step can
+    // reclaim objects written after the snapshot was taken.
+    let mut root_frame = VmRootFrame::default();
+    push_roots(&mut root_frame, &mut slots);
     let mut done = false;
     let mut frame = VmGeneratorFrame {
         state: snapshot.state,
@@ -191,6 +196,7 @@ fn generator_resume_with(value: VmValue, input: VmValue, input_throw: bool) -> V
         });
     });
     let result = step.call(&mut frame, &mut done);
+    pop_roots(&mut root_frame);
     let callback_failed = error_pending();
     let pending_effect = frame.pending_effect;
     with_heap(|heap| {
@@ -468,10 +474,11 @@ pub fn generator_dispose(value: VmValue) -> VmValue {
     if snapshot.status == VmGeneratorStatus::Suspended {
         if let Some(step) = snapshot.step {
             let mut slots = snapshot.slots;
-            let mut roots = RootGuard::new_many(&[value, snapshot.self_val, snapshot.sub_iter]);
-            for slot in slots.iter().copied() {
-                roots.push(slot);
-            }
+            let _roots = RootGuard::new_many(&[value, snapshot.self_val, snapshot.sub_iter]);
+            // The disposer step writes into the live slot buffer; link it into
+            // the shadow stack so objects allocated during the step stay rooted.
+            let mut root_frame = VmRootFrame::default();
+            push_roots(&mut root_frame, &mut slots);
             let mut frame = VmGeneratorFrame {
                 state: snapshot.state,
                 ctrl: snapshot.ctrl,
@@ -493,6 +500,7 @@ pub fn generator_dispose(value: VmValue) -> VmValue {
             });
             let mut done = false;
             let _ = step.call(&mut frame, &mut done);
+            pop_roots(&mut root_frame);
             with_heap(|heap| {
                 let _ = heap.with_object_mut(id, |object| {
                     if let HeapObject::Generator(generator) = object {

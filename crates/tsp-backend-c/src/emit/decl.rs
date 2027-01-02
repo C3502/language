@@ -166,6 +166,9 @@ pub(crate) fn emit_module_init(
     index: usize,
 ) -> String {
     let plan = emitter.plan.module(index).cloned().unwrap_or_default();
+    if plan.facts.contains_effect_try {
+        return emitter.emit_effect_module_init(index, plan.facts.contains_await);
+    }
     if plan.facts.contains_await {
         return super::async_fn::emit_async_module_init(emitter, module, index);
     }

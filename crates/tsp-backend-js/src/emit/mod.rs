@@ -79,6 +79,10 @@ pub(crate) struct EffectDriverCtx {
     pub(crate) driver: String,
     pub(crate) body: String,
     pub(crate) resumed: Option<String>,
+    /// Loop label used when the current clause is tail-resumptive. A tail
+    /// `ctx.resume(arg)` feeds `arg` straight back into the suspended body
+    /// stepper instead of recursively calling the handler driver.
+    pub(crate) tail_loop: Option<String>,
 }
 
 impl<'a> JsEmitter<'a> {
@@ -284,6 +288,25 @@ impl<'a> JsEmitter<'a> {
         self.effect_stepper_async = previous_effect_async;
         self.effect_drivers = previous_drivers;
         body
+    }
+
+    /// Captures a module initializer body that contains an algebraic-effect
+    /// handler. Module initializers are already async entry points, so the
+    /// body is emitted as an async generator and driven by the effect runtime.
+    pub(crate) fn capture_effect_module_body(&mut self, body: impl FnOnce(&mut Self)) -> String {
+        let previous_async_generator = self.current_async_generator;
+        let previous_effect = self.effect_stepper;
+        let previous_effect_async = self.effect_stepper_async;
+        let previous_drivers = std::mem::take(&mut self.effect_drivers);
+        self.current_async_generator = true;
+        self.effect_stepper = true;
+        self.effect_stepper_async = true;
+        let rendered = self.capture_body_with_optional_temps(body);
+        self.current_async_generator = previous_async_generator;
+        self.effect_stepper = previous_effect;
+        self.effect_stepper_async = previous_effect_async;
+        self.effect_drivers = previous_drivers;
+        rendered
     }
 
     pub(crate) fn class_name(&self, id: ClassId) -> String {

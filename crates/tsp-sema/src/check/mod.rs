@@ -155,6 +155,10 @@ pub struct TypeCheckResult {
     /// The throws-inference pass re-evaluates call errors after inferred
     /// contracts grow, without re-running overload resolution.
     pub(crate) call_substitutions: HashMap<ModuleNodeId, HashMap<SymbolId, TypeId>>,
+    /// Call-site instantiated signature for generic or overloaded calls,
+    /// keyed by module and call expression node id. Editor hovers use this to
+    /// display concrete parameter and return types for the selected overload.
+    pub(crate) call_signatures: HashMap<ModuleNodeId, TypeId>,
     /// Contextual `@Throws` contract of arrow functions and trailing closures,
     /// keyed by their source span. A missing entry means the body contract is
     /// inferred rather than constrained by an expected callable type.

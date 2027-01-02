@@ -4979,6 +4979,67 @@ main()
 }
 
 #[test]
+fn int_parse_error_messages_parity() {
+    let source = r#"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void, Error> {
+  try {
+    const a: Int = Int.parse("bad")
+    Console.info("unexpected:" + a.toString())
+  } catch (e) {
+    Console.info(e.message)
+  }
+  try {
+    const b: Int = Int.parse("")
+    Console.info("unexpected:" + b.toString())
+  } catch (e) {
+    Console.info(e.message)
+  }
+  try {
+    const c: Int = Int.parse("-")
+    Console.info("unexpected:" + c.toString())
+  } catch (e) {
+    Console.info(e.message)
+  }
+  try {
+    const d: Int = Int.parse("12z", 16)
+    Console.info("unexpected:" + d.toString())
+  } catch (e) {
+    Console.info(e.message)
+  }
+  try {
+    const f: Int = Int.parse("0x10", 16)
+    Console.info("unexpected:" + f.toString())
+  } catch (e) {
+    Console.info(e.message)
+  }
+  try {
+    const g: Int = Int.parse("9223372036854775808")
+    Console.info("unexpected:" + g.toString())
+  } catch (e) {
+    Console.info(e.message)
+  }
+  try {
+    const h = Int.Int8.parse("200")
+    Console.info("unexpected:" + h.toString())
+  } catch (e) {
+    Console.info(e.message)
+  }
+  Console.info((Int.parse("  +42  ")).toString())
+}
+
+main()
+"#;
+    assert_eq!(
+        parity_stdout(source, "int-parse-error-messages"),
+        "Int.parse: invalid digit \"b\"\nInt.parse: empty string\nInt.parse: missing digits\nInt.parse: invalid digit \"z\"\nInt.parse: invalid digit \"x\"\nInt.parse: value out of range\nInt.Int8.parse: value out of range\n42\n"
+    );
+}
+
+#[test]
 fn json_object_insertion_order_parity() {
     let source = r#"
 import { Console } from "std/process"
@@ -7705,6 +7766,201 @@ Console.info(state())
         "effect-loop-generic-state",
     );
     assert_eq!(stdout, "handle #0\nhandle #1\nhandle #2\ntotal=30\n42:ok\n");
+}
+
+#[test]
+fn effect_tail_resumptive_loop_keeps_constant_stack_depth_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Counter {
+  next(): Int
+}
+
+function next(): Int {
+  @Inject const counter: Counter
+  return counter.next()
+}
+
+function run(): Int {
+  return try {
+    let total = 0
+    for (let i = 0; i < 50000; i = i + 1) {
+      total = total + next()
+    }
+    total
+  } catch (Counter.next(), ctx) {
+    ctx.resume(1)
+  }
+}
+
+Console.info(`${run()}`)
+"##,
+        "effect-tail-resume-loop",
+    );
+    assert_eq!(stdout, "50000\n");
+}
+
+#[test]
+fn effect_tail_resumptive_if_else_and_abort_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Gate {
+  ask(label: String): Boolean
+}
+
+function ask(label: String): Boolean {
+  @Inject const g: Gate
+  return g.ask(label)
+}
+
+function run(label: String): String {
+  let out = "none"
+  try {
+    out = ask(label) ? "yes" : "no"
+  } catch (Gate.ask(which), ctx) {
+    if (which == "always") {
+      ctx.resume(true)
+    } else if (which == "never") {
+      ctx.resume(false)
+    } else {
+      Console.info("abort " + which)
+    }
+  }
+  return out
+}
+
+Console.info(run("always"))
+Console.info(run("never"))
+Console.info(run("other"))
+"##,
+        "effect-tail-if-else-abort",
+    );
+    assert_eq!(stdout, "yes\nno\nabort other\nnone\n");
+}
+
+#[test]
+fn effect_non_tail_resume_keeps_deep_handler_semantics_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Error, Inject, Throws } from "std"
+
+class Boom extends Error { constructor(m: String) { super(m) } }
+
+effect Ask {
+  @Throws(Boom)
+  question(label: String): Int
+}
+
+function ask(label: String): Int {
+  @Inject const a: Ask
+  return a.question(label)
+}
+
+function plusOne(): Int {
+  return try {
+    ask("plus")
+  } catch (Ask.question(label), ctx) {
+    const r = ctx.resume(41)
+    r + 1
+  }
+}
+
+function wrapped(): String {
+  return try {
+    `${ask("wrap")}`
+  } catch (Ask.question(label), ctx) {
+    `[${ctx.resume(7)}:${label}]`
+  }
+}
+
+function rethrow(): String {
+  return try {
+    let out = ""
+    try {
+      out = `${ask("throw")}`
+    } catch ((e: Boom)) {
+      out = "body caught:" + e.message
+    }
+    out
+  } catch (Ask.question(label), ctx) {
+    ctx.throw(new Boom("injected:" + label))
+  }
+}
+
+Console.info(plusOne().toString())
+Console.info(wrapped())
+Console.info(rethrow())
+"##,
+        "effect-non-tail-resume",
+    );
+    assert_eq!(stdout, "42\n[7:wrap]\nbody caught:injected:throw\n");
+}
+
+#[test]
+fn effect_module_top_level_try_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Inject } from "std"
+
+effect Policy {
+  allow(a: String): Boolean
+}
+
+function ask(a: String): Boolean {
+  @Inject const p: Policy
+  return p.allow(a)
+}
+
+try {
+  Console.info("allowed=" + `${ask("read")}`)
+} catch (Policy.allow(a), ctx) {
+  Console.info("policy " + a)
+  ctx.resume(true)
+}
+Console.info("done")
+"##,
+        "effect-module-top-level-try",
+    );
+    assert_eq!(stdout, "policy read\nallowed=true\ndone\n");
+}
+
+#[test]
+fn effect_module_top_level_try_async_parity() {
+    let stdout = parity_stdout(
+        r##"
+import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Inject } from "std"
+
+effect Policy {
+  allow(a: String): Boolean
+}
+
+function ask(a: String): Boolean {
+  @Inject const p: Policy
+  return p.allow(a)
+}
+
+await Promise.resolve(0)
+try {
+  Console.info("allowed=" + `${ask("write")}`)
+} catch (Policy.allow(a), ctx) {
+  Console.info("policy " + a)
+  ctx.resume(true)
+}
+Console.info("done")
+"##,
+        "effect-module-top-level-try-async",
+    );
+    assert_eq!(stdout, "policy write\nallowed=true\ndone\n");
 }
 
 #[test]

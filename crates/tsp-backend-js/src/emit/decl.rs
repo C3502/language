@@ -565,6 +565,10 @@ pub(crate) fn emit_modules(emitter: &mut JsEmitter<'_>) {
             continue;
         }
         let function_name = module_init_function_name(index);
+        let effectful = emitter
+            .plan
+            .module(index)
+            .is_some_and(|plan| plan.facts.contains_effect_try);
         emitter.line(&format!("async function {function_name}() {{"));
         emitter.indent();
         let scope = LocalScope::top_level(&emitter.names, None);
@@ -576,7 +580,7 @@ pub(crate) fn emit_modules(emitter: &mut JsEmitter<'_>) {
             .module(index)
             .map(|plan| plan.init_items.clone())
             .unwrap_or_default();
-        let body = emitter.capture_body_with_optional_temps(|emitter| {
+        let emit_items = |emitter: &mut JsEmitter<'_>| {
             for item in items {
                 match item {
                     ModuleInitItem::Global { global, .. } => {
@@ -614,8 +618,19 @@ pub(crate) fn emit_modules(emitter: &mut JsEmitter<'_>) {
                     }
                 }
             }
-        });
-        emitter.out.push_str(&body);
+        };
+        if effectful {
+            emitter.line("const $tsp_init_effect = (async function*() {");
+            emitter.indent();
+            let body = emitter.capture_effect_module_body(emit_items);
+            emitter.out.push_str(&body);
+            emitter.dedent();
+            emitter.line("}).bind(this)();");
+            emitter.line("await __tsp_effect_run(__tsp_effect_mark($tsp_init_effect));");
+        } else {
+            let body = emitter.capture_body_with_optional_temps(emit_items);
+            emitter.out.push_str(&body);
+        }
         emitter.pop_scope();
         emitter.dedent();
         emitter.line("}");

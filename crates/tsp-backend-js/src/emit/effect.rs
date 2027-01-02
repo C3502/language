@@ -6,7 +6,7 @@
 //! continuation re-enters the same body stepper, which gives deep-handler
 //! semantics without allocating a Promise in synchronous code.
 
-use tsp_ir::{CoreExpr, EffectCatchClause, LocalId};
+use tsp_ir::{effect_clause_is_tail_resumptive, CoreExpr, EffectCatchClause, LocalId};
 
 use super::names::js_string_literal;
 use super::stmt::{LocalScope, LoopTarget};
@@ -22,6 +22,11 @@ impl JsEmitter<'_> {
         error_local: Option<LocalId>,
         is_async: bool,
     ) {
+        // A handler emitted inside an async effect stepper delegates calls
+        // through the async effect helpers, so its driver must also be an
+        // async generator. A synchronous driver cannot `yield*` an async
+        // generator returned by `__tsp_effect_delegate_value_async`.
+        let is_async = is_async || self.effect_stepper_async;
         self.emit_serial += 1;
         let seq = self.emit_serial;
         let body_fn = format!("$tsp_effect_body_{seq}");
@@ -68,7 +73,8 @@ impl JsEmitter<'_> {
         if let Some(name) = &error_name {
             self.line(&format!("let {name};"));
         }
-        self.line("while (true) {");
+        let loop_label = format!("$tsp_effect_loop_{seq}");
+        self.line(&format!("{loop_label}: while (true) {{"));
         self.indent();
         self.line("let $tsp_step;");
         self.line("try {");
@@ -167,10 +173,16 @@ impl JsEmitter<'_> {
             };
             self.line(&format!("let {resumed_name} = false;"));
             self.line(&format!("let {aborted_name} = false;"));
+            let tail_loop = if effect_clause_is_tail_resumptive(clause, result) {
+                Some(loop_label.clone())
+            } else {
+                None
+            };
             self.effect_drivers.push(EffectDriverCtx {
                 driver: driver.clone(),
                 body: "$tsp_body".to_string(),
                 resumed: Some(resumed_name.clone()),
+                tail_loop,
             });
             self.line("try {");
             self.indent();

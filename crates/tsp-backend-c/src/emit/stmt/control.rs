@@ -14,6 +14,7 @@ impl CEmitter<'_> {
                 self.line(&format!("goto {label};"));
                 self.indent -= 1;
                 self.line("}");
+                self.effect_driver_error_used = true;
                 return;
             }
         }

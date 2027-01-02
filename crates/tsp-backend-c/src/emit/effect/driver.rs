@@ -4,12 +4,109 @@
 //! slot vector persists when a clause performs an operation handled farther
 //! out; `resume` starts another activation over the same suspended body.
 
-use tsp_ir::{CoreExpr, EffectCatchClause, LocalId};
+use std::collections::HashSet;
+
+use tsp_ir::{
+    effect_clause_is_tail_resumptive, CoreExpr, EffectCatchClause, LocalId, ModuleInitItem,
+};
 
 use super::super::state_machine::FrameKind;
 use super::super::CEmitter;
 
 impl CEmitter<'_> {
+    /// Emits a module initializer whose top level contains algebraic-effect
+    /// handlers. The initializer body runs inside a heap-backed effect frame;
+    /// the entry wrapper drives that frame to completion and returns the
+    /// resulting Promise for async modules (or the ordinary module result for
+    /// synchronous ones).
+    pub(crate) fn emit_effect_module_init(
+        &mut self,
+        module_index: usize,
+        is_async: bool,
+    ) -> String {
+        let plan = self.plan.module(module_index).cloned().unwrap_or_default();
+        let locals = plan.facts.locals;
+        let mut boxed = plan.facts.boxed_locals;
+        for index in 0..locals {
+            boxed.insert(LocalId(index as u32));
+        }
+        let kind = if is_async {
+            FrameKind::AsyncEffect
+        } else {
+            FrameKind::Effect
+        };
+        let step_name = format!("tsp_effect_step_module_{module_index}");
+
+        self.begin_function(
+            locals,
+            boxed.clone(),
+            HashSet::new(),
+            super::super::FuncRole::Plain,
+            Some("generator->self".to_string()),
+        );
+        self.current_is_generator = true;
+        self.current_is_effect_frame = true;
+        self.generator_states = 1;
+        for item in &plan.init_items {
+            match item {
+                ModuleInitItem::Global { global, .. } => {
+                    let Some(global) = self.program.global(*global) else {
+                        continue;
+                    };
+                    let Some(init) = &global.init else { continue };
+                    let temp = self.alloc_temp();
+                    self.emit_expr(init, temp);
+                    self.line(&format!("tsp_globals[{}] = slots[{temp}];", global.id.0));
+                }
+                ModuleInitItem::Class {
+                    class_id, ordinal, ..
+                } => {
+                    self.line(&format!(
+                        "tsp_init_class_{}_static_{}(tsp_class_values[{}], tsp_undefined(), 0, NULL);",
+                        class_id.0, ordinal, class_id.0
+                    ));
+                }
+                ModuleInitItem::Stmt { stmt, .. } => self.emit_stmt(stmt.as_ref()),
+            }
+        }
+        let step_total_slots = self.temp_base + self.temp_count;
+        let state_count = self.generator_states;
+        let step_body = std::mem::take(&mut self.out);
+        let helpers = std::mem::take(&mut self.effect_helpers);
+        let step_code = CEmitter::build_step_function(kind, &step_name, state_count, &step_body);
+
+        self.begin_function(
+            locals,
+            boxed.clone(),
+            HashSet::new(),
+            super::super::FuncRole::Plain,
+            None,
+        );
+        let frame = self.alloc_temp();
+        let constructor = if is_async {
+            "tsp_effect_async_new"
+        } else {
+            "tsp_effect_new"
+        };
+        self.line(&format!(
+            "slots[{frame}] = {constructor}({step_name}, {step_total_slots}u, self);"
+        ));
+        for index in 0..locals {
+            let local = LocalId(index as u32);
+            if boxed.contains(&local) {
+                self.line(&format!(
+                    "tsp_generator_set_slot(slots[{frame}], {index}u, tsp_box_new(tsp_undefined()));"
+                ));
+            }
+        }
+        self.line(&format!("slots[{frame}] = tsp_effect_run(slots[{frame}]);"));
+        self.emit_pending_jump();
+        self.line("tsp_gc_pop_roots(&root_frame);");
+        self.line(&format!("return slots[{frame}];"));
+        let wrapper_code = self.finish_function(&format!("tsp_init_module_{module_index}"));
+        format!("{helpers}{step_code}{wrapper_code}")
+    }
+
     pub(crate) fn emit_try_effect(
         &mut self,
         body: &CoreExpr,
@@ -117,8 +214,11 @@ impl CEmitter<'_> {
                     driver_step: name.to_string(),
                     body_slot,
                     resumed_slot,
+                    tail_loop_label: None,
                 });
         let saved_error_label = self.effect_driver_error_label.take();
+        let saved_error_used = self.effect_driver_error_used;
+        self.effect_driver_error_used = false;
         let saved_needs_ctrl = self.needs_ctrl;
         let saved_needs_ctrl_loop = self.needs_ctrl_loop;
         let saved_states = self.generator_states;
@@ -202,8 +302,15 @@ impl CEmitter<'_> {
             self.line(&format!("if (tsp_truthy_inline(slots[{test_slot}])) {{"));
             self.indent += 1;
             self.line(&format!("slots[{resumed_slot}] = tsp_bool(false);"));
+            let tail_resumptive = effect_clause_is_tail_resumptive(clause, result);
+            if let Some(handler) = self.current_effect_handler.as_mut() {
+                handler.tail_loop_label = tail_resumptive.then(|| loop_label.clone());
+            }
             for stmt in body {
                 self.emit_stmt(stmt);
+            }
+            if let Some(handler) = self.current_effect_handler.as_mut() {
+                handler.tail_loop_label = None;
             }
             self.emit_effect_handler_abort_if_unresumed();
             self.finish_driver_value(&self.local_get_expr(result));
@@ -297,47 +404,53 @@ impl CEmitter<'_> {
         self.line("}");
 
         self.effect_driver_error_label = None;
-        self.line(&format!("{handler_error}: ;"));
-        self.line("{");
-        self.indent += 1;
-        self.line("int tsp_handler_control = 0;");
-        self.line("int tsp_handler_target = 0;");
-        self.line("TspValue tsp_handler_control_value = tsp_effect_take_control(&tsp_handler_control, &tsp_handler_target);");
-        self.line("if (tsp_handler_control == 1) {");
-        self.indent += 1;
-        self.emit_effect_handler_abort_if_unresumed();
-        self.line("tsp_effect_raise_control(1, 0, tsp_handler_control_value);");
-        self.finish_driver_value("tsp_undefined()");
-        self.indent -= 1;
-        self.line("}");
-        self.line("if (tsp_handler_control == 2 || tsp_handler_control == 3) {");
-        self.indent += 1;
-        self.emit_effect_handler_abort_if_unresumed();
-        self.line(
-            "tsp_effect_raise_control(tsp_handler_control, tsp_handler_target, tsp_undefined());",
-        );
-        self.finish_driver_value("tsp_undefined()");
-        self.indent -= 1;
-        self.line("}");
-        self.line(&format!("slots[{thrown}] = tsp_try_take().value;"));
-        self.line(&format!(
-            "if (!tsp_truthy_inline(slots[{resumed_slot}])) {{"
-        ));
-        self.indent += 1;
-        self.line(&format!("(void)tsp_effect_abort(slots[{body_slot}]);"));
-        self.line("if (tsp_error_pending()) {");
-        self.indent += 1;
-        self.line(&format!("slots[{cleanup}] = tsp_try_take().value;"));
-        self.line(&format!(
-            "slots[{thrown}] = tsp_dispose_chain(slots[{thrown}], slots[{cleanup}]);"
-        ));
-        self.indent -= 1;
-        self.line("}");
-        self.indent -= 1;
-        self.line("}");
-        self.finish_driver_error(&format!("slots[{thrown}]"));
-        self.indent -= 1;
-        self.line("}");
+        // A tail-resumptive clause can jump straight back to the driver loop
+        // without ever raising an error on the handler path. Avoid emitting an
+        // unused label in that case (the generated code is built with
+        // `-Werror`).
+        if self.effect_driver_error_used {
+            self.line(&format!("{handler_error}: ;"));
+            self.line("{");
+            self.indent += 1;
+            self.line("int tsp_handler_control = 0;");
+            self.line("int tsp_handler_target = 0;");
+            self.line("TspValue tsp_handler_control_value = tsp_effect_take_control(&tsp_handler_control, &tsp_handler_target);");
+            self.line("if (tsp_handler_control == 1) {");
+            self.indent += 1;
+            self.emit_effect_handler_abort_if_unresumed();
+            self.line("tsp_effect_raise_control(1, 0, tsp_handler_control_value);");
+            self.finish_driver_value("tsp_undefined()");
+            self.indent -= 1;
+            self.line("}");
+            self.line("if (tsp_handler_control == 2 || tsp_handler_control == 3) {");
+            self.indent += 1;
+            self.emit_effect_handler_abort_if_unresumed();
+            self.line(
+                "tsp_effect_raise_control(tsp_handler_control, tsp_handler_target, tsp_undefined());",
+            );
+            self.finish_driver_value("tsp_undefined()");
+            self.indent -= 1;
+            self.line("}");
+            self.line(&format!("slots[{thrown}] = tsp_try_take().value;"));
+            self.line(&format!(
+                "if (!tsp_truthy_inline(slots[{resumed_slot}])) {{"
+            ));
+            self.indent += 1;
+            self.line(&format!("(void)tsp_effect_abort(slots[{body_slot}]);"));
+            self.line("if (tsp_error_pending()) {");
+            self.indent += 1;
+            self.line(&format!("slots[{cleanup}] = tsp_try_take().value;"));
+            self.line(&format!(
+                "slots[{thrown}] = tsp_dispose_chain(slots[{thrown}], slots[{cleanup}]);"
+            ));
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.finish_driver_error(&format!("slots[{thrown}]"));
+            self.indent -= 1;
+            self.line("}");
+        }
 
         let step_body = std::mem::take(&mut self.out);
         let slot_count = self.temp_base + self.temp_count;
@@ -360,6 +473,7 @@ impl CEmitter<'_> {
         self.current_is_async_gen = saved_async_gen;
         self.current_effect_handler = saved_handler;
         self.effect_driver_error_label = saved_error_label;
+        self.effect_driver_error_used = saved_error_used;
         self.needs_ctrl = saved_needs_ctrl;
         self.needs_ctrl_loop = saved_needs_ctrl_loop;
         self.generator_states = saved_states;

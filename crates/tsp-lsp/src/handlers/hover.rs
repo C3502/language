@@ -132,6 +132,12 @@ fn hover_at(semantic: &SemanticPosition<'_>, offset: u32) -> Option<(String, Opt
                 &target,
                 entity.use_span.source,
                 entity.offset,
+                call_site_at(
+                    model,
+                    &semantic.document.cache,
+                    entity.use_span.source,
+                    entity.offset,
+                ),
             ),
             _ => render_target(model, &target),
         };
@@ -142,6 +148,22 @@ fn hover_at(semantic: &SemanticPosition<'_>, offset: u32) -> Option<(String, Opt
     }
 
     None
+}
+
+/// Resolves the call expression whose callee covers `offset` in `model`.
+fn call_site_at(
+    model: &SemanticModel,
+    cache: &crate::handlers::ast_index::ModuleIndexCache,
+    source_id: SourceId,
+    offset: u32,
+) -> Option<(ModuleId, tsp_syntax::ast::NodeId)> {
+    let module = model
+        .modules()
+        .iter()
+        .find(|module| module.source_id == source_id)?;
+    let index = cache.get(module.source_id, &module.ast);
+    let site = index.call_at(offset)?;
+    Some((module.id, site.call.id))
 }
 
 /// Hovering the `constructor` keyword, or a `new Name()` callee, shows the
@@ -338,6 +360,7 @@ fn render_use_site_target(
     target: &ResolvedDecl,
     source_id: SourceId,
     offset: u32,
+    call: Option<(ModuleId, tsp_syntax::ast::NodeId)>,
 ) -> String {
     if let Some(symbol) = symbol {
         let kind = model.symbols().symbol(symbol).kind;
@@ -360,11 +383,30 @@ fn render_use_site_target(
                     }
                 }
             }
+        } else if matches!(kind, tsp_sema::SymbolKind::Function) {
+            if let Some((module, node)) = call {
+                if let Some(instantiated) =
+                    instantiated_function_signature(model, target, module, node)
+                {
+                    return render_signature(model, target, &instantiated);
+                }
+            }
         }
-    } else if let Some(instantiated) =
-        instantiated_member_signature(model, target, source_id, offset)
-    {
-        return render_signature(model, target, &instantiated);
+    } else {
+        // Bare function calls are member-style cursor targets without a
+        // lexical symbol, so the call-site instantiated signature is tried
+        // before the receiver-instantiated member fallback.
+        if let Some((module, node)) = call {
+            if let Some(instantiated) = instantiated_function_signature(model, target, module, node)
+            {
+                return render_signature(model, target, &instantiated);
+            }
+        }
+        if let Some(instantiated) =
+            instantiated_member_signature(model, target, source_id, offset, call)
+        {
+            return render_signature(model, target, &instantiated);
+        }
     }
     render_target(model, target)
 }
@@ -377,6 +419,7 @@ fn instantiated_member_signature(
     target: &ResolvedDecl,
     source_id: SourceId,
     offset: u32,
+    call: Option<(ModuleId, tsp_syntax::ast::NodeId)>,
 ) -> Option<String> {
     let ty = model.type_at(source_id, offset)?;
     if matches!(ty, TypeId::UNKNOWN | TypeId::ERROR) {
@@ -395,26 +438,37 @@ fn instantiated_member_signature(
         } else {
             "(method) "
         };
-        let Type::Callable(callable) = model.types().get(ty) else {
-            return None;
+        // Prefer the call-site instantiated signature recorded for generic and
+        // overloaded calls (it resolves the selected overload and substitutes
+        // method-level type arguments). Non-generic calls keep using the
+        // receiver-instantiated callee type.
+        let callable = match call.and_then(|(module, node)| model.call_signature(module, node)) {
+            Some(callable) => callable.clone(),
+            None => match model.types().get(ty) {
+                Type::Callable(callable) => callable.clone(),
+                _ => return None,
+            },
         };
-        let name_end = prefix.find(['<', '('])?;
-        let qualified_name = &prefix[..name_end];
-        let params_start = prefix.find('(')?;
-        let type_params = if prefix[name_end..].starts_with('<') {
-            &prefix[name_end..params_start]
-        } else {
-            ""
-        };
-        let declared_param_names = extract_declared_param_names(&prefix[params_start..]);
-        return Some(format_instantiated_callable(
+        let parts = split_callable_header(prefix)?;
+        let type_start = parts.before.find('<').unwrap_or(parts.before.len());
+        let qualified_name = &parts.before[..type_start];
+        let type_params = &parts.before[type_start..];
+        let declared_param_names = extract_declared_param_names(parts.params);
+        let mut rendered = format_instantiated_callable(
             model,
             kind_label,
             qualified_name,
             type_params,
             &declared_param_names,
-            callable,
-        ));
+            &callable,
+            declared_with_clause(parts.rest),
+        );
+        // Keep the decl's overload-count marker so an instantiated overload
+        // still advertises its sibling overloads, matching non-generic hover.
+        if let Some(suffix) = declared_overload_suffix(&target.signature) {
+            rendered.push_str(suffix);
+        }
+        return Some(rendered);
     }
     if let Some(rest) = header.strip_prefix("(property) ") {
         let colon = rest.find(':')?;
@@ -430,6 +484,158 @@ fn instantiated_member_signature(
             model.display_type(ty)
         ));
         return Some(lines.join("\n"));
+    }
+    None
+}
+
+/// Formats a standalone function call hover using the call-site instantiated
+/// signature. The declaration's annotation lines, type parameters, parameter
+/// names, and `@Forward` markers are preserved while parameter, return, and
+/// effect-row types are replaced with their instantiated forms.
+fn instantiated_function_signature(
+    model: &SemanticModel,
+    target: &ResolvedDecl,
+    module: ModuleId,
+    node: tsp_syntax::ast::NodeId,
+) -> Option<String> {
+    let callable = model.call_signature(module, node)?;
+    let mut lines: Vec<String> = target
+        .signature
+        .lines()
+        .take_while(|line| line.trim_start().starts_with('@'))
+        .map(str::to_string)
+        .collect();
+    let header = target
+        .signature
+        .lines()
+        .find(|line| !line.trim_start().starts_with('@'))?;
+    let parts = split_callable_header(header)?;
+    let declared_param_names = extract_declared_param_names(parts.params);
+    // Standalone functions live inside a signature line whose leading
+    // `function` / `async function` / `function*` prefix is carried by
+    // `parts.before`, so the full prefix is reused as the qualified name.
+    let mut line = instantiated_callable_line(
+        model,
+        parts.label,
+        parts.before,
+        "",
+        &declared_param_names,
+        callable,
+        declared_with_clause(parts.rest),
+    );
+    if let Some(suffix) = declared_overload_suffix(&target.signature) {
+        line.push_str(suffix);
+    }
+    lines.push(line);
+    Some(lines.join("\n"))
+}
+
+/// Returns the trailing ` (+N overload)` / ` (+N overloads)` marker rendered
+/// for an overloaded declaration signature, if present.
+fn declared_overload_suffix(signature: &str) -> Option<&str> {
+    let header = signature
+        .lines()
+        .find(|line| !line.trim_start().starts_with('@'))?;
+    let position = header.rfind(" (+")?;
+    let suffix = &header[position..];
+    (suffix.ends_with(')') && suffix.contains("overload")).then_some(suffix)
+}
+
+/// The signature text before a callable's parameter list and the parameter
+/// list itself (from `(` through its matching `)`).
+struct CallableHeaderParts<'a> {
+    /// Leading `(method) ` / `(effect operation) ` label, if present.
+    label: &'a str,
+    before: &'a str,
+    params: &'a str,
+    /// Signature text after the parameter list (`: ReturnType with ...`).
+    rest: &'a str,
+}
+
+/// Splits a rendered callable header at its parameter list, skipping the
+/// leading member label and type parameter lists whose constraints may contain
+/// parentheses.
+fn split_callable_header(header: &str) -> Option<CallableHeaderParts<'_>> {
+    let (label, header) = if let Some(rest) = header.strip_prefix("(method) ") {
+        ("(method) ", rest)
+    } else if let Some(rest) = header.strip_prefix("(effect operation) ") {
+        ("(effect operation) ", rest)
+    } else {
+        ("", header)
+    };
+    let bytes = header.as_bytes();
+    let mut index = 0usize;
+    let mut angle = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'<' => angle += 1,
+            b'>' => angle = angle.saturating_sub(1),
+            b'(' if angle == 0 => {
+                let mut depth = 0usize;
+                let mut end = index;
+                while end < bytes.len() {
+                    match bytes[end] {
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    end += 1;
+                }
+                if end >= bytes.len() {
+                    return None;
+                }
+                return Some(CallableHeaderParts {
+                    label,
+                    before: &header[..index],
+                    params: &header[index..=end],
+                    rest: &header[end + 1..],
+                });
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Extracts the top-level declared ` with ...` effect-row clause from the
+/// signature text following a callable's parameter list, dropping any
+/// ` (+N overloads)` suffix.
+fn declared_with_clause(rest: &str) -> Option<&str> {
+    let rest = match rest.rfind(" (+") {
+        Some(position) if rest[position..].contains("overload") && rest.ends_with(')') => {
+            &rest[..position]
+        }
+        _ => rest,
+    };
+    let bytes = rest.as_bytes();
+    let mut paren = 0usize;
+    let mut angle = 0usize;
+    let mut bracket = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'<' => angle += 1,
+            b'>' => angle = angle.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b' ' if paren == 0
+                && angle == 0
+                && bracket == 0
+                && rest[index..].starts_with(" with ") =>
+            {
+                return Some(&rest[index..]);
+            }
+            _ => {}
+        }
+        index += 1;
     }
     None
 }
@@ -520,6 +726,7 @@ fn extract_declared_param_names(params_slice: &str) -> Vec<String> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_instantiated_callable(
     model: &SemanticModel,
     kind_label: &str,
@@ -527,6 +734,7 @@ fn format_instantiated_callable(
     type_params: &str,
     declared_param_names: &[String],
     callable: &CallableType,
+    declared_with: Option<&str>,
 ) -> String {
     let mut lines = Vec::new();
     if callable.throws != TypeId::NEVER {
@@ -535,6 +743,31 @@ fn format_instantiated_callable(
     if !callable.injects.is_empty() {
         lines.extend(model.inject_annotation_lines(&callable.injects));
     }
+    lines.push(instantiated_callable_line(
+        model,
+        kind_label,
+        qualified_name,
+        type_params,
+        declared_param_names,
+        callable,
+        declared_with,
+    ));
+    lines.join("\n")
+}
+
+/// Formats the signature line of an instantiated callable: the declaration
+/// head (`qualified_name` plus optional type parameters), the instantiated
+/// parameter list (reusing declared parameter names and `@Forward` markers),
+/// the instantiated return type, and any remaining `with` row variables.
+fn instantiated_callable_line(
+    model: &SemanticModel,
+    kind_label: &str,
+    qualified_name: &str,
+    type_params: &str,
+    declared_param_names: &[String],
+    callable: &CallableType,
+    declared_with: Option<&str>,
+) -> String {
     let mut params = Vec::with_capacity(callable.params.len());
     for (index, param) in callable.params.iter().enumerate() {
         let mut text = String::new();
@@ -574,9 +807,10 @@ fn format_instantiated_callable(
             .collect();
         sig.push_str(" with ");
         sig.push_str(&names.join(", "));
+    } else if let Some(with) = declared_with {
+        sig.push_str(with);
     }
-    lines.push(sig);
-    lines.join("\n")
+    sig
 }
 
 fn strip_undefined_for_optional(model: &SemanticModel, ty: TypeId) -> String {

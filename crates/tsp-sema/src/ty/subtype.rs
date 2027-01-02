@@ -378,6 +378,16 @@ impl<'a> Checker<'a> {
             (Type::Callable(l), Type::Callable(r)) => {
                 self.callable_assignable(l, s_side, r, t_side)
             }
+            // Overload sets are structural: their ordered signatures must be
+            // equivalent, ignoring parameter names. Interning now preserves
+            // parameter names, so two equal overload sets can have different
+            // `TypeId`s.
+            (Type::OverloadSet(l), Type::OverloadSet(r)) => {
+                l.len() == r.len()
+                    && l.iter()
+                        .zip(r)
+                        .all(|(left, right)| equivalent(arena, *left, *right, self.depth))
+            }
             (Type::EffectRow(l), Type::EffectRow(r)) => {
                 let (l_throws, l_injects, l_vars) = self.resolve_row_side(s_side, l);
                 let (r_throws, r_injects, r_vars) = self.resolve_row_side(t_side, r);

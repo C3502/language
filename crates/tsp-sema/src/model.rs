@@ -24,7 +24,8 @@ use crate::module_graph::{DiskFs, LinkMode, MemoryFs, ModuleGraph, ModuleId, Mod
 use crate::symbol::{SymbolId, SymbolKind, SymbolTable};
 use crate::target::CompilationTarget;
 use crate::ty::{
-    CallableParam, CapabilityKey, NominalRegistry, Type, TypeArena, TypeId, TypeLowerer, TypeWorld,
+    CallableParam, CallableType, CapabilityKey, NominalRegistry, Type, TypeArena, TypeId,
+    TypeLowerer, TypeWorld,
 };
 use query::SourceQueryIndex;
 
@@ -517,6 +518,22 @@ impl SemanticModel {
     /// Resolved call information for a call expression node in `module`.
     pub fn resolved_call(&self, module: ModuleId, node: NodeId) -> Option<&ResolvedCall> {
         self.checked.resolved_calls.get(&(module, node))
+    }
+
+    /// Call-site instantiated signature for a generic or overloaded call
+    /// expression node in `module`.
+    ///
+    /// The signature keeps the declaration's parameter names and capability
+    /// annotations while carrying the concrete parameter, return, and
+    /// effect-row types selected by overload resolution and generic inference.
+    /// Calls whose selected signature is neither generic nor overloaded are
+    /// not recorded and yield `None`.
+    pub fn call_signature(&self, module: ModuleId, node: NodeId) -> Option<&CallableType> {
+        let ty = *self.checked.call_signatures.get(&(module, node))?;
+        match self.world.arena.get(ty) {
+            Type::Callable(callable) => Some(callable),
+            _ => None,
+        }
     }
 
     /// Parsed built-in capability annotation at its source span.

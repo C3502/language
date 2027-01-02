@@ -81,7 +81,7 @@ fn synchronous_parsing_errors_are_raised() {
     let error = super::error::try_take().value;
     assert_eq!(
         primitive::as_string_bytes(object::member_get(error, "message")),
-        Some(b"invalid Int text".to_vec())
+        Some(b"Int.parse: invalid digit \"n\"".to_vec())
     );
 
     let decoded = stdlib::encoding_builtin("Base64.decode", &[s("@@")]);

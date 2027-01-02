@@ -256,6 +256,17 @@ impl CEmitter<'_> {
             "slots[{}] = tsp_bool(true);",
             handler.resumed_slot
         ));
+        if let (Some(loop_label), false) = (&handler.tail_loop_label, is_throw) {
+            // Tail-resumptive clauses run their suspended body directly from
+            // this driver's flat loop. No nested Effect frame (and therefore no
+            // recursive handler activation) is allocated per operation.
+            self.line("tsp_body_has_input = true;");
+            self.line(&format!("tsp_body_input = slots[{value_slot}];"));
+            self.line("tsp_body_input_throw = false;");
+            self.line(&format!("slots[{dest}] = tsp_undefined();"));
+            self.line(&format!("goto {loop_label};"));
+            return;
+        }
         let nested = self.alloc_temp();
         let self_expr = self.current_self_expr();
         self.line(&format!(

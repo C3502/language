@@ -306,21 +306,27 @@ impl Evaluator<'_> {
                     10
                 };
                 if !(2..=36).contains(&radix) {
-                    return Err(Signal::Error(EvalError::Trap(
-                        "radix out of range 2..36".to_string(),
-                    )));
+                    return Err(Signal::Error(EvalError::Trap(format!(
+                        "radix {radix} is out of range 2..36"
+                    ))));
                 }
+                let label = format!("{name}.parse");
                 let Some(RuntimeValue::String(text)) = args.first() else {
-                    return Err(builtin_throw(format!("{name}.parse expects a String")));
+                    return Err(builtin_throw(format!("{label} expects a String")));
                 };
-                let parsed = if name == "Int" {
-                    parse::int(text.as_bytes(), radix).map(RuntimeValue::Int)
+                if name == "Int" {
+                    match parse::int(text.as_bytes(), radix) {
+                        Ok(value) => Ok(RuntimeValue::Int(value)),
+                        Err(error) => Err(builtin_throw(error.message(&label))),
+                    }
                 } else {
-                    parse::float(text.as_bytes()).map(RuntimeValue::Float)
-                };
-                match parsed {
-                    Ok(value) => Ok(value),
-                    Err(_) => Err(builtin_throw(format!("invalid {name} text"))),
+                    match parse::float(text.as_bytes()) {
+                        Ok(value) => Ok(RuntimeValue::Float(value)),
+                        Err(parse::ParseError::Empty) => {
+                            Err(builtin_throw(format!("{label}: empty string")))
+                        }
+                        Err(_) => Err(builtin_throw(format!("{label}: invalid float \"{text}\""))),
+                    }
                 }
             }
             _ => self.call_builtin("std", name, args),

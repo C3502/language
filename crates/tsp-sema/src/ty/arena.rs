@@ -887,7 +887,10 @@ fn fmt_literal(value: &LiteralTypeValue) -> String {
     }
 }
 
-/// Labels, parameter names, and type-parameter spellings do not affect identity.
+/// Tuple labels and type-parameter spellings do not affect identity. Callable
+/// parameter names *are* part of the interned identity so each callable keeps
+/// the source parameter names it was created with (structural subtyping in
+/// `ty::subtype` ignores names).
 fn canonical_key(ty: &Type) -> Type {
     match ty {
         Type::Tuple {
@@ -911,14 +914,7 @@ fn canonical_key(ty: &Type) -> Type {
             with_row_vars.sort_unstable();
             with_row_vars.dedup();
             Type::Callable(CallableType {
-                params: c
-                    .params
-                    .iter()
-                    .map(|p| CallableParam {
-                        name: String::new(),
-                        ..p.clone()
-                    })
-                    .collect(),
+                params: c.params.clone(),
                 injects,
                 with_row_vars,
                 ..c.clone()

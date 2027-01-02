@@ -127,6 +127,10 @@ pub(crate) struct EffectHandlerContext {
     pub(crate) driver_step: String,
     pub(crate) body_slot: usize,
     pub(crate) resumed_slot: usize,
+    /// While emitting a tail-resumptive clause, `ctx.resume(value)` can feed
+    /// the suspended body frame directly instead of creating a recursive
+    /// handler-driver activation. The label names the driver's body loop.
+    pub(crate) tail_loop_label: Option<String>,
 }
 
 pub(crate) struct CEmitter<'a> {
@@ -158,6 +162,9 @@ pub(crate) struct CEmitter<'a> {
     /// Enclosing algebraic-effect handler currently being emitted.
     pub(crate) current_effect_handler: Option<EffectHandlerContext>,
     pub(crate) effect_driver_error_label: Option<String>,
+    /// Whether the current driver's handler-error label is referenced by a
+    /// generated `goto` (and therefore needs a definition).
+    pub(crate) effect_driver_error_used: bool,
     /// Driver helpers generated while emitting the enclosing function.
     pub(crate) effect_helpers: String,
     pub(crate) effect_helper_counter: u32,
@@ -237,6 +244,7 @@ impl<'a> CEmitter<'a> {
             current_is_effect_generator: false,
             current_effect_handler: None,
             effect_driver_error_label: None,
+            effect_driver_error_used: false,
             effect_helpers: String::new(),
             effect_helper_counter: 0,
             effect_driver_depth: 0,
@@ -487,6 +495,7 @@ impl<'a> CEmitter<'a> {
         self.current_is_effect_generator = false;
         self.current_effect_handler = None;
         self.effect_driver_error_label = None;
+        self.effect_driver_error_used = false;
         self.effect_driver_depth = 0;
         self.finally_depth = 0;
         self.finally_error_target = None;

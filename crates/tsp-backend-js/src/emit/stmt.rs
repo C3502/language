@@ -161,8 +161,16 @@ impl JsEmitter<'_> {
                 init,
                 ..
             } => self.emit_let(*local, name, *mutable, init.as_ref()),
-            CoreStmt::Assign { target, value } => self.emit_assign(target, value),
+            CoreStmt::Assign { target, value } => {
+                if matches!(target, CoreTarget::Local(_)) && self.try_emit_tail_resume(value) {
+                    return;
+                }
+                self.emit_assign(target, value);
+            }
             CoreStmt::Expr(expr) => {
+                if self.try_emit_tail_resume(expr) {
+                    return;
+                }
                 if let CoreExprKind::BlockExpr { stmts, tail } = &expr.kind {
                     // A block used as a statement has its value discarded, so
                     // emit it inline instead of wrapping it in an IIFE.
@@ -249,6 +257,35 @@ impl JsEmitter<'_> {
                 self.line(&format!("__tsp_trap({});", js_string_literal(message)));
             }
         }
+    }
+
+    /// Emits a tail-position `ctx.resume(arg)` inside a tail-resumptive
+    /// handler clause. The argument is fed straight back into the suspended
+    /// body stepper; the driver loop then runs the continuation to completion
+    /// without creating another recursive handler activation.
+    fn try_emit_tail_resume(&mut self, expr: &CoreExpr) -> bool {
+        let Some(driver) = self.effect_drivers.last().cloned() else {
+            return false;
+        };
+        let Some(loop_label) = driver.tail_loop else {
+            return false;
+        };
+        let CoreExprKind::ResumeEffect {
+            value,
+            is_throw: false,
+            ..
+        } = &expr.kind
+        else {
+            return false;
+        };
+        let resumed = driver.resumed.unwrap_or_else(|| "true".to_string());
+        self.line(&format!("{resumed} = true;"));
+        let value_text = self.emit_expr(value);
+        self.line(&format!("$tsp_value = {value_text};"));
+        self.line("$tsp_has = true;");
+        self.line("$tsp_throw = false;");
+        self.line(&format!("continue {loop_label};"));
+        true
     }
 
     fn emit_let(&mut self, local: LocalId, name: &str, mutable: bool, init: Option<&CoreExpr>) {

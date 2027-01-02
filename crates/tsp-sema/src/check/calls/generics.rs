@@ -367,6 +367,7 @@ impl<'a> TypeChecker<'a> {
             self.record_call(expr, candidate.kind.clone().into_resolved());
             let mut call_subst = candidate.owner_subst.clone();
             call_subst.extend(subst.iter().map(|(symbol, ty)| (*symbol, *ty)));
+            self.record_call_signature(expr, candidate, &call_subst, return_type);
             self.result
                 .call_substitutions
                 .insert((self.module, expr.id), call_subst);
@@ -377,6 +378,132 @@ impl<'a> TypeChecker<'a> {
             }
         }
         return_type
+    }
+
+    /// Records the instantiated signature of a generic or overloaded call so
+    /// editor hovers can show concrete parameter and return types for the
+    /// selected overload. Calls whose selected signature carries neither type
+    /// parameters nor effect-row variables already hover through their
+    /// declared or receiver-specialized callable type, so they are skipped to
+    /// keep checking overhead bounded.
+    fn record_call_signature(
+        &mut self,
+        expr: &Expr,
+        candidate: &Candidate,
+        call_subst: &HashMap<SymbolId, TypeId>,
+        return_type: TypeId,
+    ) {
+        let ExprKind::Call { callee, .. } = &expr.kind else {
+            return;
+        };
+        let (template, overloaded) = match &candidate.kind {
+            super::CallKind::Function {
+                symbol,
+                overload_index,
+            } => {
+                let recorded = self
+                    .result
+                    .expr_types
+                    .get(&(self.module, callee.id))
+                    .copied();
+                let ty = match recorded {
+                    Some(ty) => ty,
+                    None => self.function_value_type(*symbol),
+                };
+                let overloaded = self.analysis.symbols.symbol(*symbol).overloads.len() > 1
+                    || matches!(self.arena().get(ty), Type::OverloadSet(_));
+                (
+                    callable_at_overload(self.arena(), ty, *overload_index),
+                    overloaded,
+                )
+            }
+            super::CallKind::Method(key) => {
+                let receiver = match &callee.kind {
+                    ExprKind::Member { object, .. } => self
+                        .result
+                        .expr_types
+                        .get(&(self.module, object.id))
+                        .copied(),
+                    _ => None,
+                };
+                let overloaded = self
+                    .world
+                    .registry
+                    .member(key.owner, &key.name)
+                    .is_some_and(|member| {
+                        member
+                            .overloads
+                            .iter()
+                            .filter(|sig| sig.is_static == key.is_static)
+                            .count()
+                            > 1
+                    });
+                let Some(sig) = self
+                    .world
+                    .registry
+                    .member(key.owner, &key.name)
+                    .and_then(|member| {
+                        member
+                            .overloads
+                            .iter()
+                            .filter(|sig| sig.is_static == key.is_static)
+                            .nth(key.overload_index)
+                    })
+                    .map(|sig| sig.ty)
+                else {
+                    return;
+                };
+                let sig = match receiver {
+                    Some(receiver) => self.replace_this(sig, receiver),
+                    None => sig,
+                };
+                (callable_at_overload(self.arena(), sig, 0), overloaded)
+            }
+            super::CallKind::OverloadValue(index) => {
+                let Some(ty) = self
+                    .result
+                    .expr_types
+                    .get(&(self.module, callee.id))
+                    .copied()
+                else {
+                    return;
+                };
+                (
+                    callable_at_overload(self.arena(), ty, *index),
+                    matches!(self.arena().get(ty), Type::OverloadSet(_)) || *index > 0,
+                )
+            }
+            super::CallKind::Callable => {
+                let Some(ty) = self
+                    .result
+                    .expr_types
+                    .get(&(self.module, callee.id))
+                    .copied()
+                else {
+                    return;
+                };
+                (
+                    callable_at_overload(self.arena(), ty, 0),
+                    matches!(self.arena().get(ty), Type::OverloadSet(_)),
+                )
+            }
+            super::CallKind::Constructor { .. } | super::CallKind::ConstructValue(_) => {
+                (None, false)
+            }
+        };
+        let Some(template) = template else {
+            return;
+        };
+        if !overloaded && template.type_params.is_empty() && template.with_row_vars.is_empty() {
+            return;
+        }
+        let mut instantiated =
+            crate::ty::lower::substitute_callable(self.arena_mut(), &template, call_subst);
+        instantiated.return_type = return_type;
+        let ty = self.arena_mut().intern(Type::Callable(instantiated));
+        self.result
+            .call_signatures
+            .insert((self.module, expr.id), ty);
     }
 
     pub(super) fn finalize_generics(
@@ -526,5 +653,31 @@ fn is_contextual_non_nullish_expr(expr: &Expr) -> bool {
         ExprKind::Array(_) | ExprKind::ArrowFunction(_) | ExprKind::GeneratorFunction(_) => true,
         ExprKind::Paren(inner) => is_contextual_non_nullish_expr(inner),
         _ => false,
+    }
+}
+
+/// Returns the callable signature at `overload_index` inside `ty`, handling
+/// the overload-set, intersection, union, and optional representations a
+/// callee expression can carry.
+fn callable_at_overload(
+    arena: &crate::ty::arena::TypeArena,
+    ty: TypeId,
+    overload_index: usize,
+) -> Option<crate::ty::arena::CallableType> {
+    match arena.get(ty) {
+        Type::Callable(callable) => Some(callable.clone()),
+        Type::OverloadSet(signatures) => {
+            let chosen = signatures.get(overload_index).copied()?;
+            callable_at_overload(arena, chosen, 0)
+        }
+        Type::Intersection(items) => items
+            .iter()
+            .filter(|item| matches!(arena.get(**item), Type::Callable(_)))
+            .nth(overload_index)
+            .and_then(|item| callable_at_overload(arena, *item, 0)),
+        Type::Union(items) => items
+            .iter()
+            .find_map(|item| callable_at_overload(arena, *item, overload_index)),
+        _ => None,
     }
 }

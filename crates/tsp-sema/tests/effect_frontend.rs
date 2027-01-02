@@ -1234,3 +1234,73 @@ function withThrow(): Int {
 "#,
     );
 }
+
+#[test]
+fn try_expression_effect_handler_resume_observes_widened_result_union() {
+    let source = r#"
+import { Inject } from "std";
+effect AskConfirm { confirm(prompt: String): Boolean }
+function ask(): Int {
+  @Inject const ui: AskConfirm
+  return ui.confirm("go") ? 1 : 0
+}
+function widensToString(): Int | String {
+  return try {
+    ask()
+  } catch (AskConfirm.confirm(_), ctx) {
+    const widened = ctx.resume(true)
+    const _ = widened
+    const out: String = "handled"
+    out
+  }
+}
+function widensToVoid(): Int | void {
+  return try {
+    ask()
+  } catch (AskConfirm.confirm(_), ctx) {
+    const fallthrough = ctx.resume(true)
+  }
+}
+"#;
+    let model = clean(source);
+    let source_id = model
+        .modules()
+        .iter()
+        .find(|module| module.id == model.modules().entry)
+        .expect("entry module is loaded")
+        .source_id;
+
+    // `ctx.resume(...)` inside a handler sees the final union of the try body
+    // (`Int`) and the handler tail (`String`), not only the body type.
+    let widened_at = (source
+        .find("const widened = ctx.resume(true)\n    const _ = widened\n    const out")
+        .unwrap()
+        + "const ".len()) as u32;
+    let widened_ty = model
+        .type_at(source_id, widened_at)
+        .expect("widened binding type");
+    assert_eq!(model.display_type(widened_ty), "Int | String");
+
+    let ctx_at = (source
+        .find(
+            "AskConfirm.confirm(_), ctx) {
+    const widened",
+        )
+        .unwrap()
+        + "AskConfirm.confirm(_), ".len()) as u32;
+    let ctx_symbol = model.symbol_at(source_id, ctx_at).expect("ctx symbol");
+    let ctx_ty = model.type_of_symbol(ctx_symbol).expect("ctx binding type");
+    assert_eq!(
+        model.display_type(ctx_ty),
+        "CatchContext<Boolean, Int | String, never, never>"
+    );
+
+    // A handler that falls through contributes `void`, so `ctx.resume(...)`
+    // observes the same widened union (`void | Int` in arena order).
+    let fallthrough_at =
+        (source.find("const fallthrough = ctx.resume(true)").unwrap() + "const ".len()) as u32;
+    let fallthrough_ty = model
+        .type_at(source_id, fallthrough_at)
+        .expect("fallthrough binding type");
+    assert_eq!(model.display_type(fallthrough_ty), "void | Int");
+}

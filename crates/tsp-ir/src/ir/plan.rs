@@ -106,6 +106,9 @@ pub struct FunctionFacts {
     pub closure_functions: HashSet<FuncId>,
     /// Whether an `Await` occurs outside an inline closure body.
     pub contains_await: bool,
+    /// Whether an algebraic-effect `try ... catch` occurs outside an inline
+    /// closure body and therefore needs an effect-capable execution frame.
+    pub contains_effect_try: bool,
     /// Whether a `Yield` occurs outside an inline closure body.
     pub contains_yield: bool,
     /// Whether `this` occurs outside an inline closure body.
@@ -326,6 +329,7 @@ impl FunctionFacts {
         self.assigned_locals.extend(other.assigned_locals);
         self.closure_functions.extend(other.closure_functions);
         self.contains_await |= other.contains_await;
+        self.contains_effect_try |= other.contains_effect_try;
         self.contains_yield |= other.contains_yield;
         self.contains_this |= other.contains_this;
         self.contains_super |= other.contains_super;
@@ -1175,6 +1179,7 @@ fn visit_reachable_stmts(stmts: &[CoreStmt], visit: &mut dyn FnMut(&CoreExpr)) {
 }
 
 fn scan_features(expr: &CoreExpr, facts: &mut FunctionFacts) {
+    facts.contains_effect_try |= expr_contains_effect_try(expr);
     visit_reachable_expr(expr, &mut |candidate| match candidate.kind {
         CoreExprKind::Await(_) => facts.contains_await = true,
         CoreExprKind::Yield { .. } => facts.contains_yield = true,
@@ -1185,6 +1190,7 @@ fn scan_features(expr: &CoreExpr, facts: &mut FunctionFacts) {
 }
 
 fn scan_features_in_stmts(stmts: &[CoreStmt], facts: &mut FunctionFacts) {
+    facts.contains_effect_try |= stmts_contain_effect_try(stmts);
     visit_reachable_stmts(stmts, &mut |candidate| match candidate.kind {
         CoreExprKind::Await(_) => facts.contains_await = true,
         CoreExprKind::Yield { .. } => facts.contains_yield = true,
@@ -1578,4 +1584,187 @@ pub fn stmts_have_effect_constructs(stmts: &[CoreStmt]) -> bool {
             CoreExprKind::PerformEffect { .. } | CoreExprKind::ResumeEffect { .. }
         )
     })
+}
+
+/// Returns whether an expression contains a `ResumeEffect` outside inline
+/// closure bodies.
+pub fn expr_contains_resume(expr: &CoreExpr) -> bool {
+    let mut found = false;
+    visit_reachable_expr(expr, &mut |candidate| {
+        if matches!(candidate.kind, CoreExprKind::ResumeEffect { .. }) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Returns whether a statement list contains a `ResumeEffect` outside inline
+/// closure bodies.
+pub fn stmts_contain_resume(stmts: &[CoreStmt]) -> bool {
+    let mut found = false;
+    visit_reachable_stmts(stmts, &mut |candidate| {
+        if matches!(candidate.kind, CoreExprKind::ResumeEffect { .. }) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Returns whether an expression contains an algebraic-effect `try` handler.
+pub fn expr_contains_effect_try(expr: &CoreExpr) -> bool {
+    let mut found = false;
+    visit_reachable_expr(expr, &mut |candidate| {
+        if let CoreExprKind::BlockExpr { stmts, .. } = &candidate.kind {
+            if stmts_contain_effect_try(stmts) {
+                found = true;
+            }
+        }
+    });
+    found
+}
+
+/// Returns whether a statement list contains an algebraic-effect `try` handler.
+pub fn stmts_contain_effect_try(stmts: &[CoreStmt]) -> bool {
+    for stmt in stmts {
+        let contains = match stmt {
+            CoreStmt::Try {
+                body,
+                catch_body,
+                finally_body,
+                effect,
+                ..
+            } => {
+                effect.is_some()
+                    || stmts_contain_effect_try(body)
+                    || stmts_contain_effect_try(catch_body)
+                    || stmts_contain_effect_try(finally_body)
+            }
+            CoreStmt::Block(inner) => stmts_contain_effect_try(inner),
+            CoreStmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                expr_contains_effect_try(cond)
+                    || stmts_contain_effect_try(then_branch)
+                    || stmts_contain_effect_try(else_branch)
+            }
+            CoreStmt::Loop {
+                cond, body, step, ..
+            } => {
+                cond.as_ref().is_some_and(expr_contains_effect_try)
+                    || stmts_contain_effect_try(body)
+                    || stmts_contain_effect_try(step)
+            }
+            CoreStmt::Let {
+                init: Some(init), ..
+            } => expr_contains_effect_try(init),
+            CoreStmt::Assign { target, value } => {
+                let target_contains = match target {
+                    CoreTarget::Member { object, .. } => expr_contains_effect_try(object),
+                    CoreTarget::Index { object, index } => {
+                        expr_contains_effect_try(object) || expr_contains_effect_try(index)
+                    }
+                    CoreTarget::Local(_) | CoreTarget::Global(_) => false,
+                };
+                target_contains || expr_contains_effect_try(value)
+            }
+            CoreStmt::Expr(expr) | CoreStmt::Throw(expr) => expr_contains_effect_try(expr),
+            CoreStmt::Return(Some(expr)) => expr_contains_effect_try(expr),
+            _ => false,
+        };
+        if contains {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TailResumeKind {
+    NoResume,
+    TailResume,
+    NonTail,
+}
+
+fn classify_tail_stmts(stmts: &[CoreStmt], result: LocalId) -> TailResumeKind {
+    let Some((last, prefix)) = stmts.split_last() else {
+        return TailResumeKind::NoResume;
+    };
+    if stmts_contain_resume(prefix) {
+        return TailResumeKind::NonTail;
+    }
+    classify_tail_stmt(last, result)
+}
+
+fn classify_tail_stmt(stmt: &CoreStmt, result: LocalId) -> TailResumeKind {
+    match stmt {
+        CoreStmt::Block(inner) => classify_tail_stmts(inner, result),
+        CoreStmt::Expr(expr) => classify_tail_expr(expr),
+        CoreStmt::Assign {
+            target: CoreTarget::Local(local),
+            value,
+        } if *local == result => classify_tail_expr(value),
+        CoreStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            if expr_contains_resume(cond) {
+                return TailResumeKind::NonTail;
+            }
+            let then_kind = classify_tail_stmts(then_branch, result);
+            let else_kind = classify_tail_stmts(else_branch, result);
+            match (then_kind, else_kind) {
+                (TailResumeKind::NonTail, _) | (_, TailResumeKind::NonTail) => {
+                    TailResumeKind::NonTail
+                }
+                (TailResumeKind::TailResume, _) | (_, TailResumeKind::TailResume) => {
+                    TailResumeKind::TailResume
+                }
+                _ => TailResumeKind::NoResume,
+            }
+        }
+        other => {
+            if stmts_contain_resume(std::slice::from_ref(other)) {
+                TailResumeKind::NonTail
+            } else {
+                TailResumeKind::NoResume
+            }
+        }
+    }
+}
+
+fn classify_tail_expr(expr: &CoreExpr) -> TailResumeKind {
+    match &expr.kind {
+        CoreExprKind::ResumeEffect {
+            value,
+            is_throw: false,
+            ..
+        } => {
+            // A resume argument that itself resumes is evaluated before the
+            // tail resume and must not be flattened into the driver loop.
+            if expr_contains_resume(value) {
+                TailResumeKind::NonTail
+            } else {
+                TailResumeKind::TailResume
+            }
+        }
+        _ if expr_contains_resume(expr) => TailResumeKind::NonTail,
+        _ => TailResumeKind::NoResume,
+    }
+}
+
+/// Returns whether an effect clause resumes its continuation directly in
+/// tail position on every path that resumes.
+///
+/// Such a clause can be run by looping the suspended body frame directly instead
+/// of recursively re-entering the handler driver: the handler body either ends
+/// in a tail `ctx.resume(arg)` or completes (or raises) without resuming, and
+/// never post-processes a resume result.
+pub fn effect_clause_is_tail_resumptive(clause: &EffectCatchClause, result: LocalId) -> bool {
+    let EffectCatchClause::Effect { body, .. } = clause else {
+        return false;
+    };
+    classify_tail_stmts(body, result) == TailResumeKind::TailResume
 }
