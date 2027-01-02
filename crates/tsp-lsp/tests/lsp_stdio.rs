@@ -1293,7 +1293,7 @@ let v = w.add(w);
         &mut server,
         uri,
         add_position,
-        "(method) Addition.add(operand: Operand): Output",
+        "(method) Addition.add(operand: Vec3): Vec3",
     );
 }
 

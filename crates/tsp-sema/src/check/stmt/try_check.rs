@@ -100,9 +100,7 @@ impl<'a> TypeChecker<'a> {
 
         let mut result_types: Vec<TypeId> = Vec::new();
         if is_expression {
-            if let Some(tail) = self.check_block_with_tail(body, expected_tail) {
-                result_types.push(tail);
-            }
+            result_types.push(self.check_try_branch_block(body, expected_tail));
         } else {
             self.check_block(body);
         }
@@ -183,9 +181,7 @@ impl<'a> TypeChecker<'a> {
                 self.apply_narrowed(&yes);
             }
             if is_expression {
-                if let Some(tail) = self.check_block_with_tail(&catch.body, expected_tail) {
-                    result_types.push(tail);
-                }
+                result_types.push(self.check_try_branch_block(&catch.body, expected_tail));
             } else {
                 self.check_block(&catch.body);
             }
@@ -235,6 +231,154 @@ impl<'a> TypeChecker<'a> {
         } else {
             self.arena_mut().union(&value_types)
         }
+    }
+
+    /// Checks a `try` or `catch` block in expression position and returns its
+    /// exact value contribution:
+    /// - A trailing expression without semicolon yields its expression type.
+    /// - A trailing nested `try`, block, or `if`/`else` yields the union of its
+    ///   branch values.
+    /// - Any diverging branch (`return`, `throw`, `break`, `continue`, or a
+    ///   `never`-typed expression statement) yields `TypeId::NEVER`.
+    /// - Any branch that falls through without a tail value (for example
+    ///   `const _ = ctx.resume(true)` or `{}`) yields `TypeId::VOID`.
+    fn check_try_branch_block(
+        &mut self,
+        block: &BlockStmt,
+        expected_tail: Option<TypeId>,
+    ) -> TypeId {
+        self.push_locals();
+        let Some((last, rest)) = block.statements.split_last() else {
+            self.pop_locals();
+            return TypeId::VOID;
+        };
+        let mut earlier_diverged = false;
+        for statement in rest {
+            self.check_statement(statement);
+            if self.statement_diverges(statement) {
+                earlier_diverged = true;
+            }
+        }
+        let value = self.check_try_branch_statement(last, expected_tail);
+        self.pop_locals();
+        if earlier_diverged {
+            TypeId::NEVER
+        } else {
+            value
+        }
+    }
+
+    fn check_try_branch_statement(
+        &mut self,
+        statement: &Statement,
+        expected_tail: Option<TypeId>,
+    ) -> TypeId {
+        match &statement.kind {
+            StmtKind::Expr {
+                expr,
+                has_semicolon: false,
+            } => self.check_expr(expr, expected_tail),
+            StmtKind::Block(inner) => self.check_try_branch_block(inner, expected_tail),
+            StmtKind::Try(inner) => self.check_try_parts(
+                &inner.body,
+                &inner.catches,
+                inner.finally.as_ref(),
+                expected_tail,
+                true,
+            ),
+            StmtKind::If(if_stmt) => {
+                let (yes, no) = self.check_condition(&if_stmt.condition);
+                let before = self.initialized_snapshot();
+                let entry = self.narrowed_snapshot();
+                let outer_writes = std::mem::take(&mut self.narrowing_mutations);
+
+                self.apply_narrowed(&yes);
+                let then_ty = self.check_try_branch_statement(&if_stmt.then_branch, expected_tail);
+                let then_terminates =
+                    then_ty == TypeId::NEVER || self.statement_diverges(&if_stmt.then_branch);
+                let then_narrowed = self.narrowed_snapshot();
+                let then_init = self.initialized_snapshot();
+                let then_writes = std::mem::take(&mut self.narrowing_mutations);
+
+                let mut branch_types = vec![then_ty];
+                if let Some(else_branch) = &if_stmt.else_branch {
+                    self.restore_initialized(&before);
+                    self.narrowed_types = entry;
+                    self.apply_narrowed(&no);
+                    let else_ty = self.check_try_branch_statement(else_branch, expected_tail);
+                    let else_terminates =
+                        else_ty == TypeId::NEVER || self.statement_diverges(else_branch);
+                    let else_narrowed = self.narrowed_snapshot();
+                    let else_init = self.initialized_snapshot();
+                    let else_writes = std::mem::take(&mut self.narrowing_mutations);
+                    branch_types.push(else_ty);
+                    self.narrowing_mutations = outer_writes;
+                    self.narrowing_mutations.extend(then_writes);
+                    self.narrowing_mutations.extend(else_writes);
+                    match (then_terminates, else_terminates) {
+                        (true, true) => {
+                            self.restore_initialized(&before);
+                            self.narrowed_types = then_narrowed;
+                        }
+                        (true, false) => {
+                            self.restore_initialized(&else_init);
+                            self.narrowed_types = else_narrowed;
+                        }
+                        (false, true) => {
+                            self.restore_initialized(&then_init);
+                            self.narrowed_types = then_narrowed;
+                        }
+                        (false, false) => {
+                            self.merge_initialized(&then_init, &else_init);
+                            self.narrowed_types =
+                                self.merge_alternatives(&then_narrowed, &else_narrowed);
+                        }
+                    }
+                } else {
+                    branch_types.push(TypeId::VOID);
+                    self.restore_initialized(&before);
+                    self.narrowed_types = entry;
+                    if then_terminates {
+                        self.apply_narrowed(&no);
+                    } else {
+                        self.narrowed_types
+                            .retain(|symbol, _| !then_writes.contains(symbol));
+                    }
+                    self.narrowing_mutations = outer_writes;
+                    self.narrowing_mutations.extend(then_writes);
+                }
+
+                let non_never: Vec<TypeId> = branch_types
+                    .iter()
+                    .copied()
+                    .filter(|ty| *ty != TypeId::NEVER)
+                    .collect();
+                if non_never.is_empty() {
+                    TypeId::NEVER
+                } else {
+                    self.arena_mut().union(&non_never)
+                }
+            }
+            _ => {
+                self.check_statement(statement);
+                if self.statement_diverges(statement) {
+                    TypeId::NEVER
+                } else {
+                    TypeId::VOID
+                }
+            }
+        }
+    }
+
+    fn statement_diverges(&self, statement: &Statement) -> bool {
+        if crate::check::narrowing::terminates(statement) {
+            return true;
+        }
+        matches!(
+            &statement.kind,
+            StmtKind::Expr { expr, .. }
+                if self.result.expr_types.get(&(self.module, expr.id)) == Some(&TypeId::NEVER)
+        )
     }
 
     fn lower_type_reference_here(&mut self, reference: &TypeReference) -> TypeId {

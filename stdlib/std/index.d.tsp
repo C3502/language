@@ -3429,12 +3429,7 @@ export macro Provide<T extends Node>(declaration: T, ...spec: (TypeNode | String
  * @typeParam ResumeError Unhandled recoverable error type that resuming the
  * `try` block may throw.
  */
-export interface CatchContext<
-  ResumeValue,
-  Result,
-  ThrowError extends Error = never,
-  ResumeError extends Error = never
-> {
+export interface CatchContext<ResumeValue, Result, ThrowError extends Error = never, ResumeError extends Error = never> {
   /**
    * Resumes the suspended `try` body by returning `value` from the effect
    * operation call site.

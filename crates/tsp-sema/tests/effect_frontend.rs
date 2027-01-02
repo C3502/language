@@ -1177,3 +1177,60 @@ function inlineHandled(): Boolean {{
         requirement_names(&model, "inlineHandled")
     );
 }
+
+#[test]
+fn try_expression_catch_fallthrough_contributes_void_while_diverging_branches_do_not() {
+    let fallthrough = model(
+        r#"
+import { Inject } from "std";
+effect AskConfirm { confirm(prompt: String): Boolean }
+function ask(): Int {
+  @Inject const ui: AskConfirm
+  return ui.confirm("go") ? 1 : 0
+}
+function run(): Int {
+  const value: Int = try {
+    ask()
+  } catch (AskConfirm.confirm(_), ctx) {
+    const _ = ctx.resume(true)
+  }
+  return value
+}
+"#,
+    );
+    assert!(
+        has_code(&fallthrough, "E3055"),
+        "a catch branch ending with a statement falls through with `void` and must not silently satisfy `Int`: {}",
+        render(&fallthrough)
+    );
+
+    let _diverging = clean(
+        r#"
+import { Error, Inject } from "std";
+effect AskConfirm { confirm(prompt: String): Boolean }
+class Boom extends Error {
+  constructor() { super("boom") }
+}
+function ask(): Int {
+  @Inject const ui: AskConfirm
+  return ui.confirm("go") ? 1 : 0
+}
+function withReturn(): Int {
+  const value: Int = try {
+    ask()
+  } catch (AskConfirm.confirm(_), _ctx) {
+    return 0
+  }
+  return value
+}
+function withThrow(): Int {
+  const value: Int = try {
+    throw new Boom()
+  } catch (e) {
+    return 1
+  }
+  return value
+}
+"#,
+    );
+}

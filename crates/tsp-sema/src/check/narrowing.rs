@@ -408,7 +408,9 @@ fn pattern_alternatives(pattern: &Pattern) -> Vec<&Pattern> {
 /// Returns whether a statement always leaves normal flow.
 pub(crate) fn terminates(statement: &Statement) -> bool {
     match &statement.kind {
-        StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) => true,
+        StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Break(_) | StmtKind::Continue(_) => {
+            true
+        }
         StmtKind::Block(block) => block_terminates(block),
         StmtKind::If(if_stmt) => {
             terminates(&if_stmt.then_branch)

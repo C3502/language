@@ -6,6 +6,7 @@
 
 use serde_json::{json, Value};
 use tsp_diagnostics::{SourceId, Span};
+use tsp_sema::ty::{CallableType, Type, TypeId};
 use tsp_sema::{ModuleId, ResolvedCall, SemanticModel};
 use tsp_syntax::ast::{ClassMember, ExprKind};
 
@@ -125,7 +126,7 @@ fn hover_at(semantic: &SemanticPosition<'_>, offset: u32) -> Option<(String, Opt
                 let name = &source[target.name_span.start as usize..target.name_span.end as usize];
                 format!("`this: {name}`\n\n{}", render_target(model, &target))
             }
-            EntityKind::Reference(Some(symbol)) => render_use_site_target(
+            EntityKind::Reference(symbol) => render_use_site_target(
                 model,
                 symbol,
                 &target,
@@ -327,37 +328,276 @@ fn render_target(model: &SemanticModel, target: &ResolvedDecl) -> String {
     jsdoc::render_hover(&target.signature, doc.as_ref())
 }
 
-/// Renders a use-site hover using the flow-narrowed expression type when it
-/// is more specific than the declared binding type. Declaration-site hovers
-/// continue to use [`render_target`] and therefore show the declared type.
+/// Renders a use-site hover using the flow-narrowed binding type or the
+/// receiver-instantiated member signature when more specific than the
+/// declaration's generic surface. Declaration-site hovers continue to use
+/// [`render_target`] and therefore show the declared signature.
 fn render_use_site_target(
     model: &SemanticModel,
-    symbol: tsp_sema::SymbolId,
+    symbol: Option<tsp_sema::SymbolId>,
     target: &ResolvedDecl,
     source_id: SourceId,
     offset: u32,
 ) -> String {
-    let kind = model.symbols().symbol(symbol).kind;
-    let is_binding = matches!(
-        kind,
-        tsp_sema::SymbolKind::Variable(_) | tsp_sema::SymbolKind::Parameter
-    );
-    if is_binding {
-        if let (Some(declared), Some(narrowed)) = (
-            model.type_of_symbol(symbol),
-            model.type_at(source_id, offset),
-        ) {
-            if declared != narrowed {
-                let declared_text = model.display_type(declared);
-                let narrowed_text = model.display_type(narrowed);
-                if target.signature.contains(&declared_text) {
-                    let signature = target.signature.replacen(&declared_text, &narrowed_text, 1);
-                    return render_signature(model, target, &signature);
+    if let Some(symbol) = symbol {
+        let kind = model.symbols().symbol(symbol).kind;
+        let is_binding = matches!(
+            kind,
+            tsp_sema::SymbolKind::Variable(_) | tsp_sema::SymbolKind::Parameter
+        );
+        if is_binding {
+            if let (Some(declared), Some(narrowed)) = (
+                model.type_of_symbol(symbol),
+                model.type_at(source_id, offset),
+            ) {
+                if declared != narrowed {
+                    let declared_text = model.display_type(declared);
+                    let narrowed_text = model.display_type(narrowed);
+                    if target.signature.contains(&declared_text) {
+                        let signature =
+                            target.signature.replacen(&declared_text, &narrowed_text, 1);
+                        return render_signature(model, target, &signature);
+                    }
                 }
             }
         }
+    } else if let Some(instantiated) =
+        instantiated_member_signature(model, target, source_id, offset)
+    {
+        return render_signature(model, target, &instantiated);
     }
     render_target(model, target)
+}
+
+/// Formats a member-access hover using the receiver-instantiated type recorded
+/// at `offset` (for example `CatchContext.resume(value: Boolean): Array<Int>`
+/// instead of the uninstantiated generic `ResumeValue` / `Result`).
+fn instantiated_member_signature(
+    model: &SemanticModel,
+    target: &ResolvedDecl,
+    source_id: SourceId,
+    offset: u32,
+) -> Option<String> {
+    let ty = model.type_at(source_id, offset)?;
+    if matches!(ty, TypeId::UNKNOWN | TypeId::ERROR) {
+        return None;
+    }
+    let header = target
+        .signature
+        .lines()
+        .find(|line| !line.trim_start().starts_with('@'))?;
+    if let Some(prefix) = header
+        .strip_prefix("(method) ")
+        .or_else(|| header.strip_prefix("(effect operation) "))
+    {
+        let kind_label = if header.starts_with("(effect operation) ") {
+            "(effect operation) "
+        } else {
+            "(method) "
+        };
+        let Type::Callable(callable) = model.types().get(ty) else {
+            return None;
+        };
+        let name_end = prefix.find(['<', '('])?;
+        let qualified_name = &prefix[..name_end];
+        let params_start = prefix.find('(')?;
+        let type_params = if prefix[name_end..].starts_with('<') {
+            &prefix[name_end..params_start]
+        } else {
+            ""
+        };
+        let declared_param_names = extract_declared_param_names(&prefix[params_start..]);
+        return Some(format_instantiated_callable(
+            model,
+            kind_label,
+            qualified_name,
+            type_params,
+            &declared_param_names,
+            callable,
+        ));
+    }
+    if let Some(rest) = header.strip_prefix("(property) ") {
+        let colon = rest.find(':')?;
+        let prop_head = &rest[..colon];
+        let mut lines: Vec<String> = target
+            .signature
+            .lines()
+            .take_while(|line| line.trim_start().starts_with('@'))
+            .map(str::to_string)
+            .collect();
+        lines.push(format!(
+            "(property) {prop_head}: {}",
+            model.display_type(ty)
+        ));
+        return Some(lines.join("\n"));
+    }
+    None
+}
+
+fn extract_declared_param_names(params_slice: &str) -> Vec<String> {
+    let Some(inner) = params_slice.strip_prefix('(') else {
+        return Vec::new();
+    };
+    let mut depth_paren = 0usize;
+    let mut depth_angle = 0usize;
+    let mut depth_bracket = 0usize;
+    let mut end = inner.len();
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '(' => depth_paren += 1,
+            ')' => {
+                if depth_paren == 0 {
+                    end = idx;
+                    break;
+                }
+                depth_paren -= 1;
+            }
+            '<' => depth_angle += 1,
+            '>' => depth_angle = depth_angle.saturating_sub(1),
+            '[' => depth_bracket += 1,
+            ']' => depth_bracket = depth_bracket.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let body = &inner[..end];
+    if body.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    depth_paren = 0;
+    depth_angle = 0;
+    depth_bracket = 0;
+    for (idx, ch) in body.char_indices() {
+        match ch {
+            '(' => depth_paren += 1,
+            ')' => depth_paren = depth_paren.saturating_sub(1),
+            '<' => depth_angle += 1,
+            '>' => depth_angle = depth_angle.saturating_sub(1),
+            '[' => depth_bracket += 1,
+            ']' => depth_bracket = depth_bracket.saturating_sub(1),
+            ',' if depth_paren == 0 && depth_angle == 0 && depth_bracket == 0 => {
+                parts.push(&body[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&body[start..]);
+    parts
+        .into_iter()
+        .map(|part| {
+            let mut s = part.trim();
+            while let Some(rest) = s.strip_prefix('@') {
+                s = rest.trim_start();
+                let ident_end = s
+                    .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                    .unwrap_or(s.len());
+                s = s[ident_end..].trim_start();
+                if s.starts_with('(') {
+                    let mut d = 0usize;
+                    let mut close = s.len();
+                    for (i, c) in s.char_indices() {
+                        if c == '(' {
+                            d += 1;
+                        } else if c == ')' {
+                            d -= 1;
+                            if d == 0 {
+                                close = i + 1;
+                                break;
+                            }
+                        }
+                    }
+                    s = s[close..].trim_start();
+                }
+            }
+            if let Some(rest) = s.strip_prefix("...") {
+                s = rest.trim_start();
+            }
+            let head = s.split(':').next().unwrap_or("").trim();
+            head.trim_end_matches('?').trim().to_string()
+        })
+        .collect()
+}
+
+fn format_instantiated_callable(
+    model: &SemanticModel,
+    kind_label: &str,
+    qualified_name: &str,
+    type_params: &str,
+    declared_param_names: &[String],
+    callable: &CallableType,
+) -> String {
+    let mut lines = Vec::new();
+    if callable.throws != TypeId::NEVER {
+        lines.push(format!("@Throws({})", model.display_type(callable.throws)));
+    }
+    if !callable.injects.is_empty() {
+        lines.extend(model.inject_annotation_lines(&callable.injects));
+    }
+    let mut params = Vec::with_capacity(callable.params.len());
+    for (index, param) in callable.params.iter().enumerate() {
+        let mut text = String::new();
+        if callable.inject_params.contains(&index) || callable.throws_params.contains(&index) {
+            text.push_str("@Forward ");
+        }
+        if param.is_rest {
+            text.push_str("...");
+        }
+        let name = declared_param_names
+            .get(index)
+            .map(String::as_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(param.name.as_str());
+        if !name.is_empty() {
+            text.push_str(name);
+            text.push_str(if param.is_optional { "?: " } else { ": " });
+        }
+        let param_ty = if param.is_optional && !param.is_rest {
+            strip_undefined_for_optional(model, param.ty)
+        } else {
+            model.display_type(param.ty)
+        };
+        text.push_str(&param_ty);
+        params.push(text);
+    }
+    let mut sig = format!(
+        "{kind_label}{qualified_name}{type_params}({}): {}",
+        params.join(", "),
+        model.display_type(callable.return_type),
+    );
+    if !callable.with_row_vars.is_empty() {
+        let names: Vec<&str> = callable
+            .with_row_vars
+            .iter()
+            .map(|symbol| model.symbols().symbol(*symbol).name.as_str())
+            .collect();
+        sig.push_str(" with ");
+        sig.push_str(&names.join(", "));
+    }
+    lines.push(sig);
+    lines.join("\n")
+}
+
+fn strip_undefined_for_optional(model: &SemanticModel, ty: TypeId) -> String {
+    if let Type::Union(members) = model.types().get(ty) {
+        let filtered: Vec<TypeId> = members
+            .iter()
+            .copied()
+            .filter(|member| *member != TypeId::UNDEFINED)
+            .collect();
+        if !filtered.is_empty() && filtered.len() < members.len() {
+            if filtered.len() == 1 {
+                return model.display_type(filtered[0]);
+            }
+            return filtered
+                .iter()
+                .map(|member| model.display_type(*member))
+                .collect::<Vec<_>>()
+                .join(" | ");
+        }
+    }
+    model.display_type(ty)
 }
 
 fn render_signature(model: &SemanticModel, target: &ResolvedDecl, signature: &str) -> String {

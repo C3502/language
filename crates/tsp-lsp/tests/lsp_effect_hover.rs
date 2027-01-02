@@ -142,8 +142,9 @@ fn hover_shows_catch_context_signatures() {
     let method_at = SOURCE.find("ctx.resume(true)").unwrap() + "ctx.".len();
     let method_hover = hover_text_at(&mut server, uri, position_at(SOURCE, method_at));
     assert!(
-        method_hover.contains("CatchContext.resume(value: ResumeValue): Result")
-            && method_hover.contains("@Throws(ResumeError)"),
+        method_hover.contains("CatchContext.resume(value: Boolean): Boolean")
+            && !method_hover.contains("ResumeValue")
+            && !method_hover.contains("@Throws("),
         "resume method hover: {method_hover}"
     );
 }
