@@ -14,7 +14,7 @@ use super::{LinkMode, LoadedModule, ModuleId, ModuleSource};
 use crate::model::walk::{walk_source_file, AstVisitor};
 use crate::package::{module_key, PackageGraph, PackageIdentity};
 use crate::stdlib::is_std_specifier;
-use crate::stdlib_cache::{cached_stdlib, CachedStdlib};
+use crate::stdlib_cache::{cached_stdlib_for, CachedStdlib};
 use crate::target::{
     filter_declaration_file_with_inactive, filter_source_file_with_inactive, CompilationTarget,
 };
@@ -60,7 +60,7 @@ impl<'a> Loader<'a> {
         package_graph: PackageGraph,
         link_mode: LinkMode,
     ) -> Self {
-        let stdlib = cached_stdlib(target);
+        let stdlib = cached_stdlib_for(target, fs);
         let sources = stdlib.sources.clone();
         Self {
             fs,

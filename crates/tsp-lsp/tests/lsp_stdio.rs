@@ -2241,7 +2241,10 @@ fn binary_resolves_stdlib_dir_from_equals_flag_and_environment() {
     let temp = std::env::temp_dir().join(format!("tsp-lsp-env-stdlib-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
     std::fs::create_dir_all(temp.join("std")).expect("create temp stdlib");
-    std::fs::write(temp.join("std/index.d.tsp"), "// temp index\n").expect("write temp index");
+    // The live declaration is parsed now, so it must define the symbol used
+    // by `binary_definition_uri`.
+    std::fs::write(temp.join("std/index.d.tsp"), "export class Int {}\n")
+        .expect("write temp index");
     let temp = std::fs::canonicalize(&temp).expect("canonical temp stdlib");
     let temp_uri = path_to_uri(&temp.join("std/index.d.tsp").to_string_lossy(), false);
     let temp_str = temp.to_string_lossy().into_owned();

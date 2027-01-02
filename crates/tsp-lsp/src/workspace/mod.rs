@@ -93,7 +93,11 @@ impl Workspace {
 
     /// Sets (or clears) the local standard-library directory.
     pub fn set_stdlib_dir(&mut self, stdlib_dir: Option<PathBuf>) {
-        self.stdlib_dir = stdlib_dir.map(crate::stdlib::normalize_dir);
+        let stdlib_dir = stdlib_dir.map(crate::stdlib::normalize_dir);
+        if self.stdlib_dir != stdlib_dir {
+            self.stdlib_dir = stdlib_dir;
+            self.invalidate_all();
+        }
     }
 
     /// Returns the local standard-library directory, when known.
@@ -344,7 +348,7 @@ impl Workspace {
     fn ensure_model(&mut self, path: String) {
         if !self.models.contains_key(&path) {
             let model = self.editor_model(&path, self.target);
-            let deps = model_dependencies(&model);
+            let deps = model_dependencies(&model, self.stdlib_dir.as_deref());
             self.models.insert(path, CachedModel { model, deps });
         }
     }
@@ -377,6 +381,7 @@ impl Workspace {
         let fs = OverlayFs {
             docs: &self.docs,
             synthetic: None,
+            stdlib_dir: self.stdlib_dir.as_deref(),
         };
         SemanticModel::analyze_project_with_options(path, &fs, target, link_mode)
     }
@@ -395,7 +400,7 @@ impl Workspace {
         let key = (path.clone(), target);
         if !self.full_models.contains_key(&key) {
             let model = self.build_full_implementation_model(&path, target);
-            let deps = model_dependencies(&model);
+            let deps = model_dependencies(&model, self.stdlib_dir.as_deref());
             self.full_models
                 .insert(key.clone(), CachedModel { model, deps });
         }
@@ -450,7 +455,7 @@ impl Workspace {
         let key = (path.clone(), target);
         if !self.target_models.contains_key(&key) {
             let model = self.editor_model(&path, target);
-            let deps = model_dependencies(&model);
+            let deps = model_dependencies(&model, self.stdlib_dir.as_deref());
             self.target_models
                 .insert(key.clone(), CachedModel { model, deps });
         }
@@ -475,7 +480,10 @@ impl Workspace {
             // it still depended on the original graph as well as the final one.
             let mut deps = compiler.deps.clone();
             if let Some(expanded) = &expanded {
-                deps.extend(model_dependencies(&expanded.model));
+                deps.extend(model_dependencies(
+                    &expanded.model,
+                    self.stdlib_dir.as_deref(),
+                ));
             }
             self.expanded.insert(
                 path.clone(),
@@ -509,6 +517,7 @@ impl Workspace {
         let fs = OverlayFs {
             docs: &self.docs,
             synthetic: None,
+            stdlib_dir: self.stdlib_dir.as_deref(),
         };
         analyze_packages(path, &fs)
     }
@@ -518,6 +527,7 @@ impl Workspace {
         let fs = OverlayFs {
             docs: &self.docs,
             synthetic: None,
+            stdlib_dir: self.stdlib_dir.as_deref(),
         };
         let mut directory = Path::new(path).parent()?;
         loop {
@@ -586,6 +596,7 @@ impl Workspace {
             let fs = OverlayFs {
                 docs: &self.docs,
                 synthetic: Some((&entry_path, &entry_text)),
+                stdlib_dir: self.stdlib_dir.as_deref(),
             };
             return Some(SemanticModel::analyze_project_with_options(
                 &entry_path,
@@ -620,28 +631,36 @@ impl Workspace {
 
     fn invalidate_semantic_path(&mut self, path: &str) {
         self.semantic_epoch = self.semantic_epoch.wrapping_add(1);
+        let canonical = std::fs::canonicalize(path)
+            .ok()
+            .map(|path| path.to_string_lossy().replace('\\', "/"));
+        let canonical = canonical.as_deref();
+        let matches = |candidate: &str| candidate == path || canonical == Some(candidate);
+        let depends_on_path = |deps: &std::collections::HashSet<String>| {
+            deps.contains(path) || canonical.is_some_and(|canonical| deps.contains(canonical))
+        };
         let stale_models: Vec<String> = self
             .models
             .iter()
-            .filter(|(key, entry)| key.as_str() == path || entry.deps.contains(path))
+            .filter(|(key, entry)| matches(key) || depends_on_path(&entry.deps))
             .map(|(key, _)| key.clone())
             .collect();
         let stale_targets: Vec<(String, CompilationTarget)> = self
             .target_models
             .iter()
-            .filter(|((key, _), entry)| key == path || entry.deps.contains(path))
+            .filter(|((key, _), entry)| matches(key) || depends_on_path(&entry.deps))
             .map(|(key, _)| key.clone())
             .collect();
         let stale_full: Vec<(String, CompilationTarget)> = self
             .full_models
             .iter()
-            .filter(|((key, _), entry)| key == path || entry.deps.contains(path))
+            .filter(|((key, _), entry)| matches(key) || depends_on_path(&entry.deps))
             .map(|(key, _)| key.clone())
             .collect();
         let stale_expanded: Vec<String> = self
             .expanded
             .iter()
-            .filter(|(key, entry)| key.as_str() == path || entry.deps.contains(path))
+            .filter(|(key, entry)| matches(key) || depends_on_path(&entry.deps))
             .map(|(key, _)| key.clone())
             .collect();
         for key in stale_models.iter().chain(&stale_expanded) {

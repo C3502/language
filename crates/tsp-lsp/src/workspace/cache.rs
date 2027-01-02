@@ -1,6 +1,7 @@
 //! Semantic snapshot records and dependency metadata.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use tsp_macro::ExpandedModel;
@@ -33,7 +34,10 @@ pub struct CacheStats {
     pub index_files: usize,
 }
 
-pub(super) fn model_dependencies(model: &SemanticModel) -> HashSet<String> {
+pub(super) fn model_dependencies(
+    model: &SemanticModel,
+    stdlib_dir: Option<&Path>,
+) -> HashSet<String> {
     let mut dependencies: HashSet<String> = model
         .modules()
         .iter()
@@ -41,6 +45,9 @@ pub(super) fn model_dependencies(model: &SemanticModel) -> HashSet<String> {
         .collect();
     for module in model.modules().iter() {
         if module.is_stdlib {
+            if let Some(dir) = stdlib_dir {
+                dependencies.insert(dir.join(&module.path).to_string_lossy().replace('\\', "/"));
+            }
             continue;
         }
         let index = ModuleIndex::build(&module.ast);

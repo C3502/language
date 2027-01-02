@@ -1,14 +1,17 @@
 //! Module graph construction and source loading.
 //!
-//! The graph always loads the embedded `std` module first, then the entry
-//! module and every statically imported or re-exported module in deterministic
-//! breadth-first order. Standard-library specifiers resolve through
-//! [`crate::stdlib`]; relative specifiers are lexically normalized against the
-//! importing module's directory and tried with the five supported extensions.
-//! Syntax and loading diagnostics are collected alongside immutable ASTs.
+//! The graph always loads the `std` module first (from embedded declarations,
+//! or from a live directory supplied by [`ModuleSource::stdlib_dir`]), then
+//! the entry module and every statically imported or re-exported module in
+//! deterministic breadth-first order. Standard-library specifiers resolve
+//! through [`crate::stdlib`]; relative specifiers are lexically normalized
+//! against the importing module's directory and tried with the five supported
+//! extensions. Syntax and loading diagnostics are collected alongside
+//! immutable ASTs.
 
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use tsp_diagnostics::{DiagnosticBag, SourceId, SourceMap};
@@ -35,6 +38,14 @@ pub struct ModuleId(pub u32);
 pub trait ModuleSource {
     /// Reads a module by its path. Returns `None` when the path does not exist.
     fn read_module(&self, path: &str) -> Option<String>;
+
+    /// Optional directory containing on-disk standard-library declaration files
+    /// (`std/*.d.tsp`). When `Some`, the module loader reads stdlib sources
+    /// through [`Self::read_module`] (honoring editor overlays and live disk
+    /// edits) and falls back to the embedded declarations for any missing file.
+    fn stdlib_dir(&self) -> Option<&Path> {
+        None
+    }
 
     /// Reads arbitrary text (such as `tsp.json` or `tsp.lock`) by path.
     ///

@@ -13,19 +13,55 @@ pub struct OverlayFs<'a> {
     pub(super) docs: &'a HashMap<String, Document>,
     /// Optional synthetic file (`(path, text)`) injected for an analysis run.
     pub(super) synthetic: Option<(&'a str, &'a str)>,
+    /// Optional on-disk standard-library directory read by `tsp-sema`.
+    pub(super) stdlib_dir: Option<&'a Path>,
 }
 
 impl OverlayFs<'_> {
     fn document_text(&self, path: &str) -> Option<&str> {
-        if let Some(doc) = self.docs.get(path) {
-            return Some(doc.text.as_ref());
+        if let Some(text) = self.lookup_document(path) {
+            return Some(text);
         }
         if let Some((synthetic_path, text)) = self.synthetic {
-            if synthetic_path == path {
+            if synthetic_path == path || normalize_path(synthetic_path) == normalize_path(path) {
                 return Some(text);
             }
         }
         None
+    }
+
+    /// Looks up an open document by its literal path, its forward-slash form,
+    /// or a canonical alias (for example a symlink or macOS `/var` path).
+    fn lookup_document(&self, path: &str) -> Option<&str> {
+        if let Some(doc) = self.docs.get(path) {
+            return Some(doc.text.as_ref());
+        }
+        let normalized = normalize_path(path);
+        if let Some(doc) = self.docs.get(&normalized) {
+            return Some(doc.text.as_ref());
+        }
+        let file_name = Path::new(path).file_name()?;
+        let has_same_name = self
+            .docs
+            .keys()
+            .any(|doc_path| Path::new(doc_path).file_name() == Some(file_name));
+        if !has_same_name {
+            return None;
+        }
+        let canonical = canonical_path(path);
+        if let Some(canonical) = &canonical {
+            if let Some(doc) = self.docs.get(canonical) {
+                return Some(doc.text.as_ref());
+            }
+        }
+        self.docs.iter().find_map(|(doc_path, doc)| {
+            (normalize_path(doc_path) == normalized
+                || (Path::new(doc_path).file_name() == Some(file_name)
+                    && canonical.as_ref().is_some_and(|canonical| {
+                        canonical_path(doc_path).as_ref() == Some(canonical)
+                    })))
+            .then_some(doc.text.as_ref())
+        })
     }
 }
 
@@ -49,6 +85,10 @@ impl ModuleSource for OverlayFs<'_> {
         std::fs::read_to_string(path).ok()
     }
 
+    fn stdlib_dir(&self) -> Option<&Path> {
+        self.stdlib_dir
+    }
+
     fn list_dir(&self, dir: &str) -> Option<Vec<String>> {
         let mut children = BTreeSet::new();
         let mut exists = false;
@@ -70,6 +110,16 @@ impl ModuleSource for OverlayFs<'_> {
         }
         (exists || !children.is_empty()).then(|| children.into_iter().collect())
     }
+}
+
+fn normalize_path(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+fn canonical_path(path: &str) -> Option<String> {
+    std::fs::canonicalize(path)
+        .ok()
+        .map(|path| normalize_path(&path.to_string_lossy()))
 }
 
 /// Returns the direct child name of `dir` on the way to `path`.
