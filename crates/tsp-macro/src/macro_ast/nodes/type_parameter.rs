@@ -6,7 +6,7 @@ use super::super::{
     ValueResult,
 };
 use super::identifier::IdentifierChild;
-use super::type_node::{optional_type, required_bool, TypeChild};
+use super::type_node::{optional_bool, optional_type, required_bool, TypeChild};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct TypeParameterData {
@@ -51,17 +51,18 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "TypeParameter.create";
-    check_arity(OPERATION, args, 1, 3)?;
+    check_arity(OPERATION, args, 1, 4)?;
     let identifier = IdentifierChild::parse(OPERATION, &args[0])?;
     let constraint = optional_type(OPERATION, args.get(1))?;
     let default_type = optional_type(OPERATION, args.get(2))?;
+    let is_effect_row = optional_bool(OPERATION, "isEffectRow", args.get(3))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::TypeParameter,
         NodeState::TypeParameter(TypeParameterData {
             identifier,
             constraint,
             default_type,
-            is_effect_row: false,
+            is_effect_row,
         }),
     )))
 }

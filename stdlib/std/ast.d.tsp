@@ -531,9 +531,10 @@ export namespace TypeParameter {
    * @param identifier The type parameter identifier.
    * @param constraint The optional constraint type.
    * @param defaultType The optional default type.
+   * @param isEffectRow Whether this parameter introduces an escaping effect row.
    * @returns A new TypeParameter node.
    */
-  export function create(identifier: Identifier, constraint?: TypeNode, defaultType?: TypeNode): TypeParameter
+  export function create(identifier: Identifier, constraint?: TypeNode, defaultType?: TypeNode, isEffectRow?: Boolean): TypeParameter
 }
 
 /**
@@ -1269,9 +1270,10 @@ export namespace FunctionDeclaration {
    * @param parameters The function parameters.
    * @param body The optional function body.
    * @param typeParameters The generic type parameters.
+   * @param withEffects The escaping effect row items declared after the return type.
    * @returns A new FunctionDeclaration node.
    */
-  export function create(identifier?: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[]): FunctionDeclaration
+  export function create(identifier?: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[], withEffects?: TypeNode[]): FunctionDeclaration
 }
 
 /**
@@ -2209,9 +2211,10 @@ export namespace ClassMethodDeclaration {
    * @param parameters The method parameters.
    * @param body The optional method body.
    * @param returnType The optional explicit return type.
+   * @param withEffects The escaping effect row items declared after the return type.
    * @returns A new ClassMethodDeclaration node.
    */
-  export function create(identifier: Identifier, parameters?: Parameter[], body?: BlockStatement, returnType?: TypeNode): ClassMethodDeclaration
+  export function create(identifier: Identifier, parameters?: Parameter[], body?: BlockStatement, returnType?: TypeNode, withEffects?: TypeNode[]): ClassMethodDeclaration
 }
 
 /**
@@ -2804,9 +2807,10 @@ export namespace InterfaceMethodDeclaration {
    * @param parameters The method parameters.
    * @param returnType The optional explicit return type.
    * @param body The optional default implementation body.
+   * @param withEffects The escaping effect row items declared after the return type.
    * @returns A new InterfaceMethodDeclaration node.
    */
-  export function create(identifier: Identifier, parameters?: Parameter[], returnType?: TypeNode, body?: BlockStatement): InterfaceMethodDeclaration
+  export function create(identifier: Identifier, parameters?: Parameter[], returnType?: TypeNode, body?: BlockStatement, withEffects?: TypeNode[]): InterfaceMethodDeclaration
 }
 
 /**
@@ -3037,9 +3041,10 @@ export namespace InterfaceCallSignature {
    * @param parameters The signature parameters.
    * @param returnType The signature return type.
    * @param typeParameters The generic type parameters.
+   * @param withEffects The escaping effect row items declared after the return type.
    * @returns A new InterfaceCallSignature node.
    */
-  export function create(parameters?: Parameter[], returnType?: TypeNode, typeParameters?: TypeParameter[]): InterfaceCallSignature
+  export function create(parameters?: Parameter[], returnType?: TypeNode, typeParameters?: TypeParameter[], withEffects?: TypeNode[]): InterfaceCallSignature
 }
 
 /**
@@ -5462,9 +5467,10 @@ export namespace CallExpression {
    * @param callee The callee expression.
    * @param arguments The argument expressions.
    * @param typeArguments The explicit type arguments.
+   * @param effectArguments The explicit escaping effect row arguments after `with`.
    * @returns A new CallExpression node.
    */
-  export function create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[]): CallExpression
+  export function create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[], effectArguments?: TypeNode[]): CallExpression
 }
 
 /**
@@ -5555,9 +5561,10 @@ export namespace ArrowFunctionExpression {
    * @param body The expression or block body.
    * @param typeParameters The generic type parameters.
    * @param isAsync Whether the function is asynchronous.
+   * @param withEffects The escaping effect row items declared after the return type.
    * @returns A new ArrowFunctionExpression node.
    */
-  export function create(parameters?: Parameter[], body?: Expression | BlockStatement, typeParameters?: TypeParameter[], isAsync?: Boolean): ArrowFunctionExpression
+  export function create(parameters?: Parameter[], body?: Expression | BlockStatement, typeParameters?: TypeParameter[], isAsync?: Boolean, withEffects?: TypeNode[]): ArrowFunctionExpression
 }
 
 /**
@@ -6062,9 +6069,10 @@ export namespace TypeReference {
    * Creates a type reference node.
    * @param target The referenced identifier or qualified name.
    * @param typeArguments The type arguments.
+   * @param effectArguments The escaping effect row arguments after `with`.
    * @returns A new TypeReference node.
    */
-  export function create(target: Identifier | QualifiedName, typeArguments?: TypeNode[]): TypeReference
+  export function create(target: Identifier | QualifiedName, typeArguments?: TypeNode[], effectArguments?: TypeNode[]): TypeReference
 }
 
 /**

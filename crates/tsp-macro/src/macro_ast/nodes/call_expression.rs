@@ -18,17 +18,18 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "CallExpression.create";
-    check_arity(OPERATION, args, 1, 3)?;
+    check_arity(OPERATION, args, 1, 4)?;
     let callee = ExpressionChild::parse(OPERATION, &args[0])?;
     let arguments = expression_list(OPERATION, args.get(1))?;
     let type_arguments = type_list(OPERATION, args.get(2))?;
+    let effect_arguments = type_list(OPERATION, args.get(3))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::CallExpression,
         NodeState::Expression(ExpressionData::Call {
             callee,
             arguments,
             type_arguments,
-            effect_arguments: Vec::new(),
+            effect_arguments,
             is_optional: false,
             is_new: false,
             trailing_closure: None,

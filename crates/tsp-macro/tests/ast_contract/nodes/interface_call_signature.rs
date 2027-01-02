@@ -163,6 +163,16 @@ fn interface_call_signature_invalid_usage_traps() {
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
+                RuntimeValue::String("not-effects".into()),
+            ],
+        ),
+        crate::make_result(
+            "InterfaceCallSignature",
+            &[
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
             ],
         ),

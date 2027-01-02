@@ -143,6 +143,17 @@ fn arrow_function_defaults_optional_clearing_and_invalid_usage() {
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
+                RuntimeValue::String("not-effects".into()),
+            ],
+        ),
+        crate::make_result(
+            "ArrowFunctionExpression",
+            &[
+                RuntimeValue::array(vec![]),
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
             ],
         ),

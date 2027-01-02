@@ -204,6 +204,17 @@ fn function_declaration_validates_factory_member_and_unknown_usage() {
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
+                RuntimeValue::String("not-effects".into()),
+            ],
+        ),
+        crate::make_result(
+            "FunctionDeclaration",
+            &[
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
             ],
         ),

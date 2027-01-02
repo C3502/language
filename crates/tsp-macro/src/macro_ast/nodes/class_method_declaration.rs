@@ -15,7 +15,7 @@ use super::parameter::{
 };
 use super::statement::{optional_block, type_parameter_list_value, BlockChild, TypeParameterChild};
 use super::type_node::{
-    children_value, optional_type, render_with_effects, required_bool, TypeChild,
+    children_value, optional_type, render_with_effects, required_bool, type_list, TypeChild,
 };
 
 #[derive(Clone, Debug)]
@@ -112,11 +112,12 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "ClassMethodDeclaration.create";
-    check_arity(OPERATION, args, 1, 4)?;
+    check_arity(OPERATION, args, 1, 5)?;
     let identifier = IdentifierChild::parse(OPERATION, &args[0])?;
     let parameters = parameter_list(OPERATION, args.get(1))?;
     let body = optional_block(OPERATION, args.get(2))?;
     let return_type = optional_type(OPERATION, args.get(3))?;
+    let with_effects = type_list(OPERATION, args.get(4))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::ClassMethodDeclaration,
         NodeState::ClassMember(ClassMemberData::Method(ClassMethodData {
@@ -125,7 +126,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             type_parameters: Vec::new(),
             parameters,
             return_type,
-            with_effects: Vec::new(),
+            with_effects,
             body,
             access_modifier: None,
             is_static: false,

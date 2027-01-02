@@ -147,6 +147,16 @@ fn type_parameter_setters_optional_clearing_and_invalid_usage() {
                 crate::identifier("T"),
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
+                RuntimeValue::Int(1),
+            ],
+        ),
+        crate::make_result(
+            "TypeParameter",
+            &[
+                crate::identifier("T"),
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Bool(false),
                 RuntimeValue::Undefined,
             ],
         ),

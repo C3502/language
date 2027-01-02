@@ -12,7 +12,8 @@ use super::statement::{
     TypeParameterChild,
 };
 use super::type_node::{
-    children_value, optional_bool, optional_type, render_with_effects, required_bool, TypeChild,
+    children_value, optional_bool, optional_type, render_with_effects, required_bool, type_list,
+    TypeChild,
 };
 
 #[derive(Clone, Debug)]
@@ -98,7 +99,7 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "ArrowFunctionExpression.create";
-    check_arity(OPERATION, args, 0, 4)?;
+    check_arity(OPERATION, args, 0, 5)?;
     let parameters = parameter_list(OPERATION, args.first())?;
     let body = match args.get(1) {
         None | Some(RuntimeValue::Undefined) => ExpressionOrBlockChild::Block(BlockChild::empty()),
@@ -106,6 +107,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
     };
     let type_parameters = type_parameter_list(OPERATION, args.get(2))?;
     let is_async = optional_bool(OPERATION, "isAsync", args.get(3))?;
+    let with_effects = type_list(OPERATION, args.get(4))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::ArrowFunctionExpression,
         NodeState::Expression(ExpressionData::ArrowFunction(ArrowFunctionData {
@@ -113,7 +115,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             body,
             type_parameters,
             return_type: None,
-            with_effects: Vec::new(),
+            with_effects,
             is_async,
             is_single_identifier: false,
         })),

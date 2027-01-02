@@ -189,6 +189,17 @@ fn interface_method_invalid_usage_traps() {
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
+                RuntimeValue::String("not-effects".into()),
+            ],
+        ),
+        crate::make_result(
+            "InterfaceMethodDeclaration",
+            &[
+                crate::identifier("m"),
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
             ],
         ),

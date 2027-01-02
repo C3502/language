@@ -17,15 +17,16 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "TypeReference.create";
-    check_arity(OPERATION, args, 1, 2)?;
+    check_arity(OPERATION, args, 1, 3)?;
     let target = NameChild::parse(OPERATION, &args[0])?;
     let type_arguments = type_list(OPERATION, args.get(1))?;
+    let effect_arguments = type_list(OPERATION, args.get(2))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::TypeReference,
         NodeState::TypeNode(TypeNodeData::Reference {
             target,
             type_arguments,
-            effect_arguments: Vec::new(),
+            effect_arguments,
         }),
     )))
 }

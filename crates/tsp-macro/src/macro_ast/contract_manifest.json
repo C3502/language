@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": "stdlib/std/ast.d.tsp",
-  "sourceSha256": "0c8757675b4e1df81ef06674bffcf05973228f04f0cb71fa7f1ef4f9b6d6b90e",
+  "sourceSha256": "5c036493bffa3827d290f3d9b4aed41258e6a25183f13d2a41b88300a42c23d5",
   "interfaces": [
     {
       "name": "ReadonlyNode",
@@ -1526,7 +1526,7 @@
       "inheritsNode": true,
       "factory": {
         "operation": "TypeParameter.create",
-        "signature": "export function create(identifier: Identifier, constraint?: TypeNode, defaultType?: TypeNode): TypeParameter",
+        "signature": "export function create(identifier: Identifier, constraint?: TypeNode, defaultType?: TypeNode, isEffectRow?: Boolean): TypeParameter",
         "status": "implemented"
       }
     },
@@ -4069,7 +4069,7 @@
       "inheritsNode": true,
       "factory": {
         "operation": "FunctionDeclaration.create",
-        "signature": "export function create(identifier?: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[]): FunctionDeclaration",
+        "signature": "export function create(identifier?: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[], withEffects?: TypeNode[]): FunctionDeclaration",
         "status": "implemented"
       }
     },
@@ -7130,7 +7130,7 @@
       "inheritsNode": true,
       "factory": {
         "operation": "ClassMethodDeclaration.create",
-        "signature": "export function create(identifier: Identifier, parameters?: Parameter[], body?: BlockStatement, returnType?: TypeNode): ClassMethodDeclaration",
+        "signature": "export function create(identifier: Identifier, parameters?: Parameter[], body?: BlockStatement, returnType?: TypeNode, withEffects?: TypeNode[]): ClassMethodDeclaration",
         "status": "implemented"
       }
     },
@@ -8862,7 +8862,7 @@
       "inheritsNode": true,
       "factory": {
         "operation": "InterfaceMethodDeclaration.create",
-        "signature": "export function create(identifier: Identifier, parameters?: Parameter[], returnType?: TypeNode, body?: BlockStatement): InterfaceMethodDeclaration",
+        "signature": "export function create(identifier: Identifier, parameters?: Parameter[], returnType?: TypeNode, body?: BlockStatement, withEffects?: TypeNode[]): InterfaceMethodDeclaration",
         "status": "implemented"
       }
     },
@@ -9541,7 +9541,7 @@
       "inheritsNode": true,
       "factory": {
         "operation": "InterfaceCallSignature.create",
-        "signature": "export function create(parameters?: Parameter[], returnType?: TypeNode, typeParameters?: TypeParameter[]): InterfaceCallSignature",
+        "signature": "export function create(parameters?: Parameter[], returnType?: TypeNode, typeParameters?: TypeParameter[], withEffects?: TypeNode[]): InterfaceCallSignature",
         "status": "implemented"
       }
     },
@@ -17427,7 +17427,7 @@
       "inheritsNode": true,
       "factory": {
         "operation": "CallExpression.create",
-        "signature": "export function create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[]): CallExpression",
+        "signature": "export function create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[], effectArguments?: TypeNode[]): CallExpression",
         "status": "implemented"
       }
     },
@@ -17690,7 +17690,7 @@
       "inheritsNode": true,
       "factory": {
         "operation": "ArrowFunctionExpression.create",
-        "signature": "export function create(parameters?: Parameter[], body?: Expression | BlockStatement, typeParameters?: TypeParameter[], isAsync?: Boolean): ArrowFunctionExpression",
+        "signature": "export function create(parameters?: Parameter[], body?: Expression | BlockStatement, typeParameters?: TypeParameter[], isAsync?: Boolean, withEffects?: TypeNode[]): ArrowFunctionExpression",
         "status": "implemented"
       }
     },
@@ -19407,7 +19407,7 @@
       "inheritsNode": true,
       "factory": {
         "operation": "TypeReference.create",
-        "signature": "export function create(target: Identifier | QualifiedName, typeArguments?: TypeNode[]): TypeReference",
+        "signature": "export function create(target: Identifier | QualifiedName, typeArguments?: TypeNode[], effectArguments?: TypeNode[]): TypeReference",
         "status": "implemented"
       }
     },
@@ -24444,7 +24444,7 @@
     },
     {
       "operation": "TypeParameter.create",
-      "signature": "export function create(identifier: Identifier, constraint?: TypeNode, defaultType?: TypeNode): TypeParameter",
+      "signature": "export function create(identifier: Identifier, constraint?: TypeNode, defaultType?: TypeNode, isEffectRow?: Boolean): TypeParameter",
       "status": "implemented"
     },
     {
@@ -24484,7 +24484,7 @@
     },
     {
       "operation": "FunctionDeclaration.create",
-      "signature": "export function create(identifier?: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[]): FunctionDeclaration",
+      "signature": "export function create(identifier?: Identifier, parameters?: Parameter[], body?: BlockStatement, typeParameters?: TypeParameter[], withEffects?: TypeNode[]): FunctionDeclaration",
       "status": "implemented"
     },
     {
@@ -24539,7 +24539,7 @@
     },
     {
       "operation": "ClassMethodDeclaration.create",
-      "signature": "export function create(identifier: Identifier, parameters?: Parameter[], body?: BlockStatement, returnType?: TypeNode): ClassMethodDeclaration",
+      "signature": "export function create(identifier: Identifier, parameters?: Parameter[], body?: BlockStatement, returnType?: TypeNode, withEffects?: TypeNode[]): ClassMethodDeclaration",
       "status": "implemented"
     },
     {
@@ -24569,7 +24569,7 @@
     },
     {
       "operation": "InterfaceMethodDeclaration.create",
-      "signature": "export function create(identifier: Identifier, parameters?: Parameter[], returnType?: TypeNode, body?: BlockStatement): InterfaceMethodDeclaration",
+      "signature": "export function create(identifier: Identifier, parameters?: Parameter[], returnType?: TypeNode, body?: BlockStatement, withEffects?: TypeNode[]): InterfaceMethodDeclaration",
       "status": "implemented"
     },
     {
@@ -24584,7 +24584,7 @@
     },
     {
       "operation": "InterfaceCallSignature.create",
-      "signature": "export function create(parameters?: Parameter[], returnType?: TypeNode, typeParameters?: TypeParameter[]): InterfaceCallSignature",
+      "signature": "export function create(parameters?: Parameter[], returnType?: TypeNode, typeParameters?: TypeParameter[], withEffects?: TypeNode[]): InterfaceCallSignature",
       "status": "implemented"
     },
     {
@@ -24789,12 +24789,12 @@
     },
     {
       "operation": "CallExpression.create",
-      "signature": "export function create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[]): CallExpression",
+      "signature": "export function create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[], effectArguments?: TypeNode[]): CallExpression",
       "status": "implemented"
     },
     {
       "operation": "ArrowFunctionExpression.create",
-      "signature": "export function create(parameters?: Parameter[], body?: Expression | BlockStatement, typeParameters?: TypeParameter[], isAsync?: Boolean): ArrowFunctionExpression",
+      "signature": "export function create(parameters?: Parameter[], body?: Expression | BlockStatement, typeParameters?: TypeParameter[], isAsync?: Boolean, withEffects?: TypeNode[]): ArrowFunctionExpression",
       "status": "implemented"
     },
     {
@@ -24839,7 +24839,7 @@
     },
     {
       "operation": "TypeReference.create",
-      "signature": "export function create(target: Identifier | QualifiedName, typeArguments?: TypeNode[]): TypeReference",
+      "signature": "export function create(target: Identifier | QualifiedName, typeArguments?: TypeNode[], effectArguments?: TypeNode[]): TypeReference",
       "status": "implemented"
     },
     {

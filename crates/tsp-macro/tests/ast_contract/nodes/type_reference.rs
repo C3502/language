@@ -119,6 +119,18 @@ fn type_reference_rejects_wrong_types_arity_and_readonly_writes() {
         ),
         "TypeReference.create",
     );
+    crate::assert_invalid(
+        crate::make_result(
+            "TypeReference",
+            &[
+                id.clone(),
+                RuntimeValue::array(vec![ty.clone()]),
+                RuntimeValue::array(vec![]),
+                RuntimeValue::array(vec![]),
+            ],
+        ),
+        "TypeReference.create",
+    );
     let reference = crate::make_node(
         "TypeReference",
         &[id.clone(), RuntimeValue::array(vec![ty.clone()])],

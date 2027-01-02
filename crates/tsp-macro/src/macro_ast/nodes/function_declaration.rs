@@ -15,7 +15,7 @@ use super::statement::{
     BlockChild, TypeParameterChild,
 };
 use super::type_node::{
-    children_value, optional_type, render_with_effects, required_bool, TypeChild,
+    children_value, optional_type, render_with_effects, required_bool, type_list, TypeChild,
 };
 use tsp_diagnostics::SourceFile;
 use tsp_sema::ModuleId;
@@ -251,11 +251,12 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "FunctionDeclaration.create";
-    check_arity(OPERATION, args, 0, 4)?;
+    check_arity(OPERATION, args, 0, 5)?;
     let identifier = optional_identifier(OPERATION, args.first())?;
     let parameters = parameter_list(OPERATION, args.get(1))?;
     let body = optional_block(OPERATION, args.get(2))?;
     let type_parameters = type_parameter_list(OPERATION, args.get(3))?;
+    let with_effects = type_list(OPERATION, args.get(4))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::FunctionDeclaration,
         NodeState::FunctionDeclaration(FunctionDeclarationData {
@@ -263,7 +264,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             type_parameters,
             parameters,
             return_type: None,
-            with_effects: Vec::new(),
+            with_effects,
             body,
             annotations: Vec::new(),
             is_async: false,

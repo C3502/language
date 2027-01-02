@@ -200,6 +200,31 @@ fn defaults_nested_precedence_and_invalid_arguments() {
         "CallExpression.create",
     );
     crate::assert_invalid(
+        crate::make_result(
+            "CallExpression",
+            &[
+                crate::identifier("fn"),
+                RuntimeValue::array(vec![]),
+                RuntimeValue::array(vec![]),
+                RuntimeValue::String("Policy".into()),
+            ],
+        ),
+        "CallExpression.create",
+    );
+    crate::assert_invalid(
+        crate::make_result(
+            "CallExpression",
+            &[
+                crate::identifier("fn"),
+                RuntimeValue::array(vec![]),
+                RuntimeValue::array(vec![]),
+                RuntimeValue::array(vec![]),
+                RuntimeValue::array(vec![]),
+            ],
+        ),
+        "CallExpression.create",
+    );
+    crate::assert_invalid(
         crate::call_node(&empty, "setCallee", &[crate::type_reference("Int", &[])]),
         "CallExpression.setCallee",
     );

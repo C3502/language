@@ -12,7 +12,7 @@ use super::interface_member::InterfaceMemberData;
 use super::parameter::{parameter_list, parameter_list_value, ParameterChild};
 use super::statement::{optional_block, type_parameter_list_value, BlockChild, TypeParameterChild};
 use super::type_node::{
-    children_value, optional_type, render_with_effects, required_bool, TypeChild,
+    children_value, optional_type, render_with_effects, required_bool, type_list, TypeChild,
 };
 
 #[derive(Clone, Debug)]
@@ -107,11 +107,12 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "InterfaceMethodDeclaration.create";
-    check_arity(OPERATION, args, 1, 4)?;
+    check_arity(OPERATION, args, 1, 5)?;
     let identifier = IdentifierChild::parse(OPERATION, &args[0])?;
     let parameters = parameter_list(OPERATION, args.get(1))?;
     let return_type = optional_type(OPERATION, args.get(2))?;
     let body = optional_block(OPERATION, args.get(3))?;
+    let with_effects = type_list(OPERATION, args.get(4))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::InterfaceMethodDeclaration,
         NodeState::InterfaceMember(InterfaceMemberData::Method(InterfaceMethodData {
@@ -119,7 +120,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
             type_parameters: Vec::new(),
             parameters,
             return_type,
-            with_effects: Vec::new(),
+            with_effects,
             body,
             is_optional: false,
             is_async: false,

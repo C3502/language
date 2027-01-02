@@ -218,6 +218,17 @@ fn class_method_invalid_usage_traps() {
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
+                RuntimeValue::String("not-effects".into()),
+            ],
+        ),
+        crate::make_result(
+            "ClassMethodDeclaration",
+            &[
+                crate::identifier("m"),
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
+                RuntimeValue::Undefined,
                 RuntimeValue::Undefined,
             ],
         ),

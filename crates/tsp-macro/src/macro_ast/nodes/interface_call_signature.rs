@@ -10,7 +10,7 @@ use super::interface_member::{render_signature_tail, InterfaceMemberData};
 use super::keyword_type::KeywordTypeValue;
 use super::parameter::{parameter_list, parameter_list_value, ParameterChild};
 use super::statement::{type_parameter_list, type_parameter_list_value, TypeParameterChild};
-use super::type_node::{children_value, optional_type, TypeChild, TypeNodeData};
+use super::type_node::{children_value, optional_type, type_list, TypeChild, TypeNodeData};
 
 #[derive(Clone, Debug)]
 pub(in crate::macro_ast) struct InterfaceCallSignatureData {
@@ -65,10 +65,11 @@ pub(in crate::macro_ast) const OPERATIONS: NodeOperations = NodeOperations {
 
 fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResult {
     const OPERATION: &str = "InterfaceCallSignature.create";
-    check_arity(OPERATION, args, 0, 3)?;
+    check_arity(OPERATION, args, 0, 4)?;
     let parameters = parameter_list(OPERATION, args.first())?;
     let return_type = optional_type(OPERATION, args.get(1))?;
     let type_parameters = type_parameter_list(OPERATION, args.get(2))?;
+    let with_effects = type_list(OPERATION, args.get(3))?;
     Ok(RuntimeValue::ast(AstNode::new(
         AstNodeKind::InterfaceCallSignature,
         NodeState::InterfaceMember(InterfaceMemberData::CallSignature(
@@ -76,7 +77,7 @@ fn factory(_context: &mut AstFactoryContext, args: &[RuntimeValue]) -> ValueResu
                 type_parameters,
                 parameters,
                 return_type,
-                with_effects: Vec::new(),
+                with_effects,
                 annotations: Vec::new(),
             },
         )),
